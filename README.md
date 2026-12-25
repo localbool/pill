@@ -635,6 +635,8 @@ round trip and no container, because of these open-source projects:
   slides and a document's text as it is edited.
 - **[PDF.js](https://github.com/mozilla/pdf.js)** by Mozilla (`pdfjs-dist`, Apache-2.0) draws
   every PDF page and its selectable text, a part at a time.
+- **[textglide](https://github.com/exezbcz/textglide)** by Ondřej Pulc (MIT) selects words on a PDF
+  page with a mouse or a trackpad, column by column.
 - **Pierre** (`@pierre/diffs`, `@pierre/highlights`,
   `@pierre/theming`, `@pierre/trees`, `@pierre/words`, Apache-2.0) highlights code and draws
   diffs and file trees.

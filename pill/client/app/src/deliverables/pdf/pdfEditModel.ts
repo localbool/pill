@@ -3,7 +3,7 @@
 
 import type { CompareChange } from "../notes/notesModel";
 import type { DeliverableSelector } from "../types";
-import type { OutlineItem } from "../adapters/types";
+import type { NormalizedRect, OutlineItem } from "../adapters/types";
 import { boxOf, type PdfObject } from "./pdfObjects";
 import { PAGE_STRUCTURE_OPS, type PdfAnnotation, type PdfDiff, type PdfFormField, type PdfOp, type Point, type Rect, type Rgb } from "./pdfTypes";
 
@@ -133,6 +133,14 @@ export function selectionRects(clientRects: readonly { left: number; top: number
   }
   return out;
 }
+
+/**
+ * Words textglide chose (`../adapters/pdfWords.ts`) in page space: one box for each of its own, in its own order. Only
+ * the units change: its boxes are whole lines already, column by column, so none is sorted or merged as
+ * `selectionRects` does the browser's.
+ */
+export const pointRects = (rects: readonly NormalizedRect[], page: { width: number; height: number }): Rect[] =>
+  rects.map((r) => rectBetween([r.x * page.width, r.y * page.height], [(r.x + r.w) * page.width, (r.y + r.h) * page.height], page)).filter((r) => rectWidth(r) > 0 && rectHeight(r) > 0);
 
 /** Points a stroke keeps: a new one only once the pen moved half a point (a long stroke stays small). */
 export function addInkPoint(stroke: Point[], p: Point): Point[] {

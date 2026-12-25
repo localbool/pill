@@ -211,10 +211,12 @@
 /* Floating over the page (Iter 2): a chosen mark's quick actions, a file mark's Edit and Delete, and the bar over words
    chosen in Select. One capsule in the surface's chrome (Dark or Light), flat but for its soft lift; glyph
    tools as the bar's, 32px plates inside 44px under a finger. */
-.pdfe-sel-actions,.pdfe-pop{--pdfe-act:28px;position:absolute;z-index:4;display:flex;align-items:center;gap:2px;padding:4px;border-radius:calc(var(--pdfe-act)/2 + 4px);background:var(--u-panel);color:var(--u-text);box-shadow:var(--u-shadow-float);transform:translate(-50%,calc(-100% - 8px));-webkit-user-select:none;user-select:none}
+.pdfe-sel-actions,.pdfe-pop{--pdfe-act:28px;position:absolute;z-index:4;display:flex;align-items:center;gap:2px;padding:4px;border-radius:calc(var(--pdfe-act)/2 + 4px);background:var(--u-panel);color:var(--u-text);box-shadow:var(--u-shadow-float);transform:translate(-50%,calc(-100% - var(--pdfe-gap,8px)));-webkit-user-select:none;user-select:none}
 .pdfe-sel-actions{--pdfe-half:calc((var(--n,3) * var(--pdfe-act) + (var(--n,3) - 1) * 2px + 8px) / 2)}
 .pdfe-pop{flex-wrap:wrap;justify-content:center;width:max-content;max-width:calc(100% - 8px);box-sizing:border-box}
-:is(.pdfe-sel-actions,.pdfe-pop)[data-below]{transform:translate(-50%,8px)}
+:is(.pdfe-sel-actions,.pdfe-pop)[data-below]{transform:translate(-50%,var(--pdfe-gap,8px))}
+/* Over a mouse's words: textglide's blue stands up to 4.5px past their line, so the bar clears it. */
+@media (any-pointer:fine){.pdfe-markup{--pdfe-gap:12px}}
 /* The app's own controls over the paper: in the app's direction, though the page they float on is left to right
    (`.dla-pdf-page`). Where they stand is physical (`left`, `top`), so only their order turns. */
 [dir=rtl] .dla-pdf-page :is(.pdfe-sel-actions,.pdfe-pop){direction:rtl}

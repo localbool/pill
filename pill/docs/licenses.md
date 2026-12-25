@@ -127,7 +127,7 @@ the build fails on any other.
       Corresponding Application Code (the client's own source, MIT, in this repository), from
       which the client can be rebuilt against a modified libheif.
 - **Office, PDF and Deliverables engines in `pill/client/app`** (credited in `README.md`'s
-  "Deliverables, Office & PDF"): `pdfjs-dist` 6.5.438 (Apache-2.0), `@ironcalc/wasm-xlsx` 0.9.1
+  "Deliverables, Office & PDF"): `pdfjs-dist` 6.5.438 (Apache-2.0), `textglide` 0.1.1 (MIT), `@ironcalc/wasm-xlsx` 0.9.1
   (`MIT OR Apache-2.0`), `@f-office/core` 0.9.1 (MIT) with the OFL-1.1 Office page fonts,
   `@p10node/office-engine` 0.22.0 (MIT), the `@pierre/*` packages above (Apache-2.0), `three`
   0.187.0 (MIT), `@videojs/html` 10.9.0 (Apache-2.0) and `mermaid` 12.3.0 (MIT). The prebuilt

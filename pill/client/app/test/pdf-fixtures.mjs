@@ -1,5 +1,5 @@
 // PDFs written by hand for the PDF editor's tests (`pdf-editor.test.mjs`, `pdf-editor-browser.test.mjs`,
-// `surface-move-unsaved-browser.test.mjs`).
+// `surface-move-unsaved-browser.test.mjs`, `pdf-words-browser.test.mjs`).
 
 /** A one-page PDF with words and a text field, written by hand. */
 export function samplePdf({ words = "Invoice 2026 SECRET-42 total due", field = true } = {}) {
@@ -120,6 +120,33 @@ export function formPdf({ twice = false, picks = false } = {}) {
         ]
       : []),
   ];
+  let body = "%PDF-1.7\n";
+  const at = [];
+  objs.forEach((o, i) => {
+    at.push(body.length);
+    body += `${i + 1} 0 obj${o}endobj\n`;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, "0")} 00000 n \n`).join("")}trailer<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(body, "latin1"));
+}
+
+/**
+ * Three pages of words a choice can go wrong on (`pdf-words-browser.test.mjs`): two columns written line by line across
+ * both, as many typesetters write them, so the order of the text is never the order it is read in; words turned on
+ * their side (in the text, and stamped in the margin), a ligature and a word cut at a line's end; and a page of its own.
+ */
+export function columnsPdf() {
+  const line = (size, x, y, words) => `BT /F1 ${size} Tf ${x} ${y} Td (${words}) Tj ET`;
+  const left = ["Harbour traffic rose in spring", "as two new berths opened and", "the night crane crews doubled", "their shifts before the summer", "peak reached the outer quay."];
+  const right = ["Fuel prices fell over the same", "months, so carriers kept their", "older ships in service longer", "and put off the refits planned", "for the end of the year."];
+  const contents = [
+    [line(24, 72, 720, "Harbour report"), ...left.flatMap((l, i) => [line(12, 72, 670 - i * 18, l), line(12, 330, 670 - i * 18, right[i])]), "0.85 g 72 420 468 90 re f 0 g", line(10, 72, 400, "Figure 1. Berths in use")],
+    [line(24, 72, 720, "Notes on method"), "BT /F1 14 Tf 0 1 -1 0 330 662 Tm (Turned side) Tj ET", "BT /F1 12 Tf 0 1 -1 0 570 560 Tm (Filed in May 2026) Tj ET", line(14, 180, 640, "The of\\256ce counted every berth"), line(14, 180, 600, "Each count was made at mid-"), line(14, 180, 582, "night and again at noon")],
+    [line(24, 72, 720, "Closing page"), line(14, 72, 660, "Nothing further to report")],
+  ].map((c) => c.join("\n"));
+  const objs = ["<</Type/Catalog/Pages 2 0 R>>", `<</Type/Pages/Kids[${contents.map((_, i) => `${4 + 2 * i} 0 R`).join(" ")}]/Count ${contents.length}>>`, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"];
+  contents.forEach((text, i) => objs.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents ${5 + 2 * i} 0 R>>`, `<</Length ${text.length}>>stream\n${text}\nendstream`));
   let body = "%PDF-1.7\n";
   const at = [];
   objs.forEach((o, i) => {

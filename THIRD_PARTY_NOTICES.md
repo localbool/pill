@@ -703,6 +703,38 @@ Copyright Mozilla Foundation and licensed under the Apache License, Version
 2.0; its license is in the package's `LICENSE` and at
 <http://www.apache.org/licenses/LICENSE-2.0>.
 
+## textglide in the pill.dev web client
+
+The pill.dev web client bundles [textglide](https://github.com/exezbcz/textglide)
+(`textglide` 0.1.1, MIT, pinned exactly in `pill/client/app/package-lock.json`),
+unmodified, to choose words on a PDF page with a mouse or a trackpad
+(`pill/client/app/src/deliverables/adapters/pdfWords.ts`), loaded only when a PDF
+opens where one is present. Its license:
+
+```
+MIT License
+
+Copyright (c) 2026 Ondřej Pulc
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## IronCalc and office-engine in the pill.dev web client
 
 The pill.dev web client bundles [IronCalc](https://github.com/ironcalc/IronCalc)

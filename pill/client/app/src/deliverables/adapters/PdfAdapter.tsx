@@ -9,6 +9,8 @@
 // page is never inverted; Dim paper only dims it). Chosen words on a page become a `page` selector with their quote and
 // a normalized `rect`, whether Notes is open or not. With the surface's Notes open (`notesOpen`) the page
 // itself annotates, with no mode button: a click off the text pins the page, a drag off the text boxes a region.
+// A mouse or a trackpad chooses words through `textglide` (`pdfWords.ts`), column by column; a finger, a pen and Firefox
+// choose them as the browser does over the text layer.
 // Notes are pinned on their page and choosing one goes there.
 // Edit (`../pdf`, where a save can land) lends the page to Pill's PDF editor: its own engine (`pill-pdf-wasm`) loads
 // then, in a worker of its own, never while reading; each staged edit's bytes are drawn here in place of the
@@ -19,7 +21,8 @@ import { useDeliverableHost } from "../hostContext";
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
-import type { DeliverableAdapter, DeliverableAdapterProps, OutlineItem } from "./types";
+import type { PdfTextItemLike } from "textglide";
+import type { DeliverableAdapter, DeliverableAdapterProps, NormalizedRect, OutlineItem } from "./types";
 import { capabilitiesFor, handles } from "./routing";
 import { emitIfValid, pageSelector, rectFrom } from "./selectors";
 import { Glyph, Notice, Tool, ToolGroup, fractionIn, isControl, notesOfKind } from "./shared";
@@ -31,12 +34,14 @@ import { createPdfSwipe, sidewaysRoom } from "../pdf/pdfSwipe";
 import { canvasScale, pdfFindOnAsk } from "./docs";
 import { isTicketAddress, rangeMayRemint, readRanOut, remintGuard, viewKey } from "./remint";
 import { RANGE_CHUNK, RangeReader } from "./pdfRange";
+import { TEXT_PICK_TOOLS, createPdfWords, inField, itemsMatch, lineBoxes, union, watchGlide } from "./pdfWords";
 import { createPdfEditController, isOversizedPdfRevision, readHeldPdfBytes, sharedPdfBytes } from "../pdf/pdfEditController";
 import { annotationRows, marksAfter, objectWord, wheelZoom, zoomKey, type PdfAnnotRow, type PdfMarkIn, type Rect, type Rgb } from "../pdf/pdfEditController";
 import { PdfChromeTools, PdfEditToolbar, PdfFormFieldSheet, PdfRailToggle, PdfThumbRail, PdfZoomMenu, type ZoomPick } from "../pdf/PdfEditToolbar";
 import { PdfPageOverlay } from "../pdf/PdfPageOverlay";
 import { PdfPageOrganizer } from "../pdf/PdfPageOrganizer";
 import { PdfSignaturePad } from "../pdf/PdfSignaturePad";
+import "textglide/styles.css";
 import "../pdf/pdf-editor.css";
 
 type Pdfjs = typeof import("pdfjs-dist");
@@ -274,6 +279,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   let canvas: HTMLCanvasElement | undefined;
   let textHost: HTMLDivElement | undefined;
   let pageBox: HTMLDivElement | undefined;
+  let glideHost: HTMLDivElement | undefined;
   const pages = () => doc()?.numPages ?? 0;
   const notes = createMemo(() => notesOfKind(props.notes, "page"));
   const onPage = createMemo(() => notes().filter((m) => m.sel.page_index === page()));
@@ -488,6 +494,27 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       : null;
   onCleanup(() => ro?.disconnect());
 
+  // ---------------------------------------------------------------- words chosen by a mouse
+  /** A mouse or a trackpad is here, and a browser textglide works in: false, and every choice of words is the browser's. */
+  const [glideHere, setGlideHere] = createSignal(false, { ownedWrite: true });
+  onSettled(() => watchGlide(setGlideHere));
+  const glideOk = createMemo(() => glideHere() && props.placement !== "inline");
+  const words = createPdfWords({
+    tool: () => (untrack(edit.active) ? untrack(edit.tool) : null),
+    annotating: () => untrack(annotating),
+    onWords: onText,
+  });
+  // One textglide for each document open: another file, or an edit's own bytes, starts with no words chosen.
+  createEffect(
+    () => [doc(), glideOk()] as const,
+    ([d, ok]) => (d && ok && view && pageBox ? words.open(view, pageBox) : undefined),
+  );
+  // A page turned, or the view moved to another place, lets the words go.
+  createEffect(
+    () => [page(), props.placement] as const,
+    () => words.clear(),
+  );
+
   // ---------------------------------------------------------------- draw
   let rendering: { cancel(): void } | null = null;
   let textLayer: { cancel(): void } | null = null;
@@ -497,6 +524,16 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   const toTop = (index: number) => {
     if (fromTop === index && view) view.scrollTop = 0;
     fromTop = null;
+  };
+  /** The words of the page last drawn, read once for its every zoom: the text layer and textglide take the same items. */
+  let content: { of: PDFPageProxy; text: ReturnType<PDFPageProxy["getTextContent"]> } | null = null;
+  const contentOf = (pg: PDFPageProxy) => {
+    if (content?.of === pg) return content.text;
+    const text = pg.getTextContent();
+    content = { of: pg, text };
+    // One that failed is read again by the next draw.
+    text.catch(() => content?.text === text && (content = null));
+    return text;
   };
   /** The page drawn now: its resources let go once another page is drawn in its place. */
   let shown: PDFPageProxy | null = null;
@@ -548,10 +585,16 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           if (!aside) toTop(index);
           const r = pg.render({ canvas: target, viewport: vp, ...(dpr !== 1 ? { transform: [dpr, 0, 0, dpr, 0, 0] } : {}) });
           rendering = r;
+          words.hide();
           textHost.replaceChildren();
-          const tl = new p.TextLayer({ textContentSource: pg.streamTextContent(), container: textHost, viewport: vp });
-          textLayer = tl;
-          await Promise.all([r.promise, tl.render()]);
+          const laying = contentOf(pg).then(async (tc) => {
+            if (!live || !textHost) return null;
+            const tl = new p.TextLayer({ textContentSource: tc, container: textHost, viewport: vp });
+            textLayer = tl;
+            await tl.render();
+            return { tc, divs: tl.textDivs };
+          });
+          const [, laid] = await Promise.all([r.promise, laying]);
           if (aside && live && canvas) {
             canvas.width = target.width;
             canvas.height = target.height;
@@ -560,7 +603,11 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           }
           if (shown && shown !== pg) shown.cleanup();
           shown = pg;
-          if (live) markHits();
+          if (!live) return;
+          if (laid && glideHost && itemsMatch(laid.tc.items, laid.divs)) {
+            words.show({ page: index + 1, pageElement: pageBox, textLayer: textHost, canvas, overlayHost: glideHost, items: laid.tc.items as readonly PdfTextItemLike[], styles: laid.tc.styles, textDivs: laid.divs });
+          }
+          markHits();
         })
         .catch((e: unknown) => {
           if ((e as { name?: string })?.name !== "RenderingCancelledException" && live) setFailed("This page couldn’t be drawn");
@@ -784,6 +831,23 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       pinchCtl = null;
     };
   });
+  // A press in the view may focus it by script (textglide's, the editor's own), which the browser takes for the keyboard's
+  // focus: marked, it is not shown as where the keys are (adapters.css), until a key is pressed. A shortcut (Copy) is not
+  // the reader moving to the keys.
+  onSettled(() => {
+    const el = view;
+    if (!el) return;
+    const pressed = () => el.setAttribute("data-by-pointer", "");
+    const keyed = (e: KeyboardEvent) => {
+      if (!e.metaKey && !e.ctrlKey && !["Shift", "Alt", "Meta", "Control"].includes(e.key)) el.removeAttribute("data-by-pointer");
+    };
+    el.addEventListener("pointerdown", pressed, true);
+    window.addEventListener("keydown", keyed, true);
+    return () => {
+      el.removeEventListener("pointerdown", pressed, true);
+      window.removeEventListener("keydown", keyed, true);
+    };
+  });
   // The page drawn at its new size: the point that was under the pointer is put back under it.
   createEffect(size, () => {
     const a = anchor;
@@ -814,6 +878,11 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     readBytes: (url) => readBytesFor(url, url === untrack(fileUrl)),
     showBytes: (b) => setEditBytes(b),
   });
+  // A tool that doesn't work on words lets the words chosen go.
+  createEffect(
+    () => (edit.active() ? edit.tool() : null),
+    (t) => void (t && !TEXT_PICK_TOOLS.has(t) && words.clear()),
+  );
   // ---------------------------------------------------------------- the rail's Annotations
   /**
    * The file's own annotations read by pdf.js while the PDF is only read (the engine loads for editing alone): page by
@@ -939,18 +1008,50 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     },
   );
 
+  /** Each line of the words last quoted: their selector keeps one box round them all. */
+  const [quoted, setQuoted] = createSignal<{ key: string; lines: readonly NormalizedRect[] } | null>(null, { ownedWrite: true });
+  const quote = (sel: ReturnType<typeof pageSelector>, lines: readonly NormalizedRect[]) => {
+    setQuoted({ key: JSON.stringify(sel), lines });
+    emitIfValid(sel, props.onSelectAnchor);
+  };
+  /** The browser holds words chosen on this page (a mouse's are set there too). */
+  const [browserHas, setBrowserHas] = createSignal(false, { ownedWrite: true });
+  onSettled(() => {
+    const read = () => {
+      const s = getSelection();
+      setBrowserHas(!!s && !s.isCollapsed && !!textHost?.contains(s.anchorNode));
+    };
+    document.addEventListener("selectionchange", read);
+    return () => document.removeEventListener("selectionchange", read);
+  });
+  // The note is placed, or its place let go of in Notes: the words go with it.
+  createEffect(
+    () => !!props.activeSelection,
+    (on, was) => void (was && !on && words.clear()),
+  );
+
   /** Words chosen on the page: a `page` selector with their quote and the box around them. */
   const onUp = () => {
     if (props.readOnly || drag() || !pageBox || edit.active()) return;
+    // A mouse's words are said by `words.onDone`: never again by a later press that leaves them chosen (a pin's, the
+    // context menu's), whose release finds them in the browser's selection too.
+    if (words.gliding() || words.read()) return;
     const sel = typeof getSelection === "function" ? getSelection() : null;
     if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !textHost?.contains(sel.anchorNode)) return;
-    const quote = sel.toString().trim();
-    if (!quote) return;
+    const text = sel.toString().trim();
+    if (!text) return;
     const box = sel.getRangeAt(0).getBoundingClientRect();
     const a = fractionIn(pageBox, box.left, box.top);
     const b = fractionIn(pageBox, box.right, box.bottom);
-    emitIfValid(pageSelector(page(), rectFrom(a.x, a.y, b.x, b.y), quote), props.onSelectAnchor);
+    quote(pageSelector(page(), rectFrom(a.x, a.y, b.x, b.y), text), lineBoxes(sel.getRangeAt(0).getClientRects(), pageBox.getBoundingClientRect()));
   };
+  // Words a mouse chose: said once, as it lets go. (While editing, the page's overlay takes them.)
+  onCleanup(
+    words.onDone((pick) => {
+      if (props.readOnly || edit.active()) return;
+      quote(pageSelector(page(), union(pick.rects), pick.text), pick.rects);
+    }),
+  );
   /** A press on a pin's finger reach (pinReach.ts): the page takes it (a drag boxes from there), a tap there opens the
    *  note. The pin's own press runs just before the page's. While it may still be a tap, its live box is not drawn. */
   const [reachHeld, setReachHeld] = createSignal(false, { ownedWrite: true });
@@ -992,8 +1093,20 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   };
   const onKey = (e: KeyboardEvent) => {
     if (onZoomKey(e)) return;
+    // A tool that draws on the page has no words to choose: Select all takes none, neither textglide's (which hears the
+    // key after this, Shift or not) nor the browser's, with the keys on the page or on a control over it.
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && edit.active() && !TEXT_PICK_TOOLS.has(edit.tool()) && !inField(e.target)) return void e.preventDefault();
     // A button or a field keeps its own keys (arrows in the page field, Space on a button).
     if (isControl(e.target)) return;
+    // Escape lets the words go first (or a drag still choosing them), then does what it does around the view.
+    if (e.key === "Escape" && !e.defaultPrevented && (words.gliding() || words.read())) {
+      words.clear();
+      return void e.preventDefault();
+    }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
+      if (words.selectAll()) e.preventDefault();
+      return;
+    }
     if (e.key === "PageDown" || e.key === "ArrowRight") go(page() + 1);
     else if (e.key === "PageUp" || e.key === "ArrowLeft") go(page() - 1);
     else if (e.key === "Home") go(0);
@@ -1038,7 +1151,16 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     void search(1);
   };
   const pct = (r: { x: number; y: number; w: number; h: number }) => ({ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` });
-  const active = () => (props.activeSelection?.kind === "page" && props.activeSelection.page_index === page() ? props.activeSelection.rect : undefined);
+  const picked = () => (props.activeSelection?.kind === "page" && props.activeSelection.page_index === page() ? props.activeSelection : null);
+  /** A region boxed for a note, or Compare's change. Words are never boxed: `noteWords` draws them. */
+  const active = () => (picked()?.text_quote ? undefined : picked()?.rect);
+  /** The words a note is being written on, line by line, once nothing else shows them chosen. */
+  const noteWords = createMemo((): readonly NormalizedRect[] => {
+    const s = picked();
+    if (!s?.text_quote || !annotating() || browserHas()) return [];
+    const q = quoted();
+    return q?.key === JSON.stringify(s) ? q.lines : s.rect ? [s.rect] : [];
+  });
 
   /** The page of its count, the zoom and Fit width: the view's row, or the editor's bar while the PDF is edited. */
   const pageTools = () => {
@@ -1236,6 +1358,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           >
             <canvas class="dla-pdf-canvas" ref={(el) => (canvas = el)} aria-hidden="true" />
             <div class="textLayer" ref={(el) => (textHost = el)} />
+            <div class="dla-glide" ref={(el) => (glideHost = el)} aria-hidden="true" data-find-skip="" />
             <div class="dla-marks">
               <For each={onPage()}>
                 {(m) => (
@@ -1257,9 +1380,10 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
                 )}
               </For>
               <Show when={active()}>{(r) => <span class="dla-sel" style={pct(r())} />}</Show>
+              <For each={noteWords()}>{(r) => <span class="dla-words" style={pct(r)} />}</For>
               <Show when={!reachHeld() && drag()}>{(d) => <span class="dla-sel dla-sel-live" style={pct(rectFrom(d().x0, d().y0, d().x1, d().y1))} />}</Show>
             </div>
-            <Show when={edit.active() && size()}>{(sz) => <PdfPageOverlay ctl={edit} pageSize={{ width: sz().w / zoom(), height: sz().h / zoom() }} />}</Show>
+            <Show when={edit.active() && size()}>{(sz) => <PdfPageOverlay ctl={edit} words={words} pageSize={{ width: sz().w / zoom(), height: sz().h / zoom() }} />}</Show>
           </div>
           <Show when={size() && notes().length > 0}>
             <p class="dla-hint">{`${notes().length === 1 ? "1 note" : `${notes().length} notes`} · ${onPage().length} on this page`}</p>

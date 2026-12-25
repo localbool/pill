@@ -14,9 +14,10 @@
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { nameDir } from "../../hive/provenance";
+import type { PdfWords } from "../adapters/pdfWords";
 import type { PdfEditController, PdfFieldValue, PdfTyping } from "./pdfEditController";
 import { PdfIcon } from "./pdfIcons";
-import { PDF_COLORS, addInkPoint, boxStyle, cssOf, fieldLabel, fieldValues, fillable, fillsInSheet, inkPath, marksAfter, movable, rectBetween, redactionPreview, selectionRects, shifted, toPoint, tooSmall } from "./pdfEditModel";
+import { PDF_COLORS, addInkPoint, boxStyle, cssOf, fieldLabel, fieldValues, fillable, fillsInSheet, inkPath, marksAfter, movable, pointRects, rectBetween, redactionPreview, selectionRects, shifted, toPoint, tooSmall } from "./pdfEditModel";
 import { FSHEET_INPUT } from "./PdfFormFieldSheet";
 import { NOTE_SIZE, PDF_OBJECT_WORDS, TEXT_LEADING, TEXT_PAD, boxOf, canMove, handlesOf, hasWords, objectWord, resized, shownHandles, stampMetrics, translated, typedWords, unsupportedChar, type PdfHandle, type PdfObject } from "./pdfObjects";
 import type { PdfFieldWidget, PdfFormField, PdfLiveOp, PdfOp, PdfStagedOp, Point, Rect, Rgb } from "./pdfTypes";
@@ -160,8 +161,9 @@ function ObjectShape(props: { op: PdfLiveOp }): JSX.Element {
   }
 }
 
-export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { width: number; height: number } }) {
+export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords; pageSize: { width: number; height: number } }) {
   const c = props.ctl;
+  const words = props.words;
   let root: HTMLDivElement | undefined;
   const [draft, setDraft] = createSignal<Draft | null>(null, { ownedWrite: true });
   const [chosenWords, setChosenWords] = createSignal(false, { ownedWrite: true });
@@ -319,6 +321,8 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
   };
   /** Escape mid-drag, or a pinch begun: the drag, stroke or box is dropped and nothing is staged. */
   const cancelDraft = () => {
+    // A mouse still choosing words: they go, and the tool stays.
+    if (words.gliding()) return (words.clear(), true);
     if (!untrack(draft)) return false;
     setDraft(null);
     if (held !== null && root?.hasPointerCapture?.(held)) root.releasePointerCapture(held);
@@ -408,11 +412,15 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
   const readPicked = () => {
     if (untrack(tool) !== "select" || !untrack(c.canEdit) || untrack(typing) || pressing) return void setPicked(null);
     const rects = chosenRects();
-    const text = rects.length ? (getSelection()?.toString() ?? "").trim() : "";
+    const text = rects.length ? (words.read()?.text ?? getSelection()?.toString() ?? "").trim() : "";
     setPicked(rects.length && text ? { rects, text } : null);
   };
-  const dropPicked = () => {
+  const letWordsGo = () => {
+    words.clear();
     getSelection()?.removeAllRanges();
+  };
+  const dropPicked = () => {
+    letWordsGo();
     setPicked(null);
   };
   const markPicked = (op: "highlight" | "underline" | "strike") => {
@@ -444,8 +452,11 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
     () => void setPicked(null),
   );
 
-  /** Words chosen on this page's text layer, in page space; none when the choice is elsewhere. */
+  /** Words chosen on this page, in page space: a mouse's (`words`), else the browser's own on its text layer; none when
+   * the choice is elsewhere. */
   const chosenRects = (): Rect[] => {
+    const pick = words.read();
+    if (pick) return pointRects(pick.rects, size());
     const sel = typeof getSelection === "function" ? getSelection() : null;
     const box = root?.parentElement;
     const text = box?.querySelector(".textLayer");
@@ -459,7 +470,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
     if (rects.length === 0 || !textTool()) return;
     const t = tool() as "highlight" | "underline" | "strike";
     void c.place({ op: t, page: page(), rects, color: c.color(), ...(t === "highlight" ? { opacity: 0.45 } : {}) });
-    getSelection()?.removeAllRanges();
+    letWordsGo();
     setChosenWords(false);
   };
   onSettled(() => {
@@ -490,6 +501,8 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
       const was = pressing;
       pressing = false;
       if (!was || e.type === "pointercancel") return;
+      // A mouse's words are read as textglide ends its drag (`words.onDone`, below), just after this.
+      if (words.gliding()) return;
       if (untrack(tool) === "select") return void setTimeout(readPicked, 0);
       if (!untrack(textTool) || !untrack(c.canEdit)) return;
       // A finger's choice is still being adjusted when it lifts: it is marked from the bar's button instead.
@@ -503,9 +516,14 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
       clearTimeout(settle);
       settle = setTimeout(readPicked, 120);
     };
+    // Each drag of a mouse's is read or marked once, when the press has let go.
+    const offDone = words.onDone(() => setTimeout(() => (untrack(tool) === "select" ? readPicked() : untrack(c.canEdit) && markWords()), 0));
+    const offChange = words.onChange((pick) => void (!pick && setPicked(null)));
     box.addEventListener("pointerdown", down);
     document.addEventListener("selectionchange", changed);
     return () => {
+      offDone();
+      offChange();
       clearTimeout(settle);
       letGo();
       box.removeEventListener("pointerdown", down);
@@ -1135,7 +1153,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
       {/* Words chosen in Select: mark them or copy them, without leaving Select. */}
       <Show when={picked() && pickedBox()}>
         {(b) => {
-          const below = () => b()[1] * c.scale() < pickPopH() + 16;
+          const below = () => b()[1] * c.scale() < pickPopH() + 20;
           const ink = (op: "highlight" | "underline" | "strike") => cssOf(pickInk() ?? c.inkOf(op));
           return (
             <div

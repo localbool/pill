@@ -485,8 +485,9 @@ describe("Iter 2D PDF Acrobat UX in Chrome", { skip: RUN }, () => {
       await page.release({ x: at.gutter, y: at.y });
       assert.equal(await page.run(`!document.querySelector(".dla-pdf-page").contains(document.elementFromPoint(${at.gutter}, ${at.y}))`), true, "let go off the page");
       await page.until(`!getSelection().isCollapsed && !!document.querySelector(".pdfe-markup")`);
-      // And the next choice, by the keys alone, is read too (no press left held).
-      await page.run(`getSelection().removeAllRanges(); true`);
+      // And the next choice, by the keys alone, is read too (no press left held). Escape lets these words go: they are
+      // the mouse's (`adapters/pdfWords.ts`), which a script emptying the browser's own selection leaves chosen.
+      await page.key("Escape");
       await page.until(`!document.querySelector(".pdfe-markup")`);
       await pickWords(page, "Liquidity");
       assert.deepEqual(page.said.filter((s) => !/favicon/.test(s)), []);

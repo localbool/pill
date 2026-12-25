@@ -51,9 +51,10 @@
 /* Where the keys are is a tone, never a ring (design/no-focus-outline.css). What scrolls or pans under them (a picture's
    stage, a PDF's, a table, a text) is what it rests on (`--_rest`: the ground; the panel for code, and for a text over
    the page, board9a.css `pre.out`) a shade off. Code is painted in its own shadow root, over its host, in `--diffs-bg`.
-   A timeline is a step on from its own fill, the recording's whole view (its one stop) shown there too. */
+   A timeline is a step on from its own fill, the recording's whole view (its one stop) shown there too.
+   A PDF's view focused by a press (`data-by-pointer`, PdfAdapter.tsx) is not where the keys are. */
 .dla-code-host,.dlo .dla-plain{--_rest:var(--u-panel)}
-.dla :is(.dla-viewport,.dla-pdf-view,.dla-grid,.dla-plain,.dla-code-host)[tabindex]:focus-visible{background-color:color-mix(in srgb,var(--u-text) 5%,var(--_rest,var(--u-ground)))}
+.dla :is(.dla-viewport,.dla-pdf-view,.dla-grid,.dla-plain,.dla-code-host)[tabindex]:focus-visible:not(:where([data-by-pointer])){background-color:color-mix(in srgb,var(--u-text) 5%,var(--_rest,var(--u-ground)))}
 .dla-code-host[tabindex]:focus-visible>diffs-container{--diffs-bg:color-mix(in srgb,var(--u-text) 5%,var(--_rest))}
 .dla-track:focus-visible,.dla [role="slider"]:focus-visible,.dla-media-a:focus-visible .dla-track{background-color:color-mix(in srgb,var(--u-text) 16%,var(--u-control-g))}
 /* A number a tool row says (a zoom, a page count, a size, a time): small, in the second colour, its digits one width. */
@@ -127,6 +128,9 @@
 .dla-pin[hidden]{display:none}
 .dla-sel{position:absolute;border:2px dashed var(--u-text);border-radius:3px;background:color-mix(in srgb,var(--u-text) 8%,transparent)}
 .dla-sel-live{border-style:solid}
+/* The words a note is on, once they are no longer chosen: the same blue, line by line. */
+.dla-words{position:absolute;border-radius:3px;background:rgb(17 85 204 / .22)}
+.dla-pdf-page[data-textglide-active] .dla-words{display:none}
 
 /* Image. The stage sits out of flow, its centre on the view's (ImageAdapter's `stageTransform`), so a picture's own size
    never sizes the view: in a grid the picture's natural height stretched the track and its fitted, scaled box landed
@@ -163,7 +167,7 @@
 /* A phone's page meets the screen's left edge, where a swipe from the edge goes Back (shell/swipeBack.ts): its room
    kept on the right alone. A phone's overlay scrollbar takes none; a narrow window's classic one keeps the guard. */
 .dla-pdf[data-placement="mobile"] .dla-pdf-view{scrollbar-gutter:stable}
-.dla-pdf-page{position:relative;direction:ltr;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);--scale-factor:1;--total-scale-factor:1}
+.dla-pdf-page{position:relative;direction:ltr;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);--scale-factor:1;--total-scale-factor:1;isolation:isolate}
 /* A page's box comes from its size before its pixels. Until the first page's size is known the box is not drawn at
    all: an unsized canvas is 300 by 150, a small sheet that stood there for a moment and then jumped to the page's. */
 .dla-pdf-page:not([style*="width"]){display:none}
@@ -178,7 +182,22 @@
 .dla-pdf-page .textLayer .markedContent{display:contents}
 .dla-pdf-page .textLayer span[role="img"]{user-select:none;cursor:default}
 .dla-pdf-page .textLayer .highlight{margin:-1px;padding:1px;border-radius:4px;background-color:rgb(180 0 170 / .25)}
-.dla-pdf-page .textLayer ::selection{background:rgba(0 0 255 / .25);background:color-mix(in srgb,AccentColor,transparent 50%);color:transparent}
+/* Words chosen on the paper: one blue, the documents' own (Docs), whoever chose them. A finger's and a pen's are the
+   browser's selection; a mouse's are drawn by textglide in `.dla-glide` (pdfWords.ts), and the browser's, set to the same
+   words, is not drawn under them. The paper is white in Dark and in Light, so the blue is the same in both. */
+.dla-pdf-page{--textglide-color:rgb(17 85 204);--textglide-opacity:.22}
+.dla-pdf-page .textLayer ::selection{background:rgb(17 85 204 / .22);color:transparent}
+[data-textglide-owning="true"] .dla-pdf-page .textLayer::selection,[data-textglide-owning="true"] .dla-pdf-page .textLayer ::selection{background:transparent}
+/* Multiplied with the page under it, here and not on the svg inside: with a z-index this box is a stacking context of its
+   own, which an svg's blend would never leave. */
+.dla-glide{position:absolute;inset:0;z-index:1;pointer-events:none;mix-blend-mode:multiply}
+.dla-glide .textglide-overlay{mix-blend-mode:normal}
+@media (forced-colors:active){
+  .dla-glide{mix-blend-mode:normal}
+  .dla-pdf-page{--textglide-color:Highlight;--textglide-opacity:.35}
+  .dla-pdf-page .textLayer ::selection{background:color-mix(in srgb,Highlight 35%,transparent)}
+  .dla-words{forced-color-adjust:none;background:color-mix(in srgb,Highlight 35%,transparent)}
+}
 .dla-pdf-page .textLayer br::selection{background:transparent}
 .dla-pdf-page .textLayer .endOfContent{display:block;position:absolute;inset:100% 0 0;z-index:0;cursor:default;user-select:none}
 .dla-pdf-page .dla-marks{z-index:2}
