@@ -1826,7 +1826,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/zoho-cliq/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/linq/", ["pill/crates/plugin/src/bin/pill-linq.rs"]],
   ["pill/plugins/photon/", ["pill/crates/plugin/src/bin/pill-photon.rs"]],
-  ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/replies.rs"]],
+  ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/replies.rs"]],
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
   ["pill/plugins/template-integration/icon.svg", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations_proxy.rs", "pill/crates/hub/tests/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
