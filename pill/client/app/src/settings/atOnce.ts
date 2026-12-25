@@ -37,17 +37,34 @@ export const HOLD_MS = 400;
 /** How far a finger goes, in CSS px, before it is on its way elsewhere and not just unsteady (`bindHold`'s own default). */
 const SWIPE_PX = 10;
 
+/**
+ * How long after the page heard a finger's last such move a cancel must come for the finger to have rested on the button
+ * in between (it drifted, then held), and not been swiping: a cancel heard late follows its swipe sooner than this.
+ */
+const REST_MS = 1000;
+
 /** What `StepPress` reads of an event: any DOM event is one. */
 export interface PressEvent {
   type: string;
   timeStamp: number;
   pointerId?: number;
+  pointerType?: string;
   clientX?: number;
   clientY?: number;
+  /** At its `pointerdown`, the − or + pressed. */
+  currentTarget?: EventTarget | null;
   view?: Pick<EventTarget, "addEventListener" | "removeEventListener"> | null;
 }
 
-/** What a release heard late leaves: a tap's first step, or (`cancelled`) the number from before a swipe. */
+/** Where a press's finger went, each time as the finger's own (`timeStamp`), however late the page heard it. */
+interface Finger {
+  /** Off the button since then; none while on it. Read as ui-sdk reads it, which steps only a press on its button. */
+  off?: number;
+  /** Its last move `SWIPE_PX` or more from where it went down, and when the page heard that. */
+  far?: { at: number; heard: number };
+}
+
+/** What a release heard late leaves: a tap's first step, or (`cancelled`) the number from before a swipe or a slide off. */
 export interface LateRelease {
   value: number | null;
   cancelled: boolean;
@@ -58,18 +75,57 @@ export interface LateRelease {
  * press until it hears the release: on a busy phone the release of a tap, or the cancel of a swipe that scrolls the page,
  * is heard late, and it has stepped again by then (− from 3 to no limit). When the finger really left is the release's own
  * `timeStamp`: under `HOLD_MS` after the press, a tap keeps its first step alone and a swipe keeps nothing. A cancel says
- * it less well: Chrome stamps it when it starts to scroll, which on a busy phone is late too, so the finger's own last
- * move before it is what counts.
+ * it less well: Chrome stamps it when it starts to scroll, which on a busy phone is late too, so the finger's own moves
+ * before it are what count. They count for a finger that slid off the button and lifted there too: it keeps nothing, as
+ * when ui-sdk hears it in time. (A mouse steps as it goes down, and keeps that step wherever it is let go.)
  */
 export class StepPress {
-  private open: { down: PressEvent; before: number | null; first: number | null; kept: boolean; swiped?: number } | undefined;
+  private open: { down: PressEvent; finger: Finger; before: number | null; first: number | null; kept: boolean } | undefined;
+  private readonly fingers = new WeakMap<PressEvent, Finger>();
 
   /**
    * `missed`: a release heard late that ui-sdk committed nothing for, so `ended` was not asked. It commits only a number
    * other than the one the edit began from: 4 typed over no limit and then stepped down to no limit is none, nor is a
-   * step its caller cancelled and made itself.
+   * step its caller cancelled and made itself. `now`: the clock events are stamped by.
    */
-  constructor(private readonly missed: (late: LateRelease) => void) {}
+  constructor(
+    private readonly missed: (late: LateRelease) => void,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
+
+  /**
+   * − or + went down (their `onPointerDown`). A finger's first step comes only `HOLD_MS` later, so its moves are followed
+   * from here: one that has swiped by then may not move again before its cancel.
+   */
+  pressed(down: PressEvent): void {
+    this.follow(down);
+  }
+
+  /** Follows the press that began at `down` until its pointer is let go, once however often it is asked. */
+  private follow(down: PressEvent): Finger {
+    const followed = this.fingers.get(down);
+    if (followed) return followed;
+    const finger: Finger = {};
+    this.fingers.set(down, finger);
+    const box = (down.currentTarget as Element | null | undefined)?.getBoundingClientRect?.();
+    // On the window, so after ui-sdk's own listeners, which are on the document, and any commit they make.
+    const view = down.view;
+    const heard = (e: Event) => {
+      const { type, pointerId, clientX, clientY, timeStamp } = e as PointerEvent;
+      if (pointerId !== down.pointerId) return;
+      if (type === "pointermove") {
+        const on = !box || (clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom);
+        finger.off = on ? undefined : (finger.off ?? timeStamp);
+        if (Math.hypot(clientX - (down.clientX ?? 0), clientY - (down.clientY ?? 0)) >= SWIPE_PX) finger.far = { at: timeStamp, heard: this.now() };
+        return;
+      }
+      for (const t of ["pointermove", "pointerup", "pointercancel"]) view?.removeEventListener(t, heard);
+      const late = this.ended(e);
+      if (late) this.missed(late);
+    };
+    for (const t of ["pointermove", "pointerup", "pointercancel"]) view?.addEventListener(t, heard);
+    return finger;
+  }
 
   /**
    * A step landed: whether it was its press's first, from `before` to `first`. Only a step at `pointerdown` can be
@@ -78,22 +134,7 @@ export class StepPress {
    */
   stepped(event: PressEvent | undefined, before: number | null, first: number | null, kept = false): boolean {
     if (event?.type !== "pointerdown" || this.open?.down === event) return false;
-    this.open = { down: event, before, first, kept };
-    // On the window, so after ui-sdk's own listeners, which are on the document, and any commit they make.
-    const view = event.view;
-    const heard = (e: Event) => {
-      const { type, pointerId, clientX, clientY, timeStamp } = e as PointerEvent;
-      if (pointerId !== event.pointerId) return;
-      if (type === "pointermove") {
-        const far = Math.hypot(clientX - (event.clientX ?? 0), clientY - (event.clientY ?? 0)) >= SWIPE_PX;
-        if (far && this.open?.down === event) this.open.swiped = timeStamp;
-        return;
-      }
-      for (const t of ["pointermove", "pointerup", "pointercancel"]) view?.removeEventListener(t, heard);
-      const late = this.ended(e);
-      if (late) this.missed(late);
-    };
-    for (const t of ["pointermove", "pointerup", "pointercancel"]) view?.addEventListener(t, heard);
+    this.open = { down: event, finger: this.follow(event), before, first, kept };
     return true;
   }
 
@@ -106,11 +147,14 @@ export class StepPress {
     const press = this.open;
     if (!press || !event?.type.startsWith("pointer")) return undefined;
     this.open = undefined;
-    const cancelled = event.type === "pointercancel";
-    const left = cancelled ? (press.swiped ?? event.timeStamp) : event.timeStamp;
+    const { off, far } = press.finger;
+    const lifted = event.type === "pointerup";
+    const cancelled = event.type === "pointercancel" || (lifted && off !== undefined && press.down.pointerType !== "mouse");
+    const rested = far !== undefined && event.timeStamp - far.heard >= REST_MS;
+    const left = (cancelled ? (off ?? (rested ? undefined : far?.at)) : undefined) ?? event.timeStamp;
     if (left - press.down.timeStamp >= HOLD_MS) return undefined;
     if (cancelled) return { value: press.before, cancelled: true };
-    return event.type === "pointerup" && !press.kept ? { value: press.first, cancelled: false } : undefined;
+    return lifted && !press.kept ? { value: press.first, cancelled: false } : undefined;
   }
 
   /** The field was put back under the press (its number set elsewhere, or a save refused): a later step starts it anew. */

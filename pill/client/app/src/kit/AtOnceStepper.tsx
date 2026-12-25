@@ -71,7 +71,7 @@ export function AtOnceStepper(props: AtOnceStepperProps): JSX.Element {
   // kept for that event alone.
   let stepped = false;
   // The press whose steps are landing (`settings/atOnce.ts`, `StepPress`): a tap heard late is its first step alone, a
-  // swipe heard late none.
+  // swipe or a slide off the button heard late none.
   const press = new StepPress(({ value }) => {
     setShown(value);
     tell(value);
@@ -137,7 +137,7 @@ export function AtOnceStepper(props: AtOnceStepperProps): JSX.Element {
       }}
     >
       <NumberInputGroup class="nst-g">
-        <NumberInputDecrement class="nst-b" disabled={props.disabled || shown() === null || (!!props.floor && (shown() ?? 0) <= props.floor)} aria-label={`Fewer ${props.label} threads at once`}>
+        <NumberInputDecrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} disabled={props.disabled || shown() === null || (!!props.floor && (shown() ?? 0) <= props.floor)} aria-label={`Fewer ${props.label} threads at once`}>
           <Ic i="i-minus" class="ic s" />
         </NumberInputDecrement>
         <NumberInputControl class="num" aria-label={`${props.label}: threads at once`} placeholder={empty()} />
@@ -145,7 +145,7 @@ export function AtOnceStepper(props: AtOnceStepperProps): JSX.Element {
         <span class="nst-v" aria-hidden="true" data-empty={shown() === null ? "" : undefined}>
           {atRest()}
         </span>
-        <NumberInputIncrement class="nst-b" disabled={props.disabled || (shown() ?? 0) >= AT_ONCE_MOST} aria-label={`More ${props.label} threads at once`}>
+        <NumberInputIncrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} disabled={props.disabled || (shown() ?? 0) >= AT_ONCE_MOST} aria-label={`More ${props.label} threads at once`}>
           <Ic i="i-plus" class="ic s" />
         </NumberInputIncrement>
       </NumberInputGroup>

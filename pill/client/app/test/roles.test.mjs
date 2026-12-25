@@ -671,17 +671,48 @@ async function tapOn(app, sel) {
 
 /** A finger's 60 ms tap on `sel` on a phone too busy to hear the lift in time: the page hears it only once `stepped`
  *  (an expression) says the hold has repeated, stamped with when the finger really left. `how`: `touchCancel` is a
- *  swipe, whose scroll takes the finger over (`pointercancel`). */
-async function tapHeardLate(app, sel, stepped, how = "touchEnd") {
+ *  swipe, whose scroll takes the finger over (`pointercancel`). `meanwhile` runs before the page hears it, once a hold
+ *  that has reached its end repeats no more: ui-sdk's last repeat is 60 ms behind the step that got there, and would
+ *  step on from a number set before it. Waited for by the page's own clock, which fires that repeat first. */
+async function tapHeardLate(app, sel, stepped, how = "touchEnd", meanwhile) {
   const at = await pointOn(app, sel);
   const down = Date.now() / 1000;
   await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at], timestamp: down });
   await app.until(stepped, 20_000);
+  if (meanwhile) {
+    await app.run(`new Promise((r) => setTimeout(() => r(true), 200))`);
+    await meanwhile();
+  }
   await app.send("Input.dispatchTouchEvent", { type: how, touchPoints: [], timestamp: down + 0.06 });
 }
 
 /** A swipe that starts on `sel`, its `pointercancel` heard late. */
-const swipeHeardLate = (app, sel, stepped) => tapHeardLate(app, sel, stepped, "touchCancel");
+const swipeHeardLate = (app, sel, stepped, meanwhile) => tapHeardLate(app, sel, stepped, "touchCancel", meanwhile);
+
+/** A finger's press on `sel` the page makes itself, its events going through the button's own listeners as real ones do:
+ *  Chrome turns a real finger's move into a scroll, so it cannot be made to move and then lift, or to rest. `early` are
+ *  its moves heard at once; the rest is heard once `stepped`: its `late` moves, then `end`, `[type, at]`, after `rest`
+ *  ms more. A move is `[at, x]`: x px right of the button's middle, `at` ms after the press by the finger (none: as heard). */
+async function fingerOn(app, sel, { early = [], late = [], stepped, rest = 0, end }) {
+  await app.run(`${sel}.scrollIntoView({ block: 'center' })`);
+  await app.run(`(() => {
+    const b = ${sel}, r = b.getBoundingClientRect(), x0 = r.left + r.width / 2, y = r.top + r.height / 2;
+    let down = 0;
+    window.__finger = (type, at, x = 0) => {
+      const e = new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, view: window, pointerId: 71, pointerType: 'touch', isPrimary: true, button: type === 'pointermove' ? -1 : 0, clientX: x0 + x, clientY: y });
+      if (type === 'pointerdown') down = e.timeStamp;
+      else if (at != null) Object.defineProperty(e, 'timeStamp', { value: down + at });
+      // The release goes in beside the button, as − is off at the least and a button that is off hears nothing.
+      (type === 'pointerdown' ? b : b.parentElement).dispatchEvent(e);
+    };
+    window.__finger('pointerdown');
+    for (const [at, x] of ${J(early)}) window.__finger('pointermove', at, x);
+  })()`);
+  await app.until(stepped, 20_000);
+  await app.run(`(() => { for (const [at, x] of ${J(late)}) window.__finger('pointermove', at, x); })()`);
+  if (rest) await new Promise((r) => setTimeout(r, rest));
+  await app.run(`window.__finger(${J(end[0])}, ${J(end[1] ?? null)}, ${J([...early, ...late].at(-1)?.[1] ?? 0)})`);
+}
 
 /** A finger that starts on `sel` and really scrolls the page, heard late: its moves carry when it made them (from 16 ms
  *  after the press), but the `pointercancel` Chrome then makes itself is stamped as the scroll starts. */
@@ -748,6 +779,51 @@ test("Roles' + clicked with no pointer (detail 0) saves once; a role above 999 s
     await app.run(`(() => { const i = ${field}; i.focus(); i.value = '999'; i.dispatchEvent(new Event('input', { bubbles: true })); i.blur(); })()`);
     await kept(999, "a typed 999 from 1500");
     assert.deepEqual(await sent(), [999]);
+  } finally {
+    await app.close();
+  }
+});
+
+// What a finger did before a late release is in its moves (`StepPress`), which are followed from its press on: a swipe
+// heard in time but for its cancel, and a slide off the button, save nothing; a drift and then a rest is a hold. And a
+// limit set elsewhere while the finger is down is never written over by the number from before the press.
+test("Roles' − and + on a busy phone: a swipe whose cancel alone is late, a slide off, a drift then a hold, a limit set elsewhere mid-press", async (t) => {
+  const { app, tester, more, fewer, field, sent, kept } = await phoneRoles(t);
+  const from = async (n) => {
+    cmd(app.hub, "role.update", { role: tester.id, at_once: n });
+    await app.until(`${field}.value === '${n}' && ${fewer}.disabled === false`, 10_000);
+    await app.run(`window.__sent.length = 0`);
+  };
+  const untouched = async (n, what) => {
+    await app.until(`${field}.value === '${n}'`);
+    await kept(n, what);
+    assert.deepEqual(await sent(), [], what);
+  };
+  try {
+    step("a swipe of 14 and 18 px heard at once, still on −, its cancel heard past 400 ms: still 3, nothing sent");
+    await from(3);
+    await fingerOn(app, fewer, { early: [[null, 14], [null, 18]], stepped: `${field}.value === ''`, end: ["pointercancel", 700] });
+    await untouched(3, "a swipe whose cancel alone was late");
+
+    step("a finger that slides off − and lifts there, all heard late: still 3, nothing sent");
+    await fingerOn(app, fewer, { late: [[60, 60]], stepped: `${field}.value === ''`, end: ["pointerup", 90] });
+    await untouched(3, "a slide off −");
+
+    step("a finger that drifts 12 px on +, heard late, then rests over 1 s: a real hold, its last number saved once");
+    await from(2);
+    await fingerOn(app, more, { late: [[100, 12]], stepped: `Number(${field}.value) >= 4`, rest: 1200, end: ["pointercancel"] });
+    await app.until(`window.__sent.some(([n]) => n === 'role.update')`, 10_000);
+    const [held, ...again] = await sent();
+    assert.ok(held >= 4 && again.length === 0, `one role.update of 4 or more, not ${J([held, ...again])}`);
+    await kept(held, "a drift, then a hold");
+
+    step("− held from 3, the limit set to 9 elsewhere, then a late swipe's cancel: 9 stays, nothing sent");
+    await from(3);
+    await swipeHeardLate(app, fewer, `${field}.value === ''`, async () => {
+      cmd(app.hub, "role.update", { role: tester.id, at_once: 9 });
+      await app.until(`${field}.value === '9'`, 10_000);
+    });
+    await untouched(9, "a limit set elsewhere under a late swipe");
   } finally {
     await app.close();
   }

@@ -428,15 +428,42 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     step("At once on a busy phone: a tap whose lift is heard late is one step, a swipe heard late none, never down to 1");
     // ui-sdk steps again every 60 ms from 400 ms after the press until the page hears the release, which carries when
     // the finger really left (60 ms after the press here).
-    const heardLate = async (sel, stepped, how = "touchEnd") => {
+    // `meanwhile` runs before that, once a hold down to 1 repeats no more: ui-sdk's last repeat is 60 ms behind the step
+    // that got there, and would step on from a number set before it (the page's own clock fires that repeat first).
+    const heardLate = async (sel, stepped, how = "touchEnd", meanwhile) => {
       await app.run(`${sel}.scrollIntoView({ block: 'center' })`);
       const at = await app.run(`(() => { const r = ${sel}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, id: 1 }; })()`);
       const down = Date.now() / 1000;
       await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at], timestamp: down });
       await app.until(stepped, 20_000);
+      if (meanwhile) {
+        await app.run(`new Promise((r) => setTimeout(() => r(true), 200))`);
+        await meanwhile();
+      }
       await app.send("Input.dispatchTouchEvent", { type: how, touchPoints: [], timestamp: down + 0.06 });
     };
-    const swipedLate = (sel, stepped) => heardLate(sel, stepped, "touchCancel");
+    const swipedLate = (sel, stepped, meanwhile) => heardLate(sel, stepped, "touchCancel", meanwhile);
+    /** A finger's press the page makes itself, on the button's own listeners: Chrome turns a real finger's move into a
+     *  scroll, so it cannot be made to move and then lift. `early` moves are heard at once, `late` ones and `end` once
+     *  `stepped`; each `[at, x]`, x px right of the middle, `at` ms after the press by the finger (null: as heard). */
+    const fingerOn = async (sel, { early = [], late = [], stepped, end }) => {
+      await app.run(`${sel}.scrollIntoView({ block: 'center' })`);
+      await app.run(`(() => {
+        const b = ${sel}, r = b.getBoundingClientRect(), x0 = r.left + r.width / 2, y = r.top + r.height / 2;
+        let down = 0;
+        window.__finger = (type, at, x = 0) => {
+          const e = new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, view: window, pointerId: 71, pointerType: 'touch', isPrimary: true, button: type === 'pointermove' ? -1 : 0, clientX: x0 + x, clientY: y });
+          if (type === 'pointerdown') down = e.timeStamp;
+          else if (at != null) Object.defineProperty(e, 'timeStamp', { value: down + at });
+          // The release goes in beside the button, as − is off at the least and a button that is off hears nothing.
+          (type === 'pointerdown' ? b : b.parentElement).dispatchEvent(e);
+        };
+        window.__finger('pointerdown');
+        for (const [at, x] of ${J(early)}) window.__finger('pointermove', at, x);
+      })()`);
+      await app.until(stepped, 20_000);
+      await app.run(`(() => { for (const [at, x] of ${J(late)}) window.__finger('pointermove', at, x); window.__finger(${J(end[0])}, ${J(end[1] ?? null)}, ${J([...early, ...late].at(-1)?.[1] ?? 0)}); })()`);
+    };
     /** The place at `n`, set elsewhere, and nothing sent from here yet. */
     const placeAt = async (n) => {
       await app.run(`${aoIn}.blur()`);
@@ -461,6 +488,30 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
       await untouched("a late swipe from −", 3);
       await swipedLate(moreCap, `Number(${aoIn}.value) >= 5`);
       await untouched("a late swipe from +", 3);
+      // A swipe still on the button, only its cancel late; and a finger that slid off − and lifted there.
+      await fingerOn(fewerCap, { early: [[null, 14], [null, 18]], stepped: `${aoIn}.value === '1'`, end: ["pointercancel", 700] });
+      await untouched("a swipe whose cancel alone was late", 3);
+      await fingerOn(fewerCap, { late: [[60, 60]], stepped: `${aoIn}.value === '1'`, end: ["pointerup", 90] });
+      await untouched("a slide off −", 3);
+      // Set to 9 elsewhere while − is held from 3: a late swipe never puts the 3 back.
+      await swipedLate(fewerCap, `${aoIn}.value === '1'`, async () => {
+        ok(cmd(app.hub, "place.update", { place: studioPlace().id, at_once: 9 }));
+        await app.until(`${aoIn}.value === '9' && ${clientHolds(9)}`);
+      });
+      await untouched("set elsewhere under a late swipe", 9);
+      // A 4 sent and refused while − is held from it: a late swipe never sends that 4 again.
+      await placeAt(3);
+      await app.run(`void (window.__aoGate = new Promise((_, no) => (window.__aoRefuse = no)))`);
+      await tap(moreCap);
+      await app.until(`window.__aoSent.length === 1 && ${aoIn}.value === '4'`);
+      await swipedLate(fewerCap, `${aoIn}.value === '1'`, async () => {
+        await app.run(`(() => { window.__aoGate = null; window.__aoRefuse(new Error('refused by the test')); })()`);
+        await app.until(`${aoIn}.value === '3' && ${WHY_NOW} !== ''`);
+      });
+      await app.until(`${aoIn}.value === '3'`);
+      assert.ok(await steady(() => Number(studioPlace()?.at_once) === 3), `a refused step under a late swipe: ${J(studioPlace())}`);
+      assert.deepEqual((await app.run(`window.__aoSent`)).map((x) => x.at_once), [4], "a refused step was sent again");
+      await placeAt(3);
       // 7 typed and not left: a late tap steps from it; a late swipe leaves it typed, sent on leaving the field.
       await typeIn(7);
       await heardLate(moreCap, `Number(${aoIn}.value) >= 10`);

@@ -121,8 +121,8 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
   let keptOn: Event | undefined;
   /** The number the press under way began from was typed, and not yet sent. */
   let overTyped = false;
-  /** A − or + whose release was heard late: a tap is its first step alone. A swipe is none: the number from before it is
-   * shown again, and one typed there is sent on leaving the field, as if never stepped. */
+  /** A − or + whose release was heard late: a tap is its first step alone. A swipe or a slide off it is none: the number
+   * from before it is shown again, and one typed there is sent on leaving the field, as if never stepped. */
   const keepLate = ({ value, cancelled }: LateRelease) => {
     setShown(value);
     const pl = place();
@@ -270,7 +270,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
           {/* The Roles page's stepper: − and + step it, kept on release; typed, kept on leaving it or Enter. */}
           <NumberInput class="nst" value={shown()} min={1} max={999} onValueChange={changeCap} onValueCommit={setStep}>
             <NumberInputGroup class="nst-g">
-              <NumberInputDecrement class="nst-b" aria-label={`Fewer threads at once on ${props.name}`}>
+              <NumberInputDecrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} aria-label={`Fewer threads at once on ${props.name}`}>
                 <Ic i="i-minus" class="u-ic" />
               </NumberInputDecrement>
               <NumberInputControl
@@ -313,7 +313,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
               <span class="nst-v" aria-hidden="true">
                 {shown() === null ? "" : countText(shown()!)}
               </span>
-              <NumberInputIncrement class="nst-b" aria-label={`More threads at once on ${props.name}`}>
+              <NumberInputIncrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} aria-label={`More threads at once on ${props.name}`}>
                 <Ic i="i-plus" class="u-ic" />
               </NumberInputIncrement>
             </NumberInputGroup>
