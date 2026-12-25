@@ -21,6 +21,9 @@ use std::borrow::Cow;
 
 use serde_json::{json, Value};
 
+/// The name of Pill's own tool server, as every harness is given it: a
+/// `tool_run` on another server is that server's tool, never this one.
+pub const PILL_SERVER: &str = "pill";
 /// The hub's tool that runs another by name.
 pub const TOOL_RUN: &str = "tool_run";
 /// The hub's tool that finds the tools a thread is not listed.
@@ -145,8 +148,9 @@ pub fn served(name: &str) -> bool {
 }
 
 /// A tool's name as a model may send it, as the hub names it: trimmed, its
-/// `.`s as `_`, and a prefix of [`NAME_PREFIXES`] taken off while what is
-/// left is not `known` (at most a few times). A name `known` as sent is
+/// `.`s as `_`, and a prefix of [`NAME_PREFIXES`] taken off (with any space
+/// after it, `pill: wiki_read`) while what is left is not `known` (at most a
+/// few times). A name `known` as sent is
 /// never changed but for its `.`s.
 pub fn normalized_name(name: &str, known: &dyn Fn(&str) -> bool) -> String {
     let mut name = name.trim().to_owned();
@@ -155,12 +159,50 @@ pub fn normalized_name(name: &str, known: &dyn Fn(&str) -> bool) -> String {
         if known(&plain) {
             return plain;
         }
-        match NAME_PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix).filter(|rest| !rest.is_empty())) {
+        match NAME_PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix).map(str::trim_start).filter(|rest| !rest.is_empty())) {
             Some(rest) => name = rest.to_owned(),
             None => return plain,
         }
     }
     name.replace('.', "_")
+}
+
+/// The tool's name in a harness's title of a call: Antigravity says `Running
+/// <tool>`, `Calling <tool>`, and `Run <tool>` before a prefixed name alone
+/// (`Run mcp_pill_tool_run`; `Run tests` is a title). A space may follow the
+/// `pill:` of one (`Running pill: tool_run`). Any other, and one with more
+/// than a name after it, is as it came, trimmed.
+pub fn untitled(name: &str) -> &str {
+    let name = name.trim();
+    let prefixed = |rest: &str| rest.starts_with("mcp_") || NAME_PREFIXES.iter().any(|prefix| rest.starts_with(prefix));
+    ["Running ", "Calling ", "Run "]
+        .iter()
+        .find_map(|title| name.strip_prefix(title).filter(|rest| *title != "Run " || prefixed(rest)))
+        .filter(|rest| {
+            let tool = rest.strip_prefix("pill: ").unwrap_or(rest);
+            !tool.is_empty() && !tool.contains(char::is_whitespace)
+        })
+        .unwrap_or(name)
+}
+
+/// Whether `name` (as a model or harness sent it) is `tool_run`: by any
+/// spelling of it ([`RUN_NAMES`], prefixed or titled, [`untitled`]), as a
+/// subagent's step names it too (`pill: tool_run`). Never by what ends
+/// another title (`<words>: tool_run`). For a tool server's call, only
+/// [`PILL_SERVER`]'s is one: the caller checks the server.
+pub fn is_run(name: &str) -> bool {
+    RUN_NAMES.contains(&normalized_name(untitled(name), &served).as_str())
+}
+
+/// The hub's tool `name` (as a model or harness sent it) names, by its own
+/// name: its title and prefix aside ([`untitled`], [`normalized_name`]),
+/// [`TOOL_RUN`] for any spelling of that ([`is_run`]). None where it names no
+/// tool the hub serves: words, or another server's tool.
+pub fn served_name(name: &str) -> Option<String> {
+    if is_run(name) {
+        return Some(TOOL_RUN.to_owned());
+    }
+    Some(normalized_name(untitled(name), &served)).filter(|name| served(name))
 }
 
 /// The call shape `tool_run` takes, for `tool` (a placeholder when there is
@@ -417,6 +459,30 @@ mod tests {
 
     fn under(path: &[&'static str]) -> ArgsAt {
         ArgsAt::Under(path.to_vec())
+    }
+
+    /// `tool_run` by any spelling a harness gives it, its title and a space
+    /// after its server's name aside; never a title that ends as it does.
+    #[test]
+    fn tool_run_is_read_through_a_title_and_a_prefix() {
+        for name in ["tool_run", " call_tool ", "pill:tool_run", "pill: tool_run", "pill.tool_run", "mcp__pill__call_tool", "Running tool_run", "Calling mcp_pill_tool_run", "Run pill_tool_run", "Run pill: tool_run", "Running pill: call_tool"] {
+            assert!(is_run(name), "{name}");
+        }
+        for name in ["", "Run tool_run", "Agent: tool_run", "notes: tool_run", "slack: call_tool", "Running notes: tool_run", "notes: pill: tool_run", "mcp__slack__call_tool", "item_file", "Running tool_run\nnotes", "Running tool_run\tnotes", "Running pill: tool_run notes", "Running pill:  tool_run"] {
+            assert!(!is_run(name), "{name}");
+        }
+        assert_eq!(untitled("Running schedule"), "schedule");
+        assert_eq!(untitled("Running the migration"), "Running the migration");
+        assert_eq!(untitled("Run board_read"), "Run board_read");
+        for name in ["integration_exec", "Running integration_exec", "pill: integration_exec", "Run pill: integration_exec", "Run mcp_pill_integration_exec"] {
+            assert_eq!(served_name(name).as_deref(), Some("integration_exec"), "{name}");
+        }
+        assert_eq!(served_name("pill:call_tool").as_deref(), Some(TOOL_RUN));
+        for name in ["", "Running the migration", "notes: integration_exec", "slack: integration_exec", "mcp:gws:search", "pill:notes"] {
+            assert_eq!(served_name(name), None, "{name}");
+        }
+        assert_eq!(normalized_name("pill: wiki_read", &known), "wiki_read");
+        assert_eq!(normalized_name("pill: ", &known), "pill:", "nothing after the prefix: as it is");
     }
 
     #[test]

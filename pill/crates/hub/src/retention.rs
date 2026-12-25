@@ -246,9 +246,10 @@ impl Matcher {
     /// Whether an action with `tool_id`, given `input`, is a call of it.
     /// `input` as a node keeps it, its engine's envelope
     /// ([`call_envelope`]), is read for the call it carries; any other is
-    /// the call's own arguments. A node cuts a large envelope whole to words,
-    /// and keeps none for some steps: a step it names `server: tool` is then
-    /// told by that name.
+    /// the call's own arguments. A node keeps what names a large call and
+    /// cuts the rest, but one from before cut its envelope whole to words,
+    /// and none is kept for some steps: a step it names `server: tool` is
+    /// then told by that name.
     pub fn matches(&self, tool_id: &str, input: Option<&Value>) -> bool {
         let tool_id = tool_id.trim();
         if tool_id.starts_with("mcp:") || tool_id.starts_with("mcp__") {
@@ -269,18 +270,31 @@ impl Matcher {
             // name calls, else as a call's own arguments (which may have a
             // `kind` of their own).
             let Some(given) = envelope.input else {
-                return self.given_flat(envelope.name.trim(), None) || self.given_flat(tool_id, input);
+                return self.given_flat(envelope.name, None) || self.given_flat(tool_id, input);
             };
+            // Another server's `call_tool` is its own tool, whatever its
+            // name: only as the action names it.
+            if envelope.server.is_some_and(|server| server != pill_proto::tool_run::PILL_SERVER) {
+                return self.given(tool_id, given);
+            }
             // Through `tool_run`: the tool it ran, given what it ran it with.
             let run = pill_proto::tool_run::unwrap(envelope.name, given, &pill_proto::tool_run::served);
             if matches!(run.shape, pill_proto::tool_run::Shape::ToolRun { .. }) {
-                return run.tool != pill_proto::tool_run::TOOL_RUN && self.given(&run.tool, &run.arguments);
+                return self.ran(&run);
             }
             // As the action names it, or as its envelope does (a subagent's
             // step: its engine's name).
-            return self.given(tool_id, given) || (envelope.name != tool_id && self.given(envelope.name.trim(), given));
+            return self.given(tool_id, given) || (envelope.name != tool_id && self.given(envelope.name, given));
         }
         self.given_flat(tool_id, input)
+    }
+
+    /// Whether what a `tool_run` ran is a call of it: a tool of its servers
+    /// (`mcp:<server>:<tool>` or `mcp__<server>__<tool>`), else by what it
+    /// was given. Its arguments are its own, never read as an envelope, so
+    /// this goes no deeper than [`pill_proto::tool_run::unwrap`] did.
+    fn ran(&self, run: &pill_proto::tool_run::Unwrapped) -> bool {
+        server_called(&run.tool).is_some_and(|server| self.server(server)) || (run.tool != pill_proto::tool_run::TOOL_RUN && self.given(&run.tool, &run.arguments))
     }
 
     /// Whether a call of `tool_id` given its own arguments `args` is a
@@ -290,10 +304,11 @@ impl Matcher {
     }
 
     fn given_flat(&self, tool_id: &str, input: Option<&Value>) -> bool {
-        if let Some(rest) = tool_id.strip_prefix("mcp__") {
-            return rest.split_once("__").is_some_and(|(server, _)| self.server(server));
-        }
-        match tool_id {
+        // As the hub names it: a harness's title and Pill's prefix aside
+        // (`Running tool_run`, `mcp__pill__integration_exec`).
+        let tool_id = pill_proto::tool_run::untitled(tool_id);
+        let named = pill_proto::tool_run::normalized_name(tool_id, &pill_proto::tool_run::served);
+        match named.as_str() {
             "integration_exec" => input.is_some_and(|input| self.exec(&exec_args(input))),
             // A Code Mode call of any harness (Pi's `codemode`, OpenCode's
             // `execute`, Claude Code's `REPL`, Codex's `code_mode`, an
@@ -302,11 +317,10 @@ impl Matcher {
             _ if pill_proto::transcript::is_code_mode_call(tool_id, input) => {
                 input.and_then(pill_proto::transcript::code_mode_source).is_some_and(|code| self.code(code))
             }
-            _ if tool_id == pill_proto::tool_run::TOOL_RUN => input.is_some_and(|input| {
-                let run = pill_proto::tool_run::unwrap(pill_proto::tool_run::TOOL_RUN, input, &pill_proto::tool_run::served);
-                run.tool != pill_proto::tool_run::TOOL_RUN && self.matches(&run.tool, Some(&*run.arguments))
+            _ if pill_proto::tool_run::is_run(tool_id) => input.is_some_and(|input| {
+                self.ran(&pill_proto::tool_run::unwrap(pill_proto::tool_run::TOOL_RUN, input, &pill_proto::tool_run::served))
             }),
-            _ => false,
+            _ => tool_id.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")).is_some_and(|(server, _)| self.server(server)),
         }
     }
 
@@ -392,8 +406,9 @@ fn server_names(entry: &Entry, slug: Option<&str>, many: bool, key: Option<&str>
 
 /// A node's envelope of a call (`{kind: "mcp", server, tool, input}`,
 /// `{kind: "unknown", name, input}`), as its engine wrote it: the server
-/// (an MCP call's), the name it called (empty where an MCP call says none)
-/// and what it was given (none where that is no object: left out, or cut to
+/// (an MCP call's), the name it called (a harness's title of it aside,
+/// [`pill_proto::tool_run::untitled`]; empty where an MCP call says none) and
+/// what it was given (none where that is no object: left out, or cut to
 /// words).
 struct CallEnvelope<'a> {
     server: Option<&'a str>,
@@ -412,7 +427,17 @@ fn call_envelope(input: &Value) -> Option<CallEnvelope<'_>> {
         _ => return None,
     };
     let input = input.get("input").filter(|inner| inner.is_object());
-    Some(CallEnvelope { server, name, input })
+    Some(CallEnvelope { server, name: pill_proto::tool_run::untitled(name), input })
+}
+
+/// Whether `input`, a node's envelope of a call of Pill's, no longer says
+/// what it called: its name scrubbed, or a `tool_run` with no tool or
+/// arguments that read (a call written into its `name`, cut for its size).
+pub(crate) fn names_no_call(input: &Value) -> bool {
+    use pill_proto::tool_run::{is_run, served, unwrap, Shape, PILL_SERVER, TOOL_RUN};
+    let Some(envelope) = call_envelope(input).filter(|envelope| envelope.server.is_none_or(|server| server == PILL_SERVER)) else { return false };
+    envelope.name == pill_proto::REDACTED_RECORD_TEXT
+        || (is_run(envelope.name) && envelope.input.is_none_or(|given| matches!(unwrap(TOOL_RUN, given, &served).shape, Shape::Refused(_))))
 }
 
 /// What an `integration_exec` call was given: the run's own arguments,

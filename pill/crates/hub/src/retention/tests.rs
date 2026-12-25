@@ -692,6 +692,72 @@ fn a_step_named_by_its_server_is_matched_without_its_envelope() {
     assert!(!whole.matches("gws: search", Some(&github)), "its envelope says whose it is");
 }
 
+/// A subagent's step its node keeps as `unknown` is read by the name its
+/// envelope says, a harness's title and Pill's prefix aside: a run of the
+/// integration so named is matched as a plain one is. Another server's
+/// `call_tool` is no `tool_run`, whatever it was given.
+#[test]
+fn a_step_named_by_a_title_or_a_prefix_is_matched_by_the_call_it_carries() {
+    let gws = entry("gws", &[], bound());
+    let whole = Matcher::new(&gws, None, true, &Catalog::of([gws.clone()]));
+    let of = |integration: &str| json!({ "integration": integration, "args": ["x"] });
+    let ran = |integration: &str| json!({ "name": "integration_exec", "args": of(integration) });
+    let unknown = |name: &str, input: Value| json!({ "kind": "unknown", "name": name, "input": input });
+    for name in ["tool_run", "Running tool_run", "Calling mcp_pill_tool_run", "Run pill_call_tool", "pill:tool_run", "pill: tool_run", "mcp__pill__tool_run"] {
+        assert!(whole.matches("unknown", Some(&unknown(name, ran("gws")))), "{name}");
+        assert!(!whole.matches("unknown", Some(&unknown(name, ran("github")))), "{name}");
+    }
+    for name in ["integration_exec", "Running integration_exec", "Run mcp_pill_integration_exec", "mcp__pill__integration_exec", "pill.integration_exec"] {
+        assert!(whole.matches("unknown", Some(&unknown(name, of("gws")))), "{name}");
+        assert!(!whole.matches("unknown", Some(&unknown(name, of("github")))), "{name}");
+    }
+    assert!(whole.matches("unknown", Some(&unknown("Running mcp__gws__search", json!({ "q": "x" })))));
+    assert!(!whole.matches("unknown", Some(&unknown("notes: tool_run", ran("gws")))), "a title that ends as it does");
+    // A Code Mode step's own arguments, by an id of a node from before.
+    assert!(whole.matches("pill:tool_run", Some(&ran("gws"))));
+    // A server's own tool, run through `tool_run` by either of its names.
+    for (tool, taken) in [("mcp:gws:search", true), ("mcp__gws__search", true), ("mcp:github:search", false), ("mcp__github__search", false)] {
+        let run = json!({ "name": tool, "args": { "q": "x" } });
+        assert_eq!(whole.matches("unknown", Some(&unknown("tool_run", run.clone()))), taken, "{tool}");
+        assert_eq!(whole.matches("tool_run", Some(&run)), taken, "{tool}, its own arguments");
+    }
+    // What it ran was given is its own, never read as a call's envelope.
+    let filed = json!({ "name": "item_file", "args": { "kind": "mcp", "server": "gws", "tool": "search" } });
+    assert!(!whole.matches("tool_run", Some(&filed)) && !whole.matches("unknown", Some(&unknown("tool_run", filed))));
+    // Another server's tool of the same name.
+    let on = |server: &str| json!({ "kind": "mcp", "server": server, "tool": "call_tool", "input": ran("gws") });
+    assert!(whole.matches("pill: call_tool", Some(&on("pill"))));
+    assert!(!whole.matches("slack: call_tool", Some(&on("slack"))));
+    assert!(whole.matches("gws: call_tool", Some(&on("gws"))), "its own server's is still its own");
+}
+
+/// A call its node cut for its size keeps what names it
+/// (`pill_node::entries::clip_input`): the whole integration's purge and its
+/// profile's both find it, another profile's and another integration's never.
+#[test]
+fn a_call_cut_for_its_size_is_matched_by_the_names_it_keeps() {
+    let gws = entry("gws", &[], bound());
+    let catalog = Catalog::of([gws.clone()]);
+    let whole = Matcher::new(&gws, None, true, &catalog);
+    let (work, home) = (profile("work"), profile("home"));
+    let (work, home) = (Matcher::new(&gws, Some(&work), false, &catalog), Matcher::new(&gws, Some(&home), false, &catalog));
+    let given = |integration: &str| json!({ "integration": integration, "profile": "work", "args": "[\"files\",\"list\u{2026}", "\u{2026}": "12 more" });
+    let calls = |integration: &str| {
+        [
+            ("integration_exec", json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": given(integration) })),
+            ("pill: tool_run", json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "args": given(integration) } })),
+            ("unknown", json!({ "kind": "unknown", "name": "Running tool_run", "input": { "name": "integration_exec", "arguments": given(integration), "toolSummary": "Reading\u{2026}" } })),
+        ]
+    };
+    for (tool, call) in calls("gws") {
+        assert!(whole.matches(tool, Some(&call)) && work.matches(tool, Some(&call)), "{call}");
+        assert!(!home.matches(tool, Some(&call)), "{call}");
+    }
+    for (tool, call) in calls("github") {
+        assert!(!whole.matches(tool, Some(&call)) && !work.matches(tool, Some(&call)), "{call}");
+    }
+}
+
 fn job_owing(blobs: &[&str], files: &[&str]) -> RetentionJob {
     RetentionJob {
         id: "rtn_test".into(),

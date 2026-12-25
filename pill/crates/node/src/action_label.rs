@@ -1409,12 +1409,7 @@ fn unknown(name: &str, input: &Value, who: &dyn Senders) -> (Said, String) {
     // eager MCP tool `Run mcp_<server>_<tool>` (or a Pill tool by a
     // prefixed name, `Run pill_thread_create`). `Run` before anything else
     // (`Run tests`, `Run board_read`) is a title, never a tool's name.
-    let eager = |rest: &str| rest.starts_with("mcp_") || PILL_PREFIXES.iter().any(|prefix| rest.starts_with(prefix));
-    let bare = ["Running ", "Calling ", "Run "]
-        .iter()
-        .find_map(|prefix| name.strip_prefix(prefix).filter(|rest| *prefix != "Run " || eager(rest)))
-        .filter(|rest| !rest.is_empty() && !rest.contains(' '))
-        .unwrap_or(name);
+    let bare = pill_proto::tool_run::untitled(name);
     // A Code Mode script, by any harness's name for it: its id is its
     // tool's own name, so the node knows it for one by it. An `exec` is
     // one only with a script (Pill's own `exec` is a shell command).
@@ -1467,8 +1462,9 @@ fn unknown(name: &str, input: &Value, who: &dyn Senders) -> (Said, String) {
     if let Some(label) = hub_label(tool, args, who) {
         return (pill_labeled(tool, label).via(pill_integration(tool, args)), tool.to_owned());
     }
-    // A name that is words (a title), never an id for a client to match.
-    let tool_id = if bare.contains(char::is_whitespace) || bare.is_empty() { "unknown".to_owned() } else { bare.to_owned() };
+    // A name that is words (a title, with a space or none:
+    // `<word>:summarize`) is never an id for a client to match.
+    let tool_id = if pill_proto::transcript::is_tool_id(bare) { bare.to_owned() } else { "unknown".to_owned() };
     // What the model said the call is for, then the name in words.
     if let Some(intent) = ["toolSummary", "toolAction", "description"].iter().find_map(|key| input.get(*key).and_then(Value::as_str)).and_then(readable_intent) {
         let (active, done) = tensed(&intent).unwrap_or_else(|| (intent.clone(), intent.clone()));
@@ -1505,7 +1501,7 @@ fn pill_tool_name<'a>(name: &'a str, input: &Value, who: &dyn Senders) -> Option
     }
     let mut rest = name;
     for _ in 0..PILL_PREFIXES.len() {
-        rest = PILL_PREFIXES.iter().find_map(|prefix| rest.strip_prefix(prefix)).filter(|rest| !rest.is_empty())?;
+        rest = PILL_PREFIXES.iter().find_map(|prefix| rest.strip_prefix(prefix)).map(str::trim_start).filter(|rest| !rest.is_empty())?;
         if pill_proto::tool_run::served(rest) || hub_label(rest, input, who).is_some() {
             return Some(rest);
         }
@@ -4459,6 +4455,10 @@ mod tests {
     fn a_tool_id_is_never_words() {
         assert_eq!(says(json!({ "kind": "unknown", "name": "Running the migration" })).tool_id, "unknown");
         assert_eq!(says(json!({ "kind": "unknown", "name": "frobWidget" })).tool_id, "frobWidget");
+        // A title with no space is no id either.
+        for title in ["zephyrine_q3:summarize", "zephyrine_q3's", "Running zephyrine_q3:summarize"] {
+            assert_eq!(says(json!({ "kind": "unknown", "name": title })).tool_id, "unknown", "{title}");
+        }
     }
 
     /// A label of an integration's command: tidy, and nothing in it that a

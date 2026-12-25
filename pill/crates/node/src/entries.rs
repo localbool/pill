@@ -1044,8 +1044,16 @@ fn clip_text(mut text: String, most: usize) -> String {
     text
 }
 
+/// The most bytes, as JSON, of each word that names a call
+/// ([`clip_fields`]), but the `name` a `tool_run` was given: a call may be
+/// written into that whole.
+const CALL_NAME_BYTES: usize = 256;
+
 /// What a call was given, cut to [`TRACE_INPUT_BYTES`] as JSON: each long
-/// string cut, and past that the whole put in words, cut.
+/// string cut, and past that each field cut to its share, what names the
+/// call kept ([`clip_fields`]). So the hub still reads whose data a step
+/// holds, and deletes it when that integration is let go of (its
+/// `retention::Matcher`).
 fn clip_input(input: Value) -> Value {
     if input.to_string().len() <= TRACE_INPUT_BYTES {
         return input;
@@ -1059,11 +1067,134 @@ fn clip_input(input: Value) -> Value {
         }
     }
     let cut = cut(input);
-    let words = cut.to_string();
-    if words.len() <= TRACE_INPUT_BYTES {
+    if cut.to_string().len() <= TRACE_INPUT_BYTES {
         return cut;
     }
-    Value::String(format!("{}\u{2026}", clip_text(words, TRACE_INPUT_BYTES)))
+    if let Value::Object(call) = &cut {
+        let kept = Value::Object(clip_fields(call, TRACE_INPUT_BYTES, Level::Call));
+        if kept.to_string().len() <= TRACE_INPUT_BYTES {
+            return kept;
+        }
+    }
+    clip_words(&cut, TRACE_INPUT_BYTES)
+}
+
+/// The least [`clip_fields`] cuts an object to: its braces, and the count of
+/// what it left out.
+const FIELDS_BYTES: usize = 34;
+
+/// Which object of a call [`clip_fields`] cuts.
+#[derive(Clone, Copy)]
+enum Level {
+    /// The engine's call: `{kind, server, tool, input}`, `{kind, name,
+    /// input}`, or a kind of its own (`{kind: "todo", items}`).
+    Call,
+    /// What the tool was given: its own arguments, or, for a `tool_run` with
+    /// this many levels of it left to read (not 0), `{name, args}`.
+    Given { runs: usize },
+}
+
+/// `map`'s fields within `most` bytes as JSON (at least [`FIELDS_BYTES`]).
+/// What names the call is kept, each cut only past [`CALL_NAME_BYTES`]: its
+/// kind, and its server and tool or its name; under its `input`, an
+/// integration's id and profile; through `tool_run`, the tool it ran (up to
+/// half the room, where the call is written into it) and the same of that
+/// one's arguments. What carries those (`input`, a run's `args`) stays an
+/// object, with the room the other fields leave it, and never less than
+/// half. Every other field is kept whole where it fits its share, the
+/// smallest first, else put in words and cut; any with no room left is
+/// counted under `…`.
+fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) -> serde_json::Map<String, Value> {
+    use pill_proto::tool_run::{is_run, PILL_SERVER, RUN_DEPTH};
+    let said = |key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default();
+    // The key a `tool_run`'s arguments are read from: the other is no more
+    // than any other field.
+    let args = ["args", "arguments"].into_iter().find(|key| map.get(*key).is_some_and(|args| !args.is_null()));
+    // What names the call, what carries more of it, and the levels of
+    // `tool_run` left to read there.
+    let (names, carrier, runs): (&[&str], Option<&str>, usize) = match level {
+        Level::Call => match said("kind") {
+            // Another server's `call_tool` is its own tool.
+            "mcp" => (&["kind", "server", "tool"], Some("input"), if said("server") == PILL_SERVER && is_run(said("tool")) { RUN_DEPTH } else { 0 }),
+            "unknown" => (&["kind", "name"], Some("input"), if is_run(said("name")) { RUN_DEPTH } else { 0 }),
+            _ => (&["kind"], Some("input"), 0),
+        },
+        Level::Given { runs: 0 } => (&["integration", "profile"], None, 0),
+        // An integration's id beside `args` is no run's: only one in them is.
+        Level::Given { runs } => (&["name"], args, if is_run(said("name")) { runs - 1 } else { 0 }),
+    };
+    // A field as JSON: its key, `:`, its value and a `,`.
+    let size = |key: &str, value: &Value| Value::from(key).to_string().len() + value.to_string().len() + 2;
+    // The most its value may be for the field to be within `most`.
+    let within = |key: &str, most: usize| most.saturating_sub(Value::from(key).to_string().len() + 2);
+    let mut left = most.saturating_sub(FIELDS_BYTES);
+    let mut kept = serde_json::Map::new();
+    for key in names {
+        let Some(value) = map.get(*key).filter(|value| value.is_string()) else { continue };
+        let written = *key == "name" && matches!(level, Level::Given { .. }) && !is_run(said("name"));
+        let cap = if written { CALL_NAME_BYTES.max(within(key, left / 2)) } else { CALL_NAME_BYTES };
+        let value = if value.to_string().len() <= cap { value.clone() } else { clip_words(value, cap) };
+        // One there is no room for is cut as any other field is.
+        if size(key, &value) <= left {
+            left -= size(key, &value);
+            kept.insert((*key).to_owned(), value);
+        }
+    }
+    let carried = carrier.and_then(|key| Some((key, map.get(key)?.as_object()?)));
+    let is_carried = |key: &str| carried.is_some_and(|(carrier, _)| carrier == key);
+    let mut others: Vec<(usize, &String, &Value)> = map.iter().filter(|(key, _)| !kept.contains_key(*key) && !is_carried(key)).map(|(key, value)| (size(key, value), key, value)).collect();
+    if let Some((key, inner)) = carried {
+        let beside: usize = others.iter().map(|(size, ..)| size).sum();
+        let room = within(key, left.saturating_sub(beside).max(left / 2));
+        let whole = Value::Object(inner.clone());
+        let value = if whole.to_string().len() <= room { Some(whole) } else { (room >= FIELDS_BYTES).then(|| Value::Object(clip_fields(inner, room, Level::Given { runs }))) };
+        if let Some(value) = value {
+            left -= size(key, &value);
+            kept.insert(key.to_owned(), value);
+        }
+    }
+    others.sort_by_key(|(size, ..)| *size);
+    let count = others.len();
+    let mut out = 0;
+    for (at, (whole, key, value)) in others.into_iter().enumerate() {
+        let share = left / (count - at);
+        let value = if whole <= share { value.clone() } else { clip_words(value, within(key, share)) };
+        let size = size(key, &value);
+        if size > share {
+            out += 1;
+            continue;
+        }
+        left -= size;
+        kept.insert(key.clone(), value);
+    }
+    if out > 0 {
+        kept.insert("\u{2026}".to_owned(), Value::from(format!("{out} more")));
+    }
+    kept
+}
+
+/// `value` in words (a string's own, else its JSON), cut to at most `most`
+/// bytes as a JSON string, `…` where it stops. Too little room for any
+/// word leaves `…` alone.
+fn clip_words(value: &Value, most: usize) -> Value {
+    let words = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    // As JSON writes each character (`"` is two bytes, a control up to six).
+    let len = |c: char| match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    };
+    // Its quotes and the `…`.
+    let mut room = most.saturating_sub(2 + '\u{2026}'.len_utf8());
+    let mut end = 0;
+    for (at, c) in words.char_indices() {
+        if len(c) > room {
+            break;
+        }
+        room -= len(c);
+        end = at + c.len_utf8();
+    }
+    Value::String(format!("{}\u{2026}", &words[..end]))
 }
 
 /// Who a message is from. The merge knows the engine's ids only; the node
@@ -7556,6 +7687,86 @@ mod tests {
         let small = json!({ "kind": "exec", "command": "ls" });
         assert_eq!(clip_input(small.clone()), small);
         assert_eq!(clip_text("héllo".into(), 2), "h");
+    }
+
+    /// A call still too large once its long strings are cut keeps what names
+    /// it, so the hub can tell whose data it holds: only what it was given is
+    /// cut. Cut again, it is the same.
+    #[test]
+    fn a_large_call_input_cut_by_its_fields_still_names_its_call() {
+        let long = || json!(vec!["zephyrine \"rows\"\n".repeat(40); 40]);
+        let clipped = |call: Value| {
+            assert!(call.to_string().len() > TRACE_INPUT_BYTES);
+            let cut = clip_input(call.clone());
+            let size = cut.to_string().len();
+            assert!(size <= TRACE_INPUT_BYTES, "{size}: {cut}");
+            assert!(size > TRACE_INPUT_BYTES / 2, "as much as there is room for: {size}: {cut}");
+            assert_eq!(clip_input(cut.clone()), cut, "cut again: the same");
+            for key in ["kind", "server", "tool", "name"] {
+                assert_eq!(cut.get(key), call.get(key), "{key}: {cut}");
+            }
+            cut
+        };
+        // A run of an integration, by its own name and on Pill's server.
+        for named in [json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec" }), json!({ "kind": "unknown", "name": "mcp__pill__integration_exec" })] {
+            let mut call = named.clone();
+            call["input"] = json!({ "integration": "gws", "profile": "work", "timeout_ms": 9_000, "args": long() });
+            let cut = clipped(call);
+            let given = &cut["input"];
+            assert_eq!((&given["integration"], &given["profile"], &given["timeout_ms"]), (&json!("gws"), &json!("work"), &json!(9_000)), "{cut}");
+            assert!(given["args"].as_str().is_some_and(|args| args.starts_with("[\"zephyrine") && args.ends_with('\u{2026}')), "{cut}");
+        }
+        // Through `tool_run`, by any spelling of it, as deep as it is read.
+        let exec = || json!({ "integration": "gws", "profile": "work", "args": long() });
+        for (call, path) in [
+            (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "args": exec() } }), "/input/args"),
+            (json!({ "kind": "unknown", "name": "Running tool_run", "input": { "toolSummary": "Reading rows", "name": "integration_exec", "arguments": exec() } }), "/input/arguments"),
+            (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "pill:tool_run", "args": { "name": "integration_exec", "args": exec() } } }), "/input/args/args"),
+        ] {
+            let cut = clipped(call);
+            let given = cut.pointer(path).unwrap_or_else(|| panic!("{path}: {cut}"));
+            assert_eq!((&given["integration"], &given["profile"]), (&json!("gws"), &json!("work")), "{cut}");
+            let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);
+            assert_eq!((run.tool.as_ref(), &run.arguments["integration"]), ("integration_exec", &json!("gws")), "read as it was: {cut}");
+        }
+        // Another server's call is told by its server; its `call_tool` is no
+        // `tool_run`, so what it was given is cut as any other's.
+        let cut = clipped(json!({ "kind": "mcp", "server": "gws", "tool": "call_tool", "input": { "name": "search", "args": { "rows": long() } } }));
+        assert!(cut["input"]["args"].is_string(), "{cut}");
+        // Many other fields never crowd out what names the run.
+        let mut crowded = exec();
+        for n in 0..2_000 {
+            crowded[format!("field_{n:04}")] = json!("zephyrine");
+        }
+        let cut = clipped(json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": crowded }));
+        assert_eq!((&cut["input"]["integration"], &cut["input"]["profile"]), (&json!("gws"), &json!("work")), "{cut}");
+        assert!(cut["input"]["\u{2026}"].as_str().is_some_and(|more| more.ends_with(" more")), "it says it left some out: {cut}");
+        // As deep as `tool_run` is read, each level with ids and both keys of
+        // arguments beside what it ran: still an object, still named.
+        let long_id = "z".repeat(250);
+        let mut deep = json!({ "integration": "gws", "profile": "work", "args": long() });
+        for name in ["integration_exec", "tool_run", "pill: tool_run"] {
+            deep = json!({ "name": name, "integration": long_id, "profile": long_id, "notes": long(), "args": deep, "arguments": { "rows": long(), "integration": long_id } });
+        }
+        let cut = clipped(json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": deep }));
+        let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);
+        assert_eq!((run.tool.as_ref(), &run.arguments["integration"], &run.arguments["profile"]), ("integration_exec", &json!("gws"), &json!("work")), "{cut}");
+        // A call written into the name `tool_run` was given, up to 1 KiB.
+        for words in [20, 150, 700] {
+            let written = format!("integration_exec\", \"args\": {{\"integration\": \"gws\", \"profile\": \"work\", \"q\": \"{}\"}}", "x".repeat(words));
+            let cut = clipped(json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": written, "notes": long(), "rows": long() } }));
+            let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);
+            assert_eq!((run.tool.as_ref(), &run.arguments["integration"], &run.arguments["profile"]), ("integration_exec", &json!("gws"), &json!("work")), "{words}: {cut}");
+        }
+        // A field its kind of call is not named by is any other field.
+        let cut = clip_input(json!({ "kind": "mcp", "server": "gws", "tool": "search", "name": "n".repeat(900), "input": { "rows": long() } }));
+        assert!(cut["name"].as_str().is_some_and(|name| name.len() == 900), "{cut}");
+        // No call at all: put in words, cut.
+        let words = clip_input(json!(vec!["\u{1}\"é".repeat(300); 40]));
+        assert!(words.is_string() && words.to_string().len() <= TRACE_INPUT_BYTES, "{}", words.to_string().len());
+        // A name past its most is words: cut.
+        let titled = clip_input(json!({ "kind": "unknown", "name": "n".repeat(900), "input": { "rows": long() } }));
+        assert!(titled["name"].as_str().is_some_and(|name| name.len() <= CALL_NAME_BYTES && name.ends_with('\u{2026}')), "{titled}");
     }
 
     #[test]

@@ -914,6 +914,22 @@ impl RetentionScope {
             Some(own) => profile == own || (self.include_bare && profile.is_empty()),
         }
     }
+
+    /// Whether a subagent's or a Code Mode call's step of `tool`, given
+    /// `input`, is taken by the integration its node said it used, where
+    /// what it was given can't be read (a node from before cut a large call
+    /// whole to words, or kept none) or no longer says what it called
+    /// ([`crate::retention::names_no_call`]): only the whole integration's,
+    /// since that names no profile. A shell command that ran an
+    /// integration's own program, and asking for access to one (by any
+    /// spelling of it), are no call of it.
+    fn takes_unread(&self, tool: &str, input: Option<&serde_json::Value>, integration: Option<&str>) -> bool {
+        use pill_proto::tool_run::{normalized_name, served, untitled};
+        self.profile_id.is_none()
+            && input.is_none_or(|input| input.is_string() || crate::retention::names_no_call(input))
+            && !matches!(normalized_name(untitled(tool), &served).as_str(), "exec" | "integration_request_access")
+            && integration.is_some_and(|id| id.eq_ignore_ascii_case(&self.integration_id))
+    }
 }
 
 /// One redaction ([`Transcripts::redact_retention`]): what it matches,
@@ -1645,7 +1661,8 @@ fn words_window(reached: &RetentionThread, span: RetentionSpan) -> Option<(Milli
 /// pattern, a query, a command, a file's name said there unquoted all go).
 /// A subagent's start says `Agent`; one of a known kind says what was done
 /// (`Read a file`, `Searched the web`); any other its tool's id, where that
-/// is a bare identifier ([`identifier_tool`]), else `Action`.
+/// is a bare identifier ([`identifier_tool`]), else `Action`, as one whose id
+/// was a title ([`scrub_tool_id`]) says too.
 fn scrubbed_label(subagent: bool, category: Option<ActionCategory>, tool: &str) -> String {
     if subagent {
         return "Agent".to_owned();
@@ -1666,17 +1683,52 @@ fn scrubbed_label(subagent: bool, category: Option<ActionCategory>, tool: &str) 
         Some(ActionCategory::Integration) => "Used integration",
         Some(ActionCategory::Browser) => "Used browser",
         Some(ActionCategory::Agent) => "Ran subagent",
-        Some(ActionCategory::Other) | None => return identifier_tool(tool).unwrap_or("Action").to_owned(),
+        Some(ActionCategory::Other) | None => return identifier_tool(tool).filter(|id| *id != UNKNOWN_TOOL).unwrap_or("Action").to_owned(),
     };
     said.to_owned()
 }
 
-/// A tool's id where it is an identifier alone (`read_file`,
-/// `mcp:gws:send`): never words, a space or anything a model wrote.
+/// A tool's id where it is one ([`pill_proto::transcript::is_tool_id`]:
+/// `read_file`, `mcp:gws:send`): never words, a title without a space
+/// (`<word>:summarize`) or anything else a model wrote.
 fn identifier_tool(tool: &str) -> Option<&str> {
     let tool = tool.trim();
-    let identifier = !tool.is_empty() && tool.len() <= 128 && tool.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'));
-    identifier.then_some(tool)
+    pill_proto::transcript::is_tool_id(tool).then_some(tool)
+}
+
+/// The tool id of a call its node could name no tool for.
+const UNKNOWN_TOOL: &str = "unknown";
+
+/// The id an entry keeps of the tool it called, without a title's words: a
+/// node from before [`pill_proto::transcript::is_tool_id`] kept a title with
+/// no space in it (`<word>:summarize`) as one, and it says `unknown` as a
+/// title with spaces does. A title that names a tool the hub serves
+/// (`Running tool_run`, `pill: integration_exec`) says that tool. A server's
+/// tool ([`scrubbed_server_tool`]) keeps its server: another purge finds it
+/// by that. Whether it changed.
+fn scrub_tool_id(id: &mut String) -> bool {
+    if id.is_empty() || identifier_tool(id).is_some() {
+        return false;
+    }
+    let now = pill_proto::tool_run::served_name(id).or_else(|| scrubbed_server_tool(id)).unwrap_or_else(|| UNKNOWN_TOOL.to_owned());
+    let changed = now != *id;
+    *id = now;
+    changed
+}
+
+/// A tool server's tool (`mcp:<server>:<tool>`, `mcp__<server>__<tool>`)
+/// without a title's words: as it is where its tool is one word of at most
+/// 128 bytes, however its server spells it (`mcp:aws:logs/tail`), else its
+/// server's `unknown`. None where it names no server by an identifier.
+fn scrubbed_server_tool(id: &str) -> Option<String> {
+    let (start, between, rest) = match id.strip_prefix("mcp:") {
+        Some(rest) => ("mcp:", ":", rest),
+        None => ("mcp__", "__", id.strip_prefix("mcp__")?),
+    };
+    let (server, tool) = rest.split_once(between).unwrap_or((rest, ""));
+    let server = name_id(server).filter(|name| *name == server)?;
+    let one_word = !tool.is_empty() && tool.len() <= 128 && !tool.chars().any(|c| c.is_whitespace() || c.is_control());
+    Some(if one_word { id.to_owned() } else { format!("{start}{server}{between}{UNKNOWN_TOOL}") })
 }
 
 /// A subagent's run without its words: its task, and its latest call's
@@ -1722,10 +1774,10 @@ const ENVELOPE_KINDS: &[&str] = &["mcp", "unknown", "exec", "readFile", "writeFi
 /// stays, so a later purge of that integration still finds it. Whether it
 /// changed.
 fn scrub_action(detail: &mut ActionDetail, tool: &str) -> bool {
+    use pill_proto::tool_run::is_run;
     let mut changed = false;
     if let Some(input) = &mut detail.input {
-        let run = tool == pill_proto::tool_run::TOOL_RUN;
-        changed |= scrub_input(input, run);
+        changed |= scrub_input(input, is_run(tool));
     }
     if detail.output.as_deref().is_some_and(|output| output != REDACTED_RECORD_TEXT) {
         detail.output = Some(REDACTED_RECORD_TEXT.to_owned());
@@ -1744,14 +1796,17 @@ fn scrub_action(detail: &mut ActionDetail, tool: &str) -> bool {
             }
         }
         if let Some(input) = &mut item.input {
-            let run = item.tool.as_deref().is_some_and(is_tool_run);
+            let run = item.tool.as_deref().is_some_and(is_run);
             changed |= scrub_input(input, run);
         }
     }
     for call in &mut detail.code_mode_calls {
+        // Read before its id is scrubbed, which may take a title off it.
+        let run = is_run(&call.tool_id);
+        changed |= scrub_tool_id(&mut call.tool_id);
         changed |= scrub_step(&mut call.label, &mut call.path, call.category, &call.tool_id);
         if let Some(input) = &mut call.input {
-            changed |= scrub_input(input, is_tool_run(&call.tool_id));
+            changed |= scrub_input(input, run);
         }
         for said in [&mut call.output, &mut call.error] {
             if said.as_deref().is_some_and(|text| text != REDACTED_RECORD_TEXT) {
@@ -1777,34 +1832,17 @@ fn scrub_step(label: &mut String, path: &mut Option<String>, category: Option<Ac
     changed
 }
 
-/// Whether `name` (as a model or harness sent it) is `tool_run`: by any
-/// spelling of it, as a subagent's step names it (`pill: tool_run`), or as
-/// Antigravity titles a call of it (`Running tool_run`, `Calling …`, and `Run
-/// …` before a prefixed name alone: the node's `action_label` reads the
-/// same). Never by what ends another title (`<words>: tool_run`): what such
-/// a call was given is data, its `name` too.
-fn is_tool_run(name: &str) -> bool {
-    use pill_proto::tool_run::{normalized_name, served, NAME_PREFIXES, RUN_NAMES};
-    let name = name.trim();
-    let prefixed = |rest: &str| rest.starts_with("mcp_") || NAME_PREFIXES.iter().any(|prefix| rest.starts_with(prefix));
-    let name = ["Running ", "Calling ", "Run "]
-        .iter()
-        .find_map(|title| name.strip_prefix(title).filter(|rest| *title != "Run " || prefixed(rest)))
-        .filter(|rest| !rest.is_empty() && !rest.contains(' '))
-        .unwrap_or(name);
-    let name = name.strip_prefix("pill: ").unwrap_or(name);
-    RUN_NAMES.contains(&normalized_name(name, &served).as_str())
-}
-
 /// An action's input without its words. A node's call envelope (a string
 /// `kind` at its top) keeps what names the call ([`ENVELOPE_KEYS_KEPT`]
 /// where each is an identifier, and of an `unknown` one the name it
 /// called, [`kept_called_name`]) and what it carries (`input`) is
 /// scrubbed as a call's own; any other input is a call's own: its ids at
 /// its top kept ([`ACTION_IDS_KEPT`]), and through a `tool_run` (`run`, or
-/// an envelope naming it) the tool it ran and its run's ids under it.
-/// Whether it changed.
+/// an envelope naming it: a tool server's only where that is Pill's own,
+/// [`pill_proto::tool_run::PILL_SERVER`]) the tool it ran and its run's ids
+/// under it. Whether it changed.
 fn scrub_input(input: &mut serde_json::Value, run: bool) -> bool {
+    use pill_proto::tool_run::{is_run, served_name, PILL_SERVER};
     let map = match input {
         serde_json::Value::Object(map) => map,
         other => return scrub_value(other),
@@ -1816,21 +1854,25 @@ fn scrub_input(input: &mut serde_json::Value, run: bool) -> bool {
         "unknown" => map.get("name"),
         _ => None,
     };
-    let run = run || named.and_then(serde_json::Value::as_str).is_some_and(is_tool_run);
+    // Another server's `call_tool` is that server's: what it was given is
+    // data, its `name` too.
+    let pills = kind != "mcp" || map.get("server").and_then(serde_json::Value::as_str) == Some(PILL_SERVER);
+    let run = pills && (run || named.and_then(serde_json::Value::as_str).is_some_and(is_run));
     let mut changed = false;
     for (key, value) in map.iter_mut() {
         if let Some(name) = value.as_str().filter(|_| unknown && key == "name") {
-            let kept = kept_called_name(name).map(str::to_owned);
+            let kept = kept_called_name(name);
             changed |= keep_name(value, kept);
             continue;
         }
         if ENVELOPE_KEYS_KEPT.contains(&key.as_str()) && value.is_string() {
             // `kind` is one of [`ENVELOPE_KINDS`]; a `server` or `tool`
-            // that is no identifier is words, and goes, but a `tool_run`
-            // (`pill: tool_run`) still says so: scrubbed again, what it
-            // ran is read as it was the first time.
+            // that is no identifier is words, and goes, but one of Pill's
+            // own tools (`pill: tool_run`, `Running integration_exec`)
+            // still says so: scrubbed again, or matched by another purge,
+            // it is read as it was the first time.
             if key != "kind" && value.as_str().is_some_and(|text| text != REDACTED_RECORD_TEXT && identifier_tool(text) != Some(text)) {
-                let kept = value.as_str().filter(|text| key == "tool" && is_tool_run(text)).map(|_| pill_proto::tool_run::TOOL_RUN.to_owned());
+                let kept = value.as_str().filter(|_| key == "tool" && pills).and_then(served_name);
                 changed |= keep_name(value, kept);
             }
             continue;
@@ -1885,32 +1927,35 @@ fn keep_name(value: &mut serde_json::Value, kept: Option<String>) -> bool {
     true
 }
 
-/// What is kept of the name an `unknown` call was called by: `tool_run`
-/// for any spelling of it (`pill:tool_run`), so what it ran is still read
-/// as one when it is scrubbed again; a name alone ([`name_id`]); a
-/// subagent's spawn (`Agent: <its task>`), its [`SPAWN_NAMES`] word. None
+/// What is kept of the name an `unknown` call was called by: a name alone
+/// ([`name_id`]); the tool the hub serves by any spelling of it
+/// ([`pill_proto::tool_run::served_name`]: `pill:tool_run`, `Running
+/// integration_exec`), so it is still read as one when it is scrubbed again
+/// or matched by another purge; a subagent's spawn (`Agent: <its task>`), its [`SPAWN_NAMES`] word. None
 /// of any other: a harness may title a call in free text, so a word before
 /// a colon or a quote there (`<word>: summarize`, `<word>'s notes`) is as
 /// likely its data as its name.
-fn kept_called_name(text: &str) -> Option<&str> {
-    if is_tool_run(text) {
-        return Some(pill_proto::tool_run::TOOL_RUN);
+fn kept_called_name(text: &str) -> Option<String> {
+    if pill_proto::tool_run::is_run(text) {
+        return Some(pill_proto::tool_run::TOOL_RUN.to_owned());
     }
-    name_id(text).or_else(|| text.split_once(':').map(|(head, _)| head.trim()).filter(|head| SPAWN_NAMES.contains(head)))
+    let spawn = || text.split_once(':').map(|(head, _)| head.trim()).filter(|head| SPAWN_NAMES.contains(head));
+    name_id(text).map(str::to_owned).or_else(|| pill_proto::tool_run::served_name(text)).or_else(|| spawn().map(str::to_owned))
 }
 
 /// What is kept of the `name` a `tool_run` was given: `tool_run` for any
-/// spelling of it, as [`kept_called_name`]; a name alone; else a tool the
+/// spelling of it, as [`kept_called_name`]; a name alone, or under its server
+/// (`mcp:<server>:<tool>`, which that server's purge finds); else a tool the
 /// hub serves ([`pill_proto::tool_run::served`]), its prefix taken off
 /// (`pill:item_file`), or named before the first quote where the call was
 /// written into its name (`item_file", "args": {...}`), as
 /// [`pill_proto::tool_run::unwrap`] reads one. None of any other.
 fn kept_run_name(text: &str) -> Option<String> {
-    use pill_proto::tool_run::{normalized_name, served, TOOL_RUN};
-    if is_tool_run(text) {
+    use pill_proto::tool_run::{is_run, normalized_name, served, TOOL_RUN};
+    if is_run(text) {
         return Some(TOOL_RUN.to_owned());
     }
-    if let Some(name) = name_id(text) {
+    if let Some(name) = name_id(text).or_else(|| identifier_tool(text).filter(|id| id.starts_with("mcp:"))) {
         return Some(name.to_owned());
     }
     let head = match text.split_once(['"', '\'']) {
@@ -5972,11 +6017,12 @@ impl Writer {
             };
             let mut changed = false;
             for (seq, body) in pieces {
-                let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration, inner_tools, inner_calls, created_entities }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
+                let Ok(Body { entry: Some(EntryBody::Action { label, state, output, job, subagent, category, mut tool_id, visibility, integration, mut inner_tools, inner_calls, created_entities }), turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
+                let retitled = tool_id.iter_mut().chain(&mut inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
                 // A Code Mode call's steps say what its script touched (their
                 // labels and files): redacted with it. Which tools it called,
                 // and what it made, stay, as its own tool's name does.
-                if label != REDACTED_ACTION_LABEL || output.is_some() || !inner_calls.is_empty() {
+                if label != REDACTED_ACTION_LABEL || output.is_some() || !inner_calls.is_empty() || retitled {
                     let entry = Some(EntryBody::Action { label: REDACTED_ACTION_LABEL.to_owned(), state, output: None, job, subagent, category, tool_id, visibility, integration, inner_tools, inner_calls: Vec::new(), created_entities });
                     let body = serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &retract }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
                     self.conn.prepare_cached("UPDATE piece SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
@@ -6147,18 +6193,24 @@ impl Writer {
         let mut changed_actions: HashSet<(i64, String)> = HashSet::new();
         for (t, seq, block, body) in rows {
             let Ok(Body { mut entry, turn, retract }) = serde_json::from_str::<Body>(&body) else { continue };
-            let Some(EntryBody::Action { label, output, subagent, tool_id, category, inner_calls, .. }) = entry.as_mut() else { continue };
+            let Some(EntryBody::Action { label, output, subagent, tool_id, category, inner_tools, inner_calls, .. }) = entry.as_mut() else { continue };
+            // What it was given is read by the tool it was called by.
+            let called = tool_id.clone().unwrap_or_default();
+            // A tool's id that is a title's words says `unknown`: first, as
+            // the label is said from it.
+            let retitled = tool_id.iter_mut().chain(inner_tools).fold(false, |changed, id| scrub_tool_id(id) | changed);
             // The integration's own, redacted whole: its detail is gone.
             // One redacted before its steps were still has them: they are
             // scrubbed, and it still says it was redacted.
             let whole = label.as_str() == REDACTED_ACTION_LABEL && output.is_none();
-            if whole && inner_calls.is_empty() {
+            if whole && inner_calls.is_empty() && !retitled {
                 continue;
             }
             let key = if block != 0 { format!("x{block}") } else { format!("xs{seq}") };
             let tool = tool_id.clone().unwrap_or_default();
             let now = if whole { label.clone() } else { scrubbed_label(subagent.is_some(), *category, &tool) };
-            let label_changed = now != *label;
+            // Memory's entry of it says its label and its tool's id.
+            let label_changed = now != *label || retitled;
             let mut piece_changed = label_changed;
             if label_changed {
                 *label = now;
@@ -6170,6 +6222,7 @@ impl Writer {
                 piece_changed |= scrub_run(run);
             }
             for step in inner_calls.iter_mut() {
+                piece_changed |= scrub_tool_id(&mut step.tool_id);
                 piece_changed |= scrub_step(&mut step.label, &mut step.path, step.category, &step.tool_id);
             }
             if piece_changed {
@@ -6180,7 +6233,7 @@ impl Writer {
             let beside: Option<String> = self.conn.prepare_cached("SELECT body FROM detail WHERE t = ?1 AND seq = ?2")?.query_row(params![t, seq], |row| row.get(0)).optional()?;
             if let Some(beside) = beside {
                 if let Ok(Beside { detail: Some(mut detail), ask }) = serde_json::from_str::<Beside>(&beside) {
-                    if scrub_action(&mut detail, &tool) {
+                    if scrub_action(&mut detail, &called) {
                         let detail = Some(detail);
                         let body = serde_json::to_string(&BesideRef { detail: &detail, ask: &ask }).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
                         self.conn.prepare_cached("UPDATE detail SET body = ?1 WHERE t = ?2 AND seq = ?3")?.execute(params![body, t, seq])?;
@@ -6363,7 +6416,7 @@ impl Writer {
         if called(tool_id, None, at)? {
             return Ok(true);
         }
-        let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script_tool(tool_id) || tool_id == pill_proto::tool_run::TOOL_RUN;
+        let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script_tool(tool_id) || pill_proto::tool_run::is_run(tool_id);
         if !given {
             return Ok(!tool_id.is_empty() && (order.matcher)(tool_id, None));
         }
@@ -6380,13 +6433,13 @@ impl Writer {
             return Ok(true);
         }
         // A Code Mode run any step of which called it.
-        if detail.as_ref().is_some_and(|detail| detail.code_mode_calls.iter().any(|call| (order.matcher)(&call.tool_id, call.input.as_ref()))) {
+        if detail.as_ref().is_some_and(|detail| detail.code_mode_calls.iter().any(|call| (order.matcher)(&call.tool_id, call.input.as_ref()) || order.scope.takes_unread(&call.tool_id, call.input.as_ref(), call.integration.as_deref()))) {
             return Ok(true);
         }
         // A subagent any step of which called it.
         for item in detail.iter().flat_map(|detail| &detail.subagent_trace) {
             let tool = item.tool.as_deref().unwrap_or_default().trim();
-            if !tool.is_empty() && ((order.matcher)(tool, item.input.as_ref()) || called(tool, Some(item.at), item.at.max(at))?) {
+            if !tool.is_empty() && ((order.matcher)(tool, item.input.as_ref()) || order.scope.takes_unread(tool, item.input.as_ref(), item.integration.as_deref()) || called(tool, Some(item.at), item.at.max(at))?) {
                 return Ok(true);
             }
         }
@@ -14475,7 +14528,7 @@ mod tests {
             };
             assert!(scrub_action(&mut detail, "agent"));
             let trace = &detail.subagent_trace;
-            assert_eq!(trace.iter().map(|item| item.label.clone().unwrap()).collect::<Vec<_>>(), ["Updated task", "Searched files", "unknown"]);
+            assert_eq!(trace.iter().map(|item| item.label.clone().unwrap()).collect::<Vec<_>>(), ["Updated task", "Searched files", "Action"]);
             assert_eq!(trace[0].input, Some(j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "args": { "integration": "aws", "args": [r] } } })));
             assert_eq!(trace[1].input, Some(j!({ "kind": "search", "pattern": r })));
             assert_eq!(trace[2].input, Some(j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "item_file", "args": { "title": r } } })));
@@ -14581,6 +14634,14 @@ mod tests {
                 j!({ "kind": "mcp", "server": "slack", "tool": "zephyrine: tool_run", "input": given("zephyrine_channel") }),
                 j!({ "kind": "mcp", "server": "slack", "tool": r, "input": gone }),
             ));
+            // Another server's `call_tool` is no `tool_run`: a one-word `name`
+            // it was given is data.
+            for tool in ["call_tool", "tool_run"] {
+                cases.push((
+                    j!({ "kind": "mcp", "server": "slack", "tool": tool, "input": given("zephyrine_token") }),
+                    j!({ "kind": "mcp", "server": "slack", "tool": tool, "input": gone }),
+                ));
+            }
             cases.push((
                 j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "zephyrine_q3: tool_run", "args": { "name": "zephyrine_arg" } } }),
                 j!({ "kind": "unknown", "name": "tool_run", "input": gone }),
@@ -14642,6 +14703,216 @@ mod tests {
             let done = store.redact_retention(whole("aws")).await.unwrap();
             assert_eq!(done.blocks, 1, "its own purge finds it: {done:?}");
             assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A title with no space in it, kept as an action's tool id by a node
+        /// from before, goes with its words: from its id, its label, its Code
+        /// Mode steps and Memory. So it does from an action redacted whole. A
+        /// server's tool keeps its id, however it is spelled. Again, nothing.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_title_kept_as_a_tools_id_goes_with_its_words() {
+            use pill_proto::transcript::CodeModeStepSummary;
+            use pill_proto::wire::CodeModeCallDetail;
+            let dir = scratch("retention-title-id");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            store.taint(&thread, "gws", None, None, 1_000);
+            let title = "zephyrine_q3:summarize";
+            let mut code = EntryFrame { at: 2_200, ..called(&thread, 3, "codemode", "Ran code", serde_json::json!({ "kind": "unknown", "name": "codemode", "input": { "code": "x()" } }), "ok") };
+            if let Some(EntryBody::Action { inner_tools, inner_calls, .. }) = code.entry.as_mut() {
+                *inner_tools = vec![title.into(), "read".into()];
+                *inner_calls = vec![CodeModeStepSummary { id: "s1".into(), tool_id: title.into(), label: title.into(), ..Default::default() }];
+            }
+            code.detail = Some(ActionDetail { code_mode_calls: vec![CodeModeCallDetail { id: "s1".into(), tool_id: title.into(), label: title.into(), ..Default::default() }], ..code.detail.take().unwrap_or_default() });
+            let mut redacted = EntryFrame { at: 2_300, ..called(&thread, 4, title, REDACTED_ACTION_LABEL, serde_json::json!({}), "") };
+            if let Some(EntryBody::Action { output, .. }) = redacted.entry.as_mut() {
+                *output = None;
+            }
+            hand(
+                &store,
+                &node,
+                vec![
+                    EntryFrame { at: 2_000, ..called(&thread, 1, title, title, serde_json::json!({ "kind": "unknown", "name": title, "input": {} }), "zephyrine") },
+                    EntryFrame { at: 2_100, ..called(&thread, 2, "mcp:aws:logs/zephyr", "Used logs", serde_json::json!({}), "ok") },
+                    code,
+                    redacted,
+                ],
+            )
+            .await;
+            store.flush().await;
+            let remembered = || {
+                let conn = open_for_reading(&dir.join("transcripts.db")).unwrap();
+                conn.query_row("SELECT count(*) FROM said2 WHERE t = (SELECT id FROM thread WHERE thread = ?1) AND kind = 'action'", [thread.as_str()], |row| row.get::<_, i64>(0)).unwrap()
+            };
+            assert!(remembered() > 0, "Memory had them");
+            store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+            store.flush().await;
+            assert_eq!(remembered(), 0, "Memory forgets each");
+            let entries = || -> Vec<EntryBody> { store.read(&thread, 0, 50, false).unwrap().iter().filter_map(|p| p.entry.clone()).collect() };
+            assert!(!serde_json::to_string(&entries()).unwrap().contains("zephyrine"), "{:?}", entries());
+            let kept: Vec<Option<String>> = entries().iter().map(|entry| if let EntryBody::Action { tool_id, .. } = entry { tool_id.clone() } else { None }).collect();
+            assert_eq!(kept, [Some("unknown".into()), Some("mcp:aws:logs/zephyr".into()), Some("codemode".into()), Some("unknown".into())]);
+            assert_eq!(settled_labels(&store, &thread), ["Action", "Action", "codemode", REDACTED_ACTION_LABEL], "a title's says no more than that");
+            assert!(!serde_json::to_string(&store.action_detail(&thread, 3).unwrap()).unwrap().contains("zephyrine"));
+            let again = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+            assert_eq!((again.blocks, again.actions_scrubbed), (0, 0), "again: nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A tool's id keeps what another purge reads of it and none of a
+        /// title's words: a tool the hub serves by its own name, a server's
+        /// tool by one word however spelled, else its server alone.
+        #[test]
+        fn a_scrubbed_tools_id_keeps_its_server_and_no_words() {
+            let long = format!("mcp:gws:{}", "z".repeat(129));
+            for (id, kept) in [
+                ("read_file", "read_file"),
+                ("mcp:aws:logs/zephyr", "mcp:aws:logs/zephyr"),
+                ("mcp__aws__logs/zephyr", "mcp__aws__logs/zephyr"),
+                ("pill:tool_run", "pill:tool_run"),
+                ("pill: tool_run", "tool_run"),
+                ("pill:call_tool", "tool_run"),
+                ("Running tool_run", "tool_run"),
+                ("Running integration_exec", "integration_exec"),
+                ("mcp:gws:Read Q3 Payroll.pdf", "mcp:gws:unknown"),
+                ("mcp__gws__Read Q3 Payroll.pdf", "mcp__gws__unknown"),
+                ("mcp:gws:Q3\tPayroll", "mcp:gws:unknown"),
+                (long.as_str(), "mcp:gws:unknown"),
+                ("mcp:gws:", "mcp:gws:unknown"),
+                ("mcp:zephyrine secrets", "unknown"),
+                ("mcp:zephyrine secrets:read", "unknown"),
+                ("mcp__zephyrine secrets__read", "unknown"),
+                ("mcp:", "unknown"),
+                ("zephyrine:notes", "unknown"),
+            ] {
+                let mut now = id.to_owned();
+                assert_eq!((scrub_tool_id(&mut now), now.as_str()), (id != kept, kept), "{id}");
+                assert!(!scrub_tool_id(&mut now), "again: nothing: {id}");
+            }
+        }
+
+        /// What names a call of another integration's is still read after a
+        /// scrub, by whatever spelling a harness or a node from before gave
+        /// it: a Code Mode step's raw `tool_run` arguments, an `unknown`
+        /// step's title, an MCP call's prefixed tool, a server's tool run
+        /// through `tool_run`.
+        #[test]
+        fn a_scrubbed_call_is_still_found_by_its_own_integrations_purge() {
+            use pill_proto::wire::CodeModeCallDetail;
+            use serde_json::json as j;
+            let matcher = whole("aws").matcher;
+            let exec = || j!({ "integration": "aws", "profile": "work", "args": ["zephyrine"] });
+            let ran = || j!({ "name": "integration_exec", "args": exec() });
+            let mut calls = Vec::new();
+            for id in ["tool_run", "pill:tool_run", "pill: tool_run", "pill:call_tool", "Running tool_run", "Run pill: tool_run"] {
+                calls.push((id, ran()));
+            }
+            for id in ["integration_exec", "Running integration_exec", "pill: integration_exec"] {
+                calls.push((id, exec()));
+            }
+            for name in ["Running integration_exec", "pill: integration_exec", "pill:integration_exec", "Run mcp_pill_integration_exec", "Running pill: integration_exec"] {
+                calls.push(("unknown", j!({ "kind": "unknown", "name": name, "input": exec() })));
+                calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": name, "input": exec() })));
+            }
+            calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "mcp:aws:logs", "args": { "q": "zephyrine" } } })));
+            for (id, input) in calls {
+                assert!(matcher(id, Some(&input)), "before: {id}: {input}");
+                let call = CodeModeCallDetail { id: "s1".into(), tool_id: id.into(), label: "zephyrine".into(), input: Some(input.clone()), ..Default::default() };
+                let mut detail = ActionDetail { code_mode_calls: vec![call], ..ActionDetail::default() };
+                assert!(scrub_action(&mut detail, "codemode"));
+                assert!(!scrub_action(&mut detail, "codemode"), "again: nothing: {id}: {input}");
+                let now = &detail.code_mode_calls[0];
+                assert!(matcher(&now.tool_id, now.input.as_ref()), "after: {id}: {now:?}");
+                assert!(!serde_json::to_string(&detail).unwrap().contains("zephyrine"), "{detail:?}");
+                // An action's own, whose tool is read as it was called.
+                let mut own = ActionDetail { input: Some(input), ..ActionDetail::default() };
+                assert!(scrub_action(&mut own, id));
+                assert!(matcher(&now.tool_id, own.input.as_ref()), "an action's: {id}: {own:?}");
+            }
+        }
+
+        /// A step a node from before cut whole to words, or kept nothing of,
+        /// is found by the integration kept beside it when the whole
+        /// integration is let go of; never by another's, nor by one
+        /// profile's (it names none), nor where what it was given can still
+        /// be read, nor a shell command that ran its program.
+        #[test]
+        fn a_step_with_nothing_to_read_is_taken_by_the_integration_beside_it() {
+            let whole = RetentionScope { integration_id: "gws".into(), profile_id: None, include_bare: true };
+            let one = RetentionScope { profile_id: Some("ipr_work".into()), ..whole.clone() };
+            let words = serde_json::json!("{\"kind\":\"mcp\",\"server\":\"pill\"\u{2026}");
+            let scrubbed = serde_json::json!(REDACTED_RECORD_TEXT);
+            for input in [None, Some(&words), Some(&scrubbed)] {
+                for tool in ["integration_exec", "pill: tool_run", "unknown"] {
+                    assert!(whole.takes_unread(tool, input, Some("gws")), "{tool}: {input:?}");
+                    assert!(!whole.takes_unread(tool, input, Some("github")) && !whole.takes_unread(tool, input, None), "{tool}: {input:?}");
+                    assert!(!one.takes_unread(tool, input, Some("gws")), "{tool}: {input:?}");
+                }
+                for tool in ["exec", "integration_request_access", "pill: integration_request_access", "pill:integration_request_access", "mcp__pill__integration_request_access", "Running integration_request_access"] {
+                    assert!(!whole.takes_unread(tool, input, Some("gws")), "{tool}: {input:?}");
+                }
+            }
+            // An envelope that no longer says what it called.
+            let run = |given: serde_json::Value| serde_json::json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": given });
+            let cut = run(serde_json::json!({ "name": "integration_exec\", \"args\": {\"integration\": \"g\u{2026}" }));
+            let nameless = serde_json::json!({ "kind": "unknown", "name": REDACTED_RECORD_TEXT, "input": {} });
+            for input in [&cut, &nameless] {
+                assert!(whole.takes_unread("pill: tool_run", Some(input), Some("gws")), "{input}");
+                assert!(!whole.takes_unread("pill: tool_run", Some(input), Some("github")) && !one.takes_unread("pill: tool_run", Some(input), Some("gws")), "{input}");
+            }
+            let read = run(serde_json::json!({ "name": "integration_request_access", "args": { "integration": "gws" } }));
+            let theirs = serde_json::json!({ "kind": "mcp", "server": "slack", "tool": "call_tool", "input": {} });
+            assert!(!whole.takes_unread("pill: tool_run", Some(&read), Some("gws")) && !whole.takes_unread("slack: call_tool", Some(&theirs), Some("gws")));
+            assert!(!whole.takes_unread("pill: tool_run", Some(&serde_json::json!({ "kind": "mcp" })), Some("gws")), "read, it says for itself");
+        }
+
+        /// So a purge redacts whole a subagent's and a Code Mode call so kept.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_purge_takes_a_call_whose_cut_step_names_its_integration() {
+            use pill_proto::wire::CodeModeCallDetail;
+            let dir = scratch("retention-cut-steps");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let cut = || Some(serde_json::json!("{\"kind\":\"mcp\",\"server\":\"pill\",\"tool\":\"tool_run\"\u{2026}"));
+            let traced = |integration: &str| SubagentTraceItem {
+                subagent_id: None,
+                at: 2_000,
+                kind: SubagentTraceKind::ToolCall,
+                call_id: Some("c".into()),
+                label: Some("Listed files".into()),
+                tool: Some("pill: tool_run".into()),
+                text: None,
+                input: cut(),
+                is_error: false,
+                status: None,
+                category: None,
+                visibility: None,
+                integration: Some(integration.into()),
+            };
+            let agent = |seq: u64, integration: &str| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "agent", "Agent: look", serde_json::json!({ "kind": "unknown", "name": "Agent: look", "input": {} }), "found") };
+                if let Some(EntryBody::Action { subagent, .. }) = frame.entry.as_mut() {
+                    *subagent = Some(pill_proto::transcript::SubagentRun { task: "look".into(), ..Default::default() });
+                }
+                frame.detail = Some(ActionDetail { subagent_trace: vec![traced(integration)], ..frame.detail.take().unwrap_or_default() });
+                frame
+            };
+            let mut code = EntryFrame { at: 2_000, ..called(&thread, 3, "codemode", "Ran code", serde_json::json!({ "kind": "unknown", "name": "codemode", "input": { "code": "x()" } }), "ok") };
+            code.detail = Some(ActionDetail {
+                code_mode_calls: vec![CodeModeCallDetail { id: "s1".into(), tool_id: "integration_exec".into(), label: "Listed files".into(), input: cut(), integration: Some("gws".into()), ..Default::default() }],
+                ..code.detail.take().unwrap_or_default()
+            });
+            hand(&store, &node, vec![agent(1, "gws"), agent(2, "github"), code]).await;
+            store.flush().await;
+            let done = store.redact_retention(whole("gws")).await.unwrap();
+            assert_eq!(done.blocks, 2, "{done:?}");
+            assert!(store.action_detail(&thread, 1).unwrap().is_none() && store.action_detail(&thread, 3).unwrap().is_none());
+            assert!(store.action_detail(&thread, 2).unwrap().is_some(), "another integration's stays");
             let _ = std::fs::remove_dir_all(&dir);
         }
 

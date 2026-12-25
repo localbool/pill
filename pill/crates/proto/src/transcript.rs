@@ -359,16 +359,32 @@ pub fn code_mode_source(input: &serde_json::Value) -> Option<&str> {
 
 /// A tool a Code Mode script called, by its canonical name: the prefixes
 /// harnesses put on Pill's own tools (`mcp__pill__`, `mcp:pill:`,
-/// `tools.pill.`, `pill__`, `pill.`) taken off, so `mcp__pill__item_file`
-/// and `tools.pill.item_file` are both `item_file`.
+/// `tools.pill.`, `pill__`, `pill.`, `pill:`) taken off, so
+/// `mcp__pill__item_file` and `tools.pill.item_file` are both `item_file`.
 pub fn normalize_inner_tool_id(name: &str) -> String {
     let name = name.trim();
-    for prefix in ["mcp__pill__", "mcp:pill:", "tools.pill.", "pill__", "pill."] {
-        if let Some(rest) = name.strip_prefix(prefix).filter(|rest| !rest.is_empty()) {
+    for prefix in ["mcp__pill__", "mcp:pill:", "tools.pill.", "pill__", "pill.", "pill:"] {
+        if let Some(rest) = name.strip_prefix(prefix).map(str::trim_start).filter(|rest| !rest.is_empty()) {
             return rest.to_owned();
         }
     }
     name.to_owned()
+}
+
+/// Whether `id` is a tool's id, never words a model or harness wrote for a
+/// title: a name alone (letters, digits, `_`, `-`, `.`, at most 128 of them),
+/// one under its server (`mcp:<server>:<tool>`), or a tool the hub serves by
+/// its server's name (`pill:item_file`). A title with no space in it
+/// (`<word>:summarize`, `<word>'s`) is none.
+pub fn is_tool_id(id: &str) -> bool {
+    let name = |id: &str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if id.len() > 128 {
+        return false;
+    }
+    if let Some(rest) = id.strip_prefix("mcp:") {
+        return rest.split_once(':').is_some_and(|(server, tool)| name(server) && name(tool));
+    }
+    name(id) || id.strip_prefix("pill:").is_some_and(crate::tool_run::served)
 }
 
 /// The kinds of transcript entry.
@@ -745,11 +761,25 @@ mod tests {
     /// Pill's own tools read by one name however a harness prefixed them.
     #[test]
     fn an_inner_tools_prefixes_are_taken_off() {
-        for name in ["item_file", "pill.item_file", "pill__item_file", "mcp__pill__item_file", "mcp:pill:item_file", "tools.pill.item_file", " item_file "] {
+        for name in ["item_file", "pill.item_file", "pill__item_file", "mcp__pill__item_file", "mcp:pill:item_file", "tools.pill.item_file", "pill:item_file", "pill: item_file", " item_file "] {
             assert_eq!(normalize_inner_tool_id(name), "item_file", "{name}");
         }
         assert_eq!(normalize_inner_tool_id("mcp__github__search"), "mcp__github__search", "another server's stays its own");
         assert_eq!(normalize_inner_tool_id("pill."), "pill.", "nothing after the prefix: as it is");
+        assert_eq!(normalize_inner_tool_id("notes:item_file"), "notes:item_file");
+    }
+
+    /// A tool's id is a name, alone or under its server; a title is none,
+    /// whether or not it has a space.
+    #[test]
+    fn a_title_is_no_tool_id() {
+        for id in ["read_file", "web.run", "mcp__github__search", "mcp:github:search", "mcp:gws-work:files.list", "pill:item_file"] {
+            assert!(is_tool_id(id), "{id}");
+        }
+        let long = "a".repeat(129);
+        for id in ["", "zephyrine_q3:summarize", "zephyrine's", "zephyrine/q3", "pill:zephyrine_q3", "mcp:zephyrine", "mcp::search", "mcp:a:b:c", "two words", long.as_str()] {
+            assert!(!is_tool_id(id), "{id}");
+        }
     }
 
     /// The new fields of an action are additive: an older entry reads with

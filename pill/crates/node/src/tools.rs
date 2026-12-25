@@ -108,7 +108,7 @@ use crate::store::Store;
 pub mod http;
 
 /// The name every harness knows the node's tool server by.
-pub const SERVER: &str = "pill";
+pub const SERVER: &str = pill_proto::tool_run::PILL_SERVER;
 /// Where the relay finds the node, and the key it shows.
 const ADDRESS_VAR: &str = "PILL_TOOLS_AT";
 const KEY_VAR: &str = "PILL_TOOLS_KEY";
