@@ -164,9 +164,24 @@ describe("at a desk", () => {
     assert.equal(await desk.run(`(() => { const b = document.querySelector('.dlv-bar [aria-label="More"]'); if (!b) return false; b.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" })); b.click(); return true; })()`), true);
     await sleep(150);
     const items = await desk.run(`[...document.querySelectorAll(".dlv-menu .mi")].map((m) => m.textContent.trim())`);
-    assert.ok(items.length > 0, "More is open");
-    for (const gone of ["Download", "Upload revised file", "Open in appdrop", "Open in AppDrop"]) assert.ok(!items.includes(gone), `${gone} in ${items}`);
+    assert.ok(items.includes("Copy link"), `More is open: ${items}`);
+    for (const gone of ["Download", "Upload revised file", "Open in appdrop", "Open in AppDrop", "Dim paper"]) assert.ok(!items.includes(gone), `${gone} in ${items}`);
+    assert.equal(await desk.run(`document.querySelectorAll('.dlv-menu [role="separator"]').length`), 0, "one group of rows, so no rule beside it");
     await desk.run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  });
+
+  test("with nothing to put in More there is no More, dark or light, Expanded or beside a thread", async () => {
+    const more = `!!document.querySelector('.dlv-bar [aria-label="More"]')`;
+    for (const mode of ["ink", "paper"]) {
+      for (const surface of ["fullpage", "panel"]) {
+        await desk.open(lab.base, { surface, state: "ios", mode });
+        assert.equal(await desk.run(more), true, `${surface} ${mode}: More, for its Copy link`);
+        const drew = await desk.open(lab.base, { surface, state: "ios", mode, menu: "empty" });
+        assert.ok(drew.card, `${surface} ${mode}`);
+        assert.equal(await desk.run(`!!document.querySelector(".dlv-bar")`), true, `${surface} ${mode}: the bar stays`);
+        assert.equal(await desk.run(more), false, `${surface} ${mode}: no More with nothing in it`);
+      }
+    }
   });
 
   test("a snapshot whose link is a manage link draws no card, and no manage link reaches the page", async () => {

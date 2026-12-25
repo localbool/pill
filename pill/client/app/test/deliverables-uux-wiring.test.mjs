@@ -881,7 +881,8 @@ describe("Step 4 fix round", () => {
     assert.match(fx, /\.fx-split \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\);\s*grid-auto-rows: minmax\(0, 1fr\);/);
     // Under 880px of surface: Show beside the thread moves to More, Notes keeps its count (5.6).
     assert.match(surf, /props\.canShowBeside && !narrow\(\)\}>/);
-    assert.match(surf, /<Show when=\{narrow\(\) && chrome\(\)\.right\.includes\("placement"\)/);
+    assert.match(surf, /const offersBesideRow = \(\) => narrow\(\) && chrome\(\)\.right\.includes\("placement"\) && !!props\.onPlacementChange && !!props\.canShowBeside;/);
+    assert.match(surf, /<Show when=\{offersBesideRow\(\)\}>\s*<MenuItem class="mi" value="panel"/);
   });
 
   test("#12964: a file beside the thread keeps the pane's gutter floor, never 0px", () => {

@@ -424,8 +424,10 @@ describe("the More menu of a file the hub keeps no deliverable of", () => {
     const kept = new RegExp(/const HUB_DELIVERABLE = \/(.*)\/;/.exec(surface)[1]);
     assert.ok(kept.test("del_01MAKTN084PK6G8588TDZRCGWG"));
     for (const id of ["file:nod_01MAKTN084PK6G8588TDZRCGWG:/srv/index.html", "file::out/index.html", "page:pag_01MAKTN084PK6G8588TDZRCGWG", "att:att_01MAKTN084PK6G8588TDZRCGWG", "local:index.html"]) assert.ok(!kept.test(id), id);
-    assert.match(surface, /<Show when=\{HUB_DELIVERABLE\.test\(props\.deliverable\.id\) && popoutMenu\.offers\(/);
-    assert.match(surface, /<Show when=\{props\.theme === "dark" && adapter\(\)\.kind !== "html"\}>\s*<MenuCheckboxItem class="mi" value="dim"/);
+    assert.match(surface, /const offersPopoutRow = \(\) => HUB_DELIVERABLE\.test\(props\.deliverable\.id\) && popoutMenu\.offers\(/);
+    assert.match(surface, /<Show when=\{offersPopoutRow\(\)\}>\s*<MenuItem class="mi" value="popout"/);
+    assert.match(surface, /const offersDim = \(\) => props\.theme === "dark" && adapter\(\)\.kind !== "html";/);
+    assert.match(surface, /<Show when=\{offersDim\(\)\}>\s*<MenuCheckboxItem class="mi" value="dim"/);
   });
 });
 

@@ -1789,6 +1789,35 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const offersStartThread = () => !offersThread() && !props.foot && (props.standalone || !targetThread()) && !!props.onStartThread && !props.deliverable.archived && context() !== "ask" && !inNoticeHead();
   /** Compare is offered: the file has something to compare, and a host that can show it. */
   const offersCompare = () => !!(props.canCompare || props.compare) && !!props.onPlacementChange;
+  /** Dim paper in More: a web page (and a release's card) keeps its own ground, so nothing in its view dims. */
+  const offersDim = () => props.theme === "dark" && adapter().kind !== "html";
+  /** Show beside in More: where the bar is too narrow for its icon. */
+  const offersBesideRow = () => narrow() && chrome().right.includes("placement") && !!props.onPlacementChange && !!props.canShowBeside;
+  /**
+   * Open in new window (Wave N3): never on a phone, nor in its own pop-out, nor for a file the hub keeps no deliverable
+   * of (a machine's file, an old page): a window has only the id to open it by.
+   */
+  const offersPopoutRow = () => HUB_DELIVERABLE.test(props.deliverable.id) && popoutMenu.offers(`deliverable:${props.deliverable.id}`);
+  const offersPinRow = () => !!props.sidebarPin && !!props.onToggleSidebarPin;
+  const sidebarRows = () => (props.onSidebarAction ? (props.sidebarActions ?? []) : []);
+  const offersCopyPath = () => !!props.onCopyPath && context() === "files";
+  // More's three groups, each the very conditions its rows are drawn by: a rule stands only between two that have rows,
+  // and with none at all there is no More (a row added to the menu is added here too).
+  const moreHasKind = () => adapterMenu().length > 0;
+  const moreHasFile = () =>
+    offersDim() ||
+    (props.placement === "mobile" && offersCompare()) ||
+    offersBesideRow() ||
+    canFind() ||
+    offersFiles() ||
+    offersThread() ||
+    offersStartThread() ||
+    offersPopoutRow() ||
+    offersUpload() ||
+    offersPinRow() ||
+    sidebarRows().length > 0;
+  const moreHasOut = () => offersCopyPath() || !!props.onCopyLink || offersDownload() || !!props.onReveal || !!props.onOpenDefault || !!provider();
+  const offersMore = () => chrome().right.includes("overflow") && (moreHasKind() || moreHasFile() || moreHasOut());
 
   // The bar's revision switcher (Version history): `Rev N ▾` opens every revision, the one in view checked, with a
   // way back to the latest from an older one and Compare at its foot. Its one list: More keeps none.
@@ -2557,7 +2586,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   <Ic i="i-beside" />
                 </button>
               </Show>
-              <Show when={chrome().right.includes("overflow")}>
+              <Show when={offersMore()}>
                 <Menu onAction={(v: string) => onMenu(v)}>
                   <MenuTrigger class="dlv-icon-btn" aria-label="More" title="More">
                     <Ic i="i-more" />
@@ -2570,11 +2599,10 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                         </MenuItem>
                       )}
                     </For>
-                    <Show when={adapterMenu().length > 0}>
+                    <Show when={moreHasKind() && moreHasFile()}>
                       <MenuSeparator />
                     </Show>
-                    {/* A web page keeps its own ground: nothing in its view dims. */}
-                    <Show when={props.theme === "dark" && adapter().kind !== "html"}>
+                    <Show when={offersDim()}>
                       <MenuCheckboxItem class="mi" value="dim" checked={dim()} onCheckedChange={(on: boolean) => setDim(on)}>
                         Dim paper
                       </MenuCheckboxItem>
@@ -2584,7 +2612,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                         Compare
                       </MenuItem>
                     </Show>
-                    <Show when={narrow() && chrome().right.includes("placement") && props.onPlacementChange && props.canShowBeside}>
+                    <Show when={offersBesideRow()}>
                       <MenuItem class="mi" value="panel">
                         {PLACEMENT_ACTIONS.panel}
                       </MenuItem>
@@ -2609,9 +2637,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                         Start thread
                       </MenuItem>
                     </Show>
-                    {/* Its own window (Wave N3): never on a phone, nor in its own pop-out, nor for a file the hub keeps no
-                        deliverable of (a machine's file, an old page): a window has only the id to open it by. */}
-                    <Show when={HUB_DELIVERABLE.test(props.deliverable.id) && popoutMenu.offers(`deliverable:${props.deliverable.id}`)}>
+                    <Show when={offersPopoutRow()}>
                       <MenuItem class="mi" value="popout">
                         <span>Open in new window</span>
                         <span class="mt num">{popoutMenu.shortcut()}</span>
@@ -2622,20 +2648,22 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                         Upload revised file
                       </MenuItem>
                     </Show>
-                    <Show when={props.sidebarPin && props.onToggleSidebarPin}>
+                    <Show when={offersPinRow()}>
                       <MenuItem class="mi" value="pin-sidebar" disabled={props.sidebarPin!.disabled}>
                         {props.sidebarPin!.pinned ? "Unpin from sidebar" : "Pin to sidebar"}
                       </MenuItem>
                     </Show>
-                    <For each={props.onSidebarAction ? (props.sidebarActions ?? []) : []}>
+                    <For each={sidebarRows()}>
                       {(a) => (
                         <MenuItem class="mi" value={`sidebar:${a.value}`}>
                           {a.label}
                         </MenuItem>
                       )}
                     </For>
-                    <MenuSeparator />
-                    <Show when={props.onCopyPath && context() === "files"}>
+                    <Show when={(moreHasKind() || moreHasFile()) && moreHasOut()}>
+                      <MenuSeparator />
+                    </Show>
+                    <Show when={offersCopyPath()}>
                       <MenuItem class="mi" value="copy-path">
                         Copy path
                       </MenuItem>
