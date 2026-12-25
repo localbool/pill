@@ -571,6 +571,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubIntegrationProfileChecked(a) => integrations::profile_checked(ctx, a),
         C::HubIntegrationGrantsExpire(a) => integrations::grants_expire(ctx, a),
         C::HubIntegrationMigrateGit(a) => integrations::migrate_git(ctx, a),
+        C::HubIntegrationSyncCatalog(a) => integrations::sync_catalog(ctx, a),
         C::HubRetentionPurge(a) => retention::purge(ctx, a),
         C::IntegrationSessionStop(a) => integration_sessions::member_stop(ctx, a),
         C::HubIntegrationSessionUpsert(a) => integration_sessions::upsert(ctx, a),

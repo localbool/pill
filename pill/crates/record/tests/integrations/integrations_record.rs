@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{resolve_integration_access_for_place, resolve_integration_access_for_thread, verify_schema, RecordStore, SqliteStore, INTEGRATION_ACCESS_REQUEST_REFUSED};
+use pill_record::{integration_given_level_for_thread, resolve_integration_access_for_place, resolve_integration_access_for_thread, verify_schema, RecordStore, SqliteStore, INTEGRATION_ACCESS_REQUEST_REFUSED};
 
 const DAY: Millis = 24 * 60 * 60 * 1_000;
 
@@ -2525,4 +2525,142 @@ fn a_repository_relinked_to_its_accounts_profile_keeps_the_grant() {
     assert!(given(&w, "github", &profile).contains(&(project_place(&atlas), true)), "still bound to the account");
     let _ = w.hub(Command::HubIntegrationMigrateGit(IntegrationMigrateGit {}));
     assert!(given(&w, "github", &profile).contains(&(project_place(&atlas), true)));
+}
+
+// ------------------------------- a built-in's manifest changed: the sync
+
+fn sync(entries: Vec<IntegrationCatalogSyncEntry>) -> Command {
+    Command::HubIntegrationSyncCatalog(IntegrationSyncCatalog { entries })
+}
+
+/// What a built-in moved to its vendor's hosted server says of a connection.
+fn hosted(connection: &IntegrationConnectionId, tiers: &[CapabilityTier]) -> IntegrationCatalogSyncEntry {
+    IntegrationCatalogSyncEntry {
+        connection: connection.clone(),
+        tier: IntegrationTier::OfficialRemoteMcp,
+        capability_tiers: tiers.to_vec(),
+        clear_default_node: true,
+        valid_providers: Some(Vec::new()),
+        clear_profile_nodes: true,
+    }
+}
+
+/// `hub.integration_sync_catalog`: a connection kept when its built-in was
+/// a CLI is brought to the hosted server its manifest is now, its profiles
+/// too, and every level given past those offered is held down, so the
+/// member's next edit is not refused for a level nobody can pick. Another
+/// integration is not touched, and a second run changes nothing.
+#[test]
+fn a_built_in_moved_to_a_hosted_server_takes_its_connection_and_levels_along() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let mut w = World::new();
+    let studio = node(&mut w, "Mac Studio", 1);
+    let linear = connect_offering(&mut w, "linear", &[ReadOnly, Standard, Admin]);
+    w.ok(w.member(), Command::IntegrationUpdate(IntegrationUpdate { label: None, connection: linear.clone(), default_node: Some(studio.clone()), way: None, vault: None, enabled: None, proxy_allowed: None, clear: Vec::new(), reset_unchecked: Vec::new() }));
+    let work = profile(&mut w, "linear", "Work", Some(&studio), Admin);
+    w.ok(w.member(), update(&work, Some("api_key"), None, Vec::new()));
+    let reader = profile(&mut w, "linear", "Reader", None, ReadOnly);
+    let github = connect_offering(&mut w, "github", &[ReadOnly, Standard, Admin]);
+    let other = profile(&mut w, "github", "Work", Some(&studio), Admin);
+
+    let atlas = w.project("Atlas");
+    let borealis = w.project("Borealis");
+    w.ok(w.member(), set_access(&project_place(&atlas), "linear", None, &[(&work, Admin), (&reader, ReadOnly)]));
+    w.ok(w.member(), set_access(&project_place(&borealis), "linear", Some(Admin), &[]));
+    let (once, asking) = (w.thread(None, "Used once"), w.thread(None, "Still asking"));
+    let answered: IntegrationRequestId = made(&w.hub(ask_for(&once, "linear", Some(&work), Admin)).unwrap());
+    w.ok(w.member(), answer(&answered, IntegrationAccessDecision::AllowOnce));
+    let grant = get::<IntegrationAccessRequestRow>(&w, answered.as_str()).unwrap().grant.expect("the grant it made");
+    let named: IntegrationRequestId = made(&w.hub(ask_for(&asking, "linear", Some(&work), Admin)).unwrap());
+    let whole: IntegrationRequestId = made(&w.hub(ask_for(&asking, "linear", None, Admin)).unwrap());
+    let github_before = (get::<IntegrationConnectionRow>(&w, github.as_str()), get::<IntegrationProfileRow>(&w, other.as_str()));
+
+    let applied = w.hub(sync(vec![hosted(&linear, &[Standard, ReadOnly])])).unwrap();
+    assert!(matches!(applied.output, Output::Done), "{:?}", applied.output);
+    let row: IntegrationConnectionRow = get(&w, linear.as_str()).unwrap();
+    assert_eq!((row.tier, row.capability_tiers, row.default_node_id), (IntegrationTier::OfficialRemoteMcp, vec![ReadOnly, Standard], None));
+    let told = events_of(&applied.events, EventKind::IntegrationUpdated);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].detail["changed"], serde_json::json!(["tier", "capability_tiers", "default_node"]));
+    let row: IntegrationProfileRow = get(&w, work.as_str()).unwrap();
+    assert_eq!((row.node_id, row.provider, row.capability_tier, row.auth_state), (None, None, Standard, ProfileAuthState::Ok), "its sign-in is the hub's to look at");
+    let told = events_of(&applied.events, EventKind::IntegrationProfileUpdated);
+    assert_eq!(told.len(), 1, "the read-only one is as it was");
+    assert_eq!(told[0].detail["changed"], serde_json::json!(["node", "provider", "capability_tier"]));
+
+    // Every level given is within those offered.
+    let policy = |w: &World, project: &ProjectId| get::<IntegrationAccessPolicy>(w, &integration_access_key(&project_place(project), "linear")).unwrap();
+    let kept = policy(&w, &atlas);
+    assert_eq!((kept.named(&work).unwrap().max_capability_tier, kept.named(&reader).unwrap().max_capability_tier), (Standard, ReadOnly));
+    let kept = policy(&w, &borealis);
+    assert!(kept.all_profiles && kept.max_capability_tier == Standard, "the whole integration's cap too: {kept:?}");
+    assert_eq!(get::<IntegrationThreadGrant>(&w, grant.as_str()).unwrap().max_capability_tier, Standard);
+    for request in [&named, &whole] {
+        let row: IntegrationAccessRequestRow = get(&w, request.as_str()).unwrap();
+        assert_eq!((row.state, row.requested_tier), (IntegrationRequestState::Open, Standard));
+    }
+    // What is kept may be sent back as it is.
+    w.ok(w.member(), set_access(&project_place(&borealis), "linear", Some(kept.max_capability_tier), &[(&work, Standard)]));
+
+    assert_eq!((get::<IntegrationConnectionRow>(&w, github.as_str()), get::<IntegrationProfileRow>(&w, other.as_str())), github_before, "not named: not touched");
+    let again = w.hub(sync(vec![hosted(&linear, &[ReadOnly, Standard])])).unwrap();
+    assert!(skipped(&again) && again.events.is_empty(), "{again:?}");
+}
+
+/// A way in the manifest still names is kept, a machine too where it still
+/// runs on one; a level is never raised to one offered; and a connection
+/// gone since is passed over.
+#[test]
+fn the_sync_changes_only_what_the_manifest_no_longer_says() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let mut w = World::new();
+    let studio = node(&mut w, "Mac Studio", 1);
+    let emails = connect(&mut w, "emails", Some(&studio));
+    let kept = profile(&mut w, "emails", "Kept", Some(&studio), ReadOnly);
+    w.ok(w.member(), update(&kept, Some("gmail"), None, Vec::new()));
+    let gone = profile(&mut w, "emails", "Gone", None, Standard);
+    w.ok(w.member(), update(&gone, Some("old-way"), None, Vec::new()));
+    w.ok(w.member(), set_access(&IntegrationPlace::Home, "emails", None, &[(&kept, ReadOnly)]));
+    let atlas = w.project("Atlas");
+    let (given, not_given) = (w.thread(None, "Given it"), w.thread(Some(&atlas), "Not given it"));
+    let missing = connect(&mut w, "aws", None);
+    w.ok(w.member(), Command::IntegrationDisconnect(IntegrationDisconnect { connection: missing.clone() }));
+
+    let entry = IntegrationCatalogSyncEntry { connection: emails.clone(), tier: IntegrationTier::OpenSourceCli, capability_tiers: vec![Standard, Admin], clear_default_node: false, valid_providers: Some(vec!["gmail".into()]), clear_profile_nodes: false };
+    w.hub(sync(vec![hosted(&missing, &[ReadOnly]), entry.clone()])).unwrap();
+    let conn: IntegrationConnectionRow = get(&w, emails.as_str()).unwrap();
+    assert_eq!((conn.default_node_id.as_ref(), conn.capability_tiers), (Some(&studio), vec![Standard, Admin]));
+    let row: IntegrationProfileRow = get(&w, kept.as_str()).unwrap();
+    assert_eq!((row.provider.as_deref(), row.node_id.as_ref(), row.capability_tier), (Some("gmail"), Some(&studio), ReadOnly), "below every offered level: left, never raised");
+    assert_eq!(get::<IntegrationProfileRow>(&w, gone.as_str()).unwrap().provider, None);
+    // Given below every level offered: nothing to use, told apart from
+    // nothing given.
+    assert!(access(&w, &IntegrationPlace::Home, Some(&given), "emails", Some(&kept)).is_none());
+    let level = |thread: &ThreadId| integration_given_level_for_thread(&w.store, thread, "emails", Some(&kept), None, w.now).unwrap();
+    assert_eq!((level(&given), level(&not_given)), (Some(ReadOnly), None));
+    assert!(get::<IntegrationConnectionRow>(&w, missing.as_str()).is_none());
+    assert!(skipped(&w.hub(sync(vec![entry])).unwrap()));
+}
+
+/// Never one of the member's own plugins, whatever the hub names; and the
+/// hub's alone to send.
+#[test]
+fn the_sync_never_touches_a_members_own_plugin_and_is_the_hubs_alone() {
+    use CapabilityTier::{Admin, ReadOnly};
+    let mut w = World::new();
+    let studio = node(&mut w, "Mac Studio", 1);
+    let own: IntegrationConnectionId = made(&w.ok(
+        w.member(),
+        Command::IntegrationConnect(IntegrationConnect { integration_id: "my-tool".into(), tier: IntegrationTier::Custom, default_node: Some(studio.clone()), way: None, vault: None, enabled: None, capability_tiers: vec![Admin] }),
+    ));
+    let work = profile(&mut w, "my-tool", "Work", Some(&studio), Admin);
+    let before = (get::<IntegrationConnectionRow>(&w, own.as_str()), get::<IntegrationProfileRow>(&w, work.as_str()));
+    assert!(skipped(&w.hub(sync(vec![hosted(&own, &[ReadOnly])])).unwrap()));
+    assert_eq!((get::<IntegrationConnectionRow>(&w, own.as_str()), get::<IntegrationProfileRow>(&w, work.as_str())), before);
+
+    let linear = connect(&mut w, "linear", None);
+    let t = w.thread(None, "Wants it moved");
+    for actor in [w.member(), World::agent(&t)] {
+        assert!(matches!(w.refused(actor, sync(vec![hosted(&linear, &[ReadOnly])])), Rejected::HubOnly { .. }));
+    }
 }

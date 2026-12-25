@@ -2051,6 +2051,119 @@ pub(crate) fn migrate_git(ctx: &mut Ctx, _a: &IntegrationMigrateGit) -> R<Output
     Ok(Output::Done)
 }
 
+/// Brings connected built-ins to what their manifests say now
+/// (`hub.integration_sync_catalog`), as the hub names them: a connection's
+/// tier, its levels and its machine; each of its profiles' machine and way
+/// in; and every level given past those offered now ([`hold_to_offered`]).
+/// A plugin of the member's own is never touched, nor a connection gone
+/// since. Run again with nothing changed, it changes nothing.
+pub(crate) fn sync_catalog(ctx: &mut Ctx, a: &IntegrationSyncCatalog) -> R<Output> {
+    let mut any = false;
+    for entry in &a.entries {
+        let Some(mut row) = ctx.get::<IntegrationConnectionRow>(entry.connection.as_str())? else { continue };
+        if row.tier == IntegrationTier::Custom || entry.tier == IntegrationTier::Custom {
+            continue;
+        }
+        let offered = offered_tiers_normalize(&entry.capability_tiers);
+        let mut changed = Vec::new();
+        if row.tier != entry.tier {
+            row.tier = entry.tier;
+            changed.push("tier");
+        }
+        if row.capability_tiers != offered {
+            row.capability_tiers = offered.clone();
+            changed.push("capability_tiers");
+        }
+        if entry.clear_default_node && row.default_node_id.take().is_some() {
+            changed.push("default_node");
+        }
+        if !changed.is_empty() {
+            any = true;
+            ctx.put(&mut row)?;
+            ctx.emit(
+                EventKind::IntegrationUpdated,
+                ctx::row_ref(&row),
+                json!({ "connection": row.id, "integration_id": row.integration_id, "changed": changed, "by": ctx.actor }),
+            );
+        }
+        for mut profile in profiles_of(ctx, &row.integration_id)? {
+            let mut changed = Vec::new();
+            if entry.clear_profile_nodes && profile.node_id.take().is_some() {
+                changed.push("node");
+            }
+            if let (Some(valid), Some(provider)) = (&entry.valid_providers, &profile.provider) {
+                if !valid.contains(provider) {
+                    profile.provider = None;
+                    changed.push("provider");
+                }
+            }
+            let clamped = clamp_to_offered(&offered, profile.capability_tier).filter(|tier| *tier != profile.capability_tier);
+            if let Some(tier) = clamped {
+                profile.capability_tier = tier;
+                changed.push("capability_tier");
+            }
+            if changed.is_empty() {
+                continue;
+            }
+            any = true;
+            ctx.put(&mut profile)?;
+            ctx.emit(
+                EventKind::IntegrationProfileUpdated,
+                ctx::row_ref(&profile),
+                json!({ "profile": profile.id, "integration_id": profile.integration_id, "changed": changed, "connection": row.id, "by": ctx.actor }),
+            );
+            if let Some(tier) = clamped {
+                clamp_to(ctx, &profile, tier)?;
+            }
+        }
+        any |= hold_to_offered(ctx, &row.integration_id, &offered)?;
+    }
+    if !any {
+        return skipped("connected integrations match the catalog already");
+    }
+    Ok(Output::Done)
+}
+
+/// Every level given of an integration, held to those it offers now
+/// ([`clamp_to_offered`]: never raised, and left as it is where every
+/// offered level is above it): each place's limits, of the whole
+/// integration and by name, each open request and each Allow once.
+/// [`clamp_to`] holds those of one profile alone; these name none too.
+/// Whether anything changed.
+fn hold_to_offered(ctx: &mut Ctx, integration_id: &str, offered: &[CapabilityTier]) -> R<bool> {
+    let hold = |tier: &mut CapabilityTier| match clamp_to_offered(offered, *tier) {
+        Some(held) if held != *tier => {
+            *tier = held;
+            true
+        }
+        _ => false,
+    };
+    let mut any = false;
+    for mut policy in policies_of(ctx, integration_id)? {
+        let mut held = hold(&mut policy.max_capability_tier);
+        for grant in &mut policy.profiles {
+            held |= hold(&mut grant.max_capability_tier);
+        }
+        if held {
+            any = true;
+            put_policy(ctx, policy)?;
+        }
+    }
+    for mut request in open_requests(ctx, integration_id)? {
+        if hold(&mut request.requested_tier) {
+            any = true;
+            ctx.put(&mut request)?;
+        }
+    }
+    for mut grant in grants_of(ctx, integration_id)? {
+        if hold(&mut grant.max_capability_tier) {
+            any = true;
+            ctx.put(&mut grant)?;
+        }
+    }
+    Ok(any)
+}
+
 /// A Git account added on the Git screen moves at once (as the hub's start
 /// would move it).
 pub(crate) fn git_account_added(ctx: &mut Ctx, account: &GitAccount) -> R<()> {
@@ -2296,6 +2409,39 @@ pub fn resolve_access_for_thread(
     runtime: Option<&EffectiveRuntime>,
     now: Millis,
 ) -> Result<Option<EffectiveIntegrationAccess>, StoreError> {
+    let held = held_in(store, integration_id)?;
+    thread_access(store, thread, &held, integration_id, profile, runtime, now)
+}
+
+/// The level a thread was given of an integration's profile, as
+/// [`resolve_access_for_thread`] reads it but for the levels the
+/// integration offers: a grant below every one of them gives nothing there,
+/// and is told apart here from no grant at all. For the words of a refusal
+/// alone, so a level and never an access: nothing runs by it.
+pub fn given_level_for_thread(
+    store: &SqliteStore,
+    thread: &ThreadId,
+    integration_id: &str,
+    profile: Option<&IntegrationProfileId>,
+    runtime: Option<&EffectiveRuntime>,
+    now: Millis,
+) -> Result<Option<CapabilityTier>, StoreError> {
+    let mut held = held_in(store, integration_id)?;
+    for connection in &mut held.connections {
+        connection.capability_tiers.clear();
+    }
+    Ok(thread_access(store, thread, &held, integration_id, profile, runtime, now)?.map(|access| access.capability_tier))
+}
+
+fn thread_access(
+    store: &SqliteStore,
+    thread: &ThreadId,
+    held: &Held,
+    integration_id: &str,
+    profile: Option<&IntegrationProfileId>,
+    runtime: Option<&EffectiveRuntime>,
+    now: Millis,
+) -> Result<Option<EffectiveIntegrationAccess>, StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else {
         return Ok(None);
     };
@@ -2303,7 +2449,6 @@ pub fn resolve_access_for_thread(
         return Ok(None);
     }
     let reaching = reaching_of(&row, &StoreLook(store))?;
-    let held = held_in(store, integration_id)?;
     Ok(resolve_integration_access(&held.view(), &IntegrationWork::thread(&reaching, &row, runtime), integration_id, profile, now))
 }
 

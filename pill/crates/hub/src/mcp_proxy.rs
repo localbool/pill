@@ -5054,6 +5054,44 @@ pub(crate) fn remote_signed_in(signs_in: bool, holds: bool, kept: Option<&Remote
     holds && kept.is_some_and(|tokens| tokens.signed_in_for(&endpoint.url))
 }
 
+/// The hosted servers one use of an integration (a profile's, or with none
+/// the whole integration's) reaches behind its one sign-in, each with
+/// whether it is signed in there ([`remote_signed_in`]).
+pub(crate) struct RemoteServers {
+    pub auth: crate::integrations::RemoteMcpAuth,
+    pub token_key: String,
+    pub servers: Vec<(pill_plugin::integration::RemoteMcpEndpoint, bool)>,
+}
+
+/// [`RemoteServers`] of a `remote_mcp` integration, as its manifest and the
+/// sign-in kept for it (`tokens`; none: signed out) say, or why its
+/// manifest gives it none.
+pub(crate) fn remote_servers(entry: &crate::integrations::Entry, profile: Option<&IntegrationProfileRow>, tokens: Option<&RemoteMcpTokenStore>) -> Result<RemoteServers, String> {
+    let provider = profile.and_then(|p| p.provider.as_deref());
+    let endpoints = entry.remote_mcp_endpoints(provider, &entry.kept_fields(profile))?;
+    let auth = crate::integrations::remote_mcp_auth(entry, provider)?;
+    let token_key = crate::remote_mcp::token_key(&entry.id, profile.map(|p| p.id.as_str()));
+    let holds = auth.signs_in && tokens.is_some_and(|tokens| tokens.holds(&token_key));
+    // A server is signed in only where the sign-in was made for it.
+    let kept = if holds { tokens.and_then(|tokens| tokens.load(&token_key)).map(|(kept, _)| kept) } else { None };
+    let servers = endpoints
+        .into_iter()
+        .map(|endpoint| {
+            let signed_in = remote_signed_in(auth.signs_in, holds, kept.as_ref(), &endpoint);
+            (endpoint, signed_in)
+        })
+        .collect();
+    Ok(RemoteServers { auth, token_key, servers })
+}
+
+/// Whether a `remote_mcp` integration's use gives a thread any server at
+/// all, as [`bridged_for`] gives them: signed in for one of those it
+/// reaches (a bundle's added since the owner signed in leaves the others
+/// usable), or one that signs in with nothing.
+pub(crate) fn remote_ready(entry: &crate::integrations::Entry, profile: Option<&IntegrationProfileRow>, tokens: Option<&RemoteMcpTokenStore>) -> bool {
+    remote_servers(entry, profile, tokens).is_ok_and(|reached| reached.servers.iter().any(|(_, signed_in)| *signed_in))
+}
+
 /// The profile key one server of a bundle's id is worked out from
 /// ([`integration_server_id`]): the profile's (or connection's) key, a
 /// `\0` and the server's id within the bundle, so it never meets another
@@ -5297,18 +5335,10 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
                     vec![(Reach::Host(host), true, None)]
                 }
                 (RuntimeMode::RemoteMcp, _) => {
-                    let provider = profile.and_then(|p| p.provider.as_deref());
-                    let fields = entry.kept_fields(profile);
-                    let (Ok(endpoints), Ok(auth)) = (entry.remote_mcp_endpoints(provider, &fields), crate::integrations::remote_mcp_auth(entry, provider)) else { continue };
-                    let token_key = crate::remote_mcp::token_key(&connection.integration_id, profile.map(|p| p.id.as_str()));
-                    let holds = auth.signs_in && bridge.tokens.as_ref().is_some_and(|tokens| tokens.holds(&token_key));
-                    // A server is signed in only where the sign-in was made
-                    // for it ([`remote_signed_in`]).
-                    let kept = if holds { bridge.tokens.as_ref().and_then(|tokens| tokens.load(&token_key)).map(|(tokens, _)| tokens) } else { None };
-                    endpoints
+                    let Ok(RemoteServers { auth, token_key, servers }) = remote_servers(entry, profile, bridge.tokens.as_ref()) else { continue };
+                    servers
                         .into_iter()
-                        .map(|endpoint| {
-                            let signed_in = remote_signed_in(auth.signs_in, holds, kept.as_ref(), &endpoint);
+                        .map(|(endpoint, signed_in)| {
                             let plan = RemotePlan { integration: connection.integration_id.clone(), server_name: endpoint.name, url: endpoint.url, token_key: token_key.clone(), tier, auth: auth.clone(), tool_most: usize::MAX };
                             (Reach::Remote(plan), signed_in, endpoint.id)
                         })

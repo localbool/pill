@@ -998,6 +998,10 @@ impl Hub {
         // ones' grants follow the Git screen: before any node joins, so a
         // thread's first seeding and push read the profiles.
         migrate_legacy_git_accounts(&record, clock.now()).await;
+        // Connected built-ins whose manifest a release changed are brought to
+        // it, and a hosted one with no sign-in kept is signed out now, before
+        // its health is watched or a thread is told of it.
+        integrations::sync_catalog(&record, &way.custom_plugins.for_agents(), &keys).await;
 
         nodes.let_join(record.clone());
         let _ = places.nodes.set(nodes.clone());
@@ -3701,5 +3705,240 @@ mod proxy_default_startup_tests {
         let replayed = record.hub(integrations::MIGRATE_PROXY_DEFAULT_ID, again).await.unwrap_or_else(|err| panic!("never IdReused: {err}"));
         assert!(replayed.replayed, "{replayed:?}");
         let _ = std::fs::remove_dir_all(&upgraded);
+    }
+}
+
+#[cfg(test)]
+mod catalog_sync_startup_tests {
+    use super::*;
+    use pill_proto::{Actor, CapabilityTier, Command, Envelope, IntegrationConnectionRow, IntegrationProfileId, IntegrationProfileRow, IntegrationTier, MemberId, NodeId, Output, ProfileAuthState};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    const T0: i64 = 1_800_000_000_000;
+    const FIVE_MINUTES: i64 = 5 * 60_000;
+    const ALL: [CapabilityTier; 3] = [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin];
+
+    /// A record as an earlier release left it, written past the hub's own
+    /// checks: they would hold it to today's catalog.
+    struct Before {
+        record: Record,
+        owner: MemberId,
+        node: NodeId,
+    }
+
+    impl Before {
+        async fn member(&self, id: &str, command: Command) -> String {
+            match self.record.apply(Envelope::new(id, Actor::Member { member: self.owner.clone() }, command)).await.unwrap().output {
+                Output::Created { row } => row.id,
+                other => panic!("{id}: {other:?}"),
+            }
+        }
+
+        async fn connected(&self, integration: &str, tier: IntegrationTier, levels: &[CapabilityTier]) {
+            let connect = pill_proto::IntegrationConnect { integration_id: integration.into(), tier, default_node: Some(self.node.clone()), way: None, vault: None, enabled: None, capability_tiers: levels.to_vec() };
+            self.member(&format!("connect-{integration}"), Command::IntegrationConnect(connect)).await;
+        }
+
+        /// A profile its last check found good.
+        async fn good(&self, integration: &str, level: CapabilityTier) -> IntegrationProfileId {
+            let add: Command = serde_json::from_value(serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": integration, "name": "Personal", "capability_tier": level } })).unwrap();
+            let id: IntegrationProfileId = self.member(&format!("add-{integration}"), add).await.parse().unwrap();
+            let found = pill_proto::IntegrationProfileChecked::found(id.clone(), ProfileAuthState::Ok, None);
+            self.record.hub(format!("checked-{integration}"), Command::HubIntegrationProfileChecked(found)).await.unwrap();
+            id
+        }
+    }
+
+    async fn paired(record: Record, owner: MemberId) -> Before {
+        let pair = Command::NodePair(pill_proto::command::NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) });
+        let mut before = Before { record, owner, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap() };
+        before.node = before.member("pair", pair).await.parse().unwrap();
+        before
+    }
+
+    async fn earlier(dir: &std::path::Path) -> (Before, Arc<Keys>, Arc<crate::clock::ManualClock>) {
+        let clock = Arc::new(crate::clock::ManualClock::at(T0));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock.clone(), tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        std::mem::forget(transcripts);
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        (paired(record, owner).await, keys, clock)
+    }
+
+    async fn rows(record: &Record, integration: &str) -> (IntegrationConnectionRow, IntegrationProfileRow) {
+        let (connections, profiles) = record.read(|store| Ok((store.all::<IntegrationConnectionRow>()?, store.all::<IntegrationProfileRow>()?))).await.unwrap();
+        (connections.into_iter().find(|c| c.integration_id == integration).unwrap(), profiles.into_iter().find(|p| p.integration_id == integration).unwrap())
+    }
+
+    /// The first server `integration` reaches, and a sign-in kept for it.
+    fn sign_in(keys: &Arc<Keys>, integration: &str, profile: &IntegrationProfileId) {
+        let servers = integrations::catalog().get(integration).unwrap().remote_mcp_endpoints(None, &BTreeMap::new()).unwrap();
+        let kept = remote_mcp_key::kept_key("at-synthetic-0123456789", &servers[0].url).unwrap();
+        remote_mcp::RemoteMcpTokenStore::new(keys.clone()).save(&remote_mcp::token_key(integration, Some(profile.as_str())), &kept, T0).unwrap();
+    }
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-catalog-sync-{name}-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn assert_linear_moved((connection, profile): &(IntegrationConnectionRow, IntegrationProfileRow)) {
+        assert_eq!((connection.tier, connection.capability_tiers.as_slice(), connection.default_node_id.as_ref()), (IntegrationTier::OfficialRemoteMcp, &ALL[..2], None));
+        assert_eq!((profile.auth_state, profile.capability_tier, profile.health_incident_epoch), (ProfileAuthState::Expired, CapabilityTier::Standard, 1));
+        assert_eq!(profile.auth_reason.as_deref(), Some("Linear moved to hosted sign-in — sign in again in Settings → Integrations"));
+    }
+
+    /// `#68009`: Linear, connected while it was a CLI and found good five
+    /// minutes before the hub was updated, is its hosted server after the
+    /// start and signed out at once; a second start changes nothing.
+    #[tokio::test]
+    async fn a_built_in_moved_to_its_hosted_server_is_signed_out_at_the_start_once() {
+        let dir = dir("moved");
+        let (before, keys, clock) = earlier(&dir).await;
+        before.connected("linear", IntegrationTier::OpenSourceCli, &ALL).await;
+        let profile = before.good("linear", CapabilityTier::Admin).await;
+        clock.advance(FIVE_MINUTES);
+
+        let did = integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await;
+        assert_eq!(did, integrations::CatalogSync { synced: true, expired: vec![profile] });
+        let after = rows(&before.record, "linear").await;
+        assert_linear_moved(&after);
+
+        clock.advance(FIVE_MINUTES);
+        let again = integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await;
+        assert_eq!(again, integrations::CatalogSync::default(), "a second start sends nothing");
+        assert_eq!(rows(&before.record, "linear").await, after, "nor is a second incident counted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What each hosted server's profile is at the start: signed in for one
+    /// of the servers it reaches (a bundle's others added since) or taking
+    /// no sign-in, as it was; with none kept, signed out, and said to have
+    /// moved only where its manifest is known to have changed. A paused
+    /// one, and one of the owner's own plugins, are not looked at.
+    #[tokio::test]
+    async fn only_a_hosted_profile_with_no_sign_in_is_signed_out_at_the_start() {
+        let dir = dir("held");
+        let (before, keys, clock) = earlier(&dir).await;
+        let cli = IntegrationTier::OpenSourceCli;
+        let levels = |integration: &str| integrations::catalog().get(integration).unwrap().offered_tiers();
+        for integration in ["linear", "google-workspace", "coingecko", "better-stack", "sentry"] {
+            before.connected(integration, cli, &levels(integration)).await;
+        }
+        before.connected("supabase", IntegrationTier::Custom, &ALL).await;
+        let mut ids = BTreeMap::new();
+        for integration in ["linear", "google-workspace", "coingecko", "better-stack", "sentry", "supabase"] {
+            ids.insert(integration, before.good(integration, CapabilityTier::ReadOnly).await);
+        }
+        sign_in(&keys, "linear", &ids["linear"]);
+        assert!(integrations::catalog().get("google-workspace").unwrap().remote_mcp_endpoints(None, &BTreeMap::new()).unwrap().len() > 1, "the premise: a bundle");
+        sign_in(&keys, "google-workspace", &ids["google-workspace"]);
+        let sentry = rows(&before.record, "sentry").await.0.id;
+        let pause = pill_proto::IntegrationUpdate { label: None, connection: sentry, default_node: None, way: None, vault: None, enabled: Some(false), proxy_allowed: None, clear: Vec::new(), reset_unchecked: Vec::new() };
+        before.record.apply(Envelope::new("pause", Actor::Member { member: before.owner.clone() }, Command::IntegrationUpdate(pause))).await.unwrap();
+        let own = rows(&before.record, "supabase").await;
+        clock.advance(FIVE_MINUTES);
+
+        let did = integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await;
+        assert_eq!(did, integrations::CatalogSync { synced: true, expired: vec![ids["better-stack"].clone()] });
+        for integration in ["linear", "google-workspace", "coingecko", "sentry"] {
+            let (connection, profile) = rows(&before.record, integration).await;
+            assert_eq!((connection.tier, profile.auth_state, profile.health_incident_epoch), (IntegrationTier::OfficialRemoteMcp, ProfileAuthState::Ok, 0), "{integration}");
+        }
+        let (_, hosted_all_along) = rows(&before.record, "better-stack").await;
+        let why = hosted_all_along.auth_reason.unwrap();
+        assert!(why.contains("is not signed in — sign in again in Settings → Integrations") && !why.contains("moved"), "{why}");
+        assert_eq!(rows(&before.record, "supabase").await, own, "the owner's own is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A CLI's profile whose way in its manifest dropped is signed out as
+    /// the way goes, once: no check could plan it to find out. A paused
+    /// one's too, with no incident to tell; one whose way is still named is
+    /// as it was.
+    #[tokio::test]
+    async fn a_profile_whose_way_in_was_dropped_is_signed_out_with_it() {
+        let dir = dir("dropped-way");
+        let (before, keys, clock) = earlier(&dir).await;
+        let ways = |integration: &str| integrations::catalog().get(integration).unwrap().manifest.auth.providers.iter().map(|way| way.id.clone()).collect::<Vec<_>>();
+        let mut ids = BTreeMap::new();
+        for (integration, way) in [("emails", "a-way-it-dropped".to_owned()), ("wp-cli", "a-way-it-dropped".to_owned()), ("gitlab", ways("gitlab").remove(0))] {
+            let entry = integrations::catalog().get(integration).unwrap();
+            assert!(entry.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli && entry.manifest.way(None).is_err(), "the premise: {integration} is a CLI no check of which can be planned with no way named");
+            before.connected(integration, IntegrationTier::OpenSourceCli, &entry.offered_tiers()).await;
+            let id = before.good(integration, entry.offered_tiers()[0]).await;
+            let update: Command = serde_json::from_value(serde_json::json!({ "name": "integration.profile_update", "args": { "profile": id, "provider": way } })).unwrap();
+            before.record.apply(Envelope::new(format!("way-{integration}"), Actor::Member { member: before.owner.clone() }, update)).await.unwrap();
+            ids.insert(integration, id);
+        }
+        let paused = rows(&before.record, "wp-cli").await.0.id;
+        let pause = pill_proto::IntegrationUpdate { label: None, connection: paused, default_node: None, way: None, vault: None, enabled: Some(false), proxy_allowed: None, clear: Vec::new(), reset_unchecked: Vec::new() };
+        before.record.apply(Envelope::new("pause", Actor::Member { member: before.owner.clone() }, Command::IntegrationUpdate(pause))).await.unwrap();
+        let kept = rows(&before.record, "gitlab").await;
+        clock.advance(FIVE_MINUTES);
+
+        let did = integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await;
+        assert!(did.synced && did.expired.len() == 2 && did.expired.contains(&ids["emails"]) && did.expired.contains(&ids["wp-cli"]), "{did:?}");
+        let (connection, emails) = rows(&before.record, "emails").await;
+        assert_eq!(connection.default_node_id, Some(before.node.clone()), "it still runs on its machine");
+        assert_eq!((emails.provider.as_deref(), emails.auth_state, emails.health_incident_epoch, emails.health_notified_epoch), (None, ProfileAuthState::Expired, 1, 0));
+        let why = emails.auth_reason.as_deref().unwrap();
+        assert!(why.ends_with("no longer signs in the way this profile did — sign in again in Settings → Integrations"), "{why}");
+        let (_, wp) = rows(&before.record, "wp-cli").await;
+        assert_eq!((wp.auth_state, wp.health_incident_epoch), (ProfileAuthState::Expired, wp.health_notified_epoch), "paused: nothing left to tell");
+        assert_eq!(rows(&before.record, "gitlab").await, kept);
+
+        clock.advance(FIVE_MINUTES);
+        assert_eq!(integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await, integrations::CatalogSync::default());
+        assert_eq!(rows(&before.record, "emails").await.1, emails);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sync the record refuses changed nothing, so nothing is said to have
+    /// moved or been dropped; a hosted profile with no sign-in is signed out
+    /// all the same.
+    #[tokio::test]
+    async fn a_sync_that_was_refused_is_never_said_to_have_moved_anything() {
+        let dir = dir("refused");
+        let (before, keys, _clock) = earlier(&dir).await;
+        before.connected("linear", IntegrationTier::OpenSourceCli, &ALL).await;
+        let profile = before.good("linear", CapabilityTier::Admin).await;
+        // The sync's command id, taken by another command: refused (`IdReused`).
+        let other = Command::HubIntegrationMigrateGit(pill_proto::IntegrationMigrateGit {});
+        before.record.hub(format!("{}:{}", integrations::SYNC_CATALOG_ID, before.record.now()), other).await.unwrap();
+
+        let did = integrations::sync_catalog(&before.record, integrations::catalog(), &keys).await;
+        assert_eq!(did, integrations::CatalogSync { synced: false, expired: vec![profile] });
+        let (connection, profile) = rows(&before.record, "linear").await;
+        assert_eq!((connection.tier, profile.auth_state), (IntegrationTier::OpenSourceCli, ProfileAuthState::Expired));
+        assert_eq!(profile.auth_reason.as_deref(), Some("Linear is not signed in — sign in again in Settings → Integrations"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same, as the hub itself starts: done by the time it is up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_hubs_own_start_brings_connected_built_ins_to_its_catalog() {
+        let dir = dir("start");
+        let clock = Arc::new(crate::clock::ManualClock::at(T0));
+        let config = Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+        let before = paired(hub.record.clone(), owner).await;
+        before.connected("linear", IntegrationTier::OpenSourceCli, &ALL).await;
+        before.good("linear", CapabilityTier::Admin).await;
+        drop(before);
+        clock.advance(FIVE_MINUTES);
+        hub.stop().await;
+
+        let hub = Hub::start(config, clock).await.unwrap();
+        assert_linear_moved(&rows(&hub.record, "linear").await);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

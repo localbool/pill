@@ -1544,7 +1544,7 @@ fn refusal(refused: Value) -> String {
 /// its manifest offers (`runtime.capability_tiers`) at every choke point:
 /// a profile, a place's access, a request and a run. A connection the
 /// record kept before it kept them, with a `standard` profile and grant
-/// from then, is held to the live manifest all the same.
+/// from then, is brought to the manifest as the hub starts (`#68009`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_manifests_levels_hold_every_choke_point_and_a_legacy_connection_too() {
     let mut w = World::open_with("integrations-proxy-levels", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE], Runs::Laptop, |hub, plugins, studio| {
@@ -1578,7 +1578,10 @@ async fn a_manifests_levels_hold_every_choke_point_and_a_legacy_connection_too()
     let studio = w.studio_id.clone();
     let kept = w.client.get("rows", json!({ "kind": "integration_connection" }));
     let legacy = kept.as_array().unwrap().iter().find(|r| r["row"]["integration_id"] == "storefront").cloned().unwrap();
-    assert!(legacy["row"].get("capability_tiers").is_none(), "kept before the record kept levels, a client's cleared: {legacy}");
+    assert_eq!(legacy["row"]["capability_tiers"], json!(["read_only"]), "kept before the record kept levels, brought to the manifest's at the start: {legacy}");
+    let kept = w.client.get("rows", json!({ "kind": "integration_profile" }));
+    let own = |id: &str, slug: &str| kept.as_array().unwrap().iter().find(|r| r["row"]["integration_id"] == id && r["row"]["slug"] == slug).map(|r| r["row"]["capability_tier"].clone()).unwrap();
+    assert_eq!((own("storefront", "shop"), own("modeler", "old")), (json!("read_only"), json!("read_only")), "held down, and never raised to a level offered");
 
     // A legacy connection, standard profile and grant: said and run as read-only.
     let call = w.call("integration_catalog", json!({ "query": "storefront" })).await;
@@ -3324,6 +3327,11 @@ async fn a_hosted_mcp_server_is_offered_to_a_thread_on_any_machine() {
     // Kept on the studio, as an owner may have set it before: the thread
     // runs on the laptop.
     w.connect("better-stack", &studio, None, "standard");
+    // Signed in on the hub: with no sign-in kept, it lends no tools and is
+    // not said to be connected (`#68009`).
+    let token: pill_hub::remote_mcp::RemoteMcpTokens = serde_json::from_value(json!({ "access_token": "bs-proxy-synthetic-token-0001", "token_type": "Bearer", "resource": "https://mcp.betterstack.com/" })).unwrap();
+    let keys = std::sync::Arc::new(pill_hub::keys::Keys::open(&w.hub.data.join("keys.db"), &w.hub.data.join("local.key")).unwrap());
+    pill_hub::remote_mcp::RemoteMcpTokenStore::new(keys).save(&pill_hub::remote_mcp::token_key("better-stack", None), &token, now_ms()).unwrap();
     let docker = w.client.created("integration.connect", json!({ "integration_id": "docker", "default_node": studio }));
     w.grant("docker", "standard");
     w.client.done("integration.update", json!({ "connection": docker, "proxy_allowed": false }));

@@ -1581,12 +1581,58 @@ pub struct IntegrationMigrateProxyDefault {
     pub turned_on: Vec<IntegrationConnectionId>,
 }
 
+/// `hub.integration_sync_catalog`: the connected built-ins whose manifest
+/// changed since the record kept what it says of them, each with what it
+/// says now. A release may move a built-in from its CLI to its vendor's
+/// hosted server; the record alone cannot read a manifest.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IntegrationSyncCatalog {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub entries: Vec<IntegrationCatalogSyncEntry>,
+}
+
+/// One connection as its built-in's manifest says it now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IntegrationCatalogSyncEntry {
+    pub connection: IntegrationConnectionId,
+    pub tier: IntegrationTier,
+    /// The levels the manifest offers (none: any).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub capability_tiers: Vec<CapabilityTier>,
+    /// It runs on no machine now (a hosted server): the connection's goes.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub clear_default_node: bool,
+    /// The ways in its manifest names, by id: a profile that signs in by
+    /// another goes back to none. Empty: it names none. Left out: nothing
+    /// is said of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_providers: Option<Vec<String>>,
+    /// As `clear_default_node`, for each profile's own machine.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub clear_profile_nodes: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ids() -> crate::IdGen {
         crate::IdGen::new()
+    }
+
+    /// No ways in named (`[]`) and nothing said of them (left out) are two
+    /// things: they stay so on the wire.
+    #[test]
+    fn a_catalog_sync_entry_tells_no_ways_in_from_none_said() {
+        let bare: IntegrationCatalogSyncEntry = serde_json::from_value(serde_json::json!({ "connection": "icn_01ARZ3NDEKTSV4RRFFQ69G5F01", "tier": "official_remote_mcp" })).unwrap();
+        assert_eq!((bare.valid_providers.clone(), bare.clear_default_node, bare.clear_profile_nodes), (None, false, false));
+        let none = IntegrationCatalogSyncEntry { valid_providers: Some(Vec::new()), ..bare.clone() };
+        for entry in [bare, none] {
+            let command = crate::Command::HubIntegrationSyncCatalog(IntegrationSyncCatalog { entries: vec![entry] });
+            let said = serde_json::to_value(&command).unwrap();
+            assert_eq!(said["name"], "hub.integration_sync_catalog");
+            assert_eq!(serde_json::from_value::<crate::Command>(said).unwrap(), command);
+        }
     }
 
     #[test]

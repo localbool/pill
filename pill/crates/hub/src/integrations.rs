@@ -2263,6 +2263,36 @@ fn pick<'a>(usable: &'a [(Option<IntegrationProfileRow>, EffectiveIntegrationAcc
     }
 }
 
+/// Why a thread that was given a use of an integration (the profile `named`,
+/// else any) runs none of it: its grant, or the profile's own level, is
+/// below every level offered, in the words of
+/// [`pill_proto::integrations_exec::tier_allows_offered`]. The record gives
+/// it nothing then, as it gives one with no grant, so it is read apart
+/// ([`pill_record::integration_given_level_for_thread`]). None where it was
+/// given none, or given one offered: no profile is spoken of to a thread
+/// that was not given it.
+#[allow(clippy::too_many_arguments)]
+fn given_below_offered(store: &SqliteStore, thread: &ThreadId, integration: &str, profiles: &[IntegrationProfileRow], named: Option<&str>, runtime: &EffectiveRuntime, offered: &[CapabilityTier], now: pill_proto::Millis) -> Result<Option<String>, pill_record::StoreError> {
+    let candidates: Vec<Option<&IntegrationProfileRow>> = if profiles.is_empty() { vec![None] } else { profiles.iter().map(Some).collect() };
+    let asked = |p: Option<&IntegrationProfileRow>| match (named, p) {
+        (None, _) => true,
+        (Some(named), Some(p)) => p.id.as_str() == named || p.slug.eq_ignore_ascii_case(named) || p.name.eq_ignore_ascii_case(named),
+        (Some(named), None) => named.eq_ignore_ascii_case(DEFAULT_PROFILE),
+    };
+    for p in candidates.into_iter().filter(|p| asked(*p)) {
+        let Some(given) = pill_record::integration_given_level_for_thread(store, thread, integration, p.map(|p| &p.id), Some(runtime), now)? else { continue };
+        if clamp_to_offered(offered, given).is_some() {
+            continue;
+        }
+        // The profile's own level is what is below, not only its grant:
+        // asking for more would not help.
+        let own = p.map_or(CapabilityTier::Admin, |p| p.capability_tier);
+        let granted = if clamp_to_offered(offered, own).is_none() { highest_offered_tier(offered) } else { given };
+        return Ok(tier_allows_offered(&IntegrationTierRules::default(), offered, granted, own, &[]).err());
+    }
+    Ok(None)
+}
+
 /// `integration_exec`'s `stdin`: absent or null for none, else text of at
 /// most [`EXEC_STDIN_MOST`] bytes. What it says when refused names only its
 /// size, never what it holds.
@@ -2363,6 +2393,43 @@ pub async fn exec_plan(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<V
     exec_inner(way, thread, args, ExecFor::Plan).await
 }
 
+/// Whether a connected hosted (`remote_mcp`) integration has no sign-in to
+/// use now, so no thread is given its MCP tools: on, one that signs in, and
+/// none of its profiles (or, with none, its whole use) both found good and
+/// signed in as the bridge reads it ([`crate::mcp_proxy::remote_ready`]).
+fn hosted_signed_out(entry: &Entry, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow], tokens: &crate::remote_mcp::RemoteMcpTokenStore) -> bool {
+    if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp || !connection.is_some_and(|c| c.enabled) {
+        return false;
+    }
+    let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|p| p.integration_id == entry.id).collect();
+    if own.is_empty() {
+        return hosted_signs_in(entry, None) && !crate::mcp_proxy::remote_ready(entry, None, Some(tokens));
+    }
+    own.into_iter().all(|p| hosted_signs_in(entry, p.provider.as_deref()) && !(p.auth_state.usable() && crate::mcp_proxy::remote_ready(entry, Some(p), Some(tokens))))
+}
+
+/// Whether a hosted server's way in is one to sign in by. One its manifest
+/// no longer names is: it is signed in again before it is of use.
+fn hosted_signs_in(entry: &Entry, provider: Option<&str>) -> bool {
+    remote_mcp_auth(entry, provider).map_or(true, |auth| auth.signs_in)
+}
+
+/// Why `integration_exec` runs no MCP server: it is used through its MCP
+/// tools, or, for a hosted one whose sign-in is not active, whose tools no
+/// thread is given, what brings them back.
+async fn mcp_not_run(way: &WayIn, entry: &Entry) -> String {
+    if entry.manifest.runtime.mode == RuntimeMode::RemoteMcp {
+        let read = way.record.read(|store| Ok((store.all::<IntegrationConnectionRow>()?, store.all::<IntegrationProfileRow>()?))).await;
+        if let Ok((connections, profiles)) = read {
+            let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
+            if hosted_signed_out(entry, connections.iter().find(|c| c.integration_id == entry.id), &profiles, &tokens) {
+                return format!("{} is a hosted MCP server (not a CLI program), and its sign-in is not active — reconnect it in Settings → Integrations so its MCP tools appear", entry.name());
+            }
+        }
+    }
+    format!("{} is an MCP server, not a program run once per call: use it through its MCP tools", entry.name())
+}
+
 async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecFor) -> Result<Value, String> {
     let integration = text_arg(args, "integration").ok_or("name the `integration`, by its id")?.to_lowercase();
     let argv: Vec<String> = match args.get("args") {
@@ -2389,7 +2456,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // An MCP server is used through its MCP tools, wherever its caller is:
     // said before any machine is looked for, as `plan_program` says it.
     if is_mcp(&entry) {
-        return Err(format!("{} is an MCP server, not a program run once per call: use it through its MCP tools", entry.name()));
+        return Err(mcp_not_run(way, &entry).await);
     }
     // A file outlives what a retention policy purges from the record:
     // refused before anything runs, the thread left untainted.
@@ -2426,7 +2493,12 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             // through, to be refused below in words.
             let live_usable: Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> = usable.iter().filter(|(p, access)| live(&offered, p.as_ref(), access)).cloned().collect();
             let among = if live_usable.is_empty() { &usable } else { &live_usable };
-            let picked = pick(among, named.as_deref(), &key);
+            let picked = match pick(among, named.as_deref(), &key) {
+                // One of several to be named is asked for as it is; a use
+                // given below every level offered is said to be that.
+                Err(why) if usable.is_empty() || named.is_some() => Err(given_below_offered(store, &id, &key, &profiles, named.as_deref(), &runtime, &offered, now)?.unwrap_or(why)),
+                picked => picked,
+            };
             Ok(picked.map(|(profile, access)| (runtime.clone(), profile.clone(), access.clone(), (connection.id.clone(), connection.proxy_allowed))))
         })
         .await
@@ -2730,24 +2802,38 @@ fn described_tier(entry: &Entry, remote_ok: bool, offered: &[CapabilityTier], pr
 /// `not_checked` (one is not checked yet: just added, or moved to another
 /// machine or way in) or `not_ready` (each is signed out, locked, missing
 /// its program or a permission).
-pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime: Option<&EffectiveRuntime>, connections: &[IntegrationConnectionRow], profiles: &[IntegrationProfileRow], now: pill_proto::Millis) -> Result<Value, pill_record::StoreError> {
+///
+/// A hosted MCP server's sign-in is read from the hub's key store (`tokens`)
+/// as the bridge that gives its tools reads it
+/// ([`crate::mcp_proxy::remote_ready`]), never from its last check alone: one
+/// whose sign-in is not kept is signed out here too, whatever its row says.
+#[allow(clippy::too_many_arguments)]
+pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime: Option<&EffectiveRuntime>, connections: &[IntegrationConnectionRow], profiles: &[IntegrationProfileRow], tokens: Option<&crate::remote_mcp::RemoteMcpTokenStore>, now: pill_proto::Millis) -> Result<Value, pill_record::StoreError> {
     let connection = connections.iter().find(|c| c.integration_id == entry.id);
     let on = connection.is_some_and(|c| c.enabled);
     let mut kept = profiles.iter().filter(|p| p.integration_id == entry.id).peekable();
     let none_kept = kept.peek().is_none();
-    let (mut signed_in, mut unchecked) = (false, false);
+    let ready = |p: Option<&IntegrationProfileRow>| !on || entry.manifest.runtime.mode != RuntimeMode::RemoteMcp || crate::mcp_proxy::remote_ready(entry, p, tokens);
+    let mut unchecked = false;
+    let mut signed_in: Vec<&pill_proto::IntegrationProfileId> = Vec::new();
     let mut states = Vec::new();
     for p in kept {
-        signed_in |= p.auth_state.usable();
-        unchecked |= p.auth_state == pill_proto::ProfileAuthState::Unchecked;
-        states.push(p.auth_state);
+        let state = if p.auth_state.usable() && !ready(Some(p)) { pill_proto::ProfileAuthState::Expired } else { p.auth_state };
+        if state.usable() {
+            signed_in.push(&p.id);
+        }
+        unchecked |= state == pill_proto::ProfileAuthState::Unchecked;
+        states.push(state);
     }
-    let connected = on && (none_kept || signed_in);
+    let connected = on && if none_kept { ready(None) } else { !signed_in.is_empty() };
     let remote_ok = reach_allowed(entry, connection);
     let offered = entry.offered_tiers();
     let mut listed = Vec::new();
     if connected {
         for (p, access) in usable(store, thread, &entry.id, profiles, runtime, now)? {
+            if p.as_ref().is_some_and(|p| !signed_in.contains(&&p.id)) {
+                continue;
+            }
             let Some(tier) = described_tier(entry, remote_ok, &offered, p.as_ref(), &access, runtime) else { continue };
             listed.push(match p {
                 Some(p) => json!({ "profile": p.slug, "name": p.name, "tier": tier.as_str() }),
@@ -2804,6 +2890,7 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
     let entries: Vec<Entry> = all.iter().filter(|e| !is_hidden_built_in(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| all.words(&e.id).is_some_and(|words| matches_query(words, q)))).cloned().collect();
     let (id, now) = (thread.clone(), way.clock.now());
+    let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
     let mut listed = way
         .record
         .read(move |store| {
@@ -2813,7 +2900,7 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
             let profiles = store.all::<IntegrationProfileRow>()?;
             let mut out = Vec::new();
             for entry in &entries {
-                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, now)?;
+                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, Some(&tokens), now)?;
                 if !usable_only || one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
                     if let Some(fields) = one.as_object_mut() {
                         fields.extend(catalog_note(entry));
@@ -3685,6 +3772,7 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     let renders = way.offers_feature(media_render::FEATURE);
     let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_hidden_built_in(&e.id) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, e.clone())).collect();
     let (id, now) = (thread.clone(), way.clock.now());
+    let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
     let suggested = way
         .record
         .read(move |store| {
@@ -3695,7 +3783,7 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
             let profiles = store.all::<IntegrationProfileRow>()?;
             let mut out = Vec::new();
             for (_, entry) in &ranked {
-                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, now)?;
+                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, Some(&tokens), now)?;
                 // A thread on the machine that keeps it may still ask.
                 let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(&connections, &profiles, &entry.id, None).contains(node));
                 let next = if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) { "ask for it: `integration_request_access`" } else { next_step(entry, &one, in_vm) };
@@ -4072,6 +4160,158 @@ pub async fn migrate_proxy_default(record: &crate::record::Record, catalog: &Cat
     }
 }
 
+/// Where an entry comes from, as the record keeps it on its connection.
+fn record_tier(entry: &Entry) -> pill_proto::IntegrationTier {
+    use pill_plugin::integration::IntegrationTier as Said;
+    match entry.manifest.tier {
+        Said::OpenSourceCli => pill_proto::IntegrationTier::OpenSourceCli,
+        Said::OpenSourceMcp => pill_proto::IntegrationTier::OpenSourceMcp,
+        Said::OfficialRemoteMcp => pill_proto::IntegrationTier::OfficialRemoteMcp,
+        Said::Custom => pill_proto::IntegrationTier::Custom,
+    }
+}
+
+/// The command id `hub.integration_sync_catalog` is sent under at a start,
+/// with the start's time after it, and each profile's sign-out found then,
+/// with its id after that: run at every start, as any release may move a
+/// manifest.
+pub const SYNC_CATALOG_ID: &str = "integration-sync-catalog-v1";
+
+/// The connected built-ins whose rows no longer say what their manifests
+/// do: a connection's tier or levels, its or a profile's machine for a
+/// hosted server (which runs on none), a way in no longer named, or a
+/// profile above every offered level at or below its own. Never one of the
+/// owner's plugins, by the row's word or the catalog's, nor one the catalog
+/// does not hold.
+pub fn catalog_drift(catalog: &Catalog, connections: &[IntegrationConnectionRow], profiles: &[IntegrationProfileRow]) -> Vec<pill_proto::IntegrationCatalogSyncEntry> {
+    let custom = pill_proto::IntegrationTier::Custom;
+    connections
+        .iter()
+        .filter(|c| c.tier != custom)
+        .filter_map(|c| {
+            let entry = catalog.get(&c.integration_id.to_lowercase())?;
+            let (tier, offered) = (record_tier(entry), entry.offered_tiers());
+            if tier == custom {
+                return None;
+            }
+            let hosted = entry.manifest.runtime.mode == RuntimeMode::RemoteMcp;
+            let ways: Vec<String> = entry.manifest.auth.providers.iter().map(|way| way.id.clone()).collect();
+            let drifted = c.tier != tier
+                || c.capability_tiers != offered
+                || (hosted && c.default_node_id.is_some())
+                || profiles.iter().filter(|p| p.integration_id == c.integration_id).any(|p| {
+                    (hosted && p.node_id.is_some()) || p.provider.as_ref().is_some_and(|way| !ways.contains(way)) || clamp_to_offered(&offered, p.capability_tier).is_some_and(|held| held != p.capability_tier)
+                });
+            drifted.then(|| pill_proto::IntegrationCatalogSyncEntry { connection: c.id.clone(), tier, capability_tiers: offered, clear_default_node: hosted, valid_providers: Some(ways), clear_profile_nodes: hosted })
+        })
+        .collect()
+}
+
+/// Whether a drifted connection was kept by a manifest that did not run the
+/// vendor's hosted server. The kept `tier` alone does not tell: the app
+/// never named one, so a server hosted all along was kept as a CLI's too.
+/// Its levels were always the manifest's of its day, so other levels say
+/// the manifest itself changed. Where neither tells, it is not said.
+fn moved_to_hosted(connection: &IntegrationConnectionRow, now: &pill_proto::IntegrationCatalogSyncEntry) -> bool {
+    let hosted = pill_proto::IntegrationTier::OfficialRemoteMcp;
+    now.tier == hosted && connection.tier != hosted && !connection.capability_tiers.is_empty() && connection.capability_tiers != now.capability_tiers
+}
+
+/// What one start's [`sync_catalog`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CatalogSync {
+    /// The record's rows were brought to the catalog's manifests.
+    pub synced: bool,
+    /// The profiles found signed out, by id.
+    pub expired: Vec<pill_proto::IntegrationProfileId>,
+}
+
+/// Brings connected built-ins to the manifests this hub ships
+/// (`hub.integration_sync_catalog`), then marks each profile of a hosted
+/// server that says it is signed in, with no sign-in kept for any server it
+/// reaches, as signed out: at once, so the owner is told on the health
+/// loop's first pass, not once its next check is due. So is a profile run on
+/// a machine whose way in its manifest dropped, which no check may be able
+/// to plan any more. The owner's own plugins are left to those checks. Run
+/// at every start; with nothing changed it sends nothing.
+pub async fn sync_catalog(record: &crate::record::Record, catalog: &Catalog, keys: &std::sync::Arc<crate::keys::Keys>) -> CatalogSync {
+    let mut did = CatalogSync::default();
+    let rows = || record.read(|store| Ok((store.all::<IntegrationConnectionRow>()?, store.all::<IntegrationProfileRow>()?)));
+    let (connections, profiles) = match rows().await {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("pill-hub: connected integrations were not held to the catalog: {err}");
+            return did;
+        }
+    };
+    let now = record.now();
+    let entries = catalog_drift(catalog, &connections, &profiles);
+    let mut moved: BTreeSet<String> = entries.iter().filter_map(|entry| connections.iter().find(|c| c.id == entry.connection && moved_to_hosted(c, entry))).map(|c| c.integration_id.clone()).collect();
+    // The profiles whose way in goes with the sync, where the integration
+    // still signs in; a hosted server's are looked over by their sign-in.
+    let mut cleared: Vec<pill_proto::IntegrationProfileId> = Vec::new();
+    for entry in entries.iter().filter(|entry| !entry.clear_profile_nodes) {
+        let (Some(c), Some(ways)) = (connections.iter().find(|c| c.id == entry.connection), &entry.valid_providers) else { continue };
+        if starts_unchecked(catalog, &c.integration_id.to_lowercase(), None) {
+            cleared.extend(profiles.iter().filter(|p| p.integration_id == c.integration_id && p.provider.as_ref().is_some_and(|way| !ways.contains(way))).map(|p| p.id.clone()));
+        }
+    }
+    if !entries.is_empty() {
+        let command = Command::HubIntegrationSyncCatalog(pill_proto::IntegrationSyncCatalog { entries });
+        match record.hub(format!("{SYNC_CATALOG_ID}:{now}"), command).await {
+            Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => {}
+            Ok(_) => {
+                did.synced = true;
+                eprintln!("pill-hub: connected integrations were brought to the manifests this hub ships");
+            }
+            Err(err) => eprintln!("pill-hub: connected integrations were not brought to the manifests this hub ships: {err}"),
+        }
+    }
+    // Neither is so where the sync did not go through.
+    if !did.synced {
+        moved.clear();
+        cleared.clear();
+    }
+    // Read again: a way in or a machine may have gone with the sync.
+    let (connections, profiles) = match rows().await {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("pill-hub: hosted integrations' sign-ins were not looked over: {err}");
+            return did;
+        }
+    };
+    let mut found = Vec::new();
+    for row in profiles.iter().filter(|p| cleared.contains(&p.id) && p.auth_state.usable()) {
+        let Some(entry) = catalog.get(&row.integration_id.to_lowercase()) else { continue };
+        let why = format!("{} no longer signs in the way this profile did — sign in again in Settings → Integrations", display_name(entry));
+        // Said once, as the sync clears it once: of a paused one too, with
+        // no incident to tell the owner of.
+        let paused = !connections.iter().any(|c| c.integration_id == row.integration_id && c.enabled);
+        found.push(pill_proto::IntegrationProfileChecked { quiet: paused, ..pill_proto::IntegrationProfileChecked::found(row.id.clone(), pill_proto::ProfileAuthState::Expired, Some(why)) });
+    }
+    let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(keys.clone());
+    let custom = pill_proto::IntegrationTier::Custom;
+    for connection in connections.iter().filter(|c| c.enabled && c.tier != custom) {
+        let Some(entry) = catalog.get(&connection.integration_id.to_lowercase()).filter(|entry| entry.manifest.runtime.mode == RuntimeMode::RemoteMcp && record_tier(entry) != custom) else { continue };
+        for row in profiles.iter().filter(|p| p.integration_id == connection.integration_id && p.auth_state.usable()) {
+            if !hosted_signs_in(entry, row.provider.as_deref()) || crate::mcp_proxy::remote_ready(entry, Some(row), Some(&tokens)) {
+                continue;
+            }
+            let name = display_name(entry);
+            let why = if moved.contains(&connection.integration_id) { format!("{name} moved to hosted sign-in — sign in again in Settings → Integrations") } else { format!("{name} is not signed in — sign in again in Settings → Integrations") };
+            found.push(pill_proto::IntegrationProfileChecked::found(row.id.clone(), pill_proto::ProfileAuthState::Expired, Some(why)));
+        }
+    }
+    for checked in found {
+        let profile = checked.profile.clone();
+        match record.hub(format!("{SYNC_CATALOG_ID}:{now}:{profile}"), Command::HubIntegrationProfileChecked(checked)).await {
+            Ok(_) => did.expired.push(profile),
+            Err(err) => eprintln!("pill-hub: the integration profile {profile} was not marked signed out: {err}"),
+        }
+    }
+    did
+}
+
 /// The level an access request that names none asks for: the most the
 /// manifest offers (`admin` of three, `standard` of `read_only` and
 /// `standard`; none offered: `standard`).
@@ -4378,9 +4618,16 @@ pub fn seeded_profile_update_ok(entry: &Entry, row: &IntegrationProfileRow, prov
 }
 
 /// A connection's levels are the catalog's manifest's, never a client's:
-/// none for an integration the catalog does not hold.
+/// none for an integration the catalog does not hold. Where it comes from
+/// (`tier`) is the manifest's too where the client named none, as the app
+/// never does: left at its default, a hosted server's would read as drifted
+/// at the next start ([`sync_catalog`]).
 pub fn connect_tiers_in(catalog: &Catalog, connect: &mut pill_proto::IntegrationConnect) {
-    connect.capability_tiers = catalog.get(&connect.integration_id.to_lowercase()).map(Entry::offered_tiers).unwrap_or_default();
+    let entry = catalog.get(&connect.integration_id.to_lowercase());
+    connect.capability_tiers = entry.map(Entry::offered_tiers).unwrap_or_default();
+    if let Some(entry) = entry.filter(|_| connect.tier == pill_proto::IntegrationTier::default()) {
+        connect.tier = record_tier(entry);
+    }
 }
 
 /// A member's integration command held to the levels the catalog's
@@ -7873,7 +8120,7 @@ mod tests {
         let profile = |n: u8, state: &str| -> IntegrationProfileRow {
             serde_json::from_value(json!({ "id": format!("ipf_01ARZ3NDEKTSV4RRFFQ69G5F0{n}"), "integration_id": "github", "name": format!("P{n}"), "slug": format!("p{n}"), "auth_state": state, "created_at": 0, "updated_at": 0, "rev": 0, "created_rev": 0 })).unwrap()
         };
-        let told = |profiles: &[IntegrationProfileRow]| described(&store, &github, &thread, Some(&runtime), std::slice::from_ref(&conn), profiles, 0).unwrap();
+        let told = |profiles: &[IntegrationProfileRow]| described(&store, &github, &thread, Some(&runtime), std::slice::from_ref(&conn), profiles, None, 0).unwrap();
 
         let unchecked = told(&[profile(1, "unchecked"), profile(2, "expired")]);
         assert_eq!((unchecked["connected"].clone(), unchecked["state"].clone(), unchecked["usable"].clone()), (json!(false), json!("not_checked"), json!([])), "{unchecked}");
@@ -7903,7 +8150,7 @@ mod tests {
         // Paused: not connected, and nothing more said, as before.
         let mut paused = conn.clone();
         paused.enabled = false;
-        let off = described(&store, &github, &thread, Some(&runtime), &[paused], &[profile(1, "unchecked")], 0).unwrap();
+        let off = described(&store, &github, &thread, Some(&runtime), &[paused], &[profile(1, "unchecked")], None, 0).unwrap();
         assert_eq!(off["connected"], json!(false));
         assert!(off.get("state").is_none(), "{off}");
     }
@@ -7932,7 +8179,7 @@ mod tests {
         let store = SqliteStore::in_memory().unwrap();
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
         let sandbox = EffectiveRuntime::Sandbox { provider: "sbx_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap() };
-        let remote_ok = |entry: &Entry, proxy: Option<bool>| described(&store, entry, &thread, Some(&sandbox), &[conn(&entry.id, proxy)], &[], 0).unwrap()["remote_ok"] == json!(true);
+        let remote_ok = |entry: &Entry, proxy: Option<bool>| described(&store, entry, &thread, Some(&sandbox), &[conn(&entry.id, proxy)], &[], None, 0).unwrap()["remote_ok"] == json!(true);
         let may_ask = |entry: &Entry, proxy: Option<bool>| reachable_from(entry, reach_allowed(entry, Some(&conn(&entry.id, proxy))), &[], &[], Some(&sandbox)).is_ok();
 
         let saas = made(&|_| {});
@@ -8236,6 +8483,17 @@ mod tests {
         let mut connect: pill_proto::IntegrationConnect = serde_json::from_value(json!({ "integration_id": "EdgarTools", "capability_tiers": ["admin"] })).unwrap();
         connect_tiers_in(&catalog, &mut connect);
         assert_eq!(connect.capability_tiers, vec![ReadOnly]);
+        // Where it comes from too: the app names none, so a hosted server's
+        // is never kept as a CLI's. One a caller named is as it named it.
+        for (id, given, kept) in [("linear", None, "official_remote_mcp"), ("github", None, "open_source_cli"), ("github", Some("custom"), "custom"), ("not-in-the-catalog", None, "open_source_cli")] {
+            let mut said = json!({ "integration_id": id });
+            if let Some(given) = given {
+                said["tier"] = json!(given);
+            }
+            let mut connect: pill_proto::IntegrationConnect = serde_json::from_value(said).unwrap();
+            connect_tiers_in(&catalog, &mut connect);
+            assert_eq!(json!(connect.tier), json!(kept), "{id}");
+        }
     }
 
     #[test]
@@ -10793,6 +11051,136 @@ mod tests {
             }
         }
         assert!(!super::starts_unchecked(catalog(), "no-such-integration", None), "one the catalog does not know starts as the record says");
+    }
+
+    /// One of the owner's own plugins is never held to the catalog, whether
+    /// its row or its manifest says so; a way in a manifest still names is
+    /// no drift, and one it dropped is.
+    #[test]
+    fn only_a_built_ins_rows_drift_from_the_catalog() {
+        let mut catalog = bundled();
+        let connection = |integration: &str, tier: &str| -> IntegrationConnectionRow {
+            serde_json::from_value(json!({ "id": "icn_01ARZ3NDEKTSV4RRFFQ69G5F01", "integration_id": integration, "tier": tier, "enabled": true, "created_at": 0, "updated_at": 0, "rev": 0, "created_rev": 0 })).unwrap()
+        };
+        assert_eq!(catalog_drift(&catalog, &[connection("linear", "open_source_cli")], &[]).len(), 1);
+        assert!(catalog_drift(&catalog, &[connection("linear", "custom"), connection("no-such-integration", "open_source_cli")], &[]).is_empty());
+
+        let emails = catalog.get("emails").unwrap();
+        let mut kept = connection("emails", "open_source_cli");
+        kept.tier = record_tier(emails);
+        kept.capability_tiers = emails.offered_tiers();
+        let way = emails.manifest.auth.providers[0].id.clone();
+        let profile = |provider: &str| -> IntegrationProfileRow {
+            serde_json::from_value(json!({ "id": "ipf_01ARZ3NDEKTSV4RRFFQ69G5F01", "integration_id": "emails", "name": "P", "slug": "p", "provider": provider, "capability_tier": "read_only", "created_at": 0, "updated_at": 0, "rev": 0, "created_rev": 0 })).unwrap()
+        };
+        assert!(catalog_drift(&catalog, std::slice::from_ref(&kept), &[profile(&way)]).is_empty());
+        let dropped = catalog_drift(&catalog, std::slice::from_ref(&kept), &[profile("a-way-it-dropped")]);
+        assert!(dropped.len() == 1 && dropped[0].valid_providers.as_ref().is_some_and(|ways| ways.contains(&way)), "{dropped:?}");
+
+        catalog.entries.get_mut("linear").unwrap().manifest.tier = pill_plugin::integration::IntegrationTier::Custom;
+        assert!(catalog_drift(&catalog, &[connection("linear", "open_source_cli")], &[]).is_empty());
+    }
+
+    /// `#68009`: what a thread is told of a hosted server is what it is
+    /// given. With no sign-in kept, whatever its row says, it is not
+    /// connected, lends no profile, and `integration_exec` says to sign it
+    /// in again; signed in, it is connected and its MCP tools are there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_server_with_no_sign_in_kept_is_told_as_it_is_given() {
+        use pill_proto::{Envelope, Output};
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("pill-hub-integrations-hosted-told-{}-{}", std::process::id(), crate::now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let send = |id: &str, name: &str, args: Value| {
+            let (record, id) = (hub.record.clone(), id.to_owned());
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let actor = Actor::Member { member: owner.clone() };
+            async move {
+                match record.apply(Envelope::new(id, actor, command)).await.unwrap().output {
+                    Output::Created { row } => row.id,
+                    _ => String::new(),
+                }
+            }
+        };
+        let node = send("pair", "node.pair", json!({ "name": "Studio", "public_key": format!("sha256:{}", "1a".repeat(32)) })).await;
+        let project = send("project", "project.create", json!({ "name": "Ops" })).await;
+        let thread: ThreadId = send("thread", "thread.create", json!({ "title": "Triage", "project": project, "target": format!("node:{node}") })).await.parse().unwrap();
+        let exec_said = |integration: &'static str| {
+            let (way, thread) = (hub.way.clone(), thread.clone());
+            async move { super::exec(&way, &thread, &json!({ "integration": integration, "args": ["issue", "list"] })).await.unwrap_err() }
+        };
+        let runs_no_program = "is an MCP server, not a program run once per call: use it through its MCP tools";
+        assert!(exec_said("linear").await.contains(runs_no_program), "not connected: as before");
+        assert!(exec_said("perplexity").await.contains(runs_no_program));
+
+        send("connect", "integration.connect", json!({ "integration_id": "linear" })).await;
+        let profile = send("profile", "integration.profile_add", json!({ "integration_id": "linear", "name": "Personal", "slug": "personal" })).await;
+        send("access", "integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "linear", "all_profiles": true, "max_capability_tier": "standard" })).await;
+        let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(hub.keys.clone());
+        // What it is told, and how many servers it is given.
+        let told = || {
+            let (way, thread, tokens) = (hub.way.clone(), thread.clone(), tokens.clone());
+            async move {
+                let mut listed = super::list(&way, &thread, &json!({ "query": "linear" })).await.unwrap();
+                let one = listed["integrations"].as_array_mut().unwrap().iter_mut().find(|one| one["id"] == "linear").expect("Linear is listed").take();
+                let bridge = crate::mcp_proxy::Bridge { catalog: way.custom_plugins.for_agents(), tokens: Some(tokens), now: way.clock.now() };
+                let given = way
+                    .record
+                    .read(move |store| {
+                        let row = store.find::<Thread>(thread.as_str())?.unwrap();
+                        let runtime = crate::access_policy::runtime_of(store, &row)?.expect("a known runtime");
+                        crate::mcp_proxy::bridged_for(store, &bridge, &row, &runtime, None, false)
+                    })
+                    .await
+                    .unwrap();
+                (one, given.len())
+            }
+        };
+
+        let (one, given) = told().await;
+        let state = hub.record.read({ let id = profile.clone(); move |store| store.find::<IntegrationProfileRow>(&id) }).await.unwrap().unwrap().auth_state;
+        assert_eq!(state, pill_proto::ProfileAuthState::Ok, "the premise: its row says signed in");
+        assert_eq!(given, 0);
+        assert_eq!((&one["connected"], &one["usable"], &one["state"], &one["blocked"]), (&json!(false), &json!([]), &json!("not_ready"), &json!("signed_out")), "{one}");
+        assert_eq!(exec_said("linear").await, "Linear is a hosted MCP server (not a CLI program), and its sign-in is not active — reconnect it in Settings → Integrations so its MCP tools appear");
+
+        let key = crate::remote_mcp::token_key("linear", Some(&profile));
+        tokens.save(&key, &crate::remote_mcp_key::kept_key("at-synthetic-0123456789", "https://mcp.linear.app/mcp").unwrap(), 1_900_000_000_000).unwrap();
+        let (one, given) = told().await;
+        assert_eq!(given, 1);
+        assert_eq!((&one["connected"], one["usable"].as_array().map(Vec::len)), (&json!(true), Some(1)), "{one}");
+        assert!(one.get("state").is_none(), "{one}");
+        assert!(exec_said("linear").await.contains(runs_no_program));
+
+        // Lost again between two health checks: told so at once.
+        tokens.remove(&key).unwrap();
+        let (one, given) = told().await;
+        assert_eq!((given, &one["connected"]), (0, &json!(false)), "{one}");
+
+        // Beside one signed in: that one alone is lent, before the start's
+        // look and after it, which signs out the other and never that one.
+        let work = send("work", "integration.profile_add", json!({ "integration_id": "linear", "name": "Work", "slug": "work" })).await;
+        tokens.save(&crate::remote_mcp::token_key("linear", Some(&work)), &crate::remote_mcp_key::kept_key("at-synthetic-9876543210", "https://mcp.linear.app/mcp").unwrap(), 1_900_000_000_000).unwrap();
+        let lent = json!([{ "profile": "work", "name": "Work", "tier": "standard" }]);
+        for looked in [false, true] {
+            if looked {
+                let did = super::sync_catalog(&hub.record, &hub.way.custom_plugins.for_agents(), &hub.keys).await;
+                assert_eq!(did.expired.iter().map(|id| id.as_str()).collect::<Vec<_>>(), [profile.as_str()]);
+            }
+            let (one, given) = told().await;
+            assert_eq!((given, &one["connected"], &one["usable"]), (1, &json!(true), &lent), "{one}");
+            assert!(exec_said("linear").await.contains(runs_no_program), "one signed in is enough");
+        }
+        let states = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap();
+        let state = |id: &str| states.iter().find(|p| p.id.as_str() == id).unwrap().auth_state;
+        assert_eq!((state(&profile), state(&work)), (pill_proto::ProfileAuthState::Expired, pill_proto::ProfileAuthState::Ok));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// No machine is one a thread in an Isolated VM may set an integration
