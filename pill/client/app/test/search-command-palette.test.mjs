@@ -701,13 +701,18 @@ test("Search.tsx wiring: Open Settings and Go to's Settings of the place shown a
 });
 
 test("search.css: the Search window anti-boxy, one flat panel 16px round, the field an inset capsule, no 1px ring or line", () => {
-  assert.match(css, /\.bd \.app>\.srw \.pal\{border:0;border-radius:var\(--u-r-window,16px\);background:var\(--u-panel,var\(--panel\)\)\}/);
+  assert.match(css, /\.bd \.app>\.srw \.pal\{border-radius:var\(--u-r-window,16px\);background:var\(--u-panel,var\(--panel\)\)\}/);
   assert.match(css, /\.bd \.app>\.srw \.pal>\.pcm>\.pf\{box-sizing:border-box;height:44px;margin:8px 8px 0;padding:0 8px;border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--u-control,var\(--control\)\)\}/);
   assert.match(css, /\.sfr\{[^}]*border:0\}/, "the filter row draws no line");
   assert.doesNotMatch(css, /\.pf\.nilq\+\.sfr/, "no line over the filter row on an empty open, so the first letter typed moves nothing");
   // No 1px line on the window, its field or its filter row nor on the sub-mode's chip (a tone off its field).
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({ sel: sel.trim(), body }));
   for (const r of rules.filter((x) => /\.(pal|sfr|psub)\b|>\.pf\b/.test(x.sel))) assert.doesNotMatch(r.body, /border(-(top|bottom|left|right))?\s*:\s*1px/, `${r.sel} draws a 1px line`);
+  // The window's border is app.css's alone (none at rest, a frame in forced colours): one set here, on a selector that
+  // outranks it, would take the frame away in High Contrast.
+  const windowRules = rules.map((r) => ({ ...r, sel: r.sel.replace(/\/\*[^]*?\*\//g, "").trim() })).filter((r) => r.sel.split(",").some((one) => /\.app>\.srw \.pal$/.test(one.trim())));
+  assert.ok(windowRules.length >= 2, `the window's rules found: ${windowRules.map((r) => r.sel).join(" | ")}`);
+  for (const r of windowRules) assert.doesNotMatch(r.body, /(^|;)\s*border(?!-radius)[\w-]*\s*:/, `${r.sel} sets the window's border`);
   // The project pick in the capsule sets the fill's colour only (never the shorthand that resets its clip, #42427).
   assert.match(css, /\.bd \.app>\.srw \.pal>\.pcm>\.pf \.spj-b\{background-color:transparent\}/);
   // Attach (`.srw.rfw`, over the window and not in `.app`) shares `.pal>.pcm>.pf`: every rule on it here is Search's own.

@@ -3,11 +3,12 @@
    (name, count and chevron as one press, the grip "Move {name}" at the end) and thread text's snippets. */
 .bd .app>.srw .pal{top:12vh;max-height:calc(var(--app-h,100vh) - 12vh - 24px);display:flex;flex-direction:column}
 .bd .app>.srw .pal>.pcm>.res{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
-/* Anti-boxy (rules: Pill geometry, flat tone steps): the window one flat panel on the veil, 16px round, never a 1px ring
-   (app.css's); the field an inset capsule a tone up (the control's, as the phone's own field), its icon and words on the
-   hits' own columns (16 and 40), the filter row and the hits on the panel under it. Tone steps (ground, panel, control)
-   part them, never a 1px line. Search's own window alone (`.app>`): Attach (`.rfw`) shares the classes, not this. */
-.bd .app>.srw .pal{border:0;border-radius:var(--u-r-window,16px);background:var(--u-panel,var(--panel))}
+/* Anti-boxy (rules: Pill geometry, flat tone steps): the window one flat panel on the veil, 16px round; its border is
+   app.css's alone (none at rest, a frame in forced colours), never set here, where it would win over that frame. The
+   field an inset capsule a tone up (the control's, as the phone's own field), its icon and words on the hits' own
+   columns (16 and 40), the filter row and the hits on the panel under it. Tone steps (ground, panel, control) part
+   them, never a 1px line. Search's own window alone (`.app>`): Attach (`.rfw`) shares the classes, not this. */
+.bd .app>.srw .pal{border-radius:var(--u-r-window,16px);background:var(--u-panel,var(--panel))}
 .bd .app>.srw .pal>.pcm>.pf{box-sizing:border-box;height:44px;margin:8px 8px 0;padding:0 8px;border:0;border-radius:var(--u-r-pill,999px);background:var(--u-control,var(--control))}
 /* the project pick inside that capsule: no fill of its own at rest (the capsule's), the panel's tone under the pointer */
 .bd .app>.srw .pal>.pcm>.pf .spj-b{background-color:transparent}
