@@ -142,6 +142,14 @@ button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,v
 .dlc-name{flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-name)}
 .dlc-rev{flex:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .dlc-rev.is-proposed{color:var(--u-text);font:var(--u-t-name)}
+/* A signature under way or done (NI-W6): one quiet pill after the revision, its state in the text's own colour and how
+   many signed quieter beside it, in tabular figures. A flat tone step, never a border, a dot or an orange fill; a fault
+   says itself in its word's colour alone. */
+.dlc-sig{flex:none;display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 8px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text) 7%,transparent);color:var(--u-text);font:var(--u-t-small);white-space:nowrap;font-variant-numeric:tabular-nums}
+.dlc-sig>.num{color:var(--u-text-2)}
+.dlc-sig.is-fault{color:var(--u-fault)}
+/* On a phone the name gives way to them and to Open, and takes whatever room they leave. */
+.phn .dlc-head:has(>.dlc-sig)>.dlc-name{flex:0 1 auto;min-width:0;max-width:none}
 .dlc-sum{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2)}
 .dlc-notes{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
 /* A cloud provider's product (`Google Sheets`) beside the name: quiet metadata, never a pill, a shadow or an overlay on

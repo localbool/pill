@@ -154,7 +154,8 @@
       "Closed-source hosted server: whatever is sent through it leaves this workspace for Xero.",
       "Each call runs against one organisation: call get_connected_tenants first and name the organisation before any change.",
       "create_, update_, authorise_ and void_ tools change the member's books, and Xero asks for no confirmation of its own: show the amounts, the contact and the organisation and confirm first. authorise_invoice and void_invoice change a financial record's status and follow Xero's own status rules.",
-      "Xero allows 1,000 calls per organisation a day on free plans and 5,000 on paid plans: filter and page list_ calls instead of reading whole ledgers."
+      "Xero allows 1,000 calls per organisation a day on free plans and 5,000 on paid plans: filter and page list_ calls instead of reading whole ledgers.",
+      "Pill holds create_, update_, authorise_ and void_ calls that are not drafts (and every payment, bank transaction, authorise and void) until the member approves a pre-flight: raise an Inbox Ask with a `preflight_approval` part (`category: \"finance\"`, `integration_id: \"xero\"`, `line_items` and `totals` with a `currency`, a manual journal's `debit`/`credit` lines balanced, plus `action`, `target` and `undo`), wait for the yes, then call once. Each yes covers one call. Reads and `status: \"DRAFT\"` need none."
     ]
   },
   "permissions": {

@@ -173,8 +173,9 @@ export function signingOrder(signers: Signer[]): Signer[] {
 export function readPreflight(spec: unknown): Preflight {
   const x = o(spec);
   const c = s(x.category) as PreflightCategory;
+  const category: PreflightCategory = CATEGORIES.includes(c) ? c : "mutation";
   return {
-    category: CATEGORIES.includes(c) ? c : "mutation",
+    category,
     action: clean(x.action, 120),
     target: clean(x.target, 200),
     undo: clean(x.undo, 240),
@@ -186,7 +187,8 @@ export function readPreflight(spec: unknown): Preflight {
     signers: signingOrder(list(x.signers).map(readSigner).filter((v): v is Signer => !!v).slice(0, 16)),
     lineItems: list(x.line_items).map(readLine).filter((v): v is LineItem => !!v).slice(0, 48),
     totals: readTotals(x.totals),
-    approveLabel: clean(x.approve_label, 40) || "Approve",
+    // A document to sign says what the yes does (NI-W6): `Approve to sign`, unless the asker named its own.
+    approveLabel: clean(x.approve_label, 40) || (category === "signature" ? "Approve to sign" : "Approve"),
     declineLabel: clean(x.decline_label, 40) || "Decline",
     outwardKind: clean(x.outward_kind, 64),
     outwardActionId: idOf(x.outward_action_id),
@@ -229,13 +231,16 @@ export function balanceOf(p: Pick<Preflight, "lineItems" | "totals">): Balance |
   const credit = lined ? sum("credit") : (p.totals?.creditTotal ?? 0);
   const stated = (v: number | null | undefined, own: number) => v === null || v === undefined || v === own;
   const totalsDiffer = lined && !(stated(p.totals?.debitTotal, debit) && stated(p.totals?.creditTotal, credit));
-  return { debit, credit, balanced: debit === credit && !totalsDiffer, diff: debit - credit, totalsDiffer };
+  // Nothing posted on either side is no entry: the hub refuses it (NI-W6, `sum(debit) == sum(credit) > 0`), so it is
+  // never approved here either.
+  return { debit, credit, balanced: debit === credit && debit > 0 && !totalsDiffer, diff: debit - credit, totalsDiffer };
 }
 
 /** The fault a ledger that does not balance names; "" for one that does. */
 export function balanceFault(b: Balance | null, currency: string): string {
   if (!b || b.balanced) return "";
   if (b.totalsDiffer) return "Totals differ from lines";
+  if (b.debit === b.credit) return "Nothing to post";
   return `Out of balance ${money(Math.abs(b.diff), currency)}`;
 }
 

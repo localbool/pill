@@ -1938,6 +1938,9 @@ fn read_here<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, ac
         // ledger (PC-3): the member's app's alone
         // (`pill_proto::reads::APP_ONLY_READS`).
         n if crate::cards::app::READS.contains(&n) => built_on_heap(|| answer_cards(with, actor, name, args)),
+        // Where a Deliverable's signature stands (NI-W6): the member's
+        // app's alone, held to the Deliverables the caller sees.
+        pill_proto::reads::SIGNATURE_STATUS_READ => built_on_heap(|| answer_signature_status(record, with, actor, args)),
         n if n.starts_with("assistant.") => built_on_heap(|| crate::assistant::read(record, with, actor, name, args)),
         "hub.reset_plan" => built_on_heap(|| crate::quota::reset_plan(record, actor, args, record.now())),
         // Never a secret's value: a key is named, and said to be kept or not.
@@ -2665,6 +2668,13 @@ async fn answer_cloud_document(with: &crate::registry::ReadWith<'_>, actor: &Act
 async fn answer_cards(with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let way = with.way.ok_or("cards are kept on the hub")?;
     built_on_heap(|| crate::cards::app::read(way, actor, name, args)).await
+}
+
+/// Where a Deliverable's signature stands (NI-W6), for [`read_here`].
+async fn answer_signature_status(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("signatures are followed on the hub")?;
+    let envelopes = way.envelopes.get().ok_or("the hub is still starting: retry")?.clone();
+    built_on_heap(|| envelopes.read(record, actor, args, record.now())).await
 }
 
 /// `dictation.status`, for [`read_here`].

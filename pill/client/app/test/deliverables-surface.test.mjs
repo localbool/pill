@@ -1356,7 +1356,8 @@ export function render(props: any) {
     assert.match(css, /\.dlv-bar-slot\[data-slot=right\]\{[^}]*flex:none;[^}]*margin-inline-start:auto\}/);
     // Only beside a strip in a phone's bar on its side is the name held, so the strip has room: 112px at the least, and
     // 96px on the smallest while a word that needs the member (Save failed, Conflict) stands beside it.
-    const held = [...css.matchAll(/([^{}]*\.dlv-title)\{[^}]*max-width:([^;}]*)/g)].map((m) => [m[1].trim(), m[2]]);
+    // (`max-content` is no limit: a signed file's name in a narrow bar, no wider than its words, so either way it reads it starts at the start.)
+    const held = [...css.matchAll(/([^{}]*\.dlv-title)\{[^}]*max-width:([^;}]*)/g)].map((m) => [m[1].trim(), m[2]]).filter(([, most]) => most !== "max-content");
     const strip = ".dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]";
     assert.deepEqual(held, [[`${strip}>.dlv-title`, "max(112px,20cqi)"], [`${strip}:has(>.dlv-head-btn)>.dlv-title`, "max(112px,14cqi)"], [`${strip.replace(">.dlv-bar-slot", ":has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot")}>.dlv-title`, "96px"]], "the name takes what the actions leave it");
     assert.doesNotMatch(css, /\.dlv\[data-placement=mobile\] \.dlv-title\{[^}]*max-width/);

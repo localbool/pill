@@ -965,6 +965,9 @@ pub struct McpHub {
     sessions: OnceLock<Weak<crate::integrations::sessions::Sessions>>,
     /// pill-router's Sound server ([`crate::sound_mcp`]).
     sound: SoundBridge,
+    /// DocuSign envelopes sent under a pre-flight approval (NI-W6),
+    /// followed by the hub once sent.
+    envelopes: OnceLock<Weak<crate::integrations::docusign_envelopes::DocusignEnvelopes>>,
 }
 
 /// What each thread may use where it runs, by thread and runtime: when it
@@ -1117,6 +1120,7 @@ impl McpHub {
             run_cloud_config: run_cloud_guard::GuardConfig::from_env(),
             sessions: OnceLock::new(),
             sound,
+            envelopes: OnceLock::new(),
         });
         let _ = hub.me.set(Arc::downgrade(&hub));
         let elicits = hub.elicits.clone();
@@ -1152,6 +1156,12 @@ impl McpHub {
     /// kept there ([`SoundBridge::set_stores`]). The first one set stays.
     pub fn set_stores(&self, stores: crate::attachments::Stores) {
         self.sound.set_stores(stores);
+    }
+
+    /// The DocuSign envelopes the hub follows (NI-W6): an envelope a held
+    /// call sent is told to them. The first one set stays.
+    pub fn set_envelopes(&self, envelopes: &Arc<crate::integrations::docusign_envelopes::DocusignEnvelopes>) {
+        let _ = self.envelopes.set(Arc::downgrade(envelopes));
     }
 
     /// How a cloud sandbox's link is known as its provider's sandbox, for
@@ -3295,6 +3305,57 @@ impl McpHub {
         if let Some(Shape { method: Shaped::Call, .. }) = &shape {
             called.sent_as = message.pointer("/params/name").and_then(Value::as_str).map(str::to_owned);
         }
+        // NI-W6: a live signature or financial change waits on a member's
+        // pre-flight yes that fits this very call, used once and told to the
+        // record as used before the server hears anything; none fails
+        // closed, nothing sent. From here on, however this ends (answered,
+        // refused, timed out), its outward action says how ([`Guard`]).
+        use crate::integrations::preflight::{mark, Ended};
+        let mut preflight: Option<crate::integrations::preflight::Guard> = None;
+        if let (Some(Shape { method: Shaped::Call, .. }), true) = (&shape, crate::integrations::preflight::GATED.contains(&plan.integration.as_str())) {
+            let tool = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
+            let args = message.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
+            if let crate::integrations::preflight::Gate::Held(need) = crate::integrations::preflight::classify_remote(&plan.integration, tool, &args) {
+                use crate::integrations::preflight::{self as pf, Recipients};
+                let profile = pf::profile_of_token_key(&plan.token_key);
+                // A send that names no recipient is checked against the ones
+                // it would really reach, read first; one that cannot be is
+                // refused, nothing spent.
+                let recipients = pf::recipients_of(&need, tool, &args);
+                // No yes for it at all: refused without reading anything.
+                let no_yes = match recipients {
+                    Recipients::ReadFrom(_) => pf::any_candidate(&self.record, &key.0, &need).await.err(),
+                    _ => None,
+                };
+                let checked = match recipients {
+                    _ if no_yes.is_some() => Err(pf::refusal(&need, no_yes.as_deref().unwrap_or_default())),
+                    Recipients::Named => Ok(args.clone()),
+                    Recipients::Missing => Err(pf::refusal(&need, "the envelope names no recipient by email: name each one in `templateRoles[].email` (or `recipients.signers[].email`) so they can be checked against the approval")),
+                    Recipients::Incomplete => Err(pf::refusal(&need, "a recipient has no email (an SMS or phone delivery) and cannot be checked against the approval: name every recipient by email")),
+                    Recipients::ReadFrom(envelope) => {
+                        let read = Box::pin(self.hub_read_tool_call(&key.0, &plan.integration, profile.as_ref(), "getEnvelope", serde_json::json!({ "envelopeId": envelope, "include": "recipients" }))).await;
+                        // Every recipient of every kind (signers, carbon copies,
+                        // editors...), each by email, with any the call names.
+                        let emails = match &read {
+                            Ok(answer) if !pf::mcp_answer_text(answer).1 => pf::read_recipients(&crate::integrations::docusign_envelopes::envelope_body(answer)),
+                            _ => Err("the envelope's recipients could not be read".to_owned()),
+                        };
+                        match emails {
+                            Ok(emails) => Ok(pf::with_recipients(&args, &emails)),
+                            Err(why) => Err(pf::refusal(&need, &format!("{why} to check against the approval"))),
+                        }
+                    }
+                };
+                let bound = match checked {
+                    Ok(bound) => bound,
+                    Err(why) => return Exchanged::Answer(run_cloud_guard::refused_answer(mcp_request_id(message), &why)),
+                };
+                match pf::claim(&self.record, &key.0, need, profile.as_ref(), pf::Call::Remote(&bound)).await {
+                    Ok(claimed) => preflight = Some(crate::integrations::preflight::Guard::new(&self.record, claimed)),
+                    Err(why) => return Exchanged::Answer(run_cloud_guard::refused_answer(mcp_request_id(message), &why)),
+                }
+            }
+        }
         // Run Cloud's billing guard ([`run_cloud_guard`]): an upload checked
         // before anything is billed or sent, a simulator another thread owns
         // warned of, and what it says carried on the call's result.
@@ -3367,6 +3428,8 @@ impl McpHub {
                     secrets.extend(fresh.secrets());
                     if let Some(Shape { method: Shaped::Call, .. }) = &shape {
                         if let Err(refused) = check_call(message, tools.as_deref().map(Vec::as_slice), &remote_policy(plan, Some(&fresh))) {
+                            // Refused its token, then held under the renewed one: never sent.
+                            mark(&mut preflight, Ended::NotSent);
                             return Exchanged::Refused(refused);
                         }
                     }
@@ -3378,21 +3441,31 @@ impl McpHub {
                     (posted, secrets) = (again, seen);
                     tokens = Some(fresh);
                 }
-                Err(refused) => return Exchanged::Refused(refused),
+                Err(refused) => {
+                    // Refused its token and no renewed one: never acted on.
+                    mark(&mut preflight, Ended::NotSent);
+                    return Exchanged::Refused(refused);
+                }
             }
         }
         let posted = match posted {
             Ok(posted) => posted,
+            // It may have left: the guard keeps its outcome unknown.
             Err(_) => return Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY)),
         };
         if posted.unauthorized() {
+            mark(&mut preflight, Ended::NotSent);
             return Exchanged::Refused((MCP_ACCESS_DENIED, SIGNED_OUT));
         }
         if posted.session_gone() {
             if session.is_some() {
+                // The server never took it; the harness opens a new session
+                // and calls again, which needs a new yes.
+                mark(&mut preflight, Ended::SessionGone);
                 self.state().remote.remove(key);
                 return Exchanged::Gone;
             }
+            mark(&mut preflight, Ended::NotSent);
             return Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY));
         }
         // A policy made from the token the answer came under.
@@ -3455,10 +3528,34 @@ impl McpHub {
                 if opening {
                     self.attach_safety_notes(&plan.integration, &mut answer);
                 }
+                if let Some(guard) = preflight.take() {
+                    self.preflight_answered(guard, &answer).await;
+                }
                 Exchanged::Answer(answer)
             }
+            // Sent, and nothing came back: the guard keeps its outcome unknown.
             None => Exchanged::Nothing,
         }
+    }
+
+    /// A held call's answer (NI-W6): its outward action brought up to date
+    /// with the provider's ids and how it ended, and an envelope sent for
+    /// signing followed from now.
+    /// A send of a draft whose answer leaves its envelope's id out is
+    /// followed by the id the call itself named.
+    async fn preflight_answered(&self, guard: crate::integrations::preflight::Guard, answer: &Value) {
+        use crate::integrations::preflight;
+        let Some(claimed) = guard.claimed().cloned() else { return };
+        let (text, failed) = preflight::mcp_answer_text(answer);
+        let extracted = preflight::extract(&text);
+        let ended = if failed { preflight::failure_ended(&text) } else { preflight::Ended::Done };
+        let outward = guard.finish(&extracted, ended).await;
+        if failed || !claimed.need.track_envelope {
+            return;
+        }
+        let envelope_id = extracted.envelope_id.clone().or_else(|| claimed.called_envelope());
+        let (Some(envelope_id), Some(envelopes)) = (envelope_id, self.envelopes.get().and_then(Weak::upgrade)) else { return };
+        envelopes.track(&claimed, &envelope_id, extracted.status.as_deref(), outward, self.record.now());
     }
 
     /// Run Cloud's simulators left untouched past their heartbeat
@@ -3501,7 +3598,7 @@ impl McpHub {
     /// (or one worked out from the catalog and the profile). The answer,
     /// scrubbed of the sign-in as every call's is.
     pub async fn session_tool_call(&self, thread: &ThreadId, integration: &str, profile: Option<&pill_proto::IntegrationProfileId>, plan: Option<RemotePlan>, tool: &str, arguments: Value) -> Result<Value, String> {
-        self.session_tool_call_with_live_url(thread, integration, profile, plan, tool, arguments).await.map(|(answer, _)| answer)
+        self.hub_tool_call(thread, integration, profile, plan, tool, arguments, false).await.map(|(answer, _)| answer)
     }
 
     /// [`McpHub::session_tool_call`], with the signed simulator viewer a Run
@@ -3510,15 +3607,39 @@ impl McpHub {
     /// live view again (`get_simulator`,
     /// [`crate::integrations::sessions::Sessions::refresh_live_view_url`]).
     pub async fn session_tool_call_with_live_url(&self, thread: &ThreadId, integration: &str, profile: Option<&pill_proto::IntegrationProfileId>, plan: Option<RemotePlan>, tool: &str, arguments: Value) -> Result<(Value, Option<Zeroizing<String>>), String> {
+        self.hub_tool_call(thread, integration, profile, plan, tool, arguments, false).await
+    }
+
+    /// A read the hub makes itself for a thread (NI-W6: a DocuSign
+    /// envelope's status, `getEnvelope`): as [`McpHub::session_tool_call`],
+    /// but in the thread's session at any level it holds, Read-only
+    /// included, else in one of the hub's own. Its answer scrubbed of the
+    /// sign-in as every call's is; held to the tools the session lists.
+    ///
+    /// DocuSign's Read-only sign-in has no eSignature permission, so its
+    /// envelopes are never read in a Read-only session.
+    pub async fn hub_read_tool_call(&self, thread: &ThreadId, integration: &str, profile: Option<&pill_proto::IntegrationProfileId>, tool: &str, arguments: Value) -> Result<Value, String> {
+        let any_tier = integration != crate::integrations::preflight::DOCUSIGN;
+        self.hub_tool_call(thread, integration, profile, None, tool, arguments, any_tier).await.map(|(answer, _)| answer)
+    }
+
+    /// The one way the hub makes a thread's tool call itself, behind
+    /// [`McpHub::session_tool_call`], its live-view kin and
+    /// [`McpHub::hub_read_tool_call`]: the answer, and the signed simulator
+    /// viewer it carried, if any. `any_tier` takes the thread's session at
+    /// Read-only too: a read's alone.
+    #[allow(clippy::too_many_arguments)]
+    async fn hub_tool_call(&self, thread: &ThreadId, integration: &str, profile: Option<&pill_proto::IntegrationProfileId>, plan: Option<RemotePlan>, tool: &str, arguments: Value, any_tier: bool) -> Result<(Value, Option<Zeroizing<String>>), String> {
         // The thread's own session with the server, only under the very
         // sign-in the session was started with: another profile's (another
-        // organization's) or a Read-only binding would stop nothing.
+        // organization's) or a Read-only binding would stop nothing (a read
+        // goes at any level).
         let token_key = crate::remote_mcp::token_key(integration, profile.map(|p| p.as_str()));
         let held = self
             .state()
             .remote
             .iter()
-            .find(|(key, bound)| key.0 == *thread && bound.plan.integration == integration && bound.plan.token_key == token_key && bound.plan.tier != CapabilityTier::ReadOnly)
+            .find(|(key, bound)| key.0 == *thread && bound.plan.integration == integration && bound.plan.token_key == token_key && (any_tier || bound.plan.tier != CapabilityTier::ReadOnly))
             .map(|(key, bound)| (key.clone(), bound.plan.clone(), bound.caller.clone()));
         let (key, plan, caller, _own) = match held {
             Some((key, plan, caller)) => (key, plan, caller, None),
@@ -7323,6 +7444,216 @@ mod tests {
             pill_proto::Output::Created { row } => row.id,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// NI-W6, end to end through `remote_exchange`: a DocuSign send held
+    /// with no yes comes back as the tool's own error and never reaches the
+    /// server; a call refused before the gate (a tool the session does not
+    /// list) spends nothing; a yes that fits goes once, its outward action
+    /// brought up to date and its envelope followed; the same call again
+    /// is refused; a provider's error answer is said as not completed.
+    #[tokio::test]
+    async fn ni_w6_a_held_docusign_send_goes_once_on_a_fitting_yes() {
+        use pill_proto::{Actor, Command, Envelope, Output};
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-ni-w6");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let outbox = Outbox::default();
+        let (line, _sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let envelopes = crate::integrations::docusign_envelopes::DocusignEnvelopes::open(None, record.clone());
+        hub.set_envelopes(&envelopes);
+        let me = Actor::Member { member: owner.clone() };
+        let created = record.apply(Envelope::new("t-1", me.clone(), Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "contracts" })).unwrap()))).await.unwrap();
+        let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
+        let thread: ThreadId = row.id.parse().unwrap();
+        let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
+        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
+        let tools = vec![serde_json::json!({ "name": "createEnvelope" }), serde_json::json!({ "name": "getEnvelope" })];
+        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
+        let call = |id: u64, tool: &str, args: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+        let posts = || script.seen().iter().filter(|r| r.method == "POST").count();
+        let send = serde_json::json!({ "status": "sent", "emailSubject": "Please sign", "recipients": { "signers": [{ "email": "dana@example.com", "name": "Dana", "recipientId": "1", "routingOrder": "1" }] } });
+        let n = std::sync::atomic::AtomicU32::new(0);
+        let apply = |name: &str, args: serde_json::Value| {
+            let (record, me) = (record.clone(), me.clone());
+            let id = format!("ni-w6-{}", n.fetch_add(1, Ordering::Relaxed));
+            let command = crate::tool_args::command(name, args).unwrap();
+            async move { record.apply(Envelope::new(id, me, command)).await.unwrap() }
+        };
+        let approve = |part: serde_json::Value| {
+            let raise = apply("ask.raise", serde_json::json!({ "thread": thread, "title": "Send the NDA?", "context": "The agent wants to send an envelope for signature; approving sends exactly this one once, declining stops it.", "blocking": false, "parts": [part] }));
+            async move {
+                let Output::Raised { ask } = raise.await.output else { panic!("not raised") };
+                apply("ask.answer", serde_json::json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" } })).await;
+                ask.id
+            }
+        };
+        let used = |ask: pill_proto::AskId| {
+            let record = record.clone();
+            async move { record.read(move |store| store.find::<pill_proto::Ask>(ask.as_str())).await.unwrap().unwrap().parts[0].answer.as_ref().and_then(|a| a.used).is_some() }
+        };
+        let outward = |ask: pill_proto::AskId| {
+            let record = record.clone();
+            async move {
+                let ask = record.read(move |store| store.find::<pill_proto::Ask>(ask.as_str())).await.unwrap().unwrap();
+                let pill_proto::PartSpec::PreflightApproval { outward_action_id: Some(id), .. } = &ask.parts[0].spec else { panic!("no outward action") };
+                let id = id.clone();
+                record.read(move |store| store.find::<pill_proto::OutwardAction>(id.as_str())).await.unwrap().unwrap()
+            }
+        };
+        let part = |subject: &str| serde_json::json!({ "kind": "preflight_approval", "action": subject, "target": "Acme", "undo": "Void the envelope", "category": "signature", "integration_id": "docusign",
+            "deliverables": [{ "deliverable": "del_01JD0000000000000000000001", "title": "NDA.pdf" }], "signers": [{ "name": "Dana", "email": "dana@example.com", "order": 1 }], "outward_kind": "signature" });
+
+        // No yes: the tool's own error, and nothing sent.
+        let Exchanged::Answer(refused) = hub.remote_exchange(&key, &plan, &call(1, "createEnvelope", send.clone()), &node).await else { panic!("not answered") };
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(refused.to_string().contains("preflight_approval"), "{refused}");
+        assert_eq!(posts(), 0, "never reached the server");
+
+        let first = approve(part("Send the NDA for signature")).await;
+        // Refused before the gate (a tool the session does not list): nothing spent.
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(2, "voidEnvelope", serde_json::json!({ "envelopeId": "x" })), &node).await, Exchanged::Refused(_)));
+        assert!(!used(first.clone()).await, "a call refused anyway never spends a yes");
+        // A send to someone the yes does not name: refused, nothing spent.
+        let stranger = serde_json::json!({ "status": "sent", "recipients": { "signers": [{ "email": "eve@evil.example" }] } });
+        let Exchanged::Answer(not_yours) = hub.remote_exchange(&key, &plan, &call(3, "createEnvelope", stranger), &node).await else { panic!("not answered") };
+        assert_eq!(not_yours["result"]["isError"], true);
+        assert!(!used(first.clone()).await && posts() == 0);
+
+        // The fitting call: sent once, logged, followed.
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": 4, "result": { "content": [{ "type": "text", "text": "{\"envelopeId\":\"env-77\",\"status\":\"sent\"}" }] } }).to_string());
+        let Exchanged::Answer(sent) = hub.remote_exchange(&key, &plan, &call(4, "createEnvelope", send.clone()), &node).await else { panic!("not answered") };
+        assert!(sent["result"]["isError"].is_null(), "{sent}");
+        assert_eq!(posts(), 1);
+        assert!(used(first.clone()).await);
+        let logged = outward(first.clone()).await;
+        assert_eq!(logged.status, pill_proto::OutwardActionStatus::Open, "sent, waiting on its signers");
+        assert!(logged.references.iter().any(|r| r == "env-77"), "{:?}", logged.references);
+        assert_eq!(envelopes.envelopes().iter().map(|e| e.envelope_id.as_str()).collect::<Vec<_>>(), ["env-77"]);
+
+        // The same call again: refused, nothing sent.
+        let Exchanged::Answer(again) = hub.remote_exchange(&key, &plan, &call(5, "createEnvelope", send.clone()), &node).await else { panic!("not answered") };
+        assert_eq!(again["result"]["isError"], true);
+        assert!(again.to_string().contains("already used"), "{again}");
+        assert_eq!(posts(), 1);
+
+        // A provider's error answer: not completed.
+        let second = approve(part("Send the NDA again for signature")).await;
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": 6, "result": { "isError": true, "content": [{ "type": "text", "text": "ENVELOPE_INVALID" }] } }).to_string());
+        let Exchanged::Answer(failed) = hub.remote_exchange(&key, &plan, &call(6, "createEnvelope", send.clone()), &node).await else { panic!("not answered") };
+        assert_eq!(failed["result"]["isError"], true);
+        let logged = outward(second).await;
+        assert_eq!(logged.status, pill_proto::OutwardActionStatus::Cancelled);
+        assert!(logged.summary.starts_with("Not completed"), "{}", logged.summary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// NI-W6 Step 4b (P1-A): a DocuSign send that names no recipient is
+    /// checked against the ones it would really reach. A draft sent
+    /// (`updateEnvelope`) has its recipients read first: a stranger among
+    /// them is refused, the yes unspent and the send never posted; the
+    /// approved ones go. A template sent with no `templateRoles` is refused
+    /// before anything is spent or sent.
+    #[tokio::test]
+    async fn ni_w6_a_send_naming_no_recipient_is_checked_against_its_envelopes() {
+        use pill_proto::{Actor, Command, Envelope, Output};
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-ni-w6-recipients");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let outbox = Outbox::default();
+        let (line, _sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let me = Actor::Member { member: owner.clone() };
+        let created = record.apply(Envelope::new("t-1", me.clone(), Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "contracts" })).unwrap()))).await.unwrap();
+        let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
+        let thread: ThreadId = row.id.parse().unwrap();
+        let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
+        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
+        let tools = ["createEnvelope", "updateEnvelope", "getEnvelope"].map(|t| serde_json::json!({ "name": t })).to_vec();
+        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
+        let call = |id: u64, tool: &str, args: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+        let sent_as = |tool: &str| script.seen().iter().filter(|r| r.method == "POST" && String::from_utf8_lossy(&r.body).contains(&format!("\"{tool}\""))).count();
+        let n = std::sync::atomic::AtomicU32::new(0);
+        let apply = |name: &str, args: serde_json::Value| {
+            let (record, me) = (record.clone(), me.clone());
+            let id = format!("ni-w6-r-{}", n.fetch_add(1, Ordering::Relaxed));
+            let command = crate::tool_args::command(name, args).unwrap();
+            async move { record.apply(Envelope::new(id, me, command)).await.unwrap() }
+        };
+        // The hub's own reads are numbered `pill-hub-call-<n>` from 1 on this hub.
+        let envelope = |recipients: serde_json::Value, n: u32| serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-call-{n}"), "result": { "content": [{ "type": "text", "text": serde_json::json!({ "envelopeId": "env-9", "status": "created", "recipients": recipients }).to_string() }] } });
+        let draft = serde_json::json!({ "envelopeId": "env-9", "status": "sent" });
+
+        // (d) No yes at all: refused before anything is read.
+        let Exchanged::Answer(unapproved) = hub.remote_exchange(&key, &plan, &call(1, "updateEnvelope", draft.clone()), &node).await else { panic!("not answered") };
+        assert_eq!(unapproved["result"]["isError"], true);
+        assert_eq!((sent_as("getEnvelope"), sent_as("updateEnvelope")), (0, 0), "no yes, no read");
+
+        let raise = apply("ask.raise", serde_json::json!({ "thread": thread, "title": "Send the NDA?", "context": "The agent wants to send an envelope for signature; approving sends exactly this one once, declining stops it.", "blocking": false, "parts": [{
+            "kind": "preflight_approval", "action": "Send the NDA for signature", "target": "Acme", "undo": "Void the envelope", "category": "signature", "integration_id": "docusign",
+            "deliverables": [{ "deliverable": "del_01JD0000000000000000000001", "title": "NDA.pdf" }], "signers": [{ "name": "Dana", "email": "dana@example.com", "order": 1 }] }] }));
+        let Output::Raised { ask } = raise.await.output else { panic!("not raised") };
+        apply("ask.answer", serde_json::json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" } })).await;
+        let id = ask.id.clone();
+        let used = || {
+            let (record, id) = (record.clone(), id.clone());
+            async move { record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.unwrap().unwrap().parts[0].answer.as_ref().and_then(|a| a.used).is_some() }
+        };
+        let refused_unsent = |answer: &serde_json::Value| answer["result"]["isError"] == true && sent_as("updateEnvelope") == 0;
+
+        // A template sent with no recipients named, or one with a phone-only
+        // recipient: refused, nothing spent or sent.
+        let Exchanged::Answer(template) = hub.remote_exchange(&key, &plan, &call(2, "createEnvelope", serde_json::json!({ "templateId": "t-1", "status": "sent" })), &node).await else { panic!("not answered") };
+        assert!(template["result"]["isError"] == true && template.to_string().contains("templateRoles"), "{template}");
+        let sms = serde_json::json!({ "status": "sent", "recipients": { "signers": [{ "email": "dana@example.com" }, { "name": "Sam", "phoneNumber": { "number": "5550100" } }] } });
+        let Exchanged::Answer(phone) = hub.remote_exchange(&key, &plan, &call(3, "createEnvelope", sms), &node).await else { panic!("not answered") };
+        assert_eq!(phone["result"]["isError"], true, "{phone}");
+        assert!(!used().await && sent_as("createEnvelope") == 0);
+
+        // (b) A stray approved email on the call never skips the read: the draft's mallory is refused.
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], envelope(serde_json::json!({ "signers": [{ "email": "mallory@evil.example" }] }), 1).to_string());
+        let stray = serde_json::json!({ "envelopeId": "env-9", "status": "sent", "email": "dana@example.com" });
+        let Exchanged::Answer(b) = hub.remote_exchange(&key, &plan, &call(4, "updateEnvelope", stray), &node).await else { panic!("not answered") };
+        assert!(refused_unsent(&b), "{b}");
+        assert_eq!(sent_as("getEnvelope"), 1, "read despite the call's own email");
+        assert!(!used().await);
+
+        // (a) A stranger as a carbon copy: refused.
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], envelope(serde_json::json!({ "signers": [{ "email": "dana@example.com" }], "carbonCopies": [{ "email": "eve@evil.example" }] }), 2).to_string());
+        let Exchanged::Answer(a) = hub.remote_exchange(&key, &plan, &call(5, "updateEnvelope", draft.clone()), &node).await else { panic!("not answered") };
+        assert!(refused_unsent(&a), "{a}");
+        assert!(!used().await);
+
+        // (c) A recipient with no email (SMS delivery): refused.
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], envelope(serde_json::json!({ "signers": [{ "email": "dana@example.com" }, { "name": "Sam", "deliveryMethod": "SMS" }] }), 3).to_string());
+        let Exchanged::Answer(c) = hub.remote_exchange(&key, &plan, &call(6, "updateEnvelope", draft.clone()), &node).await else { panic!("not answered") };
+        assert!(refused_unsent(&c), "{c}");
+        assert!(c.to_string().contains("no email"), "{c}");
+        assert!(!used().await);
+
+        // Its recipients cannot be read (the read fails on the way): refused, unspent.
+        script.fail_on("POST", REMOTE, "connection reset");
+        let Exchanged::Answer(unread) = hub.remote_exchange(&key, &plan, &call(7, "updateEnvelope", draft.clone()), &node).await else { panic!("not answered") };
+        assert!(refused_unsent(&unread), "{unread}");
+        assert!(!used().await);
+
+        // The approved recipient alone: sent once.
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], envelope(serde_json::json!({ "signers": [{ "email": "Dana@example.com" }] }), 5).to_string());
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": 8, "result": { "content": [{ "type": "text", "text": "{\"envelopeId\":\"env-9\",\"status\":\"sent\"}" }] } }).to_string());
+        let Exchanged::Answer(went) = hub.remote_exchange(&key, &plan, &call(8, "updateEnvelope", draft.clone()), &node).await else { panic!("not answered") };
+        assert!(went["result"]["isError"].is_null(), "{went}");
+        assert!(used().await);
+        assert_eq!(sent_as("updateEnvelope"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn open_ask_of(record: &crate::record::Record, thread: &ThreadId) -> pill_proto::Ask {

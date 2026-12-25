@@ -30,6 +30,7 @@ import { keepRecords } from "./deliverablePlacement";
 import { canOpenNewWindow, capturePopoutClicks, deliverablePopoutTarget, openInNewWindow, takePopoutClick } from "../shell/popout";
 import type { PlacedDeliverable } from "./deliverablePlacement";
 import { captureOrigin } from "../shell/spatialTransition";
+import { SignatureToken, useSignature } from "../deliverables/DeliverableSignatureBadge";
 
 /**
  * The card's revision words (16.1): `Rev 12`, `Proposed · Rev 13` (the crop shows that proposal too), and once a proposal is answered `Rev 13, accepted`,
@@ -353,6 +354,11 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   // On a hub that does not offer that card it is a file as any other.
   const pr = () => isPullRequestDeliverable(props.deliverable) && !prCardHidden();
   const release = () => isReleaseDeliverable(props.deliverable) || pr();
+  /**
+   * Where its signature stands (NI-W6): every card of the thread asks in the same tick, so the shared store reads them
+   * in one `deliverables.signature_status` (at most 50 a read), never one by one; a release or a pull request carries none.
+   */
+  const signature = useSignature(() => (release() ? null : props.deliverable.id));
   /** A cloud provider's product (`Google Docs`), said in the head as quiet metadata; null for any other file. */
   const providerName = () => (release() ? null : providerNameOf(props.deliverable));
   /** Whether there is a file to crop: a provider's document never pulled into Pill has none. */
@@ -421,6 +427,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
             <Show when={cardStatus(shownRev())}>
               <span class={["dlc-rev", { "is-proposed": shownRev()?.state === "proposed" }]}>{cardStatus(shownRev())}</span>
             </Show>
+            <Show when={signature()}>{(st) => <SignatureToken status={st()} />}</Show>
             <Show when={summary()}>
               <span class="dlc-sum">{summary()}</span>
             </Show>

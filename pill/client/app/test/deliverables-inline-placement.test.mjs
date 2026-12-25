@@ -36,6 +36,7 @@ const C = await load("thread/DeliverableCard", {
   "../deliverables/pullRequest/prFeature": "const prCardHidden = () => false;",
   "../shell/popout": "const canOpenNewWindow = () => false, capturePopoutClicks = () => {}, deliverablePopoutTarget = () => null, openInNewWindow = () => {}, takePopoutClick = () => false;",
   "../shell/spatialTransition": "const captureOrigin = () => {};",
+  "../deliverables/DeliverableSignatureBadge": "const SignatureToken = () => null, useSignature = () => () => null;",
 });
 const B = await load("deliverables/hubBridge", {
   "../sync": "const read = (...a) => globalThis.__dlp.read(...a); const send = () => ({ answer: Promise.reject(new Error('no line')) }); const status = () => ({}); const link = () => 1; const lineTakesBytes = () => false; const mayCrossRelay = () => true; const the = () => null;",

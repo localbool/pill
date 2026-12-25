@@ -126,6 +126,8 @@ const EXEMPT = new Map([
   ["deliverables/adapters/adapters.css :: .dla-page-tools>.vsg.vsg-w .vtw", "a page-tools toggle's word beside its icon"],
   ["deliverables/deliverables.css :: .dlv-bar .dlv-head-word", "the deliverable bar's word, icons only at a width"],
   ["deliverables/deliverables.css :: .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar :is(.dlv-head-word,.dlv-save:not(.is-error,.is-conflict))", "the same word, and a save state at rest, in the bar of a phone on its side"],
+  ["deliverables/deliverables.css :: .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-head-word", "the same word, on a signed file's bar (NI-W6)"],
+  ["deliverables/deliverables.css :: .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict)", "the save state's word at rest, on a signed file's bar (NI-W6)"],
   ["deliverables/deliverables.css :: .dlv-prov-word:not(.dlv-prov-conflict,.is-busy,.is-conflict)", "the provider chip's word while at rest"],
   ["deliverables/deliverables.css :: .dlv-save:not(.is-error):not(.is-conflict)", "the save state's word while it saves itself (#48240): said, never shown, but Save failed and Conflict"],
   ["deliverables/pdf/pdf-editor.css :: .dlv-bottom .pdfe-bar :is(.pdfe-tool,.pdfe-seg) .pdfe-tool-word", "the PDF editor's tool words (Review 1: left as they are)"],

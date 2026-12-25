@@ -184,6 +184,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
     hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
+    // Whole, but with no e-signature integration to connect: DocuSign's was
+    // taken out. Read through `deliverables.signature_status`
+    // ([`crate::reads::SIGNATURE_STATUS_READ`]).
+    hidden("deliverable_signature_status", "DocuSign signature status pill and popover on Deliverables (NI-W6)"),
 ];
 
 /// The features a hub says, and what it was told that names none.

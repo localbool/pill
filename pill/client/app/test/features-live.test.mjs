@@ -9,6 +9,7 @@
 //   Data sources: a View's menu, the lease opened as the View mounts, and a slot bound to Kept in Pill on the sheet, its
 //   rows then answered to the View's own call.
 //   A project's folders by machine: the Folders section on its settings page.
+//   Signatures: whether a thread with a Deliverable, and the Deliverable opened, ask where its envelope stands.
 //
 //   CHROME=… node --test test/features-live.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -21,9 +22,10 @@ import { viewHtml } from "./views-seed.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// What the walk looks at, and an unfinished part beside them: said by a hub told to by name, and by no other.
-const GATED = ["inbox_history", "background_compaction", "view_data_contracts", "sent_folder_machines", "terminal"];
-assert.equal(hubTable().find((f) => f.id === "terminal")?.stage, "Hidden");
+// What the walk looks at, and an unfinished part beside them. That part, and signatures (no e-signature integration to
+// connect yet), are said by a hub told to by name, and by no other.
+const GATED = ["inbox_history", "background_compaction", "view_data_contracts", "sent_folder_machines", "deliverable_signature_status", "terminal"];
+for (const id of ["terminal", "deliverable_signature_status"]) assert.equal(hubTable().find((f) => f.id === id)?.stage, "Hidden", id);
 // Those of them every hub offers, and what tells one to leave them out.
 const WALKED = GATED.filter((id) => saidAt("Stable").includes(`feat:${id}`));
 const LEFT_OUT = { PILL_HUB_FEATURES: WALKED.map((id) => `-${id}`).join(",") };
@@ -50,8 +52,16 @@ async function walk(app) {
   const asked = (name) => app.run(`window.__asked.filter((n) => n === ${J(name)}).length`);
   const go = (project, screen) => app.run(`(__pill.go({ project: ${J(project)}, screen: ${J(screen)} }), true)`);
 
-  // Inbox History: its link, then its address opened by hand, with an ask in it.
+  // A Deliverable on its card in its thread, then on a page of its own: where its signature stands is asked, or never.
   const w = seedDeliverables(app.hub);
+  await go(w.project, { kind: "thread", id: w.thread });
+  await app.until(`!!document.querySelector(${J(`.dlc[data-deliverable="${w.deliverable}"]`)})`, 20_000);
+  await sleep(700);
+  await go(w.project, { kind: "deliverable", id: w.deliverable });
+  await app.until("!!document.querySelector('.dlv > .dlv-bar .dlv-rev')", 20_000);
+  await sleep(700);
+
+  // Inbox History: its link, then its address opened by hand, with an ask in it.
   await go(null, { kind: "needs" });
   await app.until("!!document.querySelector('.main.akn')", 20_000);
   await sleep(300);
@@ -124,6 +134,8 @@ async function walk(app) {
     await sleep(500);
   }
   said.slotAnswered = await app.run("window.__slotRead.includes(true)");
+  // Over the whole walk: the thread and the Deliverable opened, then the asks that pin it.
+  said.signatureReads = (await asked("deliverables.signature_status")) > 0;
   said.slotReads = await app.run("window.__asked.some((n) => n.startsWith('view_contract.'))");
 
   // Inbox History's address opened cold: the app is up from its kept copy before the hub's welcome says anything.
@@ -148,6 +160,7 @@ assert.match(SLOT_VIEW, /pill\.contract\.call/);
 
 const WITHOUT = {
   features: saidWithout,
+  signatureReads: false,
   historyLink: false,
   historyPage: "inbox",
   historyReads: false,
@@ -164,6 +177,7 @@ const WITHOUT = {
 };
 const SHOWN = {
   features: hubTable().filter((f) => GATED.includes(f.id) || f.stage === "Stable").map((f) => `feat:${f.id}`),
+  signatureReads: true,
   historyLink: true,
   historyPage: "history",
   historyReads: true,
@@ -178,10 +192,10 @@ const SHOWN = {
   coldHistoryPage: "history",
   phoneHistoryLink: true,
 };
-// Every hub offers all of it, and says no unfinished part. Background auto-compact is on by default (`wire.rs`), so its
+// Every hub offers all of it but signatures, which it neither says nor asks for, and says no unfinished part. Background auto-compact is on by default (`wire.rs`), so its
 // off switch is there.
-const STABLE = { ...SHOWN, features: saidAt("Stable") };
-const REDPILL = { ...SHOWN, features: saidAt("Stable", "Redpill") };
+const STABLE = { ...SHOWN, features: saidAt("Stable"), signatureReads: false };
+const REDPILL = { ...SHOWN, features: saidAt("Stable", "Redpill"), signatureReads: false };
 
 for (const [name, env, want] of [
   ["a hub told to leave them out shows none of them, and is asked nothing of one", LEFT_OUT, WITHOUT],

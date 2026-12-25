@@ -173,7 +173,8 @@
       "Journals, invoices and bills are saved as drafts. --publish, --deliver and --open post them to the books: only when the member asks for that.",
       "A journal whose debits and credits differ is refused: fix the lines, never add a balancing line the member did not ask for.",
       "There is no delete, edit, void or reopen command: those stay in Bigcapital itself.",
-      "ACCOUNT_ID in --entry is the account's numeric id from accounts list, not its chart-of-accounts code: look it up before drafting a journal."
+      "ACCOUNT_ID in --entry is the account's numeric id from accounts list, not its chart-of-accounts code: look it up before drafting a journal.",
+      "Pill holds `--publish`, `journals publish`, `--deliver` and `--open` until the member approves a pre-flight: raise an Inbox Ask with a `preflight_approval` part (`category: \"finance\"`, `integration_id: \"bigcapital\"`, the journal's `debit`/`credit` lines in `line_items` balanced, `totals` with a `currency`, plus `action`, `target` and `undo`), wait for the yes, then run once. Each yes covers one run. Reads, drafts and `--dry-run` need none."
     ]
   }
 }

@@ -2269,6 +2269,7 @@ pub const APP_ONLY_READS: &[&str] = &[
     // them; a thread reads its own with `media_render_status`.
     "media_renders.list",
     "media_renders.get",
+    SIGNATURE_STATUS_READ,
 ];
 
 /// A View offer's reads (Foundations F4-A), among [`APP_ONLY_READS`]: the
@@ -2285,6 +2286,14 @@ pub const VIEW_OFFER_READS: &[&str] = &["view_offer.evaluate", "view_offer.curre
 /// share's terms and its approval with the password its link gets
 /// (`cards.approval`, `cards.approve`).
 pub const CARD_READS: &[&str] = &["cards.get", "cards.list", "cards.share", "cards.revoke", "cards.action", "cards.approval", "cards.approve"];
+
+/// Where a Deliverable's signature stands (NI-W6): the DocuSign envelopes
+/// the hub follows that pin it, newest first, held to the Deliverables the
+/// caller sees. `{ deliverable, refresh? }` (a refresh reads DocuSign now,
+/// never within 16 minutes of the envelope's last read) or
+/// `{ deliverables: [..] }` (at most 50). The member's app's alone, among
+/// [`APP_ONLY_READS`].
+pub const SIGNATURE_STATUS_READ: &str = "deliverables.signature_status";
 
 /// A mounted View's typed data reads, among [`APP_ONLY_READS`].
 pub const VIEW_CONTRACT_READS: &[&str] = &[
@@ -3378,7 +3387,7 @@ mod tests {
         assert_eq!(&APP_ONLY_READS[6..cards_end], CARD_READS, "pill.link cards in the In-app chat and the shared links ledger: the member's app's alone");
         assert_eq!(&APP_ONLY_READS[cards_end..view_contract_end], VIEW_CONTRACT_READS, "a mounted View's typed data: the host's alone");
         assert_eq!(&APP_ONLY_READS[view_contract_end..view_offer_end], VIEW_OFFER_READS, "a View offer's: the host's alone");
-        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get"]);
+        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ], "metered renders, then a Deliverable's signature: the app's alone");
         // The probe's schema takes no key.
         let probe = reads().into_iter().find(|spec| spec.name == "pill_router.probe").unwrap();
         assert!(probe.args["properties"].get("api_key").is_none() && probe.args["properties"].get("url").is_some(), "{}", probe.args);

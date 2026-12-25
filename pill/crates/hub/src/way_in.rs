@@ -263,6 +263,9 @@ pub struct WayIn {
     /// The metered integration sessions the hub supervises (NI-P4): cloud
     /// simulators, cloud browsers and open vaults, set once at start.
     pub(crate) sessions: OnceLock<Arc<crate::integrations::sessions::Sessions>>,
+    /// DocuSign envelopes sent under a pre-flight approval (NI-W6), set once
+    /// at start: what `deliverables.signature_status` reads.
+    pub(crate) envelopes: OnceLock<Arc<crate::integrations::docusign_envelopes::DocusignEnvelopes>>,
 }
 
 /// What a finished sign-in the hub holds hands on: the account, what to
@@ -635,6 +638,11 @@ impl WayIn {
     /// started. A vault opens per lease in Inbox (NI-W4), never as one.
     pub fn sessions(&self) -> Option<&Arc<crate::integrations::sessions::Sessions>> {
         self.sessions.get()
+    }
+
+    /// The DocuSign envelopes the hub follows (NI-W6), once the hub started.
+    pub fn envelopes(&self) -> Option<&Arc<crate::integrations::docusign_envelopes::DocusignEnvelopes>> {
+        self.envelopes.get()
     }
 
     /// Gives the way in the hub's MCP servers. Once; later calls change

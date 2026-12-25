@@ -847,6 +847,7 @@ impl Hub {
             view_contracts: Arc::new(view_contracts::ViewContracts::open(&config.data)),
             view_offers: Arc::new(view_offers::ViewOffers::open(&config.data)),
             sessions: std::sync::OnceLock::new(),
+            envelopes: std::sync::OnceLock::new(),
         });
         let _ = way.me.set(Arc::downgrade(&way));
         // The record told how the Vault password stands, as `keys.db` has
@@ -1216,6 +1217,12 @@ impl Hub {
         // A program's own sign-in the hub keeps (`oauth_pkce`), renewed and
         // handed to its machine as its MCP server is opened there.
         mcp_hub.set_way(Arc::downgrade(&way));
+        // DocuSign envelopes sent under a pre-flight approval (NI-W6): their
+        // ledger loaded now, read by the app, polled by the leader alone.
+        let envelopes = integrations::docusign_envelopes::DocusignEnvelopes::open((!shadow).then_some(config.data.as_path()), record.clone());
+        envelopes.set_reader(Arc::new(integrations::docusign_envelopes::McpReader { mcp: Arc::downgrade(&mcp_hub) }));
+        mcp_hub.set_envelopes(&envelopes);
+        let _ = way.envelopes.set(envelopes.clone());
         nodes.serve_mcp(mcp_hub.clone());
         way.set_mcp(mcp_hub.clone());
         nodes.set_lines(way.lines.clone());
@@ -1937,6 +1944,13 @@ impl Hub {
             let reaping = follow::sessions_supervisor(&supervised);
             stop_on_demotion.push(reaping.abort_handle());
             tasks.push(reaping);
+        }
+        // The leader alone polls DocuSign for its envelopes, outbound (no
+        // webhook), and stops with a demotion (NI-W6).
+        if runs_here {
+            let polling = envelopes.start();
+            stop_on_demotion.push(polling.abort_handle());
+            tasks.push(polling);
         }
 
         // Never on a shadow, nor on a copy a move left (TEAR-W8-FU1): the hub

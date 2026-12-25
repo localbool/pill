@@ -444,7 +444,11 @@ button.nip-file:hover {
   }
   .nip-led .nip-led-r {
     grid-template-columns: minmax(0, 1fr) auto;
-    row-gap: 4px;
+    row-gap: 0;
+  }
+  /* 4px between the figures a row has: the words' span of three rows adds none under a row with one (NI-W6). */
+  .nip-led-r > .nip-led-n:not(:empty) ~ .nip-led-n:not(:empty) {
+    margin-top: 4px;
   }
   .nip-led-r > .nip-led-d {
     grid-column: 1;

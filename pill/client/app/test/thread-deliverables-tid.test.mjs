@@ -37,6 +37,7 @@ const { useThreadDeliverables } = await load("thread/DeliverableCard", {
   "../files/desktopNative": "const isLocalAbsolutePath = () => false, localNodeOr = (n, h) => h, mintedStage = (f) => f, useNativeFileDrag = () => ({ available: false, down: () => {}, staging: () => null, bind: () => {} });",
   "./thisComputer": "const useThisComputer = () => () => false;",
   "../shell/popout": "const canOpenNewWindow = () => false, capturePopoutClicks = () => {}, deliverablePopoutTarget = () => null, openInNewWindow = () => {}, takePopoutClick = () => false;",
+  "../deliverables/DeliverableSignatureBadge": "const SignatureToken = () => null, useSignature = () => () => null;",
 });
 
 const GOOD = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";

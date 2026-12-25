@@ -293,6 +293,11 @@ export interface DeliverableSurfaceProps {
   trayMount?: HTMLElement | null;
   /** A line over the file when there is something to say: an ask's or a notice's cue. */
   cue?: JSX.Element;
+  /**
+   * Where the file's signature stands (NI-W6): a DocuSign envelope's state pill (`DeliverableSignatureBadge`), drawn
+   * in the bar right after `Rev N`. Left out for a file no envelope carries.
+   */
+  signature?: JSX.Element;
   /** More's ways out, each drawn only when given and not hidden by the context (5.6). */
   onOpenInFiles?: () => void;
   /**
@@ -2441,6 +2446,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   </Show>
                 )}
               </Show>
+              {/* A signature under way or done (NI-W6): its envelope's state pill, right after the revision. */}
+              {props.signature}
               {/* Proposals wait (the head or an older revision in view): one compact pill beside `Rev N ▾`, never a banner. */}
               <Show when={waitingPill()}>
                 <Show

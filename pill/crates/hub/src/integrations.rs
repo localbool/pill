@@ -83,6 +83,8 @@ pub mod stripe_link;
 pub mod web_deploy;
 pub mod sessions;
 pub mod vault_lease;
+pub mod preflight;
+pub mod docusign_envelopes;
 pub use owner_step::{OwnerStepRegistry, OWNER_STEP_POLL_WAIT_DEFAULT_MS, OWNER_STEP_REGISTRY_MOST};
 pub use stripe_link::WALLET_LIST_READ;
 
@@ -2637,6 +2639,20 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         Some(_) => IntegrationOp::Exec { run, timeout_ms, max_output_bytes: max_output_bytes.min(EXEC_OUTPUT_FILE_MOST), stdin, raw_stdout: true, ephemeral_secrets },
         None => IntegrationOp::Exec { run, timeout_ms, max_output_bytes: max_output_bytes.min(EXEC_OUTPUT_MOST), stdin, raw_stdout: false, ephemeral_secrets },
     };
+    // NI-W6: whether this run waits on a member's pre-flight yes. One that
+    // does takes no lease (it signs in as its profile alone, and a leased
+    // variable could turn it elsewhere after the yes), and its machine is
+    // there and may be sent it: all said before a lease or a yes is spent.
+    let gate = preflight::classify_cli(&integration, &argv);
+    if let preflight::Gate::Held(need) = &gate {
+        if secret_lease.is_some() {
+            return Err(format!("{} `{}` takes no secret lease: it signs in as its profile alone", need.integration, need.op));
+        }
+        if !way.outbox.connected(&host) {
+            return Err(format!("{} is away: the approval is kept for when it is back", files.name_of(&host)));
+        }
+        files.integration_gates(&host, &op)?;
+    }
     // The lease, last: whether its machine may be sent this run at all, then
     // its thread, integration, host, variable and machine checked before the
     // one-shot lease is taken, its value given to this run's environment
@@ -2654,8 +2670,26 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             ephemeral_secrets.insert(env, value);
         }
     }
+    // NI-W6: a live financial change waits on a member's pre-flight yes,
+    // used once and told to the record as used before the program runs;
+    // none fails closed, nothing run. The hub's own checks are behind it,
+    // its machine connected and able to run this (above) among them, so a
+    // call refused by one never spends a yes. A machine that drops between
+    // that check and the send still ends as outcome unknown.
+    // However it ends from here (ran, refused, timed out, dropped), its
+    // outward action says how ([`preflight::Guard`]).
+    let mut preflight = match gate {
+        preflight::Gate::Held(need) => Some(preflight::Guard::new(&way.record, preflight::claim(&way.record, thread, need, profile.as_ref().map(|p| &p.id), preflight::Call::Cli(&argv)).await?)),
+        preflight::Gate::Pass => None,
+    };
+    // Lost on the way (a timeout, the machine gone): it may have run, so the
+    // guard keeps its outcome unknown.
     let result = files.integration(&host, op, Duration::from_millis(timeout_ms) + grace).await?;
     oauth_pkce::missed(way, &host, &result);
+    if let IntegrationResult::Refused { .. } = &result {
+        // The machine refused it before it ran.
+        preflight::mark(&mut preflight, preflight::Ended::NotSent);
+    }
     match result {
         // `out.live_view_url` is for the sessions' memory alone: `answer`
         // below names each field it says, and never that one.
@@ -2673,7 +2707,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
                     let raw = output_file_bytes(&out);
                     // A view of the bytes for the hooks alone, never said
                     // back, and made only for those that read it.
-                    let needs_hook_stdout = integration == stripe_link::INTEGRATION || integration == sessions::AGENT_BROWSER || (web_deploys && web_deploy::reads_output(&integration, &argv));
+                    let needs_hook_stdout = integration == stripe_link::INTEGRATION || integration == sessions::AGENT_BROWSER || (web_deploys && web_deploy::reads_output(&integration, &argv)) || preflight.is_some();
                     if let (true, Ok(raw)) = (needs_hook_stdout, &raw) {
                         out.stdout = String::from_utf8_lossy(raw).into_owned();
                     }
@@ -2739,6 +2773,20 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             if integration == sessions::AGENT_BROWSER {
                 if let Some(supervised) = way.sessions.get() {
                     Box::pin(supervised.agent_browser_ran(thread, profile.as_ref(), &host, &argv, live_view, &out)).await;
+                }
+            }
+            // A held run's outward action brought up to date with the
+            // provider's ids and how it ended (NI-W6).
+            if let Some(guard) = preflight.take() {
+                let extracted = preflight::extract(&out.stdout);
+                let ended = match out.exit_code {
+                    Some(0) => preflight::Ended::Done,
+                    // Killed by a timeout (or a signal): it may have gone through.
+                    Some(124 | 137 | 143) | None => preflight::Ended::Unknown,
+                    Some(_) => preflight::failure_ended(&format!("{}\n{}", out.stderr, out.stdout)),
+                };
+                if let Some(oac) = guard.finish(&extracted, ended).await {
+                    answer["outward_action_id"] = json!(oac);
                 }
             }
             if let Some(why) = unwritten {

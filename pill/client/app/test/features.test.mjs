@@ -5,9 +5,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { FEATURES_RS, hubTable, saidAt } from "./product-features.mjs";
 import { loadMany } from "./ts.mjs";
 
@@ -202,4 +202,110 @@ test("Deliverables: pages, search and Load more over the whole list wait for the
   assert.match(screen, /const paged = createMemo\(\(\) => hasFeature\("deliverables_full_list"\) && deliverablesPaged\(\)\);/);
   assert.equal((screen.match(/deliverablesPaged\(\)/g) ?? []).length, 1, "asked in that one place");
   assert.match(source("sync.ts"), /return status\(\)\?\.features\?\.includes\("deliverables_paged"\) === true;/);
+});
+
+const SIGNED = "deliverable_signature_status";
+
+test("a Deliverable's signature is said by no hub of its own accord: no e-signature integration can be connected yet", () => {
+  assert.equal(hubTable().find((f) => f.id === SIGNED)?.stage, "Hidden");
+});
+
+/** The signature hooks on a line of their own: `say` the welcome's features, `hub.asked` each read sent, `hub.answer` its reply. */
+async function signatures() {
+  const [status, setStatus] = createSignal(null);
+  const hub = (globalThis.__signatures = { status, asked: [], answer: async (args) => ({ statuses: args.deliverables.map((deliverable) => ({ deliverable, status: "sent" })) }) });
+  hub.read = (name, args) => (hub.asked.push({ name, ...args }), hub.answer(args));
+  const solid = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.resolve("solid-js"))), "solid.js")).href;
+  const [M] = await loadMany(["deliverables/DeliverableSignatureBadge"], {
+    "solid-js": `import { createEffect, createMemo, createSignal } from "${solid}"; const For = null, Show = null;`,
+    "@ui-sdk/solid/popover": "const Popover = null, PopoverContent = null, PopoverTrigger = null;",
+    "../sync": "const read = (name, args) => globalThis.__signatures.read(name, args);",
+    "./sync": "const status = () => globalThis.__signatures.status();",
+    "../ui": "const Ic = null, ago = () => '', now = () => Date.now();",
+    "../route": "const go = () => {};",
+  });
+  /** What the hub says next, and everything that follows from it done. */
+  const say = async (features) => {
+    setStatus(features && { features });
+    await settle();
+  };
+  return { M, hub, say };
+}
+/** The screen brought up to date, and the reads it sent answered. */
+const settle = async () => {
+  for (let i = 0; i < 3; i++) {
+    flush();
+    await new Promise((r) => setImmediate(r));
+  }
+};
+
+test("a Deliverable's signature: nothing is read before a welcome or where the hub does not offer it, one read for every file where it does, and nothing kept or swept after it is taken back", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_800_000_000_000 });
+  const { M, hub, say } = await signatures();
+  const seen = {};
+  const stop = createRoot((dispose) => {
+    const many = M.useSignatures(() => ["dlv_a", "dlv_b"]);
+    const one = M.useSignature(() => "dlv_c");
+    createEffect(() => [...many().keys()], (ids) => void (seen.many = ids));
+    createEffect(() => one()?.status ?? null, (word) => void (seen.one = word));
+    return dispose;
+  });
+  const none = { many: [], one: null };
+  const all = { many: ["dlv_a", "dlv_b"], one: "sent" };
+  const ONE_READ = { name: "deliverables.signature_status", deliverables: ["dlv_a", "dlv_b", "dlv_c"] };
+  const sweep = async () => {
+    t.mock.timers.tick(30_000);
+    await settle();
+  };
+  await settle();
+  assert.deepEqual([seen, hub.asked], [none, []], "before the first welcome");
+  await say(WIRE);
+  await sweep();
+  assert.deepEqual([seen, hub.asked], [none, []], "a hub that does not say it, swept or not");
+
+  await say([...WIRE, `feat:${SIGNED}`]);
+  assert.deepEqual([seen, hub.asked.splice(0)], [all, [ONE_READ]], "every file in one read");
+  await sweep();
+  assert.deepEqual(hub.asked.splice(0), [ONE_READ], "swept while shown");
+
+  // Taken back with a read still out: what was kept goes at once, and that read's answer changes nothing.
+  let late;
+  hub.answer = () => new Promise((r) => (late = r));
+  await sweep();
+  assert.equal(hub.asked.splice(0).length, 1);
+  await say(WIRE);
+  assert.deepEqual(seen, none, "what the last hub said is not shown");
+  late({ statuses: [{ deliverable: "dlv_a", status: "signed" }] });
+  await sweep();
+  await sweep();
+  assert.deepEqual([seen, hub.asked, M.signatureStore().held(), M.signatureStore().get("dlv_a")], [none, [], [], undefined], "nothing asked, held or kept");
+
+  // Offered again at once, within the time a read stands: read afresh all the same, and nothing of before shown meanwhile.
+  hub.answer = () => new Promise((r) => (late = r));
+  await say([...WIRE, `feat:${SIGNED}`]);
+  assert.deepEqual([seen, hub.asked.splice(0)], [none, [ONE_READ]]);
+  late({ statuses: [{ deliverable: "dlv_c", status: "signed" }] });
+  await settle();
+  assert.deepEqual(seen, { many: [], one: "signed" });
+  hub.answer = async () => ({ statuses: [] });
+  await sweep();
+  assert.deepEqual(hub.asked.splice(0), [ONE_READ], "and swept again");
+
+  stop();
+  await settle();
+  await sweep();
+  assert.deepEqual(hub.asked, [], "nothing shown, nothing swept");
+});
+
+test("a Deliverable's signature: Refresh waits for the hub's word too, and nothing else in the app asks for one", () => {
+  const badge = source("deliverables/DeliverableSignatureBadge.tsx");
+  assert.match(badge, /const reachable = \(\) => !!props\.onRefresh \|\| hasFeature\("deliverable_signature_status"\);\s*const refreshable = \(\) => reachable\(\) && canRefresh\(/);
+  assert.match(badge, /disabled=\{busy\(\) \|\| !refreshable\(\)\}/);
+  assert.match(badge, /if \(busy\(\) \|\| !reachable\(\)\) return;\s*setBusy\(true\);/, "before anything is asked");
+  assert.match(badge, /sweep = setInterval\(\(\) => \{\s*if \(!hasFeature\("deliverable_signature_status"\)\) \{\s*clearInterval\(sweep\);/);
+  assert.equal((badge.match(/read\(SIGNATURE_READ/g) ?? []).length, 1, "the one store's");
+  // The read's name is said once in code, and used by the badge's store alone.
+  const files = readdirSync(resolve(HERE, "../src"), { recursive: true }).filter((f) => /\.tsx?$/.test(f));
+  const asks = files.filter((f) => /SIGNATURE_READ\b|deliverables\.signature_status|createSignatureStore|signatureStore\(/.test(source(f).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ""))).sort();
+  assert.deepEqual(asks, ["deliverables/DeliverableSignatureBadge.tsx", "deliverables/deliverableSignature.ts"]);
 });

@@ -23,6 +23,7 @@ import { discussBrief } from "../route";
 import { mode } from "../theme";
 import type { DeliverablePlacement } from "./adapterContract";
 import { DeliverableSurface, type DeliverableSurfaceProps, type StartThreadOptions, type SurfaceContext } from "./DeliverableSurface";
+import { DeliverableSignatureBadge, useSignature } from "./DeliverableSignatureBadge";
 import {
   deliverableSaveSink,
   fileAddressOf,
@@ -601,6 +602,9 @@ export function DeliverableView(props: DeliverableViewProps) {
   const isProvider = createMemo(() => isDeliverable() && record()?.source.kind === "provider" && !isReleaseDeliverable(record()));
   /** A release (NI-P2): published again, never uploaded over, and its card's own links stand in for a raw download. */
   const isRelease = createMemo(() => isDeliverable() && isReleaseDeliverable(record()));
+  // Where its signature stands (NI-W6): a DocuSign envelope's state, read for a registered file shown with its bar (a
+  // card's crop reads none: its thread's cards read theirs together, DeliverableCard.tsx).
+  const signature = useSignature(() => (!isCard() && isDeliverable() && !isRelease() ? (record()?.id ?? null) : null));
   /** The provider mode shown: the member's pick, else the synced copy when there is one, else the live frame. */
   const provShown = createMemo<ProviderMode>(() => provMode() ?? initialProviderMode(provStatus(), !!head()));
   /** Drawn live: no bytes of Pill's to mint (none pulled yet, or the member asked for the live frame). */
@@ -1269,6 +1273,11 @@ export function DeliverableView(props: DeliverableViewProps) {
         foot={props.foot}
         trayMount={props.trayMount}
         cue={props.cue}
+        signature={
+          <Show when={signature()}>
+            {(sig) => <DeliverableSignatureBadge status={sig()} project={record()?.project ?? null} />}
+          </Show>
+        }
         onOpenInFiles={props.onOpenInFiles}
         filesInBar={props.filesInBar}
         onCopyPath={props.onCopyPath}

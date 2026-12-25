@@ -838,7 +838,8 @@ describe("Step 4 fix round", () => {
     assert.match(css, /@container dlv \(max-width:560px\)\{\s*\.dlv-save:not\(\.is-error\):not\(\.is-conflict\)\{position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/);
     assert.match(css, /\n\.dlv-save:is\(\.is-conflict,\.is-error\)\{color:var\(--u-text\);font-weight:500\}/);
     assert.doesNotMatch(css, /is-unsaved|dlv-save-tool|dlv-save-busy/);
-    assert.doesNotMatch(css, /\.dlv-save[^{]*\{[^}]*display:none/);
+    // What a rule only asks for (`:has(.dlv-save.is-error) .dlv-sig-n`) is not what it hides.
+    assert.doesNotMatch(css.replace(/:has\((?:[^()]|\([^()]*\))*\)/g, ""), /\.dlv-save[^{]*\{[^}]*display:none/);
     // Controls on a panel step up from it, hover and pressed included, in Dark and Light; a selected note's buttons too.
     assert.match(css, /\.dlv :is\(\.dlv-banner,[^)]*\)\{--u-step:var\(--u-control\);--dlv-over:color-mix\(in srgb,var\(--u-text\) 6%,var\(--u-control\)\);--dlv-on:color-mix\(in srgb,var\(--u-text\) 12%,var\(--u-control\)\)\}/);
     assert.match(css, /html\[data-mode="paper"\] \.dlv :is\(\.dlv-banner,[^)]*\)\{--dlv-over:/);

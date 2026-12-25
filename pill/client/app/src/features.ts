@@ -45,6 +45,7 @@ export const PRODUCT_FEATURE_IDS = [
   "answered_ask_parts",
   "onboarding_flow",
   "oauth_loopback_capture",
+  "deliverable_signature_status",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

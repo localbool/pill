@@ -48,6 +48,8 @@ export interface AssetDeliverable {
   release?: boolean | string;
   beside?: boolean;
   proposed?: boolean;
+  /** Where its signature stands, as one word (`Sent`, `Signed`, `Declined`, `Voided`; NI-W6): "" or none for no envelope. */
+  signature?: string | null;
   /** The turn its card stands in, when it stands in one. */
   turnKey?: string | null;
 }
@@ -237,6 +239,7 @@ export function buildAssets(i: {
     if (d.beside) tokens.push("Beside");
     if (d.proposed) tokens.push("Proposed");
     if (d.revision_count > 1) tokens.push(`Rev ${d.revision_count}`);
+    if (d.signature) tokens.push(d.signature);
     add(
       { key: `d:${d.id}`, category: "deliverable", name: d.name || "Deliverable", type: typeWord(d.media_type, d.name, d.release), tokens, at: d.updated_at, turnKey: d.turnKey ?? null, open: { kind: "deliverable", id: d.id } },
       d.path ? `n:${d.node ?? ""}:${d.path}` : null,

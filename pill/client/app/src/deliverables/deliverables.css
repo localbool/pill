@@ -1344,3 +1344,140 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 @media not (pointer:coarse){
   .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:8px}
 }
+
+/* ---------------------------------------------------------------- a signature's state (NI-W6, waves/active #50016) */
+/* The envelope's state beside `Rev N`: the trigger is the target (a tap's height), its face one 24px pill on the bar's
+   quiet step: its mark, its word, then how many signed in tabular figures. The word is the text's own colour and the
+   rest quiet; Declined and Voided say their fault in the word and the mark alone (never a border or a fill). The face is
+   an element of its own, never the trigger clipped by borders: those squash a pill's round ends into an oval. What grows
+   under a finger here grows with a control's height (`--u-tap`: 32px, 44px on a phone and under a finger). */
+.dlv-sig-btn{flex:none;display:inline-flex;align-items:center;min-width:0;min-height:var(--u-tap);margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text);cursor:pointer}
+.dlv-sig-face{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:24px;padding-inline:8px 10px;border-radius:var(--u-r-pill);background-color:color-mix(in srgb,var(--u-text) 7%,transparent);font:500 11.5px/16px var(--u-sans);letter-spacing:.01em;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dlv-bar .dlv-sig-ic{width:14px;height:14px;color:var(--u-text-2)}
+.dlv-sig-btn.is-ok .dlv-sig-ic{color:var(--u-text)}
+.dlv-sig-btn.is-fault,.dlv-sig-btn.is-fault .dlv-sig-ic{color:var(--u-fault)}
+.dlv-sig-n{color:var(--u-text-2)}
+.dlv-sig-btn:is([aria-expanded=true],:active)>.dlv-sig-face{background-color:var(--dlv-on)}
+@media (hover:hover){.dlv-sig-btn:hover:not([aria-expanded=true])>.dlv-sig-face{background-color:var(--dlv-over)}}
+.dlv .dlv-sig-btn:focus-visible{outline:0}
+.dlv .dlv-sig-btn:focus-visible>.dlv-sig-face{background-color:var(--dlv-on)}
+/* Two pills side by side are one height. */
+.dlv-bar .dlv-rev:not(.dlv-rev-btn):has(+.dlv-sig-btn){height:24px;line-height:24px}
+/* A narrow surface (a phone, a Side Panel, a small window): a name, a revision and a signature never share one line. Two:
+   Back, the name and the actions on the first; under the name's start, across the bar's whole width, what is true of the
+   file (the revision as plain words, the signature with its count, then proposals and a word that needs the member:
+   Conflict, Save failed). The second line passes under the actions, so an Undo and a Redo that come with an edit take
+   room from the name alone, never from a state. The name is as wide as its words and no wider, so a right-to-left one
+   starts where the second line does. `::after` ends the first line, `::before` indents the second past Back. The second
+   line's targets reach up behind the name, which nothing presses; where one can be long enough to pass under an action
+   it has its own full height instead (below), so a finger's 44px is never the button's above it. Only a file with a
+   signature: every other keeps its one line. */
+@container dlv (max-width:599px){
+  .dlv>.dlv-bar:has(.dlv-sig-btn){--_more:calc(var(--u-tap) - 32px);--_up:calc(4px + var(--_more));flex-wrap:wrap;align-content:center;gap:0;padding-block:max(0px,4px - var(--_more))}
+  .dlv>.dlv-bar:has(.dlv-sig-btn)::after{content:"";order:3;flex:0 0 100%}
+  .dlv>.dlv-bar:has(.dlv-sig-btn)::before{content:"";order:4;flex:none;width:calc(var(--_back,0px) + var(--_grip,0px))}
+  .dlv>.dlv-bar:has(.dlv-sig-btn):has(.dlv-back){--_back:calc(30px + var(--_more) * 7 / 12)}
+  /* What makes the second line long, or the actions wide: a way back to the head, proposals waiting, a provider's name, a
+     revision that is more than `Rev N`, Delivered beside Version history, a live session, Undo and Redo. */
+  .dlv>.dlv-bar:has(.dlv-sig-btn):has(.dlv-head-btn,.dlv-proposal-pill,.dlv-prov-badge,.dlv-rev:not([title^="Rev "]),.dlv-rev-btn+.dlv-sig-btn[data-status=delivered],.dlv-bar-slot .dlv-tool-group,.dlv-studio-btn,.scp){--_up:0px}
+  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]{display:contents}
+  /* The actions, a tool of the file's own before them (a PDF's Edit) with them at the bar's end. The room before them is
+     theirs, never the name's: a margin of the name's would fall on the side its own direction ends on. */
+  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot:not([data-slot=left]){order:2;position:relative;z-index:1;margin-inline-start:auto;padding-inline-start:8px}
+  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=center]:has(.dlv-tools>*,.dlv-find,.dlv-stepper)+.dlv-bar-slot{margin-inline-start:0}
+  /* A paid session running with the sidebar away (SessionChromePill.tsx): at the second line's end, so the name keeps the
+     first; short of room it is what gives way. */
+  .dlv-bar:has(.dlv-sig-btn)>.scp-at>.scp{order:5;flex:1 1 44px;max-width:max-content;margin-block-start:calc(-1 * var(--_up));margin-inline:auto 0}
+  .dlv>.dlv-bar:has(.dlv-sig-btn)>.scp-at+.dlv-bar-slot{margin-inline-start:auto}
+  .dlv>.dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=center]:has(.dlv-tools>*,.dlv-find,.dlv-stepper)+.scp-at+.dlv-bar-slot{margin-inline-start:0}
+  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>:where(.dlv-sb-toggle,.dlv-back,.dlv-drag-handle,.dlv-title,.dlv-prov-badge,.dlv-rev,.dlv-rev-menu,.dlv-sig-btn,.dlv-sig-pop,.dlv-proposal-pill,.dlv-head-btn,.dlv-save){order:4;margin-block-start:calc(-1 * var(--_up))}
+  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>:is(.dlv-back,.dlv-drag-handle){order:0;position:relative;z-index:1;margin-block:0;margin-inline-end:6px}
+  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>.dlv-title{order:1;flex:1 1 0;max-width:max-content;margin:0}
+  .dlv-bar:has(.dlv-sig-btn) .dlv-prov-badge{margin-inline-end:8px}
+  .dlv-bar:has(.dlv-sig-btn) .dlv-rev{max-width:50%;margin-inline:0 8px}
+  .dlv-bar:has(.dlv-sig-btn) .dlv-sig-btn{margin-inline:0}
+  .dlv-bar:has(.dlv-sig-btn) :is(.dlv-proposal-pill,.dlv-head-btn,.dlv-save){margin-inline-start:8px}
+  /* The revision reads as words here: the one pill of the line is the one that opens. Pressed, its face is a whole pill
+     whose words still start under the name's: the same edge on every side, all of it drawn back past the start. */
+  .dlv-bar:has(.dlv-sig-btn) .dlv-rev:not(.dlv-rev-btn){height:var(--u-tap);padding:0;background-color:transparent;font:var(--u-t-small);line-height:var(--u-tap)}
+  .dlv-bar:has(.dlv-sig-btn) .dlv-rev.dlv-rev-btn{--_edge:calc(var(--_more) / 2);margin-inline:calc(-6px - var(--_edge)) calc(4px - var(--_more) / 3);padding-inline:6px 4px;border:var(--_edge) solid transparent;background-clip:padding-box}
+  .dlv-bar:has(.dlv-sig-btn) .dlv-rev.dlv-rev-btn>.ic{width:14px;height:14px}
+}
+/* The grip of a file dragged out, where it is drawn: a mouse's alone (files-native.css). */
+@media (any-hover) and (pointer:fine){
+  @container dlv (max-width:599px){.dlv>.dlv-bar:has(.dlv-sig-btn):has(.dlv-drag-handle){--_grip:26px}}
+}
+/* A small phone, or a small Side Panel with its Expand and Close: the actions reach over any second line, so each always
+   has its own full height; with proposals and a way back to the head on it, the signature's word goes without its mark. */
+@container dlv (max-width:379px){
+  .dlv>.dlv-bar:has(.dlv-sig-btn){--_up:0px}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill):has(.dlv-head-btn) .dlv-sig-ic{display:none}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill):has(.dlv-head-btn) .dlv-sig-face{padding-inline-start:10px}
+}
+@container dlv (max-width:419px){.dlv[data-placement=panel]>.dlv-bar:has(.dlv-sig-btn){--_up:0px}}
+/* The narrowest screens (under 360px): the word and its count say it without the mark; beside proposals and a way back to
+   the head, or a word that needs the member, the word alone (the popover counts). */
+@container dlv (max-width:359px){
+  .dlv-bar:has(.dlv-sig-btn) .dlv-sig-ic{display:none}
+  .dlv-bar:has(.dlv-sig-btn) .dlv-sig-face{padding-inline-start:10px}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-conflict,.is-error)) .dlv-sig-n{display:none}
+}
+/* Wider, one line again (a tablet, a wide Side Panel, a small window). A signature beside proposals waiting or a way back
+   to the head would leave the name no room and lay the states over the actions, so what is said elsewhere gives way
+   first: the proposals' words (their count stays), a word at rest, Compare's word (its glyph stays), the file's studio
+   (More opens it). */
+@container dlv (min-width:600px) and (max-width:1099px){
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) :is(.dlv-pill-word,.dlv-pill-review,.dlv-compare-word,.dlv-studio-btn){display:none}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-pill-n{display:inline;font-weight:600}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-compare-btn{min-width:var(--u-tap);padding-inline:7px}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-compare-btn>.ic{display:block}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict){position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%)}
+}
+/* Narrower still: Compare (Version history has it), Edit Rev H's words and the signature's mark; its count only beside both
+   proposals and a way back to the head, or a word that needs the member (its popover and its name still count). The sidebar's toggle stays: from 600px nothing else brings the sidebar back under a finger. */
+@container dlv (min-width:600px) and (max-width:759px){
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn){gap:8px}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn)>.dlv-bar-slot[data-slot=left]{gap:6px}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) :is(.dlv-compare-btn[aria-pressed=false],.dlv-sig-ic){display:none}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-conflict,.is-error)) .dlv-sig-n{display:none}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-sig-face{padding-inline-start:10px}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-head-btn{padding-inline:8px}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-head-word{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+
+/* The popover: the provider and the state, how many signed and when it last moved, the signers in their order on one
+   inset step, then its two ways on. A flat floating panel with soft corners and no outline (`.bd .upop`'s hairline is not
+   this one's); rows are grids (never a table), a signer's state is a word with its mark, never one more pill. */
+.upop.pop.dlv-sig-pop{--u-step:var(--u-panel);display:grid;gap:12px;width:min(344px,calc(100vw - 16px));max-width:none;min-width:0;max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));padding:16px;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain;border:0;border-radius:var(--u-r-window);background:var(--u-control);box-shadow:var(--u-shadow-float);color:var(--u-text)}
+.dlv-sig-pop .num{font-variant-numeric:tabular-nums}
+.dlv-sig-hd{display:flex;align-items:center;gap:12px;min-width:0;min-height:24px}
+.dlv-sig-prov{flex:1 1 auto;min-width:0;font:var(--u-t-name);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-sig-chip{flex:none;display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-small);white-space:nowrap}
+.dlv-sig-chip.is-fault{color:var(--u-fault)}
+.dlv-sig-kv{display:grid;gap:4px;margin:0}
+.dlv-sig-kv>div{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font:var(--u-t-ui)}
+.dlv-sig-kv dt{color:var(--u-text-2)}
+.dlv-sig-kv dd{margin:0;text-align:end}
+.dlv-sig-list{display:grid;margin:0;padding:4px 12px;border-radius:var(--u-r-panel);background:var(--u-step);list-style:none}
+.dlv-sig-row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;column-gap:12px;min-height:44px;padding-block:8px}
+.dlv-sig-ord{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text) 9%,transparent);color:var(--u-text);font:var(--u-t-small)}
+.dlv-sig-who{display:grid;gap:2px;min-width:0}
+.dlv-sig-line{display:flex;align-items:baseline;gap:6px;min-width:0}
+.dlv-sig-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-ui)}
+/* A long role gives way before the name does. */
+.dlv-sig-role{flex:0 99 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-sig-mail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-sig-state{display:inline-flex;align-items:center;gap:4px;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dlv-sig-state.is-ok{color:var(--u-text)}
+.dlv-sig-state.is-fault{color:var(--u-fault)}
+.dlv-sig-acts{display:flex;flex-wrap:wrap;gap:8px}
+.dlv-sig-act{display:inline-flex;align-items:center;gap:6px;height:var(--u-tap);margin:0;padding-inline:calc(10px + (var(--u-tap) - 32px) / 3) calc(14px + (var(--u-tap) - 32px) / 3);border:0;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
+.dlv-sig-pop .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-sig-state>.ic{width:14px;height:14px}
+.dlv-sig-act:disabled{color:var(--u-text-2);cursor:default}
+.dlv-sig-act:not(:disabled):active{background:color-mix(in srgb,var(--u-text) 14%,var(--u-control))}
+@media (hover:hover){.dlv-sig-act:not(:disabled):hover{background:color-mix(in srgb,var(--u-text) 10%,var(--u-control))}}
+.dlv-sig-act:focus-visible{outline:0;background:color-mix(in srgb,var(--u-text) 14%,var(--u-control))}
+.dlv-sig-why{margin:0;color:var(--u-fault);font:var(--u-t-small)}
+@media (prefers-reduced-motion:no-preference){.dlv-sig-act[aria-busy=true]>.ic{animation:dlv-sig-spin .9s linear infinite}}
+@keyframes dlv-sig-spin{to{transform:rotate(1turn)}}

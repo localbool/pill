@@ -77,6 +77,8 @@ import { KIND_WORD, RAIL_SIZE, buildLandmarks, hopBlockedAt, hopTarget, outlineM
 import type { Landmark, OutlineFilter, ScrubTurn } from "./turnScrubberModel";
 import { buildAssets, sameAssets } from "./threadAssetsModel";
 import type { Asset, AssetCache, AssetDeliverable, AssetTurn } from "./threadAssetsModel";
+import { useSignatures } from "../deliverables/DeliverableSignatureBadge";
+import { signatureToken } from "../deliverables/deliverableSignature";
 import { isReleaseDeliverable } from "../deliverables/release/releaseTypes";
 import { FindBar, FindButton } from "./search/FindBar";
 import { HistoricalJumpBanner } from "./search/HistoricalJumpBanner";
@@ -4561,9 +4563,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   );
   // The thread's own machine, apart: a row's other changes never read every turn's files again.
   const ownNode = createMemo(() => threadNode(props.id, row()));
+  // Each file's signature state (NI-W6), read together with its cards' from the one shared store.
+  const signatures = useSignatures(() => placed().all.map((d) => d.id));
   const assets = createMemo<Asset[]>(
     () => {
       const p = placed();
+      const sigs = signatures();
       const turnOf = new Map<string, string>();
       for (const [key, list] of p.at) for (const x of list) if (x.mode === "live") turnOf.set(x.deliverable.id, key);
       const shownBeside = beside()?.target;
@@ -4578,6 +4583,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         attachment: d.source?.kind === "artifact" ? d.source.attachment : null,
         release: isReleaseDeliverable(d) && releaseCardWord(d),
         beside: sameTarget(shownBeside, { kind: "deliverable", id: d.id }),
+        signature: signatureToken(sigs.get(d.id)),
         turnKey: turnOf.get(d.id) ?? null,
       }));
       const ts: AssetTurn[] = turns().map((t) => {
