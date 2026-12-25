@@ -34,7 +34,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    MAX_PATH_ARGUMENT_BYTES, capture_git, confined_git, gitlinks, path_argument, path_batches,
+    MAX_PATH_ARGUMENT_BYTES, capture_git, confined_git_with, gitlinks, path_argument, path_batches,
 };
 use crate::EngineError;
 use crate::repos::Repos;
@@ -147,9 +147,18 @@ impl ObjectStore {
         self.dir.join("objects")
     }
 
+    fn env(&self) -> Vec<(OsString, OsString)> {
+        vec![
+            ("GIT_OBJECT_DIRECTORY".into(), self.objects_dir().into()),
+            (
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES".into(),
+                self.alternates.clone(),
+            ),
+        ]
+    }
+
     fn apply_to(&self, cmd: &mut tokio::process::Command) {
-        cmd.env("GIT_OBJECT_DIRECTORY", self.objects_dir());
-        cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.alternates);
+        cmd.envs(self.env());
     }
 }
 
@@ -397,11 +406,11 @@ async fn snapshot_git(
     args: &[&str],
     stdin: Option<Vec<u8>>,
 ) -> std::io::Result<std::process::Output> {
-    let (_held, mut cmd) = confined_git(root, args)
+    let mut env = store.env();
+    env.push(("GIT_INDEX_FILE".into(), index.into()));
+    let (_held, mut cmd) = confined_git_with(root, args, env)
         .await
         .map_err(std::io::Error::other)?;
-    cmd.env("GIT_INDEX_FILE", index);
-    store.apply_to(&mut cmd);
     cmd.stdin(if stdin.is_some() {
         std::process::Stdio::piped()
     } else {

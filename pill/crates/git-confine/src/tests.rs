@@ -13,6 +13,7 @@ fn only_settings_that_say_how_data_is_read_are_carried() {
         ("core.hookspath", "hooks"),
         ("core.worktree", "/home/ada"),
         ("core.autocrlf", "true\n[core]\n\tfsmonitor = /bin/evil"),
+        ("extensions.refstorage", "reftable"),
         ("extensions.refstorage", "reftable:///elsewhere"),
         ("extensions.worktreeconfig", "true"),
         ("include.path", "evil"),
@@ -87,6 +88,25 @@ fn what_would_undo_the_guard_is_refused() {
         &["diff", "--submodule=log"],
         &["log", "-p", "--submod=diff"],
         &["cat-file", "--textconv", "HEAD:a"],
+        &["multi-pack-index", "verify"],
+        &["multi-pack-index", "write"],
+        &["-c", "core.multiPackIndex=false", "multi-pack-index", "verify"],
+        &["--no-pager", "-c", "a.b=c", "multi-pack-index", "--object-dir=/x", "verify"],
+        &["--attr-source", "HEAD", "multi-pack-index", "verify"],
+        &["--attr-source=HEAD", "multi-pack-index", "verify"],
+        &["-C", "/x", "multi-pack-index", "verify"],
+        &["-c", "alias.mpx=multi-pack-index", "mpx", "verify"],
+        &["-c", "Alias.mpx=multi-pack-index", "mpx", "verify"],
+        &["-c", " alias.mpx=multi-pack-index", "mpx", "verify"],
+        &["-calias.mpx=multi-pack-index", "mpx", "verify"],
+        &["--config-env", "alias.mpx=X", "mpx", "verify"],
+        &["--config-env=alias.mpx=X", "mpx", "verify"],
+        &["--exec-path", "status"],
+        &["worktree", "remove", "/x"],
+        &["worktree", "remove", "--", "/x"],
+        &["worktree", "remove", "--", "-f"],
+        &["worktree", "remove", "--", "--force"],
+        &["worktree", "remove", "--force", "--no-force", "/x"],
     ] {
         assert!(guard(args).is_err(), "{args:?}");
     }
@@ -94,7 +114,78 @@ fn what_would_undo_the_guard_is_refused() {
         assert_eq!(guard(&["-c", "a.b=c", command, "HEAD"]).unwrap(), ["-c", "a.b=c", command, "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "HEAD"]);
     }
     assert!(guard(&["status", "--ignore-submodules=all", "--", "--ext-diff"]).is_ok() && guard(&["diff", "--submodule=short"]).is_ok());
+    assert!(guard(&["worktree", "remove", "--force", "/x"]).is_ok() && guard(&["worktree", "remove", "/x", "-f", "-f", "--", "-x"]).is_ok() && guard(&["-c", "core.aliases=x", "log", "alias.x"]).is_ok());
+    // The command alone, not a word given to another.
+    assert!(guard(&["log", "multi-pack-index"]).is_ok() && guard(&["-c", "a.b=multi-pack-index", "status"]).is_ok());
     assert!(guard(&["rev-list", "--filter=blob:none", "HEAD"]).is_ok() && guard(&["diff", "--ignore-space-change"]).is_ok());
+}
+
+#[test]
+fn a_command_is_found_after_gits_own_options() {
+    for (args, at) in [
+        (&["status"][..], Some(0)),
+        (&["-c", "a.b=c", "status"], Some(2)),
+        (&["--attr-source", "HEAD", "status"], Some(2)),
+        (&["--attr-source=HEAD", "status"], Some(1)),
+        (&["--config-env", "a.b=C", "status"], Some(2)),
+        (&["--config-env=a.b=C", "status"], Some(1)),
+        // It is asked where its programs are, or told so with a `=`.
+        (&["--exec-path", "status"], Some(1)),
+        (&["--exec-path=/x", "status"], Some(1)),
+        (&["--no-pager"], None),
+    ] {
+        assert_eq!(command_at(args), at, "{args:?}");
+    }
+}
+
+#[test]
+fn a_command_not_known_to_look_at_no_other_repository_is_taken_to() {
+    let all = Looks::Everywhere { ignored: true };
+    for (args, looks) in [
+        (&["status", "--porcelain"][..], Looks::Tracked),
+        (&["diff", "HEAD"], Looks::Tracked),
+        (&["diff-files"], Looks::Tracked),
+        (&["restore", "--staged", "a"], Looks::Tracked),
+        (&["restore", "--source=1a2b", "--staged", "--worktree", "--", "-a"], Looks::Source("1a2b".into())),
+        (&["restore", "--source=--x"], all.clone()),
+        (&["restore", "--source=", "a"], all.clone()),
+        (&["restore", "-s", "HEAD", "a"], all.clone()),
+        (&["restore", "--sour=HEAD", "a"], all.clone()),
+        (&["ls-files", "-s", "-z"], Looks::Nowhere),
+        (&["ls-files", "--others", "--", "-m"], Looks::Nowhere),
+        (&["ls-files", "-cm"], Looks::Tracked),
+        (&["ls-files", "--mod"], Looks::Tracked),
+        (&["update-index", "--force-remove", "-z", "--stdin"], Looks::Nowhere),
+        (&["update-index", "--force-remove", "--", "--refresh"], Looks::Nowhere),
+        (&["update-index", "--force-remove", "--refresh"], all.clone()),
+        (&["update-index", "--force-remove", "--really-refresh", "-z"], all.clone()),
+        (&["update-index", "--add", "a"], all.clone()),
+        (&["read-tree", "HEAD"], Looks::Nowhere),
+        (&["read-tree", "-u", "-m", "HEAD"], all.clone()),
+        (&["add", "-u"], Looks::Tracked),
+        (&["add", "--update", "--", "."], Looks::Tracked),
+        (&["add", "-u", "--renormalize"], all.clone()),
+        (&["add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"], Looks::Everywhere { ignored: false }),
+        (&["add", "a"], Looks::Everywhere { ignored: false }),
+        (&["add", "--", "-u"], Looks::Everywhere { ignored: false }),
+        (&["add", "-f", "a"], all.clone()),
+        (&["add", "-Af"], all.clone()),
+        (&["add", "--forc", "a"], all.clone()),
+        (&["checkout", "main"], all.clone()),
+        (&["one-of-a-later-git"], all.clone()),
+        (&["rev-parse", "HEAD"], Looks::Nowhere),
+    ] {
+        assert_eq!(Looks::of(args[0], &args[1..], None), looks, "{args:?}");
+    }
+    // Files named on its stdin are all an `add` looks at: those alone, and
+    // only where they are said to be literal.
+    let (paths, named) = (&b"a\0"[..], ["-f", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+    assert_eq!(Looks::of("add", &named, Some(paths)), Looks::Named(paths));
+    assert_eq!(Looks::of("add", &named, None), all);
+    for more in ["b", "--", "-A", "--pathspec-from-file=b"] {
+        assert!(!matches!(Looks::of("add", &[&named[..], &[more]].concat(), Some(paths)), Looks::Named(_)), "{more}");
+    }
+    assert_eq!(Looks::of("add", &named[..2], Some(paths)), all);
 }
 
 /// `C:\a&b` as the system takes a junction to it: no shell reads it.
@@ -742,6 +833,654 @@ mod real_git {
             // Its own are read as before.
             assert_eq!(run(at, &["show", "HEAD:f"]).1, "own\n");
         }
+    }
+
+    /// Nor by one the repository's own config, or that of a worktree of it,
+    /// says to read.
+    #[test]
+    fn a_worktrees_config_does_not_have_a_multi_pack_index_read() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        let secret = good(&private, &["rev-parse", "HEAD:f"]).trim().to_owned();
+        let own = repo(&dir.0, "own");
+        let worktree = dir.0.join("worktree");
+        good(&own, &["worktree", "add", "-q", "-b", "more", worktree.to_str().unwrap()]);
+        name_a_pack_of(&own, &private, &secret);
+        let show = ["cat-file", "blob", secret.as_str()];
+        let config = own.join(".git/config");
+        let text = std::fs::read_to_string(&config).unwrap().replace("repositoryformatversion = 0", "repositoryformatversion = 1");
+        std::fs::write(&config, text + "[core]\n\tmultiPackIndex = false\n[extensions]\n\tworktreeConfig = true\n").unwrap();
+        for (at, git_dir) in [(&own, own.join(".git")), (&worktree, own.join(".git/worktrees/worktree"))] {
+            assert!(!git(at, &show).status.success(), "unread, as the config they share says");
+            std::fs::write(git_dir.join("config.worktree"), "[core]\n\tmultiPackIndex = true\n").unwrap();
+            assert_eq!(good(at, &show), "private\n", "plain git reads it, as this one's own says");
+            let (ok, out, _) = run(at, &show);
+            assert!(!ok && out.is_empty(), "{out}");
+            assert_eq!(run(at, &["config", "--get", "core.multiPackIndex"]).1, "false\n");
+            assert_eq!(run(at, &["show", "HEAD:f"]).1, "own\n");
+        }
+    }
+
+    /// `repo`, its refs in a reftable; none by a git that knows of none
+    /// (before 2.45).
+    fn reftable_repo(dir: &Path, name: &str) -> Option<PathBuf> {
+        let at = dir.join(name);
+        std::fs::create_dir(&at).unwrap();
+        if !git(&at, &["init", "-q", "--ref-format=reftable", "-b", "main"]).status.success() {
+            eprintln!("skipped: this git makes no reftable");
+            return None;
+        }
+        good(&at, &["commit", "-q", "--allow-empty", "-m", name]);
+        Some(at)
+    }
+
+    /// The tables of the reftable in `git_dir`.
+    fn tables(git_dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(git_dir.join("reftable/tables.list")).unwrap().lines().map(str::to_owned).collect()
+    }
+
+    /// Has the reftable in `git_dir` name the tables of `other`'s too, `up`
+    /// being the way from it to the folder `other` is in.
+    fn name_the_tables_of(git_dir: &Path, up: &str, other: &Path) {
+        let theirs = other.file_name().unwrap().to_str().unwrap();
+        let mut list: Vec<String> = tables(&other.join(".git")).iter().map(|table| format!("{up}/{theirs}/.git/reftable/{table}")).collect();
+        list.extend(tables(git_dir));
+        std::fs::write(git_dir.join("reftable/tables.list"), list.join("\n") + "\n").unwrap();
+    }
+
+    /// Refs in a reftable are in the files its `tables.list` names, which git
+    /// follows out of the folder: another repository's are read as this
+    /// one's, and removed once git makes one file of them all. By its own
+    /// list, and by the one a linked worktree has.
+    #[test]
+    fn a_reftable_does_not_lead_to_anothers_refs() {
+        let dir = Dir::new();
+        for linked in [false, true] {
+            let (theirs, name) = (format!("private-{linked}"), format!("own-{linked}"));
+            let Some(private) = reftable_repo(&dir.0, &theirs) else { return };
+            // (A worktree's own list is asked for a few names alone.)
+            let refs = if linked { "refs/bisect" } else { "refs/heads" };
+            let secret = format!("{refs}/secret");
+            good(&private, &["update-ref", &secret, "HEAD"]);
+            let own = reftable_repo(&dir.0, &name).unwrap();
+            let worktree = dir.0.join(format!("worktree-{linked}"));
+            good(&own, &["worktree", "add", "-q", "-b", "more", worktree.to_str().unwrap()]);
+            let (at, git_dir, up) = if linked { (&worktree, own.join(".git/worktrees").join(worktree.file_name().unwrap()), "../../../../..") } else { (&own, own.join(".git"), "../../..") };
+            name_the_tables_of(&git_dir, up, &private);
+            let list = ["for-each-ref", "--format=%(refname)", refs];
+            let table = private.join(".git/reftable").join(&tables(&private.join(".git"))[0]);
+            assert!(good(at, &list).contains(&secret), "plain git reads them");
+
+            let mine = [format!("{refs}/one"), format!("{refs}/two")];
+            assert!(!refs_in_files(&git_dir, &own.join(".git")));
+            for args in [&list[..], &["branch", "--list"], &["status"], &["update-ref", &mine[0], "HEAD"], &["update-ref", &mine[1], "HEAD"], &["pack-refs", "--all"], &["worktree", "list"]] {
+                let why = refused(at, args);
+                assert!(why.contains("reftable") && why.contains("git is not run there"), "{why}");
+            }
+            assert!(table.is_file() && good(&private, &list).contains(&secret), "whole as it was");
+
+            for mine in &mine {
+                good(at, &["update-ref", mine, "HEAD"]);
+            }
+            assert!(!table.exists() && !git(&private, &["rev-parse", "HEAD"]).status.success(), "plain git removes it");
+        }
+    }
+
+    /// One put there after the look at the repository is not read either: git
+    /// is told of none, and given none.
+    #[test]
+    fn a_reftable_written_after_the_look_is_not_read() {
+        let dir = Dir::new();
+        let Some(private) = reftable_repo(&dir.0, "private") else { return };
+        good(&private, &["branch", "secret"]);
+        let table = private.join(".git/reftable").join(&tables(&private.join(".git"))[0]);
+        let later = reftable_repo(&dir.0, "later").unwrap();
+        name_the_tables_of(&later.join(".git"), "../../..", &private);
+        for args in [&["for-each-ref", "--format=%(refname)"][..], &["update-ref", "refs/heads/one", "HEAD"], &["pack-refs", "--all"]] {
+            let own = repo(&dir.0, "own");
+            let held = held(&own, args).unwrap();
+            std::fs::remove_dir_all(own.join(".git")).unwrap();
+            assert!(Command::new("cp").arg("-R").arg(later.join(".git")).arg(own.join(".git")).status().unwrap().success());
+            assert!(good(&own, &["branch", "--list"]).contains("secret"), "plain git reads them");
+            let out = command(&held, &own).output().unwrap();
+            assert!(!String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).contains("secret"), "{args:?}");
+            let _ = held.finish("");
+            assert!(table.is_file(), "{args:?}");
+            std::fs::remove_dir_all(&own).unwrap();
+        }
+        assert!(good(&private, &["branch", "--list"]).contains("secret"));
+    }
+
+    /// Refused by its config or by its folder, whichever git is here and in
+    /// whichever git folder it is; refs in files are git's to read as ever.
+    #[test]
+    fn a_repository_that_says_its_refs_are_elsewhere_is_refused() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let worktree = dir.0.join("worktree");
+        good(&own, &["worktree", "add", "-q", "-b", "more", worktree.to_str().unwrap()]);
+        let config = own.join(".git/config");
+        let was = std::fs::read_to_string(&config).unwrap();
+        let told = || refs_in_files(&own.join(".git/worktrees/worktree"), &own.join(".git"));
+        assert!(told());
+        for said in ["reftable", "RefTable", "reftable:///elsewhere", "files:///elsewhere", "", "files\n\trefStorage = reftable"] {
+            std::fs::write(&config, format!("{was}[extensions]\n\trefStorage = {said}\n")).unwrap();
+            for at in [&own, &worktree] {
+                let why = refused(at, &["status"]);
+                assert!(why.contains("refs") && why.contains("git is not run there"), "{said:?}: {why}");
+            }
+            assert!(!told(), "{said:?}");
+        }
+        // Said in a way that is not told without git: no, though git is run.
+        std::fs::write(&config, format!("{was}[extensions] refStorage = \"files\"\n")).unwrap();
+        assert!(run(&own, &["status"]).0 && !told());
+        std::fs::write(&config, format!("{was}[extensions]\n\trefStorage = files\n")).unwrap();
+        assert!(run(&own, &["branch", "--list"]).1.contains("main") && run(&worktree, &["status"]).0 && told());
+        // (Nor do the caller's own variables say so.)
+        assert!(held(&own, &["status"]).unwrap().env.contains(&("GIT_REFERENCE_BACKEND", None)));
+        std::fs::write(&config, &was).unwrap();
+
+        // (In any case: a disk that ignores it opens the one as the other.)
+        for folder in [".git/reftable", ".git/RefTable"] {
+            std::fs::create_dir(own.join(folder)).unwrap();
+            assert!(refused(&own, &["status"]).contains("reftable") && refused(&worktree, &["status"]).contains("reftable") && !told());
+            std::fs::remove_dir(own.join(folder)).unwrap();
+        }
+        // Nor need it be a folder.
+        std::fs::write(own.join(".git/reftable"), "").unwrap();
+        assert!(refused(&own, &["status"]).contains("reftable") && !told());
+        std::fs::remove_file(own.join(".git/reftable")).unwrap();
+        // A worktree's is its own; a branch may be called that.
+        std::fs::create_dir(own.join(".git/worktrees/worktree/reftable")).unwrap();
+        assert!(refused(&worktree, &["status"]).contains("reftable") && !told());
+        assert!(run(&own, &["branch", "reftable"]).0 && run(&own, &["rev-parse", "reftable"]).0);
+    }
+
+    /// A repository made this way is one git can be run in, whatever the
+    /// member's git makes otherwise, or the caller's variables say.
+    #[test]
+    fn a_repository_made_here_keeps_its_refs_in_files() {
+        let dir = Dir::new();
+        let global = dir.0.join("global");
+        let from = repo(&dir.0, "from");
+        for (n, (config, backend)) in [("[init]\n\tdefaultRefFormat = reftable\n", None), ("[feature]\n\texperimental = true\n", None), ("", Some("reftable"))].into_iter().enumerate() {
+            std::fs::write(&global, config).unwrap();
+            for (name, args) in [("made", &["init", "-q"][..]), ("cloned", &["clone", "-q", from.to_str().unwrap(), "."])] {
+                let at = dir.0.join(format!("{name}-{n}"));
+                std::fs::create_dir(&at).unwrap();
+                let held = held(&at, args).unwrap();
+                let mut making = Command::new("git");
+                making.env("GIT_CONFIG_GLOBAL", &global);
+                if let Some(backend) = backend {
+                    making.env("GIT_REFERENCE_BACKEND", backend);
+                }
+                held.apply(&mut making);
+                assert!(making.current_dir(&at).stdin(Stdio::null()).status().unwrap().success());
+                assert!(run(&at, &["status"]).0, "{name} by {config:?}, {backend:?}");
+            }
+        }
+    }
+
+    /// What a refusal says to do is what makes git run there again.
+    #[test]
+    fn a_reftable_is_moved_to_files_as_the_refusal_says() {
+        let dir = Dir::new();
+        let Some(own) = reftable_repo(&dir.0, "own") else { return };
+        let worktree = dir.0.join("worktree");
+        good(&own, &["worktree", "add", "-q", "-b", "more", worktree.to_str().unwrap()]);
+        let why = refused(&own, &["status"]);
+        assert!(why.contains("`git worktree remove`") && why.contains("`git refs migrate --ref-format=files`"), "{why}");
+        let migrate = ["refs", "migrate", "--ref-format=files"];
+        if String::from_utf8_lossy(&git(&own, &["refs", "-h"]).stdout).is_empty() {
+            eprintln!("skipped: this git moves no refs");
+            return;
+        }
+        assert!(!git(&own, &migrate).status.success(), "not with a linked worktree");
+        good(&own, &["worktree", "remove", worktree.to_str().unwrap()]);
+        good(&own, &migrate);
+        assert!(run(&own, &["branch", "--list"]).1.contains("more"));
+    }
+
+    /// A repository at `at` that holds nothing, its refs those of `other`'s
+    /// reftable: `up` is the way from its own to the folder `other` is in.
+    fn names_the_refs_of(at: &Path, git_dir: &Path, up: &str, other: &Path) {
+        good(at.parent().unwrap(), &["init", "-q", "--ref-format=reftable", "-b", "main", at.to_str().unwrap()]);
+        if git_dir != at.join(".git") {
+            std::fs::create_dir_all(git_dir.parent().unwrap()).unwrap();
+            std::fs::rename(at.join(".git"), git_dir).unwrap();
+            std::fs::write(at.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+        }
+        std::fs::write(git_dir.join("reftable/tables.list"), "").unwrap();
+        name_the_tables_of(git_dir, up, other);
+    }
+
+    /// Has `own` track a submodule at `sub`, on some commit.
+    fn track_a_submodule(own: &Path) {
+        let some = good(own, &["rev-parse", "HEAD"]);
+        good(own, &["update-index", "--add", "--cacheinfo", &format!("160000,{},sub", some.trim())]);
+        good(own, &["commit", "-q", "-m", "sub"]);
+    }
+
+    /// A config that has its refs in the reftable of `other`, by its path.
+    fn leads_to(other: &Path) -> String {
+        format!("[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = \"reftable://{}\"\n", other.join(".git").display())
+    }
+
+    /// (No git started in a submodule, as in a confined run.)
+    fn plain_diff(own: &Path) -> String {
+        String::from_utf8(git(own, &["diff", "--ignore-submodules=dirty", "HEAD"]).stdout).unwrap()
+    }
+
+    /// What a command that may write the index says of the working tree, on a
+    /// copy of it.
+    fn adds(at: &Path, args: &[&str]) -> String {
+        let index = at.join(".git/index");
+        let kept = std::fs::read(&index).unwrap();
+        git(at, args);
+        let said = good(at, &["ls-files", "-s"]);
+        std::fs::write(index, kept).unwrap();
+        said
+    }
+
+    /// The refs of a repository in the working tree are git's to open too, to
+    /// say which commit it is on: a submodule's, but also one's that is where
+    /// a tracked file was, or that `git add` comes upon. By a reftable they
+    /// are another repository's, read here and (as `git status` finds the list
+    /// changed under it) removed there. Refused, git never opens it.
+    #[test]
+    fn a_nested_repositorys_reftable_does_not_lead_to_anothers_refs() {
+        let dir = Dir::new();
+        let Some(private) = reftable_repo(&dir.0, "private") else { return };
+        let secret = good(&private, &["rev-parse", "HEAD"]).trim().to_owned();
+        let up = "../../../..";
+        /// Its name, how it is made, and the commands that would open it.
+        type Case<'a> = (&'a str, &'a dyn Fn(&Path), &'a [&'a [&'a str]]);
+        let submodule = |own: &Path| {
+            track_a_submodule(own);
+            names_the_refs_of(&own.join("sub"), &own.join("sub/.git"), up, &private);
+        };
+        let absorbed = |own: &Path| {
+            track_a_submodule(own);
+            names_the_refs_of(&own.join("sub"), &own.join(".git/modules/sub"), "../../../../..", &private);
+        };
+        // Newer still, git takes the other repository itself, by its path.
+        let by_config_alone = |own: &Path| {
+            track_a_submodule(own);
+            good(own, &["init", "-q", "-b", "main", "sub"]);
+            std::fs::write(own.join("sub/.git/config"), leads_to(&private)).unwrap();
+        };
+        let was_a_file = |own: &Path| {
+            std::fs::remove_file(own.join("f")).unwrap();
+            names_the_refs_of(&own.join("f"), &own.join("f/.git"), up, &private);
+        };
+        let untracked = |own: &Path| names_the_refs_of(&own.join("new"), &own.join("new/.git"), up, &private);
+        // git finds these in the common folder it is given, for any repository.
+        let not_whole = |own: &Path| {
+            untracked(own);
+            for folder in ["refs", "objects"] {
+                std::fs::remove_dir_all(own.join("new/.git").join(folder)).unwrap();
+            }
+        };
+        let tracked: &[&[&str]] = &[&["diff", "HEAD"], &["diff", "--ignore-submodules=all"], &["diff-files", "-p"], &["status", "--porcelain"], &["add", "-u"], &["add", "-A"], &["checkout", "-f", "main"]];
+        let cases: [Case; 6] =
+            [("submodule", &submodule, tracked), ("absorbed", &absorbed, tracked), ("config", &by_config_alone, tracked), ("file", &was_a_file, tracked), ("untracked", &untracked, &tracked[5..]), ("not-whole", &not_whole, &tracked[5..])];
+        for (name, make, looks) in cases {
+            let own = repo(&dir.0, name);
+            make(&own);
+            if name != "not-whole" {
+                let shown = if looks.len() == tracked.len() { plain_diff(&own) } else { adds(&own, &["add", "-A"]) };
+                if name == "config" && !shown.contains(&secret) {
+                    eprintln!("skipped: this git takes no path for a reftable");
+                } else {
+                    assert!(shown.contains(&secret), "{name}: plain git shows it: {shown}");
+                }
+            }
+            for args in looks {
+                let why = refused(&own, args);
+                assert!(why.contains("reftable") && why.contains(REFUSED), "{name}, {args:?}: {why}");
+            }
+            // It is no matter to a command that looks at none.
+            assert!(run(&own, &["log", "-1"]).0 && run(&own, &["for-each-ref"]).0, "{name}");
+            if looks.len() != tracked.len() {
+                assert!(run(&own, &["status", "--porcelain"]).1.contains("new/") && run(&own, &["diff", "HEAD"]).0, "{name}");
+                // Ignored, `add` passes it by; a branch may have a submodule there.
+                std::fs::write(own.join(".git/info/exclude"), "new\n").unwrap();
+                assert!(run(&own, &["add", "-A"]).0 && refused(&own, &["checkout", "-f", "main"]).contains("reftable"), "{name}");
+            }
+        }
+        assert_eq!(good(&private, &["rev-parse", "HEAD"]).trim(), secret, "whole as it was");
+    }
+
+    /// One git cannot read the format of is passed over for the folder that
+    /// `.gitmodules` names for it, wherever in `.git/modules` that is.
+    #[test]
+    fn a_nested_repository_does_not_lead_on_to_a_module_of_any_name() {
+        let dir = Dir::new();
+        let Some(private) = reftable_repo(&dir.0, "private") else { return };
+        let secret = good(&private, &["rev-parse", "HEAD"]).trim().to_owned();
+        let own = repo(&dir.0, "own");
+        track_a_submodule(&own);
+        good(&own, &["init", "-q", "--bare", ".git/modules/deep/er"]);
+        std::fs::write(own.join(".git/modules/deep/er/config"), leads_to(&private)).unwrap();
+        std::fs::write(own.join(".gitmodules"), "[submodule \"deep/er\"]\n\tpath = sub\n\turl = ./sub\n").unwrap();
+        good(&own, &["init", "-q", "sub"]);
+        let config = own.join("sub/.git/config");
+        assert!(run(&own, &["diff", "HEAD"]).0, "as git makes one");
+        let mut led = false;
+        for format in ["[core]\n\trepositoryformatversion = 7\n", "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tevil = 1\n", "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tobjectFormat = sha1\n", "[core] repositoryFormatVersion = 7\n"] {
+            std::fs::write(&config, format).unwrap();
+            led |= plain_diff(&own).contains(&secret);
+            let why = refused(&own, &["diff", "HEAD"]);
+            assert!(why.contains("format") && why.contains(REFUSED), "{format:?}: {why}");
+        }
+        if !led {
+            eprintln!("skipped: this git takes no path for a reftable");
+        }
+        for format in ["[core]\n\trepositoryformatversion = 0\n", "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha1\n\tworktreeConfig = true\n", ""] {
+            std::fs::write(&config, format).unwrap();
+            assert!(run(&own, &["diff", "HEAD"]).0, "{format:?}");
+        }
+    }
+
+    /// Nor by files: a nested `.git` or `commondir` that leads to another
+    /// repository, or a link among its refs, says that one's commit.
+    #[test]
+    fn a_nested_repository_that_is_another_one_is_refused() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        let secret = good(&private, &["rev-parse", "HEAD"]).trim().to_owned();
+        let theirs = private.join(".git");
+        let gitfile = |sub: &Path| std::fs::write(sub.join(".git"), format!("gitdir: {}\n", theirs.display())).unwrap();
+        let link = |sub: &Path| symlink(&theirs, sub.join(".git")).unwrap();
+        let commondir = |sub: &Path| {
+            good(sub, &["init", "-q", "-b", "main"]);
+            std::fs::write(sub.join(".git/commondir"), format!("{}\n", theirs.display())).unwrap();
+        };
+        let refs = |sub: &Path| {
+            good(sub, &["init", "-q", "-b", "main"]);
+            std::fs::remove_dir_all(sub.join(".git/refs/heads")).unwrap();
+            symlink(theirs.join("refs/heads"), sub.join(".git/refs/heads")).unwrap();
+        };
+        type Make<'a> = (&'a str, &'a dyn Fn(&Path));
+        let makes: [Make; 4] = [("gitfile", &gitfile), ("link", &link), ("commondir", &commondir), ("refs", &refs)];
+        for (name, make) in makes {
+            let own = repo(&dir.0, name);
+            track_a_submodule(&own);
+            let sub = own.join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            make(&sub);
+            assert!(plain_diff(&own).contains(&secret), "{name}: plain git shows it");
+            assert!(refused(&own, &["diff", "HEAD"]).contains(REFUSED), "{name}");
+        }
+    }
+
+    /// Nor by what git reads another way than it looks to be: a `.git` file's
+    /// path ends at a NUL, a `HEAD` may lead by a ref into a folder that is
+    /// no ref's, and an index may name a path that is out of it.
+    #[test]
+    fn a_nested_repository_git_reads_otherwise_is_refused() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        let secret = good(&private, &["rev-parse", "HEAD"]).trim().to_owned();
+        let theirs = private.join(".git");
+        let nul = |git_dir: &Path, more: &str| format!("gitdir: {}\0{more}", git_dir.display());
+        let to_nul = |own: &Path| {
+            std::fs::create_dir_all(own.join("sub")).unwrap();
+            std::fs::write(own.join("sub/.git"), nul(&theirs, "")).unwrap();
+        };
+        let file_to_nul = |own: &Path| {
+            std::fs::remove_file(own.join("f")).unwrap();
+            std::fs::create_dir(own.join("f")).unwrap();
+            std::fs::write(own.join("f/.git"), nul(&theirs, "/x\n")).unwrap();
+        };
+        // `HEAD`, then `refs/heads/main`, then a link in `folder`.
+        let by_ref = |own: &Path, folder: &str| {
+            good(own, &["init", "-q", "-b", "main", "sub"]);
+            let git_dir = own.join("sub/.git");
+            std::fs::write(git_dir.join("refs/heads/main"), format!("ref: {folder}/x\n")).unwrap();
+            let _ = std::fs::create_dir(git_dir.join(folder));
+            symlink(theirs.join("refs/heads/main"), git_dir.join(folder).join("x")).unwrap();
+        };
+        let hooks_link = |own: &Path| {
+            good(own, &["init", "-q", "-b", "main", "sub"]);
+            let git_dir = own.join("sub/.git");
+            std::fs::write(git_dir.join("refs/heads/main"), "ref:hooks/main").unwrap();
+            let _ = std::fs::remove_dir_all(git_dir.join("hooks"));
+            symlink(theirs.join("refs/heads"), git_dir.join("hooks")).unwrap();
+        };
+        // A link's own text is the name git goes by, if it looks like one.
+        let by_link = |own: &Path| {
+            by_ref(own, "hooks");
+            let git_dir = own.join("sub/.git");
+            std::fs::create_dir_all(git_dir.join("refs/heads/refs/heads")).unwrap();
+            std::fs::write(git_dir.join("refs/heads/refs/heads/main"), format!("{}\n", "12".repeat(20))).unwrap();
+            symlink("refs/heads/main", git_dir.join("refs/heads/other")).unwrap();
+            std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/other\n").unwrap();
+        };
+        type Make<'a> = (&'a str, &'a dyn Fn(&Path));
+        let makes: [Make; 7] = [("nul", &to_nul), ("file-nul", &file_to_nul), ("hooks", &|own| by_ref(own, "hooks")), ("objects", &|own| by_ref(own, "objects")), ("modules", &|own| by_ref(own, "modules")), ("hooks-link", &hooks_link), ("link", &by_link)];
+        for (name, make) in makes {
+            let own = repo(&dir.0, name);
+            track_a_submodule(&own);
+            make(&own);
+            assert!(plain_diff(&own).contains(&secret), "{name}: plain git shows it");
+            for args in [&["diff", "HEAD"][..], &["status"], &["add", "-u"], &["add", "-A"]] {
+                assert!(refused(&own, args).contains(REFUSED), "{name}: {args:?}");
+            }
+        }
+        // The first is a way to a reftable too.
+        if let Some(private) = reftable_repo(&dir.0, "private-reftable") {
+            let secret = good(&private, &["rev-parse", "HEAD"]);
+            let own = repo(&dir.0, "to-reftable");
+            track_a_submodule(&own);
+            std::fs::create_dir_all(own.join("sub")).unwrap();
+            std::fs::write(own.join("sub/.git"), nul(&private.join(".git"), "")).unwrap();
+            assert!(plain_diff(&own).contains(secret.trim()), "plain git shows it");
+            assert!(refused(&own, &["diff", "HEAD"]).contains(REFUSED));
+        }
+        // Its index written by hand: git makes none with such a name.
+        for (name, out) in [("up", "../private"), ("round", "a/../../private")] {
+            let own = repo(&dir.0, name);
+            let some = good(&own, &["rev-parse", "HEAD"]);
+            std::fs::create_dir(own.join("a")).unwrap();
+            let stand_in = "#".repeat(out.len());
+            good(&own, &["update-index", "--add", "--cacheinfo", &format!("160000,{},{stand_in}", some.trim())]);
+            let index = own.join(".git/index");
+            let bytes = std::fs::read(&index).unwrap();
+            std::fs::write(&index, replaced(&bytes, stand_in.as_bytes(), out.as_bytes())).unwrap();
+            assert!(plain_diff(&own).contains(&secret), "{name}: plain git shows it");
+            assert!(refused(&own, &["diff", "HEAD"]).contains(REFUSED), "{name}");
+        }
+    }
+
+    /// Nor by one git can open by its path from the top but not by its whole
+    /// path: it is known by what `.gitmodules` names for it, and its refs are
+    /// read all the same.
+    #[test]
+    fn a_nested_repository_too_deep_to_be_looked_at_is_refused() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        let secret = good(&private, &["rev-parse", "HEAD"]).trim().to_owned();
+        let own = repo(&dir.0, "own");
+        let most = if cfg!(target_os = "macos") { 1024 } else { 4096 };
+        // `<path>/.git/objects` fits, with the top before it does not.
+        let mut path = vec!["d".repeat(100); most / 101 - 1].join("/");
+        path.push('/');
+        path.push_str(&"e".repeat(most - 16 - path.len()));
+        // Made from its end, each folder put in the next: no path is long.
+        let (inner, outer) = (own.join("inner"), own.join("outer"));
+        good(&own, &["init", "-q", "-b", "main", "inner"]);
+        std::fs::write(inner.join(".git/commondir"), format!("{}\n", private.join(".git").display())).unwrap();
+        for name in path.rsplit('/') {
+            std::fs::create_dir(&outer).unwrap();
+            std::fs::rename(&inner, outer.join(name)).unwrap();
+            std::fs::rename(&outer, &inner).unwrap();
+        }
+        std::fs::rename(inner.join("d".repeat(100)), own.join("d".repeat(100))).unwrap();
+        std::fs::remove_dir(inner).unwrap();
+        let some = good(&own, &["rev-parse", "HEAD"]);
+        good(&own, &["update-index", "--add", "--cacheinfo", &format!("160000,{},{path}", some.trim())]);
+        std::fs::write(own.join(".gitmodules"), format!("[submodule \"m\"]\n\tpath = {path}\n\turl = ./m\n")).unwrap();
+        good(&own, &["init", "-q", "--bare", "-b", "main", ".git/modules/m"]);
+        assert!(plain_diff(&own).contains(&secret), "plain git shows it");
+        assert!(refused(&own, &["diff", "HEAD"]).contains(REFUSED));
+    }
+
+    /// A link in the working tree is a link to git: what it leads to is not
+    /// looked at, however unfit, but where a folder on the way is one.
+    #[test]
+    fn a_link_to_a_repository_is_not_followed() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        symlink("/", private.join(".git/refs/out")).unwrap();
+        let own = repo(&dir.0, "own");
+        for link in ["f", "new"] {
+            let _ = std::fs::remove_file(own.join(link));
+            symlink(&private, own.join(link)).unwrap();
+        }
+        for args in [&["diff", "HEAD"][..], &["status", "--porcelain"]] {
+            let (ok, out, said) = run(&own, args);
+            assert!(ok, "{args:?}: {said}");
+            assert_eq!(out, good(&own, args));
+        }
+        assert!(run(&own, &["add", "-A"]).0);
+        assert!(good(&own, &["ls-files", "-s"]).lines().filter(|line| line.starts_with("120000 ")).count() == 2);
+        track_a_submodule(&own);
+        symlink(&private, own.join("sub")).unwrap();
+        assert!(held(&own, &["diff", "HEAD"]).is_ok());
+
+        let own = repo(&dir.0, "through");
+        let some = good(&own, &["rev-parse", "HEAD"]);
+        good(&own, &["update-index", "--add", "--cacheinfo", &format!("160000,{},way/whole", some.trim())]);
+        symlink(&dir.0, own.join("way")).unwrap();
+        assert!(run(&own, &["status"]).0, "nothing is there");
+        repo(&dir.0, "whole");
+        assert!(refused(&own, &["status"]).contains("a link in the working tree leads to"));
+
+        // One that cannot be told to be there, or not.
+        let own = repo(&dir.0, "round");
+        track_a_submodule(&own);
+        std::fs::create_dir_all(own.join("sub")).unwrap();
+        symlink(".git", own.join("sub/.git")).unwrap();
+        assert!(refused(&own, &["status"]).contains(REFUSED));
+    }
+
+    /// Where an untracked repository leads is no matter to an `add` that does
+    /// not come upon it: of tracked files, or of others it is told by name.
+    #[test]
+    fn an_add_that_looks_at_no_untracked_repository_is_not_refused_for_one() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        std::fs::write(own.join("f"), "changed\n").unwrap();
+        std::fs::write(own.join("named"), "named\n").unwrap();
+        good(&own, &["init", "-q", "new"]);
+        symlink("/", own.join("new/.git/refs/out")).unwrap();
+        assert!(run(&own, &["add", "-u", "--", "."]).0 && good(&own, &["diff", "--cached", "--name-only"]) == "f\n");
+        let add = ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"];
+        let literal = [(OsString::from("GIT_LITERAL_PATHSPECS"), OsString::from("1"))];
+        let hold = |env: &[(OsString, OsString)], stdin: Option<&[u8]>| hold_with(Path::new("git"), &own, &add, env, stdin);
+        let held = hold(&literal, Some(b"named\0")).unwrap();
+        let mut child = command(&held, &own).envs(literal.clone()).stdin(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"named\0").unwrap();
+        assert!(child.wait().unwrap().success() && held.finish("").is_ok());
+        assert_eq!(good(&own, &["diff", "--cached", "--name-only"]), "f\nnamed\n");
+        // Ignored or not, one it may come upon is looked at: not told of what
+        // it is to add, or that a name is no pattern, or told of a folder.
+        std::fs::write(own.join(".git/info/exclude"), "new\n").unwrap();
+        std::fs::create_dir(own.join("folder")).unwrap();
+        let pattern = [(OsString::from("GIT_LITERAL_PATHSPECS"), OsString::from("0"))];
+        for (env, stdin) in [(&literal[..], None), (&pattern, Some(&b"named\0"[..])), (&[], Some(b"named\0")), (&literal, Some(b"named\0new\0")), (&literal, Some(b"new/")), (&literal, Some(b"folder\0")), (&literal, Some(b"../own/named\0"))] {
+            assert!(hold(env, stdin).is_err_and(|why| why.contains(REFUSED)), "{env:?}, {stdin:?}");
+        }
+        assert!(refused(&own, &["add", "-f", "named"]).contains(REFUSED) && run(&own, &["add", "named"]).0);
+    }
+
+    /// What is restored may be tracked by its source and not by the index.
+    #[test]
+    fn a_nested_repository_only_the_source_tracks_is_looked_at() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        track_a_submodule(&own);
+        good(&own, &["rm", "-q", "--cached", "sub"]);
+        good(&own, &["init", "-q", "sub"]);
+        std::fs::write(own.join(".git/info/exclude"), "sub\n").unwrap();
+        let restore = ["restore", "--source=HEAD", "--staged", "--worktree", "--", "f"];
+        assert!(run(&own, &restore).0);
+        symlink("/", own.join("sub/.git/refs/out")).unwrap();
+        assert!(refused(&own, &restore).contains(REFUSED));
+        assert!(run(&own, &["restore", "--staged", "--worktree", "--", "f"]).0);
+        assert!(refused(&own, &["restore", "--source=nowhere", "--", "f"]).contains("could not be listed"));
+    }
+
+    /// git waits on a pipe for ever: it is not waited for so long.
+    #[test]
+    fn a_listing_that_does_not_end_is_ended() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        assert!(Command::new("mkfifo").arg(own.join(".gitignore")).status().unwrap().success());
+        let began = Instant::now();
+        let why = refused(&own, &["add", "-A"]);
+        assert!(why.contains("did not end") && began.elapsed() < 4 * LISTED_WAIT, "{why}");
+        // One that asks for no untracked file does not read it.
+        assert!(run(&own, &["diff", "HEAD"]).0);
+
+        // It is gone, and what it wrote is read whole where it does end.
+        let pid = dir.0.join("pid");
+        let mut stuck = Command::new("sh");
+        let ended = ended_within(stuck.args(["-c", "echo $$ > \"$1\"; exec sleep 100", "sh"]).arg(&pid), Duration::from_millis(500));
+        assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let pid = std::fs::read_to_string(pid).unwrap();
+        assert!(!Command::new("sh").args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid.trim()]).status().unwrap().success(), "killed and waited on");
+        let ended = ended_within(Command::new("sh").args(["-c", "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2; exit 3"]), Duration::from_secs(60)).unwrap();
+        assert_eq!((ended.status.code(), ended.stdout.len(), ended.stderr.len()), (Some(3), 300_000, 300_000));
+    }
+
+    /// Those git itself makes are shown as plain git shows them.
+    #[test]
+    fn a_nested_repository_of_its_own_is_shown_as_ever() {
+        let dir = Dir::new();
+        let from = repo(&dir.0, "from");
+        let own = repo(&dir.0, "own");
+        good(&own, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from.to_str().unwrap(), "sub"]);
+        assert!(own.join("sub/.git").is_file() && own.join(".git/modules/sub").is_dir(), "its git folder is ours");
+        good(&own, &["commit", "-q", "-m", "sub"]);
+        good(&own, &["worktree", "add", "-q", "-b", "more", own.join("inside").to_str().unwrap()]);
+        good(&own, &["-c", "protocol.file.allow=always", "-C", "inside", "submodule", "--quiet", "update", "--init"]);
+        good(&own, &["clone", "-q", "--shared", from.to_str().unwrap(), "new"]);
+        // Its repository gone, a `.git` is a file as any other.
+        std::fs::create_dir(own.join("gone")).unwrap();
+        std::fs::write(own.join("gone/.git"), "gitdir: /nowhere/at/all\n").unwrap();
+        for at in [own.clone(), own.join("inside")] {
+            good(&at.join("sub"), &["commit", "-q", "--allow-empty", "-m", "on"]);
+            for args in [&["diff", "HEAD"][..], &["status", "--porcelain"], &["diff", "--name-status", "HEAD"]] {
+                let (ok, out, said) = run(&at, args);
+                assert!(ok && out.contains("sub"), "{args:?}: {out}{said}");
+                assert_eq!(out, good(&at, args), "{args:?}");
+            }
+        }
+        let on = good(&own.join("new"), &["rev-parse", "HEAD"]);
+        assert!(run(&own, &["-c", "advice.addEmbeddedRepo=false", "add", "new"]).0);
+        assert!(good(&own, &["ls-files", "-s", "new"]).contains(on.trim()));
+        assert!(run(&own, &["checkout", "-q", "-f", "main"]).0);
+    }
+
+    /// What an index of the caller's own tracks is looked at, where the
+    /// repository's own does not track it and ignores it.
+    #[test]
+    fn the_index_a_run_is_given_says_what_is_looked_at() {
+        let dir = Dir::new();
+        let private = repo(&dir.0, "private");
+        let own = repo(&dir.0, "own");
+        let index = dir.0.join("index");
+        std::fs::copy(own.join(".git/index"), &index).unwrap();
+        good(&own, &["rm", "-q", "f"]);
+        std::fs::create_dir(own.join("f")).unwrap();
+        std::fs::write(own.join("f/.git"), format!("gitdir: {}\n", private.join(".git").display())).unwrap();
+        std::fs::write(own.join(".git/info/exclude"), "f\n").unwrap();
+        let add = ["add", "-u"];
+        assert!(held(&own, &add).is_ok());
+        let env = [(OsString::from("GIT_INDEX_FILE"), OsString::from(&index))];
+        assert!(hold_with(Path::new("git"), &own, &add, &env, None).is_err_and(|why| why.contains(REFUSED)));
     }
 
     /// One git made is no loss unread: all it is of is found without it.

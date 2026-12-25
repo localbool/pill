@@ -1154,13 +1154,25 @@ async fn confined_git<S: AsRef<OsStr>>(
     root: &Path,
     args: &[S],
 ) -> Result<(Held, tokio::process::Command), EngineError> {
+    confined_git_with(root, args, Vec::new()).await
+}
+
+/// [`confined_git`] given variables of its own, which say the index and the
+/// objects it reads.
+async fn confined_git_with<S: AsRef<OsStr>>(
+    root: &Path,
+    args: &[S],
+    env: Vec<(OsString, OsString)>,
+) -> Result<(Held, tokio::process::Command), EngineError> {
     let dir = root.to_path_buf();
     let args: Vec<OsString> = args.iter().map(|arg| arg.as_ref().to_owned()).collect();
-    let held =
-        tokio::task::spawn_blocking(move || pill_git_confine::hold(Path::new("git"), &dir, &args))
-            .await
-            .map_err(|error| EngineError::Other(format!("git spawn failed: {error}")))?
-            .map_err(|error| EngineError::Other(format!("git: {error}")))?;
+    let given = env.clone();
+    let held = tokio::task::spawn_blocking(move || {
+        pill_git_confine::hold_with(Path::new("git"), &dir, &args, &given, None)
+    })
+    .await
+    .map_err(|error| EngineError::Other(format!("git spawn failed: {error}")))?
+    .map_err(|error| EngineError::Other(format!("git: {error}")))?;
     let mut cmd = tokio::process::Command::new("git");
     #[cfg(windows)]
     {
@@ -1169,6 +1181,7 @@ async fn confined_git<S: AsRef<OsStr>>(
     }
     cmd.current_dir(root);
     held.apply(cmd.as_std_mut());
+    cmd.envs(env);
     Ok((held, cmd))
 }
 

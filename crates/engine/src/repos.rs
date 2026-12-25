@@ -177,6 +177,13 @@ async fn confined(
     cwd: Option<&Path>,
 ) -> Result<Option<pill_git_confine::Held>, EngineError> {
     let Some(cwd) = cwd else {
+        // (In no repository yet, it may make one: `clone`.)
+        for (var, value) in pill_git_confine::MADE_WITH {
+            match value {
+                Some(value) => cmd.env(var, value),
+                None => cmd.env_remove(var),
+            };
+        }
         cmd.args(args);
         return Ok(None);
     };
@@ -3542,6 +3549,22 @@ tmpfs /run tmpfs rw 0 0
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// A clone runs in no folder yet: git is told all the same to keep its
+    /// refs in files, or it is run in it by nothing here.
+    #[tokio::test]
+    async fn a_git_run_in_no_folder_makes_a_repository_git_can_be_run_in() {
+        let mut cmd = tokio::process::Command::new("git");
+        cmd.env("GIT_REFERENCE_BACKEND", "reftable");
+        let held = confined(&mut cmd, &["clone", "--", "from", "to"], None)
+            .await
+            .expect("no folder to look at");
+        assert!(held.is_none());
+        let given: Vec<_> = cmd.as_std().get_envs().collect();
+        for (var, value) in pill_git_confine::MADE_WITH {
+            assert!(given.contains(&(std::ffi::OsStr::new(var), value.map(std::ffi::OsStr::new))));
+        }
     }
 
     #[tokio::test]

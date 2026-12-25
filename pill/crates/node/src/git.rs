@@ -922,21 +922,15 @@ enum Head {
     Other(String),
     /// A commit, on no branch.
     Detached,
-    /// Not said by its file: a repository keeping its refs in a reftable,
-    /// whose worktrees' `HEAD` files all read `refs/heads/.invalid`. git is
-    /// asked.
-    Reftable,
 }
 
 /// A worktree's `HEAD` file read for `expected_branch`; `None` when it
-/// says nothing that can be read.
-fn head_of_file(text: &str, expected_branch: &str, reftable: bool) -> Option<Head> {
+/// says nothing that can be read (a reftable's worktrees all say
+/// `refs/heads/.invalid`).
+fn head_of_file(text: &str, expected_branch: &str) -> Option<Head> {
     let text = text.trim();
-    if reftable {
-        return Some(Head::Reftable);
-    }
     match text.strip_prefix("ref:").map(str::trim) {
-        Some("refs/heads/.invalid") => Some(Head::Reftable),
+        Some("refs/heads/.invalid") => None,
         Some(named) => match named.strip_prefix("refs/heads/") {
             Some(branch) if branch == expected_branch => Some(Head::Own),
             Some(branch) if !branch.is_empty() => Some(Head::Other(branch.to_owned())),
@@ -947,11 +941,9 @@ fn head_of_file(text: &str, expected_branch: &str, reftable: bool) -> Option<Hea
     }
 }
 
-/// Whether the claim makes the worktree, on `head`, the thread's own. A
-/// `HEAD` not read yet ([`Head::Reftable`]) is let through, to be asked of
-/// git and weighed again.
+/// Whether the claim makes the worktree, on `head`, the thread's own.
 fn owned(claim: &ReapClaim, head: &Head) -> bool {
-    let own_branch = matches!(head, Head::Own | Head::Reftable);
+    let own_branch = matches!(head, Head::Own);
     if claim.known_thread { claim.folder_under_tree || claim.has_stored_worktree || own_branch } else { own_branch }
 }
 
@@ -996,9 +988,12 @@ fn linked_worktree(tree: &Path, expected_branch: &str) -> Result<Linked, &'stati
     if admin.join("locked").symlink_metadata().is_ok() {
         return Err("locked");
     }
-    let reftable = admin.join("reftable").is_dir() || common.join("reftable").is_dir();
+    // (Whose `HEAD` may not be in that file, and where git is not run.)
+    if !pill_git_confine::refs_in_files(&admin, &common) {
+        return Err("its refs are not in files");
+    }
     let head = std::fs::read_to_string(admin.join("HEAD")).unwrap_or_default();
-    let head = head_of_file(&head, expected_branch, reftable).ok_or("its HEAD cannot be read")?;
+    let head = head_of_file(&head, expected_branch).ok_or("its HEAD cannot be read")?;
     Ok(Linked { admin, common, repo_root, recorded, head })
 }
 
@@ -1081,6 +1076,19 @@ pub(crate) fn rebuildable_ignored(path: &str) -> bool {
 }
 
 fn reap_managed_worktree_with(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapClaim, ignored: Ignored, before_remove: impl FnOnce(&Path, Option<String>) -> Result<(), String>) -> Result<ReapOutcome, String> {
+    match reap_asking_git(git, tree, expected_branch, claim, ignored, before_remove) {
+        // Where git is not run for what is in it ([`pill_git_confine`]), it
+        // is kept as any other that cannot be looked into: no failure of the
+        // sweep's, to be tried and told again each time.
+        Err(why) if why.contains(pill_git_confine::REFUSED) && tree.join(".git").symlink_metadata().is_ok() => {
+            tracing::debug!(tree = %tree.display(), %why, "a thread's worktree is kept");
+            Ok(ReapOutcome::Kept)
+        }
+        reaped => reaped,
+    }
+}
+
+fn reap_asking_git(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapClaim, ignored: Ignored, before_remove: impl FnOnce(&Path, Option<String>) -> Result<(), String>) -> Result<ReapOutcome, String> {
     let kept = |why: &str| -> Result<ReapOutcome, String> {
         tracing::debug!(tree = %tree.display(), why, "an archived thread's worktree is kept");
         Ok(ReapOutcome::Kept)
@@ -1089,26 +1097,6 @@ fn reap_managed_worktree_with(git: &Path, tree: &Path, expected_branch: &str, cl
     let Linked { admin, common, repo_root, recorded, head } = match linked_worktree(tree, expected_branch) {
         Ok(linked) => linked,
         Err(why) => return kept(why),
-    };
-    // A reftable's `HEAD` is git's to say.
-    let head = match head {
-        Head::Reftable => {
-            let (on_branch, named, _) = git_sync_timeout(git, &[arg("symbolic-ref"), arg("-q"), arg("HEAD")], Some(tree), &[], CLI_WAIT)?;
-            if on_branch {
-                match named.trim().strip_prefix("refs/heads/") {
-                    Some(branch) if branch == expected_branch => Head::Own,
-                    Some(branch) if !branch.is_empty() && branch != ".invalid" => Head::Other(branch.to_owned()),
-                    _ => return kept("its HEAD names no branch"),
-                }
-            } else {
-                let (at_commit, _, _) = git_sync_timeout(git, &[arg("rev-parse"), arg("--verify"), arg("--quiet"), arg("HEAD")], Some(tree), &[], CLI_WAIT)?;
-                if !at_commit {
-                    return kept("its HEAD cannot be read");
-                }
-                Head::Detached
-            }
-        }
-        head => head,
     };
     if !owned(claim, &head) {
         return kept("not the thread's own worktree");
@@ -1163,7 +1151,6 @@ fn reap_managed_worktree_with(git: &Path, tree: &Path, expected_branch: &str, cl
                 return kept("its commit is on no branch");
             }
         }
-        Head::Reftable => return kept("its HEAD cannot be read"),
     }
     // No submodule in it, whose own work the look above did not see (nor its
     // git folder kept with the worktree's).
@@ -2108,30 +2095,26 @@ exit $status
     }
 
     /// A worktree's `HEAD` file is read for the thread's branch, another
-    /// branch or a commit; a reftable's (`refs/heads/.invalid`, or a
-    /// repository with a `reftable` folder) is never taken for a branch,
-    /// and is left to git to say.
+    /// branch or a commit; a reftable's (`refs/heads/.invalid`) is never
+    /// taken for a branch.
     #[test]
-    fn a_worktrees_head_file_is_read_and_a_reftables_is_left_to_git() {
+    fn a_worktrees_head_file_is_read_and_a_reftables_says_nothing() {
         let oid = "0123456789abcdef0123456789abcdef01234567";
-        assert_eq!(head_of_file("ref: refs/heads/pill/thr_a\n", "pill/thr_a", false), Some(Head::Own));
-        assert_eq!(head_of_file("ref: refs/heads/feature/x", "pill/thr_a", false), Some(Head::Other("feature/x".into())));
-        assert_eq!(head_of_file(&format!("{oid}\n"), "pill/thr_a", false), Some(Head::Detached));
-        assert_eq!(head_of_file("ref: refs/heads/.invalid\n", "pill/thr_a", false), Some(Head::Reftable));
-        assert_eq!(head_of_file("ref: refs/heads/pill/thr_a", "pill/thr_a", true), Some(Head::Reftable), "a reftable's file says nothing");
-        assert_eq!(head_of_file("ref: refs/tags/v1", "pill/thr_a", false), None);
-        assert_eq!(head_of_file("", "pill/thr_a", false), None);
-        assert_eq!(head_of_file("not a commit", "pill/thr_a", false), None);
-        // Let through to be asked of git, for a thread's own folder or none.
-        assert!(owned(&ReapClaim::default(), &Head::Reftable));
+        assert_eq!(head_of_file("ref: refs/heads/pill/thr_a\n", "pill/thr_a"), Some(Head::Own));
+        assert_eq!(head_of_file("ref: refs/heads/feature/x", "pill/thr_a"), Some(Head::Other("feature/x".into())));
+        assert_eq!(head_of_file(&format!("{oid}\n"), "pill/thr_a"), Some(Head::Detached));
+        assert_eq!(head_of_file("ref: refs/heads/.invalid\n", "pill/thr_a"), None);
+        assert_eq!(head_of_file("ref: refs/tags/v1", "pill/thr_a"), None);
+        assert_eq!(head_of_file("", "pill/thr_a"), None);
+        assert_eq!(head_of_file("not a commit", "pill/thr_a"), None);
         assert!(!owned(&ReapClaim::default(), &Head::Other("feature/x".into())));
     }
 
-    /// In a repository keeping its refs in a reftable (where git can make
-    /// one), a worktree on a commit no ref holds is kept, whatever its
-    /// `HEAD` file says, and one on the thread's own branch is taken.
+    /// A worktree of a repository keeping its refs in a reftable (where git
+    /// can make one) is kept, and nothing is run to tell: git is not run
+    /// there ([`pill_git_confine`]).
     #[test]
-    fn a_reftable_worktrees_head_is_asked_of_git() {
+    fn a_reftable_worktree_is_kept() {
         if find("git", &[]).is_none() {
             return;
         }
@@ -2144,18 +2127,57 @@ exit $status
             return;
         }
         assert!(git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]).0);
-        let orphan = ReapClaim::default();
-        let lone = root.join("threads/thr_l/tree");
-        assert!(git_in(&repo, &["worktree", "add", "-q", "-b", "pill/thr_l", lone.to_str().unwrap()]).0);
-        assert!(git_in(&lone, &["checkout", "-q", "--detach"]).0);
-        assert!(git_in(&lone, &["commit", "-q", "--allow-empty", "-m", "on no ref"]).0);
-        assert_eq!(reap_managed_worktree(&lone, "pill/thr_l", &orphan, |_, _| Ok(())), Ok(ReapOutcome::Kept));
-        assert!(lone.join(".git").is_file());
         let own = root.join("threads/thr_o/tree");
         assert!(git_in(&repo, &["worktree", "add", "-q", "-b", "pill/thr_o", own.to_str().unwrap()]).0);
-        assert_eq!(reap_managed_worktree(&own, "pill/thr_o", &orphan, |_, _| Ok(())), Ok(ReapOutcome::Reaped));
-        assert!(own.symlink_metadata().is_err());
-        assert!(!git_in(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/pill/thr_o"]).0, "its branch, which `main` holds, goes");
+        let claim = ReapClaim { known_thread: true, folder_under_tree: true, has_stored_worktree: true, reopen_source: None };
+        assert_eq!(reap_precheck(&own, "pill/thr_o", &claim), None);
+        assert_eq!(reap_managed_worktree(&own, "pill/thr_o", &claim, |_, _| Err("asked".into())), Ok(ReapOutcome::Kept));
+        assert!(own.join(".git").is_file() && git_in(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/pill/thr_o"]).0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A worktree git is not run in for what is in it or its repository, told
+    /// before git is asked or by its refusal, is kept: no failure of the sweep.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_git_is_refused_in_is_kept() {
+        if find("git", &[]).is_none() {
+            return;
+        }
+        let root = resolved(&std::env::temp_dir()).join(format!("pill-worktree-refused-{}", uuid::Uuid::new_v4()));
+        let claim = ReapClaim { known_thread: true, folder_under_tree: true, has_stored_worktree: true, reopen_source: None };
+        type Change<'a> = &'a dyn Fn(&Path, &Path);
+        let config = |repo: &Path, _: &Path| {
+            let config = repo.join(".git/config");
+            let was = std::fs::read_to_string(&config).unwrap();
+            std::fs::write(config, format!("{was}[extensions]\n\trefStorage = reftable\n")).unwrap();
+        };
+        let cases: [(&str, bool, Change); 6] = [
+            ("folder", true, &|repo, _| std::fs::create_dir(repo.join(".git/reftable")).unwrap()),
+            ("case", true, &|repo, _| std::fs::create_dir(repo.join(".git/RefTable")).unwrap()),
+            ("file", true, &|repo, _| std::fs::write(repo.join(".git/reftable"), "").unwrap()),
+            ("its own", true, &|repo, _| std::fs::write(repo.join(".git/worktrees/tree/reftable"), "").unwrap()),
+            ("config", true, &config),
+            // By git's refusal alone: another repository where a file was.
+            ("nested", false, &|repo, tree| {
+                std::fs::remove_file(tree.join("f")).unwrap();
+                std::fs::create_dir(tree.join("f")).unwrap();
+                std::fs::write(tree.join("f/.git"), format!("gitdir: {}\n", repo.join(".git").display())).unwrap();
+            }),
+        ];
+        for (name, before_git, change) in cases {
+            let (repo, tree) = (root.join(name).join("repo"), root.join(name).join("threads/thr_o/tree"));
+            std::fs::create_dir_all(&repo).unwrap();
+            assert!(git_in(&repo, &["init", "-q", "-b", "main"]).0);
+            std::fs::write(repo.join("f"), "one\n").unwrap();
+            assert!(git_in(&repo, &["add", "."]).0 && git_in(&repo, &["commit", "-q", "-m", "first"]).0);
+            assert!(git_in(&repo, &["worktree", "add", "-q", "-b", "pill/thr_o", tree.to_str().unwrap()]).0);
+            assert!(reap_precheck(&tree, "pill/thr_o", &claim).is_some());
+            change(&repo, &tree);
+            assert_eq!(reap_precheck(&tree, "pill/thr_o", &claim).is_none(), before_git, "{name}");
+            assert_eq!(reap_managed_worktree(&tree, "pill/thr_o", &claim, |_, _| Err("asked".into())), Ok(ReapOutcome::Kept), "{name}");
+            assert!(tree.join(".git").is_file(), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

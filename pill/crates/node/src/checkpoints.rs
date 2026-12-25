@@ -440,8 +440,10 @@ impl Repo {
         // is maintained behind the checkpoint's back.
         let told: Vec<String> = ["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null"].iter().chain(args).map(|arg| (*arg).to_owned()).collect();
         let (git, top) = (self.git.clone(), self.top.clone());
+        let given: Vec<(std::ffi::OsString, std::ffi::OsString)> = env.iter().map(|(var, value)| (var.into(), value.into())).collect();
+        let stdin = input.map(<[u8]>::to_vec);
         // Kept until git has ended: dropped after the child, below.
-        let held = match tokio::time::timeout(left(deadline)?, tokio::task::spawn_blocking(move || pill_git_confine::hold(&git, &top, &told))).await {
+        let held = match tokio::time::timeout(left(deadline)?, tokio::task::spawn_blocking(move || pill_git_confine::hold_with(&git, &top, &told, &given, stdin.as_deref()))).await {
             Ok(Ok(held)) => held.map_err(GitError::Failed)?,
             Ok(Err(err)) => return Err(GitError::Failed(format!("git: {err}"))),
             Err(_) => return Err(GitError::TimedOut),
@@ -2306,6 +2308,29 @@ mod tests {
         assert_eq!(paths, vec!["a.txt", "new.txt"]);
         assert_eq!((diff.additions, diff.deletions), (1, 1));
         assert!(git_in(&dir.0, &["for-each-ref", "--format=%(refname)", "refs/pill/checkpoints/thr_one/3/end/"]).contains("/3/end/9"), "the end is kept beside the post");
+    }
+
+    /// A repository of its own in the checkout is left out, and what is in
+    /// its git folder is no matter: git is refused where it would open one
+    /// with a link out ([`pill_git_confine`]), and a checkpoint opens none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unfit_repository_beside_the_files_does_not_stop_a_checkpoint() {
+        if !has_git() {
+            return;
+        }
+        let dir = repo();
+        git_in(&dir.0, &["init", "-q", "other"]);
+        std::os::unix::fs::symlink("/", dir.0.join("other/.git/refs/out")).unwrap();
+        write(&dir.0, "a.txt", "before\n");
+        write(&dir.0, "beside.txt", "before\n");
+        done(take(&dir.0, "thr_beside", 1, Phase::Pre, None).await);
+        write(&dir.0, "a.txt", "after\n");
+        write(&dir.0, "beside.txt", "after\n");
+        done(take(&dir.0, "thr_beside", 1, Phase::Post, Some(5)).await);
+        let diff = turn_diff(&dir.0, "thr_beside", 2).await.unwrap().unwrap();
+        assert_eq!(diff.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.txt", "beside.txt"]);
+        assert_eq!((diff.additions, diff.deletions), (2, 2), "one that git does not track too");
     }
 
     /// A checkout someone else writes too names programs everywhere git

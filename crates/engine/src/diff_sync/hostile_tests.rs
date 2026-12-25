@@ -284,6 +284,49 @@ async fn another_repository_is_not_taken_for_the_checkout() {
     refused("gitdir").await;
 }
 
+/// A repository where a tracked file was may be another one of this machine's,
+/// whose commit git would say: it is in no diff and no snapshot, nor where
+/// only the turn's first snapshot still tracks it.
+#[tokio::test]
+async fn a_repository_in_place_of_a_file_is_not_looked_into() {
+    let (tmp, hostile, repos) = fixture(false);
+    let root = &hostile.root;
+    let private = tmp.path().join("private");
+    std::fs::create_dir(&private).expect("mkdir");
+    good(&private, &["init", "-q", "-b", "main"]);
+    good(
+        &private,
+        &["commit", "-q", "--allow-empty", "-m", "private"],
+    );
+    std::fs::write(root.join("made.md"), "by the turn\n").expect("write");
+    let before = snapshot_tree(&repos, root).await.expect("a snapshot");
+
+    let replace = |name: &str| {
+        std::fs::remove_file(root.join(name)).expect("remove");
+        std::fs::create_dir(root.join(name)).expect("mkdir");
+        std::fs::write(
+            root.join(name).join(".git"),
+            format!("gitdir: {}\n", private.join(".git").display()),
+        )
+        .expect("write");
+    };
+    replace("made.md");
+    std::fs::write(root.join(".git/info/exclude"), "made.md\n").expect("write");
+    capture_diff(&repos, root).await.expect("not tracked");
+    let refused = |error: EngineError| {
+        let error = error.to_string();
+        assert!(error.contains(pill_git_confine::REFUSED), "{error}");
+    };
+    refused(
+        turn_snapshot::snapshot_tree_onto(&repos, root, Some(&before))
+            .await
+            .expect_err("tracked by the first"),
+    );
+    replace("plain.md");
+    refused(capture_diff(&repos, root).await.expect_err("tracked"));
+    refused(snapshot_tree(&repos, root).await.expect_err("tracked"));
+}
+
 /// A link on the way to a submodule leads to some other repository: it is not
 /// looked at, and nothing is discarded.
 #[tokio::test]

@@ -1209,6 +1209,13 @@ impl Git {
             command.env_remove(var);
         }
         command.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("LANGUAGE", "C").env("GIT_NO_LAZY_FETCH", "1").env("GIT_OPTIONAL_LOCKS", "0");
+        // (A repository made here is one git can be run in, confined.)
+        for (key, value) in pill_git_confine::MADE_WITH {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
         for (key, value) in held.iter().flat_map(|held| &held.env) {
             match value {
                 Some(value) => command.env(key, value),
@@ -1647,7 +1654,9 @@ impl Git {
         let bare = out.parent().ok_or("a bundle is written in a folder")?.join(unique_name(DETACHED_SCRATCH_PREFIX));
         let _made = Scratch(bare.clone());
         private_dir(&bare)?;
-        self.git_ok(&bare, &["init", "--quiet", "--bare", "--template="])?;
+        // (A newer git, 2.55 for one, runs the user's `reference-transaction`
+        // hook for the `HEAD` it makes.)
+        self.git_ok(&bare, &["-c", "core.hooksPath=/dev/null", "init", "--quiet", "--bare", "--template="])?;
         std::fs::create_dir_all(bare.join("objects/info")).map_err(|e| format!("{}: {e}", bare.display()))?;
         write_private(&bare.join("objects/info/alternates"), format!("{borrowed}\n").as_bytes(), 0o600)?;
         let shallow = self.shallow_file(root)?;
@@ -5036,6 +5045,21 @@ mod tests {
             let info = git.export(&ExportRequest { folder: root, branch: Some("other"), commit: None, base: Some(&base), max_bytes: 1 << 20, out: &out }).unwrap();
             assert_eq!(info.commit, hostile.commit);
             assert_eq!(hostile.ran(), Default::default(), "own hooks: {own_hooks}");
+        }
+    }
+
+    /// The scratch repository a bundle is looked into in is one git can be run
+    /// in after, whatever the machine's own config has git make. (`env` says
+    /// what it was given.)
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_made_in_no_folder_keeps_its_refs_in_files() {
+        for isolated in [false, true] {
+            let said = Git::new("env").run(None, &[], Input::Null, Output::Capture, &[], isolated).unwrap().text();
+            for (var, value) in pill_git_confine::MADE_WITH {
+                let given = said.lines().find_map(|line| line.strip_prefix(var)?.strip_prefix('='));
+                assert_eq!(given, value, "{var}, isolated: {isolated}");
+            }
         }
     }
 

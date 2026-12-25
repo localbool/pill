@@ -23,10 +23,20 @@
 //! have ([`carried`]).
 //!
 //! The rest of a repository is checked before each run ([`contained`]): no
-//! link in it leads out of it, it borrows no objects at all, and a `.git`
-//! that leads elsewhere is believed only where that place, which its writer
-//! does not write, names this folder back ([`find_repo`]). What is checked
-//! can still be changed before git reads it; its config alone cannot matter.
+//! link in it leads out of it, it borrows no objects at all, its refs are in
+//! files ([`refs_elsewhere`]), and a `.git` that leads elsewhere is believed
+//! only where that place, which its writer does not write, names this folder
+//! back ([`find_repo`]). What is checked can still be changed before git
+//! reads it; its config alone cannot matter, nor where it says its refs are.
+//!
+//! That last is of the repository git is run in. The refs of another *in* its
+//! working tree (a submodule, or any repository where a tracked file was or
+//! `git add` looks) git opens by that one's own word, and no setting keeps it
+//! from them. So before a run that may open one, each is looked at
+//! ([`Confined::nested`]): its folders, links and format, and where its `HEAD`
+//! leads. One that leads out, or cannot be told not to, is refused. That is
+//! our reading of it, not git's, and a look alone: one changed between it and
+//! git's is opened.
 //!
 //! Submodules: `git status` and `git diff` start another git *in* each one,
 //! which reads that one's own config. [`hold`] adds the options that keep
@@ -36,8 +46,9 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
@@ -166,7 +177,7 @@ pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
 /// (whose config must name `at` too: [`hold`] reads it).
 fn names_back(repo: &Repo, at: &Path) -> Result<(), String> {
     let led = if repo.git_dir.starts_with(at) { &repo.common_dir } else { &repo.git_dir };
-    let refused = |why: &str| Err(format!("{}: its `.git` leads to {}, {why}; git is not run there", at.display(), led.display()));
+    let refused = |why: &str| Err(format!("{}: its `.git` leads to {}, {why}; {REFUSED}", at.display(), led.display()));
     let dot_git = at.join(".git");
     if !dot_git.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
         return refused("through a link or a `commondir`");
@@ -253,18 +264,31 @@ const O_NONBLOCK: i32 = 0x0004;
 /// A path one of git's own small files holds, against the folder `base`.
 fn path_in(bytes: &[u8], base: &Path) -> PathBuf {
     let end = bytes.iter().rposition(|b| !matches!(b, b'\n' | b'\r')).map_or(0, |at| at + 1);
-    #[cfg(unix)]
-    let path = {
-        use std::os::unix::ffi::OsStrExt;
-        PathBuf::from(OsStr::from_bytes(&bytes[..end]))
-    };
-    #[cfg(not(unix))]
-    let path = PathBuf::from(String::from_utf8_lossy(&bytes[..end]).into_owned());
-    base.join(path)
+    base.join(path_of(&bytes[..end]))
+}
+
+/// A path as git says it.
+#[cfg(unix)]
+fn path_of(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes))
+}
+#[cfg(not(unix))]
+fn path_of(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Whether the error says that nothing is there; any other says only that it
+/// could not be told.
+fn is_gone(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
 }
 
 fn gitfile(file: &Path) -> Result<PathBuf, String> {
     let bytes = small_file(file, 64 << 10).map_err(|e| format!("{}: {e}", file.display()))?;
+    // git reads no further than one: its path is another than ours.
+    if bytes.contains(&0) {
+        return Err(format!("{}: a NUL in it", file.display()));
+    }
     let named = bytes.strip_prefix(b"gitdir: ").ok_or_else(|| format!("not a git repository: {} names none", file.display()))?;
     Ok(path_in(named, file.parent().unwrap_or(Path::new("/"))))
 }
@@ -278,10 +302,80 @@ fn common_of(git_dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// In every refusal of a repository for what is in it: its files would have
+/// to change first, and git was not run.
+pub const REFUSED: &str = "git is not run there";
+
+/// Why git is not run in a repository whose refs are not in files. A
+/// `reftable/tables.list` names the files they are in, and git opens each by
+/// its name, `../` and all: another repository's of this machine, which it
+/// removes once it has made one file of them. No setting has git refuse such
+/// a name, and the list may be written after a look at it. So git is never
+/// told of a reftable, nor given one ([`DIRS`]): without a word in the config
+/// ([`own_config`] has none), it reads refs as files.
+///
+/// (`git refs migrate` is of git 2.46, and leaves no `reftable` behind. To
+/// 2.56 at least it refuses a repository that has linked worktrees.)
+fn refs_elsewhere(git_dir: &Path, kept: &str) -> String {
+    format!(
+        "{} keeps its refs in {kept:?}, not in files, so {REFUSED} (to move them, with git itself: remove its linked worktrees, if any, with `git worktree remove`, then run `git refs migrate --ref-format=files`)",
+        git_dir.display()
+    )
+}
+
+/// Whether the repository of these two folders keeps its refs in files, told
+/// from its own files and without running git. Never yes where [`hold`] would
+/// refuse it for its refs; no as well where that cannot be told so (a config
+/// that cannot be read, or says it in an unusual way).
+pub fn refs_in_files(git_dir: &Path, common_dir: &Path) -> bool {
+    let has_reftable = |dir: &Path| std::fs::read_dir(dir).map_or(true, |mut all| all.any(|entry| entry.map_or(true, |entry| entry.file_name().eq_ignore_ascii_case("reftable"))));
+    let said = match small_file(&common_dir.join("config"), CONFIG_MOST) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).to_ascii_lowercase(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return false,
+    };
+    // (A name is whole on its line: git joins none of two.)
+    let files = |line: &str| line.split_whitespace().collect::<String>() == "refstorage=files";
+    !has_reftable(git_dir) && !has_reftable(common_dir) && said.lines().filter(|line| line.contains("refstorage")).all(files)
+}
+
+/// The variables a git that makes a repository is given, by whoever runs it
+/// ([`hold`] gives them): its refs are in files, whatever the member's config
+/// or the caller's own variables say, so git can be run in it here. One with
+/// no value is taken away.
+pub const MADE_WITH: [(&str, Option<&str>); 2] = [("GIT_DEFAULT_REF_FORMAT", Some("files")), ("GIT_REFERENCE_BACKEND", None)];
+
 /// Refuses a repository some part of which is not in it: git reads and writes
 /// through a link as if what it leads to were there.
 fn contained(repo: &Repo) -> Result<(), String> {
-    let out = |at: &Path, why: &str| Err(format!("{} {why}, so git is not run there", at.display()));
+    looked_through(repo, false)?;
+    let out = |at: &Path, why: &str| Err(format!("{} {why}, so {REFUSED}", at.display()));
+    let unread = |at: &Path, e: std::io::Error| format!("{}: {e}", at.display());
+    // Objects borrowed from another repository are that one's. None may be
+    // borrowed from a folder of its own either: git goes on to what that one
+    // borrows, `git fetch` starts a git in it that reads its config, and
+    // which folder a line leads to is git's and the disk's to say, not ours.
+    // (A line is taken whole, a `\r` at its end too, as git takes it.)
+    let info = repo.common_dir.join("objects").join("info");
+    for name in ["alternates", "http-alternates"] {
+        let alternates = info.join(name);
+        let borrowed = match small_file(&alternates, CONFIG_MOST) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(unread(&alternates, e)),
+        };
+        if borrowed.split(|b| *b == b'\n').any(|line| !line.is_empty() && !line.starts_with(b"#")) {
+            return out(&alternates, "borrows objects from another folder");
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a repository with a link out of it, a pipe, or a reftable, among
+/// the files its refs and the rest are read from. (`nested`: one in another's
+/// working tree, none of whose objects are read.)
+fn looked_through(repo: &Repo, nested: bool) -> Result<(), String> {
+    let out = |at: &Path, why: &str| Err(format!("{} {why}, so {REFUSED}", at.display()));
     let unread = |at: &Path, e: std::io::Error| format!("{}: {e}", at.display());
     let inside = |led: &Path| led.starts_with(&repo.common_dir) || led.starts_with(&repo.git_dir);
     // A link to a file of its own is one git may have made (an old `HEAD`).
@@ -302,12 +396,16 @@ fn contained(repo: &Repo) -> Result<(), String> {
             let kind = entry.file_type().map_err(|e| unread(&at, e))?;
             looked += 1;
             if looked > ENTRIES_MOST || depth > DEPTH_MOST {
-                return Err(format!("{} holds too much to be looked through, so git is not run there", repo.common_dir.display()));
+                return Err(format!("{} holds too much to be looked through, so {REFUSED}", repo.common_dir.display()));
             }
             let named = |name: &str| depth == 0 && entry.file_name().eq_ignore_ascii_case(name);
+            if named("reftable") {
+                return Err(refs_elsewhere(&folder, "reftable"));
+            }
             // Its hooks are not run; a submodule's own git folder is looked
-            // through when git is run in that one.
-            if named("hooks") || (named("modules") && kind.is_dir()) {
+            // through when git is run in that one. (Nor do a nested one's refs
+            // lead into any of these: [`head_in_refs`].)
+            if named("hooks") || (named("modules") && kind.is_dir()) || (nested && named("objects") && kind.is_dir()) {
                 continue;
             }
             if kind.is_dir() {
@@ -323,24 +421,57 @@ fn contained(repo: &Repo) -> Result<(), String> {
             }
         }
     }
-    // Objects borrowed from another repository are that one's. None may be
-    // borrowed from a folder of its own either: git goes on to what that one
-    // borrows, `git fetch` starts a git in it that reads its config, and
-    // which folder a line leads to is git's and the disk's to say, not ours.
-    // (A line is taken whole, a `\r` at its end too, as git takes it.)
-    let info = repo.common_dir.join("objects").join("info");
-    for name in ["alternates", "http-alternates"] {
-        let alternates = info.join(name);
-        let borrowed = match small_file(&alternates, CONFIG_MOST) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(unread(&alternates, e)),
-        };
-        if borrowed.split(|b| *b == b'\n').any(|line| !line.is_empty() && !line.starts_with(b"#")) {
-            return out(&alternates, "borrows objects from another folder");
-        }
-    }
     Ok(())
+}
+
+fn not_told(at: &Path, why: &dyn std::fmt::Display) -> String {
+    format!("{}: {why}, so {REFUSED}", at.display())
+}
+
+/// The most names git follows from a `HEAD` to a commit.
+const SYMREFS_MOST: usize = 5;
+
+/// Refuses a repository whose `HEAD` names, by way of any other ref, one that
+/// is not in its `refs`: git opens a name as a file of the git folder,
+/// whichever folder of it that is in, and not all are looked through
+/// ([`looked_through`], which is asked first: no link in `refs` leads out).
+fn head_in_refs(repo: &Repo) -> Result<(), String> {
+    let in_refs = |name: &[u8]| name.strip_prefix(b"refs/").is_some_and(|rest| rest.split(|b| *b == b'/').all(|part| !part.is_empty() && part[0] != b'.' && part.iter().all(|b| *b > b' ' && !matches!(b, b'\\' | b':' | 0x7f))));
+    let mut names = std::collections::BTreeSet::from([b"HEAD".to_vec()]);
+    for _ in 0..=SYMREFS_MOST {
+        let mut next = std::collections::BTreeSet::new();
+        // (Some are read from the one folder, some from the other: each is
+        // looked for in both.)
+        for at in names.iter().flat_map(|name| [&repo.git_dir, &repo.common_dir].map(|dir| dir.join(path_of(name)))) {
+            let file = match at.symlink_metadata() {
+                Err(e) if is_gone(&e) => continue,
+                Err(e) => return Err(not_told(&at, &e)),
+                Ok(meta) if meta.is_dir() => continue,
+                // By its text if that is a name, else by what it leads to.
+                Ok(meta) if meta.is_symlink() => {
+                    let led = std::fs::read_link(&at).map_err(|e| not_told(&at, &e))?;
+                    let led = led.as_os_str().as_encoded_bytes();
+                    if led.starts_with(b"refs/") {
+                        next.insert(led.to_vec());
+                    }
+                    at.canonicalize().map_err(|e| not_told(&at, &e))?
+                }
+                Ok(_) => at.clone(),
+            };
+            let bytes = small_file(&file, 64 << 10).map_err(|e| not_told(&at, &e))?;
+            if let Some(name) = bytes.strip_prefix(b"ref:") {
+                next.insert(name.trim_ascii().to_vec());
+            }
+            if !next.iter().all(|name| in_refs(name)) {
+                return Err(not_told(&at, &"names a ref that is not in `refs`"));
+            }
+        }
+        if next.is_empty() {
+            return Ok(());
+        }
+        names = next;
+    }
+    Err(not_told(&repo.git_dir.join("HEAD"), &"leads from ref to ref without end"))
 }
 
 #[cfg(unix)]
@@ -379,7 +510,6 @@ fn carried(key: &str, value: Option<&str>) -> Option<(&'static str, &'static str
         "core.sparsecheckoutcone" => ("core", "sparsecheckoutcone", flag),
         "index.sparse" => ("index", "sparse", flag),
         "extensions.objectformat" => ("extensions", "objectformat", one_of(&["sha1", "sha256"])),
-        "extensions.refstorage" => ("extensions", "refstorage", one_of(&["files", "reftable"])),
         _ => return None,
     };
     value.map(|value| (section, name, value.to_owned()))
@@ -537,8 +667,9 @@ fn own_config(read: &[(String, Option<String>)], of_worktree: &[(String, Option<
     text
 }
 
-/// What says which repository git is in: never the caller's own.
-const REPOSITORY_VARS: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_PREFIX"];
+/// What says which repository git is in, and where its refs are: never the
+/// caller's own.
+const REPOSITORY_VARS: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_REFERENCE_BACKEND"];
 
 #[cfg(windows)]
 fn quiet(command: &mut Command) {
@@ -601,8 +732,49 @@ impl Drop for Private {
     }
 }
 
+/// The longest git is waited for to list files: it reads any `.gitignore`, and
+/// waits on a pipe by that name for ever.
+const LISTED_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+
+/// What `command` wrote, once it ended. One that has not within `wait` is
+/// killed and waited on: an error.
+fn ended_within(command: &mut Command, wait: Duration) -> std::io::Result<Output> {
+    let until = Instant::now() + wait;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    fn read(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = pipe.map_or(Ok(0), |mut pipe| pipe.read_to_end(&mut bytes));
+            let _ = tx.send(read.map(|_| bytes));
+        });
+        rx
+    }
+    let (out, err) = (read(child.stdout.take()), read(child.stderr.take()));
+    let left = || until.saturating_duration_since(Instant::now());
+    let ended = (|| {
+        let late = || std::io::Error::new(std::io::ErrorKind::TimedOut, format!("git did not end in {} s", wait.as_secs()));
+        let stdout = out.recv_timeout(left()).map_err(|_| late())??;
+        let stderr = err.recv_timeout(left()).map_err(|_| late())??;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Output { status, stdout, stderr });
+            }
+            if left().is_zero() {
+                return Err(late());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })();
+    if ended.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    ended
+}
+
 /// Folders of a repository's common folder that hold only data.
-const DIRS: &[&str] = &["objects", "refs", "logs", "info", "worktrees", "reftable", "lfs"];
+const DIRS: &[&str] = &["objects", "refs", "logs", "info", "worktrees", "lfs"];
 /// Files of it that do, which git may write anew.
 const FILES: &[&str] = &["packed-refs", "shallow"];
 
@@ -719,6 +891,9 @@ impl Confined {
             return Err(format!("git is not run in {}: this machine's temporary folder is inside it", dir.display()));
         }
         let read = settings(git, &outer.0, &repo.common_dir.join("config"))?;
+        if let Some(kept) = setting(&read, "extensions.refstorage").filter(|kept| *kept != "files") {
+            return Err(refs_elsewhere(&repo.common_dir, kept));
+        }
         let linked = repo.git_dir != repo.common_dir;
         // Its word on where its working tree is may be any folder of this
         // machine. (A linked worktree's is never asked, by git either.)
@@ -752,6 +927,124 @@ impl Confined {
         }
         let copied = if cfg!(windows) { FILES.iter().map(|name| (*name, std::fs::read(own.join(name)).ok())).collect() } else { Vec::new() };
         Ok(Some(Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds }))
+    }
+
+    /// Refuses a repository in this one's working tree whose refs git may open
+    /// as `looks` says, and that is not whole in itself: git goes by that
+    /// one's own config, `commondir` and links, and by its `.git` wherever it
+    /// leads.
+    fn nested(&self, looks: &Looks, env: &[(OsString, OsString)]) -> Result<(), String> {
+        let (Some(top), true) = (&self.repo.work_tree, *looks != Looks::Nowhere) else { return Ok(()) };
+        let all = |paths: &[u8]| paths.split(|b| *b == 0).filter(|path| !path.is_empty()).try_for_each(|path| self.nested_at(top, path));
+        all(&self.listed(top, &["ls-files", "-z", "--cached"], env)?)?;
+        let others: &[&str] = match looks {
+            Looks::Everywhere { ignored: true } => &["ls-files", "-z", "--others"],
+            Looks::Everywhere { ignored: false } => &["ls-files", "-z", "--others", "--exclude-standard"],
+            Looks::Source(tree) => return all(&self.listed(top, &["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree], env)?),
+            Looks::Named(paths) => {
+                // (All in a folder is added with it, unnamed.)
+                if let Some(folder) = paths.split(|b| *b == 0).map(|path| top.join(path_of(path))).find(|at| at != top && at.symlink_metadata().is_ok_and(|meta| meta.is_dir())) {
+                    return Err(format!("{} is a folder, not a file to be added, so {REFUSED}", folder.display()));
+                }
+                return all(paths);
+            }
+            Looks::Tracked | Looks::Nowhere => return Ok(()),
+        };
+        // (A repository among them is said by its folder, `at/`.)
+        self.listed(top, others, env)?.split(|b| *b == 0).filter(|path| path.ends_with(b"/")).try_for_each(|path| self.nested_at(top, path))
+    }
+
+    /// What git lists at the working tree's top, by a command that opens no
+    /// other repository's refs. Not waited for longer than [`LISTED_WAIT`].
+    fn listed(&self, top: &Path, args: &[&str], env: &[(OsString, OsString)]) -> Result<Vec<u8>, String> {
+        let mut command = Command::new(&self.git);
+        quiet(&mut command);
+        for (var, value) in self.env() {
+            match value {
+                Some(value) => command.env(var, value),
+                None => command.env_remove(var),
+            };
+        }
+        command.env("GIT_OPTIONAL_LOCKS", "0").envs(env.iter().map(|(var, value)| (var, value)));
+        let failed = |e: &dyn std::fmt::Display| format!("the files of {} could not be listed: {e}", top.display());
+        let out = ended_within(command.args(args).current_dir(plain(top)), LISTED_WAIT).map_err(|e| failed(&e))?;
+        if !out.status.success() {
+            return Err(failed(&String::from_utf8_lossy(&self.named(&out.stderr)).trim()));
+        }
+        Ok(out.stdout)
+    }
+
+    /// The repository whose `.git` is in the folder `path` of the working tree
+    /// at `top`, if there is one. What git takes for one is not asked here
+    /// ([`is_git_dir`] asks more than it does, as it finds `refs` and
+    /// `objects` in the common folder it was given: ours). So there is none
+    /// only where nothing is there ([`is_gone`]): anything else that cannot be
+    /// told, git may tell otherwise, and is refused.
+    fn nested_at(&self, top: &Path, path: &[u8]) -> Result<(), String> {
+        let path = path_of(path);
+        let at = top.join(&path);
+        // (An index may be written with any name in it: git checks none.)
+        if !path.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+            return Err(not_told(&at, &"is listed as a file of it, and is out of it"));
+        }
+        match at.symlink_metadata() {
+            Err(e) if is_gone(&e) => return Ok(()),
+            Err(e) => return Err(not_told(&at, &e)),
+            // A link is one to git, whatever it leads to. (Not so on Windows,
+            // where git takes a junction for the folder it leads to.)
+            Ok(meta) if meta.is_file() || (cfg!(not(windows)) && meta.is_symlink()) => return Ok(()),
+            Ok(_) => {}
+        }
+        let dot_git = at.join(".git");
+        let meta = match std::fs::metadata(&dot_git) {
+            Err(e) if is_gone(&e) => return Ok(()),
+            Err(e) => return Err(not_told(&dot_git, &e)),
+            Ok(meta) => meta,
+        };
+        let at = at.canonicalize().map_err(|e| not_told(&at, &e))?;
+        if !at.starts_with(top) {
+            return Err(not_told(&at, &"is a repository a link in the working tree leads to"));
+        }
+        let git_dir = if meta.is_file() { gitfile(&dot_git).map_err(|e| format!("{e}, so {REFUSED}"))? } else { dot_git };
+        let git_dir = match git_dir.canonicalize() {
+            Err(e) if is_gone(&e) => return Ok(()),
+            Err(e) => return Err(not_told(&git_dir, &e)),
+            Ok(git_dir) => git_dir,
+        };
+        let repo = Repo { common_dir: common_of(&git_dir).map_err(|e| format!("{e}, so {REFUSED}"))?, git_dir, work_tree: Some(at.clone()) };
+        if !repo.git_dir.starts_with(&at) || !repo.common_dir.starts_with(&at) {
+            names_back(&repo, &at)?;
+        }
+        looked_through(&repo, true)?;
+        head_in_refs(&repo)?;
+        let config = repo.common_dir.join("config");
+        let bytes = match small_file(&config, CONFIG_MOST) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).to_ascii_lowercase(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}, so {REFUSED}", config.display())),
+        };
+        let usual = |line: &str| matches!(&*line.split_whitespace().collect::<String>(), "repositoryformatversion=0" | "repositoryformatversion=1");
+        if !bytes.contains("extensions") && bytes.lines().filter(|line| line.contains("repositoryformatversion")).all(usual) {
+            return Ok(());
+        }
+        let read = settings(&self.git, &self.outer.0, &config).map_err(|e| format!("{e}, so {REFUSED}"))?;
+        if let Some(kept) = setting(&read, "extensions.refstorage").filter(|kept| *kept != "files") {
+            return Err(refs_elsewhere(&repo.common_dir, kept));
+        }
+        // One of a format it does not know git passes over, for the folder in
+        // our `modules` that `.gitmodules` names for it: whatever is there.
+        // Known are those every git that has reftables knows.
+        let version = setting(&read, "core.repositoryformatversion").unwrap_or("0");
+        let known = |(key, value): &(String, Option<String>)| match key.strip_prefix("extensions.") {
+            None | Some("noop" | "partialclone" | "preciousobjects" | "worktreeconfig") => true,
+            Some("noop-v1" | "refstorage") => version == "1",
+            Some("objectformat") => version == "1" && matches!(value.as_deref(), Some("sha1" | "sha256")),
+            Some(_) => false,
+        };
+        if !(matches!(version, "0" | "1") && read.iter().all(known)) && self.repo.git_dir.join("modules").symlink_metadata().is_ok() {
+            return Err(format!("{} is of a format git may not know, so {REFUSED}", repo.common_dir.display()));
+        }
+        Ok(())
     }
 
     fn env(&self) -> Vec<(&'static str, Option<OsString>)> {
@@ -938,7 +1231,7 @@ pub fn command_at<S: AsRef<OsStr>>(args: &[S]) -> Option<usize> {
     let mut at = 0;
     while let Some(arg) = args.get(at) {
         match arg.as_ref().to_str() {
-            Some("-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--shallow-file" | "--exec-path") => at += 2,
+            Some("-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--shallow-file" | "--config-env" | "--attr-source") => at += 2,
             Some(option) if option.starts_with('-') => at += 1,
             _ => return Some(at),
         }
@@ -950,15 +1243,35 @@ pub fn command_at<S: AsRef<OsStr>>(args: &[S]) -> Option<usize> {
 /// the member's own diff programs name; refused where they say which
 /// repository to be in, or take one of those options back.
 fn guarded<S: AsRef<OsStr>>(args: &[S], at: usize) -> Result<Vec<OsString>, String> {
-    let word = |arg: &S| arg.as_ref().to_str().unwrap_or_default().to_owned();
+    let word = |arg: &S| arg.as_ref().to_string_lossy().into_owned();
     let refused = |arg: &str| Err(format!("git is not run with {arg} there"));
     for arg in args[..at].iter().map(word) {
         let name = arg.split('=').next().unwrap_or_default();
         if arg.starts_with("-C") || ["--git-dir", "--work-tree", "--namespace", "--exec-path", "--bare", "--config-env"].contains(&name) {
             return refused(&arg);
         }
+        // Another name for a command, which is then not told by its own.
+        // (git takes no `-calias.…` in one word today. The member's own
+        // config may have some: no caller runs a command it does not name.)
+        let set = arg.strip_prefix("-c").unwrap_or(&arg).trim_start();
+        if set.get(..6).is_some_and(|section| section.eq_ignore_ascii_case("alias.")) {
+            return refused(&arg);
+        }
     }
     let command = args.get(at).map(word).unwrap_or_default();
+    // Its `verify` reads that file whatever `core.multiPackIndex` says
+    // ([`FIXED`]).
+    if command == "multi-pack-index" {
+        return refused(&command);
+    }
+    // Not forced, it starts a `git status` in that worktree that looks into
+    // every repository there, by its own config. (`--no-force` takes one back.)
+    if command == "worktree" && args.get(at + 1).map(word).as_deref() == Some("remove") {
+        let mut options = args[at + 2..].iter().map(word).take_while(|arg| arg != "--").filter(|arg| arg.starts_with('-')).peekable();
+        if options.peek().is_none() || !options.all(|arg| arg == "--force" || arg == "-f") {
+            return refused("worktree remove, but with --force alone,");
+        }
+    }
     for arg in args.iter().skip(at + 1).map(word).take_while(|arg| arg != "--") {
         let (name, value) = arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
         // git takes a long option by any beginning of it that is its alone.
@@ -977,6 +1290,61 @@ fn guarded<S: AsRef<OsStr>>(args: &[S], at: usize) -> Result<Vec<OsString>, Stri
     let after = (at + 1).min(out.len());
     out.splice(after..after, more.iter().map(OsString::from));
     Ok(out)
+}
+
+/// Where in a working tree a command may come upon another repository and
+/// open its refs, to say which commit it is on: at any path git tracks (a
+/// submodule's, or a file's that is a folder now), or at one it does not too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Looks<'a> {
+    Nowhere,
+    Tracked,
+    /// There, and at any path this commit tracks.
+    Source(String),
+    /// There, and at these paths, each ended by a NUL.
+    Named(&'a [u8]),
+    /// Everywhere, but in what is ignored where `ignored` is false.
+    Everywhere { ignored: bool },
+}
+
+impl<'a> Looks<'a> {
+    /// Those known not to, by name; any other is taken to look everywhere.
+    /// `literal`: what it is told on its stdin, if a path there is that path
+    /// and no pattern.
+    fn of<S: AsRef<OsStr>>(command: &str, rest: &[S], literal: Option<&'a [u8]>) -> Looks<'a> {
+        let options = || rest.iter().map(|arg| arg.as_ref().to_string_lossy()).take_while(|arg| arg != "--").filter(|arg| arg.starts_with('-'));
+        let has = |all: &[&str]| options().any(|arg| all.contains(&&*arg));
+        let only = |all: &[&str]| options().all(|arg| all.contains(&&*arg));
+        match command {
+            "" | "branch" | "bundle" | "cat-file" | "check-attr" | "check-ignore" | "clean" | "commit-tree" | "config" | "count-objects" | "diff-tree" | "fetch" | "for-each-ref" | "hash-object" | "index-pack" | "log" | "ls-remote" | "ls-tree" | "merge-base" | "pack-objects" | "pack-refs"
+            | "remote" | "rev-list" | "rev-parse" | "show" | "show-ref" | "symbolic-ref" | "tag" | "update-ref" | "var" | "verify-pack" | "worktree" | "write-tree" => Looks::Nowhere,
+            // `--modified` looks, alone or among short ones (`-cm`).
+            "ls-files" if !options().any(|arg| arg.starts_with("--m") || (!arg.starts_with("--") && arg.contains('m'))) => Looks::Nowhere,
+            "update-index" if has(&["--force-remove"]) && only(&["--force-remove", "-z", "--stdin"]) => Looks::Nowhere,
+            "read-tree" if options().next().is_none() => Looks::Nowhere,
+            "status" | "diff" | "diff-files" | "diff-index" | "ls-files" => Looks::Tracked,
+            // What it restores may be tracked by its source alone.
+            "restore" => match &options().filter(|arg| !matches!(&**arg, "--staged" | "--worktree")).collect::<Vec<_>>()[..] {
+                [] => Looks::Tracked,
+                [one] => match one.strip_prefix("--source=") {
+                    Some(tree) if !tree.is_empty() && tree.bytes().all(|b| b.is_ascii_alphanumeric()) => Looks::Source(tree.to_owned()),
+                    _ => Looks::Everywhere { ignored: true },
+                },
+                _ => Looks::Everywhere { ignored: true },
+            },
+            "add" if has(&["-u", "--update"]) && only(&["-u", "--update"]) => Looks::Tracked,
+            "add" => {
+                const NAMED: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+                let all_named = NAMED.iter().all(|arg| has(&[arg])) && rest.iter().all(|arg| arg.as_ref() == "-f" || NAMED.iter().any(|named| arg.as_ref() == *named));
+                match literal {
+                    Some(paths) if all_named => Looks::Named(paths),
+                    // (Any other option may be a `--force`.)
+                    _ => Looks::Everywhere { ignored: !only(&["-A", "--all", "--ignore-errors", NAMED[0], NAMED[1]]) },
+                }
+            }
+            _ => Looks::Everywhere { ignored: true },
+        }
+    }
 }
 
 /// A git command as it is to be run in a folder someone else may write. Kept
@@ -998,18 +1366,30 @@ pub struct Held {
 /// `args` (git's own options, a command and its arguments) for the git at
 /// `git`, run in `dir`: without the config of the repository `dir` is in, if
 /// any. Refused where that repository is not whole in itself ([`find_repo`],
-/// [`contained`]). Blocking, for a few milliseconds.
+/// [`contained`]), or another in its working tree the command may open is
+/// not ([`Confined::nested`]). Blocking, for a few milliseconds; for a command
+/// that looks at the working tree, about as long as a `git status` there.
 ///
 /// `config` is only asked one setting (`--get`), and is answered without the
 /// repository's includes.
 pub fn hold<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
+    hold_with(git, dir, args, &[], None)
+}
+
+/// [`hold`] for a run the caller gives variables of its own (`env`, set after
+/// [`Held::env`]) that say which index or objects git reads: what that index
+/// tracks is looked at, not what the repository's own does. `stdin` is all it
+/// will be told there, where the caller has it: an `add` of the files named
+/// in it, and literally (`GIT_LITERAL_PATHSPECS`), looks at no others.
+pub fn hold_with<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString, OsString)], stdin: Option<&[u8]>) -> Result<Held, String> {
     let word = |at: usize| args.get(at).and_then(|arg| arg.as_ref().to_str());
     let at = command_at(args).unwrap_or(args.len());
     let command = word(at).unwrap_or_default();
     let held = |args: Vec<OsString>, env, confined| Held { args, env, confined, says_where: ["rev-parse", "worktree"].contains(&command), finished: AtomicBool::new(false) };
-    // (These two make a repository, by the member's own config.)
+    // (These two make a repository, by the member's own config: but one git
+    // can then be run in, [`refs_elsewhere`].)
     if ["init", "clone"].contains(&command) {
-        return Ok(held(args.iter().map(|arg| arg.as_ref().to_owned()).collect(), Vec::new(), None));
+        return Ok(held(args.iter().map(|arg| arg.as_ref().to_owned()).collect(), MADE_WITH.iter().map(|(var, value)| (*var, value.map(OsString::from))).collect(), None));
     }
     let args = &guarded(args, at)?[..];
     let word = |at: usize| args.get(at).and_then(|arg| arg.to_str());
@@ -1035,8 +1415,13 @@ pub fn hold<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S]) -> Result<Held,
         }
         None
     });
+    let literal = stdin.filter(|_| env.iter().any(|(var, value)| var == "GIT_LITERAL_PATHSPECS" && value == "1"));
+    let looks = Looks::of(command, args.get(at + 1..).unwrap_or_default(), literal);
     Ok(match Confined::open(git, dir, asks, adds.flatten())? {
-        Some(confined) => held(args.to_vec(), confined.env(), Some(confined)),
+        Some(confined) => {
+            confined.nested(&looks, env)?;
+            held(args.to_vec(), confined.env(), Some(confined))
+        }
         // In none: said by git, which finds none made since either.
         None => held(args.to_vec(), vec![("GIT_DIR", Some("/dev/null/none".into()))], None),
     })
