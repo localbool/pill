@@ -2287,6 +2287,7 @@ name = "pill-proto"
 version = "1.0.0"
 dependencies = [
  "memchr",
+ "pill-git-confine",
  "schemars",
  "serde",
  "serde_json",

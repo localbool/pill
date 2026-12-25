@@ -896,7 +896,10 @@ const PACK_NO_METADATA: &str =
 /// is dirty are read again once it is packed, so a commit or change made
 /// while it packs says dirty ([`PACK_GIT_DIRTY`]). A Git directory or bare
 /// repository (no working tree) sends nothing of itself, as before, and
-/// says nothing of Git. A pack that ends any other way (refused,
+/// says nothing of Git. Git is run without the repository's own config or
+/// hooks, and a repository that leads out of its folder is refused
+/// ([`PACK_GIT_CONFINE`]); a name that does is left out
+/// ([`PACK_NAMES_WITHIN`]). A pack that ends any other way (refused,
 /// failed, or stopped by a signal: `HUP`, `INT`, `TERM`) removes its
 /// archive itself as it exits, with the list it was made from: only one
 /// that said where it is leaves it for the hub to read.
@@ -1089,29 +1092,194 @@ const PACK_GIT_IGNORED: &str = "if [ \"$ig\" = 1 ] && [ ! -s \"$t\" ] && [ -z \"
 /// the node's own program says the same ([`SANDBOX_PACKER_ARG`]).
 pub const TAR_FILE_CHANGED: &str = ": file changed as we read it$";
 
+/// The shell functions a pack keeps Git to the folder with, in the way of
+/// `pill-git-confine` (its crate docs say why): whoever writes the folder (an
+/// Isolated VM's guest, an untrusted clone) writes its `.git` too, whose
+/// config names programs Git runs by itself, whatever settings are turned
+/// off. It is done in the line itself, as the hub sends the line to nodes of
+/// any version. `gi`, run once the folder is found (`p`, its real path) and
+/// before any Git is, answers:
+///
+/// - `0`: a working tree. From here on every `git` of the line runs in it by
+///   a common folder of our own (`gp`, in the machine's temporary folder,
+///   which the pack removes): a config we wrote ([`PACK_GIT_CONFIG`]), and
+///   links to what of the repository's is only data. Its own config is never
+///   opened by Git, nor are its hooks run.
+/// - `1`: in no repository, or one Git would not read either (no Git here, a
+///   `.git` file that leads to none): packed as a folder outside Git.
+/// - `2`: refused, saying why: its `.git` leads out to a repository that does
+///   not name the folder back, a part of it is not in it (a link, a pipe,
+///   objects borrowed from any other folder) or cannot be looked through, or
+///   what it ignores cannot be told (its config includes another file, or
+///   names an excludes file that is not in it). Never packed as outside Git,
+///   which would send what Git ignores.
+/// - `3`: a Git directory or bare repository, which sends nothing of itself:
+///   no Git is run.
+///
+/// The others: `gm` a small file's text, never through a link, and none with
+/// a NUL in it, where Git would read the name as ending; `gr` whether a path
+/// leads to a file of the repository's (or in `$2`), left in `gy`, each `..`
+/// taken where the links before it lead (`cd -P`), as the system takes it,
+/// and a line break at a name's end kept; `gc` a Git folder's common one;
+/// `gv` whether a folder is a Git folder; `gf` where a folder's repository is
+/// (`<git folder>`, `<common folder>`, `<working tree>`, a line each); `gb`
+/// whether one led out to names the folder back;
+/// `gk` and `ga` whether a repository is whole in itself; `gg` its config,
+/// parsed by a Git that is in no repository and given its bytes alone; `go`
+/// all of one config file, kept in `gp`, and whether it includes another
+/// (`g3`) or names an excludes file (`g4`, `ge`); `gu` a copy of that file in
+/// `gp`, which is what Git is given: an empty one where it names none or
+/// nothing is there, as Git ignores nothing by it then.
+///
+/// What is checked can still be changed before Git reads it; the config Git
+/// is given cannot.
+const PACK_GIT_CONFINE: &str = r#"gn() { echo "the folder $p is in a Git repository $1: git is not run there, and nothing is sent" >&2; }
+g1=$(printf '\001'); g2=$(printf '\r')
+gm() { [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" -le 65536 ] && gy=$(head -c 65536 < "$1" | LC_ALL=C tr '\000' '\001') || return 1
+case "$gy" in *"$g1"*) return 1;; esac; while :; do case "$gy" in *"$g2"|*'
+') gy=${gy%?};; *) break;; esac; done; printf '%s' "$gy"; }
+gr() { gy=$1; n=0
+while [ -L "$gy" ]; do n=$((n + 1)); [ "$n" -le 20 ] || return 1; gz=$(readlink "$gy" && printf x) || return 1; gz=${gz%x}; gz=${gz%'
+'}; [ -n "$gz" ] || return 1; case "$gz" in /*) gy=$gz;; *) gy="${gy%/*}/$gz";; esac; done
+[ -f "$gy" ] && gz=$(cd -P "${gy%/*}/" 2>/dev/null && rp && printf x) || return 1; gz=${gz%x}
+case "$gz" in *'
+'*) return 1;; esac; case "$gz/" in "$gx"/*|"$gq"/*) return 0;; esac; [ -n "$2" ] || return 1; case "$gz/" in "${2%/}"/*) return 0;; esac; return 1; }
+gc() { if [ -e "$1/commondir" ] || [ -L "$1/commondir" ]; then gy=$(gm "$1/commondir") && [ -n "$gy" ] || return 1; case "$gy" in /*) ;; *) gy="$1/$gy";; esac; (cd -P "$gy" 2>/dev/null && rp); else printf '%s' "$1"; fi; }
+gv() { [ -e "$1/HEAD" ] || [ -L "$1/HEAD" ] || return 1; gz=$(gc "$1") || return 2; [ -d "$gz/objects" ] && [ -d "$gz/refs" ]; }
+gb() {
+if [ -L "$ge/.git" ] || [ ! -f "$ge/.git" ]; then return 1; fi
+if [ "${gx%/*}" = "$gq/worktrees" ]; then
+gy=$(gm "$gx/gitdir") || return 1; case "$gy" in /*) ;; *) gy="$gx/$gy";; esac
+[ "${gy##*/}" = .git ] && [ "$(cd -P "${gy%/*}/" 2>/dev/null && rp)" = "$at" ] || return 1
+gy="${ge%/*}/.${ge##*/}.git-common"; if [ -e "$gy" ] || [ -L "$gy" ]; then gy=$(gm "$gy") || return 1; case "$gy" in /*) ;; *) gy="$ge/$gy";; esac; [ "$(cd -P "$gy" 2>/dev/null && rp)" = "$gq" ] || return 1; fi
+return 0; fi
+[ "$gx" = "$gq" ] || return 1
+gy=${ge%/*}; gy=$(gf "${gy:-/}" 2>/dev/null) || return 1
+gz=$(printf '%s\n' "$gy" | sed -n 2p); gy=$(printf '%s\n' "$gy" | sed -n 1p)
+case "$gx/" in "$gy/modules/"*|"$gz/modules/"*) return 0;; esac; return 1; }
+gf() { (at=$1; while :; do ge=${at%/}; gx=
+if [ -f "$ge/.git" ]; then gx=$(gm "$ge/.git") || { gn "whose .git is a link, or not a file Git writes"; exit 2; }
+case "$gx" in 'gitdir: '*) gx=${gx#gitdir: };; *) exit 1;; esac; case "$gx" in /*) ;; *) gx="$ge/$gx";; esac
+gx=$(cd -P "$gx" 2>/dev/null && rp) || exit 1; gv "$gx"; case $? in 0) ;; 2) gn "whose commondir is not its own"; exit 2;; *) exit 1;; esac
+elif [ -d "$ge/.git" ]; then gv "$ge/.git"; case $? in 0) gx=$(cd -P "$ge/.git" && rp) || exit 1;; 2) gn "whose commondir is not its own"; exit 2;; esac; fi
+if [ -n "$gx" ]; then gq=$(gc "$gx") && [ -n "$gq" ] || { gn "whose commondir is not its own"; exit 2; }
+case "$at$gx$gq" in *'
+'*) gn "with a line break in its path"; exit 2;; esac
+case "$gx/" in "$ge"/*) case "$gq/" in "$ge"/*) gy=1;; *) gy=;; esac;; *) gy=;; esac
+[ -n "$gy" ] || gb || { gn "its .git leads to ($gx), which does not name it back (if it is a worktree that was moved, git worktree repair run in it says so there)"; exit 2; }
+printf '%s\n%s\n%s\n' "$gx" "$gq" "$at"; exit 0; fi
+gv "$at"; [ $? = 1 ] || exit 3
+[ "$at" != / ] || exit 1; at=${ge%/*}; at=${at:-/}; done); }
+gk() { { (cd -P "$1" && find . \( -path './[hH][oO][oO][kK][sS]' -o -path './[mM][oO][dD][uU][lL][eE][sS]' -type d \) -prune -o ! -type d ! -type f ! -type s -print0) 2>/dev/null || printf '\001\000'; } | LC_ALL=C tr '\n\000' '\001\n' | (while IFS= read -r gy; do
+case "$gy" in *"$g1"*|'./'[lL][oO][gG][sS]/*|'./'[wW][oO][rR][kK][tT][rR][eE][eE][sS]/*) exit 1;; esac
+gy="$1/${gy#./}"; [ -L "$gy" ] && gr "$gy" '' || exit 1; done; exit 0); }
+ga() { for n in alternates http-alternates; do gy="$gq/objects/info/$n"; [ -e "$gy" ] || [ -L "$gy" ] || continue
+[ -f "$gy" ] && [ ! -L "$gy" ] && [ -r "$gy" ] || return 1
+LC_ALL=C tr '\000' '\001' < "$gy" | LC_ALL=C grep -qv -e '^#' -e '^$'; [ $? = 1 ] || return 1; done; }
+gg() { gy=$1; shift; [ -e "$gy" ] || [ -L "$gy" ] || return 0; [ -f "$gy" ] && [ ! -L "$gy" ] && [ "$(wc -c < "$gy" | tr -d ' ')" -le 1048576 ] || return 3
+(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_NAMESPACE GIT_PREFIX; cd "$gp" && GIT_CEILING_DIRECTORIES="${gp%/*}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git config --file - --no-includes "$@" 2>/dev/null) < "$gy"; }
+go() { [ -e "$1" ] || [ -L "$1" ] || return 0; gg "$1" --null --list > "$gp/$2" || return 1
+gg "$1" --name-only --get-regexp '^include(if)?[.]' > /dev/null; case $? in 0) g3=1;; 1) ;; *) return 1;; esac
+gy=$(gg "$1" --type=path --get core.excludesfile && printf x); case $? in 0) g4=1; ge=${gy%x}; ge=${ge%'
+'};; 1) ;; *) return 1;; esac; }
+gu() { : > "$gp/excludes"; case "$ge" in ''|/dev/null) return 0;; /*) ;; *) ge="${gw%/}/$ge";; esac
+[ -e "$ge" ] || [ -L "$ge" ] || return 0
+gr "$ge" "$gw" && [ "$(wc -c < "$gy" | tr -d ' ')" -le 1048576 ] && cat < "$gy" > "$gp/excludes"; }
+gi() { (cd / && git --version) > /dev/null 2>&1 || return 1
+gw=$(gf "$p") || return $?
+gx=$(printf '%s\n' "$gw" | sed -n 1p); gq=$(printf '%s\n' "$gw" | sed -n 2p); gw=$(printf '%s\n' "$gw" | sed -n 3p)
+gk "$gq" && { [ "$gx" = "$gq" ] || gk "$gx"; } || { gn "a part of which is a link that leads out of it, not a regular file, or cannot be read"; return 2; }
+ga || { gn "that borrows objects from another folder"; return 2; }
+gp=$(mktemp -d "${TMPDIR:-/tmp}/pill-git-XXXXXXXXXX") && gp=$(cd "$gp" && rp) && [ -n "$gp" ] || { gn "and this machine's temporary folder cannot be written"; return 2; }
+case "$gp/" in "${gw%/}"/*|"$gq"/*) gn "that holds this machine's temporary folder"; return 2;; esac
+: > "$gp/config"; : > "$gp/config.worktree"; g3=; g4=; ge=; go "$gq/config" config || { gn "whose config cannot be read"; return 2; }
+gj=$(gg "$gq/config" --type=bool --get extensions.worktreeconfig)
+if [ "$gj" = true ]; then go "$gx/config.worktree" config.worktree || { gn "whose config cannot be read"; return 2; }; fi
+if [ "$gx" = "$gq" ]; then
+[ "$(gg "$gq/config" --type=bool --get core.bare)" != true ] || return 3
+if gy=$(gg "$gq/config" --get core.worktree) && [ -n "$gy" ]; then case "$gy" in /*) ;; *) gy="$gx/$gy";; esac; gy=$(cd -P "$gy" 2>/dev/null && rp); else case "$gx/" in "${gw%/}"/*) gy=$gw;; *) gy=;; esac; fi
+[ "$gy" = "$gw" ] || { gn "that says its working tree is elsewhere"; return 2; }; fi
+[ -z "$g3" ] || { gn "whose config includes another file (include.path or includeIf), which is not read"; return 2; }
+[ -z "$g4" ] || gu || { gn "whose core.excludesFile ($ge) is not a file in it"; return 2; }
+mkdir "$gp/.git" && { LC_ALL=C tr '\n\000' '\001\n' < "$gp/config"; LC_ALL=C tr '\n\000' '\001\n' < "$gp/config.worktree" | LC_ALL=C grep -E '^(core|index)[.]sparse'; } | "#;
+
+/// The config a pack gives Git in the repository's stead ([`PACK_GIT_CONFINE`]),
+/// written by an `awk` given the repository's (a line each: the key, `\001`,
+/// the value, a line break in it `\001` too): the
+/// settings that say how its files are read (line endings, file modes, the
+/// object format), each only as one of the values it may have, as
+/// `pill-git-confine` carries them over; then ours, over the member's own.
+/// Nothing is ever fetched: what a partial clone lacks is said to be promised
+/// by a remote that is nowhere. No list of packs is read (`multiPackIndex`):
+/// it names each by a path, which may lead to another repository's.
+const PACK_GIT_CONFIG: &str = r#"LC_ALL=C awk '
+function flag(v) { return (v == "true" || v == "yes" || v == "on" || v == "1") ? "true" : (v == "" || v == "false" || v == "no" || v == "off" || v == "0") ? "false" : "" }
+{ i = index($0, "\001"); k = i ? substr($0, 1, i - 1) : $0; v = i ? tolower(substr($0, i + 1)) : "true"; o = "" }
+k == "extensions.partialclone" || k ~ /^remote\..*\.promisor$/ { part = 1 }
+k ~ /^core\.(filemode|symlinks|ignorecase|precomposeunicode|longpaths|trustctime|autocrlf|safecrlf|sparsecheckout|sparsecheckoutcone)$/ || k == "index.sparse" { o = flag(v) }
+(k == "core.autocrlf" && v == "input") || (k == "core.safecrlf" && v == "warn") || (k == "core.checkstat" && (v == "default" || v == "minimal")) || (k == "core.eol" && (v == "lf" || v == "crlf" || v == "native")) || (k == "extensions.objectformat" && (v == "sha1" || v == "sha256")) || (k == "extensions.refstorage" && (v == "files" || v == "reftable")) { o = v }
+o != "" { set[k] = o; if (k ~ /^extensions/) ext = 1 }
+END { printf "[core]\n\trepositoryformatversion = %d\n\tbare = false\n", (part || ext) ? 1 : 0
+for (k in set) { i = index(k, "."); printf "[%s]\n\t%s = %s\n", substr(k, 1, i - 1), substr(k, i + 1), set[k] }
+printf "[core]\n\tfsmonitor = false\n\thooksPath = /dev/null\n\tpager = cat\n\tlogAllRefUpdates = false\n\tmultiPackIndex = false\n[diff]\n\tsubmodule = short\n[submodule]\n\trecurse = false\n[protocol]\n\tallow = never\n"
+n = split("file ext fd https http ssh git", w, " "); for (i = 1; i <= n; i++) printf "[protocol \"%s\"]\n\tallow = never\n", w[i]
+printf "[lfs]\n\turl = file:///dev/null/none\n\tpushurl = file:///dev/null/none\n\tskipDownloadErrors = true\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"
+if (part) printf "[extensions]\n\tpartialclone = pill-none\n[remote \"pill-none\"]\n\turl = file:///dev/null/none\n\tpromisor = true\n" }' "#;
+
+/// How `gi` ([`PACK_GIT_CONFINE`]) ends: the config is put in the folder of
+/// our own, the copy of its excludes file named in it by Git itself, the rest
+/// of the repository linked beside it, and every Git from here on told of it.
+/// One that cannot read the repository even so is refused.
+const PACK_GIT_CONFINED: &str = r#"> "$gp/.git/config" && [ -s "$gp/.git/config" ] || { gn "whose config cannot be kept from git"; return 2; }
+[ -z "$g4" ] || (unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_NAMESPACE GIT_PREFIX; cd "$gp" && git config --file "$gp/.git/config" core.excludesFile "$gp/excludes") > /dev/null 2>&1 || { gn "whose core.excludesFile cannot be kept"; return 2; }
+for n in objects refs logs info worktrees reftable lfs; do if [ -d "$gq/$n" ] && [ ! -L "$gq/$n" ]; then ln -s "$gq/$n" "$gp/.git/$n" || return 2; fi; done
+for n in HEAD packed-refs shallow; do ln -s "$gq/$n" "$gp/.git/$n" || return 2; done
+unset GIT_INDEX_FILE GIT_NAMESPACE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+GIT_DIR=$gx; GIT_COMMON_DIR=$gp/.git; GIT_WORK_TREE=$gw; GIT_NO_LAZY_FETCH=1; GIT_TERMINAL_PROMPT=0; GIT_OPTIONAL_LOCKS=0; GIT_EDITOR=true; GIT_PAGER=cat; GIT_LFS_SKIP_SMUDGE=1
+export GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_NO_LAZY_FETCH GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS GIT_EDITOR GIT_PAGER GIT_LFS_SKIP_SMUDGE
+[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || { gn "git cannot read"; return 2; }; }
+"#;
+
+/// The shell function `qi` a pack drops the names with that lead out of
+/// the folder packed: one with a `..` in it, or below a link (`tar` reads a
+/// file through a link to the folder it is in, wherever that is); and those
+/// in a `.git`, by any case of it (a Mac's disk opens `.GIT` as `.git`), whose
+/// config may hold a login. Git lists the names its index holds as they are,
+/// and whoever writes the folder writes the index too. `ql` is the folder
+/// last looked at, as names come in order; every name starts `./`, so the
+/// climb ends at `.`. A folder swapped for a link after this look is still
+/// followed by `tar`; the node's own program ([`SANDBOX_PACKER_VAR`]) never
+/// follows one.
+const PACK_NAMES_WITHIN: &str = r#"ql=.; qb=0; qi() { case "$1/" in */../*|*/.[gG][iI][tT]/*) return 1;; esac; qd=${1%/*}; if [ "$qd" != "$ql" ]; then ql=$qd; qb=0; while [ "$qd" != . ]; do if [ -L "$qd" ]; then qb=1; break; fi; qd=${qd%/*}; done; fi; [ "$qb" = 0 ]; }; "#;
+
 /// As [`pack_line`], its archive capped at `most` bytes. `tar` speaks
 /// English whatever its machine's language (`LC_MESSAGES=C`, with `LC_ALL`
 /// and `LANGUAGE`, which win over it, emptied), its file names still read in
 /// the machine's own `LC_CTYPE`, so a pack that failed only as files changed
-/// under it is told apart ([`PACK_FILE_CHANGED`]).
+/// under it is told apart ([`PACK_FILE_CHANGED`]). A Mac's `tar` (bsdtar)
+/// ends a name in its list at a carriage return too, so that `foo\r/etc`
+/// would be sent as `foo` and `/etc`: it is given the list with a NUL after
+/// each name (`--null`), and ends one nowhere else.
 fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64) -> String {
     let refuse = |why: &str| format!("{{ echo \"the folder $p {why}\" >&2; exit {PACK_REFUSED}; }}");
     format!(
         "{dir}; {guard}\
 (umask 077 && mkdir -p \"$o\") || exit 1; a=\"$o\"/{archive}; t=\"$a.list\"; \
-k=0; trap 'rm -f \"$t\" \"$t.err\" \"$t.bad\" \"$t.drop\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
+k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\"; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
 find \"$o\" -maxdepth 1 -name 'sandbox-job_*.tgz*' -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; \
-ir=0; ig=0; if iw=$(git rev-parse --is-inside-work-tree 2>/dev/null); then ir=1; [ \"$iw\" = true ] && ig=1; fi; \
+{confine}{config}{confined}\
+ir=0; ig=0; gi; case $? in 0) ir=1; ig=1;; 1) ;; 3) ir=1;; *) exit {PACK_REFUSED};; esac; \
 gh=-; gt=-; gd=0; gs=; if [ \"$ig\" = 1 ]; then \
 gh=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh=; [ -n \"$gh\" ] || gh=-; \
 gt=$(git rev-parse --verify -q 'HEAD^{{tree}}' 2>/dev/null) || gt=; [ -n \"$gt\" ] || gt=-; \
 {dirty} fi; \
-pw() {{ find . \\( -name .git -o -name target -o -name node_modules \\) -prune -o \\( -type f -o -type l \\) -print0 | tr '\\n\\000' '\\001\\n'; }}; \
-pn() {{ rm -f \"$t.drop\"; while IFS= read -r f; do if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s/%s\\n' \"$p\" \"${{f#./}}\"; fi; done \
+pw() {{ find . \\( -name .git -o -name target -o -name node_modules \\) -prune -o \\( -type f -o -type l \\) -print0 | LC_ALL=C tr '\\n\\000' '\\001\\n'; }}; \
+{within}pn() {{ rm -f \"$t.drop\"; while IFS= read -r f; do qi \"$f\" || continue; if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s/%s\\n' \"$p\" \"${{f#./}}\"; fi; done \
 | LC_ALL=C P=\"$p/\" RE={re} QRE={quiet} DROP=\"$t.drop\" awk {names} > \"$t\"; }}; \
-if [ \"$ir\" = 1 ]; then git ls-files -z -co --exclude-standard | tr '\\n\\000' '\\001\\n' | sed 's|^|./|' | pn; else pw | pn; fi; \
+if [ \"$ig\" = 1 ]; then git ls-files -z -co --exclude-standard | LC_ALL=C tr '\\n\\000' '\\001\\n' | LC_ALL=C sed 's|^|./|' | pn; elif [ \"$ir\" = 1 ]; then : > \"$t\"; else pw | pn; fi; \
 {ignored}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
-if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; else u=; fi; \
+if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; \
+elif tar --null --version > /dev/null 2>&1; then u=--null; LC_ALL=C tr '\\n' '\\000' < \"$t\" > \"$t.nul\" && mv -f \"$t.nul\" \"$t\" || exit 1; else u=; fi; \
 {meta} \
 tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 tar $u $x -czf - -T \"$t\"; }}; fi; \
 {{ tp 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
@@ -1129,6 +1297,10 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
         guard = folder_guard(&pack_locate(folder), thread, ""),
         meta = PACK_NO_METADATA,
         ignored = PACK_GIT_IGNORED,
+        confine = PACK_GIT_CONFINE,
+        config = PACK_GIT_CONFIG,
+        confined = PACK_GIT_CONFINED,
+        within = PACK_NAMES_WITHIN,
         dirty = PACK_GIT_DIRTY,
         entry_most = PACK_GIT_DIRTY_ENTRY_MOST,
         big = refuse(&format!("packs past {}, the most a sandbox is sent: send a smaller folder", in_mib(most))),
@@ -1276,7 +1448,7 @@ pub fn pull_clean_line(archive: &str) -> String {
 /// as a job of the hub's own, in the thread's folder, however the pack
 /// went.
 pub fn pack_clean_line(archive: &str) -> String {
-    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop", pack_dir("exit 0"), a = sh_quote(archive))
+    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.nul \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop", pack_dir("exit 0"), a = sh_quote(archive))
 }
 
 /// What a pack said once it packed: the archive's size, its SHA-256 (in
@@ -2607,6 +2779,588 @@ mod tests {
         assert_eq!(git.unwrap().dirty_paths, ["git status failed"], "and says Git could not tell");
     }
 
+    /// Packs `folder` with `shell`, this machine's temporary folder one of
+    /// the test's own: its exit code, the names it sent and what it printed,
+    /// and what it said on stderr. Whatever it ends as, no folder of our own
+    /// is left there; one that sent nothing leaves no archive either.
+    #[cfg(unix)]
+    fn pack_confined(shell: &str, dir: &Scratch, folder: &std::path::Path) -> (Option<i32>, Vec<String>, String, String) {
+        pack_confined_with(shell, dir, folder, &[])
+    }
+
+    /// [`pack_confined`], with `env` set.
+    #[cfg(unix)]
+    fn pack_confined_with(shell: &str, dir: &Scratch, folder: &std::path::Path, env: &[(&str, &str)]) -> (Option<i32>, Vec<String>, String, String) {
+        let (home, node, tmp) = (dir.0.join("home"), dir.0.join("node"), dir.0.join("tmp"));
+        for at in [&home, &tmp] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        let (state, packs) = node_folders(&node);
+        let line = pack_line(Some(&folder.to_string_lossy()), SELF, "sandbox-job_GIT.tgz");
+        let out = pack_command(shell, &line, &dir.0, &home, Some(&state), Some(&packs)).env("TMPDIR", &tmp).envs(env.iter().copied()).output().unwrap();
+        let (said, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+        assert!(names_in(&tmp).is_empty(), "{shell}: left {:?}", names_in(&tmp));
+        let names = match pack_said(&said) {
+            Some((_, _, archive)) => listed(&archive),
+            None => {
+                assert!(names_in(&packs).is_empty(), "{shell}: left {:?}", names_in(&packs));
+                Vec::new()
+            }
+        };
+        let _ = std::fs::remove_dir_all(&packs);
+        (out.status.code(), names, said, err)
+    }
+
+    /// Every shell here refuses to pack `folder`, saying `why`.
+    #[cfg(unix)]
+    fn pack_refused(dir: &Scratch, folder: &std::path::Path, why: &str) {
+        for shell in shells() {
+            let (code, _, out, err) = pack_confined(shell, dir, folder);
+            assert_eq!((code, pack_said(&out)), (Some(PACK_REFUSED), None), "{shell}: {why}: {out} {err}");
+            assert!(err.contains(why), "{shell}: {why}: {err}");
+        }
+    }
+
+    /// Every shell here packs `folder` as in Git, sending `names`; where in
+    /// Git it was.
+    #[cfg(unix)]
+    fn pack_sent(dir: &Scratch, folder: &std::path::Path, names: &[&str]) -> PackGit {
+        let mut git = None;
+        for shell in shells() {
+            let (code, sent, out, err) = pack_confined(shell, dir, folder);
+            assert_eq!(code, Some(0), "{shell}: {err}");
+            assert_eq!(sent, names, "{shell}");
+            git = pack_git_said(&out);
+            assert!(git.is_some(), "{shell}: said nothing of Git: {out}");
+        }
+        git.unwrap()
+    }
+
+    /// A repository whose config, includes and hooks name a program wherever
+    /// Git would run one (its file watcher, filters, an `ssh` for an object a
+    /// partial clone lacks): a pack runs none of them, and still sends what
+    /// Git keeps and says where in Git it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_runs_nothing_the_repository_names() {
+        use pill_git_confine::testing::Hostile;
+        if !has_git() {
+            return;
+        }
+        for own_hooks in [false, true] {
+            let dir = Scratch::new("hostile");
+            let made = dir.0.join("made");
+            std::fs::create_dir(&made).unwrap();
+            let hostile = Hostile::make(&made, own_hooks);
+            // What a pack's own commands would have run, unconfined.
+            hostile.plain(&["status", "--porcelain", "--ignore-submodules=all"]);
+            let ran = hostile.ran();
+            assert!(ran.contains("fsmonitor") || ran.contains("included-fsmonitor"), "{ran:?}");
+            assert!(ran.contains("clean"), "{ran:?}");
+            hostile.forget();
+            pack_refused(&dir, &hostile.root, "includes another file");
+            assert_eq!(hostile.ran(), Default::default(), "a refused pack ran what the repository names");
+            let unset = hostile.plain(&["config", "--unset-all", "include.path"]);
+            assert!(unset.status.success(), "{unset:?}");
+            hostile.forget();
+            hostile.change_process();
+            let git = pack_sent(&dir, &hostile.root, &[".gitattributes", ".gitmodules", "a.txt", "b.cmd", "c.proc", "d.inc", "new.txt", "plain.md"]);
+            assert_eq!(hostile.ran(), Default::default(), "a pack ran what the repository names");
+            assert_eq!(git.head.as_deref(), Some(hostile.commit.as_str()));
+            assert_eq!(git.dirty_paths, [" M a.txt", " M b.cmd", " M c.proc", " M d.inc", "?? new.txt"]);
+            hostile.lose_head();
+            let git = pack_sent(&dir, &hostile.root, &[".gitattributes", ".gitmodules", "a.txt", "b.cmd", "c.proc", "d.inc", "new.txt", "plain.md"]);
+            assert_eq!(hostile.ran(), Default::default(), "a pack fetched what the repository lacks");
+            assert!(git.dirty, "what it cannot compare is dirty");
+        }
+    }
+
+    /// Whoever writes the folder writes its index: a name in it below a link,
+    /// or with a `..`, is another folder's file, and never sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_never_sends_a_file_outside_its_folder() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("outside");
+        let repo = dir.0.join("work/repo");
+        dir.write("private/notes.txt", b"HOST");
+        dir.write("private/deep/er/notes.txt", b"HOST");
+        dir.write("work/up.txt", b"HOST");
+        dir.write("work/repo/a.txt", b"a");
+        dir.write("work/repo/sub/b.txt", b"b");
+        git_in(&repo, &["init", "-q"]);
+        git_in(&repo, &["add", "-A"]);
+        let blob = git_in(&repo, &["rev-parse", ":a.txt"]);
+        for name in ["led/notes.txt", "led/deep/er/notes.txt", "sub/led/notes.txt", "zz/up.txt", "sub/zz/zz/up.txt"] {
+            git_in(&repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{name}")]);
+        }
+        std::os::unix::fs::symlink(dir.0.join("private"), repo.join("led")).unwrap();
+        std::os::unix::fs::symlink("../../../private", repo.join("sub/led")).unwrap();
+        // Git itself adds no name with a `..`: written over one it did, and
+        // the index's own checksum left out (zeros say it has none).
+        let index = repo.join(".git/index");
+        let mut bytes = std::fs::read(&index).unwrap();
+        for (from, to) in [(&b"sub/zz/zz/up.txt"[..], &b"sub/../../up.txt"[..]), (b"zz/up.txt", b"../up.txt")] {
+            let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+            bytes[at..at + to.len()].copy_from_slice(to);
+        }
+        let end = bytes.len() - 20;
+        bytes[end..].fill(0);
+        std::fs::write(&index, bytes).unwrap();
+        let listed = git_in(&repo, &["ls-files"]);
+        assert!(listed.contains("../up.txt") && listed.contains("led/notes.txt"), "Git lists them as they are: {listed}");
+        // The links themselves are sent, as links; what they lead to is not.
+        pack_sent(&dir, &repo, &["a.txt", "led", "sub/b.txt", "sub/led"]);
+    }
+
+    /// Nor by a name with a carriage return in it, where a Mac's `tar` ends
+    /// a name in its list: `foo\r/a/file` is one file, never `foo` and
+    /// `/a/file`. A Mac's `Icon\r` is sent as any file is. A `tar` stands in
+    /// for bsdtar (its flags, and a list split at both unless it is told
+    /// `--null`) and for one that knows neither `--null` nor `--version`
+    /// (busybox's), as Linux has only GNU's.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_never_sends_the_path_after_a_carriage_return_in_a_name() {
+        let dir = Scratch::new("carriage-return");
+        let outside = dir.write("private/notes.txt", b"HOST");
+        let outside = outside.parent().unwrap().to_str().unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let stand_in = |name: &str, knows: &str, splits: &str| {
+            let bin = dir.0.join(name);
+            std::fs::create_dir(&bin).unwrap();
+            stand_in_tar(
+                &bin,
+                &format!(
+                    "#!/bin/sh\nPATH={}\nnull=; list=\nwhile [ $# -gt 0 ]; do case \"$1\" in\n{knows}\n-czf) shift;;\n-T) list=$2; shift;;\n*) echo \"tar: Option $1 is not supported\" >&2; exit 1;;\nesac; shift; done\n\
+if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | tr -s '\\n' '\\000'; fi | exec tar --null -czf - -T -\n",
+                    sh_quote(&path)
+                ),
+            );
+            format!("{}:{path}", bin.display())
+        };
+        let bsd = stand_in("bsd", "--version) echo 'bsdtar 3.7.2'; exit 0;;\n--null) null=1;;\n--no-xattrs|--no-acls|--no-mac-metadata|--no-fflags) ;;", "\\r");
+        let minimal = stand_in("minimal", "", "\\n");
+        for in_git in [false, true] {
+            if in_git && !has_git() {
+                continue;
+            }
+            let work = dir.0.join(format!("work{in_git}"));
+            for name in ["Icon\r", "foo", &format!("foo\r{outside}")] {
+                dir.write(&format!("work{in_git}/{name}"), b"x");
+            }
+            if in_git {
+                git_in(&work, &["init", "-q"]);
+                git_in(&work, &["add", "-A"]);
+            }
+            for shell in shells() {
+                for tar in [&path, &bsd, &minimal] {
+                    let (code, sent, _, err) = pack_confined_with(shell, &dir, &work, &[("PATH", tar)]);
+                    assert_eq!((code, sent), (Some(0), vec!["Icon\\r".to_owned(), "foo".to_owned(), format!("foo\\r{outside}")]), "{shell}: {in_git}: {tar}: {err}");
+                }
+            }
+        }
+    }
+
+    /// A name that is no text in its machine's language is sent like any
+    /// other, and hides none that come after it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pack_sends_names_that_are_no_text() {
+        use std::os::unix::ffi::OsStrExt;
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("no-text");
+        for in_git in [false, true] {
+            let work = dir.0.join(format!("work{in_git}"));
+            std::fs::create_dir(&work).unwrap();
+            for name in [&b"a.txt"[..], b"b\xff.txt", b"c.txt"] {
+                std::fs::write(work.join(std::ffi::OsStr::from_bytes(name)), b"x").unwrap();
+            }
+            if in_git {
+                git_in(&work, &["init", "-q"]);
+            }
+            for shell in shells() {
+                let (code, sent, _, err) = pack_confined_with(shell, &dir, &work, &[("LC_ALL", "C.UTF-8")]);
+                assert_eq!((code, sent.len()), (Some(0), 3), "{shell}: {in_git}: {sent:?} {err}");
+            }
+        }
+    }
+
+    /// Nor is what is in a `.git`, though the index names it, by any case of
+    /// it: a config may hold a login. Files whose names only start like it are
+    /// sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_never_sends_what_is_in_a_git_folder() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("in-git");
+        let repo = dir.0.join("repo");
+        let kept = [".git-notes/a.txt", ".gitattributes", ".gitignore", ".gitmodules", "a.git/a.txt", "a.txt"];
+        for name in kept.iter().chain(&[".GIx/config", "sub/.GIx/config"]) {
+            dir.write(&format!("repo/{name}"), b"");
+        }
+        git_in(&repo, &["init", "-q"]);
+        git_in(&repo, &["add", "-A"]);
+        let blob = git_in(&repo, &["rev-parse", ":a.txt"]);
+        for name in [".gix/config", ".gix/logs/HEAD", "sub/.gix/config"] {
+            git_in(&repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{name}")]);
+        }
+        dir.write("repo/sub/.git/config", b"LOGIN");
+        for upper in [".GIT", "sub/.GIT"] {
+            // (On a disk that ignores case it is the `.git` there.)
+            dir.write(&format!("repo/{upper}/config"), b"[core]\n");
+        }
+        std::fs::remove_dir_all(repo.join(".GIx")).unwrap();
+        std::fs::remove_dir_all(repo.join("sub/.GIx")).unwrap();
+        // Git itself adds no such name.
+        let index = repo.join(".git/index");
+        let mut bytes = std::fs::read(&index).unwrap();
+        for at in 0..bytes.len() - 3 {
+            if matches!(&bytes[at..at + 4], b".gix" | b".GIx") {
+                bytes[at + 3] = if bytes[at + 1] == b'g' { b't' } else { b'T' };
+            }
+        }
+        let end = bytes.len() - 20;
+        bytes[end..].fill(0);
+        std::fs::write(&index, bytes).unwrap();
+        let listed = git_in(&repo, &["ls-files"]);
+        for name in [".git/config", ".git/logs/HEAD", "sub/.git/config", ".GIT/config", "sub/.GIT/config"] {
+            assert!(listed.lines().any(|line| line == name), "Git lists {name} as it is: {listed}");
+        }
+        pack_sent(&dir, &repo, &kept);
+    }
+
+    /// What a repository's own config has Git ignore is not sent: the file it
+    /// names is read where it is in the repository.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_never_sends_what_the_repositorys_config_ignores() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("excludes");
+        let repo = dir.0.join("repo");
+        dir.write("repo/a.txt", b"a");
+        git_in(&repo, &["init", "-q"]);
+        git_in(&repo, &["add", "-A"]);
+        dir.write("repo/secret.key", b"SECRET");
+        dir.write("repo/.ignore-local", b"secret.key\n.ignore*\n");
+        dir.write("repo/conf/a \"b\" c", b"secret.key\n.ignore*\nconf\n");
+        dir.write("repo/.git/info/mine", b"secret.key\n.ignore*\nconf\n");
+        std::os::unix::fs::symlink("conf/a \"b\" c", repo.join(".ignore-link")).unwrap();
+        let ignores = |file: &str| git_in(&repo, &["config", "core.excludesFile", file]);
+        let quoted = "conf/a \"b\" c";
+        let all = [".ignore-link", ".ignore-local", "a.txt", quoted, "secret.key"];
+        pack_sent(&dir, &repo, &all);
+        // By a path from its top, whichever folder of it is packed.
+        ignores(".ignore-local");
+        pack_sent(&dir, &repo, &["a.txt", quoted]);
+        dir.write("repo/sub/secret.key", b"SECRET");
+        dir.write("repo/sub/b.txt", b"b");
+        pack_sent(&dir, &repo.join("sub"), &["b.txt"]);
+        std::fs::remove_dir_all(repo.join("sub")).unwrap();
+        for file in [quoted, ".ignore-link", ".git/info/mine", &repo.join(quoted).to_string_lossy()] {
+            ignores(file);
+            pack_sent(&dir, &repo, &["a.txt"]);
+        }
+        // Git ignores nothing by one that names none, or is not there.
+        for file in ["", "/dev/null", "gone", "/gone/ignore"] {
+            ignores(file);
+            pack_sent(&dir, &repo, &all);
+        }
+        // Its worktree's own config is over it.
+        ignores("/gone/ignore");
+        git_in(&repo, &["config", "extensions.worktreeConfig", "true"]);
+        dir.write("repo/.git/config.worktree", b"[core]\n\texcludesFile = .git/info/mine\n");
+        pack_sent(&dir, &repo, &["a.txt"]);
+    }
+
+    /// A repository whose own config has Git ignore what a file outside it
+    /// says, or includes another that may, is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_refuses_a_repository_whose_ignored_files_it_cannot_tell() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("excludes-out");
+        let repo = dir.0.join("repo");
+        dir.write("repo/a.txt", b"a");
+        dir.write("repo/conf/b.txt", b"b");
+        dir.write("theirs", b"secret.key\n");
+        std::os::unix::fs::symlink("../theirs", repo.join(".ignore-out")).unwrap();
+        git_in(&repo, &["init", "-q"]);
+        for file in ["../theirs", ".ignore-out", "conf", "conf/../../theirs", &dir.0.join("theirs").to_string_lossy()] {
+            git_in(&repo, &["config", "core.excludesFile", file]);
+            pack_refused(&dir, &repo, "core.excludesFile");
+        }
+        git_in(&repo, &["config", "--unset", "core.excludesFile"]);
+        dir.write("repo/.git/info/more", b"[core]\n\texcludesFile = .ignore-local\n");
+        for key in ["include.path", "includeIf.gitdir:/.path", "includeIf.onbranch:a\u{e9}.path"] {
+            git_in(&repo, &["config", key, "info/more"]);
+            pack_refused(&dir, &repo, "includes another file");
+            git_in(&repo, &["config", "--unset", key]);
+        }
+        pack_sent(&dir, &repo, &[".ignore-out", "a.txt", "conf/b.txt"]);
+        git_in(&repo, &["config", "extensions.worktreeConfig", "true"]);
+        dir.write("repo/.git/config.worktree", b"[include]\n\tpath = info/more\n");
+        pack_refused(&dir, &repo, "includes another file");
+    }
+
+    /// Another repository's commit is never read through a list of packs that
+    /// names one of that repository's (`objects/pack/multi-pack-index`).
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_reads_no_pack_of_another_repository() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("midx");
+        let (own, other) = (dir.0.join("own"), dir.0.join("other"));
+        for (at, name) in [(&own, "own/a.txt"), (&other, "other/theirs.txt")] {
+            dir.write(name, name.as_bytes());
+            git_in(at, &["init", "-q"]);
+            git_in(at, &["add", "-A"]);
+            git_in(at, &["commit", "-q", "-m", "a"]);
+        }
+        // Its commit, whose tree only the other has.
+        let tree = git_in(&other, &["rev-parse", "HEAD^{tree}"]);
+        let commit = dir.write("commit", format!("{}\n", git_in(&other, &["cat-file", "commit", "HEAD"])).as_bytes());
+        let theirs = git_in(&own, &["hash-object", "-t", "commit", "-w", &commit.to_string_lossy()]);
+        std::fs::write(own.join(".git/HEAD"), format!("{theirs}\n")).unwrap();
+        pill_git_confine::testing::name_a_pack_of(&own, &other, &tree);
+        assert!(git_in(&own, &["ls-tree", "--name-only", "HEAD"]).contains("theirs.txt"), "unconfined, Git reads it");
+        let git = pack_sent(&dir, &own, &["a.txt"]);
+        assert_eq!((git.tree.as_deref(), git.dirty), (None, true), "{git:?}");
+        assert!(!format!("{git:?}").contains("theirs.txt"), "{git:?}");
+    }
+
+    /// A repository some part of which is not in it is refused, never packed
+    /// as a folder outside Git, which would send what Git ignores.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_refuses_a_repository_that_leads_out_of_its_folder() {
+        use std::os::unix::fs::symlink;
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("ledout");
+        let other = dir.0.join("other");
+        dir.write("other/theirs.txt", b"theirs");
+        git_in(&other, &["init", "-q"]);
+        git_in(&other, &["add", "-A"]);
+        git_in(&other, &["commit", "-q", "-m", "theirs"]);
+        let made = |name: &str| {
+            let at = dir.0.join(name);
+            dir.write(&format!("{name}/a.txt"), b"a");
+            dir.write(&format!("{name}/.gitignore"), b"ignored\n");
+            dir.write(&format!("{name}/ignored"), b"SECRET");
+            git_in(&at, &["init", "-q"]);
+            git_in(&at, &["add", "-A"]);
+            git_in(&at, &["commit", "-q", "-m", "a"]);
+            at
+        };
+        // Its `.git` is another repository: as a file, and through a link.
+        let names_none = "does not name it back";
+        dir.write("file/a.txt", b"a");
+        dir.write("file/.git", format!("gitdir: {}\n", other.join(".git").display()).as_bytes());
+        pack_refused(&dir, &dir.0.join("file"), names_none);
+        dir.write("link/a.txt", b"a");
+        symlink(other.join(".git"), dir.0.join("link/.git")).unwrap();
+        pack_refused(&dir, &dir.0.join("link"), names_none);
+        let at = made("filelink");
+        std::fs::rename(at.join(".git"), at.join("kept")).unwrap();
+        dir.write("names", format!("gitdir: {}\n", at.join("kept").display()).as_bytes());
+        symlink(dir.0.join("names"), at.join(".git")).unwrap();
+        pack_refused(&dir, &at, "is a link");
+        // Its common folder is another's.
+        let at = made("common");
+        dir.write("common/.git/commondir", format!("{}\n", other.join(".git").display()).as_bytes());
+        pack_refused(&dir, &at, names_none);
+        std::fs::remove_file(at.join(".git/commondir")).unwrap();
+        symlink(dir.0.join("names"), at.join(".git/commondir")).unwrap();
+        pack_refused(&dir, &at, "commondir is not its own");
+        // A part of it is a link out, by any case of its name, or a pipe.
+        let not_its_own = "not a regular file";
+        for (n, part) in ["refs/heads/x", "refs/tags/y", "info/exclude", "packed-refs", "OBJECTS", "logs/z"].into_iter().enumerate() {
+            let at = made(&format!("part{n}"));
+            let part = at.join(".git").join(part);
+            std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&part);
+            symlink(other.join(".git/HEAD"), &part).unwrap();
+            pack_refused(&dir, &at, not_its_own);
+        }
+        let at = made("objects");
+        std::fs::rename(at.join(".git/objects"), at.join(".git/kept")).unwrap();
+        symlink(other.join(".git/objects"), at.join(".git/objects")).unwrap();
+        pack_refused(&dir, &at, not_its_own);
+        let at = made("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(at.join(".git/refs/heads/pipe")).status().unwrap().success());
+        pack_refused(&dir, &at, not_its_own);
+        // A name with a line break never passes for one of its own that is
+        // spelled with the character a line break is read as.
+        let at = made("break");
+        for (name, led) in [("own\u{1}", at.join(".git/HEAD")), ("own\n", other.join(".git/HEAD"))] {
+            symlink(led, at.join(".git/refs/heads").join(name)).unwrap();
+        }
+        pack_refused(&dir, &at, not_its_own);
+        // A `..` is taken where the link before it leads, not as text, by
+        // which this one never leaves its hooks (not looked through).
+        let at = made("dotdot");
+        std::fs::create_dir_all(at.join(".git/hooks/refs/heads")).unwrap();
+        symlink(other.join(".git/refs"), at.join(".git/hooks/l")).unwrap();
+        dir.write("other/.git/refs/heads/own", git_in(&other, &["rev-parse", "HEAD"]).as_bytes());
+        symlink("../../hooks/l/../refs/heads/own", at.join(".git/refs/heads/x")).unwrap();
+        pack_refused(&dir, &at, not_its_own);
+        // A line break at the end of what a link names is part of the name.
+        let at = made("lastbreak");
+        dir.write("lastbreak/.git/hooks/f", b"");
+        symlink(other.join(".git/HEAD"), at.join(".git/hooks/f\n")).unwrap();
+        symlink("../../hooks/f\n", at.join(".git/refs/heads/x")).unwrap();
+        pack_refused(&dir, &at, not_its_own);
+        // A folder of it that cannot be listed may hold such a link (root
+        // lists any); nor is it whole where `find` says it failed.
+        let at = made("unlisted");
+        symlink(other.join(".git/HEAD"), at.join(".git/refs/heads/x")).unwrap();
+        for mode in [0o311, 0o000] {
+            use std::os::unix::fs::PermissionsExt;
+            let heads = at.join(".git/refs/heads");
+            std::fs::set_permissions(&heads, std::fs::Permissions::from_mode(mode)).unwrap();
+            pack_refused(&dir, &at, "or cannot be read");
+            std::fs::set_permissions(&heads, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let at = made("findfails");
+        let path = std::env::var("PATH").unwrap();
+        let bin = dir.0.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let script = format!("#!/bin/sh\nPATH={} find \"$@\"\nexit 1\n", sh_quote(&path));
+        // Written by a process of its own, as `packed_by` does.
+        let wrote = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script]).arg(bin.join("find")).status().unwrap();
+        assert!(wrote.success());
+        for shell in shells() {
+            assert_eq!(pack_confined(shell, &dir, &at).0, Some(0), "{shell}");
+            let (code, _, out, err) = pack_confined_with(shell, &dir, &at, &[("PATH", &format!("{}:{path}", bin.display()))]);
+            assert_eq!((code, pack_said(&out)), (Some(PACK_REFUSED), None), "{shell}: {err}");
+            assert!(err.contains("or cannot be read"), "{shell}: {err}");
+        }
+        // Git reads a name in its files as ending at a NUL, and one with a
+        // carriage return whole: neither has it taken for no repository, whose
+        // ignored files would be sent.
+        for (name, rest) in [("nul", "\0/garbage\n"), ("nullast", "\0"), ("nulbreak", "\n\0")] {
+            let at = made(name);
+            std::fs::rename(at.join(".git"), at.join("kept")).unwrap();
+            std::fs::write(at.join(".git"), format!("gitdir: {}{rest}", at.join("kept").display())).unwrap();
+            pack_refused(&dir, &at, "not a file Git writes");
+        }
+        let at = made("return");
+        std::fs::rename(at.join(".git"), at.join("ke\rpt")).unwrap();
+        std::fs::write(at.join(".git"), "gitdir: ke\rpt\r\n").unwrap();
+        std::fs::write(at.join("ke\rpt/info/exclude"), "ke*\n").unwrap();
+        pack_sent(&dir, &at, &[".gitignore", "a.txt"]);
+        let at = made("nulcommon");
+        std::fs::write(at.join(".git/commondir"), ".\0/garbage\n").unwrap();
+        pack_refused(&dir, &at, "commondir is not its own");
+        // It borrows another folder's objects, or its own, whose borrowed ones
+        // Git would go on to; a NUL hides no part of the name.
+        let at = made("borrows");
+        let theirs = other.join(".git/objects");
+        for said in [format!("{}\n", theirs.display()), format!("# a note\n{}", theirs.display()), format!("{}\0/../../../borrows/.git/objects\n", theirs.display()), "../../../other/.git/objects\n".to_owned(), "../objects\n".to_owned(), "../x".to_owned(), "\r\n".to_owned(), "# a note\0\n../x\n".to_owned()] {
+            std::fs::write(at.join(".git/objects/info/alternates"), said).unwrap();
+            pack_refused(&dir, &at, "borrows objects from another folder");
+        }
+        // It says its working tree is another folder.
+        let at = made("elsewhere");
+        git_in(&at, &["config", "core.worktree", &other.to_string_lossy()]);
+        pack_refused(&dir, &at, "its working tree is elsewhere");
+        // Its config is a link, or none Git can parse.
+        let at = made("config");
+        std::fs::write(at.join(".git/config"), "[core\n").unwrap();
+        pack_refused(&dir, &at, "whose config cannot be read");
+        // This machine's temporary folder is in it: its config would be
+        // whoever writes the folder's to change.
+        git_in(&dir.0, &["init", "-q"]);
+        dir.write("plain/a.txt", b"a");
+        pack_refused(&dir, &dir.0.join("plain"), "holds this machine's temporary folder");
+    }
+
+    /// What Git itself makes is packed as before: a linked worktree (of a
+    /// bare repository too), a submodule, a `HEAD` that is a link to its
+    /// branch, a file of borrowed objects that names none; and how its files
+    /// are read is carried over from its config.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_sends_the_checkouts_git_makes() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("checkouts");
+        let main = dir.0.join("main");
+        dir.write("main/a.txt", b"a\n");
+        dir.write("main/.gitignore", b"ignored\n");
+        git_in(&main, &["init", "-q"]);
+        git_in(&main, &["add", "-A"]);
+        git_in(&main, &["commit", "-q", "-m", "a"]);
+        let head = git_in(&main, &["rev-parse", "HEAD"]);
+        let kept = [".gitignore", "a.txt"];
+        let clean = |git: PackGit, what: &str| {
+            assert_eq!((git.head.as_deref(), git.dirty), (Some(head.as_str()), false), "{what}: {:?}", git.dirty_paths);
+        };
+
+        let linked = dir.0.join("trees/linked");
+        git_in(&main, &["worktree", "add", "-q", "--detach", &linked.to_string_lossy()]);
+        dir.write("trees/linked/ignored", b"SECRET");
+        clean(pack_sent(&dir, &linked, &kept), "a linked worktree");
+        // Noted beside it as it was made: only that repository's.
+        dir.write("trees/.linked.git-common", format!("{}\n", main.join(".git").display()).as_bytes());
+        clean(pack_sent(&dir, &linked, &kept), "a worktree with its repository noted");
+        dir.write("trees/.linked.git-common", format!("{}\n", dir.0.display()).as_bytes());
+        pack_refused(&dir, &linked, "does not name it back");
+        // A copy of its `.git` file elsewhere is no worktree of it.
+        dir.write("copied/a.txt", b"a\n");
+        std::fs::copy(linked.join(".git"), dir.0.join("copied/.git")).unwrap();
+        pack_refused(&dir, &dir.0.join("copied"), "does not name it back");
+
+        let bare = dir.0.join("bare.git");
+        git_in(&dir.0, &["clone", "-q", "--bare", &main.to_string_lossy(), &bare.to_string_lossy()]);
+        let of_bare = dir.0.join("trees/of-bare");
+        git_in(&bare, &["worktree", "add", "-q", "--detach", &of_bare.to_string_lossy()]);
+        clean(pack_sent(&dir, &of_bare, &kept), "a bare repository's worktree");
+
+        let outer = dir.0.join("outer");
+        dir.write("outer/o.txt", b"o\n");
+        git_in(&outer, &["init", "-q"]);
+        git_in(&outer, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &main.to_string_lossy(), "sub"]);
+        clean(pack_sent(&dir, &outer.join("sub"), &kept), "a submodule");
+
+        std::fs::remove_file(main.join(".git/HEAD")).unwrap();
+        let branch = names_in(&main.join(".git/refs/heads")).remove(0);
+        std::os::unix::fs::symlink(format!("refs/heads/{branch}"), main.join(".git/HEAD")).unwrap();
+        dir.write("main/.git/objects/info/alternates", b"# none\n\n");
+        clean(pack_sent(&dir, &main, &kept), "a HEAD that is a link");
+
+        // A value of several lines is one value, whatever they look like.
+        git_in(&main, &["config", "a.note", "x\nextensions.objectformat=sha256"]);
+        clean(pack_sent(&dir, &main, &kept), "a value of several lines");
+
+        // Line endings as its own config has them: clean, not changed.
+        let crlf = dir.0.join("crlf");
+        dir.write("crlf/a.txt", b"a\r\n");
+        git_in(&crlf, &["init", "-q", "--object-format=sha256"]);
+        git_in(&crlf, &["config", "core.autocrlf", "true"]);
+        git_in(&crlf, &["add", "-A"]);
+        git_in(&crlf, &["commit", "-q", "-m", "a"]);
+        // Read anew, not trusted by its time.
+        std::fs::File::options().write(true).open(crlf.join("a.txt")).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        let git = pack_sent(&dir, &crlf, &["a.txt"]);
+        assert_eq!((git.head.map(|h| h.len()), git.dirty), (Some(64), false), "{:?}", git.dirty_paths);
+    }
+
     /// A scratch folder of a test's own, by its real path, removed once
     /// dropped.
     struct Scratch(std::path::PathBuf);
@@ -3204,7 +3958,7 @@ mod tests {
         assert!(err.contains("packs past 65536 bytes, the most a sandbox is sent"), "{err}");
         assert!(names_in(&packs).is_empty(), "nothing is left behind: {:?}", names_in(&packs));
         // A pack stopped before its own clean-up: the hub's removes all it wrote.
-        for name in ["sandbox-job_CAP.tgz", "sandbox-job_CAP.tgz.list", "sandbox-job_CAP.tgz.list.err", "sandbox-job_CAP.tgz.list.bad", "sandbox-job_CAP.tgz.list.drop"] {
+        for name in ["sandbox-job_CAP.tgz", "sandbox-job_CAP.tgz.list", "sandbox-job_CAP.tgz.list.nul", "sandbox-job_CAP.tgz.list.err", "sandbox-job_CAP.tgz.list.bad", "sandbox-job_CAP.tgz.list.drop"] {
             std::fs::write(packs.join(name), "x").unwrap();
         }
         let (code, _, err) = run_pack(&pack_clean_line("sandbox-job_CAP.tgz"), &thread, &home, &node);
@@ -3221,25 +3975,31 @@ mod tests {
         assert!(line.contains(&format!("-gt {} ]", SANDBOX_ARCHIVE_MOST)) && line.contains("packs past 384 MiB"), "{line}");
     }
 
+    /// Puts `script` in the folder `bin` as its `tar`. Written by a process
+    /// of its own: one still open for writing here as another test forks
+    /// could not be run ("text file busy").
+    #[cfg(unix)]
+    fn stand_in_tar(bin: &std::path::Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let tar = bin.join("tar");
+        let wrote = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", script]).arg(&tar).status().unwrap();
+        assert!(wrote.success());
+        std::fs::set_permissions(&tar, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// Runs a pack of `folder` capped at `most` under `shell`, `fake` the
     /// body of a `tar` found first on the `PATH` (one asked its `--version`
     /// is the machine's own), with `env` set: how it exited, what it printed
     /// and said, and what it left in the thread's folder for archives.
     #[cfg(unix)]
     fn packed_by(shell: &str, dir: &Scratch, folder: &str, most: u64, fake: &str, env: &[(&str, &str)]) -> (Option<i32>, String, String, Vec<String>) {
-        use std::os::unix::fs::PermissionsExt;
         let (thread, home, node, bin) = (dir.0.join("thread"), dir.0.join("home"), dir.0.join("node"), dir.0.join("bin"));
         for at in [&thread, &home, &bin] {
             std::fs::create_dir_all(at).unwrap();
         }
         let path = std::env::var("PATH").unwrap();
-        // Written by a process of its own: one still open for writing here
-        // as another test forks could not be run ("text file busy").
         let script = format!("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && PATH={} exec tar \"$@\"; done\n{fake}\n", sh_quote(&path));
-        let tar = bin.join("tar");
-        let wrote = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", &script]).arg(&tar).status().unwrap();
-        assert!(wrote.success());
-        std::fs::set_permissions(&tar, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in_tar(&bin, &script);
         let (state, packs) = node_folders(&node);
         let line = pack_line_within(Some(&dir.0.join(folder).to_string_lossy()), SELF, "sandbox-job_T.tgz", most);
         let mut sh = pack_command(shell, &line, &thread, &home, Some(&state), Some(&packs));
