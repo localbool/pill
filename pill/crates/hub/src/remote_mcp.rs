@@ -132,8 +132,9 @@ impl HttpRequest {
     }
 }
 
-/// What came back: its status, headers and body (at most
-/// [`RESPONSE_MOST`]). Its `Debug` shows the status, the headers but
+/// What came back: its status, headers and body (at most what its transport
+/// reads: [`RESPONSE_MOST`], or [`HyperTransport::with_response_most`]'s).
+/// Its `Debug` shows the status, the headers but
 /// `authorization` and `set-cookie`, and the body's length only: a token or
 /// registration answer carries secrets.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -249,8 +250,9 @@ pub async fn public_addresses(resolver: &dyn Resolver, host: &str, port: u16) ->
 /// made to those very addresses (pinned), rustls with the gateway's
 /// settings ([`pill_gateway::tls::client_config`]) checking the name, one
 /// HTTP/1.1 request per connection. `https://` only, never a redirect
-/// followed, each answer read to at most [`RESPONSE_MOST`] bytes, all
-/// within [`WITHIN`].
+/// followed, each answer read to at most [`RESPONSE_MOST`] bytes (unless
+/// [`HyperTransport::with_response_most`] says otherwise), all within
+/// [`WITHIN`] (or [`HyperTransport::with_within`]'s).
 pub struct HyperTransport {
     tls: Arc<tokio_rustls::rustls::ClientConfig>,
     resolver: Arc<dyn Resolver>,

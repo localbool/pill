@@ -1433,8 +1433,8 @@ pub async fn probe_bundle<T: Transport>(transport: &T, urls: &[String], bearer: 
 
 /// A hosted server called once with a new sign-in, as the hub calls it:
 /// `initialize`, `notifications/initialized`, then every page of
-/// `tools/list` (at most [`PROBE_PAGES_MOST`]); the session ended after.
-/// The tools it listed, counted.
+/// `tools/list` (at most [`PROBE_PAGES_MOST`], and as many tools as a
+/// proxied session keeps); the session ended after. The tools kept, counted.
 pub async fn probe_tools<T: Transport>(transport: &T, url: &str, bearer: &str) -> Result<u64, String> {
     probe_tools_as(transport, url, Some(bearer)).await
 }
@@ -1447,7 +1447,10 @@ pub async fn probe_tools_as<T: Transport>(transport: &T, url: &str, bearer: Opti
 }
 
 /// [`probe_tools`] under any sign-in ([`McpAuth`]: an API key too, or none), its
-/// tools as listed; and, where `call` names one, that tool called once with
+/// tools as listed, within what a proxied session keeps of them
+/// ([`crate::mcp_proxy::TOOLS_KEPT_MOST`],
+/// [`crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST`]): a longer list is read no
+/// further and is no failure; and, where `call` names one, that tool called once with
 /// its fixed arguments before the session ends: only where `policy` lets it
 /// through at the server's own list ([`crate::remote_mcp::authorize_tool_call`]),
 /// and passing only where its answer is neither a JSON-RPC error nor
@@ -1472,6 +1475,7 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
     let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
     let _ = mcp_post(transport, url, auth, session.as_deref(), protocol.as_deref(), &initialized, PROBE_MOST).await;
     let mut tools: Vec<Value> = Vec::new();
+    let mut bytes = 0usize;
     let mut cursor: Option<Value> = None;
     let mut listed = Err("it did not list its tools".to_owned());
     for page in 0..PROBE_PAGES_MOST {
@@ -1494,10 +1498,10 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
             listed = Err("it did not list its tools".into());
             break;
         };
-        tools.extend(result.get("tools").and_then(Value::as_array).cloned().unwrap_or_default());
+        let full = crate::mcp_proxy::take_page(&mut tools, &mut bytes, result);
         listed = Ok(());
         cursor = result.get("nextCursor").filter(|cursor| !cursor.is_null()).cloned();
-        if cursor.is_none() {
+        if cursor.is_none() || full {
             break;
         }
     }
@@ -1872,6 +1876,74 @@ pub(crate) mod tests {
         for (len, taken) in [(PROBE_MOST, true), (PROBE_MOST + 1, false)] {
             let posted = mcp_post(&Padded(len), url, None, None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), PROBE_MOST).await;
             assert_eq!(posted.is_ok(), taken, "{len} bytes: {:?}", posted.err());
+        }
+    }
+
+    /// A server whose list of tools never ends: every page `each` tools
+    /// (`t0`, `t1`, … across them), each described in `wordy` bytes, and a
+    /// `nextCursor`. What it was asked is kept.
+    struct Endless {
+        each: usize,
+        wordy: usize,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Endless {
+        fn new(each: usize, wordy: usize) -> Endless {
+            Endless { each, wordy, seen: Mutex::default() }
+        }
+
+        fn asked(&self, method: &str) -> usize {
+            self.seen.lock().unwrap().iter().filter(|seen| *seen == method).count()
+        }
+    }
+
+    impl crate::remote_mcp::Transport for Endless {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let method = message["method"].as_str().unwrap_or(request.method).to_owned();
+            self.seen.lock().unwrap().push(method.clone());
+            let result = match method.as_str() {
+                "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": {} }),
+                "tools/list" => {
+                    let page: usize = message["params"]["cursor"].as_str().map_or(0, |cursor| cursor.parse().unwrap());
+                    let tools: Vec<Value> = (page * self.each..(page + 1) * self.each).map(|n| json!({ "name": format!("t{n}"), "description": "x".repeat(self.wordy) })).collect();
+                    json!({ "tools": tools, "nextCursor": (page + 1).to_string() })
+                }
+                "tools/call" => json!({ "content": [] }),
+                _ => return Ok(crate::remote_mcp::HttpResponse { status: 202, ..Default::default() }),
+            };
+            let body = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string().into_bytes();
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into()), ("mcp-session-id".into(), "srv-1".into())], body })
+        }
+    }
+
+    /// A check keeps no more of a server's tools than a proxied session
+    /// does, by bytes or by number: a list that goes on is asked for no
+    /// further, and the server passes with what was kept, its session ended.
+    #[tokio::test]
+    async fn a_check_stops_asking_a_server_whose_list_never_ends() {
+        use crate::mcp_proxy::{TOOLS_CACHE_BYTES_MOST, TOOLS_KEPT_MOST};
+        let url = "https://mcp.example.com/mcp";
+        // 400 KiB a page: full within the third. 2,000 tools a page: too.
+        let (wordy, many) = (Endless::new(8, 50 * 1024), Endless::new(2_000, 0));
+        let tools = probe_session(&wordy, url, None, None).await.unwrap();
+        let kept: usize = tools.iter().map(|tool| tool.to_string().len()).sum();
+        assert!(kept <= TOOLS_CACHE_BYTES_MOST && kept > TOOLS_CACHE_BYTES_MOST - 60 * 1024, "{kept} bytes kept");
+        assert_eq!(tools.len(), 20, "past two pages, short of three");
+        assert_eq!(probe_tools(&many, url, "at-1").await, Ok(TOOLS_KEPT_MOST as u64));
+        for server in [&wordy, &many] {
+            assert_eq!((server.asked("tools/list"), server.asked("DELETE")), (3, 1), "asked no further, its session ended");
+        }
+        const { assert!(PROBE_PAGES_MOST > 3) };
+        // Its check tool is called where it was kept; one past that is not
+        // offered, as a proxied call reads it.
+        let policy = crate::remote_mcp::ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(&["t0".to_owned(), "t23".to_owned()]));
+        for (name, called) in [("t0", 1), ("t23", 0)] {
+            let server = Endless::new(8, 50 * 1024);
+            let check = pill_plugin::integration::McpTestTool { name: name.into(), arguments: serde_json::Map::new() };
+            let said = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), Some((&check, &policy))).await;
+            assert_eq!((said.is_ok(), server.asked("tools/call")), (called == 1, called), "{name}: {:?}", said.err());
         }
     }
 

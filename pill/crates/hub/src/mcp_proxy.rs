@@ -4376,7 +4376,7 @@ enum Listed {
 /// A page of a listing added to `given`, as long as it stays within
 /// [`TOOLS_KEPT_MOST`] tools and [`TOOLS_CACHE_BYTES_MOST`] bytes (`bytes`
 /// so far); whether either was reached, so no page more is read.
-fn take_page(given: &mut Vec<Value>, bytes: &mut usize, result: &Value) -> bool {
+pub(crate) fn take_page(given: &mut Vec<Value>, bytes: &mut usize, result: &Value) -> bool {
     for tool in result.get("tools").and_then(Value::as_array).into_iter().flatten() {
         let more = serde_json::to_vec(tool).map_or(usize::MAX, |written| written.len());
         if given.len() >= TOOLS_KEPT_MOST || bytes.saturating_add(more) > TOOLS_CACHE_BYTES_MOST {
@@ -8021,6 +8021,30 @@ mod tests {
         listed(Some((401, serde_json::json!({}))));
         let said = hub.probe_remote(&plan, within).await;
         assert!(matches!(&said, RemoteHealth::SignedOut(_)), "{said:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hosted server whose list of tools runs past what a sign-in's own
+    /// answers are held to is healthy, signed in to or not.
+    #[tokio::test]
+    async fn a_health_probe_takes_a_long_list_of_tools() {
+        let (hub, _node, _sent, dir) = a_hub("remote-probe-long").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let store = RemoteMcpTokenStore::new(hub.keys.clone());
+        let token_key = crate::remote_mcp::token_key("better-stack", None);
+        store.save(&token_key, &signed_in("at-1"), now_ms()).unwrap();
+        for signs_in in [true, false] {
+            let auth = crate::integrations::RemoteMcpAuth { signs_in, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
+            let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: token_key.clone(), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+            let init = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-init", "result": { "protocolVersion": "2025-06-18", "capabilities": {} } });
+            let tools = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-list-0", "result": { "tools": [{ "name": "search", "description": "x".repeat(300 * 1024) }, { "name": "query" }] } }).to_string();
+            assert!(tools.len() > crate::remote_mcp::RESPONSE_MOST);
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json")], init.to_string());
+            script.on("POST", REMOTE, 202, &[], String::new());
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json")], tools);
+            assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "signs in: {signs_in}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
