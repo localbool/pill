@@ -1282,6 +1282,20 @@ fn manifest_hosts(manifest: &IntegrationManifest) -> Vec<String> {
     hosts
 }
 
+/// Whether a call of the tool `manifest` describes never reaches the
+/// network, whatever profile it runs as, and ends with its run: all a
+/// Windows machine without its administrator setup holds of a call from
+/// elsewhere ([`crate::files::Files::lets_tool_in`]). A program run once per
+/// call that names no host ([`manifest_hosts`]), has no field a profile
+/// could name one in ([`profile_hosts`]) and no IAM Identity Center sign-in,
+/// and is not a browser's: that one talks to its extension on the machine's
+/// own loopback, which no sandboxed run reaches.
+pub(crate) fn runs_offline(manifest: &IntegrationManifest) -> bool {
+    manifest.runtime.mode == RuntimeMode::Cli
+        && manifest_hosts(manifest).is_empty()
+        && manifest.auth.ways().iter().all(|way| way.extension_pair.is_none() && way.aws_sso.is_none() && !way.fields.iter().any(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)))
+}
+
 /// The host a profile's `url` or `host` field names, when it is a public
 /// name a call from elsewhere may reach ([`network_host_check`]): an
 /// `https://` or `http://` address's host, or a host field's name, its
@@ -2531,8 +2545,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         // is elsewhere (`#26009`): the owner is asked to turn it back on,
         // never a dead end.
         // Asked only where turning it back on would open something: a tool
-        // from elsewhere runs held in its host's own sandbox (m2).
-        Err(_) if owner_proxy == Some(false) && hosting_node(&entry, true, &access, Some(&runtime)).is_ok_and(|host| way.files.get().is_some_and(|files| files.sandboxes_integrations(&host))) => {
+        // from elsewhere runs held in its host's own sandbox (m2), an
+        // offline one on Windows without its setup too.
+        Err(_) if owner_proxy == Some(false) && hosting_node(&entry, true, &access, Some(&runtime)).is_ok_and(|host| way.files.get().is_some_and(|files| files.lets_tool_in(&host, runs_offline(&entry.manifest)))) => {
             return ask_to_reach(way, thread, &entry, &connection_id).await;
         }
         Err(why) => return Err(why),
@@ -4429,8 +4444,9 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
             let entry = kept.ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?;
             // A tool runs held in its host's own sandbox from elsewhere: a
             // host that cannot hold it is told, never asked for (m2).
-            let sandboxes = |host: &NodeId| way.files.get().is_some_and(|files| files.sandboxes_integrations(host));
-            if entry.manifest.runtime.mode == RuntimeMode::Cli && !hosts.iter().all(sandboxes) {
+            let offline = runs_offline(&entry.manifest);
+            let lets_in = |host: &NodeId| way.files.get().is_some_and(|files| files.lets_tool_in(host, offline));
+            if entry.manifest.runtime.mode == RuntimeMode::Cli && !hosts.iter().all(lets_in) {
                 return Err(why);
             }
             return ask_to_reach(way, thread, &entry, &connection).await;
@@ -5254,6 +5270,9 @@ pub fn catalog_entry(entry: &Entry) -> Value {
             "local_host_only": entry.machine_local(),
             "per_machine": entry.manifest.runtime.per_machine(),
             "proxy_opt_in": entry.manifest.runtime.proxy_allowed(),
+            // Read beside `sandboxes_offline_integrations` of the machine
+            // that keeps it (`node_capabilities`).
+            "offline": runs_offline(manifest),
         },
         "profiles": at("profiles"),
         "triggers": at("triggers"),
@@ -5391,6 +5410,10 @@ async fn node_capabilities(way: &WayIn, actor: &Actor) -> Result<serde_json::Map
     let mut capabilities = serde_json::Map::new();
     for node in nodes.into_iter().filter(|node| !node.revoked && told.as_ref().is_none_or(|told| told.contains(&node.id))) {
         let (sandboxes, egress, profiles_v2, online) = files.map_or((false, false, false, false), |files| (files.sandboxes_integrations(&node.id), files.confines_integration_egress(&node.id), files.runs_integration_profiles_v2(&node.id), files.node_online(&node.id)));
+        // Whether it lets in, from elsewhere, a tool that reaches no network
+        // (`runtime.offline`): all Windows holds without its administrator
+        // setup.
+        let sandboxes_offline = files.is_some_and(|files| files.lets_tool_in(&node.id, true));
         let custom_plugins = files.is_some_and(|files| files.reads_custom_plugins(&node.id));
         // Read alone (`#17876` N5): which tier holds a call from elsewhere's
         // network there, and whether it runs a manifest's helper programs.
@@ -5401,7 +5424,7 @@ async fn node_capabilities(way: &WayIn, actor: &Actor) -> Result<serde_json::Map
         // build from source holds none).
         let telegram_auth = files.is_some_and(|files| files.signs_in_telegram(&node.id));
         let telegram_app = files.is_some_and(|files| files.holds_telegram_app(&node.id));
-        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "egress_confinement": egress, "exec_helpers": exec_helpers, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "os": node.os, "online": online }));
+        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "os": node.os, "online": online }));
     }
     Ok(capabilities)
 }
@@ -10744,6 +10767,31 @@ mod tests {
             assert_eq!(plugins_dir(Some(std::ffi::OsString::from_vec(b"/tmp/\xff\xfe".to_vec()))), None);
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `#62133` P2-1: which shipped tools a Windows machine without its
+    /// administrator setup lets in: those that can reach no network.
+    #[test]
+    fn a_tool_runs_offline_only_where_no_call_of_it_could_reach_the_network() {
+        let catalog = Catalog::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+        let offline = |id: &str| runs_offline(&catalog.get(id).unwrap_or_else(|| panic!("{id} is shipped")).manifest);
+        for id in ["pandoc", "hledger", "pdfcpu", "quarto"] {
+            assert!(offline(id), "{id}");
+        }
+        for (id, why) in [("github", "its hosts"), ("gitlab", "its hosts, and a profile's own"), ("aws", "its sign-in"), ("docker", "its hosts"), ("your-browser", "its extension's loopback"), ("dia", "a server"), ("notion", "a vendor's server")] {
+            assert!(!offline(id), "{id}: {why}");
+        }
+        // Each reason alone is enough.
+        let pandoc = catalog.get("pandoc").unwrap().manifest.clone();
+        let mut hosted = pandoc.clone();
+        hosted.permissions.network = v(&["api.example.com"]);
+        assert!(!runs_offline(&hosted));
+        let mut sited = pandoc.clone();
+        sited.auth.fields = catalog.get("gitlab").unwrap().manifest.auth.ways().iter().flat_map(|way| way.fields.iter()).filter(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)).cloned().collect();
+        assert!(!sited.auth.fields.is_empty() && !runs_offline(&sited), "a profile may name a host");
+        let mut served = pandoc;
+        served.runtime.mode = RuntimeMode::StdioMcp;
+        assert!(!runs_offline(&served));
     }
 
     /// `#17089`: a run carries the hosts its manifest names

@@ -648,6 +648,42 @@ async fn a_confined_trigger_waits_for_a_host_from_before_egress_confinement() {
     nothing_like(&mut studio, "the trigger is never sent there", Duration::from_millis(300), |f| matches!(f, HubFrame::RoutineWatchSync(sync) if names(sync, &id))).await;
 }
 
+/// `#54761` n2: a trigger that polls the network waits on a Windows host
+/// without its administrator setup, saying what it needs, one from before
+/// that said it could included; it is never sent there. Set up, it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_confined_trigger_waits_for_a_windows_hosts_setup() {
+    use pill_proto::integrations_exec::{INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED};
+    let mut s = start("wavec-windows-setup").await;
+    let (studio_id, studio_key) = pair(&mut s, 1, "studio");
+    let mut studio = host_node_saying(&s, &studio_id, &studio_key, &[CONTAINER]).await;
+    github_on(&mut s, &studio_id).await;
+    let id = s.member.created(
+        "routine.create",
+        json!({
+            "scope": { "kind": "workspace" },
+            "name": "New PRs",
+            "when": trigger("prs.opened"),
+            "does": { "kind": "turn", "text": "Review the new pull requests.", "model": "test-model-x", "harness": "a-harness" },
+        }),
+    );
+    let waits = |member: &mut Client| {
+        let row = routine(member, &id);
+        let why = row["watch"]["status"]["reason"].as_str().unwrap_or_default().to_owned();
+        (row["watch"]["status"]["state"] == "waiting" && why.contains("setup-windows-confinement")).then_some(())
+    };
+    eventually(&s.hub, "it waits for the setup", || waits(&mut s.member)).await;
+    nothing_like(&mut studio, "the trigger is never sent there", Duration::from_millis(300), |f| matches!(f, HubFrame::RoutineWatchSync(sync) if names(sync, &id))).await;
+    studio.close().await;
+    // A Windows node from before: every word but the setup's.
+    let mut studio = host_node_saying(&s, &studio_id, &studio_key, &[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, CONTAINER]).await;
+    nothing_like(&mut studio, "nor to one that says too much", Duration::from_millis(600), |f| matches!(f, HubFrame::RoutineWatchSync(sync) if names(sync, &id))).await;
+    eventually(&s.hub, "it waits for the setup still", || waits(&mut s.member)).await;
+    studio.close().await;
+    let mut studio = host_node_saying(&s, &studio_id, &studio_key, &[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, CONTAINER, PROXIED]).await;
+    sync_where(&mut studio, "the trigger, once it is set up", |sync| names(sync, &id)).await;
+}
+
 /// A gate whose routine calls an integration on another machine: the gate
 /// on the laptop, the integration kept on the studio.
 fn gate_elsewhere(s: &mut Started, laptop_id: &str) -> String {

@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use pill_proto::command::{RoutineGateFinished, RoutineScriptFinished, RoutineTriggerEvent, RoutineWatchStateChanged};
 use pill_proto::fleet::NodeUpdateState;
-use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+use pill_proto::integrations_exec::{CallsHeld, IntegrationOp, IntegrationResult, NotHeld};
 use pill_proto::wire::{
     HubFrame, RoutineScriptCancel, RoutineScriptIntegration, RoutineScriptResultFrame, RoutineScriptRun, RoutineScriptStage, RoutineWatchEventFrame, RoutineWatchSpec,
     RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE,
@@ -325,13 +325,23 @@ fn runs_scripts(now: &NodeNow) -> bool {
     now.capabilities.iter().chain(&now.features).any(|c| c == CAP_ROUTINE_SCRIPTS) && now.sandbox.is_none()
 }
 
-/// Whether a node connected now may be sent an integration's trigger: it
-/// runs routines' programs, says it runs triggers, and, for one held in
-/// its sandbox (`confined`), can hold it there, its network included
-/// ([`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]).
-fn runs_triggers(now: &NodeNow, confined: bool) -> bool {
-    let says = |feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
-    runs_scripts(now) && says(INTEGRATION_TRIGGERS_FEATURE) && (!confined || (says(INTEGRATION_SANDBOX_FEATURE) && says(INTEGRATION_EGRESS_CONFINEMENT_FEATURE)))
+/// Whether a node connected now may be sent an integration's trigger at
+/// all: it runs routines' programs, and says it runs triggers. One held in
+/// its sandbox is asked of [`trigger_not_held`] besides.
+fn runs_triggers(now: &NodeNow) -> bool {
+    runs_scripts(now) && now.capabilities.iter().chain(&now.features).any(|c| c == INTEGRATION_TRIGGERS_FEATURE)
+}
+
+/// Why a node connected now cannot hold a trigger's run in its own sandbox,
+/// its network included, if it cannot ([`CallsHeld`]): none for a run that
+/// is not held (`proxied`). A poll is one run to its end each time; a
+/// stream is not, and Windows holds none.
+fn trigger_not_held(now: &NodeNow, run: &pill_proto::wire::IntegrationTriggerRun) -> Option<NotHeld> {
+    if !run.run.proxied {
+        return None;
+    }
+    let held = CallsHeld::said(|feature| now.capabilities.iter().chain(&now.features).any(|c| c == feature));
+    held.refuses(run.run.reaches_network(), run.kind == pill_proto::TriggerRunKind::Poll)
 }
 
 /// Why a trigger's run waits for its machine to be updated, if it does: it
@@ -1447,13 +1457,13 @@ impl Worker {
         for option in options {
             let (Some(refresh), Some(host)) = (option.adapter.refresh.clone(), option.host.clone()) else { continue };
             let provider_ref = option.provider_ref();
-            // Its machine paired, here, and able to hold a trigger's run in
-            // its own sandbox: else it waits for the next sync.
+            // Its machine paired, here, and running triggers: else it waits
+            // for the next sync.
             let Some(hosting) = rows.nodes.iter().find(|n| n.id == host && !n.revoked) else {
                 continue;
             };
             let Some((_, node_now)) = connected.iter().find(|(id, _)| id == &host) else { continue };
-            if !runs_triggers(node_now, true) {
+            if !runs_triggers(node_now) {
                 continue;
             }
             // At the View's own level, as its reads run.
@@ -1474,6 +1484,11 @@ impl Worker {
                 // A View's caller is elsewhere: always held in its
                 // machine's sandbox, its words held to its own folder.
                 run.run.proxied = true;
+                // One its machine cannot hold (Windows holds no stream) is
+                // left for the next: its poll.
+                if trigger_not_held(node_now, &run).is_some() {
+                    continue;
+                }
                 // On its machine's own system: a drive-relative `C:x` or a
                 // bare `%NAME%` where it is Windows.
                 if crate::integrations::proxied_path_check_for_os(&run.run, Some(hosting.os.as_str())).is_err() || trigger_update_wait(&run.run, |feature| says(node_now, feature)).is_some() {
@@ -2037,15 +2052,17 @@ impl Worker {
         let Some((_, now)) = connected.iter().find(|(id, _)| id == &host) else {
             return TriggerPlaced::Wait("the machine that keeps its integration is away".into(), Some(host));
         };
-        if !runs_triggers(now, run.run.proxied) {
-            let says = |feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
-            let why = if !says(INTEGRATION_TRIGGERS_FEATURE) || !runs_scripts(now) {
-                "the machine that keeps its integration runs a pill.dev from before integration triggers: update it"
-            } else if says(INTEGRATION_SANDBOX_FEATURE) {
-                "the machine that keeps its integration runs a pill.dev from before integrations' network egress confinement: update it"
-            } else {
-                "the machine that keeps its integration cannot hold an integration's run in its own sandbox (its system has none pill can use), and this trigger runs only held in one"
-            };
+        let why = if !runs_triggers(now) {
+            Some("the machine that keeps its integration runs a pill.dev from before integration triggers: update it")
+        } else {
+            trigger_not_held(now, &run).map(|why| match why {
+                NotHeld::NoEgress => "the machine that keeps its integration runs a pill.dev from before integrations' network egress confinement: update it",
+                NotHeld::NoSandbox => "the machine that keeps its integration cannot hold an integration's run in its own sandbox (its system has none pill can use), and this trigger runs only held in one",
+                NotHeld::NeedsSetup => "the machine that keeps its integration runs Windows without the one-time administrator setup this trigger needs to reach the network: run `pill-node setup-windows-confinement` there as an administrator, with Pill up to date",
+                NotHeld::RunsOnce => "the machine that keeps its integration runs Windows, which cannot hold a trigger that streams, and this one runs only held: use one that polls, or keep the integration on another machine",
+            })
+        };
+        if let Some(why) = why {
             return TriggerPlaced::Wait(why.into(), Some(host));
         }
         if let Some(why) = trigger_update_wait(&run.run, |feature| now.capabilities.iter().chain(&now.features).any(|c| c == feature)) {
@@ -2650,6 +2667,46 @@ mod tests {
 
     fn now(caps: &[&str]) -> NodeNow {
         NodeNow { connected: true, capabilities: caps.iter().map(|c| (*c).to_owned()).collect(), ..NodeNow::default() }
+    }
+
+    /// `#54761` n2: a trigger held in its host's sandbox goes to a Windows
+    /// host only as a poll, and one that names hosts only once its
+    /// administrator setup is whole; one that is not held goes anywhere.
+    #[test]
+    fn a_held_trigger_goes_to_a_windows_host_only_as_it_holds_one() {
+        use pill_proto::integrations_exec::{
+            IntegrationRunSpec, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS,
+            INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+        };
+        use pill_proto::TriggerRunKind::{Poll, Stream};
+        let run = |kind: pill_proto::TriggerRunKind, hosts: &[&str], proxied: bool| pill_proto::wire::IntegrationTriggerRun {
+            run: IntegrationRunSpec { proxied, allowed_hosts: hosts.iter().map(|host| (*host).to_owned()).collect(), ..IntegrationRunSpec::default() },
+            integration_id: "example".into(),
+            profile_id: "work".into(),
+            trigger_id: "new".into(),
+            kind,
+            poll_interval_secs: 60,
+            cursor_field: None,
+            dedupe_key: None,
+            cursor_epoch: String::new(),
+            items_path: None,
+            order: Default::default(),
+            empty_exit: None,
+        };
+        // A poll and a stream that name a host, then each that names none.
+        let all = |said: &[&str]| [(Poll, true), (Stream, true), (Poll, false), (Stream, false)].map(|(kind, hosts)| trigger_not_held(&now(said), &run(kind, if hosts { &["api.example.com"] } else { &[] }, true)));
+        let (setup, once) = (Some(NotHeld::NeedsSetup), Some(NotHeld::RunsOnce));
+        assert_eq!(all(&[CONTAINER]), [setup, once, None, once]);
+        assert_eq!(all(&[SANDBOX, EGRESS, CONTAINER]), [setup, once, None, once], "one from before, which said too much");
+        assert_eq!(all(&[SANDBOX, EGRESS, CONTAINER, PROXIED]), [None, once, None, once]);
+        assert_eq!(all(&[SANDBOX, EGRESS, SEATBELT]), [None; 4]);
+        assert_eq!(all(&[SANDBOX, EGRESS]), [None; 4], "one that says no tier");
+        assert_eq!(all(&[SANDBOX]), [Some(NotHeld::NoEgress); 4]);
+        assert_eq!(all(&[]), [Some(NotHeld::NoSandbox); 4]);
+        let mut signs_in = run(Poll, &[], true);
+        signs_in.run.aws_sso = Some(pill_proto::integrations_exec::AwsSsoRun { start_url: "https://example.awsapps.com/start".into(), sso_region: "us-east-1".into(), account_id: "123456789012".into(), role_name: "ReadOnly".into(), registration_scopes: Vec::new() });
+        assert_eq!(trigger_not_held(&now(&[CONTAINER]), &signs_in), setup, "its sign-in is renewed over the network");
+        assert_eq!(trigger_not_held(&now(&[CONTAINER]), &run(Stream, &["api.example.com"], false)), None, "its host's own run");
     }
 
     fn rows(nodes: Vec<Node>, places: Vec<Place>) -> Rows {

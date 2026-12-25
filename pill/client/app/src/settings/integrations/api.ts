@@ -94,7 +94,7 @@ export interface CatalogEntryWire {
   instead?: { id: string; says: string } | null;
   auth?: RawManifest["auth"] & { kind?: string };
   install?: unknown;
-  runtime?: { mode?: string; command?: string; proxy_allowed?: boolean; tiers?: Level[]; os_support?: string[]; local_host_only?: boolean; per_machine?: boolean; execution_locality?: string; remote_mcp_url?: string };
+  runtime?: { mode?: string; command?: string; proxy_allowed?: boolean; tiers?: Level[]; os_support?: string[]; local_host_only?: boolean; per_machine?: boolean; execution_locality?: string; remote_mcp_url?: string; offline?: boolean };
   profiles?: RawManifest["profiles"];
   triggers?: RawManifest["triggers"];
   quick_examples?: string[];
@@ -132,6 +132,11 @@ export const agentManagedOfEntry = (e: CatalogEntryWire): true | undefined => {
 /** What a machine can do for integrations, as the catalog says it. */
 export interface NodeCapabilities {
   sandboxes_integrations: boolean;
+  /**
+   * It holds a call from elsewhere of a tool that reaches no network (`runtime.offline`): Windows before its
+   * administrator setup holds no other. A hub from before says nothing of it: `sandboxes_integrations`' word then.
+   */
+  sandboxes_offline_integrations?: boolean;
   profiles_v2: boolean;
   /** It reads the member's own plugin files for the hub (`integration_custom_plugins`). */
   custom_plugins: boolean;
@@ -188,6 +193,7 @@ export function manifestOfEntry(e: CatalogEntryWire): RawManifest | null {
       capability_tiers: rt.tiers,
       per_machine: rt.per_machine,
       proxy_allowed: rt.proxy_allowed,
+      ...(rt.offline === true ? { offline: true } : {}),
     },
     install: installOf(e.install),
     triggers: e.triggers,
@@ -238,7 +244,7 @@ export function readCatalogAnswer(raw: unknown): CatalogAnswer {
   const capabilities: CatalogAnswer["capabilities"] = {};
   for (const [node, caps] of Object.entries(obj(o.node_capabilities))) {
     const c = obj(caps);
-    capabilities[node] = { sandboxes_integrations: c.sandboxes_integrations === true, profiles_v2: c.profiles_v2 === true, custom_plugins: c.custom_plugins === true, telegram_default_app: c.telegram_default_app === true, telegram_auth: c.telegram_auth !== false, os: str(c.os), online: c.online === true };
+    capabilities[node] = { sandboxes_integrations: c.sandboxes_integrations === true, sandboxes_offline_integrations: (c.sandboxes_offline_integrations ?? c.sandboxes_integrations) === true, profiles_v2: c.profiles_v2 === true, custom_plugins: c.custom_plugins === true, telegram_default_app: c.telegram_default_app === true, telegram_auth: c.telegram_auth !== false, os: str(c.os), online: c.online === true };
   }
   return { manifests, plugins, capabilities, listsPlugins: Array.isArray(o.plugins) };
 }
@@ -262,6 +268,7 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     proxy_allowed: o.proxy_allowed !== false,
     local_host_only: o.local_host_only === true,
     network_hosts: words(o.network_hosts),
+    ...(o.offline === true ? { offline: true } : {}),
     ...(i && str(i.strategy)
       ? {
           install: {
@@ -636,10 +643,14 @@ export function usePlugins(): () => PluginRow[] {
   return () => c.answer()?.plugins ?? [];
 }
 
-/** Whether a machine holds a call from elsewhere in its own sandbox (Ruling 42): the catalog's word, then the row's. */
-export function sandboxesIntegrations(node: string | undefined): boolean {
+/**
+ * Whether a machine holds a call from elsewhere in its own sandbox (Ruling 42), as the catalog says it: any tool's, or
+ * that of one that is `offline` (`runtime.offline`), which Windows holds before its administrator setup too.
+ */
+export function sandboxesIntegrations(node: string | undefined, offline = false): boolean {
   if (!node) return false;
-  return catalogState().answer()?.capabilities[node]?.sandboxes_integrations === true;
+  const caps = catalogState().answer()?.capabilities[node];
+  return caps?.sandboxes_integrations === true || (offline && caps?.sandboxes_offline_integrations === true);
 }
 
 /** What the catalog says a machine can do, where it has said. */

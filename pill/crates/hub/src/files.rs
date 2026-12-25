@@ -237,20 +237,17 @@ pub struct Files {
     /// elsewhere ([`pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE`]),
     /// as each last said.
     integration_exec: Mutex<HashMap<NodeId, bool>>,
-    /// Which nodes said they hold a call from elsewhere in the OS's own
-    /// sandbox ([`pill_proto::integrations_exec::INTEGRATION_SANDBOX_FEATURE`]).
-    integration_sandbox: Mutex<HashMap<NodeId, bool>>,
-    /// Which nodes said they hold a call from elsewhere to its manifest's
-    /// network alone
-    /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]).
-    integration_egress: Mutex<HashMap<NodeId, bool>>,
+    /// How each node said, at its last welcome, that it holds a call from
+    /// elsewhere: one word, so a read while it is welcomed again never mixes
+    /// the old with the new.
+    integration_calls_held: Mutex<HashMap<NodeId, pill_proto::integrations_exec::CallsHeld>>,
     /// Which nodes said they run a call from elsewhere's declared helper
     /// programs
     /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE`]).
     integration_exec_helpers: Mutex<HashMap<NodeId, bool>>,
     /// The tier each node said it holds a call from elsewhere's network in
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES`]):
-    /// shown, never routed on.
+    /// shown, never routed on ([`Files::calls_held`] is).
     integration_confinement_tier: Mutex<HashMap<NodeId, &'static str>>,
     /// Which nodes said they run a profile's seed files, folders, file
     /// secrets and bound arguments, a probe's cleanup and site check, an
@@ -454,8 +451,7 @@ impl Files {
             files_reveal: Mutex::new(HashMap::new()),
             oauth_capture: Mutex::new(HashMap::new()),
             integration_exec: Mutex::new(HashMap::new()),
-            integration_sandbox: Mutex::new(HashMap::new()),
-            integration_egress: Mutex::new(HashMap::new()),
+            integration_calls_held: Mutex::new(HashMap::new()),
             integration_exec_helpers: Mutex::new(HashMap::new()),
             integration_confinement_tier: Mutex::new(HashMap::new()),
             integration_profiles_v2: Mutex::new(HashMap::new()),
@@ -886,15 +882,14 @@ impl Files {
         self.write.note_features(node, if sandbox { &[] } else { features });
         let runs = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE);
         self.integration_exec.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), runs);
-        let sandboxed = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_SANDBOX_FEATURE);
-        self.integration_sandbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), sandboxed);
-        let egress = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE);
-        self.integration_egress.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), egress);
-        // Said beside egress confinement alone: a helper or a tier without it
-        // is never taken.
-        let helpers = egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE);
+        let held = pill_proto::integrations_exec::CallsHeld::said(|said| features.iter().any(|feature| feature == said));
+        self.integration_calls_held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), held);
+        // Said beside egress confinement, or a Windows container, alone: a
+        // helper or a tier without either is never taken.
+        let confines = held.egress || held.container;
+        let helpers = confines && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE);
         self.integration_exec_helpers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), helpers);
-        let tier = egress.then(|| confinement_tier(features)).flatten();
+        let tier = confines.then(|| confinement_tier(features)).flatten();
         let mut tiers = self.integration_confinement_tier.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match tier {
             Some(tier) => {
@@ -1010,8 +1005,7 @@ impl Files {
         drop_from(&self.files_reveal, node);
         drop_from(&self.oauth_capture, node);
         drop_from(&self.integration_exec, node);
-        drop_from(&self.integration_sandbox, node);
-        drop_from(&self.integration_egress, node);
+        drop_from(&self.integration_calls_held, node);
         drop_from(&self.integration_exec_helpers, node);
         drop_from(&self.integration_confinement_tier, node);
         drop_from(&self.integration_profiles_v2, node);
@@ -1077,8 +1071,7 @@ impl Files {
             || has(&self.files_reveal, node)
             || has(&self.oauth_capture, node)
             || has(&self.integration_exec, node)
-            || has(&self.integration_sandbox, node)
-            || has(&self.integration_egress, node)
+            || has(&self.integration_calls_held, node)
             || has(&self.integration_exec_helpers, node)
             || has(&self.integration_confinement_tier, node)
             || has(&self.integration_profiles_v2, node)
@@ -3646,7 +3639,17 @@ impl Files {
     /// ([`pill_proto::integrations_exec::INTEGRATION_SANDBOX_FEATURE`]):
     /// what Wave B's screens gate a member's `proxy_allowed` on.
     pub fn sandboxes_integrations(&self, node: &NodeId) -> bool {
-        self.integration_sandbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+        self.calls_held(node).sandbox
+    }
+
+    /// Whether `node` said, at its last welcome, that it lets a tool's call
+    /// from elsewhere in: any it sandboxes, and one of a tool that is
+    /// `offline` ([`crate::integrations::runs_offline`]) on Windows without
+    /// its administrator setup too, which holds that much
+    /// ([`pill_proto::integrations_exec::CallsHeld::refuses`]).
+    pub fn lets_tool_in(&self, node: &NodeId, offline: bool) -> bool {
+        let held = self.calls_held(node);
+        held.sandbox || (offline && held.refuses(false, true).is_none())
     }
 
     /// Whether `node` said, at its last welcome, that it holds a call from
@@ -3655,21 +3658,33 @@ impl Files {
     /// a call from elsewhere goes only to a node that says this and
     /// [`Self::sandboxes_integrations`] both.
     pub fn confines_integration_egress(&self, node: &NodeId) -> bool {
-        self.integration_egress.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+        self.calls_held(node).egress
+    }
+
+    /// How `node` said, at its last welcome, that it holds a call from
+    /// elsewhere: [`Self::sandboxes_integrations`],
+    /// [`Self::confines_integration_egress`], and whether in a Windows
+    /// AppContainer. What a call from elsewhere is sent by.
+    pub(crate) fn calls_held(&self, node: &NodeId) -> pill_proto::integrations_exec::CallsHeld {
+        self.integration_calls_held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or_default()
     }
 
     /// Whether `node` said, at its last welcome, that it runs a call from
     /// elsewhere's declared helper programs
     /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE`]),
-    /// beside [`Self::confines_integration_egress`].
+    /// beside [`Self::confines_integration_egress`] or in a Windows
+    /// AppContainer.
     pub fn runs_integration_exec_helpers(&self, node: &NodeId) -> bool {
         self.integration_exec_helpers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
     /// The tier `node` said, at its last welcome, that it holds a call from
-    /// elsewhere's network in (`user_netns`, `landlock_tcp`, `seatbelt`;
+    /// elsewhere's network in (`user_netns`, `landlock_tcp`, `seatbelt`,
+    /// `appcontainer`;
     /// [`pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES`]),
     /// read alone: `None` for a node that confines none, or says no tier.
+    /// `appcontainer` where [`Self::confines_integration_egress`] is false
+    /// is Windows without its administrator setup: offline calls alone.
     pub fn integration_confinement_tier(&self, node: &NodeId) -> Option<&'static str> {
         self.integration_confinement_tier.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied()
     }
@@ -3885,7 +3900,12 @@ impl Files {
         // that does not know them; and a call from elsewhere is never run
         // unconfined. Each refused as it is: a node from before is updated,
         // a system that cannot confine never is.
-        integration_gate(op, self.runs_integration_profiles_v2(node), self.sandboxes_integrations(node), self.confines_integration_egress(node), self.runs_integration_exec_helpers(node), &self.name_of(node))?;
+        let held = self.calls_held(node);
+        container_gate(op, held, &self.name_of(node))?;
+        // What a Windows container may be sent at all, it holds whole: an
+        // offline run needs no way to the network.
+        let (sandbox, egress) = (held.sandbox || held.container, held.egress || held.container);
+        integration_gate(op, self.runs_integration_profiles_v2(node), sandbox, egress, self.runs_integration_exec_helpers(node), &self.name_of(node))?;
         // An older node would drop the MCP check and pass the probe on its
         // program being found.
         if op.needs_mcp_probe_feature() && !self.probes_mcp_integrations(node) {
@@ -5809,11 +5829,30 @@ impl IntegrationCallError {
     }
 }
 
+/// Whether a node that holds a call from elsewhere in a Windows AppContainer
+/// may be sent `op`, or, truthfully, why not (`#54761` n2): one run to its
+/// end alone, and only one that reaches no network until an administrator
+/// has made its setup. Any other node, and a machine's own run, is not its
+/// to refuse ([`integration_gate`]).
+fn container_gate(op: &pill_proto::integrations_exec::IntegrationOp, held: pill_proto::integrations_exec::CallsHeld, machine: &str) -> Result<(), String> {
+    use pill_proto::integrations_exec::NotHeld;
+    if !held.container || !op.needs_sandbox_feature() {
+        return Ok(());
+    }
+    match held.refuses(op.reaches_network(), op.runs_once()) {
+        None => Ok(()),
+        Some(NotHeld::RunsOnce) => Err(format!("{machine} runs Windows, where a call from another machine or a sandbox runs once, to its end: a server or a live sign-in cannot be held there. Use this integration from a thread on {machine} itself")),
+        Some(_) => Err(format!(
+            "{machine} runs Windows without the one-time administrator setup that a call from another machine or a sandbox needs to reach the network: run `pill-node setup-windows-confinement` there as an administrator, with Pill up to date, then retry, or use this integration from a thread on {machine} itself"
+        )),
+    }
+}
+
 /// Whether a node that said `profiles_v2`, `sandbox` and `egress` may be
 /// sent `op`, or, truthfully, why not: a node from before what the op
 /// carries is told to update; one that is new enough but whose system
-/// cannot hold a call from elsewhere in its sandbox (Windows, a Linux
-/// kernel without Landlock or one that can confine its files but not its
+/// cannot hold a call from elsewhere in its sandbox (a Windows build with no
+/// verified AppContainer, a Linux kernel without Landlock or one that can confine its files but not its
 /// network) is told so, never to update, and still runs its own machine's
 /// calls. A call from elsewhere needs both `sandbox` and `egress`
 /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]):
@@ -6659,9 +6698,85 @@ mod waiting_tests {
         files.note_features(&node, &said(&[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE]), false);
         assert!(!files.runs_integration_exec_helpers(&node));
         assert_eq!(files.integration_confinement_tier(&node), None);
+        // `#54761` n2: but by Windows without its setup, which says its tier
+        // and helpers alone; what it over-said before is not taken.
+        use pill_proto::integrations_exec::{CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED};
+        let whole = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, CONTAINER, PROXIED];
+        for offline in [&[INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, CONTAINER][..], &whole[..5]] {
+            files.note_features(&node, &said(offline), false);
+            assert_eq!(files.calls_held(&node), CallsHeld { sandbox: false, egress: false, container: true }, "{offline:?}");
+            assert!(!files.sandboxes_integrations(&node) && !files.confines_integration_egress(&node) && files.runs_integration_exec_helpers(&node));
+            assert_eq!(files.integration_confinement_tier(&node), Some("appcontainer"));
+            assert_eq!((files.lets_tool_in(&node, true), files.lets_tool_in(&node, false)), (true, false), "an offline tool alone: {offline:?}");
+        }
+        files.note_features(&node, &said(&whole), false);
+        assert_eq!(files.calls_held(&node), CallsHeld { sandbox: true, egress: true, container: true });
+        assert!(files.lets_tool_in(&node, true) && files.lets_tool_in(&node, false), "set up, both");
+        files.forget_node(&node);
+        assert_eq!(files.calls_held(&node), CallsHeld::default());
+        assert!(!files.lets_tool_in(&node, true) && !files.lets_tool_in(&node, false), "one that said nothing lets none in");
         files.note_features(&node, &said(&[INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE]), false);
         files.forget_node(&node);
         assert!(!files.runs_integration_exec_helpers(&node) && files.integration_confinement_tier(&node).is_none() && !files.confines_integration_egress(&node));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `#54761` n2: a call from elsewhere that names a host is never sent to a
+    /// Windows machine without its administrator setup, one from before that
+    /// said it could included; one that names none goes, as does the
+    /// machine's own. Set up, both go; a server's check never does.
+    #[tokio::test]
+    async fn a_windows_machine_is_sent_a_call_from_elsewhere_only_as_it_holds_it() {
+        use pill_proto::integrations_exec::{
+            IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunSpec, McpProbe, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED,
+            INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE,
+            INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+        };
+        use pill_proto::wire::NodeFrame;
+        let dir = std::env::temp_dir().join(format!("pill-files-windows-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        let row: pill_proto::Node = serde_json::from_value(serde_json::json!({ "id": node, "name": "studio", "public_key": "", "rev": pill_proto::Revision::ZERO, "created_rev": pill_proto::Revision::ZERO })).unwrap();
+        keys.mirror(&[row], &[]);
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), Arc::new(keys));
+        let (line, mut sent) = outbox.line();
+        files.note_agent_managed(&node, None);
+        outbox.put(&node, 1, line);
+        let run = IntegrationRunSpec { integration_id: "example".into(), profile: "work".into(), program: "example".into(), proxied: true, ..IntegrationRunSpec::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let hosted = IntegrationRunSpec { allowed_hosts: vec!["api.example.com".into()], ..run.clone() };
+        let helped = IntegrationRunSpec { exec_helpers: vec!["node".into()], ..run.clone() };
+        let own = IntegrationRunSpec { proxied: false, ..hosted.clone() };
+        let server = IntegrationOp::Probe { run: run.clone(), timeout_ms: 5_000, cleanup_args: Vec::new(), http: None, mcp: Some(McpProbe { tool: None }), expect_json: Default::default() };
+        // Only the setup's word tells the last from the one before it.
+        for (said, whole) in [(vec![HELPERS, CONTAINER], false), (vec![SANDBOX, EGRESS, HELPERS, CONTAINER], false), (vec![SANDBOX, EGRESS, HELPERS, CONTAINER, PROXIED], true)] {
+            let features: Vec<String> = said.iter().chain(&[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_MCP_PROBE_FEATURE]).map(|f| (*f).to_owned()).collect();
+            files.note_features(&node, &features, false);
+            let mut refused = vec![(server.clone(), "runs once, to its end")];
+            let mut goes = vec![exec(run.clone()), exec(helped.clone()), exec(own.clone())];
+            if whole {
+                goes.push(exec(hosted.clone()));
+            } else {
+                refused.push((exec(hosted.clone()), "one-time administrator setup"));
+            }
+            for (op, why) in refused {
+                let said_why = files.integration(&node, op, Duration::from_secs(5)).await.expect_err("never sent");
+                assert!(said_why.contains(why) && said_why.contains("studio"), "{said:?}: {said_why}");
+                assert!(sent.try_recv().is_err(), "nothing went to the machine: {said:?}");
+            }
+            for op in goes {
+                let asked = files.integration(&node, op, Duration::from_secs(5));
+                let answer = async {
+                    let HubFrame::Integration(order) = next_order(&mut sent).await else { panic!("not an integration order") };
+                    files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::Refused { reason: "heard".into() } }));
+                };
+                let (got, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(asked, answer) }).await.expect("answered");
+                assert!(matches!(got, Ok(IntegrationResult::Refused { .. })), "{said:?}: {got:?}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8188,6 +8303,7 @@ mod integration_gate_tests {
         assert_eq!(said(&[INTEGRATION_EGRESS_USER_NETNS_FEATURE]), Some("user_netns"));
         assert_eq!(said(&[INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE]), Some("landlock_tcp"));
         assert_eq!(said(&[INTEGRATION_EGRESS_SEATBELT_FEATURE]), Some("seatbelt"));
+        assert_eq!(said(&[pill_proto::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_FEATURE]), Some("appcontainer"));
         assert_eq!(said(&[]), None);
         assert_eq!(said(&[INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE]), None, "two tiers is never taken on trust");
     }

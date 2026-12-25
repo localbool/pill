@@ -120,12 +120,13 @@ export function othersGate(hosts: readonly string[], sandboxes: (node: string) =
 
 /**
  * Whether a call from elsewhere lets it in on one machine that keeps it, as the hub decides it: a machine that is gone
- * (no longer listed, once the machines have come) never does; a tool waits on that machine's sandbox (Ruling 42); an
- * MCP server is reached through Pill's bridge and does not, as a plugin's does not (`pluginLetsIn`).
+ * (no longer listed, once the machines have come) never does; a tool waits on that machine's sandbox (Ruling 42),
+ * which may hold an offline tool alone; an MCP server is reached through Pill's bridge and does not, as a plugin's does
+ * not (`pluginLetsIn`).
  */
-export function entryLetsIn(e: Pick<Entry, "raw">, node: string, machines: readonly Pick<Machine, "id">[], loaded: boolean, sandboxes: (node: string) => boolean | undefined): boolean {
+export function entryLetsIn(e: Pick<Entry, "raw">, node: string, machines: readonly Pick<Machine, "id">[], loaded: boolean, sandboxes: (node: string, offline: boolean) => boolean | undefined): boolean {
   if (loaded && !machines.some((m) => m.id === node)) return false;
-  return e.raw?.runtime?.mode === "stdio_mcp" || sandboxes(node) === true;
+  return e.raw?.runtime?.mode === "stdio_mcp" || sandboxes(node, e.raw?.runtime?.offline === true) === true;
 }
 
 /** Who may use an entry that only threads on its own machine use, in one sentence. */

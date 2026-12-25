@@ -92,6 +92,15 @@ test("Ruling 42: the switch is drawn only where every machine that keeps it hold
   assert.equal(D.entryLetsIn(cli, "n1", ms, true, () => true), true);
   assert.equal(D.entryLetsIn(mcp, "n1", ms, true, () => false), true, "an MCP server is reached through the bridge");
   assert.equal(D.entryLetsIn(mcp, "gone", ms, true, () => true), false, "a machine that is gone never lets in");
+  // `#62133` P2-1: Windows before its administrator setup holds an offline tool alone: the gate asks for that tool's word.
+  const held = (word) => (_node, offline) => word === "all" || (word === "offline" && offline);
+  const pandoc = { raw: { runtime: { mode: "cli", offline: true } } };
+  assert.equal(D.entryLetsIn(pandoc, "n1", ms, true, held("offline")), true, "an offline tool");
+  assert.equal(D.entryLetsIn(cli, "n1", ms, true, held("offline")), false, "a networked one, or one an older hub says nothing of");
+  assert.equal(D.entryLetsIn(pandoc, "n1", ms, true, held("none")), false);
+  assert.equal(D.entryLetsIn(pandoc, "gone", ms, true, held("all")), false);
+  assert.equal(G.pluginLetsIn({ runs: { mode: "cli", offline: true } }, "n1", ms, true, held("offline")), true, "a plugin alike");
+  assert.equal(G.pluginLetsIn({ runs: { mode: "cli" } }, "n1", ms, true, held("offline")), false);
   assert.equal(D.entryLetsIn(mcp, "unheard", ms, false, () => undefined), true, "before the machines have come, never said gone");
   // Where the gate is shut the switch is drawn off and disabled (one already on can still be turned off), with the
   // honest sentence under it, muted.
@@ -1126,6 +1135,15 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
     "../../sync": `const read = async () => ({}); const send = (n, a) => ({ answer: Promise.resolve({ ok: true, output: ${JSON.stringify(checked)} }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });`,
     "../areaPage": "const shared = (f) => f;",
   });
+  // A machine's offline word, and a tool's; a hub from before says neither: its one word holds for both.
+  const w0 = API.readCatalogAnswer({
+    entries: [{ id: "pandoc", manifest_id: "dev.pill.pandoc", name: "Pandoc", runtime: { mode: "cli", offline: true } }, { id: "github", manifest_id: "dev.pill.github", name: "GitHub", runtime: { mode: "cli", offline: false } }],
+    plugins: [{ id: "x.y", name: "Y", state: "ok", execution: { mode: "cli", offline: true } }],
+    node_capabilities: { win: { sandboxes_integrations: false, sandboxes_offline_integrations: true }, old: { sandboxes_integrations: true }, none: {} },
+  });
+  assert.deepEqual(w0.manifests.map((m) => m.runtime.offline), [true, undefined]);
+  assert.equal(w0.plugins[0].runs.offline, true);
+  assert.deepEqual(["win", "old", "none"].map((n) => [w0.capabilities[n].sandboxes_integrations, w0.capabilities[n].sandboxes_offline_integrations]), [[false, true], [true, true], [false, false]]);
   // A hub with plugin commands always says `plugins`, so `[]` lists none rather than "not on this hub".
   const none = API.readCatalogAnswer({ entries: [], plugins: [], node_capabilities: {} });
   assert.deepEqual([none.plugins, none.listsPlugins], [[], true]);

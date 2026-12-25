@@ -14,11 +14,16 @@
 //
 //   CHROME=… node test/integrations-proxy-default-shots.mjs [folder]
 //
+// SHOTS_ONLY=windows takes instead a Windows machine before its administrator setup, which holds offline calls alone
+// (`offline`; #62133 P2-1): Pandoc's page and hledger's setup sheet with the switch, Typst's page and Tectonic's setup
+// sheet (each names hosts) with today's sentence. The demo's machine is renamed and its word given; which tool is
+// offline is the hub's own.
+//
 // Seeded as a member makes it, through the hub's own commands (as integrations-wave-b-shots.mjs seeds it): Resend and
 // GitLab are kept on a second machine of the member's, and a thread on the Studio asks for each ("show me integrations
 // resend", demo/run.mjs), so the requests are the hub's own; then their owner turns other machines off. The
 // machine's word on its sandbox is given to the page in the hub's `integration.catalog` answer, as the pass asks
-// (`sessionStorage.__pdGate`: open, cannot), as custom-plugin-runs-shots.mjs gives it.
+// (`sessionStorage.__pdGate`: open, cannot, offline), as custom-plugin-runs-shots.mjs gives it.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -66,7 +71,7 @@ const GATE = (nodes) => `(() => {
           if (!d || d.op !== "reply" || !reqs.has(d.req)) return;
           reqs.delete(d.req);
           const v = d.value && typeof d.value === "object" ? d.value : null;
-          if (v) for (const node of nodes) v.node_capabilities = { ...(v.node_capabilities || {}), [node]: { ...((v.node_capabilities || {})[node] || {}), sandboxes_integrations: gate() === "open", online: true } };
+          if (v) for (const node of nodes) v.node_capabilities = { ...(v.node_capabilities || {}), [node]: { ...((v.node_capabilities || {})[node] || {}), sandboxes_integrations: gate() === "open", sandboxes_offline_integrations: gate() !== "cannot", ...(gate() === "offline" ? { os: "windows" } : {}), online: true } };
         } catch {}
       });
     }
@@ -273,6 +278,27 @@ async function walk(app, tag, mode, w) {
   await app.run(`sessionStorage.setItem('__pdGate', 'open')`);
 }
 
+/** A Windows machine before its administrator setup: the switch for a tool that reaches no network, no other. */
+async function walkWindows(app, tag, mode, w) {
+  await reload(app, mode, "offline");
+  await runsOn(app, "pandoc");
+  await shot(app, "windows-detail-pandoc-switch", `${switchOn} && ${caption}.startsWith('Agents on other machines')`, tag);
+  await runsOn(app, "typst");
+  await shot(app, "windows-detail-typst-cannot", `${caption}.includes('cannot hold calls from other machines')`, tag);
+  const text = `[...document.querySelectorAll('.u-sheet .um-int-say')].find((p) => /cannot hold calls from other machines/.test(p.textContent))`;
+  const toggle = `[...document.querySelectorAll('.u-sheet .u-toggle')].find((t) => /Other machines and sandboxes/.test(t.textContent))`;
+  for (const [id, name, want, not] of [["hledger", "windows-setup-hledger-switch", toggle, text], ["tectonic", "windows-setup-tectonic-cannot", text, toggle]]) {
+    await settings(app, "integrations", id);
+    await app.until(`!!document.querySelector('.us-page #us-t')?.textContent`, 12_000).catch(() => {});
+    await app.run(`__pill.integrations.openSetup({ integration: ${J(id)}, remote: true, node: ${J(w.studio?.id)} })`);
+    await app.until(`!!${want}`, 12_000).catch(() => {});
+    await app.run(`${want}?.scrollIntoView({ block: 'center' })`);
+    await shot(app, name, `!!${want} && !${not}`, tag);
+    await closeSheets(app);
+  }
+}
+
+const WINDOWS = process.env.SHOTS_ONLY === "windows";
 const VIEWS = [
   ["desktop", 1440, 900, false],
   ["tablet", 834, 1194, true],
@@ -283,7 +309,10 @@ for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, plugins: true, ...(process.env.SHOTS_DIST ? { dist: process.env.SHOTS_DIST } : {}) });
   try {
     const w = seed(app);
-    w.asks = { resend: await requestFromElsewhere(app, w, "resend"), gitlab: await requestFromElsewhere(app, w, "gitlab") };
+    if (WINDOWS) {
+      console.log(`seed: rename: ${said(cmd(app.hub, "node.rename", { node: w.studio?.id, name: "Office PC" }))}`);
+      for (const id of ["pandoc", "typst"]) console.log(`seed: ${id}: ${said(cmd(app.hub, "integration.connect", { integration_id: id, default_node: w.studio?.id }))}`);
+    } else w.asks = { resend: await requestFromElsewhere(app, w, "resend"), gitlab: await requestFromElsewhere(app, w, "gitlab") };
     console.log(`seed: on ${w.studio?.name} (${w.studio?.id}), connections ${J(w.conn)}, legacy ${w.legacy}`);
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB({ here: w.studio?.id }) });
     // The Studio and the machine Resend and GitLab are kept on both say their sandbox holds a call from elsewhere.
@@ -291,7 +320,7 @@ for (const [view, width, height, finger] of VIEWS) {
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     for (const mode of ["ink", "paper"]) {
       const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;
-      await walk(app, tag, mode, w).catch((e) => missed.push(`${tag}: ${String(e.message ?? e).slice(0, 300)}`));
+      await (WINDOWS ? walkWindows : walk)(app, tag, mode, w).catch((e) => missed.push(`${tag}: ${String(e.message ?? e).slice(0, 300)}`));
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);

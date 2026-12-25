@@ -184,6 +184,11 @@ export interface RawManifest {
     capability_tiers?: Level[];
     per_machine?: boolean;
     proxy_allowed?: boolean;
+    /**
+     * No call of it reaches the network, as the hub judges it: a machine that holds offline calls alone lets it in. Left
+     * out by a hub from before it said so, and by the bundled roster.
+     */
+    offline?: boolean;
     /** A call from another machine or a sandbox runs at most at this level, whatever the grant (GitLab: read-only). */
     proxy_max_tier?: Level;
   };
@@ -431,6 +436,8 @@ export interface PluginRuns {
   local_host_only: boolean;
   /** The hosts a run from another machine may reach (`permissions.network`). */
   network_hosts: string[];
+  /** No call of it reaches the network, as the hub judges it (a built-in's `runtime.offline`). */
+  offline?: boolean;
   install?: { strategy: string; version?: string; package?: string; downloads: { platform: string; url: string; sha256?: string }[]; constraints: string[] };
   triggers: { id: string; name: string; kind: string; args: string[]; every_secs?: number }[];
   /** Its sign-in, check, sign-out, vault and extension steps: held to none of the blocklists agents are. */

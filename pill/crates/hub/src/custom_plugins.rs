@@ -876,6 +876,8 @@ pub fn plugin_row(plugin: &StoredCustomPlugin, entry: &Entry, owner: bool) -> Va
     if owner {
         row["manifest_sha256"] = json!(plugin.manifest_sha256);
         row["execution"] = serde_json::to_value(execution_of(manifest)).unwrap_or(Value::Null);
+        // As a built-in's `runtime.offline` (`catalog_entry`).
+        row["execution"]["offline"] = json!(crate::integrations::runs_offline(manifest));
     } else if let Some(fields) = row.as_object_mut() {
         fields.remove("file");
     }
@@ -1340,6 +1342,7 @@ mod tests {
         assert_eq!(owners["manifest_sha256"], json!(sha256_of(&text)));
         assert_eq!(owners["execution"]["install"]["strategy"], "github_release");
         assert_eq!(owners["execution"]["proxy_allowed"], true);
+        assert_eq!(owners["execution"]["offline"], json!(crate::integrations::runs_offline(&entry.manifest)));
         let others = plugin_row(&plugin, &entry, false);
         assert!(others.get("execution").is_none() && others.get("manifest_sha256").is_none() && others.get("file").is_none());
         assert!(owners.get("icon_svg").is_none() && others.get("icon_svg").is_none(), "no icon kept, none said");

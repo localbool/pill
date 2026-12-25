@@ -6994,8 +6994,9 @@ pub fn can_confine() -> bool {
 /// matrix passed on ([`crate::integration_egress::offline_capability`]): a
 /// call that names no host runs in an AppContainer of its own
 /// ([`bounded_confined`]). A call that names a host needs the proxied tier
-/// (W1), never held in this build: refused. Elsewhere on Windows, neither
-/// `integration_sandbox` nor `integration_egress_confinement` is said.
+/// (W1) and its administrator setup besides: refused without it, and
+/// neither `integration_sandbox` nor `integration_egress_confinement` is
+/// said ([`crate::integration_egress::Holds::features`]).
 #[cfg(windows)]
 pub fn can_confine() -> bool {
     crate::integration_egress::net().is_some()
@@ -7006,12 +7007,13 @@ pub fn can_confine() -> bool {
     false
 }
 
-/// How this machine holds a call from elsewhere's network, where it can
-/// hold one at all ([`can_confine`]): the tier it says in its hello.
-pub(crate) fn confinement() -> Option<crate::integration_egress::Net> {
+/// How this machine holds a call from elsewhere, for the node whose data
+/// folder is `data`, where it can hold one at all ([`can_confine`]): what it
+/// says in its hello. Blocks.
+pub(crate) fn confinement(data: &Path) -> Option<crate::integration_egress::Holds> {
     // `net()` asked once: on Linux it is `can_confine` itself, on macOS
-    // its `sandbox-exec` check is the same, elsewhere it is none.
-    crate::integration_egress::net()
+    // its `sandbox-exec` check is the same.
+    crate::integration_egress::holds(data)
 }
 
 #[cfg(target_os = "macos")]

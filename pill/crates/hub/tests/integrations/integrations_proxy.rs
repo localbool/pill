@@ -24,7 +24,7 @@ use common::*;
 use pill_hub::integrations::{catalog_id, hosting_node, is_hidden_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, TOOLS};
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
-    INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
+    INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
     INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
@@ -873,6 +873,55 @@ async fn a_machine_that_cannot_hold_a_call_in_the_oss_sandbox_is_never_sent_one(
     w.connect("github", &studio, Some(("Work", "work")), "standard");
     let said = w.refused(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"] })).await;
     assert!(said.contains("from before integrations' network egress confinement: update this machine's pill.dev, then retry"), "{said}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
+}
+
+/// `#62133` P2-1: a Windows machine without its administrator setup holds a
+/// tool that reaches no network for threads elsewhere, and no other. It and
+/// each tool are said so in the catalog, the owner is asked to turn the
+/// first back on and never the second (it would open nothing), and turned
+/// on, the first runs there and the second is refused in words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_windows_machine_before_its_setup_lets_in_a_tool_that_reaches_no_network_alone() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE];
+    let mut w = World::open_with("integrations-proxy-windows-offline", &features, Runs::Laptop, |hub, plugins, _| {
+        with_shipped(plugins, "pandoc");
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    let catalog = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
+    let caps = &catalog["node_capabilities"][&studio];
+    assert_eq!((&caps["sandboxes_integrations"], &caps["sandboxes_offline_integrations"], &caps["confinement_tier"]), (&json!(false), &json!(true), &json!("appcontainer")), "{caps}");
+    let offline = |id: &str| catalog["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("{id} listed"))["runtime"]["offline"].clone();
+    assert_eq!((offline("pandoc"), offline("docker")), (json!(true), json!(false)));
+
+    let pandoc = w.client.created("integration.connect", json!({ "integration_id": "pandoc", "default_node": studio }));
+    let docker = w.client.created("integration.connect", json!({ "integration_id": "docker", "default_node": studio }));
+    for (id, connection) in [("pandoc", &pandoc), ("docker", &docker)] {
+        w.grant(id, "standard");
+        w.client.done("integration.update", json!({ "connection": connection, "proxy_allowed": false }));
+    }
+    let asked = w.answered(EXEC_TOOL, json!({ "integration": "pandoc", "args": ["--version"] })).await;
+    assert_eq!(asked["asked"].as_bool(), Some(true), "turned back on, it runs there: {asked}");
+    let again = w.answered("integration_request_access", json!({ "integration": "pandoc", "reason": "Convert the report" })).await;
+    assert_eq!((again["asked"].as_bool(), &again["ask"]), (Some(true), &asked["ask"]), "{again}");
+    for (tool, args) in [(EXEC_TOOL, json!({ "integration": "docker", "args": ["ps"] })), ("integration_request_access", json!({ "integration": "docker", "reason": "List the containers" }))] {
+        let refused = w.refused(tool, args).await;
+        assert!(refused.contains("Docker runs only on the"), "{tool}: never asked for: {refused}");
+    }
+
+    for connection in [&pandoc, &docker] {
+        w.client.done("integration.update", json!({ "connection": connection, "proxy_allowed": true }));
+    }
+    let call = w.call(EXEC_TOOL, json!({ "integration": "pandoc", "args": ["--version"] })).await;
+    let order = w.studio_runs_for(&call, "pandoc 3\n").await;
+    let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+    assert!(run.proxied && !run.reaches_network(), "held there, offline: {run:?}");
+    assert_eq!(w.result(&call).await.error, None);
+    let refused = w.refused(EXEC_TOOL, json!({ "integration": "docker", "args": ["ps"] })).await;
+    assert!(refused.contains("one-time administrator setup"), "{refused}");
     assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
 }
 
@@ -1849,7 +1898,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     let ids: Vec<&str> = catalog["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["aws", "better-stack", "contabo", "docker", "github", "gitlab", "stripe-link", "your-browser"], "sorted by id");
     let caps = &catalog["node_capabilities"];
-    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "egress_confinement": true, "exec_helpers": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "os": caps[&studio]["os"], "online": true }));
+    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "os": caps[&studio]["os"], "online": true }));
     assert_eq!(catalog["plugins"], json!([]), "always said, so a screen knows this hub lists plugins");
     assert_eq!(caps[&w.laptop_id]["egress_confinement"].as_bool(), Some(false));
     assert_eq!((caps[&w.laptop_id]["sandboxes_integrations"].as_bool(), caps[&w.laptop_id]["profiles_v2"].as_bool()), (Some(false), Some(false)));

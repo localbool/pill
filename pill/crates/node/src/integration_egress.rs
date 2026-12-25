@@ -151,6 +151,75 @@ impl Net {
     }
 }
 
+/// What this machine holds of a call from elsewhere, as its hello says it
+/// ([`holds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Holds {
+    /// How the OS holds its network.
+    pub(crate) net: Net,
+    /// Whether a run may reach the hosts it names: always, but on Windows,
+    /// where that takes the proxied tier's (W1) one-time administrator
+    /// setup; without it an offline run alone is held (W0).
+    pub(crate) hosts: bool,
+}
+
+impl Holds {
+    /// The features the hello says of it. Windows without its setup says its
+    /// tier and helper programs alone, never the sandbox or egress
+    /// confinement (`#54761` n2): the hub sends it only what reaches no
+    /// network, and one from before knows neither word and sends it nothing.
+    pub(crate) fn features(self) -> Vec<&'static str> {
+        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        let mut said = Vec::new();
+        if self.hosts {
+            said.extend([INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]);
+        }
+        said.extend([INTEGRATION_EXEC_HELPERS_FEATURE, self.net.feature()]);
+        if self.hosts && self.net == Net::AppContainer {
+            said.push(INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE);
+        }
+        said
+    }
+}
+
+/// What this machine holds of a call from elsewhere now, for the node whose
+/// data folder is `data`: none where it can hold none ([`net`]). On Windows
+/// the setup is read whole, as before each run ([`proxied_capability`]).
+/// Blocks.
+pub(crate) fn holds(data: &Path) -> Option<Holds> {
+    net().map(|net| Holds { net, hosts: net != Net::AppContainer || proxied_capability(data).is_available() })
+}
+
+/// What this machine holds whatever its setup, with nothing slow read: on
+/// Windows the offline tier alone (its build's number says it).
+pub(crate) fn holds_unread() -> Option<Holds> {
+    net().map(|net| Holds { net, hosts: net != Net::AppContainer })
+}
+
+/// What `read` finds within `limit`, else `unread`: a hello is not kept
+/// waiting for a setup that does not answer. [`holds_otherwise`] finds what
+/// it is later.
+pub(crate) async fn holds_within(limit: Duration, read: impl Future<Output = Option<Holds>>, unread: impl FnOnce() -> Option<Holds>) -> Option<Holds> {
+    match tokio::time::timeout(limit, read).await {
+        Ok(holds) => holds,
+        Err(_) => unread(),
+    }
+}
+
+/// Returns once what `read` finds is no longer `said`, twice in a row: a
+/// setup that could not be read for a moment is no change.
+pub(crate) async fn holds_otherwise<F: Future<Output = Option<Holds>>>(said: Option<Holds>, every: Duration, read: impl Fn() -> F) {
+    let mut last = said;
+    loop {
+        tokio::time::sleep(every).await;
+        let now = read().await;
+        if now != said && now == last {
+            return;
+        }
+        last = now;
+    }
+}
+
 /// How this machine holds a proxied run's network, if it can: `None`, and
 /// it holds no call from elsewhere at all.
 pub(crate) fn net() -> Option<Net> {

@@ -1664,7 +1664,8 @@ pub async fn run(node: Arc<Node>) {
 const FORCED_GRACE: Duration = Duration::from_secs(10);
 
 /// One connection ([`connected`]), torn down when the watchdog says the line
-/// is wedged: its writer hears it and ends the session in order; one that
+/// is wedged, or what this node says in its hello has changed
+/// ([`says_again_when_it_holds_otherwise`]): its writer hears it and ends the session in order; one that
 /// does not within [`FORCED_GRACE`] (held in a dial, a TLS handshake, a
 /// write the kernel never takes) is dropped, its socket with it.
 async fn session_until_forced(node: &Arc<Node>) -> anyhow::Result<()> {
@@ -1674,10 +1675,12 @@ async fn session_until_forced(node: &Arc<Node>) -> anyhow::Result<()> {
     tokio::select! {
         result = &mut session => result,
         Ok(()) = forced.changed() => {
-            tracing::warn!("hub: the line is torn down, wedged; dialled again");
+            // Why, whoever asked for it has said ([`crate::watchdog`],
+            // [`says_again_when_it_holds_otherwise`]).
+            tracing::info!("hub: the line is torn down, to be dialled again");
             match tokio::time::timeout(FORCED_GRACE, &mut session).await {
                 Ok(result) => result,
-                Err(_) => Err(anyhow::anyhow!("the line was wedged: dropped and dialled again")),
+                Err(_) => Err(anyhow::anyhow!("the line did not end when told to: dropped and dialled again")),
             }
         }
     }
@@ -2180,10 +2183,11 @@ fn held_catalogs(node: &Node) -> Vec<String> {
 /// `vault_card_fill`, `vault_login_fill` and `oauth_capture` likewise, only
 /// where it has a desktop and is no cloud sandbox; `vault_sync` on any machine that is no
 /// cloud sandbox (a headless one syncs a local password file too).
-/// Where it holds a call from elsewhere (`confines`: how it holds its
-/// network), the sandbox, egress confinement, helper programs and the one
-/// tier it holds the network in.
-fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integration_egress::Net>) -> Vec<String> {
+/// Where it holds a call from elsewhere (`confines`), the sandbox, egress
+/// confinement, helper programs and the one tier it holds the network in;
+/// on Windows without its administrator setup, the last two alone
+/// ([`crate::integration_egress::Holds::features`]).
+fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integration_egress::Holds>) -> Vec<String> {
     let mut features: Vec<String> = WIRE_FEATURES.iter().map(|feature| (*feature).to_owned()).collect();
     if can_reveal && !sandbox {
         features.push(pill_proto::wire::FILES_REVEAL_FEATURE.to_owned());
@@ -2220,14 +2224,58 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
     // Only a machine that can hold a call from elsewhere in the OS's own
     // sandbox, its network included, says so (`sandbox-exec` on macOS;
     // Landlock and a namespace of its own or Landlock's TCP rules on
-    // Linux): the hub sends no other one such a call.
-    if let Some(net) = confines {
-        features.push(pill_proto::integrations_exec::INTEGRATION_SANDBOX_FEATURE.to_owned());
-        features.push(pill_proto::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE.to_owned());
-        features.push(pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE.to_owned());
-        features.push(net.feature().to_owned());
+    // Linux; an AppContainer and its administrator setup on Windows): the
+    // hub sends no other one such a call. Windows without that setup says
+    // what it does hold, an offline one, in words of its own.
+    if let Some(holds) = confines {
+        features.extend(holds.features().into_iter().map(str::to_owned));
     }
     features
+}
+
+/// How often a Windows node looks whether it still holds of a call from
+/// elsewhere what its hello said ([`says_again_when_it_holds_otherwise`]).
+const HOLDS_LOOKED_AT_EVERY: Duration = Duration::from_secs(30);
+
+/// What this node holds of a call from elsewhere now, read off the
+/// runtime's threads (on Windows, the system's filters are): one that could
+/// not be read holds none.
+async fn holds_now(node: &Arc<Node>) -> Option<crate::integration_egress::Holds> {
+    let data = node.shared.config.data.clone();
+    tokio::task::spawn_blocking(move || crate::integrations::confinement(&data)).await.unwrap_or(None)
+}
+
+/// The longest a Windows node's hello waits to read its administrator setup:
+/// well within what the hub gives a new line to say hello (10 s).
+const HOLDS_SAID_WITHIN: Duration = Duration::from_secs(3);
+
+/// What the hello says this node holds of a call from elsewhere
+/// ([`holds_now`]). On Windows the firewall is asked, which may not answer:
+/// past [`HOLDS_SAID_WITHIN`] the hello says the offline tier alone, and the
+/// line is dialled again once the setup is read whole
+/// ([`says_again_when_it_holds_otherwise`]).
+async fn holds_for_hello(node: &Arc<Node>) -> Option<crate::integration_egress::Holds> {
+    if !cfg!(windows) {
+        return holds_now(node).await;
+    }
+    crate::integration_egress::holds_within(HOLDS_SAID_WITHIN, holds_now(node), || {
+        tracing::warn!("hub: this machine's setup for integration calls from elsewhere could not be read in time: only offline ones are taken until it is");
+        crate::integration_egress::holds_unread()
+    })
+    .await
+}
+
+/// Windows: an administrator makes or takes down the setup that lets a call
+/// from elsewhere reach the network while the line is up, and features are
+/// said in the hello alone. So once this node holds other than it `said`,
+/// the line ends in order and is dialled again. Until then each run is
+/// checked here all the same, and refused where the setup is gone. A call
+/// out on the line at that moment is lost to its caller, and the routine
+/// scripts running here end with the session ([`RoutinesEnd`]).
+async fn says_again_when_it_holds_otherwise(node: Arc<Node>, said: Option<crate::integration_egress::Holds>) {
+    crate::integration_egress::holds_otherwise(said, HOLDS_LOOKED_AT_EVERY, || holds_now(&node)).await;
+    tracing::info!("hub: what this machine can hold of integration calls from elsewhere has changed: the line is dialled again to say so");
+    node.link.liveness.force_reconnect();
 }
 
 /// One connection once it is made, from the hello to the drop. `progress`
@@ -2250,13 +2298,14 @@ where
     let outcome = if session.sandbox { None } else { crate::update::take_outcome(&config.data) };
     let capabilities = if session.sandbox { crate::update::capabilities_for(true, crate::shims::shim_bin().is_some()) } else { crate::update::capabilities() };
 
+    let holds = holds_for_hello(node).await;
     let hello = NodeFrame::Hello(Hello {
         wire: WIRE_VERSION,
         min_version: Some(WIRE_MIN_VERSION),
         max_version: Some(WIRE_VERSION),
         // A sandbox server's link, or any node a sandbox provider started
         // (`PILL_SANDBOX_PROVIDER`): its desktop is no one's to show on.
-        features: hello_features(session.sandbox || node.shared.in_sandbox(), pill_files::reveal::can_reveal_on_this_host(), crate::integrations::confinement()),
+        features: hello_features(session.sandbox || node.shared.in_sandbox(), pill_files::reveal::can_reveal_on_this_host(), holds),
         node: node.shared.node.clone(),
         key: config.key.clone(),
         engine: engine::version(),
@@ -2375,6 +2424,9 @@ where
         crate::update::on_welcome(node, outcome.as_ref());
     }
     let mut tasks = SessionTasks::default();
+    if cfg!(windows) {
+        tasks.0.push(tokio::spawn(says_again_when_it_holds_otherwise(node.clone(), holds)).abort_handle());
+    }
     // However the session ends, routines' scripts end with it: nothing
     // they start runs on without a hub to hear it. A sync is taken only
     // from the session it came on, and only while that session is open.
@@ -3310,7 +3362,7 @@ where
                 return close(sink).await;
             }
             // Told the line is wedged: it ends here, and is dialled again.
-            Ok(()) = wedged.changed() => anyhow::bail!("the line was torn down: it no longer moved on"),
+            Ok(()) = wedged.changed() => anyhow::bail!("the line was torn down, to be dialled again"),
             // Last of all: a live picture, only when nothing above is ready
             // to go (a heartbeat due is as likely to go first), one at a
             // time, and everything else waiting goes before the next.
@@ -3544,6 +3596,14 @@ mod tests {
         assert!(spread > 0.25, "rolls spread out: {rolls:?}");
     }
 
+    /// A machine that holds a call from elsewhere, the hosts it names too.
+    fn whole(net: crate::integration_egress::Net) -> Option<crate::integration_egress::Holds> {
+        Some(crate::integration_egress::Holds { net, hosts: true })
+    }
+
+    /// Windows without its administrator setup: an offline call alone.
+    const OFFLINE_ALONE: Option<crate::integration_egress::Holds> = Some(crate::integration_egress::Holds { net: crate::integration_egress::Net::AppContainer, hosts: false });
+
     /// `files_reveal` is said only by a machine with a desktop, never by a
     /// cloud sandbox; every other feature always.
     #[test]
@@ -3587,7 +3647,7 @@ mod tests {
         let vault = pill_proto::vault::VAULT_CARD_FILL_FEATURE;
         assert_eq!(vault, "vault_card_fill");
         assert!(!WIRE_FEATURES.contains(&vault), "never said by every machine");
-        for confines in [None, Some(crate::integration_egress::Net::Seatbelt)] {
+        for confines in [None, whole(crate::integration_egress::Net::Seatbelt)] {
             assert!(hello_features(false, true, confines).iter().any(|f| f == vault), "a desktop: {confines:?}");
             assert!(!hello_features(false, false, confines).iter().any(|f| f == vault), "a headless server: {confines:?}");
             assert!(!hello_features(true, true, confines).iter().any(|f| f == vault), "a sandbox: {confines:?}");
@@ -3631,7 +3691,7 @@ mod tests {
         let known = pill_proto::wire::known_features();
         for sandbox in [false, true] {
             for reveal in [false, true] {
-                for confines in [None, Some(Net::UserNetns), Some(Net::LandlockTcp), Some(Net::Seatbelt)] {
+                for confines in [None, whole(Net::UserNetns), whole(Net::LandlockTcp), whole(Net::Seatbelt), whole(Net::AppContainer), OFFLINE_ALONE] {
                     for feature in hello_features(sandbox, reveal, confines) {
                         assert!(known.contains(&feature.as_str()), "{feature} is said ({sandbox} {reveal} {confines:?}) but the hub drops it: add it to WIRE_FEATURES or HOST_FEATURES");
                     }
@@ -3647,12 +3707,14 @@ mod tests {
         let sandboxing = pill_proto::integrations_exec::INTEGRATION_SANDBOX_FEATURE.to_owned();
         assert!(!WIRE_FEATURES.contains(&sandboxing.as_str()), "never said by every machine");
         use crate::integration_egress::Net;
-        let seatbelt = Some(Net::Seatbelt);
+        let seatbelt = whole(Net::Seatbelt);
         assert!(!hello_features(false, true, None).contains(&sandboxing));
         assert!(hello_features(false, true, seatbelt).contains(&sandboxing));
-        assert!(hello_features(true, false, Some(Net::UserNetns)).contains(&sandboxing));
-        assert_eq!(hello_features(false, false, crate::integrations::confinement()).contains(&sandboxing), crate::integrations::can_confine(), "said as this machine can");
-        assert_eq!(crate::integrations::confinement().is_some(), crate::integrations::can_confine());
+        assert!(hello_features(true, false, whole(Net::UserNetns)).contains(&sandboxing));
+        // No setup is made for this folder: on Windows, an offline call alone.
+        let here = crate::integrations::confinement(std::path::Path::new("/no-such-node-data"));
+        assert_eq!(hello_features(false, false, here).contains(&sandboxing), crate::integrations::can_confine() && !cfg!(windows), "said as this machine can");
+        assert_eq!(here.is_some(), crate::integrations::can_confine());
         // `#17089`: egress confinement is said with the sandbox, never alone
         // and never by every machine; `#18273`: so are helper programs and
         // the one tier it holds the network in.
@@ -3660,21 +3722,50 @@ mod tests {
         let helpers = pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE.to_owned();
         assert!(!WIRE_FEATURES.contains(&egress.as_str()) && !WIRE_FEATURES.contains(&helpers.as_str()));
         let tiers: Vec<String> = pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.iter().map(|(feature, _)| (*feature).to_owned()).collect();
-        for (sandbox, reveal, confines) in [(false, false, None), (false, true, seatbelt), (true, false, Some(Net::LandlockTcp)), (true, true, None), (false, false, Some(Net::UserNetns))] {
+        for (sandbox, reveal, confines) in [(false, false, None), (false, true, seatbelt), (true, false, whole(Net::LandlockTcp)), (true, true, None), (false, false, whole(Net::UserNetns)), (false, true, whole(Net::AppContainer))] {
             let said = hello_features(sandbox, reveal, confines);
             let on = confines.is_some();
             assert_eq!((said.contains(&sandboxing), said.contains(&egress), said.contains(&helpers)), (on, on, on), "{sandbox} {reveal} {confines:?}");
             let tier: Vec<&String> = tiers.iter().filter(|tier| said.contains(tier)).collect();
-            assert_eq!(tier, confines.map(|net| net.feature().to_owned()).iter().collect::<Vec<_>>(), "the one tier it holds, or none: {confines:?}");
+            assert_eq!(tier, confines.map(|holds| holds.net.feature().to_owned()).iter().collect::<Vec<_>>(), "the one tier it holds, or none: {confines:?}");
         }
-        assert!(hello_features(false, false, Some(Net::UserNetns)).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_USER_NETNS_FEATURE.to_owned()));
-        assert!(hello_features(false, false, Some(Net::LandlockTcp)).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE.to_owned()));
+        assert!(hello_features(false, false, whole(Net::UserNetns)).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_USER_NETNS_FEATURE.to_owned()));
+        assert!(hello_features(false, false, whole(Net::LandlockTcp)).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE.to_owned()));
         assert!(hello_features(false, false, seatbelt).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE.to_owned()));
         // A3b-2 Review 2 P2-1: what a profile adds to a run is said by
         // every machine, one that cannot confine included.
         let profiles = pill_proto::integrations_exec::INTEGRATION_PROFILES_V2_FEATURE.to_owned();
         for (sandbox, reveal, confines) in [(false, false, None), (false, true, seatbelt), (true, false, None)] {
             assert!(hello_features(sandbox, reveal, confines).contains(&profiles), "{sandbox} {reveal} {confines:?}");
+        }
+    }
+
+    /// `#54761` n2: Windows says the sandbox and egress confinement only once
+    /// its administrator setup is whole, with the word that it is; before, its
+    /// tier and helper programs alone. The hub reads each as it is meant, and
+    /// no other system says Windows' words.
+    #[test]
+    fn windows_says_egress_confinement_only_with_its_setup_whole() {
+        use crate::integration_egress::Net;
+        use pill_proto::integrations_exec::{
+            CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS,
+            INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+        };
+        let said = |confines| {
+            let without = hello_features(false, true, None);
+            hello_features(false, true, confines).into_iter().filter(|feature| !without.contains(feature)).collect::<Vec<_>>()
+        };
+        let read = |confines| {
+            let said = said(confines);
+            CallsHeld::said(|feature| said.iter().any(|f| f == feature))
+        };
+        assert_eq!(said(OFFLINE_ALONE), [HELPERS, CONTAINER]);
+        assert_eq!(read(OFFLINE_ALONE), CallsHeld { sandbox: false, egress: false, container: true });
+        assert_eq!(said(whole(Net::AppContainer)), [SANDBOX, EGRESS, HELPERS, CONTAINER, PROXIED]);
+        assert_eq!(read(whole(Net::AppContainer)), CallsHeld { sandbox: true, egress: true, container: true });
+        for net in [Net::Seatbelt, Net::UserNetns, Net::LandlockTcp] {
+            assert_eq!(said(whole(net)), [SANDBOX, EGRESS, HELPERS, net.feature()], "as before");
+            assert_eq!(read(whole(net)), CallsHeld { sandbox: true, egress: true, container: false });
         }
     }
 

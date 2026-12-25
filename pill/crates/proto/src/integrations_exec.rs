@@ -55,7 +55,9 @@ pub const INTEGRATION_EXEC_FEATURE: &str = "integration_exec";
 /// sandbox (Seatbelt, Landlock). A node says it only where it can confine
 /// ([`crate::wire::HOST_FEATURES`]); one without it is never sent a call
 /// from elsewhere ([`IntegrationOp::needs_sandbox_feature`]), and the hub
-/// says that machine's system cannot hold one, never to update it.
+/// says that machine's system cannot hold one, never to update it. A Windows
+/// node that holds offline calls alone does not say it
+/// ([`INTEGRATION_EGRESS_APPCONTAINER_FEATURE`]).
 pub const INTEGRATION_SANDBOX_FEATURE: &str = "integration_sandbox";
 
 /// The feature that says a node holds a call from elsewhere to the network
@@ -76,7 +78,8 @@ pub const INTEGRATION_EGRESS_CONFINEMENT_FEATURE: &str = "integration_egress_con
 /// `runtime.exec_helpers`: a Node-based CLI runs `node`), each checked
 /// again ([`exec_helper_check`]) and found on its own `PATH` as its program
 /// is, and nothing else. Said only beside
-/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`] ([`crate::wire::HOST_FEATURES`]);
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`] or
+/// [`INTEGRATION_EGRESS_APPCONTAINER_FEATURE`] ([`crate::wire::HOST_FEATURES`]);
 /// a call from elsewhere that names helpers goes only to a node that says
 /// it, and one that does not runs a pill.dev from before it: the hub says to
 /// update it, never sends it the call (its exec allowlist would refuse the
@@ -84,9 +87,10 @@ pub const INTEGRATION_EGRESS_CONFINEMENT_FEATURE: &str = "integration_egress_con
 pub const INTEGRATION_EXEC_HELPERS_FEATURE: &str = "integration_exec_helpers";
 
 /// The confinement tier a node holds a call from elsewhere's network in,
-/// one of these three said beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
+/// one of these four, said beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
 /// ([`crate::wire::HOST_FEATURES`]): read by the hub alone, to show which
-/// it is (`#17876` N5); it never changes where a call goes.
+/// it is (`#17876` N5). The first three never change where a call goes;
+/// Windows' does ([`INTEGRATION_EGRESS_APPCONTAINER_FEATURE`]).
 ///
 /// Linux, a user and network namespace of the run's own (no address but
 /// its own loopback).
@@ -97,16 +101,99 @@ pub const INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE: &str = "integration_egress_la
 /// macOS: Seatbelt denies every connection but the proxy's on `localhost`.
 pub const INTEGRATION_EGRESS_SEATBELT_FEATURE: &str = "integration_egress_seatbelt";
 
-/// Windows: an AppContainer with no network capability (Phase 3A,
-/// `pill_platform::appcontainer`). Reserved: no node says it yet (its tiers
-/// stay closed until their live bypass tests pass), so it is in neither
-/// [`INTEGRATION_EGRESS_TIER_FEATURES`] nor the host features; a hub that
-/// does not know it shows no tier, as for any unknown one.
+/// Windows: an AppContainer of the run's own (`pill_platform::appcontainer`).
+/// Unlike the other tiers it changes where a call goes ([`CallsHeld`]): it
+/// holds one run to its end, never a stream, a server or a live sign-in;
+/// and said without [`INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`] it
+/// holds only a run that reaches no network (W0: no administrator setup). A
+/// node in that state says neither [`INTEGRATION_SANDBOX_FEATURE`] nor
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`], so a hub from before this
+/// one, which drops this feature as unknown, sends it no call from
+/// elsewhere at all.
 pub const INTEGRATION_EGRESS_APPCONTAINER_FEATURE: &str = "integration_egress_appcontainer";
+/// Windows: the one-time administrator setup is whole (W1), so a run in its
+/// AppContainer reaches the hosts its manifest names, through the node's
+/// broker, and nothing else. Said beside
+/// [`INTEGRATION_EGRESS_APPCONTAINER_FEATURE`],
+/// [`INTEGRATION_SANDBOX_FEATURE`] and
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]. A Windows node from before it
+/// said those three with no setup made: without this one they are never
+/// taken as egress confinement ([`CallsHeld::said`]).
+pub const INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE: &str = "integration_egress_appcontainer_proxied";
 
 /// The confinement tiers, each with its short name (`user_netns`), as a
 /// node says them.
-pub const INTEGRATION_EGRESS_TIER_FEATURES: [(&str, &str); 3] = [(INTEGRATION_EGRESS_USER_NETNS_FEATURE, "user_netns"), (INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE, "landlock_tcp"), (INTEGRATION_EGRESS_SEATBELT_FEATURE, "seatbelt")];
+pub const INTEGRATION_EGRESS_TIER_FEATURES: [(&str, &str); 4] = [
+    (INTEGRATION_EGRESS_USER_NETNS_FEATURE, "user_netns"),
+    (INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE, "landlock_tcp"),
+    (INTEGRATION_EGRESS_SEATBELT_FEATURE, "seatbelt"),
+    (INTEGRATION_EGRESS_APPCONTAINER_FEATURE, "appcontainer"),
+];
+
+/// How a node holds a call from elsewhere, as its features say it: the one
+/// reading of them. An order and a routine's trigger are sent by the whole
+/// of it ([`CallsHeld::refuses`]); the bridge to an MCP server a node hosts
+/// reads [`CallsHeld::container`] alone, so a macOS or Linux node that says
+/// no sandbox or egress confinement is not refused there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallsHeld {
+    /// In the OS's own sandbox, whatever its manifest names
+    /// ([`INTEGRATION_SANDBOX_FEATURE`]).
+    pub sandbox: bool,
+    /// To its manifest's network alone
+    /// ([`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]).
+    pub egress: bool,
+    /// In a Windows AppContainer
+    /// ([`INTEGRATION_EGRESS_APPCONTAINER_FEATURE`]): one run to its end,
+    /// and without `egress` only one that reaches no network.
+    pub container: bool,
+}
+
+/// Why a node may not be sent a call from elsewhere ([`CallsHeld::refuses`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotHeld {
+    /// Its system has no sandbox to hold one in.
+    NoSandbox,
+    /// Its Pill is from before a call's network was held.
+    NoEgress,
+    /// Windows without its administrator setup: offline runs alone.
+    NeedsSetup,
+    /// Windows holds one run to its end alone.
+    RunsOnce,
+}
+
+impl CallsHeld {
+    /// As a node's features `says` them. An AppContainer without the word
+    /// that its setup is whole is an offline one, whatever else is said
+    /// beside it (fail closed).
+    pub fn said(says: impl Fn(&str) -> bool) -> CallsHeld {
+        let proxied = says(INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE);
+        let container = proxied || says(INTEGRATION_EGRESS_APPCONTAINER_FEATURE);
+        let (sandbox, egress) = (says(INTEGRATION_SANDBOX_FEATURE), says(INTEGRATION_EGRESS_CONFINEMENT_FEATURE));
+        if container {
+            let whole = proxied && sandbox && egress;
+            return CallsHeld { sandbox: whole, egress: whole, container };
+        }
+        CallsHeld { sandbox, egress, container }
+    }
+
+    /// Why a call from elsewhere may not be sent to it, if it may not: one
+    /// that reaches the network or does not (`network`), run once to its end
+    /// or not (`once`: a stream, a server, a live sign-in).
+    pub fn refuses(self, network: bool, once: bool) -> Option<NotHeld> {
+        if self.container {
+            return match (once, network && !self.egress) {
+                (false, _) => Some(NotHeld::RunsOnce),
+                (true, true) => Some(NotHeld::NeedsSetup),
+                (true, false) => None,
+            };
+        }
+        if !self.sandbox {
+            return Some(NotHeld::NoSandbox);
+        }
+        (!self.egress).then_some(NotHeld::NoEgress)
+    }
+}
 
 /// The owner's setup of an integration (Wave B): commands a screen sends
 /// that are the hub's own, never the record's: held aside on the feed (an
@@ -1607,6 +1694,12 @@ pub struct ArgBinding {
 }
 
 impl IntegrationRunSpec {
+    /// Whether it reaches the network: it names hosts, or signs in to AWS
+    /// IAM Identity Center, which the node renews itself before the run.
+    pub fn reaches_network(&self) -> bool {
+        !self.allowed_hosts.is_empty() || self.aws_sso.is_some()
+    }
+
     /// Whether only a node with [`INTEGRATION_SANDBOX_FEATURE`] may run it:
     /// a call from elsewhere, and nothing else.
     pub fn needs_sandbox_feature(&self) -> bool {
@@ -2516,6 +2609,19 @@ impl IntegrationOp {
     /// machine's calls, profiles and setup.
     pub fn needs_sandbox_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_sandbox_feature)
+    }
+
+    /// Whether its run is one run to its end, all a Windows node holds of a
+    /// call from elsewhere ([`CallsHeld::container`]): an agent's call, or a
+    /// probe that starts no MCP server.
+    pub fn runs_once(&self) -> bool {
+        matches!(self, IntegrationOp::Exec { .. } | IntegrationOp::Probe { mcp: None, .. })
+    }
+
+    /// Whether it reaches the network: its run does
+    /// ([`IntegrationRunSpec::reaches_network`]), or its probe asks a site.
+    pub fn reaches_network(&self) -> bool {
+        matches!(self, IntegrationOp::Probe { http: Some(_), .. }) || self.run().is_some_and(IntegrationRunSpec::reaches_network)
     }
 
     /// Whether only a node with [`INTEGRATION_EXEC_HELPERS_FEATURE`] may be
@@ -11968,12 +12074,85 @@ mod tests {
         assert!(op.needs_exec_helpers_feature() && op.needs_sandbox_feature());
         let local = IntegrationOp::Exec { run: helped, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
         assert!(!local.needs_exec_helpers_feature());
-        for feature in [INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE] {
+        for feature in [
+            INTEGRATION_EXEC_HELPERS_FEATURE,
+            INTEGRATION_EGRESS_USER_NETNS_FEATURE,
+            INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE,
+            INTEGRATION_EGRESS_SEATBELT_FEATURE,
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE,
+            INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE,
+        ] {
             assert!(!crate::wire::WIRE_FEATURES.contains(&feature), "{feature}: said only where the node can hold it");
             assert!(crate::wire::HOST_FEATURES.contains(&feature) && crate::wire::known_features().contains(&feature), "{feature}: a hub takes it from a node's hello");
         }
         let tiers: Vec<&str> = INTEGRATION_EGRESS_TIER_FEATURES.iter().map(|(_, tier)| *tier).collect();
-        assert_eq!(tiers, ["user_netns", "landlock_tcp", "seatbelt"]);
+        assert_eq!(tiers, ["user_netns", "landlock_tcp", "seatbelt", "appcontainer"]);
+    }
+
+    /// `#54761` n2: Windows' AppContainer without the word that its setup is
+    /// whole holds an offline run alone, whatever is said beside it (a
+    /// Windows node from before this said all four with no setup made); the
+    /// other systems' nodes read as they always have.
+    #[test]
+    fn an_appcontainer_without_its_setup_holds_offline_runs_alone() {
+        use NotHeld::*;
+        let held = |features: &[&str]| CallsHeld::said(|feature| features.contains(&feature));
+        // Every call: network or not, one run or not.
+        let all = |held: CallsHeld| [(false, true), (true, true), (false, false), (true, false)].map(|(network, once)| held.refuses(network, once));
+        let (sandbox, egress, helpers) = (INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE);
+        let (container, proxied) = (INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE);
+        let offline_alone = [None, Some(NeedsSetup), Some(RunsOnce), Some(RunsOnce)];
+        for said in [
+            vec![container],
+            vec![container, helpers],
+            // From before this: over-said.
+            vec![sandbox, egress, helpers, container],
+            // Not whole: the word of the setup without what goes with it.
+            vec![container, proxied],
+            vec![container, proxied, sandbox],
+            vec![container, proxied, egress],
+            vec![proxied],
+            vec![container, sandbox, egress, INTEGRATION_EGRESS_USER_NETNS_FEATURE],
+        ] {
+            let held = held(&said);
+            assert_eq!(held, CallsHeld { sandbox: false, egress: false, container: true }, "{said:?}");
+            assert_eq!(all(held), offline_alone, "{said:?}");
+        }
+        // Set up: every one-shot run, still no stream or server.
+        let whole = held(&[sandbox, egress, helpers, container, proxied]);
+        assert_eq!(whole, CallsHeld { sandbox: true, egress: true, container: true });
+        assert_eq!(all(whole), [None, None, Some(RunsOnce), Some(RunsOnce)]);
+        // macOS and Linux, with or without a tier said.
+        for tier in [INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE, "unknown"] {
+            assert_eq!(all(held(&[sandbox, egress, helpers, tier])), [None; 4], "{tier}");
+            assert_eq!(all(held(&[sandbox, tier])), [Some(NoEgress); 4], "{tier}");
+            assert_eq!(all(held(&[tier])), [Some(NoSandbox); 4], "{tier}");
+        }
+        assert_eq!(all(held(&[])), [Some(NoSandbox); 4]);
+        // A hub from before this knows neither Windows word: offline alone,
+        // it is sent nothing from elsewhere.
+        let before: Vec<&str> = crate::wire::known_features().into_iter().filter(|feature| ![container, proxied].contains(feature)).collect();
+        let kept = crate::version::intersect_features(&before, &[container, helpers]);
+        assert_eq!(all(CallsHeld::said(|feature| kept.iter().any(|kept| kept == feature))), [Some(NoSandbox); 4]);
+    }
+
+    /// What an op asks of a node that holds one run to its end, offline or
+    /// not ([`CallsHeld::refuses`]).
+    #[test]
+    fn an_op_says_whether_it_runs_once_and_reaches_the_network() {
+        let offline = IntegrationRunSpec { proxied: true, ..IntegrationRunSpec::default() };
+        let hosted = IntegrationRunSpec { allowed_hosts: vec!["api.example.com".into()], ..offline.clone() };
+        let exec = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let probe = |run: &IntegrationRunSpec, mcp: Option<McpProbe>| IntegrationOp::Probe { run: run.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp, expect_json: BTreeMap::new() };
+        let asks = |op: IntegrationOp| (op.runs_once(), op.reaches_network());
+        assert_eq!(asks(exec(&offline)), (true, false));
+        assert_eq!(asks(exec(&hosted)), (true, true));
+        let signs_in = IntegrationRunSpec { aws_sso: Some(AwsSsoRun { start_url: "https://example.awsapps.com/start".into(), sso_region: "us-east-1".into(), account_id: "123456789012".into(), role_name: "ReadOnly".into(), registration_scopes: Vec::new() }), ..offline.clone() };
+        assert_eq!(asks(exec(&signs_in)), (true, true), "the node renews its sign-in over the network, hosts named or not");
+        assert_eq!(asks(probe(&offline, None)), (true, false));
+        assert_eq!(asks(probe(&hosted, None)), (true, true));
+        assert_eq!(asks(probe(&offline, Some(McpProbe { tool: None }))), (false, false), "a server");
+        assert_eq!(asks(IntegrationOp::OwnerStepStart { session_id: "s".into(), run: hosted, step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false }), (false, true), "a live sign-in");
     }
 
     /// `itm_01M9WFBJET4S81Z8PMY4NYWDV1` §1: what the third runtime wave adds

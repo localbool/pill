@@ -108,7 +108,7 @@ export const fromElsewhere = (at: { node: string; sandbox: boolean }, host: stri
  * (`othersCannot`): a machine that keeps it is gone, offline, or cannot hold a tool's call in its own sandbox. "" where
  * every machine that keeps it lets a call in (`entryLetsIn`).
  */
-export function enableCannot(e: Pick<Entry, "auth" | "raw">, hosts: readonly string[], machines: readonly Machine[], loaded: boolean, sandboxes: (node: string) => boolean | undefined, why: (node: string, m: Machine | undefined) => ShutWhy): string {
+export function enableCannot(e: Pick<Entry, "auth" | "raw">, hosts: readonly string[], machines: readonly Machine[], loaded: boolean, sandboxes: (node: string, offline: boolean) => boolean | undefined, why: (node: string, m: Machine | undefined) => ShutWhy): string {
   const gate = othersGate(hosts, (n) => entryLetsIn(e, n, machines, loaded, sandboxes));
   if (gate.open) return "";
   const blocked = gate.cannot.map((id) => {

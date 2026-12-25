@@ -97,9 +97,9 @@ export const pluginNeedsSandbox = (p: Pick<PluginRow, "runs">): boolean => p.run
  * listed, once the machines have come) never does, whatever its mode (m4); then a tool's waits on that machine's
  * sandbox (Ruling 42), and an MCP server's does not.
  */
-export function pluginLetsIn(p: Pick<PluginRow, "runs">, node: string, machines: readonly Pick<Machine, "id">[], loaded: boolean, sandboxes: (node: string) => boolean | undefined): boolean {
+export function pluginLetsIn(p: Pick<PluginRow, "runs">, node: string, machines: readonly Pick<Machine, "id">[], loaded: boolean, sandboxes: (node: string, offline: boolean) => boolean | undefined): boolean {
   if (loaded && !machines.some((m) => m.id === node)) return false;
-  return !pluginNeedsSandbox(p) || sandboxes(node) === true;
+  return !pluginNeedsSandbox(p) || sandboxes(node, p.runs?.offline === true) === true;
 }
 
 /**

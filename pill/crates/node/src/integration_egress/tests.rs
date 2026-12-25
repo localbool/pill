@@ -189,8 +189,8 @@ fn the_runs_hosts_are_checked_again_on_the_node_and_fail_closed() {
 }
 
 /// Phase 3A: Windows' AppContainer holds an offline run alone (W0); a run
-/// that names hosts needs the proxied tier (W1), which no build holds yet,
-/// and is refused before any socket is made.
+/// that names hosts needs the proxied tier (W1), and is refused here before
+/// any socket is made.
 #[test]
 fn an_appcontainer_holds_an_offline_run_alone() {
     let offline = Egress::plan_with(&[], Net::AppContainer).unwrap();
@@ -198,7 +198,52 @@ fn an_appcontainer_holds_an_offline_run_alone() {
     let err = Egress::plan_with(&hosts(&["api.github.com"]), Net::AppContainer).unwrap_err();
     assert!(err.contains("never run unconfined"), "{err}");
     assert_eq!(Net::AppContainer.feature(), "integration_egress_appcontainer");
-    assert!(!pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.iter().any(|(feature, _)| *feature == Net::AppContainer.feature()), "said by no node yet");
+    assert!(pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.contains(&(Net::AppContainer.feature(), "appcontainer")));
+}
+
+/// `#54761` n2: what a machine holds is read again while its line is up, and
+/// taken as changed only when found so twice in a row.
+#[tokio::test(start_paused = true)]
+async fn what_a_machine_holds_has_changed_only_once_read_so_twice() {
+    let offline = Some(Holds { net: Net::AppContainer, hosts: false });
+    let whole = Some(Holds { net: Net::AppContainer, hosts: true });
+    let every = Duration::from_secs(30);
+    // How many reads it took, of `reads` and then `whole` for good.
+    let told = async |said: Option<Holds>, reads: &[Option<Holds>]| {
+        let at = std::cell::Cell::new(0);
+        holds_otherwise(said, every, || {
+            let n = at.replace(at.get() + 1);
+            std::future::ready(reads.get(n).copied().unwrap_or(whole))
+        })
+        .await;
+        at.get()
+    };
+    assert_eq!(told(offline, &[]).await, 2, "set up");
+    assert_eq!(told(offline, &[offline, offline]).await, 4, "nothing, until it is");
+    assert_eq!(told(whole, &[offline, offline]).await, 2, "taken down");
+    assert_eq!(told(whole, &[offline, whole, None, whole, offline, offline]).await, 6, "one bad read is no change");
+    assert_eq!(told(whole, &[offline, None, None]).await, 3, "two that differ are not twice the same");
+    let same = holds_otherwise(whole, every, || std::future::ready(whole));
+    assert!(tokio::time::timeout(Duration::from_secs(86_400), same).await.is_err(), "never while it holds as said");
+}
+
+/// `#62133` Minor 1: a setup that does not answer keeps no hello waiting:
+/// the offline tier is said, and the whole once it is read.
+#[tokio::test(start_paused = true)]
+async fn a_setup_that_does_not_answer_is_said_offline_in_time() {
+    let offline = Some(Holds { net: Net::AppContainer, hosts: false });
+    let whole = Some(Holds { net: Net::AppContainer, hosts: true });
+    let limit = Duration::from_secs(3);
+    let began = tokio::time::Instant::now();
+    assert_eq!(holds_within(limit, std::future::pending(), || offline).await, offline);
+    assert_eq!(began.elapsed(), limit);
+    let slow = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        whole
+    };
+    assert_eq!(holds_within(limit, slow, || offline).await, whole, "read in time, as it is");
+    assert_eq!(holds_within(limit, std::future::ready(None), || offline).await, None, "a machine that holds none is never said to hold some");
+    holds_otherwise(offline, Duration::from_secs(30), || std::future::ready(whole)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2270,6 +2315,9 @@ mod live_w0 {
         let proxied = proxied_capability(nowhere);
         println!("live: proxied tier {proxied:?}");
         assert!(matches!(proxied, pill_platform::PlatformCapability::RequiresAdministratorSetup { .. }), "{proxied:?}");
+        let said = holds(nowhere).expect("an offline run is held");
+        println!("live: with no setup the hello says {:?}", said.features());
+        assert_eq!(said, Holds { net: Net::AppContainer, hosts: false });
         let err = Egress::plan(&hosts(&["api.github.com"]), nowhere).unwrap_err();
         assert!(err.contains("RequiresAdministratorSetup") && err.contains("never run unconfined"), "{err}");
         assert_eq!(Egress::plan(&[], nowhere).unwrap().port(), None, "a run that names no host needs no setup");
@@ -2631,6 +2679,9 @@ mod live_w1 {
         println!("live: {}", status.text());
         status.ready.expect("set up whole, as a standard user reads it");
         assert!(proxied_capability(&data()).is_available());
+        let said = holds(&data()).expect("a run is held");
+        println!("live: set up, the hello says {:?}", said.features());
+        assert_eq!(said, Holds { net: Net::AppContainer, hosts: true });
         assert!(!pool::elevated().unwrap(), "these run as a standard user");
         for refused in [pool::setup(&data(), None, None, &mut Vec::new()).map(drop), pool::teardown(&data(), &mut Vec::new())] {
             let err = refused.unwrap_err();
