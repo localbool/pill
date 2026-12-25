@@ -33,6 +33,8 @@
 //!   code and for each renewal, and a grant (or a renewal) past them, or one
 //!   the answer does not say, is refused at Standard as at Read-only. Zoho
 //!   Cliq's token requests name none, as before.
+//! - A profile lowered while it signs in stays lowered, and the broader
+//!   sign-in is neither kept nor handed over.
 //! - A profile kept at a level its manifest has since dropped signs in at
 //!   the nearest offered under it, as a hosted server's does; that level
 //!   asked for outright is refused.
@@ -684,6 +686,19 @@ async fn a_sign_in_kept_while_a_renewal_is_in_flight_is_checked_again() {
     assert_eq!((kept.access_token.as_str(), kept.refresh_token.as_deref(), kept.resource.as_str()), ("1000.at-landed-0123456789", Some("1000.rt-landed-0123456789"), ""), "the newer sign-in kept");
 }
 
+/// The very sign-in a renewal read, let go and kept again while it was in
+/// flight (a lowering that was refused): spent now, so the renewed one takes
+/// its place, never the other way round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_put_back_while_it_is_renewed_is_replaced_by_the_renewed_one() {
+    let mut w = World::open("oauth-pkce-put-back").await;
+    w.sign_in("read_only").await;
+    w.clock.advance(3_600_000);
+    w.meanwhile(w.kept().unwrap());
+    assert_eq!(w.tested(Some("1000.at-2-0123456789")).await["ok"], true, "the renewed one handed over");
+    assert_eq!(w.kept().unwrap().refresh_token.as_deref(), Some("1000.rt-2-0123456789"), "never the spent one kept");
+}
+
 /// A renewal that would sign the profile out (reaching past reading, or
 /// refused for good) lets go only the sign-in it read: one kept or let go
 /// while it is in flight is left as it is, nothing is taken back from the
@@ -957,6 +972,29 @@ async fn a_program_profile_at_a_level_no_longer_offered_signs_in_at_the_nearest_
     assert!(matches!(&order.op, IntegrationOp::ProfileSecretSet { .. }), "{:?}", order.op);
     assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
     assert_eq!(w.profile().await.capability_tier, CapabilityTier::Standard, "kept at the level it signed in at");
+}
+
+/// A profile lowered while its broader sign-in waits for the browser stays
+/// lowered: the finish says why, keeps nothing and hands the machine nothing;
+/// signed in again at the lower level, it is good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_program_profile_lowered_while_it_signs_in_is_never_raised_back() {
+    use pill_proto::CapabilityTier;
+    let mut w = World::open("oauth-pkce-lowered").await;
+    w.member.done("integration.profile_update", json!({ "profile": w.work, "capability_tier": "standard" }));
+    let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "zoho-cliq", "profile_id": w.work, "secrets": { "client_secret": SECRET } }))["output"].clone();
+    let state = param(started["authorize_url"].as_str().unwrap(), "state");
+    w.member.done("integration.profile_update", json!({ "profile": w.work, "capability_tier": "read_only" }));
+    let returned = json!({ "flow_id": started["flow_id"], "returned_url": format!("{PASTE}?state={state}&code=1000.code-late&location=eu") });
+    let refused = w.later("integration.remote_mcp_oauth_finish", returned).await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("the profile's level was lowered while it signed in"), "{refused}");
+    assert!(w.kept().is_none());
+    let row = w.profile().await;
+    assert_eq!((row.capability_tier, row.auth_state, row.auth_reason.as_deref()), (CapabilityTier::ReadOnly, ProfileAuthState::Expired, Some(pill_hub::remote_mcp_oauth::NARROWED_REASON)));
+    // The first order the studio is sent is this sign-in's token.
+    assert_eq!(w.sign_in("read_only").await, "1000.at-2-0123456789");
+    let row = w.profile().await;
+    assert_eq!((row.capability_tier, row.auth_state), (CapabilityTier::ReadOnly, ProfileAuthState::Ok));
 }
 
 // --------------------------------------------- Google Analytics (`stdio_mcp`)

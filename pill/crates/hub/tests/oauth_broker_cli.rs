@@ -240,6 +240,17 @@ impl World {
         RemoteMcpTokenStore::new(self.hub.keys.clone()).load(&token_key("quickbooks", Some(profile))).map(|(tokens, _)| tokens)
     }
 
+    /// Waits until nothing is kept for `profile`, its machine still waited on.
+    async fn let_go(&self, profile: &str) {
+        for _ in 0..500 {
+            if self.kept(profile).is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("still kept, waiting on a machine");
+    }
+
     async fn auth_state(&self) -> ProfileAuthState {
         let id = self.work.clone();
         self.hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap().auth_state
@@ -788,5 +799,114 @@ async fn two_sign_ins_finished_at_once_never_revoke_the_company_kept() {
         // Each round: the one before, the one refused, the one kept.
         assert_eq!(w.kept(&books).unwrap().refresh_token, Some(rt(round as u32 * 3 + 3)));
         assert!(w.revoked_exactly(0).await.is_empty(), "the company still signed in to, refused first: {refused_first}");
+    }
+}
+
+/// The studio answers whatever it is asked, in whatever order, until `done`
+/// ends: `set` to a token handed over.
+async fn studio_answers<T>(studio: &mut StandIn, set: IntegrationResult, done: impl std::future::Future<Output = T>) -> T {
+    let answered = async {
+        loop {
+            let order = studio.until("an order", order_of).await;
+            let result = match &order.op {
+                IntegrationOp::ProfileSecretSet { .. } => set.clone(),
+                IntegrationOp::ProfileSecretClear { keys, .. } => IntegrationResult::SecretsCleared { cleared: keys.clone() },
+                other => panic!("{other:?}"),
+            };
+            studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        }
+    };
+    tokio::select! {
+        () = answered => unreachable!(),
+        done = tokio::time::timeout(QUICK, done) => done.expect("done in time"),
+    }
+}
+
+/// Called off, or its level lowered, while its machine is being given it,
+/// which then says it did not keep it: let go here, taken back there and
+/// revoked, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_called_off_as_its_machine_refuses_it_is_let_go_and_revoked() {
+    for lowered in [false, true] {
+        let mut w = World::open(&format!("oauth-broker-refused-{lowered}")).await;
+        let books = w.profile_add("books", "standard");
+        let (flow, done) = w.finishing(&books, REALM);
+        let order = tokio::time::timeout(QUICK, w.studio.until("the token handed over", order_of)).await.unwrap();
+        assert!(matches!(&order.op, IntegrationOp::ProfileSecretSet { .. }), "{:?}", order.op);
+        let lowering = if lowered {
+            let lowering = w.later("integration.profile_update", json!({ "profile": books, "capability_tier": "read_only" }));
+            w.let_go(&books).await;
+            Some(lowering)
+        } else {
+            w.member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": flow }));
+            None
+        };
+        let refuses = IntegrationResult::Refused { reason: "its disk is full".into() };
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: refuses.clone() })).await;
+        let refused = studio_answers(&mut w.studio, refuses, async {
+            if let Some(lowering) = lowering {
+                lowering.await.unwrap().unwrap();
+            }
+            done.await.unwrap().unwrap_err().to_string()
+        })
+        .await;
+        assert!(refused.contains(if lowered { "level was lowered" } else { "was stopped" }), "{refused}");
+        assert!(w.kept(&books).is_none(), "never left kept, to be handed over later");
+        assert_eq!(w.revoked_exactly(1).await, [rt(1)]);
+        w.nothing_noted().await;
+    }
+}
+
+/// A sign-in kept, and being handed to its machine, as another of the same
+/// profile lowers its level: let go at once, it is left to the one that
+/// lowers it, which revokes it where it was to another company, and never
+/// where it was to the one just signed in to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_let_go_by_another_that_lowers_the_level_is_revoked_by_it() {
+    for (company, revoked) in [("222", vec![rt(1)]), (REALM, vec![])] {
+        let mut w = World::open(&format!("oauth-broker-left-{company}")).await;
+        let books = w.profile_add("books", "standard");
+        let (_, broader) = w.finishing(&books, REALM);
+        let order = tokio::time::timeout(QUICK, w.studio.until("the token handed over", order_of)).await.unwrap();
+        assert!(matches!(&order.op, IntegrationOp::ProfileSecretSet { .. }), "{:?}", order.op);
+
+        let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "quickbooks", "profile_id": books, "tier": "read_only", "callback_origin": "https://hub.example.com" }))["output"].clone();
+        let state = param(started["authorize_url"].as_str().unwrap(), "state").unwrap();
+        let lower = w.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": format!("{PASTE}?code=c&state={state}&realmId={company}") }));
+        w.let_go(&books).await;
+
+        let saved = IntegrationResult::SecretsSaved { saved: vec![TOKEN_ENV.into(), REALM_ENV.into()] };
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: saved.clone() })).await;
+        let refused = studio_answers(&mut w.studio, saved, async {
+            assert_eq!(lower.await.unwrap().unwrap()["output"]["state"], "done");
+            broader.await.unwrap().unwrap_err().to_string()
+        })
+        .await;
+        assert!(refused.contains("level was lowered"), "{refused}");
+        assert_eq!(w.kept(&books).unwrap().refresh_token, Some(rt(2)), "the one that lowered it stands");
+        assert_eq!(w.revoked_exactly(revoked.len()).await, revoked, "{company}");
+    }
+}
+
+/// One update that changes a profile's level and its machine both: raised,
+/// its sign-in is settled as any other moved; lowered, it is let go by its
+/// level. Either way it is gone here, taken back from the machine it left,
+/// revoked once, and the machine it goes to is asked nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_level_and_a_machine_changed_at_once_leave_neither_behind() {
+    let mut w = World::open("oauth-broker-level-and-move").await;
+    w.member.done("node.pair", json!({ "id": LAPTOP, "name": "laptop", "public_key": pill_hub::keys::digest(LAPTOP_KEY) }));
+    for (n, (from, to, reason)) in [("read_only", "standard", "Moved to another machine, sign in again"), ("standard", "read_only", "Level lowered, sign in again")].into_iter().enumerate() {
+        let books = w.profile_add(&format!("books-{n}"), from);
+        w.sign_in(&books, REALM).await;
+        let update = w.later("integration.profile_update", json!({ "profile": books, "capability_tier": to, "node": LAPTOP }));
+        w.clears().await;
+        tokio::time::timeout(QUICK, update).await.expect("the laptop, away, is not waited for").unwrap().unwrap();
+        assert!(w.kept(&books).is_none(), "{to}: never follows it");
+        let id = books.clone();
+        let row = w.hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap();
+        assert_eq!((row.capability_tier.as_str(), row.auth_state, row.auth_reason.as_deref()), (to, ProfileAuthState::Expired, Some(reason)));
+        assert_eq!(w.revoked_exactly(n + 1).await.last(), Some(&rt(n as u32 + 1)), "{to}");
+        w.nothing_noted().await;
     }
 }

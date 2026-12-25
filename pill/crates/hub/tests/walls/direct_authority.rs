@@ -413,3 +413,38 @@ async fn a_threads_sandbox_key_is_one_it_reaches_and_a_refused_yes_tells_it_noth
     assert!(thread_ask.parts[0].answer.as_ref().is_some_and(|a| a.used.is_some()), "the yes was not spent: {:?}", thread_ask.parts[0].answer);
     assert_eq!(providers(&mut member)[0]["credential"], json!("boat-key"), "the key moved on a refused yes");
 }
+
+/// A thread's lowering of a profile the hub signs in. Only asked of the
+/// member, it touches nothing of the sign-in, which is not let go even for a
+/// moment; his yes lets it go as his own lowering does. On his direct word
+/// the level is lowered at once, and the broader sign-in with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_lowering_lets_a_sign_in_go_only_once_it_is_made() {
+    use pill_hub::remote_mcp::{token_key, RemoteMcpTokenStore, RemoteMcpTokens};
+    let (_scratch, hub, mut member, t0) = started("direct-authority-lowering").await;
+    member.harness("a-harness");
+    let node = member.created("node.pair", json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }));
+    connected_before(&hub, "intercom", &node).await;
+    let profile = member.created("integration.profile_add", json!({ "integration_id": "intercom", "name": "Work", "slug": "work", "capability_tier": "standard" }));
+    let key = token_key("intercom", Some(&profile));
+    let store = RemoteMcpTokenStore::new(hub.keys.clone());
+    let tokens: RemoteMcpTokens = serde_json::from_value(json!({ "access_token": "at-broad", "resource": "https://mcp.intercom.com/mcp" })).unwrap();
+    let version = store.save(&key, &tokens, 1).unwrap();
+    let kept = || store.load(&key).map(|(tokens, version)| (tokens.access_token, version));
+    let level = |member: &mut Client| member.get("row", json!({ "kind": "integration_profile", "id": profile }))["row"]["capability_tier"].as_str().unwrap().to_owned();
+    let lowered = json!({ "profile": profile, "capability_tier": "read_only" });
+
+    // On no word of his: asked, with the sign-in as it was.
+    let idle = member.created("thread.create", json!({ "title": "Someone else", "harness": "a-harness" }));
+    let sent = connect_thread(&hub, &ThreadId::parse(&idle).unwrap(), t0).done("integration.profile_update", lowered.clone());
+    assert!(asked(&sent), "an uninstructed thread's lowering was not asked: {sent}");
+    assert_eq!((level(&mut member).as_str(), kept()), ("standard", Some(("at-broad".to_owned(), version))), "the very same one, never let go and put back");
+
+    // On his direct word: lowered at once, and the broader sign-in gone.
+    let told = member.created("thread.create", json!({ "title": "Told to", "harness": "a-harness" }));
+    member.done("thread.send", json!({ "thread": told, "text": "Make the work profile read-only, don't ask" }));
+    turn_running(&hub, &mut member, &told, "member", "direct-authority-lowering-turn").await;
+    let done = connect_thread(&hub, &ThreadId::parse(&told).unwrap(), t0).done("integration.profile_update", lowered);
+    assert!(!asked(&done), "on his direct word it was asked: {done}");
+    assert_eq!((level(&mut member).as_str(), kept()), ("read_only", None), "no broader sign-in under a lower level");
+}

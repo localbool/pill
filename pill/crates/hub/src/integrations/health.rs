@@ -591,10 +591,12 @@ pub async fn remote_check(way: &WayIn, entry: &Entry, row: &IntegrationProfileRo
         // A value kept that its manifest no longer takes (a site since gone):
         // it reaches no server until signed in again, never left as it stood.
         // One that signs in with nothing has no sign-in to end
-        // ([`classify_reason`]).
+        // ([`classify_reason`]): not reached, as a passing outage is, so a
+        // profile not checked yet stays so (never `unreachable`, which is
+        // usable) and heals once its value is mended.
         Err(reason) => {
             let state = if auth.signs_in { ProfileAuthState::Expired } else { ProfileAuthState::Unreachable };
-            return Found::Broken { state, transient: false, reason };
+            return Found::Broken { state, transient: !auth.signs_in, reason };
         }
     };
     let Some(endpoint) = endpoints.into_iter().next() else { return Found::Unknown("it names no server".into()) };
@@ -2513,7 +2515,41 @@ mod tests {
         let mut keyless = entry("datadog");
         keyless.manifest.auth.flow = Some(AuthFlow::None);
         let found = remote_check(&hub.way, &keyless, &row, false).await;
-        assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Unreachable, transient: false, .. }), "{found:?}");
+        assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Unreachable, transient: true, .. }), "{found:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server that signs in with nothing, its profile not checked yet and
+    /// its address not to be made of what is kept: not reached, for now, in
+    /// the background as in the member's own test, so it stays not checked
+    /// however often it is found so (never `unreachable`, which is usable). A
+    /// server that signs in is found signed out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_keyless_profile_not_checked_yet_stays_so_while_its_address_cannot_be_made() {
+        let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub("health-keyless-address", None).await;
+        // Straight to the record: the hub refuses this region today.
+        let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "intercom", "name": "Work", "slug": "work", "capability_tier": "standard", "fields": { "region": "gone" }, "start_unchecked": true } });
+        for (id, command) in [("connect", json!({ "name": "integration.connect", "args": { "integration_id": "intercom" } })), ("add", add)] {
+            hub.record.apply(Envelope::new(id, actor.clone(), serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        }
+        let row = || async { hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "intercom").unwrap() };
+        let signs_in = entry("intercom");
+        let mut keyless = signs_in.clone();
+        keyless.manifest.auth.flow = Some(AuthFlow::None);
+        assert_eq!(row().await.auth_state, ProfileAuthState::Unchecked, "the premise");
+        for (n, background) in [true, false, true, false].into_iter().enumerate() {
+            let now = row().await;
+            let found = remote_check(&hub.way, &keyless, &now, background).await;
+            assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason } if reason.contains("region")), "background: {background}: {found:?}");
+            hub.way.record.hub(hub.way.command_id("test-keyless", &n.to_string()), Command::HubIntegrationProfileChecked(found.command(&now.id).unwrap())).await.unwrap();
+            let after = row().await;
+            assert_eq!((after.auth_state, after.health_consecutive_failures), (ProfileAuthState::Unchecked, n as u32 + 1), "background: {background}");
+            assert!(!after.auth_state.usable());
+
+            let found = remote_check(&hub.way, &signs_in, &now, background).await;
+            assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Expired, transient: false, .. }), "background: {background}: {found:?}");
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1395,17 +1395,27 @@ impl WayIn {
             Some(moving) => built_on_heap(|| crate::integrations::oauth_pkce::may_move(self, moving)).await,
             None => Vec::new(),
         };
-        // A hosted MCP server's profile lowered to a narrower level: the
-        // sign-in it holds (a broader grant) is let go before the level
+        // The level of a profile the hub signs in changed, one at a time and
+        // never as a sign-in of it is being kept. Lowered to a narrower one,
+        // the sign-in it holds (a broader grant) is let go before the level
         // changes (refused where it cannot be, kept again where the change is
         // refused), its sessions with it, and the profile is told to sign in
         // again at the narrower one (Bridge 2). Never a broader token under
-        // a narrower profile, never a refused change signing it out.
+        // a narrower profile, never a refused change signing it out. A
+        // thread's too: made at once on the member's direct word, it lets the
+        // sign-in go as his own does; only asked of him, it touches nothing.
         if let Command::IntegrationProfileUpdate(update) = &envelope.command {
-            if let Some(tier) = update.capability_tier {
-                let narrowed = built_on_heap(|| crate::remote_mcp_oauth::narrowing(self, update.profile.clone(), tier)).await;
+            if update.capability_tier.is_some() {
+                let narrowed = built_on_heap(|| crate::remote_mcp_oauth::narrowing(self, update.profile.clone())).await;
                 if let Some((profile, key)) = narrowed {
-                    return built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key)).await.map(|done| Applying::Answered(Box::new(done)));
+                    let applied = built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key)).await?;
+                    // The same update may move it as well: whatever sign-in
+                    // it still has then (its level raised, or as it was) is
+                    // settled as any other moved.
+                    if !moving.is_empty() {
+                        built_on_heap(|| crate::integrations::oauth_pkce::settle_moves(self, &applied, moving)).await;
+                    }
+                    return Ok(Applying::Answered(Box::new(applied)));
                 }
             }
         }
@@ -10413,7 +10423,7 @@ impl WayIn {
     /// closed, when it cannot read the record.
     /// On the heap: it is awaited on `apply`'s and `apply_now`'s paths,
     /// which stay small (`future_sizes`).
-    fn thread_direct_auth(&self, thread: &ThreadId, command: &Command) -> OnHeap<'_, Option<pill_proto::DirectAuth>> {
+    pub(crate) fn thread_direct_auth(&self, thread: &ThreadId, command: &Command) -> OnHeap<'_, Option<pill_proto::DirectAuth>> {
         let (thread, command) = (thread.clone(), command.clone());
         Box::pin(async move { self.record.read(move |store| store.thread_direct_auth_for(&thread, &command)).await.ok().flatten() })
     }
