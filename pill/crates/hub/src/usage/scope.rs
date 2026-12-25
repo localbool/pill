@@ -16,7 +16,8 @@
 //!   there, matches nothing, never everything;
 //! - `exclude.threads` and `exclude.outcomes` are left out together (OR);
 //! - for a thread caller, an event of a thread it does not see is never
-//!   read, whatever the filter (`visible_threads`);
+//!   read, whatever the filter: only threads it sees are included, and with
+//!   none included only events of those (`visible_threads`);
 //! - each thread's usage is told under one outcome alone (its first named
 //!   one it sees, else the least of those it claimed for), so a split by
 //!   outcome adds up to the totals.
@@ -24,7 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pill_proto::usage::UsageFilter;
-use pill_proto::{Item, Outcome, OutcomeId, ProjectId, Thread, ThreadId};
+use pill_proto::{OutcomeId, ProjectId, ThreadId};
 use sha2::{Digest, Sha256};
 
 /// What a read through the events keeps, by the `thread` each event has.
@@ -35,7 +36,8 @@ pub struct EventScope {
     /// Never events of these threads.
     pub exclude_threads: HashSet<String>,
     /// For a thread caller, the threads it sees: an event of any other
-    /// thread is never read. `None` for the member, who sees all.
+    /// thread is never read. `None` for the member, who sees all, and with
+    /// `include_threads`, which holds none the caller does not see.
     pub visible_threads: Option<HashSet<String>>,
     /// The outcome each thread's usage is told under; a thread not here is
     /// told under none (`""`).
@@ -138,20 +140,42 @@ pub struct Seen<'a> {
     pub threads: Option<&'a HashSet<ThreadId>>,
 }
 
-/// The record's rows a scope is resolved from, as one read gave them: the
-/// outcomes, the threads that may name one, and the items of the outcomes,
-/// in any state.
+/// Where an outcome is: its project, and the outcome it is a part of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutcomePlace {
+    pub id: OutcomeId,
+    pub project: ProjectId,
+    pub parent: Option<OutcomeId>,
+}
+
+/// The record's links a scope is resolved from, as one read gave them: the
+/// outcomes, the outcomes each thread names, and the threads that claimed an
+/// item of an outcome, now or before, the item in any state.
 #[derive(Clone, Debug, Default)]
 pub struct Links {
-    pub outcomes: Vec<Outcome>,
-    pub threads: Vec<Thread>,
-    pub items: Vec<Item>,
+    pub outcomes: Vec<OutcomePlace>,
+    pub named: Vec<(ThreadId, Vec<OutcomeId>)>,
+    pub claimed: BTreeSet<(OutcomeId, ThreadId)>,
+}
+
+#[cfg(test)]
+impl Links {
+    /// The links whole rows hold: what the record's own reads of them
+    /// (`reads::usage_links`) are held to.
+    pub fn of_rows(outcomes: &[pill_proto::Outcome], threads: &[pill_proto::Thread], items: &[pill_proto::Item]) -> Links {
+        let claims = |item: &pill_proto::Item| -> Vec<ThreadId> { item.claim.iter().map(|c| c.thread.clone()).chain(item.past_claims.iter().map(|p| p.thread.clone())).collect() };
+        Links {
+            outcomes: outcomes.iter().map(|o| OutcomePlace { id: o.id.clone(), project: o.project.clone(), parent: o.parent.clone() }).collect(),
+            named: threads.iter().filter(|t| !t.outcomes.is_empty()).map(|t| (t.id.clone(), t.outcomes.clone())).collect(),
+            claimed: items.iter().filter_map(|i| i.outcome.clone().map(|o| (o, claims(i)))).flat_map(|(o, threads)| threads.into_iter().map(move |t| (o.clone(), t))).collect(),
+        }
+    }
 }
 
 /// The scope a filter asks for, through what the caller sees.
 pub fn resolve(filter: &UsageFilter, links: &Links, seen: &Seen) -> EventScope {
     // The outcomes the caller sees, and each one's parts.
-    let visible: BTreeMap<&OutcomeId, &Outcome> = links.outcomes.iter().filter(|o| (seen.project)(&o.project)).map(|o| (&o.id, o)).collect();
+    let visible: BTreeMap<&OutcomeId, &OutcomePlace> = links.outcomes.iter().filter(|o| (seen.project)(&o.project)).map(|o| (&o.id, o)).collect();
     let mut parts: HashMap<&OutcomeId, Vec<&OutcomeId>> = HashMap::new();
     for outcome in visible.values() {
         if let Some(parent) = outcome.parent.as_ref().filter(|p| visible.contains_key(p)) {
@@ -160,24 +184,21 @@ pub fn resolve(filter: &UsageFilter, links: &Links, seen: &Seen) -> EventScope {
     }
     // Each thread's outcomes: those it names, then those it claimed for.
     let mut named: HashMap<&ThreadId, Vec<&OutcomeId>> = HashMap::new();
-    for thread in links.threads.iter().filter(|t| (seen.thread)(&t.id)) {
+    for (thread, outcomes) in links.named.iter().filter(|(thread, _)| (seen.thread)(thread)) {
         let mut own: Vec<&OutcomeId> = Vec::new();
-        for outcome in thread.outcomes.iter().filter(|o| visible.contains_key(o)) {
+        for outcome in outcomes.iter().filter(|o| visible.contains_key(o)) {
             if !own.contains(&outcome) {
                 own.push(outcome);
             }
         }
         if !own.is_empty() {
-            named.insert(&thread.id, own);
+            named.insert(thread, own);
         }
     }
     let mut claimed: HashMap<&ThreadId, BTreeSet<&OutcomeId>> = HashMap::new();
-    for item in &links.items {
-        let Some(outcome) = item.outcome.as_ref().filter(|o| visible.contains_key(o)) else { continue };
-        for thread in item.claim.iter().map(|c| &c.thread).chain(item.past_claims.iter().map(|p| &p.thread)) {
-            if (seen.thread)(thread) {
-                claimed.entry(thread).or_default().insert(outcome);
-            }
+    for (outcome, thread) in &links.claimed {
+        if visible.contains_key(outcome) && (seen.thread)(thread) {
+            claimed.entry(thread).or_default().insert(outcome);
         }
     }
     // Every outcome each thread is linked to: named first, then claimed.
@@ -219,10 +240,13 @@ pub fn resolve(filter: &UsageFilter, links: &Links, seen: &Seen) -> EventScope {
         }
     }
 
+    // Kept to some threads, each is one the caller sees already: what else
+    // it sees says nothing more.
+    let visible_threads = if include_threads.is_some() { None } else { seen.threads.map(|threads| threads.iter().map(ToString::to_string).collect()) };
     EventScope {
         include_threads,
         exclude_threads,
-        visible_threads: seen.threads.map(|threads| threads.iter().map(ToString::to_string).collect()),
+        visible_threads,
         thread_outcome,
         fingerprint: String::new(),
     }
@@ -237,7 +261,7 @@ fn exclude_threads(asked: &[String]) -> HashSet<String> {
 
 /// An outcome named, and everything under it, each once: a parent cycle
 /// ends where it closes. One not seen or not there holds nothing.
-fn subtree<'a>(asked: &[String], visible: &BTreeMap<&'a OutcomeId, &'a Outcome>, parts: &HashMap<&'a OutcomeId, Vec<&'a OutcomeId>>) -> HashSet<&'a OutcomeId> {
+fn subtree<'a>(asked: &[String], visible: &BTreeMap<&'a OutcomeId, &'a OutcomePlace>, parts: &HashMap<&'a OutcomeId, Vec<&'a OutcomeId>>) -> HashSet<&'a OutcomeId> {
     let mut out: HashSet<&'a OutcomeId> = HashSet::new();
     let mut stack: Vec<&'a OutcomeId> = Vec::new();
     for id in asked {
@@ -264,9 +288,19 @@ fn primary<'a>(named: Option<&Vec<&'a OutcomeId>>, claimed: Option<&BTreeSet<&'a
     named.into_iter().flatten().copied().find(|o| among(o)).or_else(|| claimed.into_iter().flatten().copied().find(|o| among(o)))
 }
 
-/// The projects whose threads may name an outcome the caller sees: the
-/// threads a resolve reads are those of these projects alone.
-pub fn projects_of(outcomes: &[Outcome], seen: &dyn Fn(&ProjectId) -> bool) -> Vec<ProjectId> {
-    let set: BTreeSet<&ProjectId> = outcomes.iter().map(|o| &o.project).filter(|p| seen(p)).collect();
-    set.into_iter().cloned().collect()
+/// The projects whose outcomes, threads and claims alone tell the outcome of
+/// the usage a filter keeps to: those it includes less those it leaves out
+/// (none: the usage kept is of no project, told under no outcome). `None`
+/// when every project's may: no project is asked for, or an outcome is, whose
+/// threads may be anywhere.
+///
+/// Usage is told under an outcome of the projects asked for alone: that of a
+/// thread linked only to outcomes elsewhere (one moved out since, that
+/// claimed nothing there) is told under none.
+pub fn projects_asked(filter: &UsageFilter) -> Option<Vec<ProjectId>> {
+    if filter.include.projects.is_empty() || !filter.include.outcomes.is_empty() || !filter.exclude.outcomes.is_empty() {
+        return None;
+    }
+    let set: BTreeSet<ProjectId> = filter.include.projects.iter().filter(|key| !filter.exclude.projects.contains(*key)).filter_map(|key| ProjectId::parse(key).ok()).collect();
+    Some(set.into_iter().collect())
 }

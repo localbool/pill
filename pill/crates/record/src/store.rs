@@ -451,6 +451,19 @@ pub struct SqliteStore {
 /// their columns hold them ([`SqliteStore::item_abouts`]).
 pub type ItemAboutRow = (String, Option<String>, Option<String>, Option<String>);
 
+/// A project's threads that name an outcome, with those they name
+/// ([`SqliteStore::outcomes_named_in`]).
+const OUTCOMES_NAMED_IN: &str = "SELECT id, json_extract(body, '$.outcomes') FROM r_thread \
+     WHERE gone = 0 AND project = ?1 AND json_array_length(body, '$.outcomes') > 0";
+
+/// The threads holding a claim on an outcome's items, as the items' columns
+/// hold them; and those that held one before, of the items' bodies only that
+/// ([`SqliteStore::outcome_claimants`]).
+const CLAIMED_OF_OUTCOME: &str = "SELECT DISTINCT claim_thread FROM r_item WHERE gone = 0 AND outcome = ?1 AND claim_thread IS NOT NULL";
+const CLAIMED_BEFORE_OF_OUTCOME: &str = "SELECT DISTINCT json_extract(past.value, '$.thread') \
+     FROM r_item i CROSS JOIN json_each(i.body, '$.past_claims') past WHERE i.gone = 0 AND i.outcome = ?1 AND past.type = 'object' \
+     AND json_extract(past.value, '$.thread') IS NOT NULL";
+
 /// What a list's row is counted, sorted and paged by, before it is read
 /// ([`SqliteStore::thread_keys`], [`SqliteStore::job_keys`],
 /// [`SqliteStore::item_keys`]).
@@ -2488,6 +2501,71 @@ impl SqliteStore {
         let mut stmt = self.conn.prepare_cached("SELECT id, project FROM r_outcome WHERE gone = 0 AND project IS NOT NULL")?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// The outcomes of these projects (`None`: of every one), each with its
+    /// project and the outcome it is a part of, as their columns hold them:
+    /// no outcome's body is read.
+    pub fn outcome_places(&self, projects: Option<&[ProjectId]>) -> Result<Vec<(OutcomeId, ProjectId, Option<OutcomeId>)>, StoreError> {
+        const EVERY: &str = "SELECT id, project, parent FROM r_outcome WHERE gone = 0";
+        let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut read = |sql: &str, of: &[&str]| -> Result<(), StoreError> {
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            for row in stmt.query_map(params_from_iter(of), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))? {
+                rows.push(row?);
+            }
+            Ok(())
+        };
+        match projects {
+            None => read(EVERY, &[])?,
+            Some(projects) => {
+                for project in projects {
+                    read(&format!("{EVERY} AND project = ?1"), &[project.as_str()])?;
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, project, parent) in rows {
+            let wrong = |err: pill_proto::IdError| StoreError::Other(format!("outcome `{id}`: {err}"));
+            out.push((OutcomeId::parse(&id).map_err(wrong)?, ProjectId::parse(&project).map_err(wrong)?, parent.as_deref().map(OutcomeId::parse).transpose().map_err(wrong)?));
+        }
+        Ok(out)
+    }
+
+    /// The outcomes each thread of a project names (`Thread::outcomes`), in
+    /// its order: only the threads that name one, and of each nothing else.
+    /// Read through the `(project, state)` index, as
+    /// [`SqliteStore::threads_of`] reads them.
+    pub fn outcomes_named_in(&self, project: &ProjectId) -> Result<Vec<(ThreadId, Vec<OutcomeId>)>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(OUTCOMES_NAMED_IN)?;
+        let rows = stmt.query_map([project.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, outcomes) = row?;
+            let thread = ThreadId::parse(&id).map_err(|err| StoreError::Other(format!("a thread's id `{id}`: {err}")))?;
+            out.push((thread, serde_json::from_str(&outcomes).map_err(|err| StoreError::Other(format!("thread {id}'s outcomes: {err}")))?));
+        }
+        Ok(out)
+    }
+
+    /// Each thread that claimed an item of these outcomes, now or before
+    /// (`Item::claim`, `Item::past_claims`), the item in any state, with
+    /// the outcome: each pair once. Read through the index on an item's
+    /// outcome, as [`SqliteStore::items_of_outcomes`] reads them, and of an
+    /// item nothing but its claims' threads.
+    pub fn outcome_claimants(&self, outcomes: &[OutcomeId]) -> Result<std::collections::BTreeSet<(OutcomeId, ThreadId)>, StoreError> {
+        let mut out = std::collections::BTreeSet::new();
+        for sql in [CLAIMED_OF_OUTCOME, CLAIMED_BEFORE_OF_OUTCOME] {
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            for outcome in outcomes {
+                for thread in stmt.query_map([outcome.as_str()], |row| row.get::<_, String>(0))? {
+                    let thread = thread?;
+                    let thread = ThreadId::parse(&thread).map_err(|err| StoreError::Other(format!("a claim on an item of {outcome} by `{thread}`: {err}")))?;
+                    out.insert((outcome.clone(), thread));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The thread holding question `question` open, asked by `from`, and
@@ -8759,6 +8837,108 @@ mod claim_thread_tests {
             let steps: Vec<String> = stmt.query_map(rusqlite::params_from_iter(named), |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
             assert!(steps.iter().any(|step| step.starts_with("SEARCH i USING PRIMARY KEY")), "{sql}: {steps:?}");
             assert!(steps.iter().all(|step| !(step.starts_with("SCAN") || step.contains(" r_item ")) || step.contains("USING COVERING INDEX")), "{sql}: {steps:?}");
+        }
+    }
+
+    /// The links usage is told by, read of the ids alone, are those the
+    /// whole rows hold: the outcomes of some projects or of all, the
+    /// outcomes a project's threads name in their order, and who claimed an
+    /// outcome's items, now or before, in any state. A gone row is in none,
+    /// and each is come to by an index.
+    #[test]
+    fn the_links_of_outcomes_are_those_the_whole_rows_hold() {
+        use pill_proto::{Outcome, OutcomeId};
+        use std::collections::BTreeSet;
+
+        let store = SqliteStore::in_memory().unwrap();
+        let project = |n: u32| pill_proto::ProjectId::parse(&format!("prj_01JD{n:022}")).unwrap();
+        let outcome = |n: u32| OutcomeId::parse(&format!("out_01JD{n:022}")).unwrap();
+        for n in 1..=12u32 {
+            let (of, parent, gone) = (project(n % 3 + 1), (n > 3).then(|| outcome(n - 3)), n % 6 == 0);
+            let body = serde_json::json!({ "id": outcome(n), "project": of, "parent": parent, "title": format!("Outcome {n}"), "rank": "a00000", "state": "open", "rev": n, "created_rev": n });
+            store
+                .conn
+                .execute(
+                    "INSERT INTO r_outcome (id, rev, created_rev, gone, body, project, parent, state) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, 'open')",
+                    rusqlite::params![outcome(n).as_str(), n, gone, body.to_string(), of.as_str(), parent.as_ref().map(OutcomeId::as_str)],
+                )
+                .unwrap();
+        }
+        for n in 1..=20u32 {
+            let (of, gone) = ((n % 4 != 0).then(|| project(n % 3 + 1)), n % 7 == 0);
+            let mut body = serde_json::json!({ "id": thread(n), "project": of, "title": format!("Thread {n}"), "state": "warm", "origin": { "kind": "member", "member": "mem_01JD0000000000000000000001" }, "rev": n, "created_rev": n });
+            // Some name two, the later first; some none, said or not said.
+            match n % 5 {
+                0 => {}
+                1 => body["outcomes"] = serde_json::json!([]),
+                _ => body["outcomes"] = serde_json::json!([outcome(n % 12 + 1), outcome(n % 5 + 1)]),
+            }
+            store
+                .conn
+                .execute(
+                    "INSERT INTO r_thread (id, rev, created_rev, gone, body, project, state) VALUES (?1, ?2, ?2, ?3, ?4, ?5, 'warm')",
+                    rusqlite::params![thread(n).as_str(), n, gone, body.to_string(), of.as_ref().map(|p| p.as_str())],
+                )
+                .unwrap();
+        }
+        for n in 1..=60u32 {
+            let id = item(&store, n, ["open", "later", "closed", "dropped"][(n % 4) as usize], (n % 3 == 0).then(|| thread(n % 20 + 1)).as_ref(), n % 13 == 0);
+            let of = (n % 10 != 0).then(|| outcome(n % 12 + 1));
+            let past: Option<Vec<serde_json::Value>> = (n % 4 != 1).then(|| (0..n % 4).map(|k| serde_json::json!({ "thread": thread((n + k) % 20 + 1), "ended_how": "finished", "ended_at": 1 })).collect());
+            let mut body: serde_json::Value = store.conn.query_row("SELECT body FROM r_item WHERE id = ?1", [id.as_str()], |row| row.get::<_, String>(0)).map(|body| serde_json::from_str(&body).unwrap()).unwrap();
+            body["outcome"] = serde_json::json!(of);
+            if let Some(past) = past {
+                body["past_claims"] = serde_json::json!(past);
+            }
+            store.conn.execute("UPDATE r_item SET outcome = ?2, body = ?3 WHERE id = ?1", rusqlite::params![id.as_str(), of.as_ref().map(OutcomeId::as_str), body.to_string()]).unwrap();
+        }
+
+        let outcomes = store.all::<Outcome>().unwrap();
+        let place = |o: &Outcome| (o.id.clone(), o.project.clone(), o.parent.clone());
+        let sorted = |mut rows: Vec<(OutcomeId, pill_proto::ProjectId, Option<OutcomeId>)>| {
+            rows.sort();
+            rows
+        };
+        assert_eq!(sorted(store.outcome_places(None).unwrap()), sorted(outcomes.iter().map(place).collect()));
+        for of in [vec![], vec![project(1)], vec![project(2), project(3)], vec![project(9)]] {
+            assert_eq!(sorted(store.outcome_places(Some(&of)).unwrap()), sorted(outcomes.iter().filter(|o| of.contains(&o.project)).map(place).collect()), "{of:?}");
+        }
+        let mut named = 0;
+        for of in [project(1), project(2), project(3), project(9)] {
+            let mut read = store.outcomes_named_in(&of).unwrap();
+            read.sort();
+            let mut whole: Vec<_> = store.threads_of(&of).unwrap().into_iter().filter(|t| !t.outcomes.is_empty()).map(|t| (t.id, t.outcomes)).collect();
+            whole.sort();
+            named += whole.len();
+            assert_eq!(read, whole, "{of}");
+        }
+        assert!(named > 0, "the premise: some name one");
+        let every: Vec<OutcomeId> = outcomes.iter().map(|o| o.id.clone()).collect();
+        for of in [&every[..], &every[..1], &every[2..5], &[]] {
+            let whole: BTreeSet<(OutcomeId, ThreadId)> = store
+                .items_of_outcomes(of)
+                .unwrap()
+                .into_iter()
+                .flat_map(|i| {
+                    let of = i.outcome.clone().unwrap();
+                    i.claim.into_iter().map(|c| c.thread).chain(i.past_claims.into_iter().map(|p| p.thread)).map(move |t| (of.clone(), t)).collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(whole.is_empty(), of.is_empty());
+            assert_eq!(store.outcome_claimants(of).unwrap(), whole, "{of:?}");
+        }
+
+        // A past claim kept with no thread, or that is no claim, tells
+        // none, and hides no other.
+        let odd = item(&store, 61, "closed", None, false);
+        let past = serde_json::json!({ "id": odd, "past_claims": [{ "ended_how": "finished" }, { "thread": null }, null, "x", { "thread": thread(5) }] });
+        store.conn.execute("UPDATE r_item SET outcome = ?2, body = ?3 WHERE id = ?1", rusqlite::params![odd.as_str(), outcome(99).as_str(), past.to_string()]).unwrap();
+        assert_eq!(store.outcome_claimants(&[outcome(99)]).unwrap(), BTreeSet::from([(outcome(99), thread(5))]));
+
+        for (sql, table) in [(super::OUTCOMES_NAMED_IN, "r_thread USING INDEX r_thread_i"), (super::CLAIMED_OF_OUTCOME, "r_item USING INDEX r_item_i"), (super::CLAIMED_BEFORE_OF_OUTCOME, "i USING INDEX r_item_i")] {
+            let mut stmt = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let steps: Vec<String> = stmt.query_map(["x"], |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+            assert!(steps[0].starts_with(&format!("SEARCH {table}")), "{sql}: {steps:?}");
         }
     }
 }

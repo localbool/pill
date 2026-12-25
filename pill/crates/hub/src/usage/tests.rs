@@ -2252,7 +2252,9 @@ fn has_diagnostics(conn: &Connection) {
     for (column, _) in schema::DIAGNOSTIC_COLUMNS {
         assert_eq!(columns.iter().filter(|c| *c == column).count(), 1, "{column} in {columns:?}");
     }
-    assert!(indexes.contains(&"usage_event_thread_at".to_owned()) && indexes.contains(&"usage_event_message_id".to_owned()), "{indexes:?}");
+    for index in ["usage_event_thread_at", "usage_event_message_id", "usage_event_project_at", "usage_event_project_thread_at"] {
+        assert!(indexes.contains(&index.to_owned()), "{index} in {indexes:?}");
+    }
     let plan: String = conn
         .query_row("EXPLAIN QUERY PLAN SELECT MAX(at_ms) FROM usage_event WHERE thread = ?1 AND at_ms <= ?2", params!["thr_x", 1], |row| row.get(3))
         .unwrap();
@@ -2294,7 +2296,7 @@ fn a_store_from_step_five_gains_the_diagnostics_once() {
     {
         let store = requests.lock();
         assert_eq!(count(&store.conn, "PRAGMA user_version"), schema::VERSION);
-        assert_eq!(schema::VERSION, 6);
+        assert_eq!(schema::VERSION, 7);
         has_diagnostics(&store.conn);
         assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM usage_event WHERE message_id IS NULL AND prev_gap_ms IS NULL"), 1, "an old event says nothing");
     }
@@ -2310,13 +2312,13 @@ fn a_store_from_step_five_gains_the_diagnostics_once() {
     }
     let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
     let store = requests.lock();
-    assert_eq!(count(&store.conn, "PRAGMA user_version"), 6);
+    assert_eq!(count(&store.conn, "PRAGMA user_version"), 7);
     has_diagnostics(&store.conn);
     assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM usage_event"), 2);
 }
 
 #[test]
-fn a_store_from_step_four_without_either_steps_columns_is_taken_to_step_six() {
+fn a_store_from_step_four_without_either_steps_columns_is_taken_to_the_newest() {
     let dir = Scratch::new("step-four-six");
     {
         let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
@@ -2332,10 +2334,36 @@ fn a_store_from_step_four_without_either_steps_columns_is_taken_to_step_six() {
     }
     let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
     let store = requests.lock();
-    assert_eq!(count(&store.conn, "PRAGMA user_version"), 6);
+    assert_eq!(count(&store.conn, "PRAGMA user_version"), 7);
     has_diagnostics(&store.conn);
     assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM pragma_table_info('usage_price') WHERE name IN ('context_tiers', 'peak_windows')"), 2);
     assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM usage_event"), 3);
+}
+
+/// Step 7 indexes the events a store already has, changing none; taken
+/// back a step with the indexes there, or one of them, (a build rolled back and forward
+/// again), it is opened again as it is.
+#[test]
+fn a_store_from_step_six_gains_the_indexes_by_project_once() {
+    let dir = Scratch::new("step-seven");
+    let before = {
+        let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
+        utc(&requests);
+        requests.write(&acme_week(), NOW);
+        let store = requests.lock();
+        store.conn.execute_batch("DROP INDEX usage_event_project_at; DROP INDEX usage_event_project_thread_at; PRAGMA user_version = 6;").unwrap();
+        assert!(event_shape(&store.conn).1.iter().all(|index| !index.starts_with("usage_event_project")));
+        permanent(&store.conn)
+    };
+    for back in ["PRAGMA user_version = 6;", "DROP INDEX usage_event_project_thread_at; PRAGMA user_version = 6;", "DROP INDEX usage_event_project_at; PRAGMA user_version = 5;", ""] {
+        let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
+        let store = requests.lock();
+        assert_eq!(count(&store.conn, "PRAGMA user_version"), schema::VERSION);
+        has_diagnostics(&store.conn);
+        assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM usage_event"), 3);
+        assert_eq!(permanent(&store.conn), before);
+        store.conn.execute_batch(back).unwrap();
+    }
 }
 
 #[test]
@@ -3123,10 +3151,13 @@ mod by_thread {
     use serde_json::{json, Value};
 
     use super::super::read::{Ask, ThreadAsk};
-    use super::super::scope::{resolve, EventScope, Links, Seen};
+    use super::super::read::scoped::{self, rhythm_way};
+    use super::super::scope::{projects_asked, resolve, EventScope, Links, Seen};
     use super::super::zone::{DAY_MS, HOUR_MS};
     use super::super::{Keep, Requests};
-    use super::{ask, opus, utc, Scratch, NOW};
+    use super::{ask, count, opus, utc, Scratch, NOW};
+    use pill_gateway::hub::RequestRecord;
+    use pill_proto::usage::UsageChange;
 
     const P: &str = "prj_01JD0000000000000000000001";
     const Q: &str = "prj_01JD0000000000000000000002";
@@ -3173,11 +3204,11 @@ mod by_thread {
     /// 5 claimed an item of 3 before (a closed one); 3 names 9; 6 claimed
     /// a dropped item of 9.
     fn links() -> Links {
-        Links {
-            outcomes: vec![outcome(1, P, None), outcome(2, P, Some(1)), outcome(3, P, Some(2)), outcome(4, P, None), outcome(5, P, Some(6)), outcome(6, P, Some(5)), outcome(9, Q, None)],
-            threads: vec![thread(1, P, &[2]), thread(2, P, &[]), thread(3, Q, &[9]), thread(4, P, &[4, 2]), thread(5, P, &[])],
-            items: vec![item(1, P, 1, Some(2), &[], "open"), item(2, P, 3, None, &[5], "closed"), item(3, Q, 9, Some(6), &[], "dropped")],
-        }
+        Links::of_rows(
+            &[outcome(1, P, None), outcome(2, P, Some(1)), outcome(3, P, Some(2)), outcome(4, P, None), outcome(5, P, Some(6)), outcome(6, P, Some(5)), outcome(9, Q, None)],
+            &[thread(1, P, &[2]), thread(2, P, &[]), thread(3, Q, &[9]), thread(4, P, &[4, 2]), thread(5, P, &[])],
+            &[item(1, P, 1, Some(2), &[], "open"), item(2, P, 3, None, &[5], "closed"), item(3, Q, 9, Some(6), &[], "dropped")],
+        )
     }
 
     fn member_resolves(filter: &UsageFilter) -> EventScope {
@@ -3255,6 +3286,41 @@ mod by_thread {
         assert!(!all.thread_outcome.contains_key(&thr(3)) && !all.thread_outcome.contains_key(&thr(6)));
         assert!(all.lets(Some(&thr(1))) && !all.lets(Some(&thr(3))) && !all.lets(Some(&thr(6))) && all.lets(None));
         assert_eq!(all.visible_threads, Some(set(&[1, 2, 4, 5])));
+        // Kept to some threads, it holds none the caller does not see, so
+        // what else it sees is not carried: nothing more is let through.
+        for filter in [including(&[thr(1), thr(3), thr(7)], &[]), including(&[], &[out(1), out(9)]), including(&[thr(1), thr(3)], &[out(2), out(9)])] {
+            let kept = resolve(&filter, &links(), &seen);
+            assert!(kept.visible_threads.is_none() && !kept.is_unfiltered());
+            assert!(kept.include_threads.as_ref().unwrap().is_subset(&set(&[1, 2, 4, 5])), "{kept:?}");
+            assert!(kept.lets(Some(&thr(1))) && !kept.lets(Some(&thr(3))) && !kept.lets(Some(&thr(6))) && !kept.lets(Some(&thr(7))) && !kept.lets(None));
+        }
+    }
+
+    /// The projects alone that a filter's links are read of: those included
+    /// less those left out, real projects only; every one when none is asked
+    /// for, or an outcome is.
+    #[test]
+    fn links_are_read_of_the_projects_asked_for_alone() {
+        let asked = |include: &[&str], exclude: &[&str]| UsageFilter {
+            include: UsageSets { projects: include.iter().map(|p| p.to_string()).collect(), ..UsageSets::default() },
+            exclude: UsageSets { projects: exclude.iter().map(|p| p.to_string()).collect(), ..UsageSets::default() },
+        };
+        let of = |filter: &UsageFilter| projects_asked(filter).map(|projects| projects.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(of(&asked(&[], &[])), None);
+        assert_eq!(of(&asked(&[], &[Q])), None);
+        assert_eq!(of(&asked(&[Q, P, P], &[])), Some(vec![P.into(), Q.into()]));
+        assert_eq!(of(&asked(&[P, Q], &[Q])), Some(vec![P.into()]));
+        for none in [asked(&["\u{0}none"], &[]), asked(&["", "compartment:unknown"], &[]), asked(&[P], &[P])] {
+            assert_eq!(of(&none), Some(vec![]), "{none:?}");
+        }
+        for by_outcome in [including(&[], &[out(1)]), excluding(&[], &[out(1)])] {
+            let mut filter = by_outcome;
+            filter.include.projects = vec![P.into()];
+            assert_eq!(of(&filter), None, "an outcome's threads may be anywhere");
+        }
+        let mut by_thread = including(&[thr(1)], &[]);
+        by_thread.include.projects = vec![P.into()];
+        assert_eq!(of(&by_thread), Some(vec![P.into()]));
     }
 
     /// Which events a scope reads: an include never lets an event of no
@@ -3411,6 +3477,423 @@ mod by_thread {
         };
         assert!(plan(super::super::read::scoped::BY_THREAD, 3).contains("usage_event_thread_at"), "{}", plan(super::super::read::scoped::BY_THREAD, 3));
         assert!(plan(super::super::read::scoped::BY_RANGE, 2).contains("usage_event_at"), "{}", plan(super::super::read::scoped::BY_RANGE, 2));
+        // A project's events, and only its events in the range.
+        assert_eq!(plan(scoped::BY_PROJECT_RANGE, 3), "SEARCH usage_event USING INDEX usage_event_project_at (project=? AND at_ms>? AND at_ms<?)");
+        // One thread's events in a project, and only those in the range.
+        assert_eq!(plan(scoped::BY_PROJECT_THREAD, 4), "SEARCH usage_event USING INDEX usage_event_project_thread_at (project=? AND thread=? AND at_ms>? AND at_ms<?)");
+        // The threads and the counts, from an index alone.
+        for (sql, params, index) in [
+            (scoped::FIRST_THREAD, 0, "usage_event_thread_at"),
+            (scoped::NEXT_THREAD, 1, "usage_event_thread_at (thread>?)"),
+            (scoped::COUNT_BY_THREAD, 3, "usage_event_thread_at (thread=? AND at_ms>? AND at_ms<?)"),
+            (scoped::COUNT_BY_PROJECT, 3, "usage_event_project_at (project=? AND at_ms>? AND at_ms<?)"),
+            (scoped::FIRST_THREAD_IN, 1, "usage_event_project_thread_at (project=?"),
+            (scoped::NEXT_THREAD_IN, 2, "usage_event_project_thread_at (project=? AND thread>?)"),
+            (scoped::COUNT_BY_PROJECT_THREAD, 4, "usage_event_project_thread_at (project=? AND thread=? AND at_ms>? AND at_ms<?)"),
+            (scoped::COUNT_BY_RANGE, 2, "usage_event_at (at_ms>? AND at_ms<?)"),
+        ] {
+            let said = plan(sql, params);
+            assert!(said.starts_with("SEARCH usage_event USING COVERING INDEX ") && said.contains(index), "{sql}: {said}");
+        }
+    }
+
+    /// Usage over the last `days` days of threads 1 and 2 (seen) and 3 and 9
+    /// (not: one across a wall, one no record holds), in P, in Q and outside
+    /// projects, with some of no thread: each kept or not by `keep`, told its
+    /// thread (0: none) and its project.
+    fn mixed(name: &str, keep_ms: i64, days: i64, keep: impl Fn(u32, &str) -> bool) -> (Scratch, Requests) {
+        let dir = Scratch::new(name);
+        let requests = Requests::open(&dir.db(), Keep { rows: 1_000_000, ms: keep_ms }).unwrap();
+        utc(&requests);
+        let mut batch = Vec::new();
+        for n in 0..days * 9 {
+            // Every hour of the day in turn, a few minutes past it.
+            let at = NOW - n * (DAY_MS / 9 + 11 * 60_000) - 60_000;
+            let thread = [1, 2, 3, 0, 9, 1, 3][(n % 7) as usize];
+            let project = [P, P, Q, ""][(n % 4) as usize];
+            if at < NOW - days * DAY_MS || !keep(thread, project) {
+                continue;
+            }
+            let mut record = RequestRecord { thread: (thread != 0).then(|| thr(thread).parse().unwrap()), project: project.parse().ok(), ..opus(at, &format!("x{n}"), Some(&format!("mx{n}"))) };
+            // One model only the threads not seen use, and one all do.
+            if n % 5 == 0 {
+                record.model = Some(if matches!(thread, 3 | 9) { "claude-haiku-4-5" } else { "claude-sonnet-4-5" }.into());
+            }
+            batch.push(record);
+        }
+        requests.write(&batch, NOW);
+        (dir, requests)
+    }
+
+    /// What one read says with the rhythm held to one way, and whether it
+    /// was read from the days.
+    fn held_to(requests: &Requests, ask: &Ask, days: Option<bool>) -> (Value, bool) {
+        rhythm_way::HELD_TO.set(days);
+        rhythm_way::FROM_DAYS.set(false);
+        let view = requests.dashboard_cold(ask).unwrap();
+        rhythm_way::HELD_TO.set(None);
+        ((*view).clone(), rhythm_way::FROM_DAYS.get())
+    }
+
+    /// Holds two replies to the same words and counts, and their dollars to
+    /// the cent they are rounded to: a sum that ends on half a cent is
+    /// rounded either way by the order it was added in (and with it, which
+    /// of two days as dear is the peak).
+    fn same_to_the_cent(a: &Value, b: &Value, what: &str) {
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => {
+                assert_eq!(x.keys().collect::<Vec<_>>(), y.keys().collect::<Vec<_>>(), "{what}");
+                x.iter().filter(|(key, _)| *key != "peakDay").for_each(|(key, value)| same_to_the_cent(value, &y[key], &format!("{what} /{key}")));
+            }
+            (Value::Array(x), Value::Array(y)) => {
+                assert_eq!(x.len(), y.len(), "{what}");
+                x.iter().zip(y).enumerate().for_each(|(n, (x, y))| same_to_the_cent(x, y, &format!("{what} /{n}")));
+            }
+            (Value::Number(x), Value::Number(y)) if x.is_f64() && y.is_f64() => assert!((x.as_f64().unwrap() - y.as_f64().unwrap()).abs() < 0.0101, "{what}: {x} against {y}"),
+            _ => assert_eq!(a, b, "{what}"),
+        }
+    }
+
+    fn in_projects(include: &[&str], exclude: &[&str]) -> UsageFilter {
+        let of = |projects: &[&str]| UsageSets { projects: projects.iter().map(|p| p.to_string()).collect(), ..UsageSets::default() };
+        UsageFilter { include: of(include), exclude: of(exclude) }
+    }
+
+    /// A thread caller's dashboard is the same, every count of it, with its
+    /// rhythm read from the day rollups, less what the scope leaves out, as
+    /// with every event of the thirteen weeks read and checked: in any zone,
+    /// once events were cut, and across a change of the hub's zone.
+    #[test]
+    fn a_rhythm_from_the_days_is_the_one_from_the_events() {
+        let visible = |ns: &[u32]| EventScope { visible_threads: Some(set(ns)), ..EventScope::default() };
+        let mut told = 0;
+        for (name, keep, zones) in [("whole", 100 * DAY_MS, &["UTC"][..]), ("cut", 40 * DAY_MS + 5 * HOUR_MS, &["UTC", "Asia/Kolkata"][..]), ("moved", 60 * DAY_MS, &["America/New_York", "Asia/Dubai"][..])] {
+            let (_dir, requests) = mixed(&format!("rhythm-{name}"), keep, 95, |_, _| true);
+            requests.cut(NOW);
+            for tz in zones {
+                requests.settings(Some(&UsageChange::Tz { tz: (*tz).into() })).unwrap();
+                for scope in [visible(&[1, 2]), visible(&[]), visible(&[1, 2, 3, 9]), EventScope { exclude_threads: set(&[3]), ..EventScope::default() }] {
+                    for filter in [UsageFilter::default(), in_projects(&[P], &[]), in_projects(&["", Q], &[]), in_projects(&[P, Q], &[Q]), in_projects(&[], &[P])] {
+                        for (range, group_by) in [(UsageRange::H24, UsageGroup::Thread), (UsageRange::D30, UsageGroup::Outcome)] {
+                            let ask = Ask { filter: filter.clone(), tz: None, ..through(scope.clone(), range, group_by) };
+                            let what = format!("{name} {tz} {range:?} {filter:?} {scope:?}");
+                            let (events, from_days) = held_to(&requests, &ask, Some(false));
+                            assert!(!from_days, "{what}");
+                            let (days, from_days) = held_to(&requests, &ask, Some(true));
+                            told += usize::from(from_days);
+                            assert!(from_days, "{what}");
+                            same_to_the_cent(&days, &events, &what);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(told, 5 * 4 * 5 * 2, "each read both ways");
+    }
+
+    /// While the rollups do not hold an event left out as it is (they are
+    /// being made again), the rhythm is read from the events: what is left
+    /// out is never told.
+    #[test]
+    fn a_rhythm_the_days_cannot_tell_is_read_from_the_events() {
+        let (_dir, requests) = mixed("rhythm-stale", 100 * DAY_MS, 95, |_, _| true);
+        let ask = Ask { filter: in_projects(&[P], &[]), ..through(EventScope { visible_threads: Some(set(&[1, 2])), ..EventScope::default() }, UsageRange::H24, UsageGroup::Thread) };
+        let (before, from_days) = held_to(&requests, &ask, Some(true));
+        assert!(from_days);
+        // Said to be stale, though every event is held as it is.
+        requests.lock().conn.execute("INSERT INTO usage_meta (key, value) VALUES ('rollups_stale', '1')", []).unwrap();
+        let (stale, from_days) = held_to(&requests, &ask, Some(true));
+        assert!(!from_days);
+        same_to_the_cent(&stale, &before, "said to be stale");
+        requests.lock().conn.execute("DELETE FROM usage_meta WHERE key = 'rollups_stale'", []).unwrap();
+        assert!(held_to(&requests, &ask, Some(true)).1, "whole again");
+        // Its newest event (the first written), well within the rhythm.
+        for spoiled in ["UPDATE usage_event SET tier = 7 WHERE id = (SELECT MIN(id) FROM usage_event WHERE thread = ?1 AND project = (SELECT id FROM usage_dim WHERE name = ?2))", "UPDATE usage_event SET input = input + 1000000 WHERE thread = ?1 AND project = (SELECT id FROM usage_dim WHERE name = ?2)"] {
+            requests.lock().conn.execute(spoiled, rusqlite::params![thr(3), P]).unwrap();
+            let (after, from_days) = held_to(&requests, &ask, Some(true));
+            assert!(!from_days, "{spoiled}");
+            same_to_the_cent(&after, &before, spoiled);
+        }
+    }
+
+    /// Days kept in another zone than the hub's (a change of it that lands
+    /// between the two being read) are not the days asked for: the rhythm is
+    /// read from the events, and is the same.
+    #[test]
+    fn a_rhythm_whose_days_are_another_zones_is_read_from_the_events() {
+        let (_dir, requests) = mixed("rhythm-zone", 100 * DAY_MS, 95, |_, _| true);
+        let ask = Ask { filter: in_projects(&[P], &[]), ..through(EventScope { visible_threads: Some(set(&[1, 2])), ..EventScope::default() }, UsageRange::H24, UsageGroup::Thread) };
+        let (truth, _) = held_to(&requests, &ask, Some(false));
+        assert!(held_to(&requests, &ask, Some(true)).1, "the premise: told by the days");
+        for spoiled in ["UPDATE usage_meta SET value = 'Asia/Dubai' WHERE key = 'rollup_tz'", "DELETE FROM usage_meta WHERE key = 'rollup_tz'"] {
+            assert_eq!(requests.lock().conn.execute(spoiled, []).unwrap(), 1, "{spoiled}");
+            let (view, from_days) = held_to(&requests, &ask, Some(true));
+            assert!(!from_days, "{spoiled}");
+            assert_eq!(view, truth, "{spoiled}");
+        }
+    }
+
+    /// Eighty days of one model with no price, which providers alone tell
+    /// apart: each day thread 3 (not seen) through `zeta` first, so the day's
+    /// rollup is kept with that; then thread 1 through `acme`, and thread 2
+    /// through both. Threads 1 and 2 stop two days ago.
+    fn through_two_providers(name: &str) -> (Scratch, Requests) {
+        let dir = Scratch::new(name);
+        let requests = Requests::open(&dir.db(), Keep { rows: 1_000_000, ms: 100 * DAY_MS }).unwrap();
+        utc(&requests);
+        let mut batch = Vec::new();
+        for day in (0..80_i64).rev() {
+            let noon = (NOW / DAY_MS - 1 - day) * DAY_MS + 12 * HOUR_MS;
+            for (n, (thread, provider)) in [(3, "zeta"), (1, "acme"), (2, "zeta"), (2, "acme")].into_iter().enumerate() {
+                if thread != 3 && day < 2 {
+                    continue;
+                }
+                batch.push(RequestRecord {
+                    thread: Some(thr(thread).parse().unwrap()),
+                    project: Some(P.parse().unwrap()),
+                    model: Some("house-model".into()),
+                    provider: Some(provider.into()),
+                    ..opus(noon + n as i64 * 60_000, &format!("p{day}-{n}"), Some(&format!("mp{day}-{n}")))
+                });
+            }
+        }
+        requests.write(&batch, NOW);
+        let kept_with: Vec<String> = {
+            let store = requests.lock();
+            let mut stmt = store.conn.prepare("SELECT DISTINCT d.name FROM usage_rollup_day r JOIN usage_dim d ON d.id = r.provider").unwrap();
+            let names = stmt.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            names
+        };
+        assert_eq!(kept_with, ["zeta"], "the premise: a rollup says the first provider alone");
+        (dir, requests)
+    }
+
+    fn rhythm_events(view: &Value) -> u64 {
+        view["rhythm"]["days"].as_array().unwrap().iter().filter_map(Value::as_u64).sum()
+    }
+
+    /// Kept to a provider or without one, the rhythm counts each event by
+    /// its own provider, never by the one its day's rollup is kept with: no
+    /// event of a thread not seen, and every one of a thread that used two.
+    #[test]
+    fn a_rhythm_kept_to_a_provider_counts_each_event_by_its_own() {
+        let (_dir, requests) = through_two_providers("rhythm-providers");
+        let by = |include: &[&str], exclude: &[&str], projects: &[&str]| {
+            let of = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+            UsageFilter { include: UsageSets { providers: of(include), projects: of(projects), ..UsageSets::default() }, exclude: UsageSets { providers: of(exclude), ..UsageSets::default() } }
+        };
+        // Seventy-eight days: thread 1 once by acme, thread 2 once by each.
+        #[allow(clippy::type_complexity)]
+        let cases: [(&[u32], &[&str], &[&str], u64); 9] = [
+            (&[1, 2], &["acme"], &[], 2),
+            (&[1, 2], &[], &["zeta"], 2),
+            (&[1, 2], &["zeta"], &[], 1),
+            (&[1, 2], &[], &["acme"], 1),
+            (&[1], &["acme"], &[], 1),
+            (&[1], &["zeta"], &[], 0),
+            (&[2], &["acme"], &[], 1),
+            (&[2], &["zeta"], &[], 1),
+            (&[1, 2], &["acme", "zeta"], &[], 3),
+        ];
+        for (visible, include, exclude, each_day) in cases {
+            for projects in [&[P][..], &[]] {
+                for range in [UsageRange::H24, UsageRange::D30] {
+                    let ask = Ask { filter: by(include, exclude, projects), ..through(EventScope { visible_threads: Some(set(visible)), ..EventScope::default() }, range, UsageGroup::Thread) };
+                    let (view, from_days) = held_to(&requests, &ask, Some(true));
+                    let what = format!("{visible:?} +{include:?} -{exclude:?} {projects:?} {range:?}");
+                    assert!(!from_days, "{what}");
+                    assert_eq!(rhythm_events(&view), 78 * each_day, "{what}");
+                    assert_eq!(view, held_to(&requests, &ask, Some(false)).0, "{what}");
+                }
+            }
+        }
+    }
+
+    /// A model's provider is never told from usage left out: not by the
+    /// rollup it is kept in, nor by the first it was ever used through. Used
+    /// in the window it is what was used there; before it alone, none is
+    /// told, though the counts are whole.
+    #[test]
+    fn a_models_provider_is_never_a_thread_left_outs() {
+        let (_dir, requests) = through_two_providers("rhythm-provider-told");
+        let told = |view: &Value| -> Value {
+            let id = view["dims"]["models"].as_array().unwrap().iter().find(|model| model[1] == "house-model").expect("the model")[3].clone();
+            let providers = view["dims"]["providers"].as_array().unwrap();
+            providers.iter().find(|provider| provider[0] == id).map_or(Value::Null, |provider| provider[1].clone())
+        };
+        for filter in [in_projects(&[P], &[]), UsageFilter::default()] {
+            for (range, by_days) in [(UsageRange::H24, Value::Null), (UsageRange::D30, json!("acme"))] {
+                let ask = Ask { filter: filter.clone(), ..through(EventScope { visible_threads: Some(set(&[1])), ..EventScope::default() }, range, UsageGroup::Thread) };
+                let (events, _) = held_to(&requests, &ask, Some(false));
+                assert_eq!(told(&events), "acme", "{range:?}");
+                let (days, from_days) = held_to(&requests, &ask, Some(true));
+                assert!(from_days);
+                assert_eq!(told(&days), by_days, "{range:?}");
+                assert_eq!((rhythm_events(&days), &days["rhythm"]["days"], &days["totals"]), (78, &events["rhythm"]["days"], &events["totals"]), "{range:?}");
+            }
+        }
+        // One whose provider its name alone tells is told it as before.
+        let (_dir, requests) = mixed("rhythm-provider-named", 100 * DAY_MS, 95, |_, _| true);
+        let ask = Ask { filter: in_projects(&[P], &[]), ..through(EventScope { visible_threads: Some(set(&[1, 2])), ..EventScope::default() }, UsageRange::H24, UsageGroup::Thread) };
+        let ((days, from_days), (events, _)) = (held_to(&requests, &ask, Some(true)), held_to(&requests, &ask, Some(false)));
+        assert!(from_days);
+        assert_eq!(days["dims"], events["dims"]);
+    }
+
+    /// Kept to a project and to the threads the caller sees, every part of
+    /// a dashboard is what a store that only ever held those events says:
+    /// nothing of a thread it does not see, whether across a wall or that no
+    /// record holds, and nothing of another project.
+    #[test]
+    fn kept_to_a_project_it_is_what_that_projects_events_alone_say() {
+        let (_whole_dir, whole) = mixed("project-whole", 100 * DAY_MS, 95, |_, _| true);
+        let (_seen_dir, seen) = mixed("project-seen", 100 * DAY_MS, 95, |thread, project| project == P && !matches!(thread, 3 | 9));
+        let (_all_dir, all) = mixed("project-all", 100 * DAY_MS, 95, |_, project| project == P);
+        let mut scope = EventScope { visible_threads: Some(set(&[1, 2])), ..EventScope::default() };
+        scope.thread_outcome.insert(thr(1), out(1));
+        let same = |a: &Value, b: &Value, what: &str| {
+            // (A streak told by a split alone may be longer than the rhythm.)
+            for part in ["/totals", "/prior", "/rhythm/days", "/rhythm/usd", "/range/sliding24h", "/dims/threads", "/dims/outcomes", "/breakdown/thread", "/breakdown/outcome"] {
+                same_to_the_cent(a.pointer(part).unwrap(), b.pointer(part).unwrap(), &format!("{what} {part}"));
+            }
+            assert!(a["totals"]["events"].as_u64().unwrap() > 0, "{what}");
+        };
+        let exact = UsageRange::Custom { from: NOW - 2 * DAY_MS - 7 * 60_000, to: NOW - 9 * 60_000 };
+        for range in [UsageRange::H24, UsageRange::D7, UsageRange::D30, exact, UsageRange::Custom { from: (NOW / DAY_MS - 20) * DAY_MS, to: (NOW / DAY_MS - 3) * DAY_MS }] {
+            for group_by in [UsageGroup::Thread, UsageGroup::Outcome] {
+                let plain = EventScope { thread_outcome: scope.thread_outcome.clone(), ..EventScope::default() };
+                let alone = seen.dashboard_cold(&through(plain, range, group_by)).unwrap();
+                for days in [None, Some(true)] {
+                    let (kept, _) = held_to(&whole, &Ask { filter: in_projects(&[P], &[]), ..through(scope.clone(), range, group_by) }, days);
+                    same(&kept, &alone, &format!("{range:?} by {group_by:?} {days:?}"));
+                    let said = kept.to_string();
+                    assert!(!said.contains(&thr(3)) && !said.contains(&thr(9)), "{said}");
+                }
+            }
+            // With no scope: the exact window and the sliding day are read
+            // through the project too.
+            let kept = whole.dashboard_cold(&Ask { filter: in_projects(&[P], &[]), ..ask(range) }).unwrap();
+            let alone = all.dashboard_cold(&ask(range)).unwrap();
+            for part in ["/totals", "/prior", "/rhythm/days", "/range/sliding24h"] {
+                same_to_the_cent(kept.pointer(part).unwrap(), alone.pointer(part).unwrap(), &format!("{range:?} {part}"));
+            }
+        }
+        // No project left to read, or one never used: nothing, whole.
+        for none in [in_projects(&[P], &[P]), in_projects(&["prj_01JD0000000000000000000009"], &[]), in_projects(&["\u{0}none"], &[])] {
+            for ask in [through(scope.clone(), UsageRange::H24, UsageGroup::Thread), ask(exact)] {
+                let view = whole.dashboard_cold(&Ask { filter: none.clone(), ..ask }).unwrap();
+                assert_eq!((view["totals"]["events"].as_u64(), view["prior"]["events"].as_u64()), (Some(0), Some(0)), "{none:?}: {view}");
+                assert!(view["rhythm"]["days"].as_array().unwrap().iter().all(|day| day == 0), "{none:?}");
+            }
+        }
+        // More projects than are read one at a time: the same.
+        let many: Vec<String> = (100..100 + scoped::PROJECTS_BY_INDEX_MOST as u32 + 6).map(|n| format!("prj_01JD000000000000000000{n:04}")).collect();
+        let more: Vec<RequestRecord> = many.iter().enumerate().map(|(n, project)| RequestRecord { thread: Some(thr(1).parse().unwrap()), project: Some(project.parse().unwrap()), ..opus(NOW - HOUR_MS, &format!("many{n}"), Some(&format!("mm{n}"))) }).collect();
+        whole.write(&more, NOW);
+        let of = |projects: &[String]| {
+            let projects: Vec<&str> = projects.iter().map(String::as_str).collect();
+            whole.dashboard_cold(&Ask { filter: in_projects(&projects, &[]), ..through(scope.clone(), UsageRange::H24, UsageGroup::Thread) }).unwrap()["totals"]["events"].clone()
+        };
+        assert_eq!((of(&many), of(&many[..3])), (json!(many.len()), json!(3)));
+    }
+
+    #[cfg(unix)]
+    /// A thread's split of its busy project's last day, among ten projects'
+    /// events of thirteen weeks: read in tens of milliseconds, the rhythm
+    /// from the days, and the same as reading every event.
+    #[test]
+    fn a_days_split_of_one_project_reads_no_thirteen_weeks_of_events() {
+        const EVENTS: i64 = 60_000;
+        let dir = Scratch::new("project-scale");
+        let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
+        utc(&requests);
+        let project = |n: i64| -> ProjectId { format!("prj_01JD00000000000000000000{n:02}").parse().unwrap() };
+        let mut batch = Vec::with_capacity(10_000);
+        for n in 0..EVENTS {
+            let at = NOW - 60_000 - n * (89 * DAY_MS / EVENTS);
+            // Half of it in the one asked for; a thread in fifty not seen.
+            let of = if n % 2 == 0 { 0 } else { n / 2 % 9 + 1 };
+            let thread = format!("thr_01JD000000000000000000{:04}", n % 200);
+            batch.push(RequestRecord { thread: Some(thread.parse().unwrap()), project: Some(project(of)), ..opus(at, &format!("s{n}"), Some(&format!("ms{n}"))) });
+            if batch.len() == 10_000 {
+                requests.write(&batch, NOW);
+                batch.clear();
+            }
+        }
+        requests.write(&batch, NOW);
+        let visible: HashSet<String> = (0..200).filter(|n| n % 50 != 0).map(|n| format!("thr_01JD000000000000000000{n:04}")).collect();
+        let ask = Ask { filter: in_projects(&[project(0).as_str()], &[]), ..through(EventScope { visible_threads: Some(visible), ..EventScope::default() }, UsageRange::H24, UsageGroup::Thread) };
+        let timed = |days: Option<bool>| {
+            let started = super::thread_cpu_ms();
+            let (view, from_days) = held_to(&requests, &ask, days);
+            (super::thread_cpu_ms() - started, view, from_days)
+        };
+        let (events_ms, events, _) = timed(Some(false));
+        let (first_ms, view, from_days) = timed(None);
+        let ms = (0..5).map(|_| timed(None).0).fold(first_ms, f64::min);
+        eprintln!("usage: a day of one project by thread among {EVENTS} events: {ms:.1} ms of CPU (first {first_ms:.1}), {events_ms:.1} ms with the rhythm from the events");
+        assert!(from_days, "the rhythm was read from {EVENTS} events");
+        same_to_the_cent(&view, &events, "from the days");
+        assert!(view["totals"]["events"].as_u64().unwrap() > 0);
+        assert!(ms < 500.0, "{ms:.1} ms of CPU");
+    }
+
+    #[cfg(unix)]
+    /// As a live workspace is: a project with a fifth of 120 000 events of
+    /// some three thousand threads, and three fifths of them, in other projects,
+    /// by threads the caller does not see. What is left out elsewhere is
+    /// neither counted against the project's nor read: its rhythm still
+    /// comes from the days, and is the same as from the events.
+    #[test]
+    fn what_is_left_out_in_other_projects_costs_one_projects_split_nothing() {
+        const EVENTS: i64 = 120_000;
+        let dir = Scratch::new("project-live");
+        let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
+        utc(&requests);
+        let project = |n: i64| -> ProjectId { format!("prj_01JD00000000000000000000{n:02}").parse().unwrap() };
+        let thread = |n: i64| format!("thr_01JD000000000000000000{n:04}");
+        let mut visible: HashSet<String> = HashSet::new();
+        let (mut batch, mut elsewhere) = (Vec::with_capacity(10_000), 0);
+        for n in 0..EVENTS {
+            let at = NOW - 60_000 - n * (89 * DAY_MS / EVENTS);
+            // Of ten: two in the project asked for, two seen elsewhere, six
+            // not seen elsewhere. A thread in forty of the project's own is
+            // not seen either.
+            let (of, who) = match n % 10 {
+                0 | 1 => (0, n / 5 % 800),
+                2 | 3 => (1 + n / 10 % 3, 800 + n / 5 % 800),
+                _ => (4 + n / 10 % 6, 1_600 + (n / 10 * 6 + n % 10) % 2_400),
+            };
+            let seen = if of == 0 { who % 40 != 0 } else { who < 1_600 };
+            if seen {
+                visible.insert(thread(who));
+            } else if of != 0 {
+                elsewhere += 1;
+            }
+            batch.push(RequestRecord { thread: Some(thread(who).parse().unwrap()), project: Some(project(of)), ..opus(at, &format!("l{n}"), Some(&format!("ml{n}"))) });
+            if batch.len() == 10_000 {
+                requests.write(&batch, NOW);
+                batch.clear();
+            }
+        }
+        assert!(batch.is_empty() && elsewhere * 2 > EVENTS, "the premise: more than half of it is left out elsewhere");
+        assert!(count(&requests.lock().conn, "SELECT COUNT(DISTINCT thread) FROM usage_event") >= 3_000, "the premise: thousands of threads");
+        for group_by in [UsageGroup::Thread, UsageGroup::Outcome] {
+            let ask = Ask { filter: in_projects(&[project(0).as_str()], &[]), ..through(EventScope { visible_threads: Some(visible.clone()), ..EventScope::default() }, UsageRange::H24, group_by) };
+            let timed = |days: Option<bool>| {
+                let started = super::thread_cpu_ms();
+                let (view, from_days) = held_to(&requests, &ask, days);
+                (super::thread_cpu_ms() - started, view, from_days)
+            };
+            let (events_ms, events, _) = timed(Some(false));
+            let (first_ms, view, from_days) = timed(None);
+            let ms = (0..5).map(|_| timed(None).0).fold(first_ms, f64::min);
+            eprintln!("usage: a day of a fifth of {EVENTS} events, three fifths left out elsewhere, by {group_by:?}: {ms:.1} ms of CPU (first {first_ms:.1}), {events_ms:.1} ms with the rhythm from the events");
+            assert!(from_days, "the rhythm was read from the events");
+            same_to_the_cent(&view, &events, "from the days");
+            assert!(view["totals"]["events"].as_u64().unwrap() > 0);
+            assert!(ms < 500.0, "{ms:.1} ms of CPU");
+        }
     }
 
     /// What threads spent: in the order asked, one with none among them, by

@@ -2780,7 +2780,6 @@ async fn seen_thread(record: &Record, sight: &Sight, thread: &ThreadId) -> Resul
 /// ([`resolve_usage_event_scope`]); never an event of a thread it does not
 /// see.
 async fn usage_dashboard(record: &Record, way: &crate::way_in::WayIn, sight: &Sight, asked: UsageDashboardArgs, now: pill_proto::Millis) -> Result<Value, String> {
-    let scope = resolve_usage_event_scope(record, Some(sight), &asked.filter, asked.group_by).await?;
     let mut filter = asked.filter;
     let mut allowed: Option<HashSet<String>> = None;
     if sight.thread.is_some() {
@@ -2788,6 +2787,8 @@ async fn usage_dashboard(record: &Record, way: &crate::way_in::WayIn, sight: &Si
         filter.include.projects = usage_include(&ids, &filter.include.projects);
         allowed = Some(ids);
     }
+    // Through the projects it is read for, so only their links are read.
+    let scope = resolve_usage_event_scope(record, Some(sight), &filter, asked.group_by).await?;
     let usage = way.usage.clone();
     let ask = crate::usage::read::Ask { range: asked.range, tz: asked.tz, group_by: asked.group_by, filter, now, scope };
     let view = tokio::task::spawn_blocking(move || usage.dashboard(&ask)).await.map_err(store_err)??;
@@ -2802,39 +2803,50 @@ async fn usage_dashboard(record: &Record, way: &crate::way_in::WayIn, sight: &Si
 }
 
 /// The threads a usage read through the events keeps for a caller
-/// (`usage::scope`), resolved from one read of the record: the outcomes, the
-/// threads of the projects any of them is in, and the items of the outcomes
-/// in every state. None when the read needs no events: no thread or outcome
-/// named, and no split by one. `sight` none is the member's (the screen's,
-/// the socket's): every thread.
+/// (`usage::scope`), resolved from one read of the record ([`usage_links`]).
+/// None when the read needs no events: no thread or outcome named, and no
+/// split by one. `sight` none is the member's (the screen's, the socket's):
+/// every thread.
 pub(crate) async fn resolve_usage_event_scope(record: &Record, sight: Option<&Sight>, filter: &pill_proto::usage::UsageFilter, group_by: pill_proto::usage::UsageGroup) -> Result<Option<std::sync::Arc<crate::usage::scope::EventScope>>, String> {
-    use crate::usage::scope::{projects_of, resolve, Links, Seen};
     if !filter.has_event_filters() && !group_by.is_event_backed() {
         return Ok(None);
     }
-    let looking = sight.filter(|s| s.thread.is_some()).cloned();
+    // Of a thread's sight, only what decides it.
+    let looking = sight.filter(|s| s.thread.is_some()).map(|s| (s.projects.clone(), s.threads.clone()));
     let filter = filter.clone();
-    let scope = record
-        .read(move |store| {
-            let sees_project = |p: &ProjectId| looking.as_ref().is_none_or(|s| s.sees_project(p));
-            let sees_thread = |t: &ThreadId| looking.as_ref().is_none_or(|s| s.sees_thread_id(t));
-            let outcomes = store.all::<pill_proto::Outcome>()?;
-            let mut threads = Vec::new();
-            for project in projects_of(&outcomes, &sees_project) {
-                threads.extend(store.threads_of(&project)?);
-            }
-            let seen_outcomes: Vec<pill_proto::OutcomeId> = outcomes.iter().filter(|o| sees_project(&o.project)).map(|o| o.id.clone()).collect();
-            let mut items = Vec::new();
-            for chunk in seen_outcomes.chunks(500) {
-                items.extend(store.items_of_outcomes(chunk)?);
-            }
-            let links = Links { outcomes, threads, items };
-            let seen = Seen { project: &sees_project, thread: &sees_thread, threads: looking.as_ref().map(|s| &s.threads) };
-            Ok(resolve(&filter, &links, &seen))
-        })
-        .await
-        .map_err(store_err)?;
+    let scope = record.read(move |store| usage_scope_in(store, looking.as_ref().map(|(projects, threads)| (projects, threads)), &filter)).await.map_err(store_err)?;
     Ok(Some(std::sync::Arc::new(scope)))
+}
+
+/// The scope a filter asks for, read from the record as it stands, through
+/// the projects and threads a thread caller sees (none: the member's, every
+/// one).
+fn usage_scope_in(store: &SqliteStore, looking: Option<(&HashSet<ProjectId>, &HashSet<ThreadId>)>, filter: &pill_proto::usage::UsageFilter) -> Result<crate::usage::scope::EventScope, StoreError> {
+    let sees_project = |p: &ProjectId| looking.is_none_or(|(projects, _)| projects.contains(p));
+    let sees_thread = |t: &ThreadId| looking.is_none_or(|(_, threads)| threads.contains(t));
+    let links = usage_links(store, filter, &sees_project)?;
+    let seen = crate::usage::scope::Seen { project: &sees_project, thread: &sees_thread, threads: looking.map(|(_, threads)| threads) };
+    Ok(crate::usage::scope::resolve(filter, &links, &seen))
+}
+
+/// The links a usage scope is resolved from: the outcomes the caller sees,
+/// of the projects the filter keeps to alone where it may
+/// (`usage::scope::projects_asked`), the threads of their projects that name
+/// one, and the threads that claimed an item of one. Only the ids of each
+/// are read, never a whole row.
+fn usage_links(store: &SqliteStore, filter: &pill_proto::usage::UsageFilter, sees_project: &dyn Fn(&ProjectId) -> bool) -> Result<crate::usage::scope::Links, StoreError> {
+    use crate::usage::scope::{projects_asked, Links, OutcomePlace};
+    let asked = projects_asked(filter);
+    let mut outcomes: Vec<OutcomePlace> = store.outcome_places(asked.as_deref())?.into_iter().map(|(id, project, parent)| OutcomePlace { id, project, parent }).collect();
+    outcomes.retain(|outcome| sees_project(&outcome.project));
+    let projects: std::collections::BTreeSet<&ProjectId> = outcomes.iter().map(|outcome| &outcome.project).collect();
+    let mut named = Vec::new();
+    for project in projects {
+        named.extend(store.outcomes_named_in(project)?);
+    }
+    let ids: Vec<pill_proto::OutcomeId> = outcomes.iter().map(|outcome| outcome.id.clone()).collect();
+    let claimed = store.outcome_claimants(&ids)?;
+    Ok(Links { outcomes, named, claimed })
 }
 
 /// What threads spent (`usage.thread`): each thread named must be one the
@@ -8262,6 +8274,196 @@ mod usage_sight {
         // Nothing it may see: a filter that matches nothing.
         assert_eq!(usage_include(&keys(&forward), &[unseen]), vec!["\u{0}none".to_string()]);
         assert_eq!(usage_include(&HashSet::new(), &[]), vec!["\u{0}none".to_string()]);
+    }
+
+    const AT: pill_proto::Millis = 1_795_773_600_000;
+
+    /// A record with an open project (`launch`), another (`site`) and a
+    /// sealed one (`vault`), and threads on each side whose usage is kept
+    /// under the launch's key.
+    struct Kept {
+        store: SqliteStore,
+        member: MemberId,
+        n: u32,
+    }
+
+    impl Kept {
+        fn run(&mut self, name: &str, args: Value) -> Value {
+            self.n += 1;
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let applied = self.store.apply(&pill_proto::Envelope::new(format!("u{}", self.n), Actor::Member { member: self.member.clone() }, command), AT).unwrap_or_else(|err| panic!("{name}: {err:?}"));
+            serde_json::to_value(&applied.output).unwrap()
+        }
+
+        fn made(&mut self, name: &str, args: Value) -> String {
+            let out = self.run(name, args);
+            out["row"]["id"].as_str().or(out["item"].as_str()).unwrap_or_else(|| panic!("{name}: {out}")).to_owned()
+        }
+
+        fn sight(&self, thread: &str) -> Sight {
+            sight_of(&self.store, self.store.find::<Thread>(thread).unwrap().unwrap()).unwrap()
+        }
+    }
+
+    /// The scope a dashboard is read through is, from the ids alone, what
+    /// the whole rows of the record say, for every caller; kept to projects,
+    /// it tells the threads of those projects' outcomes and lets the same
+    /// ones through. And through it a thread's dashboard of a project it
+    /// sees, split by thread or by outcome, holds nothing of a thread it
+    /// does not: one straddling a wall, one moved behind it since, one
+    /// removed, one held from it, one the record never had.
+    #[test]
+    fn a_usage_scope_is_the_whole_rows_and_nothing_unseen_is_read_through_it() {
+        use crate::usage::read::scoped::rhythm_way;
+        use crate::usage::scope::{resolve, Links, Seen};
+        use pill_proto::usage::{Tokens, UsageFilter, UsageGroup, UsageRange, UsageSets};
+
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = store.init("A workspace", "The owner", AT).unwrap();
+        let mut k = Kept { store, member, n: 0 };
+        let [launch, site, vault] = ["Launch", "Site", "Vault"].map(|name| k.made("project.create", json!({ "name": name })));
+        let wall = k.made("compartment.create", json!({ "name": "Client", "sealed": true }));
+        k.run("project.set_compartment", json!({ "project": vault, "compartment": wall }));
+        let kit = k.made("outcome.create", json!({ "project": launch, "title": "The kit" }));
+        let print = k.made("outcome.create", json!({ "project": launch, "title": "Print it", "parent": kit }));
+        let pages = k.made("outcome.create", json!({ "project": site, "title": "The pages" }));
+        let books = k.made("outcome.create", json!({ "project": vault, "title": "The books" }));
+        let clerk = k.made("thread.create", json!({ "project": vault, "title": "Clerk" }));
+        let [worker, claimer, mover, drifter, sealed_since, gone, held] = ["Worker", "Claimer", "Mover", "Drifter", "Sealed since", "Gone", "Held"].map(|title| k.made("thread.create", json!({ "project": launch, "title": title })));
+        let straddler = k.made("thread.create", json!({ "project": launch, "title": "Straddles", "parent": { "thread": clerk, "as": "helper" } }));
+        let builder = k.made("thread.create", json!({ "project": site, "title": "Builder" }));
+        for (thread, outcome) in [(&worker, &print), (&worker, &kit), (&gone, &kit), (&held, &kit), (&straddler, &kit), (&builder, &pages), (&clerk, &books)] {
+            k.run("thread.link", json!({ "thread": thread, "outcome": outcome }));
+        }
+        // Claims held, given up, and of a closed item.
+        for (n, (thread, outcome, then)) in [(&claimer, &print, None), (&mover, &kit, Some("item.release")), (&sealed_since, &kit, Some("item.release")), (&claimer, &kit, Some("item.close"))].into_iter().enumerate() {
+            let item = k.made("item.file", json!({ "outcome": outcome, "title": format!("Item {n}"), "auto_dispatch": false }));
+            k.run("item.claim", json!({ "item": item, "thread": thread, "lease": 3_600_000 }));
+            match then {
+                Some("item.close") => drop(k.run("item.close", json!({ "item": item, "proof": { "kind": "manual", "note": "Done" } }))),
+                Some(name) => drop(k.run(name, json!({ "item": item }))),
+                None => {}
+            }
+        }
+        // Moved out: one that had claimed an item there, and one that never
+        // did.
+        for moved in [&mover, &drifter] {
+            k.run("thread.move", json!({ "thread": moved, "project": site }));
+            k.run("thread.link", json!({ "thread": moved, "outcome": pages }));
+        }
+        k.run("thread.move", json!({ "thread": sealed_since, "project": vault }));
+        k.run("thread.remove", json!({ "thread": gone }));
+        let unknown = "thr_01JD0000000000000000000099".to_owned();
+
+        let sets = |projects: &[&String], threads: &[&String], outcomes: &[&String]| {
+            let of = |ids: &[&String]| ids.iter().map(|id| (*id).clone()).collect::<Vec<_>>();
+            UsageSets { projects: of(projects), threads: of(threads), outcomes: of(outcomes), ..UsageSets::default() }
+        };
+        let including = |projects: &[&String], threads: &[&String], outcomes: &[&String]| UsageFilter { include: sets(projects, threads, outcomes), ..UsageFilter::default() };
+        let (outcomes, threads, items) = (k.store.all::<pill_proto::Outcome>().unwrap(), k.store.all::<Thread>().unwrap(), k.store.all::<pill_proto::Item>().unwrap());
+        assert!(items.iter().any(|item| !item.past_claims.is_empty()) && items.iter().any(|item| item.claim.is_some()), "the premise: claims held and ended");
+        let whole = Links::of_rows(&outcomes, &threads, &items);
+
+        let mut hers = k.sight(&worker);
+        // As `sight_of` holds an assistant's conversation from a thread.
+        let conversation: ThreadId = held.parse().unwrap();
+        assert!(hers.threads.remove(&conversation), "the premise: a thread it would see");
+        hers.held.insert(conversation);
+        let sights = [None, Some(hers.clone()), Some(k.sight(&clerk)), Some(k.sight(&builder)), Some(k.sight(&straddler))];
+        for sight in &sights {
+            let looking = sight.as_ref().map(|s| (&s.projects, &s.threads));
+            let (sees_project, sees_thread) = (|p: &ProjectId| looking.is_none_or(|(projects, _)| projects.contains(p)), |t: &ThreadId| looking.is_none_or(|(_, threads)| threads.contains(t)));
+            let seen = Seen { project: &sees_project, thread: &sees_thread, threads: looking.map(|(_, threads)| threads) };
+            for filter in [
+                UsageFilter::default(),
+                including(&[], &[&worker, &clerk], &[]),
+                including(&[], &[], &[&kit]),
+                including(&[&launch], &[], &[&books, &pages]),
+                UsageFilter { exclude: sets(&[], &[&worker], &[&kit]), ..including(&[&launch], &[], &[]) },
+            ] {
+                assert_eq!(usage_scope_in(&k.store, looking, &filter).unwrap(), resolve(&filter, &whole, &seen), "{filter:?}");
+            }
+            // Kept to projects: the same threads let through, each told
+            // under those projects' outcomes alone.
+            for (projects, own) in [(vec![&launch], vec![&kit, &print]), (vec![&launch, &site], vec![&kit, &print, &pages]), (vec![], vec![])] {
+                let mut filter = including(&projects, &[], &[]);
+                if projects.is_empty() {
+                    filter.include.projects = vec![String::new()];
+                }
+                let (kept, all) = (usage_scope_in(&k.store, looking, &filter).unwrap(), resolve(&filter, &whole, &seen));
+                assert_eq!((&kept.include_threads, &kept.exclude_threads, &kept.visible_threads), (&all.include_threads, &all.exclude_threads, &all.visible_threads));
+                assert!(kept.thread_outcome.values().all(|outcome| own.contains(&outcome)), "{kept:?}");
+                for (thread, outcome) in all.thread_outcome.iter().filter(|(_, outcome)| own.contains(outcome)) {
+                    assert_eq!(kept.thread_outcome.get(thread), Some(outcome));
+                }
+            }
+        }
+
+        // Usage of each, kept under the launch's key as it was used there.
+        let dir = std::env::temp_dir().join(format!("pill-hub-usage-sight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let usage = crate::usage::Requests::open(&dir.join("usage.db"), crate::usage::Keep::default()).unwrap();
+        usage.settings(Some(&pill_proto::usage::UsageChange::Tz { tz: "UTC".into() })).unwrap();
+        let all = [&worker, &claimer, &mover, &drifter, &sealed_since, &gone, &held, &straddler, &unknown, &clerk];
+        let mut events = Vec::new();
+        for (n, thread) in all.iter().enumerate() {
+            for day in 0..60 {
+                events.push(pill_proto::usage::ImportedUsage {
+                    key: format!("msg:anthropic:{n}-{day}"),
+                    at: AT - 3_600_000 - day * 86_400_000,
+                    harness: "claude-code".into(),
+                    provider: Some("anthropic".into()),
+                    model: Some("claude-opus-5-5".into()),
+                    tokens: Tokens { input: 1_000, output: 100 * (n as u64 + 1), ..Tokens::default() },
+                    thread: Some((*thread).clone()),
+                    ..Default::default()
+                });
+            }
+        }
+        let places = all.iter().map(|thread| ((*thread).clone(), crate::usage::Placed { role: String::new(), project: if *thread == &clerk { vault.clone() } else { launch.clone() } })).collect();
+        let frame = pill_proto::wire::UsageFrame { epoch: "sight".into(), upto: events.len() as u64, events, progress: vec![] };
+        assert_eq!(usage.import_placed("a-node", &frame, AT, &places).unwrap(), 10 * 60);
+
+        // Claimed for alone, a thread is told under the least of its outcomes.
+        let least = kit.clone().min(print.clone());
+        let names = |view: &Value, list: &str| -> Vec<String> { view["dims"][list].as_array().unwrap().iter().map(|row| row[1].as_str().unwrap().to_owned()).collect() };
+        for (sight, asked, seen, told) in [
+            // Kept to the launch, one moved out is told under what it claimed
+            // there; with no claim there, under none.
+            (&hers, vec![launch.clone()], vec![&worker, &claimer, &mover, &drifter], vec![String::new(), print.clone(), least.clone(), kit.clone()]),
+            (&hers, vec![], vec![&worker, &claimer, &mover, &drifter], vec![print.clone(), pages.clone(), least.clone()]),
+            (&sights[2].clone().unwrap(), vec![launch.clone()], vec![], vec![]),
+            (&sights[2].clone().unwrap(), vec![], vec![&clerk], vec![books.clone()]),
+            (&sights[4].clone().unwrap(), vec![], vec![], vec![]),
+        ] {
+            let keys = usage_keys(&sight.projects, &sight.compartments, sight.outside(), sight.sees_unowned());
+            let mut filter = UsageFilter::default();
+            filter.include.projects = usage_include(&keys, &asked);
+            let scope = std::sync::Arc::new(usage_scope_in(&k.store, Some((&sight.projects, &sight.threads)), &filter).unwrap());
+            let mut seen: Vec<String> = seen.into_iter().cloned().collect();
+            seen.sort();
+            let mut told = told;
+            told.sort();
+            told.dedup();
+            for group_by in [UsageGroup::Thread, UsageGroup::Outcome] {
+                for days in [None, Some(true)] {
+                    rhythm_way::HELD_TO.set(days);
+                    let view = usage.dashboard_cold(&crate::usage::read::Ask { range: UsageRange::D7, tz: None, group_by, filter: filter.clone(), now: AT, scope: Some(scope.clone()) }).unwrap();
+                    rhythm_way::HELD_TO.set(None);
+                    let count = seen.len() as u64;
+                    assert_eq!((view["totals"]["events"].as_u64(), view["prior"]["events"].as_u64()), (Some(7 * count), Some(7 * count)), "{asked:?} {group_by:?} {days:?}");
+                    assert_eq!(view["rhythm"]["days"].as_array().unwrap().iter().filter_map(Value::as_u64).sum::<u64>(), 60 * count, "{asked:?} {group_by:?} {days:?}");
+                    assert_eq!((names(&view, "threads"), names(&view, "outcomes")), (seen.clone(), told.clone()), "{asked:?}");
+                    let said = view.to_string();
+                    for unseen in all.iter().filter(|thread| !seen.contains(thread)) {
+                        assert!(!said.contains(unseen.as_str()), "{unseen} told: {asked:?} {group_by:?} {days:?}");
+                    }
+                }
+            }
+        }
+        drop(usage);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

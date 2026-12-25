@@ -11,10 +11,12 @@
 //! rates, context tiers, peak windows) and the last event's number, until an
 //! event lands.
 //!
-//! Two reads go to the events themselves, each one range scan of
-//! `usage_event_at` over at most a few days: a custom window of 72 hours or
-//! less whose ends are not whole hours (read to the millisecond), and the
-//! sliding 24 hours a 24 h dashboard is reconciled against. The diagnostics
+//! Two reads go to the events themselves, each over at most a few days: a
+//! custom window of 72 hours or less whose ends are not whole hours (read to
+//! the millisecond), and the sliding 24 hours a 24 h dashboard is reconciled
+//! against. Kept to a few projects they seek each one's events
+//! (`usage_event_project_at`), else they are one range scan of
+//! `usage_event_at` ([`scoped::each_event`]). The diagnostics
 //! readout ([`Reader::diagnostics`]) reads a frozen window of events too,
 //! and says only counts, sums and closed names of it.
 
@@ -356,6 +358,22 @@ impl Allowed {
         self.include.is_empty() && self.exclude.is_empty()
     }
 
+    /// Whether it keeps to, or leaves out, some of this kind.
+    fn names(&self, kind: u8) -> bool {
+        self.include.iter().chain(&self.exclude).any(|(named, _)| *named == kind)
+    }
+
+    /// The projects whose events may be let, sorted: those included less
+    /// those left out (none left: no event is). `None` when no project is
+    /// asked for, so an event of any may be.
+    fn projects(&self) -> Option<Vec<u32>> {
+        let (_, included) = self.include.iter().find(|(kind, _)| *kind == dim::PROJECT)?;
+        let left_out = |id: &u32| self.exclude.iter().any(|(kind, ids)| *kind == dim::PROJECT && ids.contains(id));
+        let mut ids: Vec<u32> = included.iter().copied().filter(|id| !left_out(id)).collect();
+        ids.sort_unstable();
+        Some(ids)
+    }
+
     fn lets(&self, row: &Row) -> bool {
         self.include.iter().all(|(kind, ids)| ids.contains(&row.key(*kind))) && !self.exclude.iter().any(|(kind, ids)| ids.contains(&row.key(*kind)))
     }
@@ -406,6 +424,10 @@ struct Fold {
     /// with: a read held to what a thread sees names a model's provider
     /// from its own rows, never from usage it does not see.
     model_provider: FxMap<u32, u32>,
+    /// The models with usage here whose provider cannot be told from what
+    /// may be seen alone ([`scoped::Days`]): told as none, never as one some
+    /// other usage was through.
+    provider_untold: std::collections::HashSet<u32, std::hash::BuildHasherDefault<Fx>>,
     /// Per bucket, for the rhythm.
     bucket_events: Vec<u64>,
     bucket_usd: Vec<f64>,
@@ -440,6 +462,7 @@ impl Fold {
             estimated: BTreeSet::new(),
             seen: Default::default(),
             model_provider: FxMap::default(),
+            provider_untold: Default::default(),
             bucket_events: vec![0; buckets],
             bucket_usd: vec![0.0; buckets],
             crossings: FxMap::default(),
@@ -599,20 +622,18 @@ fn meta_i64(tx: &Transaction, key: &str) -> rusqlite::Result<i64> {
     Ok(tx.query_row("SELECT value FROM usage_meta WHERE key = ?1", [key], |row| row.get::<_, String>(0)).optional()?.and_then(|v| v.parse().ok()).unwrap_or(i64::MIN))
 }
 
-/// The events from `from` to before `to`, each a row of one event in the
-/// order of [`COLUMNS`] with its instant as its bucket, priced at the UTC
-/// day it is in, as the hour rollups are read.
-fn scan_events(tx: &Transaction, from: i64, to: i64, f: &mut dyn FnMut(i64, Row)) -> rusqlite::Result<()> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT at_ms, model, harness, role, project, tier, provider, 1, input, output, reasoning, cache_read, cache_write_short, cache_write_long, gen_ms \
-         FROM usage_event WHERE at_ms >= ?1 AND at_ms < ?2",
-    )?;
-    for row in stmt.query_map(params![from, to], raw_row)? {
-        let (at_ms, mut row) = row?;
-        row.day = at_ms.div_euclid(DAY_MS) as i32;
-        f(at_ms, row);
-    }
-    Ok(())
+/// The events `allowed` lets from `from` to before `to`, each a row of one
+/// event in the order of [`COLUMNS`] with its instant as its bucket, priced
+/// at the UTC day it is in, as the hour rollups are read.
+fn scan_events(tx: &Transaction, from: i64, to: i64, allowed: &Allowed, f: &mut dyn FnMut(i64, Row)) -> rusqlite::Result<()> {
+    scoped::each_event(tx, &[(from, to)], allowed.projects().as_deref(), &mut |row| {
+        let (at_ms, mut row) = raw_row(row)?;
+        if allowed.lets(&row) {
+            row.day = at_ms.div_euclid(DAY_MS) as i32;
+            f(at_ms, row);
+        }
+        Ok(())
+    })
 }
 
 /// A custom window read from the events to the millisecond: 72 hours or
@@ -1173,11 +1194,9 @@ fn build(tx: &Transaction, ask: &Ask, ctx: &Context, zone: &Zone, window: Window
         false
     } else if let Some((from, to)) = exact.span {
         // To the millisecond, from the events, into the window's hours.
-        scan_events(tx, from, to, &mut |at_ms, mut row| {
+        scan_events(tx, from, to, &allowed, &mut |at_ms, mut row| {
             row.idx = (at_ms.div_euclid(HOUR_MS) - window.from) as usize;
-            if allowed.lets(&row) {
-                fold_row(&mut fold, &mut pricer, &row);
-            }
+            fold_row(&mut fold, &mut pricer, &row);
         })?;
         false
     } else if window.grain == Grain::Week {
@@ -1229,11 +1248,7 @@ fn build(tx: &Transaction, ask: &Ask, ctx: &Context, zone: &Zone, window: Window
         None
     } else if let Some((from, to)) = exact_prior {
         let mut prior = Fold::sums_only(1, group);
-        scan_events(tx, from, to, &mut |_, row| {
-            if allowed.lets(&row) {
-                fold_row(&mut prior, &mut pricer, &row);
-            }
-        })?;
+        scan_events(tx, from, to, &allowed, &mut |_, row| fold_row(&mut prior, &mut pricer, &row))?;
         Some(prior)
     } else {
         let before = window.prior(zone);
@@ -1515,11 +1530,7 @@ fn build(tx: &Transaction, ask: &Ask, ctx: &Context, zone: &Zone, window: Window
             Some(day) => day,
             None => {
                 let mut day = Fold::sums_only(1, group);
-                scan_events(tx, from, to, &mut |_, row| {
-                    if allowed.lets(&row) {
-                        fold_row(&mut day, &mut pricer, &row);
-                    }
-                })?;
+                scan_events(tx, from, to, &allowed, &mut |_, row| fold_row(&mut day, &mut pricer, &row))?;
                 day
             }
         };
@@ -1592,12 +1603,17 @@ fn build(tx: &Transaction, ask: &Ask, ctx: &Context, zone: &Zone, window: Window
     let providers_of = provider_of_models(tx)?;
     // A model's provider: in a read held to some usage (a filter, a
     // thread's sight), the lowest it was used through there (the window,
-    // else the rhythm), else the lowest it was ever used through; in a
-    // read of all usage, the lowest it was ever used through.
+    // else the rhythm; none where the rhythm cannot say which of them was
+    // through it), else the lowest it was ever used through; in a read of
+    // all usage, the lowest it was ever used through.
     let held = !allowed.is_empty() || filtered;
     let provider_of = |id: &u32| -> Option<u32> {
         if held {
-            fold.model_provider.get(id).or_else(|| rhythm.model_provider.get(id)).copied().or_else(|| providers_of.get(id).copied())
+            match fold.model_provider.get(id) {
+                Some(provider) => Some(*provider),
+                None if rhythm.provider_untold.contains(id) => None,
+                None => rhythm.model_provider.get(id).or_else(|| providers_of.get(id)).copied(),
+            }
         } else {
             providers_of.get(id).copied()
         }

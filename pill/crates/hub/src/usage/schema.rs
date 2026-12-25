@@ -11,6 +11,9 @@
 //! how long after the thread's last request it came, the provider's id for
 //! it, and what the router says of its cache and route, each a closed name
 //! or a fixed-shape hash, never text ([`super::ingest::RouterDiagnostics`]).
+//! Step 7 indexes the events by project and instant, and by project, thread
+//! and instant, so a read kept to some projects reads their events alone,
+//! and finds the threads that have some there without reading any.
 
 use rusqlite::{params, Connection, Transaction};
 
@@ -98,6 +101,10 @@ const STEPS: &[&str] = &[
     // `diagnostic_columns`, each only where it is missing, with the indexes
     // that find a thread's last event and an event by its provider's id.
     "",
+    // 7: the events of a project over a range, each found by its instant;
+    // and the threads of a project, with the events of one over a range.
+    "CREATE INDEX IF NOT EXISTS usage_event_project_at ON usage_event (project, at_ms);
+     CREATE INDEX IF NOT EXISTS usage_event_project_thread_at ON usage_event (project, thread, at_ms) WHERE thread IS NOT NULL;",
 ];
 
 /// Step 6's columns on `usage_event`, with their types.

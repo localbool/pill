@@ -4,9 +4,17 @@
 //! rhythm's thirteen weeks, the sliding day) is read in one pass over the
 //! events they cover together: through `usage_event_thread_at`, one thread
 //! at a time, when the scope keeps a few hundred threads or fewer; else
-//! through `usage_event_at`. A scope that keeps no thread reads nothing;
-//! one that keeps every event (a split alone) reads its window alone, the
-//! rest from the rollups.
+//! through `usage_event_project_at`, one project at a time, when the filter
+//! keeps to a few; else through `usage_event_at`. A scope that keeps no
+//! thread, or a filter that keeps no project, reads nothing; a scope that
+//! keeps every event (a split alone) reads its window alone, the rest from
+//! the rollups.
+//!
+//! A scope that only leaves threads out (a thread caller's: the threads it
+//! does not see) takes most of the rhythm from the day rollups, less the
+//! events of the threads it leaves out ([`rhythm_from_days`]): the same sums
+//! as reading thirteen weeks of events, each checked, at the cost of the
+//! few that are left out.
 //!
 //! Each event is placed in its bucket by its own instant in the zone asked
 //! for (never approximate) and valued at its day's rates: the UTC day for
@@ -24,6 +32,54 @@ pub(super) const THREADS_BY_INDEX_MOST: usize = 500;
 pub(crate) const BY_THREAD: &str = "SELECT at_ms, model, harness, role, project, tier, provider, 1, input, output, reasoning, cache_read, cache_write_short, cache_write_long, gen_ms, thread FROM usage_event WHERE thread = ?1 AND at_ms >= ?2 AND at_ms < ?3";
 /// How the events of a range are read: through `usage_event_at`.
 pub(crate) const BY_RANGE: &str = "SELECT at_ms, model, harness, role, project, tier, provider, 1, input, output, reasoning, cache_read, cache_write_short, cache_write_long, gen_ms, thread FROM usage_event WHERE at_ms >= ?1 AND at_ms < ?2";
+
+/// How the events of one project are read: through `usage_event_project_at`.
+pub(crate) const BY_PROJECT_RANGE: &str = "SELECT at_ms, model, harness, role, project, tier, provider, 1, input, output, reasoning, cache_read, cache_write_short, cache_write_long, gen_ms, thread FROM usage_event WHERE project = ?1 AND at_ms >= ?2 AND at_ms < ?3";
+
+/// The most projects read one at a time through `usage_event_project_at`.
+pub(crate) const PROJECTS_BY_INDEX_MOST: usize = 64;
+
+/// Up to this many events, the rhythm is read from them: too few for the
+/// day rollups to be worth netting.
+const RHYTHM_EVENTS_MOST: i64 = 20_000;
+
+/// The first thread that has an event, and the next after one: a seek each
+/// of `usage_event_thread_at`, never a read of the events.
+pub(crate) const FIRST_THREAD: &str = "SELECT MIN(thread) FROM usage_event WHERE thread IS NOT NULL";
+pub(crate) const NEXT_THREAD: &str = "SELECT MIN(thread) FROM usage_event WHERE thread > ?1";
+/// How many events a thread, a project or everything has in a range: each
+/// counted in its index alone.
+pub(crate) const COUNT_BY_THREAD: &str = "SELECT COUNT(*) FROM usage_event WHERE thread = ?1 AND at_ms >= ?2 AND at_ms < ?3";
+pub(crate) const COUNT_BY_PROJECT: &str = "SELECT COUNT(*) FROM usage_event WHERE project = ?1 AND at_ms >= ?2 AND at_ms < ?3";
+pub(crate) const COUNT_BY_RANGE: &str = "SELECT COUNT(*) FROM usage_event WHERE at_ms >= ?1 AND at_ms < ?2";
+/// The same of one project alone, through `usage_event_project_thread_at`:
+/// its threads, how many events one has there, and those events. What a
+/// thread has in other projects is never come to.
+pub(crate) const FIRST_THREAD_IN: &str = "SELECT MIN(thread) FROM usage_event WHERE project = ?1 AND thread IS NOT NULL";
+pub(crate) const NEXT_THREAD_IN: &str = "SELECT MIN(thread) FROM usage_event WHERE project = ?1 AND thread > ?2";
+pub(crate) const COUNT_BY_PROJECT_THREAD: &str = "SELECT COUNT(*) FROM usage_event WHERE project = ?1 AND thread = ?2 AND at_ms >= ?3 AND at_ms < ?4";
+pub(crate) const BY_PROJECT_THREAD: &str = "SELECT at_ms, model, harness, role, project, tier, provider, 1, input, output, reasoning, cache_read, cache_write_short, cache_write_long, gen_ms, thread FROM usage_event WHERE project = ?1 AND thread = ?2 AND at_ms >= ?3 AND at_ms < ?4";
+
+/// Holds a test's reads to one way of reading the rhythm, and says which
+/// way the last one took.
+#[cfg(test)]
+pub(crate) mod rhythm_way {
+    use std::cell::Cell;
+    thread_local! {
+        /// From the days (`true`) wherever they can tell it, or from the
+        /// events alone; `None`, the cheaper as it is judged.
+        pub(crate) static HELD_TO: Cell<Option<bool>> = const { Cell::new(None) };
+        pub(crate) static FROM_DAYS: Cell<bool> = const { Cell::new(false) };
+    }
+}
+
+/// Which way a test holds the rhythm to; none otherwise.
+fn rhythm_held_to() -> Option<bool> {
+    #[cfg(test)]
+    return rhythm_way::HELD_TO.get();
+    #[cfg(not(test))]
+    None
+}
 
 /// Names numbered by the reply that holds them.
 #[derive(Default)]
@@ -132,10 +188,41 @@ fn merged(mut ranges: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
     out
 }
 
+/// Every event of `ranges` as a row of [`BY_RANGE`]: of the projects given
+/// (dim ids) one at a time when they are few enough, of none when none is;
+/// else every event, whatever its project.
+pub(super) fn each_event(tx: &Transaction, ranges: &[(i64, i64)], projects: Option<&[u32]>, f: &mut dyn FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<()>) -> rusqlite::Result<()> {
+    match projects {
+        Some([]) => {}
+        Some(projects) if projects.len() <= PROJECTS_BY_INDEX_MOST => {
+            let mut stmt = tx.prepare_cached(BY_PROJECT_RANGE)?;
+            for project in projects {
+                for (from, to) in ranges {
+                    let mut rows = stmt.query(params![project, from, to])?;
+                    while let Some(row) = rows.next()? {
+                        f(row)?;
+                    }
+                }
+            }
+        }
+        _ => {
+            let mut stmt = tx.prepare_cached(BY_RANGE)?;
+            for (from, to) in ranges {
+                let mut rows = stmt.query(params![from, to])?;
+                while let Some(row) = rows.next()? {
+                    f(row)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The events of `ranges` a scope may keep, each with its thread: one
-/// thread at a time when the scope keeps few enough, else every event.
-pub(super) fn scan_scoped(tx: &Transaction, ranges: &[(i64, i64)], scope: &EventScope, f: &mut dyn FnMut(i64, Row, Option<&str>)) -> rusqlite::Result<()> {
-    if scope.matches_nothing() {
+/// thread at a time when the scope keeps few enough; else those of the
+/// projects given, or every event ([`each_event`]).
+pub(super) fn scan_scoped(tx: &Transaction, ranges: &[(i64, i64)], scope: &EventScope, projects: Option<&[u32]>, f: &mut dyn FnMut(i64, Row, Option<&str>)) -> rusqlite::Result<()> {
+    if scope.matches_nothing() || projects.is_some_and(<[u32]>::is_empty) {
         return Ok(());
     }
     let one_by_one: Option<Vec<&String>> = scope.include_threads.as_ref().filter(|only| only.len() <= THREADS_BY_INDEX_MOST).map(|only| {
@@ -154,29 +241,172 @@ pub(super) fn scan_scoped(tx: &Transaction, ranges: &[(i64, i64)], scope: &Event
         }
         Ok(())
     };
-    match one_by_one {
-        Some(threads) => {
-            let mut stmt = tx.prepare_cached(BY_THREAD)?;
-            for thread in threads {
-                for (from, to) in ranges {
-                    let mut rows = stmt.query(params![thread, from, to])?;
-                    while let Some(row) = rows.next()? {
-                        each(row)?;
+    let Some(threads) = one_by_one else {
+        return each_event(tx, ranges, projects, &mut each);
+    };
+    let mut stmt = tx.prepare_cached(BY_THREAD)?;
+    for thread in threads {
+        for (from, to) in ranges {
+            let mut rows = stmt.query(params![thread, from, to])?;
+            while let Some(row) = rows.next()? {
+                each(row)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A thread a scope leaves out, with the project it has events in when the
+/// read is kept to some (each such pair), else none (its events anywhere).
+type LeftOut = (Option<u32>, String);
+
+/// The threads with an event that a scope leaves out, whoever they are: one
+/// it names, or one the caller does not see (sealed off, held, removed, or
+/// that the record never had). Told by the events' own threads, so none is
+/// missed for being unknown to the record; and of the projects given alone,
+/// so what is left out elsewhere costs nothing.
+fn threads_left_out(tx: &Transaction, scope: &EventScope, projects: Option<&[u32]>) -> rusqlite::Result<Vec<LeftOut>> {
+    let mut out = Vec::new();
+    match projects {
+        Some(projects) => {
+            let (mut first, mut next) = (tx.prepare_cached(FIRST_THREAD_IN)?, tx.prepare_cached(NEXT_THREAD_IN)?);
+            for project in projects {
+                let mut at: Option<String> = first.query_row([project], |row| row.get(0))?;
+                while let Some(thread) = at {
+                    at = next.query_row(params![project, thread], |row| row.get(0))?;
+                    if !scope.lets(Some(&thread)) {
+                        out.push((Some(*project), thread));
                     }
                 }
             }
         }
         None => {
-            let mut stmt = tx.prepare_cached(BY_RANGE)?;
-            for (from, to) in ranges {
-                let mut rows = stmt.query(params![from, to])?;
-                while let Some(row) = rows.next()? {
-                    each(row)?;
+            let mut at: Option<String> = tx.prepare_cached(FIRST_THREAD)?.query_row([], |row| row.get(0))?;
+            let mut next = tx.prepare_cached(NEXT_THREAD)?;
+            while let Some(thread) = at {
+                at = next.query_row([&thread], |row| row.get(0))?;
+                if !scope.lets(Some(&thread)) {
+                    out.push((None, thread));
                 }
             }
         }
     }
-    Ok(())
+    Ok(out)
+}
+
+/// The rhythm's days as the day rollups have them, less what a scope leaves
+/// out ([`rhythm_from_days`]).
+struct Days {
+    /// Each on its day. A row with no provider (0) had events left out of
+    /// it, and names none: which of them the one it was kept with came
+    /// from cannot be told.
+    rows: Vec<Row>,
+    /// The instant the first of these days begins: what is before it (days
+    /// whose events were cut, in whole or in part, or that were kept in an
+    /// older zone) is the events' to tell.
+    from: i64,
+}
+
+/// The rhythm's days from the day rollups, less the events of the threads
+/// the scope leaves out.
+///
+/// None when the events are to be read instead: a scope kept to some
+/// threads; a filter by provider, which a rollup does not keep apart (it is
+/// kept with the provider of the first event it was made of); few events in
+/// all; more left out than there are to read; or an event left out that the
+/// rollups do not hold as it is (they are being made again), since nothing
+/// of a thread left out may be told.
+#[allow(clippy::too_many_arguments)]
+fn rhythm_from_days(tx: &Transaction, hub: &Zone, window: &Window, scope: &EventScope, allowed: &Allowed, projects: Option<&[u32]>, pricer: &Pricer, events_cut: i64) -> rusqlite::Result<Option<Days>> {
+    let held_to = rhythm_held_to();
+    if scope.include_threads.is_some() || projects.is_some_and(<[u32]>::is_empty) || held_to == Some(false) || allowed.names(dim::PROVIDER) {
+        return Ok(None);
+    }
+    // Events given new tiers, their rollups not yet made again: an event
+    // left out could be taken from another's sums, its own told. So too
+    // where the days are another zone's than the one read in.
+    if crate::usage::meta(tx, crate::usage::ROLLUPS_STALE)?.is_some() || crate::usage::meta(tx, "rollup_tz")?.as_deref() != Some(hub.name()) {
+        return Ok(None);
+    }
+    // The first day every event of which is kept, on the day the hub's zone
+    // has it on.
+    let frontier = crate::usage::ingest::frontier(tx)?;
+    let whole = |day: i64| {
+        let start = hub.day_start_ms(day as i32);
+        start >= events_cut && start >= frontier.0 && day > frontier.1
+    };
+    let Some(first) = (window.from..=window.to).find(|day| whole(*day)) else { return Ok(None) };
+    let (from, to) = (hub.day_start_ms(first as i32), window.to_ms);
+
+    let projects = projects.filter(|projects| projects.len() <= PROJECTS_BY_INDEX_MOST);
+    let events: i64 = match projects {
+        Some(projects) => {
+            let mut count = tx.prepare_cached(COUNT_BY_PROJECT)?;
+            projects.iter().map(|project| count.query_row(params![project, from, to], |row| row.get::<_, i64>(0))).sum::<rusqlite::Result<i64>>()?
+        }
+        None => tx.prepare_cached(COUNT_BY_RANGE)?.query_row(params![from, to], |row| row.get(0))?,
+    };
+    if held_to.is_none() && events <= RHYTHM_EVENTS_MOST {
+        return Ok(None);
+    }
+    let left_out = threads_left_out(tx, scope, projects)?;
+    let (mut count, mut count_in) = (tx.prepare_cached(COUNT_BY_THREAD)?, tx.prepare_cached(COUNT_BY_PROJECT_THREAD)?);
+    let mut held: i64 = 0;
+    for (project, thread) in &left_out {
+        held += match project {
+            Some(project) => count_in.query_row(params![project, thread, from, to], |row| row.get::<_, i64>(0))?,
+            None => count.query_row(params![thread, from, to], |row| row.get::<_, i64>(0))?,
+        };
+        if held_to.is_none() && held >= events {
+            return Ok(None);
+        }
+    }
+
+    // What is left out, by day and key, as the rollups would hold it.
+    #[allow(clippy::type_complexity)]
+    let mut less: FxMap<(i64, (u32, u32, u32, u32, u8)), [i64; 8]> = FxMap::default();
+    let (mut read, mut read_in) = (tx.prepare_cached(BY_THREAD)?, tx.prepare_cached(BY_PROJECT_THREAD)?);
+    for (project, thread) in &left_out {
+        let mut rows = match project {
+            Some(project) => read_in.query(params![project, thread, from, to])?,
+            None => read.query(params![thread, from, to])?,
+        };
+        while let Some(row) = rows.next()? {
+            let (at_ms, row) = raw_row(row)?;
+            if allowed.lets(&row) {
+                add_signed(less.entry((hub.day(at_ms) as i64, key_of(&row))).or_insert([0; 8]), &row, -1);
+            }
+        }
+    }
+    // A provider every event of a model is kept with, for the model's name
+    // alone, says nothing of the events left out.
+    let mut by_name: FxMap<u32, Option<String>> = FxMap::default();
+    let mut of_name = |row: &Row| {
+        let known = by_name.entry(row.model).or_insert_with(|| Some(pricer.book.info(pricer.dims.name(row.model)).1).filter(|provider| provider != "unknown"));
+        known.as_deref() == Some(pricer.dims.name(row.provider))
+    };
+    let mut rows = Vec::new();
+    // Kept to one project, no other's rows are come to.
+    let one = projects.filter(|projects| projects.len() == 1).map(|projects| projects[0]);
+    let mut stmt = tx.prepare_cached(&format!("SELECT {COLUMNS} FROM usage_rollup_day WHERE bucket BETWEEN ?1 AND ?2 AND (?3 IS NULL OR project = ?3)"))?;
+    for row in stmt.query_map(params![first, window.to, one], raw_row)? {
+        let (day, mut row) = row?;
+        if !allowed.lets(&row) {
+            continue;
+        }
+        (row.idx, row.day) = ((day - window.from) as usize, day as i32);
+        let Some(mut sums) = less.remove(&(day, key_of(&row))) else {
+            rows.push(row);
+            continue;
+        };
+        add_signed(&mut sums, &row, 1);
+        if sums.iter().any(|sum| *sum < 0) {
+            return Ok(None);
+        }
+        let provider = if of_name(&row) { row.provider } else { 0 };
+        rows.extend(netted(key_of(&row), provider, sums, day, window.from));
+    }
+    Ok(less.is_empty().then_some(Days { rows, from }))
 }
 
 /// Folds every part of a dashboard from the events, in one pass: the
@@ -189,6 +419,9 @@ pub(super) fn scan_scoped(tx: &Transaction, ranges: &[(i64, i64)], scope: &Event
 /// ([`EventScope::is_unfiltered`], a split alone) reads the window (and
 /// the sliding day) alone: its window before, rhythm and streak are the
 /// rollups' own, the same with or without the split, and as long as they.
+/// One that only leaves threads out takes the rhythm's whole days from the
+/// rollups less what it leaves out ([`rhythm_from_days`]), and the rest of
+/// it from the events with the other parts.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn fold_events(tx: &Transaction, ask: &Ask, ctx: &Context, zone: &Zone, window: &Window, rhythm_window: &Window, scope: &EventScope, allowed: &Allowed, pricer: &mut Pricer, group: u8, events_cut: i64) -> rusqlite::Result<Folds> {
     let (from, to) = bounds(ask.range, window);
@@ -208,8 +441,24 @@ pub(super) fn fold_events(tx: &Transaction, ask: &Ask, ctx: &Context, zone: &Zon
     };
     let before = before.filter(|(before, _)| *before >= events_cut);
     let mut prior = before.map(|_| Fold::sums_only(1, group));
-    let rhythm_span = (!split_alone).then_some((rhythm_window.from_ms, rhythm_window.to_ms));
+    let hub = ctx.zone;
+    let projects = allowed.projects();
+    let projects = projects.as_deref();
+    let days = if split_alone { None } else { rhythm_from_days(tx, hub, rhythm_window, scope, allowed, projects, pricer, events_cut)? };
+    #[cfg(test)]
+    rhythm_way::FROM_DAYS.set(days.is_some());
+    // The rhythm's days read from the events: all, or those before the
+    // first the rollups tell.
+    let rhythm_span = (!split_alone).then(|| (rhythm_window.from_ms, days.as_ref().map_or(rhythm_window.to_ms, |days| days.from)));
     let mut rhythm = rhythm_span.map(|_| Fold::sums_only(rhythm_window.len(), group));
+    if let (Some(rhythm), Some(days)) = (rhythm.as_mut(), &days) {
+        for row in &days.rows {
+            if row.provider == 0 {
+                rhythm.provider_untold.insert(row.model);
+            }
+            fold_row(rhythm, pricer, row);
+        }
+    }
     let sliding_span = (ask.range == UsageRange::H24).then(|| (ask.now - DAY_MS, ask.now));
     let mut sliding = sliding_span.map(|_| Fold::sums_only(1, group));
     let (mut threads, mut outcomes) = (Names::default(), Names::default());
@@ -220,8 +469,7 @@ pub(super) fn fold_events(tx: &Transaction, ask: &Ask, ctx: &Context, zone: &Zon
     ranges.extend(sliding_span);
     let ranges = merged(ranges);
     let within = |span: (i64, i64), at: i64| at >= span.0 && at < span.1;
-    let hub = ctx.zone;
-    scan_scoped(tx, &ranges, scope, &mut |at_ms, mut row, thread| {
+    scan_scoped(tx, &ranges, scope, projects, &mut |at_ms, mut row, thread| {
         if !allowed.lets(&row) {
             return;
         }
