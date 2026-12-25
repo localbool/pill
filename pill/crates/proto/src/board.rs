@@ -763,13 +763,18 @@ pub struct BoardData {
     pub value: Value,
 }
 
-/// A page or a file.
-///
-/// What a message points at. No second blob store.
+// What a message points at: a page, or a reference to a file. No second blob
+// store: nothing is uploaded. Not a doc comment, so its words take none of
+// the room the board tools' schemas have (`tests/tool_budgets.rs`, in the
+// hub): `file` says what a caller needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoardAttachment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<PageId>,
+    /// Reference (URL, `was_`/`del_` id), never uploaded: no sandbox paths.
+    // A path is refused from a thread in a cloud sandbox, whose files no
+    // other thread can open, with how to share it instead; from any other
+    // it is kept, with a warning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     pub name: String,
@@ -2096,6 +2101,19 @@ mod tests {
         }
         // Still required: neither `query` nor `text` is refused.
         assert!(read(json!({ "channel": "dev/" })).unwrap_err().to_string().contains("missing field `query`"));
+    }
+
+    /// An attachment's `file` says it is a reference and uploads nothing,
+    /// and takes no sandbox path, within the 160 characters a model is sent
+    /// (`FIELD_DESCRIPTION_CHARS`, in the hub).
+    #[test]
+    fn an_attachments_file_says_it_is_a_reference_never_an_upload() {
+        let schema = serde_json::to_value(schemars::schema_for!(BoardAttachment)).unwrap();
+        let said = schema["properties"]["file"]["description"].as_str().expect("`file` is described");
+        assert!(said.chars().count() <= 160, "{}: {said}", said.chars().count());
+        for word in ["Reference", "never uploaded", "`was_`", "`del_`", "no sandbox paths"] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
     }
 
     /// B125: the aliases cost the tool's schema nothing: it names `in` and

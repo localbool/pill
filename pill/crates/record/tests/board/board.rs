@@ -2732,6 +2732,184 @@ fn a_reply_needs_its_thread_and_keeps_every_field_board_post_takes() {
     assert_eq!(reason(&w.refused(World::agent(&worker), stale)), BoardReason::NewerMessage);
 }
 
+fn names_file(file: &str) -> BoardAttachment {
+    BoardAttachment { page: None, file: Some(file.into()), name: "shot.png".into(), size: 0 }
+}
+
+fn with_attachments(attachments: Vec<BoardAttachment>) -> BoardPostArgs {
+    BoardPostArgs { channel: Some("dev/hub".into()), body: "The screenshot.".into(), attachments, ..BoardPostArgs::default() }
+}
+
+fn page_of(w: &mut World, project: &ProjectId, thread: &ThreadId) -> PageId {
+    let blob = format!("sha256:{}", "7".repeat(64));
+    made(&w.ok(World::agent(thread), Command::PageCreate(PageCreate { retention_sources: Default::default(), id: None, project: Some(project.clone()), thread: None, title: "Shots".into(), kind: "markdown".into(), content: None, blob, inline: false })))
+}
+
+/// The workspace's threads run in a cloud sandbox of their own from here on.
+fn runs_in_the_cloud(w: &mut World) -> SandboxProviderId {
+    w.ok(
+        w.member(),
+        Command::SandboxProviderAdd(SandboxProviderAdd {
+            kind: SandboxKind::Custom,
+            plugin: "/opt/cloud".into(),
+            name: Some("Cloud".into()),
+            credential: None,
+            fields: Some(SandboxFields::default()),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+            key: None,
+            setup_url: None,
+            tier: None,
+            use_for_heavy_jobs: false,
+        }),
+    );
+    let cloud = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Cloud").expect("the provider added").id;
+    w.ok(w.member(), Command::WorkspaceSetTarget(SetTarget { target: Some(ExecTarget::Sandbox { provider: cloud.clone() }) }));
+    cloud
+}
+
+/// A thread whose turn runs in a cloud sandbox now.
+fn sandbox_thread(w: &mut World, project: &ProjectId, cloud: &SandboxProviderId) -> ThreadId {
+    let thread = w.thread(Some(project), "Shoot it");
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn, running");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(cloud.clone()), sandbox_workspace: None })).unwrap();
+    let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    assert!(row.turn_in_sandbox && row.node.is_none(), "the premise: its turn runs in a cloud sandbox");
+    thread
+}
+
+/// A path in a cloud sandbox is one no other thread can open: refused by
+/// every way to post, during a turn and between turns, beside a page too,
+/// with what to use instead and nothing written.
+#[test]
+fn a_cloud_sandboxs_own_path_is_refused_as_an_attachment_and_says_how_to_share() {
+    let mut w = World::new();
+    let p = w.project("Spring launch");
+    let cloud = runs_in_the_cloud(&mut w);
+    let worker = sandbox_thread(&mut w, &p, &cloud);
+    let root = seq_of(&w.ok(World::agent(&worker), post_in("dev/hub", "Shooting it.")));
+    let page = page_of(&mut w, &p, &worker);
+    let paths = [
+        "/workspace/shot.png", "/tmp/shot.png", "out/shot.png", "./shot.png", "shot.png", "~/shot.png",
+        "file:///tmp/shot.png", "FILE:///tmp/shot.png", "file:/tmp/shot.png", "C:\\shot.png", "C:/shot.png", "C://shot.png",
+        "was_not_an_id/x.png", "was_01JD0000000000000000000001/x.png", "dlv_01JD0000000000000000000001", "https://", "://shot.png", "/tmp/a://b",
+    ];
+    for between_turns in [false, true] {
+        if between_turns {
+            w.hub(Command::HubTurnEnded(OnThread { thread: worker.clone() })).unwrap();
+            let row = w.store.find::<Thread>(worker.as_str()).unwrap().unwrap();
+            assert!(row.sandbox_provider.is_some() && row.node.is_none(), "the premise: it lives in its sandbox");
+        }
+        for path in paths {
+            let beside_a_page = BoardAttachment { page: Some(page.clone()), ..names_file(path) };
+            for (how, command) in [
+                ("board.post", Command::BoardPost(with_attachments(vec![names_file(path)]))),
+                ("board.post, beside a page", Command::BoardPost(with_attachments(vec![beside_a_page]))),
+                ("board.post, after one that is shared", Command::BoardPost(with_attachments(vec![names_file("https://example.com/a.png"), names_file(path)]))),
+                ("board.reply", Command::BoardReply(BoardPostArgs { channel: None, thread: Some(root), ..with_attachments(vec![names_file(path)]) })),
+                ("board.post_many", Command::BoardPostMany(BoardPostMany { project: None, posts: vec![with_attachments(vec![]), with_attachments(vec![names_file(path)])] })),
+            ] {
+                let no = w.refused(World::agent(&worker), command);
+                assert_eq!(reason(&no), BoardReason::Invalid, "{how} {path}: {no:?}");
+                for way in ["never uploaded", "a picture with `wiki_asset_upload` (`was_…`)", "any other file with `deliverable_register` (`del_…`)", "a page with `page_create`", "pag_…"] {
+                    assert!(no.to_string().contains(way), "{how} {path}, {way}: {no}");
+                }
+            }
+        }
+    }
+    let all = read(&w, &p, "*", |_, _| {});
+    assert_eq!(all.posts.iter().map(|m| m.seq).collect::<Vec<_>>(), [root], "nothing refused was written, nor any of its batch");
+}
+
+/// What any thread may open is attached from a cloud sandbox as ever.
+#[test]
+fn a_cloud_sandbox_attaches_a_uri_an_id_or_a_page() {
+    let mut w = World::new();
+    let p = w.project("Spring launch");
+    let cloud = runs_in_the_cloud(&mut w);
+    let worker = sandbox_thread(&mut w, &p, &cloud);
+    let page = page_of(&mut w, &p, &worker);
+    let mut shared: Vec<BoardAttachment> = [
+        "pill-wiki-asset://was_01JD0000000000000000000001",
+        "https://example.com/a.png",
+        "http://example.com/a.png",
+        "was_01JD0000000000000000000001",
+        "del_01JD0000000000000000000001",
+        "att_01JD0000000000000000000001",
+        page.as_str(),
+    ]
+    .map(names_file)
+    .into();
+    shared.push(BoardAttachment { page: Some(page.clone()), file: None, name: "Shots".into(), size: 0 });
+    // A blank `file` beside a page is none, as some models send it.
+    for blank in ["", "  "] {
+        shared.push(BoardAttachment { page: Some(page.clone()), ..names_file(blank) });
+    }
+    for att in shared {
+        let done = w.ok(World::agent(&worker), Command::BoardPost(with_attachments(vec![att.clone()])));
+        assert!(bout(&done).warnings.is_empty(), "{att:?}: {:?}", bout(&done).warnings);
+        assert_eq!(post(&w, &p, seq_of(&done)).attachments, [att]);
+    }
+
+    // A page that is not there is none in `file` either, beside a page the
+    // thread sees and with spaces around it too.
+    let ghost = "pag_01JD0000000000000000000001";
+    for att in [names_file(ghost), names_file(&format!(" {ghost}\n")), BoardAttachment { page: Some(page), ..names_file(ghost) }] {
+        let no = w.refused(World::agent(&worker), Command::BoardPost(with_attachments(vec![att.clone()])));
+        assert!(matches!(&no, Rejected::NotFound { row } if row.kind == RowKind::Page && row.id == ghost), "{att:?}: {no:?}");
+    }
+}
+
+/// A thread not in a cloud sandbox may share its machine with others: its
+/// path is kept, and it is told once a call that nothing was uploaded, a
+/// retry of the message and a batch of them included.
+#[test]
+fn a_path_from_a_thread_not_in_a_sandbox_is_kept_with_one_warning() {
+    let mut w = World::new();
+    let p = w.project("Spring launch");
+    let worker = w.thread(Some(&p), "Bench it");
+    let two = with_attachments(vec![names_file("/tmp/run.log"), names_file("out/shot.png")]);
+    let first = w.ok(World::agent(&worker), Command::BoardPost(two.clone()));
+    let warnings = bout(&first).warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("no bytes were uploaded"), "{warnings:?}");
+    assert_eq!(post(&w, &p, seq_of(&first)).attachments, two.attachments);
+
+    let again = w.ok(World::agent(&worker), Command::BoardPost(two));
+    assert_eq!((seq_of(&again), bout(&again).warnings), (seq_of(&first), warnings), "a retry is told what the first was");
+
+    // A batch says it once, and every other warning still each time.
+    let posts = ["7a", "7b", "7c"].map(|n| BoardPostArgs { body: format!("Shot {n}, @nobody-{n}"), ..with_attachments(vec![names_file("/tmp/run.log")]) });
+    let batch = bout(&w.ok(World::agent(&worker), Command::BoardPostMany(BoardPostMany { project: None, posts: posts.into() })));
+    assert_eq!(batch.seqs.len(), 3);
+    assert_eq!(batch.warnings.iter().filter(|said| said.contains("no bytes were uploaded")).count(), 1, "{:?}", batch.warnings);
+    for n in ["7a", "7b", "7c"] {
+        assert_eq!(batch.warnings.iter().filter(|said| said.contains(&format!("@nobody-{n} "))).count(), 1, "{n}: {:?}", batch.warnings);
+    }
+    assert_eq!(batch.warnings.len(), 4, "{:?}", batch.warnings);
+
+    let url = w.ok(World::agent(&worker), Command::BoardPost(with_attachments(vec![names_file("https://example.com/a.png")])));
+    assert!(bout(&url).warnings.is_empty(), "{:?}", bout(&url).warnings);
+}
+
+/// A blank `file` with no page names nothing, wherever the thread runs.
+#[test]
+fn a_blank_file_is_refused_as_an_attachment() {
+    let mut w = World::new();
+    let p = w.project("Spring launch");
+    let at_no_sandbox = w.thread(Some(&p), "Bench it");
+    let cloud = runs_in_the_cloud(&mut w);
+    let in_a_sandbox = sandbox_thread(&mut w, &p, &cloud);
+    for worker in [at_no_sandbox, in_a_sandbox] {
+        for blank in ["", "   ", "\n\t"] {
+            let no = w.refused(World::agent(&worker), Command::BoardPost(with_attachments(vec![names_file(blank)])));
+            assert_eq!(reason(&no), BoardReason::Invalid, "{blank:?}: {no:?}");
+            assert!(no.to_string().contains("blank"), "{blank:?}: {no}");
+        }
+    }
+    assert!(read(&w, &p, "*", |_, _| {}).posts.is_empty());
+}
+
 /// A read that names no `limit` gives 15 messages, and `more` says there
 /// are others; a `limit` named is kept, up to 500.
 #[test]

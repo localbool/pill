@@ -6,7 +6,8 @@
 //! project's page, its own project's included, read word for word as a
 //! ghost `pag_…` id, ahead of the message's later checks (`after`), and
 //! nothing is posted: no existence oracle, and no page id carried across
-//! the wall onto a board. A page the poster sees still attaches.
+//! the wall onto a board. A page the poster sees still attaches. A page
+//! named in an attachment's `file` is judged as one named in its `page`.
 //!
 //! `itm_01M9NF2DX76N1BWH4PNZ574JE5` (`#9009` L1).
 //!
@@ -123,8 +124,21 @@ fn conversations(w: &mut World) -> (ThreadId, ThreadId) {
     (assistant, dana)
 }
 
-fn attached(page: &PageId) -> Vec<BoardAttachment> {
-    vec![BoardAttachment { page: Some(page.clone()), file: None, name: "plan.md".into(), size: 0 }]
+/// Which field of an attachment names the page.
+#[derive(Clone, Copy, Debug)]
+enum Named {
+    Page,
+    File,
+}
+
+const NAMED: [Named; 2] = [Named::Page, Named::File];
+
+fn attached(named: Named, page: &PageId) -> Vec<BoardAttachment> {
+    let (page, file) = match named {
+        Named::Page => (Some(page.clone()), None),
+        Named::File => (None, Some(page.to_string())),
+    };
+    vec![BoardAttachment { page, file, name: "plan.md".into(), size: 0 }]
 }
 
 /// How a message carrying a page goes onto a board.
@@ -140,8 +154,8 @@ enum Via {
     StaleAfter,
 }
 
-fn carrying(via: Via, page: &PageId) -> Command {
-    let one = BoardPostArgs { channel: Some("dev/hub".into()), body: "The plan, attached.".into(), attachments: attached(page), ..BoardPostArgs::default() };
+fn carrying(via: Via, named: Named, page: &PageId) -> Command {
+    let one = BoardPostArgs { channel: Some("dev/hub".into()), body: "The plan, attached.".into(), attachments: attached(named, page), ..BoardPostArgs::default() };
     match via {
         Via::Post => Command::BoardPost(one),
         Via::Reply(root) => Command::BoardReply(BoardPostArgs { channel: None, thread: Some(root), ..one }),
@@ -170,10 +184,10 @@ fn root_post(w: &mut World, by: &ThreadId) -> u64 {
 fn reads_as_ghost(w: &mut World, by: &ThreadId, board: &ProjectId, root: u64, kept: &PageId, what: &str) {
     assert!(w.store.find::<Page>(kept.as_str()).unwrap().is_some(), "{what}: the page is kept");
     let before = head(w, board);
-    for via in [Via::Post, Via::Reply(root), Via::Many, Via::StaleAfter] {
-        let refused = w.refused(World::agent(by), carrying(via, kept));
-        let missing = w.refused(World::agent(by), carrying(via, &ghost_page()));
-        let what = format!("{what} via {via:?}");
+    for (via, named) in [Via::Post, Via::Reply(root), Via::Many, Via::StaleAfter].into_iter().flat_map(|via| NAMED.map(|named| (via, named))) {
+        let refused = w.refused(World::agent(by), carrying(via, named, kept));
+        let missing = w.refused(World::agent(by), carrying(via, named, &ghost_page()));
+        let what = format!("{what} via {via:?}, in {named:?}");
         for (no, id) in [(&refused, kept.as_str()), (&missing, GHOST_PAGE)] {
             match no {
                 Rejected::NotFound { row } => {
@@ -194,14 +208,14 @@ fn reads_as_ghost(w: &mut World, by: &ThreadId, board: &ProjectId, root: u64, ke
 
 /// `by` attaches `page` on every way onto its board, and the page id lands.
 fn attaches(w: &mut World, by: &ThreadId, board: &ProjectId, root: u64, page: &PageId, what: &str) {
-    for via in [Via::Post, Via::Reply(root), Via::Many] {
-        let landed = w.send(World::agent(by), carrying(via, page)).unwrap_or_else(|no| panic!("{what} via {via:?}: refused as {no:?}"));
+    for (via, named) in [Via::Post, Via::Reply(root), Via::Many].into_iter().flat_map(|via| NAMED.map(|named| (via, named))) {
+        let landed = w.send(World::agent(by), carrying(via, named, page)).unwrap_or_else(|no| panic!("{what} via {via:?}, in {named:?}: refused as {no:?}"));
         let seq = match &landed.output {
             Output::Board { board } => board.seq.expect("a seq"),
             other => panic!("not a board result: {other:?}"),
         };
         let post = w.store.board_post(board, seq).unwrap().expect("the message is there");
-        assert_eq!(post.attachments.first().and_then(|a| a.page.as_ref()), Some(page), "{what} via {via:?}: the page is attached");
+        assert_eq!(post.attachments, attached(named, page), "{what} via {via:?}, in {named:?}: the page is attached");
     }
 }
 
@@ -360,10 +374,10 @@ fn a_straddler_carries_no_page_and_none_of_its_own_is_carried() {
         ("straddler → its own page in its project", &straddler_page),
     ] {
         let before = head(&w, &autumn);
-        for via in [Via::Post, Via::Reply(autumn_root), Via::Many, Via::StaleAfter] {
-            let refused = w.refused(World::agent(&straddler), carrying(via, kept));
-            let missing = w.refused(World::agent(&straddler), carrying(via, &ghost_page()));
-            let what = format!("{what} via {via:?}");
+        for (via, named) in [Via::Post, Via::Reply(autumn_root), Via::Many, Via::StaleAfter].into_iter().flat_map(|via| NAMED.map(|named| (via, named))) {
+            let refused = w.refused(World::agent(&straddler), carrying(via, named, kept));
+            let missing = w.refused(World::agent(&straddler), carrying(via, named, &ghost_page()));
+            let what = format!("{what} via {via:?}, in {named:?}");
             for no in [&refused, &missing] {
                 match no {
                     Rejected::NotFound { row } => assert_eq!((row.kind, row.id.as_str()), (RowKind::Project, autumn.as_str()), "{what}: {no:?}"),
@@ -387,7 +401,7 @@ fn a_straddler_carries_no_page_and_none_of_its_own_is_carried() {
 /// onto its board. An open worker attaches its own project's page, its
 /// own, a peer's, Home's and another open project's; a sealed worker its
 /// own project's page, a peer's in its compartment and its root's helper's
-/// outside projects. A file attachment is untouched.
+/// outside projects. A file attachment that names no page is untouched.
 #[test]
 fn a_page_the_poster_sees_still_attaches() {
     let mut w = World::new();

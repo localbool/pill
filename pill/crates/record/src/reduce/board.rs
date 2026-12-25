@@ -1233,9 +1233,28 @@ fn write_post(ctx: &mut Ctx, caller: &Caller, project: &Project, a: &BoardPostAr
     if a.attachments.len() > BOARD_ATTACHMENTS_MOST {
         return bno(BoardReason::Invalid, format!("a message carries at most {BOARD_ATTACHMENTS_MOST} attachments"), vec![]);
     }
+    let in_sandbox = caller.thread.as_ref().is_some_and(super::remote::in_sandbox);
+    let mut names_a_path = false;
     for att in &a.attachments {
         if att.page.is_none() && att.file.is_none() {
             return bno(BoardReason::Invalid, "an attachment names a page or a file", vec![]);
+        }
+        // Beside a page too: a dead path is as dead there. A blank one is
+        // no file, as some models send for none.
+        if let Some(file) = att.file.as_deref().map(str::trim) {
+            if file.is_empty() {
+                if att.page.is_none() {
+                    return bno(BoardReason::Invalid, "an attachment's `file` is blank: name a page or a file", vec![]);
+                }
+            } else if let Ok(page) = PageId::parse(file) {
+                // A page named here is judged as one named in `page`.
+                attached_page_seen(ctx, caller, &page)?;
+            } else if !shared_reference(file) {
+                if in_sandbox {
+                    return bno(BoardReason::Invalid, format!("the attachment `{}` names a path, and no other thread can read one in your cloud sandbox: {SHARE_A_FILE}", att.name), vec![]);
+                }
+                names_a_path = true;
+            }
         }
         if let Some(page) = &att.page {
             attached_page_seen(ctx, caller, page)?;
@@ -1304,6 +1323,7 @@ fn write_post(ctx: &mut Ctx, caller: &Caller, project: &Project, a: &BoardPostAr
             // What the first call would have said, which its caller never
             // saw: the mentions that named no one.
             let (_, mut warnings) = resolve_mentions(ctx, &project.id, caller.thread.as_ref(), &body)?;
+            warnings.extend(names_a_path.then(|| PATH_WARNING.to_owned()));
             // A `wake=` given again wakes as given (see above): one
             // corrected after a typo wakes its thread, and a wake still
             // waiting in a queue is never queued twice (`queue_hub_wake_as`).
@@ -1316,6 +1336,7 @@ fn write_post(ctx: &mut Ctx, caller: &Caller, project: &Project, a: &BoardPostAr
         }
     }
     let (mentions, mut warnings) = resolve_mentions(ctx, &project.id, caller.thread.as_ref(), &body)?;
+    warnings.extend(names_a_path.then(|| PATH_WARNING.to_owned()));
     let mut channel = match channel.take() {
         Some(c) => c,
         None => make_channel(ctx, project, &path, "", &caller.actor, &None)?,
@@ -1409,6 +1430,28 @@ fn recent_posts_by(ctx: &Ctx, project: &ProjectId, by: &Actor) -> R<Vec<BoardPos
     Ok(posts)
 }
 
+/// How a file is shared through the board, which uploads none.
+const SHARE_A_FILE: &str = "a board attachment is a reference only, its bytes never uploaded. Share a picture with `wiki_asset_upload` (`was_…`) or any other file with `deliverable_register` (`del_…`) and name that id as `file`, or write a page with `page_create` and name it as `page` (`pag_…`)";
+
+/// Said once a call, to a thread not in a cloud sandbox: its path may be
+/// read by the threads beside it, so it is kept.
+const PATH_WARNING: &str = "`attachments[].file` keeps a path as a reference only: no bytes were uploaded, and only threads on the same machine can open it";
+
+/// Whether an attachment's `file` names something any thread may open: a
+/// URI other than `file:`, or the id of a thing the hub keeps (a page's is
+/// judged before, by who sees it). All else is read as a path. A one-letter
+/// scheme is a Windows drive (`C://…`).
+fn shared_reference(file: &str) -> bool {
+    if let Some((scheme, rest)) = file.split_once("://") {
+        return scheme.len() > 1
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+            && !scheme.eq_ignore_ascii_case("file")
+            && !rest.trim().is_empty();
+    }
+    WikiAssetId::parse(file).is_ok() || DeliverableId::parse(file).is_ok() || AttachmentId::parse(file).is_ok()
+}
+
 /// A page a message points at, as its poster sees it (`page.read`'s
 /// sight): to a thread, a page across a sealed wall, of a conversation the
 /// assistant holds from it, of a removed thread, or (to a straddler) of any
@@ -1461,7 +1504,9 @@ pub(crate) fn post_many(ctx: &mut Ctx, a: &BoardPostMany) -> R<Output> {
         let project = project_of(ctx, &caller, &one.project)?;
         let (post, w) = write_post(ctx, &caller, &project, &one, plain(), BoardPerm::Post)?;
         seqs.push(post.seq);
-        warnings.extend(w);
+        // The path warning is the same for each message: said once.
+        let said = warnings.iter().any(|kept| kept == PATH_WARNING);
+        warnings.extend(w.into_iter().filter(|one| !said || one != PATH_WARNING));
         last = Some(post);
     }
     let next = last.map(|p| vec![next_read(&p)]).unwrap_or_default();

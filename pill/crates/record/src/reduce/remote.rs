@@ -404,7 +404,7 @@ fn lands(ctx: &Ctx, thread: &Thread) -> R<Lands> {
 }
 
 /// Whether `thread` runs in a cloud sandbox of its own now.
-fn in_sandbox(thread: &Thread) -> bool {
+pub(crate) fn in_sandbox(thread: &Thread) -> bool {
     thread.node.is_none() && (thread.sandbox_provider.is_some() || thread.turn_in_sandbox)
 }
 
