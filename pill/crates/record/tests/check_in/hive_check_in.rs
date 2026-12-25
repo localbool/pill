@@ -338,7 +338,7 @@ fn only_a_clean_idle_check_in_is_archived() {
     run(&mut w, &told);
     w.ok(
         w.member(),
-        Command::ThreadSend(ThreadText { thread: told.clone(), text: "And the flyers?".into(), mentions: Vec::new(), execution_target: None }),
+        Command::ThreadSend(ThreadText { thread: told.clone(), text: "And the flyers?".into(), mentions: Vec::new(), execution_target: None, draft: None }),
     );
     let ended = end(&mut w, &told, HowEnded::Completed);
     assert!(events_of(&ended.events, EventKind::ThreadArchived).is_empty());
@@ -1134,6 +1134,7 @@ fn a_members_turn_with_hive_does_not_hold_the_check_in_back() {
             text: "How is the launch going?".into(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
     let started = w.hub(Command::HubTurnWanted(TurnWanted {
@@ -1165,6 +1166,7 @@ fn members_turn_in_a_quiet_project(w: &mut World) -> (ProjectId, ThreadId) {
             text: "Anything I should know?".into(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
     let started = w.hub(Command::HubTurnWanted(TurnWanted {
@@ -1249,7 +1251,7 @@ fn hive_in_a_turn_of_its_own_beside_a_members_turn_is_open_work() {
 fn member_says(w: &mut World, thread: &ThreadId, text: &str) {
     w.ok(
         w.member(),
-        Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }),
+        Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }),
     );
 }
 
@@ -1623,7 +1625,7 @@ fn a_check_in_is_queued_and_never_steered_into_a_members_turn() {
     drain(&mut w, &launch);
     w.ok(
         w.member(),
-        Command::ThreadSend(ThreadText { thread: talk.clone(), text: "How is the launch going?".into(), mentions: Vec::new(), execution_target: None }),
+        Command::ThreadSend(ThreadText { thread: talk.clone(), text: "How is the launch going?".into(), mentions: Vec::new(), execution_target: None, draft: None }),
     );
     let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: talk.clone(), person_waiting: true, move_up_only_if_queued: false }));
     assert_eq!(started.unwrap().output, Output::Started);

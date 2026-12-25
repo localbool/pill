@@ -1828,7 +1828,7 @@ fn a_helper(line: &mut Line) -> ThreadId {
 async fn helper_writes(line: &mut Line, helper: &ThreadId, text: &str) {
     line.said += 1;
     let key = format!("helper-{}", line.said);
-    let send = Command::ThreadSend(ThreadText { thread: line.home.clone(), text: text.into(), mentions: Vec::new(), execution_target: None });
+    let send = Command::ThreadSend(ThreadText { thread: line.home.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None });
     line.hub.record.apply(Envelope::new(key.as_str(), Actor::Thread { thread: helper.clone() }, send)).await.unwrap_or_else(|why| panic!("the helper's message was refused: {why:?}"));
 }
 

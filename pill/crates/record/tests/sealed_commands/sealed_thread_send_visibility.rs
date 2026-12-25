@@ -42,7 +42,7 @@ fn row(w: &World, thread: &ThreadId) -> Thread {
 }
 
 fn says(thread: &ThreadId) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Peek inside".into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Peek inside".into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn attached(thread: &ThreadId, steer: bool) -> Command {
@@ -59,11 +59,12 @@ fn attached(thread: &ThreadId, steer: bool) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 
 fn steer(thread: &ThreadId) -> Command {
-    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "Peek inside".into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "Peek inside".into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn interrupt(thread: &ThreadId) -> Command {

@@ -253,6 +253,7 @@ async fn an_attached_conversation_is_read_by_its_open_home_thread_alone() {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     };
     apply(&hub, "attach-maya", me.clone(), Command::ThreadSendAttached(send)).await;
     let granted = hub.record.read({ let home = home.clone(); move |store| Ok(store.find::<Thread>(home.as_str())?.unwrap().granted_threads) }).await.unwrap();

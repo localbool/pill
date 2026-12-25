@@ -145,7 +145,7 @@ fn wants(thread: &ThreadId) -> Command {
 /// The project's Hive with a turn of its own running.
 fn hive_turn(w: &mut World, project: &ProjectId) -> ThreadId {
     let hive = w.hive(project);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let started = w.hub(wants(&hive)).unwrap();
     assert_eq!(started.output, Output::Started, "{:?}", started.output);
     for message in thread_row(w, &hive).queued {

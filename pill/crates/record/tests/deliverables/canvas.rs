@@ -33,7 +33,7 @@ fn diff_note(line: u32, text: &str) -> Comment {
 }
 
 fn attached(to: &ThreadId) -> SendAttached {
-    SendAttached { thread: to.clone(), text: String::new(), notes: Vec::new(), refs: Vec::new(), events: Vec::new(), steer: false, mentions: Vec::new(), attachments: Vec::new(), files: Vec::new(), stored: Vec::new(), promoted_files: Vec::new(), execution_target: None }
+    SendAttached { thread: to.clone(), text: String::new(), notes: Vec::new(), refs: Vec::new(), events: Vec::new(), steer: false, mentions: Vec::new(), attachments: Vec::new(), files: Vec::new(), stored: Vec::new(), promoted_files: Vec::new(), execution_target: None, draft: None }
 }
 
 #[test]

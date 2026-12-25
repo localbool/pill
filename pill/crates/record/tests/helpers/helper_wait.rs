@@ -251,7 +251,7 @@ fn a_helper_within_a_running_turn_tells_its_parent_nothing() {
 fn a_parent_running_for_another_reason_still_hears_of_its_helpers() {
     let mut s = shop();
     let (one, _two) = parked_on_two(&mut s, None);
-    s.w.ok(s.w.member(), Command::ThreadSend(ThreadText { thread: s.first.clone(), text: "How is it going?".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(s.w.member(), Command::ThreadSend(ThreadText { thread: s.first.clone(), text: "How is it going?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     s.w.hub(wants(&s.first)).unwrap();
     assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
     delivered(&mut s.w, &s.first);
@@ -714,7 +714,7 @@ fn again(parent: &ThreadId, id: &ThreadId, wait_mode: Option<HelperWaitMode>) ->
 
 /// A member's message wakes the parent, whose turn takes it.
 fn member_wakes(s: &mut Shop) {
-    s.w.ok(s.w.member(), Command::ThreadSend(ThreadText { thread: s.first.clone(), text: "How is it going?".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(s.w.member(), Command::ThreadSend(ThreadText { thread: s.first.clone(), text: "How is it going?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     s.w.hub(wants(&s.first)).unwrap();
     assert_eq!(row(&s.w, &s.first).state, ThreadState::Running);
     delivered(&mut s.w, &s.first);
@@ -1984,6 +1984,7 @@ fn a_task_sent_attached_starts_the_wait() {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     });
     s.w.ok(World::agent(&s.first), attached);
     let parent = row(&s.w, &s.first);

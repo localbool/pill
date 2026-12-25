@@ -923,7 +923,7 @@ async fn a_stopped_carry_on_its_node_wrote_with_its_jobs_is_not_said_again() {
         client.created("job.start", json!({ "thread": thread, "command": "make docs", "notify_on_end": false }));
 
         let carry_on = hub.config.carry_on.clone();
-        let say = ThreadText { thread: id.clone(), text: carry_on.clone(), mentions: Vec::new(), execution_target: None };
+        let say = ThreadText { thread: id.clone(), text: carry_on.clone(), mentions: Vec::new(), execution_target: None, draft: None };
         hub.record.hub(format!("carry-on-{written}"), Command::ThreadSend(say)).await.unwrap();
         let turn = a_turn(&mut node).await;
         assert!(turn.message.text.starts_with(&carry_on) && turn.message.text.contains("make docs"), "handed with its jobs: {:?}", turn.message.text);

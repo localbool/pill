@@ -364,7 +364,7 @@ fn a_new_project_is_sealed_or_archived_while_its_setup_turn_runs() {
     // archiving waits for it, as ever.
     let id: ProjectId = made(&w.ok(member.clone(), create("Busy", json!({}))));
     let setup = setup_of(&w, &id).id;
-    w.ok(member.clone(), Command::ThreadSend(ThreadText { thread: setup.clone(), text: "It covers the spring catalogue.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(member.clone(), Command::ThreadSend(ThreadText { thread: setup.clone(), text: "It covers the spring catalogue.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     if thread(&w, &setup).state != ThreadState::Running {
         w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: setup.clone(), person_waiting: true, move_up_only_if_queued: false }));
     }

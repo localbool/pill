@@ -187,6 +187,8 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "board.watch",
     "channel",
     "compartment",
+    // The member's drafts not sent yet (C13): his own screens' alone.
+    "composer_draft",
     "connection",
     // A consult running stopped or paused (`consult.cancel`,
     // `consult.pause`): a thread's or the member's, never a page's (the
@@ -270,6 +272,9 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "sidebar_page.update_meta",
     "sidebar_page.upsert",
     "skill",
+    // The composer's prompt snippets (C12): the member's and his threads',
+    // never a View's (the record refuses `Actor::Page` too).
+    "snippet",
     "source",
     "thing",
     "thread.allow_paths",
@@ -485,6 +490,7 @@ pub const BLOCKED_RECORD_COLLECTIONS: &[RowCollection] = &[
     RowCollection::Things,
     RowCollection::ItemThings,
     RowCollection::RuleUses,
+    RowCollection::Snippets,
 ];
 
 /// The fields a View's `record.rows` never carries of an allowed
@@ -1604,7 +1610,8 @@ mod tests {
             | RowCollection::SignIns
             | RowCollection::Things
             | RowCollection::ItemThings
-            | RowCollection::RuleUses => false,
+            | RowCollection::RuleUses
+            | RowCollection::Snippets => false,
         }
     }
 

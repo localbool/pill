@@ -3078,7 +3078,7 @@ mod tests {
     fn a_slow_batch_is_said_without_what_its_commands_carry() {
         let secret = "sk-live-do-not-log";
         let thread = pill_proto::ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
-        let text = pill_proto::command::ThreadText { thread, text: format!("my key is {secret}"), mentions: Vec::new(), execution_target: None };
+        let text = pill_proto::command::ThreadText { thread, text: format!("my key is {secret}"), mentions: Vec::new(), execution_target: None, draft: None };
         let member = Actor::Member { member: MemberId::parse("mem_01JD0000000000000000000001").unwrap() };
         let commands = vec![
             Envelope::new("c1", member.clone(), Command::ThreadSend(text.clone())),
@@ -3096,6 +3096,7 @@ mod tests {
             text: String::new(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         })
         .name();
         assert!(line.contains(&format!("{send}x2")), "{line}");

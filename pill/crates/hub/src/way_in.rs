@@ -1549,6 +1549,11 @@ impl WayIn {
                 built_on_heap(|| self.skills_thread_check(thread.clone())).await?;
             }
         }
+        // The composer's snippets are a thread's only where the hub offers
+        // them (C12), however it sends the command.
+        if matches!(envelope.actor, Actor::Thread { .. }) && matches!(envelope.command, Command::SnippetSave(_) | Command::SnippetRemove(_)) && !self.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE) {
+            return Err(Rejected::not_allowed(crate::tools::SNIPPETS_NOT_OFFERED));
+        }
         // An MCP server tried on its host node by the hub, and what it
         // found kept: a caller's own finding is refused.
         if matches!(envelope.command, Command::McpServerTest(_)) {
@@ -3008,6 +3013,10 @@ impl WayIn {
             return Err(Rejected::HubOnly { command: envelope.command.name().to_owned() });
         }
         let mut envelope = envelope;
+        // Only the member's own message lets a draft of his go.
+        if !matches!(envelope.actor, Actor::Member { .. }) {
+            drop_draft_clear(&mut envelope.command);
+        }
         // A thread's record write carries the hub's word of where its words
         // may have come from (`retention_sources`), never its own.
         crate::retention::stamp(self, &envelope.actor, &envelope.id, &mut envelope.command);
@@ -10636,6 +10645,16 @@ impl WayIn {
     }
 }
 
+/// Takes out of a message the draft it says it was written in: a member's
+/// composer's alone to say.
+fn drop_draft_clear(command: &mut Command) {
+    match command {
+        Command::ThreadSend(a) | Command::ThreadSteer(a) => a.draft = None,
+        Command::ThreadSendAttached(a) => a.draft = None,
+        _ => {}
+    }
+}
+
 fn blank_what_the_hub_fills(command: &mut Command) {
     match command {
         Command::NodeJoinToken(a) => a.digest.clear(),
@@ -11330,6 +11349,7 @@ pub(crate) fn carry_named_files(command: &mut Command) {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: t.execution_target,
+        draft: t.draft,
     });
 }
 
@@ -12528,7 +12548,7 @@ mod plain_words {
     fn words_naming_a_kept_file_go_as_the_message_that_carries_it() {
         use pill_proto::command::ThreadText;
         let thread = pill_proto::ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-        let text = |t: &str| ThreadText { thread: thread.clone(), text: t.into(), mentions: Vec::new(), execution_target: None };
+        let text = |t: &str| ThreadText { thread: thread.clone(), text: t.into(), mentions: Vec::new(), execution_target: None, draft: None };
         let chip = "See [[pill:att:att_01JD0000000000000000000031:shot.png]] now";
         for (mut command, steer) in [(pill_proto::Command::ThreadSend(text(chip)), false), (pill_proto::Command::ThreadSteer(text(chip)), true)] {
             carry_named_files(&mut command);
@@ -12555,7 +12575,7 @@ mod plain_words {
         let thread = pill_proto::ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
         let chip = "See [[pill:att:att_01JD0000000000000000000031:shot.png]] now";
         let target = ExecutionTarget { harness: Some("codex".into()), model: Some("gpt-test".into()), effort: Some("high".into()), speed: None };
-        let text = |target: Option<ExecutionTarget>| ThreadText { thread: thread.clone(), text: chip.into(), mentions: Vec::new(), execution_target: target };
+        let text = |target: Option<ExecutionTarget>| ThreadText { thread: thread.clone(), text: chip.into(), mentions: Vec::new(), execution_target: target, draft: None };
         for (mut command, steer) in [(pill_proto::Command::ThreadSend(text(Some(target.clone()))), false), (pill_proto::Command::ThreadSteer(text(Some(target.clone()))), true)] {
             carry_named_files(&mut command);
             let pill_proto::Command::ThreadSendAttached(sent) = &command else { panic!("{command:?}") };
@@ -12565,6 +12585,28 @@ mod plain_words {
         carry_named_files(&mut command);
         let pill_proto::Command::ThreadSendAttached(sent) = &command else { panic!("{command:?}") };
         assert_eq!(sent.execution_target, None, "no target named, none made up");
+    }
+
+    /// A member's message naming a file still says which draft it was
+    /// written in once it carries the file; from anyone else that is taken
+    /// out before the record sees it.
+    #[test]
+    fn a_kept_file_never_drops_the_draft_its_message_was_written_in() {
+        use pill_proto::command::ThreadText;
+        let thread = pill_proto::ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        let draft = pill_proto::ClearComposerDraft { target: "new:home".into(), client_updated_at: 7 };
+        let text = ThreadText { thread, text: "See [[pill:att:att_01JD0000000000000000000031:shot.png]]".into(), mentions: Vec::new(), execution_target: None, draft: Some(draft.clone()) };
+        for mut command in [pill_proto::Command::ThreadSend(text.clone()), pill_proto::Command::ThreadSteer(text)] {
+            let mut plain = command.clone();
+            drop_draft_clear(&mut plain);
+            let (pill_proto::Command::ThreadSend(t) | pill_proto::Command::ThreadSteer(t)) = &plain else { panic!("{plain:?}") };
+            assert_eq!(t.draft, None);
+            carry_named_files(&mut command);
+            let pill_proto::Command::ThreadSendAttached(sent) = &command else { panic!("{command:?}") };
+            assert_eq!(sent.draft.as_ref(), Some(&draft));
+            drop_draft_clear(&mut command);
+            assert!(matches!(&command, pill_proto::Command::ThreadSendAttached(sent) if sent.draft.is_none()));
+        }
     }
 
     /// #46708: words naming a file by its path where the sender runs
@@ -12580,7 +12622,7 @@ mod plain_words {
         let node = pill_proto::NodeId::parse("nod_01JD0000000000000000000041").unwrap();
         let mention = pill_proto::mention::TurnMention::Model { model: "opus".into(), harness: None, effort: None, label: None };
         let target = ExecutionTarget { harness: Some("codex".into()), model: None, effort: None, speed: None };
-        let text = |t: &str| ThreadText { thread: thread.clone(), text: t.into(), mentions: vec![mention.clone()], execution_target: Some(target.clone()) };
+        let text = |t: &str| ThreadText { thread: thread.clone(), text: t.into(), mentions: vec![mention.clone()], execution_target: Some(target.clone()), draft: None };
         for chip in ["See [[pill:file::/workspace/shot.png]] now".to_owned(), format!("See [[pill:file:{node}:/workspace/shot.png]] now")] {
             assert!(names_inline_file(&pill_proto::Command::ThreadSend(text(&chip))), "{chip}");
             for (mut command, steer) in [(pill_proto::Command::ThreadSend(text(&chip)), false), (pill_proto::Command::ThreadSteer(text(&chip)), true)] {

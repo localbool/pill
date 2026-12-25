@@ -38,6 +38,8 @@ export const PRODUCT_FEATURE_IDS = [
   "telegram_in_app_login",
   "media_renders",
   "web_deploy_release",
+  "synced_snippets",
+  "synced_drafts",
   "composer_superpowers",
   "stock_view_updates",
   "answered_ask_parts",

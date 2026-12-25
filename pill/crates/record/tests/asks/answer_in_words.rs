@@ -1085,7 +1085,7 @@ fn a_running_asker_with_a_told_message_waiting_is_told_in_order() {
     let asker = w.thread(None, "The supplier");
     let ask: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(ask_for(&asker, "Which supplier?", vec![choice_part("supplier", true)]))));
     // The member writes, then answers its ask: both wait, in order.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: asker.clone(), text: "Look at the quotes".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: asker.clone(), text: "Look at the quotes".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.pass(1);
     w.ok(w.member(), answer(&ask, "supplier", chosen("a")));
     w.pass(1);
@@ -1113,8 +1113,8 @@ fn a_running_asker_with_a_told_message_waiting_is_told_in_order() {
 fn folded_steers_wait_in_the_queue_in_order() {
     let mut w = World::new();
     let thread = w.thread(None, "The supplier");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Look at the quotes".into(), mentions: Vec::new(), execution_target: None }));
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "And the dates".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Look at the quotes".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "And the dates".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let head = thread_row(&w, &thread).queued[0].id.clone();
     let fold = |text: &str, by: Actor, after: Option<String>| {
         Command::HubSteerFolded(SteerFolded::plain(thread.clone(), text.into(), by, Vec::new(), after))
@@ -1130,7 +1130,7 @@ fn folded_steers_wait_in_the_queue_in_order() {
 
     // Not behind a head it was not sent after: first, then.
     let other = w.thread(None, "Another");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Hello".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Hello".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubSteerFolded(SteerFolded::plain(other.clone(), "Folded".into(), Actor::Hub, Vec::new(), None))).unwrap();
     let texts: Vec<String> = thread_row(&w, &other).queued.into_iter().map(|m| m.text).collect();
     assert_eq!(texts, ["Folded", "Hello"]);

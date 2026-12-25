@@ -981,7 +981,7 @@ fn a_completed_carry_on_ends_the_cut_hold_for_later_turns() {
     let mut lab = lab();
     let hive = lab.hive.clone();
     let (release, _) = held_by_a_cut(&mut lab);
-    lab.w.ok(lab.w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "And the press list?".into(), mentions: Vec::new(), execution_target: None }));
+    lab.w.ok(lab.w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "And the press list?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     end(&mut lab.w, &hive);
     assert!(!lab.w.item(&release).cut_hold, "still a cut hold after its carry-on completed");
     if thread_row(&lab.w, &hive).state == ThreadState::Running {

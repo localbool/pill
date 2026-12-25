@@ -1977,7 +1977,7 @@ impl Runner {
                 Orphan::Kick => {
                     // As a claim's own kickoff says it: its title and brief.
                     let text = SqliteStore::orphan_kickoff(&item);
-                    let send = Command::ThreadSend(ThreadText { thread: thread.id.clone(), text, mentions: Vec::new(), execution_target: None });
+                    let send = Command::ThreadSend(ThreadText { thread: thread.id.clone(), text, mentions: Vec::new(), execution_target: None, draft: None });
                     let _ = self.record.hub(format!("{ORPHAN_KICK}{}:{epoch}", item.id), send).await;
                 }
             }

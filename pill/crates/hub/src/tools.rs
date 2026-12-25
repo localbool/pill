@@ -1368,6 +1368,8 @@ const CURATED: &[(&str, &str)] = &[
     ("card_set_public_links", "Change public card sharing"),
     ("decision_record", "Record a decision"),
     ("decision_retract", "Retract a decision"),
+    ("snippet_save", "Save a snippet"),
+    ("snippet_remove", "Remove a snippet"),
     ("sidebar_page_upsert", "Publish a View"),
     ("sidebar_page_update_meta", "Update a View"),
     ("sidebar_page_archive", "Hide a View"),
@@ -2541,6 +2543,11 @@ pub const WORKER_TOOLS: &[&str] = &[
     // Decisions its project's conversation settled (Wave HM-5).
     "decision_record",
     "decision_retract",
+    // Its project's prompt snippets (C12), which the composer's `/` list
+    // puts in: never core, found with `tool_find`, and offered only where
+    // the hub offers them ([`SNIPPET_TOOLS`]).
+    "snippet_save",
+    "snippet_remove",
     // Memory.
     "recall_ask",
     "recall_search",
@@ -3011,6 +3018,10 @@ pub const READS_ONLY_HELD: &[&str] = &[
     crate::integrations::media_render::START_TOOL,
     crate::integrations::media_render::UPDATE_TOOL,
     crate::integrations::media_render::CANCEL_TOOL,
+    // Nor saves or removes a prompt snippet: it reads them
+    // (`record_rows`), and the record refuses it too.
+    "snippet_save",
+    "snippet_remove",
     // Nor rewinds a thread: that stops its turn and may put files back. It
     // reads what one would do (`thread_rewind_preview`) alone.
     "thread_rewind",
@@ -3192,6 +3203,19 @@ pub const CARDS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"thi
 /// something (NI-W7).
 pub const RENDER_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may estimate renders and read them (`media_render_estimate`, `media_render_status`), never start, update or cancel one"}"#;
 
+/// The tools of the composer's prompt snippets (C12), a thread's only on a
+/// hub that offers them (`pill_proto::composer::SYNCED_SNIPPETS_FEATURE`):
+/// on any other they are in no list ([`Catalog::without_synced_snippets`]),
+/// and refused with [`SNIPPETS_NOT_OFFERED`] however a thread sends them
+/// (`WayIn::apply`), as `record_rows` of `snippets` is (`crate::reads`).
+pub const SNIPPET_TOOLS: &[&str] = &["snippet_save", "snippet_remove"];
+
+/// Why a thread is refused snippets on a hub that does not offer them.
+pub const SNIPPETS_NOT_OFFERED: &str = "this hub does not offer prompt snippets";
+
+/// Why a thread that only reads is refused a snippet saved or removed.
+pub const SNIPPETS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it reads snippets (`record_rows` with `collection: snippets`), never saves or removes one"}"#;
+
 /// Why a thread that only reads is refused `discussion_create`.
 pub const READS_ONLY_DISCUSSION_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it opens no discussion; flag what bears on another project to your own Hive (ask_raise or board_post)"}"#;
 
@@ -3233,6 +3257,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         RENDER_READS_ONLY_REFUSED
     } else if tool == "thread_rewind" {
         REWIND_READS_ONLY_REFUSED
+    } else if SNIPPET_TOOLS.contains(&tool) {
+        SNIPPETS_READS_ONLY_REFUSED
     } else {
         READS_ONLY_REFUSED
     }
@@ -4389,6 +4415,10 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("decide", &["decision_record", "decision_retract"]),
     ("decision", &["decision_record", "decision_retract"]),
     ("retract", &["decision_retract"]),
+    // The composer's `/` list (C12), by what it is reached for as.
+    ("slash", &["snippet"]),
+    ("prompt", &["snippet"]),
+    ("template", &["snippet"]),
     ("reverse", &["decision_retract"]),
     ("versions", &["fleet_status", "harness_versions", "page_add_version"]),
     ("fleet", &["fleet_status"]),
@@ -6248,6 +6278,33 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer the composer's prompt
+    /// snippets lists them (C12): without [`SNIPPET_TOOLS`], and
+    /// `record_rows` naming no `snippets`. What a call's arguments are read
+    /// against is as it was, so one naming them is told why it is refused.
+    pub fn without_synced_snippets(mut self) -> Catalog {
+        fn unsaid(schema: &mut Value) {
+            match schema {
+                Value::Object(fields) => {
+                    if let Some(Value::Array(words)) = fields.get_mut("enum") {
+                        words.retain(|word| word != "snippets");
+                    }
+                    fields.values_mut().for_each(unsaid);
+                }
+                Value::Array(items) => items.iter_mut().for_each(unsaid),
+                _ => {}
+            }
+        }
+        for list in [&mut self.list, &mut self.sandbox_list] {
+            list.retain(|tool| !SNIPPET_TOOLS.contains(&tool.name.as_str()));
+            for tool in list.iter_mut().filter(|tool| tool.name == RECORD_ROWS) {
+                unsaid(&mut tool.input);
+            }
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The catalog without these of the hub's own tools
     /// ([`hub_tools`], [`crate::Config::withheld_tools`]): in no list, found
     /// by no search, and refused when called anyway ([`Tools::dispatch`]).
@@ -7602,6 +7659,11 @@ impl Tools {
         if SKILLS_TOOLS.contains(&frame.tool.as_str()) && self.kept_from_skills(&frame.thread).await {
             return (String::new(), Some(SKILLS_REFUSED.to_owned()), ArgsWrong::None);
         }
+        // Nor is a snippet anyone's where the hub offers none (the way in
+        // refuses its command too).
+        if SNIPPET_TOOLS.contains(&frame.tool.as_str()) && !self.way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE) {
+            return (String::new(), Some(SNIPPETS_NOT_OFFERED.to_owned()), ArgsWrong::None);
+        }
         // An object or list a harness sent as a JSON string, where the
         // tool's schema takes one and no string, is read as that value
         // before anything acts on the arguments (B104).
@@ -8698,6 +8760,60 @@ mod tests {
         }
         differ.sort_unstable();
         assert_eq!(differ, [(crate::integrations::EXEC_TOOL, [true, false]), ("job_start", [false, true])]);
+    }
+
+    /// C12: a hub that does not offer snippets lists neither tool of theirs
+    /// and names no `snippets` in `record_rows`; one that does, both. No
+    /// other tool differs, and what a call is read against never does. Both
+    /// are deferred: a project's thread's and Home's, never a contact's, and
+    /// held from a thread that only reads.
+    #[test]
+    fn the_snippet_tools_are_in_no_list_until_they_are_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_synced_snippets());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        let mut kept = off.list.iter();
+        let mut differ = Vec::new();
+        for with in &on.list {
+            if SNIPPET_TOOLS.contains(&with.name.as_str()) {
+                continue;
+            }
+            let without = kept.next().expect("every other tool is listed still, in its place");
+            assert_eq!((&with.name, &with.description), (&without.name, &without.description));
+            if with.input != without.input {
+                differ.push(with.name.as_str());
+            }
+        }
+        assert!(kept.next().is_none());
+        assert_eq!(differ, [RECORD_ROWS]);
+        for list in [&off.list, &off.sandbox_list] {
+            for tool in list.iter() {
+                assert!(!SNIPPET_TOOLS.contains(&tool.name.as_str()), "{}", tool.name);
+                assert!(!tool.input.to_string().contains("\"snippets\""), "{} names them", tool.name);
+            }
+        }
+        let rows = on.list.iter().find(|tool| tool.name == RECORD_ROWS).unwrap();
+        assert!(rows.input.to_string().contains("\"snippets\""));
+        for name in SNIPPET_TOOLS {
+            assert!(on.list.iter().any(|tool| tool.name == *name), "{name}");
+            for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+                assert!(allowed(name, &caller), "{name} for {caller:?}");
+            }
+            let trusted = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
+            assert!(!allowed(name, &AssistantCaller::Contact(trusted.into())), "{name} for a contact");
+            assert!(READS_ONLY_HELD.contains(name) && reads_only_refused(name) == SNIPPETS_READS_ONLY_REFUSED, "{name}");
+        }
+    }
+
+    /// The snippet tools are found by what a composer's `/` list is called.
+    #[test]
+    fn the_snippet_tools_are_found_by_their_other_names() {
+        let catalog = Catalog::build(None);
+        for query in ["snippet", "snippets", "save a slash prompt", "prompt template", "slash"] {
+            let found = find(catalog.list(), &[], query, None);
+            let names: Vec<&str> = found["matches"].as_array().unwrap().iter().filter_map(|one| one["name"].as_str()).collect();
+            assert!(names.contains(&"snippet_save"), "`{query}` finds {names:?}");
+        }
     }
 
     /// MCP tool parity Wave 1: every integration management tool, setup

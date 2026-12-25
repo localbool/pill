@@ -163,7 +163,7 @@ fn pair(w: &mut World, name: &str, key: &str) -> NodeId {
 
 /// A thread on a turn that took the member's own message.
 fn on_his_turn(w: &mut World, thread: &ThreadId) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Keep the backups going".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Keep the backups going".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
     assert!(matches!((&row.state, &row.turn_by), (ThreadState::Running, Some(Actor::Member { .. }))), "{row:?}");
@@ -699,7 +699,7 @@ fn nothing_about_a_routines_own_thread_or_run_sets_one_off() {
     w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: maker.clone() }));
     let its_thread = run_threads(&w, &maker).pop().unwrap().id;
     let watcher: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(Scope::Workspace, "Thread watcher", on_event("thread.message_queued", 1_000, true), turn("Look."), None))));
-    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: its_thread, text: "How did it go?".into(), mentions: Vec::new(), execution_target: None }));
+    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: its_thread, text: "How did it go?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let about_its_thread = said.events.iter().find(|e| e.kind == EventKind::ThreadMessageQueued).expect("the message").seq;
     let refused = w.hub(caused(&watcher, "thread.message_queued", about_its_thread, None));
     assert!(matches!(refused, Err(Rejected::NotAllowed { .. })), "{refused:?}");
@@ -1297,7 +1297,7 @@ fn a_routine_threads_message_or_question_to_another_thread_carries_the_routine()
         let command = if ask {
             Command::ThreadAskPeer(ThreadAskPeer { thread: shared.clone(), text: "Can you file the follow-up?".into(), blocking: false, wait: None })
         } else {
-            Command::ThreadSend(ThreadText { thread: shared.clone(), text: "File the follow-up.".into(), mentions: Vec::new(), execution_target: None })
+            Command::ThreadSend(ThreadText { thread: shared.clone(), text: "File the follow-up.".into(), mentions: Vec::new(), execution_target: None, draft: None })
         };
         w.ok(World::agent(&its_thread), command);
         let row = w.store.find::<Thread>(shared.as_str()).unwrap().unwrap();
@@ -1461,7 +1461,7 @@ fn a_routines_question_into_a_running_turn_marks_it_and_a_queued_one_marks_only_
     // Only queued (behind the member's own message): its message is marked,
     // and the member's turn that comes first is his.
     let idle = w.thread(Some(&ops), "Idle");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: idle.clone(), text: "Your own task".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: idle.clone(), text: "Your own task".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let queued = w.ok(World::agent(&its_thread), Command::ThreadAskPeer(ThreadAskPeer { thread: idle.clone(), text: "And this?".into(), blocking: false, wait: None }));
     let event = queued.events.iter().find(|e| e.kind == EventKind::ThreadPeerAsked).expect("asked");
     assert!(event.detail.get("routine").is_none(), "{:?}", event.detail);
@@ -1497,7 +1497,7 @@ fn what_the_hub_writes_of_a_helper_begun_on_a_routines_turn_never_sets_one_off()
     // message (no mark of its own): what the hub writes of its turn is
     // still the routine's doing.
     let helper: ThreadId = made(&w.ok(World::agent(&shared), Command::ThreadCreate(new_thread(Some(&ops), "Helper"))));
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Do the part".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Do the part".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let on_turn = its_turn(&mut w, &helper);
     assert!(on_turn.turn_routine.is_none(), "{on_turn:?}");
     let over = w.hub(Command::HubTurnEnded(OnThread { thread: helper.clone() })).unwrap();

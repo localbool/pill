@@ -1168,14 +1168,14 @@ fn create_thread_minted(
     // own dispatch (`hub::start_as_hub`) queues its opening itself.
     match opening_of(ctx, a)? {
         Opening::Given(text) => {
-            thread_send(ctx, &ThreadText { thread: row.id.clone(), text, mentions: Vec::new(), execution_target: None })?;
+            thread_send(ctx, &ThreadText { thread: row.id.clone(), text, mentions: Vec::new(), execution_target: None, draft: None })?;
             let person_waiting = matches!(ctx.actor, Actor::Member { .. });
             want_turn(ctx, &TurnWanted { thread: row.id.clone(), person_waiting, move_up_only_if_queued: false }, false, None)?;
             row = ctx.need(row.id.as_str())?;
         }
         Opening::Brief(text) => {
             let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
-            let sent = thread_send(ctx, &ThreadText { thread: row.id.clone(), text, mentions: Vec::new(), execution_target: None })
+            let sent = thread_send(ctx, &ThreadText { thread: row.id.clone(), text, mentions: Vec::new(), execution_target: None, draft: None })
                 .and_then(|_| want_turn(ctx, &TurnWanted { thread: row.id.clone(), person_waiting: false, move_up_only_if_queued: false }, false, None));
             ctx.actor = by;
             sent?;
@@ -1397,6 +1397,7 @@ pub(crate) fn discussion_create(ctx: &mut Ctx, a: &DiscussionCreate) -> R<Output
             text: a.first_message.clone(),
             mentions: a.mentions.clone(),
             execution_target: None,
+            draft: None,
         },
     )?;
     Ok(created)
@@ -4359,7 +4360,7 @@ pub(crate) fn thread_unarchive(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
 
 /// A settled thread comes back only while its project is live: one of an
 /// archived project stays where it is (Restore, or a member's message).
-fn settled_project_live(ctx: &Ctx, row: &Thread) -> R<()> {
+pub(crate) fn settled_project_live(ctx: &Ctx, row: &Thread) -> R<()> {
     if let Some(project) = &row.project {
         let project: Project = ctx.need(project.as_str())?;
         if project.state == ProjectState::Archived {
@@ -9322,14 +9323,14 @@ pub(crate) fn thread_interrupt(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
 }
 
 /// Removes a thread and what it holds. What it did stays in the log.
-/// `only_if_empty`: only while it holds nothing ([`holds_nothing`]), else
-/// refused and left whole: a composer taking back a thread it opened for a
+/// `only_if_empty`: only while it holds nothing ([`holds_nothing`]) and no
+/// screen has a draft waiting in it, else refused and left whole: a composer taking back a thread it opened for a
 /// refused first message never takes one written in meanwhile, from this
 /// device or another.
 pub(crate) fn thread_remove(ctx: &mut Ctx, a: &ThreadRemove) -> R<Output> {
     ctx.member("thread.remove")?;
     let row: Thread = ctx.need(a.thread.as_str())?;
-    if a.only_if_empty && !holds_nothing(&row) {
+    if a.only_if_empty && (!holds_nothing(&row) || super::composer_draft::waits_in(ctx, &row.id)?) {
         return conflict("the thread is not empty");
     }
     let removed = row.clone();
@@ -9455,6 +9456,7 @@ fn remove_alone(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
             ctx.remove(RowKind::Seen, &key)?;
         }
     }
+    super::composer_draft::thread_removed(ctx, &row.id)?;
     // Its removed row keeps whose it is now, told by its own fields: never
     // work once another thread is the owner's assistant thread.
     super::assistant::preserve_ownership_on_remove(ctx, &mut row)?;

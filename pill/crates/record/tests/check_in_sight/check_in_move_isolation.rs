@@ -99,7 +99,7 @@ fn heavy_provider(w: &mut World) {
 }
 
 fn say(to: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 /// What each of a project's threads has waiting, and its row's check-in.

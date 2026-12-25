@@ -413,6 +413,7 @@ fn a_routine_files_posts_and_wakes_and_nothing_else() {
             text: "One new message about the press kit.".into(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
     w.ok(
@@ -454,6 +455,7 @@ fn a_routine_files_posts_and_wakes_and_nothing_else() {
                 text: "Hello".into(),
                 mentions: Vec::new(),
                 execution_target: None,
+                draft: None,
             })
         ),
         Rejected::NotAllowed { .. }
@@ -691,14 +693,14 @@ fn what_an_assistants_or_a_contacts_held_conversation_does_never_sets_off_an_on_
         Command::ChannelAdd(ChannelAdd { name: "imessage".into(), plugin: Some("dev.pill.sendblue".into()), assistant: true, member_address: Some(line("phone", "+15550100")), ..ChannelAdd::default() }),
     );
     let held = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("the owner's assistant");
-    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: held.clone(), text: "Private words".into(), mentions: Vec::new(), execution_target: None }));
+    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: held.clone(), text: "Private words".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let seq = said.events.iter().find(|e| e.kind == EventKind::ThreadMessageQueued).expect("the message").seq;
     let refused = w.hub(set_off(&id, "thread.message_queued", seq, "Private words"));
     assert!(matches!(refused, Err(Rejected::Invalid { .. })), "as if there were no such event: {refused:?}");
     assert!(its_runs(&w, &id).is_empty());
     // A thread of the member's own sets it off.
     let mine = w.thread(None, "Mine");
-    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: mine, text: "Hello".into(), mentions: Vec::new(), execution_target: None }));
+    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: mine, text: "Hello".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let seq = said.events.iter().find(|e| e.kind == EventKind::ThreadMessageQueued).unwrap().seq;
     assert!(matches!(w.hub(set_off(&id, "thread.message_queued", seq, "Hello")).unwrap().output, Output::Created { .. }));
 }
@@ -822,7 +824,7 @@ fn the_owners_assistant_helpers_contacts_and_channel_threads_never_set_off_an_on
     let mut helper = new_thread(None, "Look it up");
     helper.parent = Some(ThreadParent { thread: assistant.clone(), parent_as: ParentAs::Helper });
     let helper: ThreadId = made(&w.ok(World::agent(&assistant), Command::ThreadCreate(helper)));
-    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Private".into(), mentions: Vec::new(), execution_target: None }));
+    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Private".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     held.push(("the assistant's helper", queued_seq(&said, &helper)));
 
     // A contact's own conversation, and what they write in it.
@@ -856,7 +858,7 @@ fn the_owners_assistant_helpers_contacts_and_channel_threads_never_set_off_an_on
     let mut opened = new_thread(None, "From the line");
     opened.origin = Some(ThreadOrigin::Channel { channel: "imessage".into(), contact: contact.clone() });
     let opened: ThreadId = made(&w.ok(Actor::Hub, Command::ThreadCreate(opened)));
-    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: opened.clone(), text: "Noted".into(), mentions: Vec::new(), execution_target: None }));
+    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: opened.clone(), text: "Noted".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     held.push(("a thread a channel opened", queued_seq(&said, &opened)));
 
     for (what, seq) in held {
@@ -866,7 +868,7 @@ fn the_owners_assistant_helpers_contacts_and_channel_threads_never_set_off_an_on
     assert!(its_runs(&w, &id).is_empty());
     // A thread of the member's own work still sets it off.
     let mine = w.thread(None, "Mine");
-    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: mine.clone(), text: "Hello".into(), mentions: Vec::new(), execution_target: None }));
+    let said = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: mine.clone(), text: "Hello".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert!(matches!(w.hub(set_off(&id, "thread.message_queued", queued_seq(&said, &mine), "Hello")).unwrap().output, Output::Created { .. }));
 }
 

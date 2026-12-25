@@ -135,7 +135,7 @@ fn wants(thread: &ThreadId, person_waiting: bool) -> Command {
 
 /// A thread on a turn that took the member's own message.
 fn on_his_turn(w: &mut World, thread: &ThreadId) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Keep going".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Keep going".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(w.hub(wants(thread, true)).unwrap().output, Output::Started, "{thread} starts at once");
     let row = thread_row(w, thread);
     assert!(matches!((&row.state, &row.turn_by), (ThreadState::Running, Some(Actor::Member { .. }))), "{row:?}");

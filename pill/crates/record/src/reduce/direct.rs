@@ -697,7 +697,7 @@ mod tests {
             Output::Created { row } => row.id.parse().unwrap(),
             other => panic!("made nothing: {other:?}"),
         };
-        send(&mut store, &mut n, &member, Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Set the time zone".into(), mentions: Vec::new(), execution_target: None }), 1_000);
+        send(&mut store, &mut n, &member, Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Set the time zone".into(), mentions: Vec::new(), execution_target: None, draft: None }), 1_000);
         send(&mut store, &mut n, &Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }), 1_000);
         (store, owner, thread)
     }
@@ -860,7 +860,7 @@ mod tests {
                     let edit = QueuedEdit { thread: thread.clone(), message, text: format!("Set it, says {by:?}"), mentions: None, execution_target: None };
                     crate::reduce::run::queued_edit(ctx, &edit)?;
                     assert_eq!(ctx.need::<Thread>(thread.as_str())?.queued[0].directed_by.as_ref().map(|auth| auth.member.clone()), says, "{by:?}");
-                    let steer = ThreadText { thread: thread.clone(), text: "There too".into(), mentions: Vec::new(), execution_target: None };
+                    let steer = ThreadText { thread: thread.clone(), text: "There too".into(), mentions: Vec::new(), execution_target: None, draft: None };
                     crate::reduce::run::thread_steer(ctx, &steer)?;
                     let row: Thread = ctx.need(thread.as_str())?;
                     assert_eq!(row.directed_by.as_ref().map(|auth| Actor::Member { member: auth.member.clone() }).as_ref(), Some(&by), "the premise: on that word");

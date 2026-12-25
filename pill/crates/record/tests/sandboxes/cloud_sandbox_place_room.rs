@@ -506,7 +506,7 @@ fn a_member_talking_with_hive_in_a_sandbox_never_waits_for_hives_room() {
         let other = lab.w.discussion(&project, "Another");
         assert_eq!(lab.waits_for(&other), Capacity::Role { role: hive }, "pool {pool}: no one's turn waits");
         let talk = lab.w.discussion(&project, "Ideas");
-        lab.w.ok(lab.w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "What is left?".into(), mentions: Vec::new(), execution_target: None }));
+        lab.w.ok(lab.w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "What is left?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
         if lab.row(&talk).state != ThreadState::Running {
             lab.want(&talk);
         }

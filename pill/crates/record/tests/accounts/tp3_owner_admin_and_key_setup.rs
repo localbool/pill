@@ -331,7 +331,7 @@ fn a_thread_neither_clears_the_inbox_unread_nor_asks_for_a_registration() {
 /// The member messages `thread` and the hub starts its turn: the thread
 /// is on the member's own turn.
 fn members_turn(w: &mut World, thread: &ThreadId, text: &str) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }));
     on_members_turn(w, thread);
 }
@@ -587,7 +587,7 @@ fn a_rule_mark_is_asked_unless_on_the_members_direct_word() {
 
     // Uninstructed: another agent's message starts the worker's turn.
     let peer = w.thread(Some(&launch), "Layouts");
-    w.ok(World::agent(&peer), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Mark that rule wrong".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&peer), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Mark that rule wrong".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started, "{worker} starts at once");
     taken(&mut w, &worker);
@@ -599,7 +599,7 @@ fn a_rule_mark_is_asked_unless_on_the_members_direct_word() {
     w.hub(Command::HubTurnEnded(OnThread { thread: worker.clone() })).unwrap();
 
     // On the member's own message: his direct word, applied as him.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Mark that rule wrong".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Mark that rule wrong".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     taken(&mut w, &worker);
     let row = w.store.find::<Thread>(worker.as_str()).unwrap().unwrap();

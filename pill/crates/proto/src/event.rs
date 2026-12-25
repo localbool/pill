@@ -197,6 +197,14 @@ event_kinds! {
     DecisionSuperseded => "decision.superseded",
     /// A decision was retracted: `{decision, project, by}`.
     DecisionRetracted => "decision.retracted",
+    /// A prompt snippet was kept or changed: `{snippet, project, created, by}`.
+    SnippetSaved => "snippet.saved",
+    /// A prompt snippet was let go: `{snippet, project, by}`.
+    SnippetRemoved => "snippet.removed",
+    /// A member's draft was kept. It says nothing of what the draft holds.
+    ComposerDraftKept => "composer_draft.kept",
+    /// A member's draft was let go: `{why}`. It says nothing of what it held.
+    ComposerDraftCleared => "composer_draft.cleared",
     MemberPaired => "member.paired",
     MemberRenamed => "member.renamed",
     MemberRevoked => "member.revoked",

@@ -67,7 +67,7 @@ fn row(w: &World, thread: &ThreadId) -> Thread {
 }
 
 fn say(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn say_attached(thread: &ThreadId, text: &str) -> Command {
@@ -84,6 +84,7 @@ fn say_attached(thread: &ThreadId, text: &str) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 
@@ -170,7 +171,7 @@ fn a_refused_message_leaves_the_thread_settled() {
         settle(&mut w, thread);
         let before = row(&w, thread);
         let tagged = |attached: bool| match attached {
-            false => Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Ask @Ghost".into(), mentions: vec![ghost.clone()], execution_target: None }),
+            false => Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Ask @Ghost".into(), mentions: vec![ghost.clone()], execution_target: None, draft: None }),
             true => {
                 let Command::ThreadSendAttached(mut a) = say_attached(thread, "Ask @Ghost") else { unreachable!() };
                 a.mentions = vec![ghost.clone()];

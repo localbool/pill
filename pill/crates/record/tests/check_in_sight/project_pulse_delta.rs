@@ -202,7 +202,7 @@ fn a_hub_discussion_is_named_only_once_the_member_takes_it() {
     w.ok(w.member(), Command::ThreadPin(ThreadPin { thread: wake.clone(), on: true }));
     assert!(pill_record::SqliteStore::listed_as_discussion(&row(&w, &wake)), "pinned: the member's");
     // The member writes in the other: the turn it takes is theirs.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: replied.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: replied.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: replied.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started, "the member's message starts its turn");
     let taken = row(&w, &replied);

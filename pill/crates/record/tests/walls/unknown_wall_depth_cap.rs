@@ -175,7 +175,7 @@ fn too_deep(refused: &Rejected, what: &str) {
 }
 
 fn sent(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn wants(thread: &ThreadId) -> Command {
@@ -648,6 +648,7 @@ fn a_home_thread_on_an_unknown_wall_is_granted_nothing() {
             stored: Vec::new(),
             promoted_files: Vec::new(),
             execution_target: None,
+            draft: None,
         })
     };
     let home = l.w.thread(None, "Home");

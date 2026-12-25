@@ -288,7 +288,7 @@ fn a_conversation_sees_its_circles_threads_and_never_work_or_the_walled() {
     for theirs in [&rae, &group, &mine] {
         assert!(touched.contains(theirs), "Tara may touch {theirs}");
     }
-    assert!(matches!(s.w.refused(World::agent(&tara), Command::ThreadSteer(ThreadText { thread: rae.clone(), text: "x".into(), mentions: Vec::new(), execution_target: None })), Rejected::NotFound { .. } | Rejected::NotAllowed { .. }));
+    assert!(matches!(s.w.refused(World::agent(&tara), Command::ThreadSteer(ThreadText { thread: rae.clone(), text: "x".into(), mentions: Vec::new(), execution_target: None, draft: None })), Rejected::NotFound { .. } | Rejected::NotAllowed { .. }));
     // With the owner alone: the owner's, never the circle's.
     let umas = held(&s.w, &uma);
     assert!(!umas.contains(&mine));
@@ -485,7 +485,7 @@ fn fine_tune_caps(w: &mut World, id: &ContactId, caps: Capabilities) {
 }
 
 fn text_to(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 /// The member writes in `thread` and its turn starts.

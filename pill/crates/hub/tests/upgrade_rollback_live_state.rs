@@ -23,7 +23,7 @@
 //! of that version.
 //!
 //! Run with `cargo test -p pill-hub --test upgrade_rollback_live_state`,
-//! and with `--features next-schema` for the real nineteenth step.
+//! and with `--features next-schema` for the real twentieth step.
 
 #[allow(dead_code, unused_imports, clippy::all)]
 #[path = "../../record/tests/common/mod.rs"]
@@ -1581,7 +1581,7 @@ fn a_live_record_from_schema_10_is_brought_up_and_a_view_that_acts_is_refused_by
     };
     let view = Actor::Page { page: page.clone(), member: state.owner.clone() };
     let worker = state.threads[0].clone();
-    apply("send", view.clone(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "[via view] retry the deploy".into(), mentions: Vec::new(), execution_target: None }));
+    apply("send", view.clone(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "[via view] retry the deploy".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     apply("post", view.clone(), Command::BoardPost(BoardPostArgs { project: Some(project.clone()), channel: Some("ops/views".into()), body: "Deploy retried".into(), ..Default::default() }));
     let started: ThreadId = made(&apply("thread", view, Command::ThreadCreate(serde_json::from_value(json!({ "project": project, "title": "Follow up" })).unwrap())));
     let thread = store.find::<Thread>(started.as_str()).unwrap().unwrap();
@@ -1735,7 +1735,7 @@ fn a_live_record_from_schema_16_is_brought_up_and_a_folder_on_one_machine_is_ref
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
 }
 
-/// A record of the release before this one (schema 17: a project's folders
+/// A record of schema 17 (a project's folders
 /// may name their machine, no word on folder access), full, is brought up
 /// by the eighteenth step, which changes no table: every row kept, every
 /// thread on every folder as before, and the workspace, a machine and a
@@ -1783,29 +1783,68 @@ fn a_live_record_from_schema_17_is_brought_up_and_fine_grained_folders_are_refus
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
 }
 
-/// The step that comes next: a record of this release (schema 18), full,
+/// A record of the release before this one (schema 18: no composer's
+/// snippets nor drafts), full, brought to schema 19 (C12, C13): every row
+/// kept, both tables made empty, and the record taken and written to
+/// after. The schema 18 build refuses it then, untouched.
+#[test]
+fn a_live_record_from_schema_18_upgrades_to_19_with_its_snippets_and_drafts_tables() {
+    let _serial = serial();
+    let scratch = Scratch::new("v18");
+    let path = scratch.0.join("record.db");
+    let (state, before) = fixture(&path, 18, true);
+    let conn = raw(&path);
+    assert!(table_names(&conn).contains("r_assistant_note"), "shared assistant notes are in the schema 18 file");
+    for table in ["r_snippet", "r_composer_draft"] {
+        assert!(!table_names(&conn).contains(table), "no {table} before schema 19");
+    }
+    drop(conn);
+    progress().lock().unwrap_or_else(PoisonError::into_inner).clear();
+    upgrade_and_check(&path, &state, &before, 18);
+    let conn = raw(&path);
+    for table in ["r_snippet", "r_composer_draft"] {
+        assert!(table_names(&conn).contains(table), "{table} is made by the step");
+        assert_eq!(count(&conn, table), 0, "{table}: nothing backfilled");
+    }
+    drop(conn);
+
+    let mut store = SqliteStore::open(&path).unwrap();
+    let draft = Command::ComposerDraftPut(ComposerDraftPut { target: "new:home".into(), words: "Half a".into(), client_updated_at: 1, ..Default::default() });
+    store.apply(&Envelope::new("first-draft", Actor::Member { member: state.owner.clone() }, draft), state.now + 2 * HOUR).unwrap();
+    drop(store);
+    assert_eq!(integrity(&path), "ok");
+    let bytes = std::fs::read(&path).unwrap();
+    let mut old_reader = raw(&path);
+    for err in [migrate_to(&mut old_reader, 18, &MIGRATIONS[..18]).unwrap_err(), migrate_with(&mut old_reader, 18, None, &MIGRATIONS[..18]).unwrap_err()] {
+        assert!(matches!(err, MigrateError::Newer { supported: 18, .. }), "{err}");
+    }
+    drop(old_reader);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
+}
+
+/// The step that comes next: a record of this release (schema 19), full,
 /// is brought one step on (with `--features next-schema`, by the real
-/// nineteenth step through the store; without it, by the same kind of step
+/// twentieth step through the store; without it, by the same kind of step
 /// run directly), every row kept and the new table filled from every event.
-/// The schema 19 file is then refused by a schema 18 reader and writer
+/// The schema 20 file is then refused by a schema 19 reader and writer
 /// alike, and not a byte of it changes.
 #[test]
 fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
     let _serial = serial();
     let scratch = Scratch::new("next");
     let path = scratch.0.join("record.db");
-    // Without the feature the record is at 18 already and nothing is
-    // dropped; with it, the nineteenth step's table is derived from the events.
-    let (_state, before) = fixture(&path, 18, true);
+    // Without the feature the record is at 19 already and nothing is
+    // dropped; with it, the twentieth step's table is derived from the events.
+    let (_state, before) = fixture(&path, 19, true);
     progress().lock().unwrap_or_else(PoisonError::into_inner).clear();
 
     #[cfg(feature = "next-schema")]
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         assert_same_typed(&typed(&store), &before.typed);
         drop(store);
-        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 19 }]);
+        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 20 }]);
     }
     #[cfg(not(feature = "next-schema"))]
     {
@@ -1817,11 +1856,11 @@ fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
             )
         }
         let mut steps = MIGRATIONS.to_vec();
-        steps.push(Migration { to: 19, name: "every event's kind, backfilled and indexed", up: event_kinds });
+        steps.push(Migration { to: 20, name: "every event's kind, backfilled and indexed", up: event_kinds });
         let mut conn = raw(&path);
-        assert_eq!(migrate_to(&mut conn, 19, &steps).unwrap(), 19);
+        assert_eq!(migrate_to(&mut conn, 20, &steps).unwrap(), 20);
         drop(conn);
-        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 19 }]);
+        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 20 }]);
     }
     assert_eq!(integrity(&path), "ok");
     let after = dump(&path);
@@ -1832,23 +1871,23 @@ fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
     assert!(events > 50, "{events} events");
     assert_eq!(after["event_kinds"].len(), events, "the new table holds every event");
 
-    // A build of schema 18 refuses the schema 19 record and leaves it as it
+    // A build of schema 19 refuses the schema 20 record and leaves it as it
     // was: not one byte of the file, nor a row.
     let bytes = std::fs::read(&path).unwrap();
     let mut old_reader = raw(&path);
-    for err in [migrate_to(&mut old_reader, 18, &MIGRATIONS[..18]).unwrap_err(), migrate_with(&mut old_reader, 18, None, &MIGRATIONS[..18]).unwrap_err()] {
-        assert!(matches!(err, MigrateError::Newer { found: 19, supported: 18 }), "{err}");
+    for err in [migrate_to(&mut old_reader, 19, &MIGRATIONS[..19]).unwrap_err(), migrate_with(&mut old_reader, 19, None, &MIGRATIONS[..19]).unwrap_err()] {
+        assert!(matches!(err, MigrateError::Newer { found: 20, supported: 19 }), "{err}");
         assert!(err.to_string().contains("newer pill-hub"), "{err}");
     }
-    assert_eq!(user_version(&old_reader).unwrap(), 19);
+    assert_eq!(user_version(&old_reader).unwrap(), 20);
     drop(old_reader);
     #[cfg(not(feature = "next-schema"))]
     {
-        // This build is the schema 18 one: its store refuses it too, to
+        // This build is the schema 19 one: its store refuses it too, to
         // write or to read.
         for opened in [SqliteStore::open(&path).err(), SqliteStore::open_reader(&path).err()] {
             let err = opened.expect("a newer record is refused");
-            assert!(matches!(err, StoreError::Migrate(MigrateError::Newer { found: 19, supported: 18 })), "{err:?}");
+            assert!(matches!(err, StoreError::Migrate(MigrateError::Newer { found: 20, supported: 19 })), "{err:?}");
         }
     }
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");

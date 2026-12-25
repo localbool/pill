@@ -16,7 +16,7 @@ use pill_proto::reads::*;
 use pill_proto::*;
 
 fn send(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn register(thread: &ThreadId, title: &str, desc: &str, paths: &[String]) -> Command {

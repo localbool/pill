@@ -2117,7 +2117,7 @@ fn freshness(w: &World, project: &ProjectId, slug: &str) -> (Millis, bool, Optio
 /// turn acts on his direct word.
 fn his_turn(w: &mut World, thread: &ThreadId, text: &str) {
     let member = w.member();
-    w.ok(member, Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(member, Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let row: Thread = w.store.find(thread.as_str()).unwrap().unwrap();
     assert_eq!(row.state, ThreadState::Running, "the turn runs");

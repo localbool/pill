@@ -2818,7 +2818,7 @@ fn new_thread(title: &str, project: Option<&ProjectId>) -> Command {
 }
 
 fn text_to(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn helper_of(parent: &ThreadId) -> Command {
@@ -4222,9 +4222,9 @@ fn a_contacts_conversation_tags_nothing() {
     let maya = contact(&mut s, "Maya", "+15550131", Tier::Trusted);
     let theirs = conversation(&s.w, &maya).id;
     let tagged = vec![TurnMention::Model { model: "Opus".into(), harness: None, effort: None, label: None }];
-    let refused = s.w.refused(World::agent(&theirs), Command::ThreadSend(ThreadText { thread: theirs.clone(), text: "Ask @Opus".into(), mentions: tagged, execution_target: None }));
+    let refused = s.w.refused(World::agent(&theirs), Command::ThreadSend(ThreadText { thread: theirs.clone(), text: "Ask @Opus".into(), mentions: tagged, execution_target: None, draft: None }));
     assert!(matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("who a message tags"), "{refused}");
-    s.w.ok(World::agent(&theirs), Command::ThreadSend(ThreadText { thread: theirs.clone(), text: "Thanks".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(World::agent(&theirs), Command::ThreadSend(ThreadText { thread: theirs.clone(), text: "Thanks".into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 /// NH-4b: where a waiting message runs is chosen only by who may choose
@@ -4247,7 +4247,7 @@ fn only_who_may_choose_where_a_thread_runs_sets_or_clears_a_queued_target() {
     // A contact's conversation: refused whatever it asks.
     let maya = contact(&mut s, "Maya", "+15550133", Tier::Trusted);
     let theirs = conversation(&s.w, &maya).id;
-    s.w.ok(World::agent(&theirs), Command::ThreadSend(ThreadText { thread: theirs.clone(), text: "Thanks".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(World::agent(&theirs), Command::ThreadSend(ThreadText { thread: theirs.clone(), text: "Thanks".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let (message, _) = own_queued(&s, &theirs, &theirs);
     for to in [Some(None), Some(Some(other.clone()))] {
         let refused = s.w.refused(World::agent(&theirs), edit(&theirs, &message, to.clone()));
@@ -4283,7 +4283,7 @@ fn no_project_is_tagged_into_a_contacts_conversation() {
     let theirs = conversation(&s.w, &maya).id;
     let ghost: ProjectId = "prj_01JD0000000000000000000000".parse().unwrap();
     let tag = |project: &ProjectId| vec![TurnMention::Project { project: project.clone(), name: String::new() }];
-    let send = |mentions| Command::ThreadSend(ThreadText { thread: theirs.clone(), text: "See @Spring launch".into(), mentions, execution_target: None });
+    let send = |mentions| Command::ThreadSend(ThreadText { thread: theirs.clone(), text: "See @Spring launch".into(), mentions, execution_target: None, draft: None });
     let there = s.w.refused(s.w.member(), send(tag(&launch)));
     let gone = s.w.refused(s.w.member(), send(tag(&ghost)));
     assert!(matches!(&there, Rejected::NotAllowed { reason } if reason.contains("contact's conversation")), "{there:?}");
@@ -6784,7 +6784,7 @@ fn a_worker_reaches_no_thread_held_from_it_and_steers_only_its_line() {
     let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
     let hers = conversation(&s.w, &maya).id;
     let ghost = ghost();
-    let words = |thread: &ThreadId| ThreadText { thread: thread.clone(), text: "Do this instead.".into(), mentions: Vec::new(), execution_target: None };
+    let words = |thread: &ThreadId| ThreadText { thread: thread.clone(), text: "Do this instead.".into(), mentions: Vec::new(), execution_target: None, draft: None };
     let writes = |thread: &ThreadId| vec![Command::ThreadSend(words(thread)), Command::ThreadSteer(words(thread))];
     let stops = |thread: &ThreadId| vec![Command::ThreadInterrupt(OnThread { thread: thread.clone() }), Command::ThreadArchive(OnThread { thread: thread.clone() })];
     let before: Vec<usize> = [&mine, &helper, &hers].iter().map(|t| row_of(&s.w, t).queued.len()).collect();
@@ -6857,6 +6857,7 @@ fn attached_with_ghost_node(thread: &ThreadId, steer: bool) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 
@@ -6881,7 +6882,7 @@ fn a_worker_learns_nothing_of_a_held_thread_from_what_it_attaches() {
     let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
     let hers = conversation(&s.w, &maya).id;
     let ghost = ghost();
-    let words = |thread: &ThreadId| ThreadText { thread: thread.clone(), text: "Do this instead.".into(), mentions: Vec::new(), execution_target: None };
+    let words = |thread: &ThreadId| ThreadText { thread: thread.clone(), text: "Do this instead.".into(), mentions: Vec::new(), execution_target: None, draft: None };
     let before: Vec<usize> = [&mine, &helper, &hers].iter().map(|t| row_of(&s.w, t).queued.len()).collect();
     for (who, by) in [("worker", &worker), ("read-only Hive", &reader_hive)] {
         for target in [&mine, &helper, &hers] {
@@ -6922,6 +6923,7 @@ fn attached_plain(thread: &ThreadId, steer: bool) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 
@@ -6944,7 +6946,7 @@ fn hive_and_home_reach_no_held_thread_and_reach_the_owners_assistant_by_a2a_alon
     let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
     let hers = conversation(&s.w, &maya).id;
     let ghost = ghost();
-    let words = |thread: &ThreadId| ThreadText { thread: thread.clone(), text: "Do this instead.".into(), mentions: Vec::new(), execution_target: None };
+    let words = |thread: &ThreadId| ThreadText { thread: thread.clone(), text: "Do this instead.".into(), mentions: Vec::new(), execution_target: None, draft: None };
     let before: Vec<usize> = [&mine, &helper, &hers].iter().map(|t| row_of(&s.w, t).queued.len()).collect();
     for (who, by) in [("Hive", &hive), ("Home", &home)] {
         let mut cases: Vec<(&ThreadId, Command, Command)> = Vec::new();
@@ -9284,7 +9286,7 @@ fn a_contacts_subagents_follow_its_live_tier_and_stay_its_own() {
         for command in [
             Command::ThreadInterrupt(OnThread { thread: theirs.clone() }),
             wait_helpers(Some(theirs), &[], "all"),
-            Command::ThreadSteer(ThreadText { thread: theirs.clone(), text: "stop".into(), mentions: Vec::new(), execution_target: None }),
+            Command::ThreadSteer(ThreadText { thread: theirs.clone(), text: "stop".into(), mentions: Vec::new(), execution_target: None, draft: None }),
             text_to(theirs, "hi"),
         ] {
             let refused = s.w.refused(World::agent(&hers), command);
@@ -9428,7 +9430,7 @@ fn a_contact_learns_nothing_of_a_thread_by_its_id() {
     let commands = |t: &ThreadId| -> Vec<(&'static str, Command)> {
         vec![
             ("send", text_to(t, "hi")),
-            ("steer", Command::ThreadSteer(ThreadText { thread: t.clone(), text: "stop".into(), mentions: Vec::new(), execution_target: None })),
+            ("steer", Command::ThreadSteer(ThreadText { thread: t.clone(), text: "stop".into(), mentions: Vec::new(), execution_target: None, draft: None })),
             ("interrupt", Command::ThreadInterrupt(OnThread { thread: t.clone() })),
             ("wait", wait_helpers(Some(t), &[], "all")),
         ]

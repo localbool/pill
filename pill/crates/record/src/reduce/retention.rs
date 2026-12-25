@@ -27,6 +27,7 @@
 //!   of the data;
 //! - a shared assistant note is settled with its words scrubbed and
 //!   tombstoned in place;
+//! - a prompt snippet is removed with its words scrubbed;
 //! - the Assistant's memory of the threads named, each from when it first
 //!   called the integration (at or before `before`), is deleted, its
 //!   search with it.
@@ -94,7 +95,7 @@ pub(crate) fn purge(ctx: &mut Ctx, a: &RetentionPurge) -> R<Output> {
     let (mut pages, mut revisions, mut posts, mut decisions, mut schedules) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut asks, mut items, mut deliverable_pages, mut page_notes, mut holds) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut reverted = Vec::new();
-    let mut assistant_notes = 0usize;
+    let (mut assistant_notes, mut snippets) = (0usize, 0usize);
     // Fail closed: every row a provenance line of this scope names is
     // purged, whatever its own JSON says of its tags.
     let rows = provenance::rows_in(ctx.conn, &scope)?;
@@ -230,6 +231,7 @@ pub(crate) fn purge(ctx: &mut Ctx, a: &RetentionPurge) -> R<Output> {
                 decisions += 1;
             }
             RowKind::AssistantNote if super::assistant_note::retention_purge(ctx, &id, &takes)? => assistant_notes += 1,
+            RowKind::Snippet if super::snippet::retention_purge(ctx, &id)? => snippets += 1,
             _ => {}
         }
     }
@@ -256,6 +258,7 @@ pub(crate) fn purge(ctx: &mut Ctx, a: &RetentionPurge) -> R<Output> {
             "page_notes": page_notes,
             "assistant_notes": assistant_notes,
             "holds": holds,
+            "snippets": snippets,
             "memory": memory,
         }),
     );

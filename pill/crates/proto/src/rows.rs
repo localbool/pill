@@ -10413,6 +10413,8 @@ row_kinds! {
     DeliverablePin => "deliverable_pin": crate::deliverable::DeliverablePin,
     Decision => "decision": crate::decision::DecisionRow,
     AssistantNote => "assistant_note": crate::assistant::AssistantNoteRow,
+    Snippet => "snippet": crate::composer::SnippetRow,
+    ComposerDraft => "composer_draft": crate::composer::ComposerDraftRow,
 }
 
 /// A row, named by its kind and its key.
@@ -10525,6 +10527,8 @@ impl AnyRow {
             AnyRow::DeliverablePin(r) => r.subject.key(),
             AnyRow::Decision(r) => r.id.to_string(),
             AnyRow::AssistantNote(r) => r.id.to_string(),
+            AnyRow::Snippet(r) => r.id.to_string(),
+            AnyRow::ComposerDraft(r) => r.id.clone(),
         }
     }
 
@@ -10582,14 +10586,17 @@ pub enum SyncCollection {
     /// connections, profiles, places' access and Allow once grants (Wave B:
     /// never a secret, which stays on the machine that keeps it), the
     /// skills and MCP servers the hub keeps (their manifests and named
-    /// secrets: never a file's bytes or a secret's value), and the
-    /// workspace row. Never a wiki's pictures: they are read on demand
+    /// secrets: never a file's bytes or a secret's value), the composer's
+    /// prompt snippets, and the workspace row. Never a wiki's pictures: they are read on demand
     /// (`wiki.asset_list`, `wiki.asset_read`), not synced.
     Core,
     /// Open items, their things, open asks, pending wakes, notices, the
     /// newest 200 recalls, each routine's newest runs, each thread's newest
     /// jobs, threads' requests for an integration, and the metered
-    /// integration sessions still running (or owing a stop).
+    /// integration sessions still running (or owing a stop), and the drafts
+    /// members have not sent (whatever thread each is in: a client with a
+    /// working set is sent every one, so none is hidden with a thread at
+    /// rest).
     Open,
     /// The thread index, and `seen`.
     Threads,
@@ -10642,6 +10649,7 @@ impl SyncCollection {
                 RowKind::Decision,
                 RowKind::AssistantRequest,
                 RowKind::AssistantNote,
+                RowKind::Snippet,
                 RowKind::Preapproval,
                 RowKind::AuditEntry,
                 RowKind::A2aMessage,
@@ -10666,6 +10674,7 @@ impl SyncCollection {
                 RowKind::Job,
                 RowKind::IntegrationAccessRequest,
                 RowKind::IntegrationSession,
+                RowKind::ComposerDraft,
             ],
             SyncCollection::Threads => &[RowKind::Thread, RowKind::Seen],
         }
@@ -11044,7 +11053,7 @@ mod tests {
         for kind in RowKind::ALL {
             assert_eq!(RowKind::parse(kind.as_str()), Some(*kind));
         }
-        assert_eq!(RowKind::ALL.len(), 79);
+        assert_eq!(RowKind::ALL.len(), 81);
     }
 
     #[test]

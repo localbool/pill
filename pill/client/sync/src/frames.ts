@@ -136,6 +136,8 @@ export const KINDS: Readonly<Record<Collection, readonly string[]>> = {
     "assistant_request", "preapproval", "audit_entry", "a2a_message", "subscription",
     // The Assistant Hive Mind (S1): the notes the owner's assistant and the conversations sharing its mind keep.
     "assistant_note",
+    // The composer's prompt snippets (C12): Home's and each project's, on every screen.
+    "snippet",
     // Integrations: each one connected, its profiles (their non-secret values alone), what each place may use of it,
     // and a thread's "Allow once".
     "integration_connection", "integration_profile", "integration_access", "integration_thread_grant",
@@ -147,7 +149,9 @@ export const KINDS: Readonly<Record<Collection, readonly string[]>> = {
   // `integration_access_request`: a thread's ask for an integration its place does not give it, until answered.
   // `integration_session`: a metered session an integration holds open for a thread (a cloud simulator, a cloud
   // browser, a vault left unlocked), until the hub stops or reaps it.
-  open: ["item", "thing", "item_thing", "ask", "wake", "notice", "run", "job", "integration_access_request", "integration_session"],
+  // `composer_draft`: a composer's draft not sent yet (C13), whatever thread it is in, kept under `<member>:<target>`.
+  // The feed sends a screen its own member's alone, put and gone.
+  open: ["item", "thing", "item_thing", "ask", "wake", "notice", "run", "job", "integration_access_request", "integration_session", "composer_draft"],
   threads: ["thread", "seen"],
 };
 
@@ -203,6 +207,10 @@ export function keyOf(kind: string, row: Row): string {
       return `${s(row.channel)}:${s(row.matches)}`;
     case "source":
       return `${s(row.node)}:${s(row.path)}`;
+    // Kept under their own id: a snippet's, and a draft's `<member>:<target>`.
+    case "snippet":
+    case "composer_draft":
+      return s(row.id);
     // A place's policy for an integration, as `pill_proto::integrations::integration_access_key` keys it: the place's
     // key (its project's id, or `home` for Personal & Home), then the integration's id.
     case "integration_access": {

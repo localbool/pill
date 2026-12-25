@@ -109,7 +109,7 @@ fn assistant_thread(w: &mut World) -> ThreadId {
 /// The member messages `thread` and the hub starts its turn: the thread
 /// acts on his own direct word.
 fn on_his_word(w: &mut World, thread: &ThreadId, text: &str) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
     assert!(matches!((&row.state, &row.turn_by), (ThreadState::Running, Some(Actor::Member { .. }))), "not on the member's own turn: {row:?}");

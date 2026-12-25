@@ -36,6 +36,7 @@ fn attached(to: &ThreadId, text: &str) -> SendAttached {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     }
 }
 

@@ -593,6 +593,29 @@ stored!(
     vec![text(Some(r.scope.as_str())), text(Some(r.status.as_str())), text(r.contact_id.as_ref()), Sql::Integer(r.at)]
 );
 stored!(
+    pill_proto::SnippetRow,
+    Snippet,
+    |r| r.id.to_string(),
+    vec![text(r.project.as_ref()), text(Some(&r.slug))]
+);
+stored!(
+    pill_proto::ComposerDraftRow,
+    ComposerDraft,
+    |r| r.id.clone(),
+    {
+        // Its thread or its project, read from its target.
+        let target = pill_proto::DraftTarget::parse(&r.target).ok();
+        vec![
+            text(Some(&r.member)),
+            text(Some(&r.target)),
+            text(target.as_ref().and_then(|t| t.thread())),
+            text(target.as_ref().and_then(|t| t.project())),
+            Sql::Integer(r.updated_at),
+            Sql::Integer(r.client_updated_at),
+        ]
+    }
+);
+stored!(
     Recall,
     Recall,
     |r| r.id.to_string(),

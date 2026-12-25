@@ -216,7 +216,7 @@ fn an_owners_decision_is_changed_by_a_thread_only_on_his_word() {
     w.ok(World::agent(&plan), retract(&agents));
 
     // The member's own message starts the thread's turn: now it may.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: plan.clone(), text: "Move launch to Wednesday".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: plan.clone(), text: "Move launch to Wednesday".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(w.hub(Command::HubTurnWanted(TurnWanted { thread: plan.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap().output, Output::Started);
     let (wed, replaced) = decided(&w.ok(World::agent(&plan), record(serde_json::json!({ "title": "Launch day", "statement": "Launch on Wednesday", "supersedes": owners }))));
     assert_eq!(replaced, Some(owners.clone()));
@@ -256,7 +256,7 @@ fn an_agent_never_overrules_the_owner_at_a_later_link() {
     let plan = w.discussion(&launch, "Plan");
     let owners = decided(&w.ok(w.member(), record(serde_json::json!({ "project": launch, "title": "Launch day", "statement": "Launch on Tuesday" })))).0;
     // In the member's turn, an agent writes B in the owner's place.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: plan.clone(), text: "Move launch to Wednesday".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: plan.clone(), text: "Move launch to Wednesday".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(w.hub(Command::HubTurnWanted(TurnWanted { thread: plan.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap().output, Output::Started);
     let b = decided(&w.ok(World::agent(&plan), record(serde_json::json!({ "title": "Launch day", "statement": "Launch on Wednesday", "supersedes": owners })))).0;
     assert_eq!(row(&w, &b).decided_by, DecisionAuthor::Agent);

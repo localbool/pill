@@ -1162,6 +1162,7 @@ mod tests {
             RowCollection::Things,
             RowCollection::ItemThings,
             RowCollection::RuleUses,
+            RowCollection::Snippets,
         ] {
             assert!(brief_row_keys(collection).is_none(), "{collection:?}");
             let keys = row_entry_keys(collection);

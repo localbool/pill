@@ -1183,7 +1183,7 @@ fn a_thread_sends_the_opening_itself_and_a_members_claim_opens_on_a_hub_brief() 
     let row = thread(&w, &worker);
     assert!(row.queued.is_empty() && row.turn.is_none(), "no brief ahead of the caller's task: {row:?}");
     assert_eq!(w.item(&item).claim.map(|c| c.thread), Some(worker.clone()));
-    w.ok(World::agent(&boss), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Draft the notes from #123.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&boss), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Draft the notes from #123.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let row = thread(&w, &worker);
     assert_eq!(row.queued.len(), 1, "exactly one opening: {:?}", row.queued);
     assert_eq!(row.queued[0].text, "Draft the notes from #123.");
@@ -1473,7 +1473,7 @@ fn starts_again(w: &mut World, thread: &ThreadId, text: &str) {
     let row = self::thread(w, thread);
     if row.turn.is_none() && row.queued.is_empty() {
         let me = w.member();
-        w.ok(me, Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+        w.ok(me, Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
     }
     if self::thread(w, thread).turn.is_none() {
         w.hub(wants(thread)).unwrap();

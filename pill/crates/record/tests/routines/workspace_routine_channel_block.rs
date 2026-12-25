@@ -379,7 +379,7 @@ fn a_workspace_routines_run_writes_nothing_straight_into_the_owners_assistant() 
     let sweep = workspace_routine(&mut s, "Overnight sweep", Scope::Workspace, RoutineTarget::NewThread);
     let run = routine_run(&mut s, &sweep, "Overnight sweep", None);
     let helper = under(&mut s, &run, ParentAs::Helper, "Look it up");
-    let plain = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "The card on file expires soon".into(), mentions: Vec::new(), execution_target: None });
+    let plain = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "The card on file expires soon".into(), mentions: Vec::new(), execution_target: None, draft: None });
     let attached = |thread: &ThreadId, steer: bool| {
         Command::ThreadSendAttached(pill_proto::attach::SendAttached {
             thread: thread.clone(),
@@ -394,6 +394,7 @@ fn a_workspace_routines_run_writes_nothing_straight_into_the_owners_assistant() 
             stored: Vec::new(),
             promoted_files: Vec::new(),
             execution_target: None,
+            draft: None,
         })
     };
     let before = row_of(&s.w, &mine).queued.len();
@@ -431,8 +432,8 @@ fn the_owners_routine_run_writes_nothing_straight_into_his_assistant_either() {
         assert!(is_routine(&s.w, by), "the premise: {by} is a workspace routine's");
     }
     assert_eq!(row_of(&s.w, &run).assistant.as_ref().map(|t| t.contact_tier), Some(Tier::Owner), "the premise: tagged his");
-    let plain = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "The bill is due tomorrow".into(), mentions: Vec::new(), execution_target: None });
-    let steer = |thread: &ThreadId| Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "The bill is due tomorrow".into(), mentions: Vec::new(), execution_target: None });
+    let plain = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "The bill is due tomorrow".into(), mentions: Vec::new(), execution_target: None, draft: None });
+    let steer = |thread: &ThreadId| Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "The bill is due tomorrow".into(), mentions: Vec::new(), execution_target: None, draft: None });
     let attached = |thread: &ThreadId, steer: bool| {
         Command::ThreadSendAttached(pill_proto::attach::SendAttached {
             thread: thread.clone(),
@@ -447,6 +448,7 @@ fn the_owners_routine_run_writes_nothing_straight_into_his_assistant_either() {
             stored: Vec::new(),
             promoted_files: Vec::new(),
             execution_target: None,
+            draft: None,
         })
     };
     let told_a2a = |s: &mut Setup, by: &ThreadId, command: Command| {
@@ -804,7 +806,7 @@ fn a_workspace_routines_turn_of_an_existing_thread_is_held_until_another_turn_ta
     assert!(landed.starts_with(&format!("[Agent-to-agent from routine Evening nudge, message {message}]")), "{landed}");
     turn_ends(&mut s, &home);
 
-    s.w.ok(s.w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "Plan dinner".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(s.w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "Plan dinner".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     turn(&mut s, &home);
     assert!(matches!(row_of(&s.w, &home).turn_by, Some(Actor::Member { .. })), "the premise: the member's turn");
     never_held(&mut s, &home, "a Home thread once the member's turn takes it");
@@ -894,7 +896,7 @@ fn hold_of(w: &World, thread: &ThreadId) -> Option<RoutineId> {
 
 /// A turn of `thread` that takes what `by` queued for it.
 fn follow_up(s: &mut Setup, thread: &ThreadId, by: Actor, what: &str) {
-    s.w.ok(by.clone(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: format!("Carry on ({what})"), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(by.clone(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: format!("Carry on ({what})"), mentions: Vec::new(), execution_target: None, draft: None }));
     turn(s, thread);
     assert_eq!(row_of(&s.w, thread).turn_by.as_ref(), Some(&by), "the premise: {what}'s turn");
 }
@@ -1061,7 +1063,7 @@ fn a_thread_begun_while_held_keeps_the_hold_until_a_members_turn_takes_it() {
 fn a_members_steer_and_a_cut_turn_keep_the_hold() {
     let mut s = setup();
     let (home, _, nudge) = held_home(&mut s);
-    s.w.ok(s.w.member(), Command::ThreadSteer(ThreadText { thread: home.clone(), text: "Also check the mailbox".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(s.w.member(), Command::ThreadSteer(ThreadText { thread: home.clone(), text: "Also check the mailbox".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(hold_of(&s.w, &home), Some(nudge.clone()), "a member's steer keeps it");
     blocked_everywhere(&mut s, &home, "after a member's steer into the routine's turn");
     turn_ends(&mut s, &home);
@@ -1219,7 +1221,7 @@ fn a_discussion_a_workspace_routines_run_opens_in_a_project_is_that_projects_wor
     let mut s = setup();
     let sweep = workspace_routine(&mut s, "Overnight sweep", Scope::Workspace, RoutineTarget::NewThread);
     let run = routine_run(&mut s, &sweep, "Overnight sweep", None);
-    s.w.ok(Actor::Routine { routine: sweep.clone() }, Command::ThreadSend(ThreadText { thread: run.clone(), text: "Look over what came in overnight".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(Actor::Routine { routine: sweep.clone() }, Command::ThreadSend(ThreadText { thread: run.clone(), text: "Look over what came in overnight".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     turn(&mut s, &run);
     assert!(matches!(&row_of(&s.w, &run).turn_by, Some(Actor::Routine { routine }) if routine == &sweep), "the premise: its routine's turn");
     assert_eq!(hold_of(&s.w, &run), Some(sweep), "the premise: its routine's turn holds it");
@@ -1311,7 +1313,7 @@ fn an_edit_while_a_routines_turn_runs_keeps_that_turn_the_routines_until_it_ends
     blocked_everywhere(&mut s, &home, "a workspace routine's turn stopping after an edit");
     hands_as(&mut s, &home, "Evening nudge", "a workspace routine's turn stopping after an edit");
     // A message it sends is marked the routine's run's.
-    s.w.ok(World::agent(&home), Command::ThreadSend(ThreadText { thread: peer.clone(), text: "Is the parcel in?".into(), mentions: Vec::new(), execution_target: None }));
+    s.w.ok(World::agent(&home), Command::ThreadSend(ThreadText { thread: peer.clone(), text: "Is the parcel in?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let to_peer = row_of(&s.w, &peer).queued.last().cloned().expect("its message waits");
     assert_eq!(to_peer.from_routine, Some(nudge.clone()), "what the stopping turn sends is the routine's run's");
     // A helper it starts is that run's doing, and held.

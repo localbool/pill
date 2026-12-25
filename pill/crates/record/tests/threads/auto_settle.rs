@@ -1530,7 +1530,7 @@ fn a_members_message_brings_back_helpers_settled_with_their_parent() {
     // message, and its helpers with it, as Restore brings them.
     let back_at = r.w.now + MINUTE;
     r.w.now = back_at;
-    let send = Command::ThreadSend(ThreadText { thread: parent.clone(), text: "Carry on".into(), mentions: Vec::new(), execution_target: None });
+    let send = Command::ThreadSend(ThreadText { thread: parent.clone(), text: "Carry on".into(), mentions: Vec::new(), execution_target: None, draft: None });
     let applied = r.w.ok(member, send);
     assert_ne!(r.row(&parent).state, ThreadState::Archived, "back with the message");
     for h in [&helper, &under] {
@@ -1560,7 +1560,7 @@ fn a_members_message_brings_back_helpers_settled_with_their_parent() {
     archive_project(&r, &project);
     r.w.now += MINUTE;
     let member = r.w.member();
-    r.w.ok(member, Command::ThreadSend(ThreadText { thread: parent.clone(), text: "Carry on".into(), mentions: Vec::new(), execution_target: None }));
+    r.w.ok(member, Command::ThreadSend(ThreadText { thread: parent.clone(), text: "Carry on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(r.row(&other).state, ThreadState::Asleep, "one outside it comes back");
     assert!(r.settled(&helper), "one in an archived project stays settled");
 }

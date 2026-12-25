@@ -10,7 +10,8 @@
 //! Kept in step inside the transaction of every command that writes a
 //! wiki page, a wiki revision, a board message (a task's too), a board
 //! schedule, a decision, an ask, an item, a page (its versions' sources
-//! gathered on it), a page's note, a hold or a shared assistant note:
+//! gathered on it), a page's note, a hold, a shared assistant note or
+//! a prompt snippet:
 //! `Ctx::put` calls [`on_put`] with the row as stored, and a row carrying
 //! `retention_sources` has them written here whole. A row is never
 //! untagged but by `hub.retention_purge`, which takes its lines out itself;
@@ -46,6 +47,7 @@ pub(crate) const KINDS: &[RowKind] = &[
     RowKind::Note,
     RowKind::AssistantNote,
     RowKind::Hold,
+    RowKind::Snippet,
 ];
 
 /// Whether rows of `kind` may carry sources.

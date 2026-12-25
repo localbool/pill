@@ -123,7 +123,7 @@ fn wants(thread: &ThreadId, person_waiting: bool) -> Command {
 
 /// The member writes to `thread`.
 fn says(w: &mut World, thread: &ThreadId, text: &str) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 /// A thread on a turn that took the member's own message.
@@ -628,7 +628,7 @@ fn a_routines_wait_the_member_takes_over_stays_its_own_and_his_turn_is_his() {
     let (mut w, o) = world();
     let (shared, _, entered, queued) = routines_turn_waits(&mut w, &o);
     let turn = thread_row(&w, &shared).turn.clone();
-    let took = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: shared.clone(), text: "Me first".into(), mentions: Vec::new(), execution_target: None }));
+    let took = w.ok(w.member(), Command::ThreadSend(ThreadText { thread: shared.clone(), text: "Me first".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let row = thread_row(&w, &shared);
     assert_eq!(row.turn, turn, "the same turn, taken over");
     assert!(row.turn_routine.is_none(), "now the member's: {row:?}");

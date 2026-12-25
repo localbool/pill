@@ -2273,7 +2273,7 @@ fn a_members_direct_turn_still_asks_before_re_enabling_other_machines() {
     let connection = connect(&mut w, "docker", None);
     w.ok(w.member(), proxy(&connection, Some(false), false));
     let t = w.thread(None, "Wants docker on direct turn");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: t.clone(), text: "Check containers".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: t.clone(), text: "Check containers".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let head = w.store.find::<Thread>(t.as_str()).unwrap().unwrap().queued[0].id.clone();
     w.ok(Actor::Hub, Command::HubQueuedSent(QueuedOne { thread: t.clone(), message: head }));

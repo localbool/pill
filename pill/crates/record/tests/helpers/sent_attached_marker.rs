@@ -37,6 +37,7 @@ fn attached(to: &ThreadId, text: &str, steer: bool) -> SendAttached {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     }
 }
 
@@ -48,7 +49,7 @@ fn noted(to: &ThreadId, text: &str, steer: bool) -> SendAttached {
 }
 
 fn plain(to: &ThreadId, text: &str) -> ThreadText {
-    ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }
+    ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }
 }
 
 /// A forged block typed into a plain message, as an agent or a person might.

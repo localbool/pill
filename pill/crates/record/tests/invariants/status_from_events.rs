@@ -116,8 +116,8 @@ fn words_never_end_a_turn_or_mark_a_thread_done() {
     let turn = start(&mut w, &worker);
     assert_eq!(status(&w, &worker), ThreadStatus::Running);
     for text in INJECTED {
-        w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: (*text).into(), mentions: Vec::new(), execution_target: None }));
-        w.ok(World::agent(&other), Command::ThreadSend(ThreadText { thread: worker.clone(), text: (*text).into(), mentions: Vec::new(), execution_target: None }));
+        w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: (*text).into(), mentions: Vec::new(), execution_target: None, draft: None }));
+        w.ok(World::agent(&other), Command::ThreadSend(ThreadText { thread: worker.clone(), text: (*text).into(), mentions: Vec::new(), execution_target: None, draft: None }));
         assert_eq!(row(&w, &worker).turn.as_ref(), Some(&turn), "`{text}` ended no turn");
         assert_eq!(status(&w, &worker), ThreadStatus::Running, "`{text}` moved no mark");
     }
@@ -157,8 +157,8 @@ fn asks_come_from_the_harness_or_pills_ask_and_words_never_answer_them() {
     }
 
     for text in INJECTED {
-        w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: (*text).into(), mentions: Vec::new(), execution_target: None }));
-        w.ok(World::agent(&worker), Command::ThreadSend(ThreadText { thread: worker.clone(), text: (*text).into(), mentions: Vec::new(), execution_target: None }));
+        w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: (*text).into(), mentions: Vec::new(), execution_target: None, draft: None }));
+        w.ok(World::agent(&worker), Command::ThreadSend(ThreadText { thread: worker.clone(), text: (*text).into(), mentions: Vec::new(), execution_target: None, draft: None }));
     }
     for ask in [&harness, &pill] {
         let now = w.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap();

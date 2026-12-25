@@ -167,6 +167,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // `media_render_*` and a `working_asset` commit (`WayIn::offers_feature`).
     stable("media_renders", "Metered media and 3D renders, followed as they run (NI-W7)"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
+    // Its agents' tools wait for it too: a hub that does not say it offers
+    // neither `snippet_save` nor `snippet_remove`, and refuses a thread
+    // both, and `record_rows` of `snippets` (`WayIn::offers_feature`).
+    hidden("synced_snippets", "Cross-device composer snippets stored on the hub and usable by agents (C12)"),
+    hidden("synced_drafts", "Cross-device unsent composer drafts synced across your devices (C13)"),
     redpill("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.

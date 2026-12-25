@@ -631,7 +631,7 @@ fn hm9_r2_the_hubs_refusal_of_a_persons_item_is_told_to_hive_as_nobodys_run() {
     let outcome = w.outcome(&ops, "Triage");
     let checker = picky(&mut w, &ops);
     let hive = w.hive(&ops);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     its_turn(&mut w, &hive);
     assert_eq!(thread_row(&w, &hive).turn_routine, None, "the premise: the member's turn");
     let theirs = filed_item(&w.ok(World::agent(&hive), Command::ItemFile(for_the_hub(&outcome, "Also by hand", &checker))));
@@ -1129,7 +1129,7 @@ fn hm9_r3_a_members_hive_turn_leaving_an_item_unplaced_tells_hive_as_nobodys_run
     let outcome = w.outcome(&ops, "Triage");
     let hive = w.hive(&ops);
     let watcher = watcher(&mut w, &ops);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     its_turn(&mut w, &hive);
     assert_eq!(thread_row(&w, &hive).turn_routine, None, "the premise: the member's turn");
     let item = filed_item(&w.ok(World::agent(&hive), Command::ItemFile(item_under(&outcome, "Look into the alert"))));
@@ -1261,7 +1261,7 @@ fn hm9_r3_a_routines_hive_turn_never_marks_a_persons_item_an_earlier_turn_left_u
     let ops = w.project("Ops");
     let outcome = w.outcome(&ops, "Triage");
     let hive = w.hive(&ops);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     its_turn(&mut w, &hive);
     assert_eq!(thread_row(&w, &hive).turn_routine, None, "the premise: the member's turn");
     let theirs = filed_item(&w.ok(World::agent(&hive), Command::ItemFile(item_under(&outcome, "Look into the alert"))));

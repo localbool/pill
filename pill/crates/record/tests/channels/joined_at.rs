@@ -21,11 +21,11 @@ fn row(w: &World, thread: &ThreadId) -> Thread {
 }
 
 fn send(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn steer(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn slim(w: &World, thread: &ThreadId) -> serde_json::Value {
@@ -135,6 +135,7 @@ fn attached(thread: &ThreadId, text: &str, steer: bool) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 

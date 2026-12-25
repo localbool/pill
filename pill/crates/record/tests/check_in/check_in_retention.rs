@@ -345,11 +345,11 @@ fn a_check_in_that_holds_anything_is_never_archived_or_removed() {
     let written = next_check_in(&mut w, &launch);
     run(&mut w, &written);
     end(&mut w, &written, HowEnded::Failed);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: written.clone(), text: "Why did this stop?".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: written.clone(), text: "Why did this stop?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
 
     // A member's thread in the project, failed and idle, is no hidden worker.
     let discussion = w.discussion(&launch, "Launch plans");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: discussion.clone(), text: "Plan the launch.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: discussion.clone(), text: "Plan the launch.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: discussion.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     if state(&w, &discussion) == ThreadState::Running {
         end(&mut w, &discussion, HowEnded::Failed);
@@ -590,7 +590,7 @@ fn a_helper_keeps_its_check_in_only_while_at_work_and_never_goes_with_it() {
     assert!(!thread_row(&w, &helper).unwrap().origin.is_hidden_hub());
 
     // At work: a member's message waits for it.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Shoot the venue too.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Shoot the venue too.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.pass(CHECK_IN_IDLE_GRACE);
     let events = w.tick();
     assert!(archived_why(&events, &check_in).is_none(), "its helper is at work");

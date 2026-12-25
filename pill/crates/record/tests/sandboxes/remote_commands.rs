@@ -206,7 +206,7 @@ fn next_turn(w: &mut World, thread: &ThreadId) {
 }
 
 fn send(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 /// The member's own message, taken by a turn of `thread`: its turn carries

@@ -499,7 +499,7 @@ async fn a_routines_hold_on_a_home_thread_lasts_through_its_follow_up_turn_on_it
     // Its own message to itself: a turn that is neither the routine's nor
     // a member's.
     let itself = Actor::Thread { thread: home.clone() };
-    apply(&w.hub, "self-send", itself.clone(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "Carry on".into(), mentions: Vec::new(), execution_target: None })).await;
+    apply(&w.hub, "self-send", itself.clone(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "Carry on".into(), mentions: Vec::new(), execution_target: None, draft: None })).await;
     let opening = next_opening(&mut w, &home).await;
     let after = row(&w.hub, &home).await;
     assert_eq!(after.turn_by.as_ref(), Some(&itself), "the premise: its own message's turn");
@@ -527,7 +527,7 @@ async fn a_routines_hold_on_a_home_thread_lasts_through_its_follow_up_turn_on_it
     turn_over(&mut w, &home, 3).await;
 
     // The member's turn lets it go.
-    apply(&w.hub, "member-send", me(&w), Command::ThreadSend(ThreadText { thread: home.clone(), text: "Plan dinner".into(), mentions: Vec::new(), execution_target: None })).await;
+    apply(&w.hub, "member-send", me(&w), Command::ThreadSend(ThreadText { thread: home.clone(), text: "Plan dinner".into(), mentions: Vec::new(), execution_target: None, draft: None })).await;
     let opening = next_opening(&mut w, &home).await;
     let after = row(&w.hub, &home).await;
     assert!(matches!(after.turn_by, Some(Actor::Member { .. })), "the premise: the member's turn: {:?}", after.turn_by);

@@ -81,7 +81,7 @@ fn cancel(wake: &WakeId) -> Command {
 }
 
 fn says(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 /// The id of the message waiting in `thread`'s queue with this text.

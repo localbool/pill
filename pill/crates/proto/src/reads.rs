@@ -1110,6 +1110,8 @@ pub enum RowCollection {
     Things,
     ItemThings,
     RuleUses,
+    // The composer's prompt snippets (C12).
+    Snippets,
 }
 
 /// What a caller is told when it names the `items_closed` tool as a
@@ -1243,6 +1245,7 @@ impl RowCollection {
             (JobId::PREFIX, C::Jobs),
             (RunId::PREFIX, C::Runs),
             (ThingId::PREFIX, C::Things),
+            (SnippetId::PREFIX, C::Snippets),
         ];
         table.iter().find(|(p, _)| *p == prefix).map(|(_, c)| *c)
     }
@@ -1312,6 +1315,7 @@ impl RowCollection {
             C::Things => schema_keys::<Thing>(),
             C::ItemThings => schema_keys::<ItemThing>(),
             C::RuleUses => schema_keys::<RuleUse>(),
+            C::Snippets => schema_keys::<crate::composer::SnippetRow>(),
         }
     }
 }
@@ -1321,11 +1325,11 @@ mod row_collection_tests {
     use super::*;
     use serde_json::json;
 
-    const NAMES: [&str; 46] = [
+    const NAMES: [&str; 47] = [
         "projects", "outcomes", "items", "asks", "roles", "playbooks", "rules", "routines", "channels", "contacts", "devices", "members", "places", "pages", "notices",
         "nodes", "models", "harnesses", "connections", "resources", "holds", "compartments", "git_accounts", "wakes", "threads", "skills", "mcp_servers", "decisions",
         "integration_connections", "integration_profiles", "integration_access", "integration_thread_grants", "integration_access_requests",
-        "workspace", "health", "sources", "plugins", "channel_rules", "pr_links", "jobs", "runs", "queue_entries", "sign_ins", "things", "item_things", "rule_uses",
+        "workspace", "health", "sources", "plugins", "channel_rules", "pr_links", "jobs", "runs", "queue_entries", "sign_ins", "things", "item_things", "rule_uses", "snippets",
     ];
 
     /// The key a row of a collection whose rows have neither an `id` nor a
@@ -1490,6 +1494,7 @@ mod row_collection_tests {
             ("job_01M97EWDP5QCEZDEZM20FGYDE3", RowCollection::Jobs),
             ("run_01M97EWDP5QCEZDEZM20FGYDE2", RowCollection::Runs),
             ("thg_01M97EWDP5QCEZDEZM20FGYDE2", RowCollection::Things),
+            ("snp_01M97EWDP5QCEZDEZM20FGYDE2", RowCollection::Snippets),
         ] {
             assert_eq!(RowCollection::of_id(id), Some(collection), "{id}");
         }
@@ -1509,7 +1514,7 @@ mod row_collection_tests {
                 seen.push(collection);
             }
         }
-        assert_eq!(seen.len(), 33, "{seen:?}");
+        assert_eq!(seen.len(), 34, "{seen:?}");
         // Every collection is either inferred from one prefix or is one of
         // the few whose rows carry no prefixed id: a collection added
         // without its prefix here fails. A place's access to an integration
@@ -1609,7 +1614,8 @@ mod row_collection_tests {
                 | RowCollection::SignIns
                 | RowCollection::Things
                 | RowCollection::ItemThings
-                | RowCollection::RuleUses => {}
+                | RowCollection::RuleUses
+                | RowCollection::Snippets => {}
             }
         }
         every

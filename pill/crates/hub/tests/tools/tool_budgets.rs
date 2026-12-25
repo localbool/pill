@@ -834,7 +834,9 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // 217 since `thread_allow_paths` (more folders for itself, always asked
     // of the member; deferred, never core) does: what a files tool's refusal
     // names under fine-grained folder access.
-    assert!(worker.len() <= 217, "{} worker tools", worker.len());
+    // 219 since the composer's `snippet_save` and `snippet_remove` (C12;
+    // deferred, never core, held from a reader).
+    assert!(worker.len() <= 219, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1349,8 +1351,12 @@ mod ceilings {
     // Folder access policy: `thread_allow_paths` joins the worker and the
     // writer through `WORKER_TOOLS` (deferred, never core; the Hive, home
     // and owner had it): worker 217, writer 224; byte ceilings unchanged.
+    // The composer's `snippet_save` and `snippet_remove` (C12, +2 to every
+    // tier through `WORKER_TOOLS`, deferred, never core): worker 219, writer
+    // 226, Hive 349, home 551, owner 594. Offered only where
+    // `synced_snippets` is; counted here as the most there is.
     pub const WORKER_BYTES: usize = 226_500;
-    pub const WRITER_TOOLS: usize = 224;
+    pub const WRITER_TOOLS: usize = 226;
     pub const WRITER_BYTES: usize = 233_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
@@ -1397,8 +1403,11 @@ mod ceilings {
     // prefix; deferred, never core): Hive 343, within main's byte ceiling.
     // With a wiki picture seen and saved (+2, see the worker's note): Hive 345.
     // With NI-W2's two (see the worker's note): Hive 347.
-    pub const HIVE_TOOLS: usize = 347;
-    pub const HIVE_BYTES: usize = 383_500;
+    // With the composer's snippets (+2) over main `50ea907e37` (#51636 Wave B):
+    // Hive 349, measured 383_505 B (`job_01MAQ0JWM3C8QHTGP4WFYVBYJ3`); ceiling
+    // rises to the next 500 B (383_500 -> 384_000).
+    pub const HIVE_TOOLS: usize = 349;
+    pub const HIVE_BYTES: usize = 384_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1545,9 +1554,11 @@ mod ceilings {
     // Sidebar Views from a file (`sidebar_page_upsert`'s `path` and
     // `expected_sha256`, itm_01MAEJND48VMEW87H25EBHDE8D) add 192 B to every
     // tier, within every tier's byte ceiling: none raised.
-    pub const HOME_TOOLS: usize = 549;
+    // + the composer's snippets (C12, +2, see the worker's note): home 551,
+    // owner 594.
+    pub const HOME_TOOLS: usize = 551;
     pub const HOME_BYTES: usize = 555_000;
-    pub const OWNER_TOOLS: usize = 592;
+    pub const OWNER_TOOLS: usize = 594;
     pub const OWNER_BYTES: usize = 600_000;
 }
 

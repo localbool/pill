@@ -132,7 +132,7 @@ fn a_late_turn_end_from_an_earlier_run_ends_nothing() {
     w.hub(want.clone()).unwrap();
     let first = row(&w, &writer).turn.unwrap();
     w.hub(Command::HubTurnEnd(TurnEnd { thread: writer.clone(), turn: Some(first.clone()), how: HowEnded::Completed, reason: None })).unwrap();
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: writer.clone(), text: "Again".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: writer.clone(), text: "Again".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(want).unwrap();
     let second = row(&w, &writer).turn.unwrap();
     assert_ne!(first, second);

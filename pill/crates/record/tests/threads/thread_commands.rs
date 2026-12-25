@@ -30,6 +30,7 @@ fn steer(thread: &ThreadId, text: &str) -> Command {
         text: text.into(),
         mentions: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 
@@ -933,6 +934,7 @@ fn a_removal_only_if_empty_leaves_a_thread_that_holds_anything() {
             text: "Use the March figures".into(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
     assert!(!row(&w, &queued).unwrap().queued.is_empty(), "the message waits");

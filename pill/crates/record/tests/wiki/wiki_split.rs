@@ -305,7 +305,7 @@ fn an_overview_past_the_most_a_page_holds_is_refused() {
 }
 
 fn send(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 /// A turn of `thread` on the member's own message: it carries his word.

@@ -5230,7 +5230,7 @@ pub(crate) async fn deliver_once(record: &Record, thread: &ThreadId, id: &str, t
     if record.read(move |store| Ok(store.recorded(&s)? || store.recorded(&q)?)).await.map_err(|err| err.to_string())? {
         return Ok(());
     }
-    let say = pill_proto::command::ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None };
+    let say = pill_proto::command::ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None, draft: None };
     if record.hub(steer, pill_proto::Command::ThreadSteer(say.clone())).await.is_ok() {
         return Ok(());
     }

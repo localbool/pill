@@ -406,7 +406,8 @@ fn holds_itself(row: &Thread, now: Millis) -> bool {
 /// agent-to-agent message it sent not yet looked at, or taken to the owner
 /// within `REPLY_WINDOW` and not answered since. (D) what would wake
 /// it: a board watch or live schedule, a pending wake, a subscription on it
-/// or by it, a routine on (or in test) that last ran in it or names it.
+/// or by it, a routine on (or in test) that last ran in it or names it. (E)
+/// a member's draft in it not sent yet, on whichever of his screens.
 struct Guards {
     /// Threads a row elsewhere holds.
     held: HashSet<String>,
@@ -491,6 +492,8 @@ impl Guards {
         // (D)
         read(format!("SELECT thread FROM {} WHERE gone = 0", table(RowKind::BoardWatch)))?;
         read(format!("SELECT \"by\" FROM {} WHERE gone = 0 AND state = 'live'", table(RowKind::BoardSchedule)))?;
+        // (E), along `idx_composer_draft_thread`: only the drafts in threads.
+        read(DRAFTED_THREADS.to_owned())?;
         read(format!("SELECT target_id FROM {} WHERE gone = 0 AND target_kind = 'thread' AND state = 'pending'", table(RowKind::Wake)))?;
         // A subscription on it or by it, each row read once.
         {
@@ -570,6 +573,10 @@ impl Guards {
             || row.ask.as_ref().is_some_and(|ask| self.open_asks.contains(ask.as_str()))
     }
 }
+
+/// Every thread a member has a draft in, not sent yet: read along the index
+/// on a draft's thread alone, whose terms it says.
+pub(crate) const DRAFTED_THREADS: &str = "SELECT DISTINCT thread FROM r_composer_draft WHERE gone = 0 AND thread IS NOT NULL";
 
 /// Every open item's claim and own thread: found through the item index
 /// on [`crate::schema::ITEM_OPEN_LIVE`], the open items alone, never the

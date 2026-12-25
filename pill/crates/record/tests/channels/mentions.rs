@@ -16,7 +16,7 @@ fn row(w: &World, thread: &ThreadId) -> Thread {
 }
 
 fn say(thread: &ThreadId, text: &str, mentions: Vec<TurnMention>) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions, execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions, execution_target: None, draft: None })
 }
 
 fn role_tag(role: &RoleId, name: &str) -> TurnMention {
@@ -169,12 +169,12 @@ fn tags_travel_with_steers_new_discussions_and_edits() {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: home.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let steered = w.ok(
         w.member(),
-        Command::ThreadSteer(ThreadText { thread: home.clone(), text: "Ask @Sol too".into(), mentions: vec![model_tag("Sol", None, None)], execution_target: None }),
+        Command::ThreadSteer(ThreadText { thread: home.clone(), text: "Ask @Sol too".into(), mentions: vec![model_tag("Sol", None, None)], execution_target: None, draft: None }),
     );
     let told = events_of(&steered.events, EventKind::ThreadSteered);
     assert_eq!(told[0].detail["mentions"], serde_json::json!([{ "kind": "model", "model": "Sol", "harness": "codex" }]));
     // A steer with no tags says none.
-    let plain = w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: home.clone(), text: "And quickly".into(), mentions: Vec::new(), execution_target: None }));
+    let plain = w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: home.clone(), text: "And quickly".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert!(events_of(&plain.events, EventKind::ThreadSteered)[0].detail.get("mentions").is_none());
 }
 
@@ -333,11 +333,11 @@ fn a_members_steer_grants_and_a_cut_turn_keeps_it() {
     assert!(row(&w, &home).granted_models.is_empty());
 
     let other = w.thread(None, "Errands");
-    w.ok(World::agent(&other), Command::ThreadSteer(ThreadText { thread: home.clone(), text: "Use @Sol".into(), mentions: vec![model_tag("Sol", None, None)], execution_target: None }));
+    w.ok(World::agent(&other), Command::ThreadSteer(ThreadText { thread: home.clone(), text: "Use @Sol".into(), mentions: vec![model_tag("Sol", None, None)], execution_target: None, draft: None }));
     assert!(row(&w, &home).granted_models.is_empty(), "a thread's steer grants nothing");
     w.ok(World::agent(&home), create_on(Some("Sol"), Some("codex")));
 
-    w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: home.clone(), text: "Use @Sol".into(), mentions: vec![model_tag("Sol", None, None)], execution_target: None }));
+    w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: home.clone(), text: "Use @Sol".into(), mentions: vec![model_tag("Sol", None, None)], execution_target: None, draft: None }));
     assert_eq!(row(&w, &home).granted_models, vec![model_tag("Sol", Some("codex"), None)]);
     w.ok(World::agent(&home), create_on(Some("Sol"), Some("codex")));
 
@@ -1047,7 +1047,7 @@ fn own_queued(w: &mut World, by: &ThreadId, target: &ThreadId) -> String {
 }
 
 fn steer(thread: &ThreadId, mentions: Vec<TurnMention>) -> Command {
-    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "Ask them".into(), mentions, execution_target: None })
+    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "Ask them".into(), mentions, execution_target: None, draft: None })
 }
 
 fn retag(thread: &ThreadId, message: &str, mentions: Vec<TurnMention>) -> Command {

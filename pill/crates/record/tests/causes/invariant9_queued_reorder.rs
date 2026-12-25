@@ -154,7 +154,7 @@ fn wants(thread: &ThreadId) -> Command {
 
 /// The member writes to `thread`.
 fn says(w: &mut World, thread: &ThreadId, text: &str, mentions: Vec<TurnMention>) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions, execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions, execution_target: None, draft: None }));
 }
 
 /// The running turn of `thread` takes what heads its queue and ends:
@@ -820,7 +820,7 @@ fn a_routines_message_into_an_empty_waiting_queue_makes_the_turn_its_own() {
     let sweep: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create)));
     w.hub(Command::HubRunStarted(RunStart { id: None, routine: sweep.clone(), asked: true, cause: None })).unwrap();
     assert!(row(&w, &h.home).queued.is_empty(), "the premise: its run sent nothing here yet");
-    w.ok(Actor::Routine { routine: sweep.clone() }, Command::ThreadSend(ThreadText { thread: h.home.clone(), text: "The sweep found nothing.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(Actor::Routine { routine: sweep.clone() }, Command::ThreadSend(ThreadText { thread: h.home.clone(), text: "The sweep found nothing.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let now = row(&w, &h.home);
     assert_eq!(now.queued.len(), 1, "the premise: its one message");
     assert_eq!(now.turn_routine.as_ref(), Some(&sweep), "the turn that waits is the routine's: {now:?}");
@@ -998,7 +998,7 @@ fn a_waiting_hive_turn_stands_for_what_heads_its_queue_now() {
     assert_eq!(w.hub(wants(&busy)).unwrap().output, Output::Started, "another discussion takes Hive's one room");
     let talk = w.discussion(&ops, "Plans");
     let worker = w.thread(Some(&ops), "Does the work");
-    w.ok(World::agent(&worker), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "The build is green.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&worker), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "The build is green.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let wanted = w.hub(wants(&talk)).unwrap();
     assert!(matches!(wanted.output, Output::Queued { .. }), "it waits for Hive's room: {:?}", wanted.output);
     assert_eq!(priority_of(&w, &talk), Some(AGENT_CALL), "the premise: an agent calls on it");
@@ -1104,7 +1104,7 @@ fn a_hive_wait_moved_to_a_members_message_is_let_in_at_once() {
     assert_eq!(w.hub(wants(&busy)).unwrap().output, Output::Started, "another discussion takes Hive's one room");
     let talk = w.discussion(&ops, "Plans");
     let worker = w.thread(Some(&ops), "Does the work");
-    w.ok(World::agent(&worker), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "The build is green.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&worker), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "The build is green.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     says(&mut w, &talk, "Ship it", Vec::new());
     let his = row(&w, &talk).queued[1].id.clone();
     let wanted = w.hub(wants(&talk)).unwrap();
@@ -1182,7 +1182,7 @@ fn a_waiting_hive_turn_stands_for_a_first_message_and_an_answer_back() {
     assert_eq!(priority_of(&w, &talk), Some(MAINTENANCE), "the premise: nothing heads it");
 
     // An agent's first message into its empty queue.
-    w.ok(World::agent(&worker), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "Merged.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&worker), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "Merged.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(priority_of(&w, &talk), Some(AGENT_CALL), "an agent's first message heads it");
     let merged = row(&w, &talk).queued[0].id.clone();
     cancel(&mut w, &talk, &merged);

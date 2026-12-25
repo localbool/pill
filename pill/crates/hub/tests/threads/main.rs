@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod composer_sync;
 mod edits;
 mod entity_hover;
 mod first_send;

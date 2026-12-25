@@ -1069,7 +1069,7 @@ fn continue_with_of(ctx: &Ctx, thread: &Thread, said: Option<&str>) -> R<Option<
 /// turn running now ends where it began, and the next one takes it where
 /// the thread moved, with the conversation so far.
 fn go_on_with(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> {
-    super::run::thread_send(ctx, &ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None })?;
+    super::run::thread_send(ctx, &ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None, draft: None })?;
     Ok(())
 }
 

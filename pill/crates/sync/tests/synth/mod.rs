@@ -148,6 +148,8 @@ impl Commands for Synth {
 pub struct SynthHub {
     pub synth: Synth,
     pub feed: Feed,
+    /// The paired devices, `owner` the first's: more may be paired.
+    pub tokens: Tokens,
     pub addr: SocketAddr,
     pub accepting: tokio::task::JoinHandle<()>,
 }
@@ -156,7 +158,7 @@ impl SynthHub {
     pub async fn start(synth: Synth, member: &MemberId, config: Config, send_buffer: Option<u32>) -> SynthHub {
         let tokens = Tokens::default();
         tokens.pair("owner", member);
-        let needs = Needs { rows: Arc::new(synth.clone()), pieces: Arc::new(Store::default()), devices: Arc::new(tokens), commands: Arc::new(synth.clone()) };
+        let needs = Needs { rows: Arc::new(synth.clone()), pieces: Arc::new(Store::default()), devices: Arc::new(tokens.clone()), commands: Arc::new(synth.clone()) };
         let feed = Feed::start(config, needs).await.expect("the feed starts");
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         if let Some(size) = send_buffer {
@@ -173,7 +175,7 @@ impl SynthHub {
                 tokio::spawn(async move { feed.serve(stream).await });
             }
         });
-        SynthHub { synth, feed, addr, accepting }
+        SynthHub { synth, feed, tokens, addr, accepting }
     }
 
     pub async fn level(&self) {

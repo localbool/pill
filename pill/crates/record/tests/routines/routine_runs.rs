@@ -869,6 +869,7 @@ fn an_outcome_and_a_task_are_references_a_message_carries() {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     };
     w.ok(w.member(), Command::ThreadSendAttached(attached));
     let text = thread(&w, &to).queued.last().unwrap().text.clone();
@@ -890,6 +891,7 @@ fn an_outcome_and_a_task_are_references_a_message_carries() {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     };
     let refused = w.refused(w.member(), Command::ThreadSendAttached(gone));
     assert!(matches!(refused, Rejected::NotFound { .. }), "{refused:?}");

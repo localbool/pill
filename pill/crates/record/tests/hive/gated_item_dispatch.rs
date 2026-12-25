@@ -481,7 +481,7 @@ fn nothing_but_the_deciders_approval_of_that_gate_ungates() {
     let reviewed = lab.gated("Hive decides", &["review"], true, None);
     let ask = lab.raise(&worker, &reviewed, Some("review"), vec![approve("p1", "review")]);
     let answerer = lab.w.ask(&ask).for_hive.expect("the premise: Hive's to answer");
-    lab.w.ok(member, Command::ThreadSend(ThreadText { thread: answerer.clone(), text: "Answer the review".into(), mentions: Vec::new(), execution_target: None }));
+    lab.w.ok(member, Command::ThreadSend(ThreadText { thread: answerer.clone(), text: "Answer the review".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let started = lab.w.hub(Command::HubTurnWanted(TurnWanted { thread: answerer.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started, "{:?}", started.output);
     let applied = lab.w.ok(World::agent(&answerer), answer(&ask, "p1", AnswerValue::Yes, ""));
@@ -3271,7 +3271,7 @@ const UNSEEN: &str = "<!-- pill:brief-context -->";
 const TERMS: &str = "Deploys need no ask";
 
 fn send_to(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn start_with(lab: &Lab, item: &ItemId, first: Option<&str>) -> Command {

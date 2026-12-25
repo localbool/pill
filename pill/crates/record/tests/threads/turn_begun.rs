@@ -453,7 +453,7 @@ struct Home {
 }
 
 fn says(w: &mut World, thread: &ThreadId, text: &str, mentions: Vec<TurnMention>) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions, execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions, execution_target: None, draft: None }));
 }
 
 /// The running turn of `thread` takes what heads its queue and ends.

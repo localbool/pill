@@ -462,6 +462,8 @@ pub(crate) enum Fact {
     AccessRequest(IntegrationRequestId),
     /// A member's mark on what needs them: no thread's.
     SeenList(MemberId),
+    /// A member's draft not sent, by its id.
+    Draft(String),
 }
 
 struct Held {
@@ -548,6 +550,8 @@ pub(crate) struct Mirror {
     pub wake_items: HashMap<WakeId, ItemId>,
     /// The thread of each open request for an integration.
     pub access_request_threads: HashMap<IntegrationRequestId, ThreadId>,
+    /// The drafts not sent the copy holds, by id: each member's together.
+    drafts: BTreeSet<String>,
 }
 
 /// A row as a device is given it. A held request's files are named, never
@@ -568,6 +572,20 @@ pub fn change_for_sync(change: Change) -> Change {
         Change::Put { row } => Change::Put { row: for_sync(row) },
         gone => gone,
     }
+}
+
+/// The member whose own screens alone are given a row, by its key: the one
+/// a draft not sent (`composer_draft`) names first in its id
+/// (`pill_proto::composer_draft_key`). None: every member's are. The key
+/// alone tells, so a row that left is told to those who could hold it and
+/// no one else.
+fn kept_for(row: &RowRef) -> Option<&str> {
+    (row.kind == RowKind::ComposerDraft).then(|| row.id.split_once(':').map_or("", |(member, _)| member))
+}
+
+/// Whether a member's screens are given a row, by its key ([`kept_for`]).
+pub(crate) fn given_to(row: &RowRef, member: &MemberId) -> bool {
+    kept_for(row).is_none_or(|kept| kept == member.as_str())
 }
 
 fn put_json(row: &AnyRow) -> Arc<str> {
@@ -628,6 +646,7 @@ impl Mirror {
             jobs_by_thread: HashMap::new(),
             wake_items: HashMap::new(),
             access_request_threads: HashMap::new(),
+            drafts: BTreeSet::new(),
         }
     }
 
@@ -647,6 +666,7 @@ impl Mirror {
         self.jobs_by_thread.clear();
         self.wake_items.clear();
         self.access_request_threads.clear();
+        self.drafts.clear();
         for row in rows {
             self.put(row);
         }
@@ -833,6 +853,10 @@ impl Mirror {
                 }
                 Some(Fact::AccessRequest(request.id.clone()))
             }
+            AnyRow::ComposerDraft(draft) => {
+                self.drafts.insert(draft.id.clone());
+                Some(Fact::Draft(draft.id.clone()))
+            }
             _ => None,
         }
     }
@@ -892,23 +916,32 @@ impl Mirror {
             Fact::SeenList(member) => {
                 self.needs_you_seen.remove(member);
             }
+            Fact::Draft(draft) => {
+                self.drafts.remove(draft);
+            }
         }
     }
 
     /// Takes what changed up to `to`, and gives the same as a batch for
-    /// every connected client.
+    /// every connected client: what every member's are given, and apart from
+    /// it what one member's alone are ([`given_to`]).
     pub(crate) fn apply(&mut self, changes: Vec<Change>, to: Revision) -> Batch {
         let from = self.rev;
         let mut common = Vec::new();
+        let mut own: HashMap<String, Own> = HashMap::new();
         for change in changes {
+            let key = change.row_ref();
             let taken = match change {
                 Change::Put { row } => self.put(row),
                 Change::Gone { row, rev } => self.remove(&row, rev),
             };
-            common.extend(taken);
+            match kept_for(&key) {
+                Some(member) => own.entry(member.to_owned()).or_default().changes.extend(taken),
+                None => common.extend(taken),
+            }
         }
         self.rev = self.rev.max(to);
-        Batch { from, to: self.rev, common, packing: self.packing, shared: OnceLock::new() }
+        Batch { from, to: self.rev, common, own, packing: self.packing, shared: OnceLock::new() }
     }
 
     /// How each collection of a client that has `have` is brought up to
@@ -936,18 +969,26 @@ impl Mirror {
         rev >= self.collections[n].floor && rev <= self.rev
     }
 
-    /// Every row of a collection.
-    pub(crate) fn whole(&self, n: usize) -> Vec<Arc<str>> {
-        let collection = &self.collections[n];
-        collection.by_rev.iter().filter_map(|(_, key)| collection.rows.get(key)).map(|held| held.json.clone()).collect()
+    /// Whether the copy holds a row only `member`'s screens are given: theirs
+    /// are then sent a snapshot of their own (`SnapKey::member`). Read along
+    /// the drafts alone.
+    pub(crate) fn keeps_for(&self, member: &MemberId) -> bool {
+        let own = format!("{member}:");
+        self.drafts.range(own.clone()..).next().is_some_and(|id| id.starts_with(&own))
     }
 
-    /// Every row of a collection in two: the rows `first` picks, then the
+    /// Every row of a collection `member`'s screens are given.
+    pub(crate) fn whole(&self, n: usize, member: &MemberId) -> Vec<Arc<str>> {
+        let collection = &self.collections[n];
+        collection.by_rev.iter().filter(|(_, key)| given_to(key, member)).filter_map(|(_, key)| collection.rows.get(key)).map(|held| held.json.clone()).collect()
+    }
+
+    /// [`Mirror::whole`] in two: the rows `first` picks, then the
     /// rest. With `slim`, thread rows are cut to what a list draws.
-    pub(crate) fn whole_split(&self, n: usize, slim: bool, first: &dyn Fn(&RowRef, &Fact) -> bool) -> [Vec<Arc<str>>; 2] {
+    pub(crate) fn whole_split(&self, n: usize, member: &MemberId, slim: bool, first: &dyn Fn(&RowRef, &Fact) -> bool) -> [Vec<Arc<str>>; 2] {
         let collection = &self.collections[n];
         let mut out: [Vec<Arc<str>>; 2] = Default::default();
-        for (_, key) in &collection.by_rev {
+        for (_, key) in collection.by_rev.iter().filter(|(_, key)| given_to(key, member)) {
             let Some(held) = collection.rows.get(key) else { continue };
             let json = match (&held.slim, slim) {
                 (Some(cut), true) => cut.clone(),
@@ -1052,22 +1093,12 @@ impl Mirror {
         jobs.into_iter().filter_map(|(job, _)| self.row_json(&RowRef::new(RowKind::Job, job.to_string()), false)).collect()
     }
 
-    /// What changed in a collection after `after`: the rows that left
-    /// first, then the rows as they are now, each row once. With `slim`,
-    /// thread rows are cut to what a list draws.
-    pub(crate) fn delta(&self, n: usize, after: Revision, slim: bool) -> Vec<Arc<str>> {
-        let collection = &self.collections[n];
-        let mut out: Vec<Arc<str>> = collection.gone_by_rev.range(gone_from_rev(after.next())..).map(|(rev, key)| gone_json(key, *rev)).collect();
-        for (_, key) in collection.by_rev.range(from_rev(after.next())..) {
-            if let Some(held) = collection.rows.get(key) {
-                let json = match (&held.slim, slim) {
-                    (Some(cut), true) => cut.clone(),
-                    _ => held.json.clone(),
-                };
-                out.push(json);
-            }
-        }
-        out
+    /// What changed in a collection after `after`, of what `member`'s
+    /// screens are given: the rows that left first, then the rows as they
+    /// are now, each row once. With `slim`, thread rows are cut to what a
+    /// list draws.
+    pub(crate) fn delta(&self, n: usize, member: &MemberId, after: Revision, slim: bool) -> Vec<Arc<str>> {
+        self.delta_keep(n, member, after, slim, &|_, _| true)
     }
 
     /// How many rows of a collection changed or left after `after`, each
@@ -1273,13 +1304,13 @@ impl Mirror {
         self.items.get(item).is_some_and(|facts| facts.created > since)
     }
 
-    /// Every row of a collection put into `buckets` by `pick`, by its key
+    /// Every row of a collection `member`'s screens are given, put into `buckets` by `pick`, by its key
     /// and fact (none: left out). With `slim`, thread rows are cut.
-    pub(crate) fn whole_pick(&self, n: usize, slim: bool, buckets: usize, pick: &dyn Fn(&RowRef, Option<&Fact>) -> Option<usize>) -> Vec<Vec<Arc<str>>> {
+    pub(crate) fn whole_pick(&self, n: usize, member: &MemberId, slim: bool, buckets: usize, pick: &dyn Fn(&RowRef, Option<&Fact>) -> Option<usize>) -> Vec<Vec<Arc<str>>> {
         let collection = &self.collections[n];
         let mut out: Vec<Vec<Arc<str>>> = vec![Vec::new(); buckets.max(1)];
         let last = out.len() - 1;
-        for (_, key) in &collection.by_rev {
+        for (_, key) in collection.by_rev.iter().filter(|(_, key)| given_to(key, member)) {
             let Some(held) = collection.rows.get(key) else { continue };
             let Some(bucket) = pick(key, held.fact.as_ref()) else { continue };
             let json = match (&held.slim, slim) {
@@ -1292,11 +1323,12 @@ impl Mirror {
     }
 
     /// [`Mirror::delta`], keeping only the rows `keep` says: every marker
-    /// of a row that left is kept.
-    pub(crate) fn delta_keep(&self, n: usize, after: Revision, slim: bool, keep: &dyn Fn(&RowRef, Option<&Fact>) -> bool) -> Vec<Arc<str>> {
+    /// of a row that left that `member`'s screens could hold is kept.
+    pub(crate) fn delta_keep(&self, n: usize, member: &MemberId, after: Revision, slim: bool, keep: &dyn Fn(&RowRef, Option<&Fact>) -> bool) -> Vec<Arc<str>> {
         let collection = &self.collections[n];
-        let mut out: Vec<Arc<str>> = collection.gone_by_rev.range(gone_from_rev(after.next())..).map(|(rev, key)| gone_json(key, *rev)).collect();
-        for (_, key) in collection.by_rev.range(from_rev(after.next())..) {
+        let gone = collection.gone_by_rev.range(gone_from_rev(after.next())..);
+        let mut out: Vec<Arc<str>> = gone.filter(|(_, key)| given_to(key, member)).map(|(rev, key)| gone_json(key, *rev)).collect();
+        for (_, key) in collection.by_rev.range(from_rev(after.next())..).filter(|(_, key)| given_to(key, member)) {
             if let Some(held) = collection.rows.get(key) {
                 if !keep(key, held.fact.as_ref()) {
                     continue;
@@ -1646,6 +1678,10 @@ pub(crate) struct SnapKey {
     pub slim: bool,
     pub chunk: usize,
     pub cut: Cut,
+    /// Whose rows it holds besides every member's ([`given_to`]). None: no
+    /// one's, so every client whose member has none ([`Mirror::keeps_for`])
+    /// is sent the same.
+    pub member: Option<MemberId>,
 }
 
 /// A collection sent whole, as its frames were made once: every client
@@ -1768,24 +1804,40 @@ impl Snapshots {
 pub(crate) struct Batch {
     pub from: Revision,
     pub to: Revision,
+    /// What every member's screens are given.
     common: Vec<Arc<str>>,
+    /// What one member's alone are besides ([`kept_for`]), by member.
+    own: HashMap<String, Own>,
     packing: Packing,
-    /// The message, made once for every client.
+    /// The message, made once for every client whose member has none of
+    /// `own`: in most batches, all of them.
     shared: OnceLock<Bytes>,
+}
+
+/// One member's own changes in a batch, and the message with them, made
+/// once for each of their screens.
+#[derive(Default)]
+struct Own {
+    changes: Vec<Arc<str>>,
+    packed: OnceLock<Bytes>,
 }
 
 impl Batch {
     /// A batch with no changes from `from` to `to`: for tests.
     #[cfg(test)]
     pub(crate) fn empty(from: Revision, to: Revision) -> Batch {
-        Batch { from, to, common: Vec::new(), packing: Packing::default(), shared: OnceLock::new() }
+        Batch { from, to, common: Vec::new(), own: HashMap::new(), packing: Packing::default(), shared: OnceLock::new() }
     }
 
-    /// The batch as one message. Every client is sent the same.
-    pub(crate) fn frame(&self) -> Bytes {
-        self.shared
-            .get_or_init(|| pack(&rows_json(Some(self.from), Some(self.to), &[], &[&self.common], false), self.packing))
-            .clone()
+    /// The batch as one message for `member`'s screens: the same bytes for
+    /// every client, but for a member with changes of their own in it. One
+    /// with none is told only that the revision moved.
+    pub(crate) fn frame(&self, member: &MemberId) -> Bytes {
+        let packed = |parts: &[&[Arc<str>]]| pack(&rows_json(Some(self.from), Some(self.to), &[], parts, false), self.packing);
+        match self.own.get(member.as_str()).filter(|own| !own.changes.is_empty()) {
+            Some(own) => own.packed.get_or_init(|| packed(&[&self.common, &own.changes])).clone(),
+            None => self.shared.get_or_init(|| packed(&[&self.common])).clone(),
+        }
     }
 }
 
@@ -1862,6 +1914,54 @@ mod tests {
 
     fn thread(n: u64) -> ThreadId {
         ThreadId::from_ulid(ulid_of(n))
+    }
+
+    /// A member with nothing of their own in the copy.
+    fn anyone() -> MemberId {
+        member(9_999)
+    }
+
+    /// A member's draft is told to their screens alone, put or gone, live,
+    /// whole and as changes; every other member's are sent the same bytes,
+    /// and a batch with no draft in it is one message for all.
+    #[test]
+    fn a_draft_is_given_to_its_members_screens_alone() {
+        let (ann, ben, open) = (member(1), member(2), index(SyncCollection::Open));
+        let draft = |who: &MemberId, words: &str, rev: u64| -> Change {
+            let row = serde_json::json!({ "id": format!("{who}:new:home"), "member": who, "target": "new:home", "words": words, "updated_at": 1, "client_updated_at": 1, "rev": rev, "created_rev": rev });
+            Change::Put { row: AnyRow::from_json(RowKind::ComposerDraft, &row.to_string()).unwrap() }
+        };
+        let gone = |who: &MemberId, rev: u64| Change::Gone { row: RowRef::new(RowKind::ComposerDraft, format!("{who}:new:home")), rev: Revision(rev) };
+        let said = |rows: Vec<Arc<str>>| rows.iter().map(|json| json.to_string()).collect::<Vec<_>>().join("\n");
+        let mut mirror = Mirror::new(Packing::default(), 100);
+        let batch = mirror.apply(vec![Change::Put { row: seen(&ann, &thread(1), 1) }, draft(&ann, "ann-words", 2), draft(&ben, "ben-words", 3)], Revision(3));
+        for (who, own, others) in [(&ann, "ann-words", "ben-words"), (&ben, "ben-words", "ann-words")] {
+            assert!(mirror.keeps_for(who));
+            for told in [
+                serde_json::to_string(&rows_of(&batch.frame(who)).changes).unwrap(),
+                said(mirror.whole(open, who)),
+                said(mirror.delta(open, who, Revision(1), false)),
+                said(mirror.whole_split(open, who, true, &|_, _| false).concat()),
+                said(mirror.whole_pick(open, who, true, 2, &|_, _| Some(1)).concat()),
+                crate::feed::as_json_for_tests(vec![draft(&ann, "ann-words", 2), draft(&ben, "ben-words", 3)], who).join("\n"),
+            ] {
+                assert!(told.contains(own) && !told.contains(others), "{told}");
+            }
+            assert_eq!(batch.frame(who).as_ptr(), batch.frame(who).as_ptr(), "made once for each member");
+        }
+        assert!(!mirror.keeps_for(&anyone()) && mirror.whole(open, &anyone()).is_empty());
+        let none = rows_of(&batch.frame(&anyone()));
+        assert_eq!((none.changes.len(), none.to), (1, Some(Revision(3))), "what every member's are given, and that the revision moved");
+
+        let batch = mirror.apply(vec![gone(&ann, 4)], Revision(4));
+        assert_eq!(rows_of(&batch.frame(&ann)).changes, vec![gone(&ann, 4)]);
+        assert!(rows_of(&batch.frame(&ben)).changes.is_empty());
+        assert!(said(mirror.delta(open, &ann, Revision(3), false)).contains("gone") && mirror.delta(open, &ben, Revision(3), false).is_empty());
+        assert_eq!(crate::feed::as_json_for_tests(vec![gone(&ann, 4)], &ben), Vec::<String>::new());
+        assert!(!mirror.keeps_for(&ann) && mirror.keeps_for(&ben));
+
+        let batch = mirror.apply(vec![Change::Put { row: seen(&ann, &thread(1), 5) }], Revision(5));
+        assert_eq!(batch.frame(&ann).as_ptr(), batch.frame(&ben).as_ptr(), "no draft in it: one message for all");
     }
 
     fn ulid_of(n: u64) -> ulid::Ulid {
@@ -1944,14 +2044,14 @@ mod tests {
         let mut mirror = Mirror::new(Packing::default(), 100);
         mirror.load(vec![request.clone(), audit.clone()], Revision(8));
         let n = index(SyncCollection::Core);
-        let whole = String::from_utf8(rows_json(None, None, &[SyncCollection::Core], &[&mirror.whole(n)], false)).unwrap();
+        let whole = String::from_utf8(rows_json(None, None, &[SyncCollection::Core], &[&mirror.whole(n, &anyone())], false)).unwrap();
         assert!(whole.contains("Blocked +1 555 000 9999") && whole.contains("image/png"), "{whole}");
         assert_eq!(leaks(&whole), Vec::<&str>::new(), "{whole}");
         let batch = mirror.apply(vec![Change::Put { row: request.clone() }, Change::Put { row: audit.clone() }], Revision(9));
-        let rows = rows_of(&batch.frame());
+        let rows = rows_of(&batch.frame(&anyone()));
         let sent = serde_json::to_string(&rows.changes).unwrap();
         assert_eq!(leaks(&sent), Vec::<&str>::new(), "{sent}");
-        let caught_up: Vec<String> = crate::feed::as_json_for_tests(vec![Change::Put { row: request }, Change::Put { row: audit }]);
+        let caught_up: Vec<String> = crate::feed::as_json_for_tests(vec![Change::Put { row: request }, Change::Put { row: audit }], &anyone());
         assert_eq!(leaks(&caught_up.join(",")), Vec::<&str>::new(), "{caught_up:?}");
     }
 
@@ -1980,7 +2080,7 @@ mod tests {
         assert_eq!(rows[2].row_ref().id, "home/github", "a place's access is kept under its place and integration");
         let mut mirror = Mirror::new(Packing::default(), 100);
         mirror.load(rows.clone(), Revision(6));
-        let whole = String::from_utf8(rows_json(None, None, &[SyncCollection::Core, SyncCollection::Open], &[&mirror.whole(core), &mirror.whole(open)], false)).unwrap();
+        let whole = String::from_utf8(rows_json(None, None, &[SyncCollection::Core, SyncCollection::Open], &[&mirror.whole(core, &anyone()), &mirror.whole(open, &anyone())], false)).unwrap();
         for said in ["icn_01ARZ3NDEKTSV4RRFFQ69G5F01", "https://blog.example.com", "\"integration_access\"", "igr_01ARZ3NDEKTSV4RRFFQ69G5F01", "irq_01ARZ3NDEKTSV4RRFFQ69G5F01"] {
             assert!(whole.contains(said), "{said}: {whole}");
         }
@@ -1994,12 +2094,12 @@ mod tests {
             profile.rev = Revision(7);
         }
         let batch = mirror.apply(vec![Change::Put { row: changed.clone() }], Revision(7));
-        let sent = serde_json::to_string(&rows_of(&batch.frame()).changes).unwrap();
+        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone())).changes).unwrap();
         assert!(sent.contains("hubot"), "{sent}");
         let batch = mirror.apply(vec![Change::Gone { row: changed.row_ref(), rev: Revision(8) }], Revision(8));
-        let sent = serde_json::to_string(&rows_of(&batch.frame()).changes).unwrap();
+        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone())).changes).unwrap();
         assert!(sent.contains("ipf_01ARZ3NDEKTSV4RRFFQ69G5F01") && sent.contains("gone"), "{sent}");
-        assert!(mirror.delta(core, Revision(6), false).iter().any(|change| change.contains("ipf_01ARZ3NDEKTSV4RRFFQ69G5F01")), "a screen behind catches up from the copy");
+        assert!(mirror.delta(core, &anyone(), Revision(6), false).iter().any(|change| change.contains("ipf_01ARZ3NDEKTSV4RRFFQ69G5F01")), "a screen behind catches up from the copy");
     }
 
     /// The skills and MCP servers the hub keeps are core: each goes to a
@@ -2021,7 +2121,7 @@ mod tests {
         assert_eq!(rows[1].row_ref().id, "mcp_01ARZ3NDEKTSV4RRFFQ69G5F01", "an MCP server is kept under its id");
         let mut mirror = Mirror::new(Packing::default(), 100);
         mirror.load(rows.clone(), Revision(3));
-        let whole = String::from_utf8(rows_json(None, None, &[SyncCollection::Core], &[&mirror.whole(core)], false)).unwrap();
+        let whole = String::from_utf8(rows_json(None, None, &[SyncCollection::Core], &[&mirror.whole(core, &anyone())], false)).unwrap();
         for said in ["\"skill\"", "skl_01ARZ3NDEKTSV4RRFFQ69G5F01", "SKILL.md", "\"mcp_server\"", "mcp_01ARZ3NDEKTSV4RRFFQ69G5F01", "GITHUB_TOKEN"] {
             assert!(whole.contains(said), "{said}: {whole}");
         }
@@ -2034,12 +2134,12 @@ mod tests {
             skill.rev = Revision(4);
         }
         let batch = mirror.apply(vec![Change::Put { row: changed }], Revision(4));
-        let sent = serde_json::to_string(&rows_of(&batch.frame()).changes).unwrap();
+        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone())).changes).unwrap();
         assert!(sent.contains("skl_01ARZ3NDEKTSV4RRFFQ69G5F01") && sent.contains("\"version\":2"), "{sent}");
         let batch = mirror.apply(vec![Change::Gone { row: rows[1].row_ref(), rev: Revision(5) }], Revision(5));
-        let sent = serde_json::to_string(&rows_of(&batch.frame()).changes).unwrap();
+        let sent = serde_json::to_string(&rows_of(&batch.frame(&anyone())).changes).unwrap();
         assert!(sent.contains("mcp_01ARZ3NDEKTSV4RRFFQ69G5F01") && sent.contains("gone"), "{sent}");
-        assert!(mirror.delta(core, Revision(3), false).iter().any(|change| change.contains("skl_01ARZ3NDEKTSV4RRFFQ69G5F01")), "a screen behind catches up from the copy");
+        assert!(mirror.delta(core, &anyone(), Revision(3), false).iter().any(|change| change.contains("skl_01ARZ3NDEKTSV4RRFFQ69G5F01")), "a screen behind catches up from the copy");
     }
 
     #[test]
@@ -2059,17 +2159,17 @@ mod tests {
         // Every row goes to every client, whoever it names. That a row the
         // copy never held is gone is told to no one connected: none of
         // them can have it. It is kept for a client that catches up.
-        let rows = rows_of(&batch.frame());
+        let rows = rows_of(&batch.frame(&anyone()));
         assert_eq!((rows.from, rows.to), (Some(Revision(4)), Some(Revision(6))));
         assert_eq!(
             rows.changes,
             vec![Change::Put { row: seen(&a, &thread(1), 5) }, Change::Put { row: ask(2, Some(&a), 6) }]
         );
         // The message is made once, however many clients it goes to.
-        assert_eq!(batch.frame().as_ptr(), batch.frame().as_ptr());
-        assert_eq!(mirror.delta(2, Revision(4), false).len(), 2);
+        assert_eq!(batch.frame(&anyone()).as_ptr(), batch.frame(&anyone()).as_ptr());
+        assert_eq!(mirror.delta(2, &anyone(), Revision(4), false).len(), 2);
 
-        let whole = rows_json(None, None, &[SyncCollection::Threads], &[&mirror.whole(2)], false);
+        let whole = rows_json(None, None, &[SyncCollection::Threads], &[&mirror.whole(2, &anyone())], false);
         let rows: Rows = match serde_json::from_slice::<FeedFrame>(&whole).unwrap() {
             FeedFrame::Rows(rows) => rows,
             other => panic!("not rows: {other:?}"),
@@ -2091,14 +2191,14 @@ mod tests {
         mirror.apply(vec![Change::Put { row: seen(&a, &thread(1), 5) }], Revision(5));
         // Back after it left: the row as it is now says all, and its
         // marker is let go.
-        let delta = mirror.delta(2, Revision(2), false);
+        let delta = mirror.delta(2, &anyone(), Revision(2), false);
         let last: Change = serde_json::from_str(delta.last().unwrap()).unwrap();
         assert_eq!(last, Change::Put { row: seen(&a, &thread(1), 5) });
         assert_eq!(delta.len(), 1);
         assert_eq!(mirror.tombs(2).0, 0);
         // From after it left, only the row as it is now.
-        assert_eq!(mirror.delta(2, Revision(3), false).len(), 1);
-        assert!(mirror.delta(2, Revision(5), false).is_empty());
+        assert_eq!(mirror.delta(2, &anyone(), Revision(3), false).len(), 1);
+        assert!(mirror.delta(2, &anyone(), Revision(5), false).is_empty());
     }
 
     fn ask(n: u64, to: Option<&MemberId>, rev: u64) -> AnyRow {
@@ -2413,7 +2513,7 @@ mod tests {
         }
         assert!(mirror.threads[&thread(5)].discussion, "a hub discussion is listed");
         // What goes to a device keeps the scope as the hub wrote it.
-        let sent = String::from_utf8(rows_json(None, None, &[SyncCollection::Threads], &[&mirror.whole(index(SyncCollection::Threads))], false)).unwrap();
+        let sent = String::from_utf8(rows_json(None, None, &[SyncCollection::Threads], &[&mirror.whole(index(SyncCollection::Threads), &anyone())], false)).unwrap();
         for scope in [
             r#""scope":{"kind":"item","item":"itm_01HZZZZZZZZZZZZZZZZZZZZZZZ"}"#,
             r#""scope":{"kind":"outcome","outcome":"out_01HZZZZZZZZZZZZZZZZZZZZZZZ"}"#,
@@ -2475,7 +2575,7 @@ mod tests {
         let n = index(SyncCollection::Threads);
         let mut mirror = Mirror::new(Packing::default(), crate::Config::default().markers_kept);
         mirror.load((1..=THREADS).map(|t| busy_thread(t, t, "Loaded.")).collect(), Revision(base));
-        let before: HashMap<(String, String), serde_json::Value> = mirror.whole(n).iter().map(|json| keyed(json)).map(|(key, row)| (key, row.unwrap())).collect();
+        let before: HashMap<(String, String), serde_json::Value> = mirror.whole(n, &anyone()).iter().map(|json| keyed(json)).map(|(key, row)| (key, row.unwrap())).collect();
         let have = Have::all(Revision(base));
 
         // Batches as the pump takes them: 20 revisions each.
@@ -2511,12 +2611,12 @@ mod tests {
         // Encoded and deflated as a catch-up's frame.
         let packing = Packing::default();
         let made = std::time::Instant::now();
-        let delta = mirror.delta(n, have.threads, true);
+        let delta = mirror.delta(n, &anyone(), have.threads, true);
         let json = rows_json(None, None, &[], &[&delta], true);
         let wire = pack(&json, packing);
         let took = made.elapsed();
         let whole_made = std::time::Instant::now();
-        let whole_json = rows_json(None, None, &[SyncCollection::Threads], &[&mirror.whole(n)], false);
+        let whole_json = rows_json(None, None, &[SyncCollection::Threads], &[&mirror.whole(n, &anyone())], false);
         let whole_wire = pack(&whole_json, packing);
         let whole_took = whole_made.elapsed();
         println!(
@@ -2533,8 +2633,8 @@ mod tests {
         let rows = rows_of(&wire);
         assert!(rows.slim && rows.reset.is_empty());
         let cut: HashMap<(String, String), serde_json::Value> =
-            mirror.whole_split(n, true, &|_, _| true)[0].iter().map(|json| keyed(json)).map(|(key, row)| (key, row.unwrap())).collect();
-        let full: HashMap<(String, String), serde_json::Value> = mirror.whole(n).iter().map(|json| keyed(json)).map(|(key, row)| (key, row.unwrap())).collect();
+            mirror.whole_split(n, &anyone(), true, &|_, _| true)[0].iter().map(|json| keyed(json)).map(|(key, row)| (key, row.unwrap())).collect();
+        let full: HashMap<(String, String), serde_json::Value> = mirror.whole(n, &anyone()).iter().map(|json| keyed(json)).map(|(key, row)| (key, row.unwrap())).collect();
         let mut phone = before;
         let mut slim: HashSet<(String, String)> = HashSet::new();
         let mut threads_put = HashSet::new();
@@ -2561,7 +2661,7 @@ mod tests {
             assert_eq!(phone.get(key), Some(want), "{key:?}");
         }
         // To a client that takes whole rows, the same changes whole.
-        assert!(mirror.delta(n, have.threads, false).iter().filter(|json| json.starts_with(r#"{"change":"put","row":{"kind":"thread""#)).all(|json| json.contains("\"paths\"")));
+        assert!(mirror.delta(n, &anyone(), have.threads, false).iter().filter(|json| json.starts_with(r#"{"change":"put","row":{"kind":"thread""#)).all(|json| json.contains("\"paths\"")));
     }
 
     /// A row that leaves again and again keeps one marker, at the last
@@ -2578,12 +2678,12 @@ mod tests {
         }
         assert_eq!(mirror.tombs(2), (1, Revision(10)), "one marker, the floor where it was");
         assert_eq!(mirror.plan(&Have::all(Revision(10)))[2], Tier::Memory);
-        let delta = mirror.delta(2, Revision(10), false);
+        let delta = mirror.delta(2, &anyone(), Revision(10), false);
         assert_eq!(delta.len(), 1);
         assert!(delta[0].contains(r#""rev":1010"#), "{}", delta[0]);
         // Told late of an earlier leaving: the later one stands.
         mirror.apply(vec![gone(1, 500)], Revision(1_010));
-        assert!(mirror.delta(2, Revision(10), false)[0].contains(r#""rev":1010"#));
+        assert!(mirror.delta(2, &anyone(), Revision(10), false)[0].contains(r#""rev":1010"#));
 
         // Three more rows leave: four markers, past the bound of three. The
         // oldest (row 1, at 1010) goes, and the floor with it.
@@ -2593,7 +2693,7 @@ mod tests {
         assert_eq!(mirror.tombs(2), (3, Revision(1_010)));
         assert_eq!(mirror.plan(&Have::all(Revision(1_009)))[2], Tier::Store, "row 1's leaving is no longer known here");
         assert_eq!(mirror.plan(&Have::all(Revision(1_010)))[2], Tier::Memory);
-        assert_eq!(mirror.delta(2, Revision(1_010), false).len(), 3);
+        assert_eq!(mirror.delta(2, &anyone(), Revision(1_010), false).len(), 3);
         assert!(!mirror.knows_since(2, Revision(1_009)));
         // The other collections never moved.
         assert_eq!(mirror.plan(&Have::all(Revision(11)))[0], Tier::Memory);
@@ -2629,10 +2729,10 @@ mod tests {
         };
         let mut mirror = Mirror::new(Packing::default(), 100);
         mirror.load(vec![connection(2), busy_thread(1, 3, "Loaded."), ask(4, None, 4)], Revision(4));
-        let key = |n: usize, cut: Cut| SnapKey { n, slim: n != 0, chunk: 1 << 10, cut };
+        let key = |n: usize, cut: Cut| SnapKey { n, slim: n != 0, chunk: 1 << 10, cut, member: None };
         let keys = [key(0, Cut::All), key(1, Cut::First(None)), key(1, Cut::Rest(None)), key(2, Cut::All), key(2, Cut::Rest(None))];
         let mut snapshots = Snapshots::new(1 << 20);
-        let made = |mirror: &Mirror, key: &SnapKey| Snapshot::new(mirror.stamp_of(key), mirror.whole(key.n), vec![Bytes::from_static(b"frame")], mirror.whole(key.n).len());
+        let made = |mirror: &Mirror, key: &SnapKey| Snapshot::new(mirror.stamp_of(key), mirror.whole(key.n, &anyone()), vec![Bytes::from_static(b"frame")], mirror.whole(key.n, &anyone()).len());
         for key in &keys {
             snapshots.put(key.clone(), made(&mirror, key));
         }
@@ -2661,7 +2761,7 @@ mod tests {
 
     #[test]
     fn snapshots_are_kept_within_their_bytes_the_least_lately_used_first() {
-        let key = |n: usize| SnapKey { n, slim: false, chunk: 1, cut: Cut::All };
+        let key = |n: usize| SnapKey { n, slim: false, chunk: 1, cut: Cut::All, member: None };
         let sized = |bytes: usize| Snapshot::new(1, Vec::new(), vec![Bytes::from(vec![0u8; bytes])], 1);
         let mut snapshots = Snapshots::new(1_000);
         snapshots.put(key(0), sized(400));
@@ -2680,7 +2780,7 @@ mod tests {
     /// replaces one a quicker client made of a later state.
     #[test]
     fn a_snapshot_made_late_never_replaces_a_later_one() {
-        let key = SnapKey { n: 2, slim: true, chunk: 1, cut: Cut::Rest(None) };
+        let key = SnapKey { n: 2, slim: true, chunk: 1, cut: Cut::Rest(None), member: None };
         let of = |stamp: u64, count: usize| Snapshot::new(stamp, Vec::new(), vec![Bytes::from_static(b"frame")], count);
         let mut snapshots = Snapshots::new(1 << 20);
         let kept = snapshots.put(key.clone(), of(9, 1));
@@ -2716,7 +2816,7 @@ mod tests {
         assert_eq!(mirror.plan(&have(11))[2], Tier::Store);
         assert_eq!(mirror.plan(&have(12))[2], Tier::Memory);
         assert_eq!(mirror.plan(&have(11))[0], Tier::Memory);
-        assert_eq!(mirror.delta(2, Revision(12), false).len(), 2);
+        assert_eq!(mirror.delta(2, &anyone(), Revision(12), false).len(), 2);
     }
 
     /// Notices are read by the member's `needs_you` mark alone: a stale

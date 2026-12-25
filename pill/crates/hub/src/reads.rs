@@ -1414,6 +1414,11 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
     let mut args = args;
     let inferred = crate::tool_aliases::record_rows_collection(&mut args)?;
     let asked: RecordRowsArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    // The composer's snippets are a thread's to read only where the hub
+    // offers them (C12): one read with no way in to ask is refused.
+    if asked.collection == RowCollection::Snippets && sight.thread.is_some() && !with.way.is_some_and(|way| way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE)) {
+        return Err(crate::tools::SNIPPETS_NOT_OFFERED.to_owned());
+    }
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
     let mut answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed)).await?;
     if inferred.is_some() {
@@ -3037,6 +3042,7 @@ fn rows_of(store: &SqliteStore, collection: RowCollection) -> Result<Vec<Value>,
         C::Things => all::<Thing>(store)?,
         C::ItemThings => all::<ItemThing>(store)?,
         C::RuleUses => all::<RuleUse>(store)?,
+        C::Snippets => all::<SnippetRow>(store)?,
     })
 }
 
@@ -3472,6 +3478,8 @@ impl AboutNeeds {
                 // own row, its plugins, its session sources (by project) and
                 // things (by wall) are held by the sight alone.
                 C::Workspace | C::Plugins | C::Sources | C::Things => {}
+                // By the caller's own sight alone ([`Seer::snippet_seen`]).
+                C::Snippets => {}
                 // By what the health is of, or the account signed in to,
                 // as `hub.status` tells health ([`Seer::needs_seen`]).
                 C::Health | C::SignIns => needs.reaches = true,
@@ -4783,6 +4791,8 @@ impl<'a> Seer<'a> {
             // remembers, one decided since its memory came on (the
             // caller's own thread's always).
             C::Decisions => self.about_seen(&row) && self.decision_remembered(&row),
+            // The composer's prompt snippets (C12), by their place.
+            C::Snippets => self.snippet_seen(&row),
             // Integrations (`architecture/mcp-tool-parity` Wave 1), never a
             // contact's conversation's: a connection and its profiles (never
             // a secret's value) are the workspace's setup, seen from work
@@ -5118,6 +5128,27 @@ impl<'a> Seer<'a> {
             for key in ["summary", "message", "reason"] {
                 redact_userinfo(outcome, key);
             }
+        }
+    }
+
+    /// Whether a prompt snippet is the caller's to read, as the record
+    /// decides who may change it (`pill_record`'s `snippet::may_touch`):
+    /// never a contact's conversation; a project's thread, its own project's
+    /// alone and never Home's; a thread outside projects, Home's where it
+    /// sees the workspace's own, and those of each project it sees.
+    fn snippet_seen(&self, row: &Value) -> bool {
+        if self.member() {
+            return true;
+        }
+        if self.contact() {
+            return false;
+        }
+        let own = self.sight.thread.as_ref().and_then(|thread| thread.project.as_ref());
+        match (own, &row["project"]) {
+            (Some(own), Value::String(project)) => own.as_str() == project && self.project(project),
+            (None, Value::String(project)) => self.project(project),
+            (None, Value::Null) => self.sight.sees_unowned(),
+            _ => false,
         }
     }
 
@@ -10462,7 +10493,7 @@ mod sight_among_parity {
             C::Projects, C::Outcomes, C::Items, C::Asks, C::Roles, C::Playbooks, C::Rules, C::Routines, C::Channels, C::Contacts, C::Devices, C::Members, C::Places, C::Pages,
             C::Notices, C::Nodes, C::Models, C::Harnesses, C::Connections, C::Resources, C::Holds, C::Compartments, C::GitAccounts, C::Wakes, C::Threads, C::Skills, C::McpServers, C::Decisions,
             C::IntegrationConnections, C::IntegrationProfiles, C::IntegrationAccess, C::IntegrationThreadGrants, C::IntegrationAccessRequests,
-            C::Workspace, C::Health, C::Sources, C::Plugins, C::ChannelRules, C::PrLinks, C::Jobs, C::Runs, C::QueueEntries, C::SignIns, C::Things, C::ItemThings, C::RuleUses,
+            C::Workspace, C::Health, C::Sources, C::Plugins, C::ChannelRules, C::PrLinks, C::Jobs, C::Runs, C::QueueEntries, C::SignIns, C::Things, C::ItemThings, C::RuleUses, C::Snippets,
         ];
         let row = r.thread(caller);
         let whole = sight_of(&r.store, row.clone()).unwrap();
@@ -11066,7 +11097,7 @@ mod sight_among_parity {
             C::Projects, C::Outcomes, C::Items, C::Asks, C::Roles, C::Playbooks, C::Rules, C::Routines, C::Channels, C::Contacts, C::Devices, C::Members, C::Places, C::Pages,
             C::Notices, C::Nodes, C::Models, C::Harnesses, C::Connections, C::Resources, C::Holds, C::Compartments, C::GitAccounts, C::Wakes, C::Threads, C::Skills, C::McpServers, C::Decisions,
             C::IntegrationConnections, C::IntegrationProfiles, C::IntegrationAccess, C::IntegrationThreadGrants, C::IntegrationAccessRequests,
-            C::Workspace, C::Health, C::Sources, C::Plugins, C::ChannelRules, C::PrLinks, C::Jobs, C::Runs, C::QueueEntries, C::SignIns, C::Things, C::ItemThings, C::RuleUses,
+            C::Workspace, C::Health, C::Sources, C::Plugins, C::ChannelRules, C::PrLinks, C::Jobs, C::Runs, C::QueueEntries, C::SignIns, C::Things, C::ItemThings, C::RuleUses, C::Snippets,
         ];
         // Each sight reads its own `About`, never one loaded for another
         // thread's asks ([`About`]); a thread's has the asks its projects

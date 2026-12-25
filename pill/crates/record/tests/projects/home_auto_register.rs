@@ -15,7 +15,7 @@ use pill_proto::reads::*;
 use pill_proto::*;
 
 fn send(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn attached(thread: &ThreadId, text: &str) -> Command {
@@ -32,6 +32,7 @@ fn attached(thread: &ThreadId, text: &str) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 
@@ -227,6 +228,7 @@ fn a_message_with_attachments_registers_it_the_same_way_without_the_block() {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     };
     with_ref.refs.push(pill_proto::attach::Reference { kind: pill_proto::attach::RefKind::Thread, id: plans.to_string() });
     w.ok(w.member(), Command::ThreadSendAttached(with_ref));
@@ -250,6 +252,7 @@ fn a_message_with_attachments_registers_it_the_same_way_without_the_block() {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     };
     only_ref.refs.push(pill_proto::attach::Reference { kind: pill_proto::attach::RefKind::Thread, id: plans.to_string() });
     let sent = w.ok(w.member(), Command::ThreadSendAttached(only_ref));
@@ -741,6 +744,7 @@ fn what_waits_first_with_no_words_is_passed_over_as_when_it_was_sent() {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     };
     w.ok(w.member(), Command::ThreadSendAttached(only_ref));
     assert!(reg(&w, &thread).is_none());

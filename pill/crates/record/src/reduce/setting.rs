@@ -897,6 +897,10 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         Command::DecisionRecord(_) | Command::DecisionRetract(_) => false,
         // Audited: a note's new row always takes the id the record mints.
         Command::AssistantNoteWrite(_) | Command::AssistantNoteResolve(_) => false,
+        // Audited: a snippet's `id` names a live one to change
+        // (`snippet::seen`, else not there); a new one takes the id the
+        // record mints. A draft is kept under its member and composer.
+        Command::SnippetSave(_) | Command::SnippetRemove(_) | Command::ComposerDraftPut(_) | Command::ComposerDraftClear(_) | Command::ComposerDraftTransfer(_) => false,
         // Audited: its `id` is the provider's model id, no row's.
         Command::AccountSetModel(_) => false,
         // Audited: its `id` is the channel's message id, no row's.
@@ -1624,9 +1628,10 @@ pub(crate) fn guard(ctx: &Ctx, command: &Command) -> R<()> {
     // one and a missing one alike. So is a sidebar page's
     // (`sidebar_page::scope_for`). A deliverable's project is checked the
     // same way in `deliverable::register`, and a
-    // decision's in its own reducer (`decision::record`).
+    // decision's and a snippet's in their own reducers
+    // (`decision::record`, `snippet::save`).
     let mut own_named = false;
-    if let Some(project) = project_of(command).filter(|_| !matches!(command, Command::ThreadCreate(_) | Command::DiscussionCreate(_) | Command::OutwardRecord(_) | Command::SidebarPageUpsert(_) | Command::SidebarPageUpdateMeta(_) | Command::DeliverableRegister(_) | Command::DecisionRecord(_))) {
+    if let Some(project) = project_of(command).filter(|_| !matches!(command, Command::ThreadCreate(_) | Command::DiscussionCreate(_) | Command::OutwardRecord(_) | Command::SidebarPageUpsert(_) | Command::SidebarPageUpdateMeta(_) | Command::DeliverableRegister(_) | Command::DecisionRecord(_) | Command::SnippetSave(_))) {
         let mine = super::reach::reaching(ctx, &row)?;
         if own == Some(&project) && !straddles(&mine) {
             // Its own project is its own, unless it straddles: then it is
@@ -7457,7 +7462,7 @@ mod tests {
     /// a live outward action to change by it (a missing one, or one its
     /// caller may not touch, is not there alike), and a new one always
     /// takes the id the record mints.
-    const CHOSEN_ID_AUDITED: [&str; 2] = ["assistant.subscription.upsert", "outward.record"];
+    const CHOSEN_ID_AUDITED: [&str; 3] = ["assistant.subscription.upsert", "outward.record", "snippet.save"];
 
     /// A schema with its `$ref` followed into `defs`, and an optional
     /// value's `null` left out: what a value of it is.
@@ -7741,6 +7746,8 @@ mod tests {
             "decision.retract",
             // A shared assistant note settled by its id (Assistant Hive Mind S1).
             "assistant.note.resolve",
+            // A prompt snippet let go by its id (C12).
+            "snippet.remove",
         ];
         live_wanted.sort_unstable();
         live.sort_unstable();

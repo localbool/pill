@@ -1,6 +1,6 @@
 //! What the record lets go of as it ages.
 //!
-//! Four things grow without end otherwise:
+//! Five things grow without end otherwise:
 //!
 //! - **Command results** (`commands`), kept so a command sent again with
 //!   the same id is answered from the first time and changes nothing. A
@@ -9,6 +9,10 @@
 //!   every row that is still in the record is what `events_of`, `since` and
 //!   a member's catch-up read, so only the history of rows that have since
 //!   been removed is let go.
+//! - **Events of drafts let go** (`composer_draft.*`). A draft is written
+//!   again every moment its member types, and says nothing in its events:
+//!   while none is kept in its composer, those older than
+//!   [`Retention::history_for`] go, whatever `events_for` says.
 //! - **The long history of a row still in the record** (compaction). A row
 //!   changed many times keeps its newest [`Retention::history_per_row`]
 //!   events and everything newer than [`Retention::history_for`]; older
@@ -230,13 +234,33 @@ pub(crate) fn events_before(
     current: i64,
     at_most: usize,
 ) -> rusqlite::Result<u64> {
+    removed_rows_events_before(conn, RowKind::ALL, cutoff, current, at_most)
+}
+
+/// [`events_before`], for the drafts let go alone.
+pub(crate) fn draft_events_before(
+    conn: &Connection,
+    cutoff: Millis,
+    current: i64,
+    at_most: usize,
+) -> rusqlite::Result<u64> {
+    removed_rows_events_before(conn, &[RowKind::ComposerDraft], cutoff, current, at_most)
+}
+
+fn removed_rows_events_before(
+    conn: &Connection,
+    kinds: &[RowKind],
+    cutoff: Millis,
+    current: i64,
+    at_most: usize,
+) -> rusqlite::Result<u64> {
     let Some(floor) = command_floor(conn, cutoff)? else {
         return Ok(0);
     };
     let below = floor.min(current);
     let mut left = at_most as i64;
     let mut removed = 0u64;
-    for kind in RowKind::ALL {
+    for kind in kinds {
         if left <= 0 {
             break;
         }

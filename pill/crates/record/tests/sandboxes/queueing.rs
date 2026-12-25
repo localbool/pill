@@ -91,6 +91,7 @@ fn says(w: &mut World, thread: &ThreadId, text: &str) {
             text: text.into(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
 }
@@ -247,7 +248,7 @@ fn maintenance_runs_before_an_agent_calling_on_a_discussion() {
     // calling.
     w.ok(
         World::agent(&worker),
-        Command::ThreadSend(ThreadText { thread: first.clone(), text: "The March export is empty".into(), mentions: Vec::new(), execution_target: None }),
+        Command::ThreadSend(ThreadText { thread: first.clone(), text: "The March export is empty".into(), mentions: Vec::new(), execution_target: None, draft: None }),
     );
     assert!(matches!(w.hub(wants(&first)).unwrap().output, Output::Queued { waits_for: Capacity::Role { .. }, .. }));
     assert_eq!(entry(&w, &first).priority, Some(2));

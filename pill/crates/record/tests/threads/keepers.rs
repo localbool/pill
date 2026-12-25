@@ -852,6 +852,7 @@ fn the_keepers_helpers_go_ahead_however_deep() {
                 text: "Go on".into(),
                 mentions: Vec::new(),
                 execution_target: None,
+                draft: None,
             }),
         );
         w.hub(Command::HubTurnWanted(TurnWanted {

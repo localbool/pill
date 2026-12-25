@@ -1927,6 +1927,7 @@ fn leaving_a_probe_or_a_reader_behind_is_asked_and_the_yes_is_the_members() {
             text: "Hook up the tool".into(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
     w.ok(

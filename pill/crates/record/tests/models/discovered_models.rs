@@ -497,7 +497,7 @@ fn a_model_tag_on_a_model_no_added_harness_runs_is_refused() {
     w.harness("codex");
     w.ok(w.member(), api_provider("open", pill_proto::api::ApiWire::OpenaiCompatible, Some(&[]), &["qwen"]));
     let home = w.thread(None, "Errands");
-    let say = |mentions: Vec<TurnMention>| Command::ThreadSend(ThreadText { thread: home.clone(), text: "@qwen".into(), mentions, execution_target: None });
+    let say = |mentions: Vec<TurnMention>| Command::ThreadSend(ThreadText { thread: home.clone(), text: "@qwen".into(), mentions, execution_target: None, draft: None });
 
     let refused = w.refused(w.member(), say(vec![tag("qwen", None)]));
     assert!(refused.to_string().contains("no added harness runs the model qwen"), "{refused}");

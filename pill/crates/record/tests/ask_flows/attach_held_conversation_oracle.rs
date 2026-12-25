@@ -77,6 +77,7 @@ fn carrying(to: &ThreadId, kind: RefKind, id: &str) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 
@@ -622,7 +623,7 @@ fn nothing_but_the_members_message_to_an_open_home_thread_grants() {
 /// Every way a thread writes to, steers, interrupts, asks, wakes,
 /// archives, renames, moves or pages a thread, from `by` to `to`.
 fn writes(to: &ThreadId, other: &ThreadId) -> Vec<(&'static str, Command)> {
-    let text = |t: &ThreadId| ThreadText { thread: t.clone(), text: "Hello there".into(), mentions: Vec::new(), execution_target: None };
+    let text = |t: &ThreadId| ThreadText { thread: t.clone(), text: "Hello there".into(), mentions: Vec::new(), execution_target: None, draft: None };
     vec![
         ("thread.send", Command::ThreadSend(text(to))),
         ("thread.steer", Command::ThreadSteer(text(to))),
@@ -734,11 +735,11 @@ fn write_refused_as_nothing(w: &mut World, by: &Actor, to: &ThreadId, make: fn(&
 }
 
 fn plain_send(to: &ThreadId) -> Command {
-    Command::ThreadSend(ThreadText { thread: to.clone(), text: "Tell her the venue moved".into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: to.clone(), text: "Tell her the venue moved".into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn plain_steer(to: &ThreadId) -> Command {
-    Command::ThreadSteer(ThreadText { thread: to.clone(), text: "Tell her the venue moved".into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSteer(ThreadText { thread: to.clone(), text: "Tell her the venue moved".into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn plain_attached(to: &ThreadId) -> Command {

@@ -915,6 +915,8 @@ impl Hub {
         let catalog = if vault_unlock::offered(&config, &keys) { catalog } else { catalog.without_vault_password() };
         // Nor of a vault's secret leases.
         let catalog = if way.offers_feature(integrations::vault_lease::FEATURE) { catalog } else { catalog.without_vault_leases() };
+        // Nor of the composer's snippets, nor are their tools listed.
+        let catalog = if way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE) { catalog } else { catalog.without_synced_snippets() };
         let tools = tools::Tools::with_catalog(way.clone(), transcripts.clone(), outbox.clone(), past.clone(), decider.clone(), catalog, config.tool_surface);
         // A peer's answer an `op_wait` took and dropped unanswered goes back
         // to the runner, which steers it into the asking turn.

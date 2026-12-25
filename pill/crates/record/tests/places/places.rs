@@ -242,7 +242,7 @@ fn a_paused_node_takes_no_new_turn_and_one_turned_off_cuts_its_turns() {
     let local = hub_with_node(&mut w);
     let thread = w.thread(None, "Places draft");
     w.ok(w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: Some(hub_place(&w).id) }));
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
 
     let paused = w.ok(w.member(), Command::NodePause(OnNode { node: local.clone() }));
     assert_eq!(events_of(&paused.events, EventKind::NodeStateSet).len(), 1);
@@ -303,7 +303,7 @@ fn a_paused_hub_holds_every_turn_until_it_resumes() {
     let _local = hub_with_node(&mut w);
     let other = pair(&mut w, "Mini PC", 0x71);
     let thread = w.thread(None, "Gateway rate limits");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let paused = w.ok(w.member(), Command::WorkspacePauseHub(NoArgs {}));
     let set = events_of(&paused.events, EventKind::HubStateSet);
     assert_eq!(set[0].detail["state"], "paused");

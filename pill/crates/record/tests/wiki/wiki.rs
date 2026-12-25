@@ -180,7 +180,7 @@ fn wants(thread: &ThreadId) -> Command {
 }
 
 fn says(w: &mut World, thread: &ThreadId, text: &str) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 /// The hub's own message to `thread` (no word of the member's): the turn

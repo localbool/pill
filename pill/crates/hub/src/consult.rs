@@ -3007,7 +3007,7 @@ async fn deliver_orphan(record: &Record, thread: &ThreadId, consult_id: &str, tu
 }
 
 async fn deliver_as(record: &Record, thread: &ThreadId, consult_id: &str, id: &str, text: String) {
-    let say = ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None };
+    let say = ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None, draft: None };
     if record.hub(format!("{id}:steer"), Command::ThreadSteer(say.clone())).await.is_ok() {
         return;
     }

@@ -34,6 +34,7 @@ mod migrate;
 mod outward;
 mod provenance;
 mod sidebar_page;
+mod snippet;
 mod reduce;
 pub mod redact;
 mod registry;

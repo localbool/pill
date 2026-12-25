@@ -4008,6 +4008,14 @@ pub struct ThreadText {
     /// refused (send it with `thread.send` instead).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_target: Option<crate::rows::ExecutionTarget>,
+    /// The draft this message was written in, on a member's composer.
+    ///
+    /// Let go in the same write, unless it was changed since. A member's
+    /// screens' alone: left out, no draft is touched, and one from anyone
+    /// else is dropped by the hub and ignored by the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub draft: Option<crate::composer::ClearComposerDraft>,
 }
 
 /// A new discussion with Hive in a project, started from a thread of any
@@ -8203,6 +8211,11 @@ commands! {
     "outward.record" => OutwardRecord(crate::outward::OutwardRecord), Anyone, None, "Record an outward action with its correlation ids, or update one by `id`: a charge, email, booking, ticket, order or deploy a reply may follow.";
     "decision.record" => DecisionRecord(crate::decision::DecisionRecord), Anyone, None, "Record a settled project decision (a choice or constraint) apart from rules; `supersedes` replaces an active one with a new decision. To withdraw, reverse or cancel a decision, use `decision_retract`.";
     "decision.retract" => DecisionRetract(crate::decision::DecisionRetract), Anyone, None, "Retract an active decision of your project (leaves recall and pulse). Ask the owner first (`ask_raise`) unless just confirmed.";
+    "snippet.save" => SnippetSave(crate::composer::SnippetSave), Anyone, None, "Save a prompt snippet the composer's `/` list puts in: a new one, or with `id` a change. Your project's, or Home's outside projects. `record_rows` with `collection: \"snippets\"` lists them.";
+    "snippet.remove" => SnippetRemove(crate::composer::SnippetRemove), Anyone, None, "Remove a prompt snippet from the composer's `/` list.";
+    "composer_draft.put" => ComposerDraftPut(crate::composer::ComposerDraftPut), Member, None, "Keep what one of the member's composers holds now, not sent yet, for every device of his. Nothing in it lets the draft go. One older than the draft kept (`client_updated_at`) is skipped as `stale`; one no later than when the draft there was let go, as `cleared`: say what was typed since again, stamped anew.";
+    "composer_draft.clear" => ComposerDraftClear(crate::composer::ComposerDraftClear), Member, None, "Let the member's draft in one composer go, on every device of his: sent, or thrown away. One changed after `client_updated_at` stays.";
+    "composer_draft.transfer" => ComposerDraftTransfer(crate::composer::ComposerDraftTransfer), Member, None, "Move the member's draft of a new thread whole to another place's composer that holds none (`new:home`, `new:prj_...`).";
     "sidebar_page.upsert" => SidebarPageUpsert(crate::sidebar_page::SidebarPageUpsert), Anyone, None, "Publish a persistent sidebar View the owner returns to, never a throwaway diff, test or review: one linted `index.html` (read `sidebar_page_guide` first), or pin a `deliverable` or `wiki_page`. Same `slug`: new version. `status: draft` suggests it once.";
     "sidebar_page.update_meta" => SidebarPageUpdateMeta(crate::sidebar_page::SidebarPageUpdateMeta), Anyone, None, "Rename a View or pinned deliverable or wiki doc, change its icon, layout or slug, move it to another project (`project`) or Home (`home`; never a wiki doc), or reorder it (`before`/`after` another).";
     "sidebar_page.archive" => SidebarPageArchive(crate::sidebar_page::SidebarPageOn), Anyone, None, "Hide a View or pinned deliverable or wiki doc from the sidebar, kept with its history.";
@@ -9863,6 +9876,8 @@ mod tests {
             ),
             ("outward", vec!["record"]),
             ("decision", vec!["record", "retract"]),
+            ("snippet", vec!["save", "remove"]),
+            ("composer_draft", vec!["put", "clear", "transfer"]),
             (
                 "sidebar_page",
                 vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "action_approve", "auth_disconnect"],
@@ -10089,7 +10104,10 @@ mod tests {
         // (+2, opt-in 1h prompt cache and pre-expiry idle compaction).
         // `workspace.`, `node.` and `project.set_folder_access` (+3, the
         // folder access policy).
-        assert_eq!(wanted.len(), 472);
+        // `snippet.save`, `snippet.remove`, `composer_draft.put`, `.clear`
+        // and `.transfer` (+5, C12 and C13: the composer's snippets and
+        // drafts on every screen).
+        assert_eq!(wanted.len(), 477);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))
@@ -10566,6 +10584,7 @@ mod tests {
                 stored,
                 promoted_files,
                 execution_target: None,
+                draft: None,
             })
         };
         let caller = send(vec![file.clone()], Vec::new(), Vec::new());

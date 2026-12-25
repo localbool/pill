@@ -776,7 +776,7 @@ fn a_page_sends_its_own_few_commands_as_itself_within_its_project() {
     let page_actor = Actor::Page { page: id.clone(), member: w.owner.clone() };
 
     // A message to a thread of its project: queued as the page's, never the member's.
-    let text = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via page] retry the deploy".into(), mentions: Vec::new(), execution_target: None });
+    let text = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via page] retry the deploy".into(), mentions: Vec::new(), execution_target: None, draft: None });
     w.ok(page_actor.clone(), text(&ours));
     let row = w.store.find::<Thread>(ours.as_str()).unwrap().unwrap();
     assert!(matches!(&row.queued.last().unwrap().by, Actor::Page { page, .. } if page == &id), "{:?}", row.queued);
@@ -856,7 +856,7 @@ fn a_home_view_never_reaches_a_sealed_compartment_or_the_assistant() {
     let theirs = w.thread(Some(&vault), "Books");
     let (home, ..) = page_of(&w.ok(owner.clone(), Command::SidebarPageUpsert(publish(None, "everything", 1))));
     let view = Actor::Page { page: home, member: w.owner.clone() };
-    let text = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via view] hello".into(), mentions: Vec::new(), execution_target: None });
+    let text = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via view] hello".into(), mentions: Vec::new(), execution_target: None, draft: None });
     w.ok(view.clone(), text(&ours));
     assert!(not_found(&w.refused(view.clone(), text(&theirs)), RowKind::Thread), "a sealed project's thread reads as not there");
     let post = |project: &ProjectId| Command::BoardPost(BoardPostArgs { project: Some(project.clone()), channel: Some("ops".into()), body: "x".into(), ..Default::default() });
@@ -948,7 +948,7 @@ fn no_view_ever_writes_to_the_assistants_threads_whatever_their_project() {
     let (project, ..) = page_of(&w.ok(w.member(), Command::SidebarPageUpsert(publish(Some(&launch), "triage", 2))));
     let home_view = Actor::Page { page: home, member: w.owner.clone() };
     let project_view = Actor::Page { page: project, member: w.owner.clone() };
-    let text = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via view] hello".into(), mentions: Vec::new(), execution_target: None });
+    let text = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via view] hello".into(), mentions: Vec::new(), execution_target: None, draft: None });
     // Work is the views' to write to: Home's plain thread, the project's own.
     w.ok(home_view.clone(), text(&plain));
     w.ok(project_view.clone(), text(&ours));
@@ -996,7 +996,7 @@ fn a_views_message_to_a_thread_is_walled_by_its_lineage() {
     let (opened, ..) = page_of(&w.ok(w.member(), Command::SidebarPageUpsert(publish(Some(&open), "triage", 2))));
     let (sealed, ..) = page_of(&w.ok(w.member(), Command::SidebarPageUpsert(publish(Some(&vault), "books", 3))));
     let view = |page: &SidebarPageId| Actor::Page { page: page.clone(), member: ana.clone() };
-    let text = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via view] hello".into(), mentions: Vec::new(), execution_target: None });
+    let text = |thread: &ThreadId| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via view] hello".into(), mentions: Vec::new(), execution_target: None, draft: None });
     let not_there = |thread: &ThreadId| Rejected::not_found(RowRef::new(RowKind::Thread, thread.to_string()));
     let queued = |w: &World, thread: &ThreadId| w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().queued.len();
 
@@ -1058,7 +1058,7 @@ fn a_views_message_tags_no_role_or_model_and_never_tells_a_thread_is_there() {
     let ana = w.owner.clone();
     let (opened, ..) = page_of(&w.ok(w.member(), Command::SidebarPageUpsert(publish(Some(&open), "triage", 1))));
     let view = Actor::Page { page: opened, member: ana };
-    let say = |thread: &ThreadId, mentions: Vec<TurnMention>| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via view] hello".into(), mentions, execution_target: None });
+    let say = |thread: &ThreadId, mentions: Vec<TurnMention>| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "[via view] hello".into(), mentions, execution_target: None, draft: None });
     let queued = |w: &World, thread: &ThreadId| w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().queued.len();
     let tags = [
         vec![TurnMention::Role { role, name: "Review".into() }],
@@ -2158,7 +2158,7 @@ fn a_pin_refuses_every_verb_of_an_html_view_and_runs_nothing() {
     assert!(matches!(w.store.sidebar_page_for_call(&member, &pinned), Err(pill_record::StoreError::Refused(ref r)) if not_found(r, RowKind::SidebarPage)));
     let thread = w.thread(Some(&launch), "Triage");
     let view = Actor::Page { page: pinned.clone(), member: owner };
-    let sent = w.refused(view, Command::ThreadSend(ThreadText { thread, text: "[via view] hello".into(), mentions: Vec::new(), execution_target: None }));
+    let sent = w.refused(view, Command::ThreadSend(ThreadText { thread, text: "[via view] hello".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert!(not_found(&sent, RowKind::SidebarPage), "{sent:?}");
     assert_eq!(w.store.sidebar_page_publish_target(&member, &pin(Some(&launch), &forecast)).unwrap(), None);
     assert_eq!(w.store.sidebar_page_publish_target(&member, &SidebarPageUpsert { page: Some(pinned.clone()), ..Default::default() }).unwrap(), None);

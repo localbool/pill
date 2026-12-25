@@ -47,7 +47,7 @@ fn read_as(w: &World, project: &ProjectId, reader: &ThreadId) -> (CheckInDigest,
 /// A thread of the project's Hive that has been used: the member said
 /// something in it.
 fn used(w: &mut World, thread: &ThreadId) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Take this on".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Take this on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 fn grant(w: &mut World, project: &ProjectId, principal: GrantPrincipal, pattern: &str, perms: Vec<BoardPerm>) {

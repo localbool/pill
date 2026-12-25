@@ -514,7 +514,7 @@ fn a_prepared_check_in_keeps_the_lead_it_said_was_at_work() {
     let mut create = new_thread(Some(&project), "Ledger's helper");
     create.parent = Some(ThreadParent { thread: lead.clone(), parent_as: ParentAs::Helper });
     let helper = made(&b.w.ok(b.w.member(), Command::ThreadCreate(create)));
-    let send = |thread: &ThreadId, text: &str| Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None });
+    let send = |thread: &ThreadId, text: &str| Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None });
     b.w.ok(b.w.member(), send(&lead, "Ship the four items"));
     drain(&mut b.w, &project);
     b.w.ok(World::agent(&lead), send(&helper, "Take the first"));

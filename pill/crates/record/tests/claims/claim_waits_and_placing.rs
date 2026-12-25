@@ -62,7 +62,7 @@ fn wants(thread: &ThreadId) -> Command {
 /// Starts a thread's turn: it runs, or waits for room (a sealed project's
 /// turn waits for a place), which `placing_active` counts alike.
 fn run(w: &mut World, thread: &ThreadId) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let started = w.hub(wants(thread)).unwrap();
     assert!(matches!(started.output, Output::Started | Output::Queued { .. }), "{:?}", started.output);
     for message in thread_row(w, thread).queued {

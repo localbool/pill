@@ -4043,6 +4043,18 @@
         "A2.CH16.remaining-home"
       ]
     },
+    "snippet_remove": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Dark: no hub offers a thread the composer's snippets unless told to (`synced_snippets` is Hidden), so a bench world refuses it. To be mapped to a scenario when the feature leaves Hidden."
+    },
+    "snippet_save": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Dark: no hub offers a thread the composer's snippets unless told to (`synced_snippets` is Hidden), so a bench world refuses it. To be mapped to a scenario when the feature leaves Hidden."
+    },
     "source_add": {
       "kind": "command",
       "core": null,

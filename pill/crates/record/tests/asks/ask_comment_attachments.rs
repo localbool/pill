@@ -502,6 +502,7 @@ fn a_note_never_grants_an_assistant_conversation() {
             stored: Vec::new(),
             promoted_files: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
     assert_eq!(thread_row(&w, &asker).granted_threads, vec![owners.clone()]);

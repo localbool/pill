@@ -223,7 +223,7 @@ fn an_edit_drops_what_a_cut_turn_of_the_old_version_kept() {
     w.ok(World::agent(&errands), Command::ResourceTake(ResourceTake { resource: printer.clone(), by: None, lease: None, amount: None }));
     let notes = w.thread(None, "Release notes");
     sent.say(&notes, 2, &w.owner, "Draft the notes for 4.2");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: notes.clone(), text: "Draft the notes for 4.2".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: notes.clone(), text: "Draft the notes for 4.2".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(w.hub(wants(&notes)).unwrap().output, Output::Started);
     w.ok(World::agent(&notes), Command::ResourceTake(ResourceTake { resource: printer.clone(), by: None, lease: None, amount: None }));
     let turn = row(&w, &notes).turn.expect("a turn");

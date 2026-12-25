@@ -500,6 +500,7 @@ pub fn stampable(command: &Command) -> bool {
             | Command::NoteAdd(_)
             | Command::NoteAddress(_)
             | Command::AssistantNoteWrite(_)
+            | Command::SnippetSave(_)
             | Command::AskCombine(_)
             | Command::AskEscalate(_)
             | Command::WaitAdd(_)
@@ -543,6 +544,7 @@ pub fn sources_in(command: &Command) -> Vec<RetentionSource> {
         Command::NoteAdd(note) => note.retention_sources.clone(),
         Command::NoteAddress(note) => note.retention_sources.clone(),
         Command::AssistantNoteWrite(note) => note.retention_sources.clone(),
+        Command::SnippetSave(snippet) => snippet.retention_sources.clone(),
         Command::AskCombine(combine) => combine.retention_sources.clone(),
         Command::AskEscalate(escalate) => escalate.retention_sources.clone(),
         Command::WaitAdd(wait) => wait.retention_sources.clone(),
@@ -621,6 +623,7 @@ pub fn stamp(way: &WayIn, actor: &pill_proto::Actor, envelope_id: &str, command:
         Command::NoteAdd(note) => note.retention_sources = sources,
         Command::NoteAddress(note) => note.retention_sources = sources,
         Command::AssistantNoteWrite(note) => note.retention_sources = sources,
+        Command::SnippetSave(snippet) => snippet.retention_sources = sources,
         Command::AskCombine(combine) => combine.retention_sources = sources,
         Command::AskEscalate(escalate) => escalate.retention_sources = sources,
         Command::WaitAdd(wait) => wait.retention_sources = sources,

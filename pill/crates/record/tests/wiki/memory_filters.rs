@@ -358,7 +358,7 @@ fn a_turn_in_a_project_with_filters_is_told_of_them() {
 /// A thread on a turn on the member's own message: what it sends that is
 /// the member's applies at once when it is about its own project.
 fn on_his_turn(w: &mut World, thread: &ThreadId) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Set my memory filters".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Set my memory filters".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
     assert!(matches!((&row.state, &row.turn_by), (ThreadState::Running, Some(Actor::Member { .. }))), "{row:?}");

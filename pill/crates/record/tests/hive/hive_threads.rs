@@ -34,6 +34,7 @@ fn send(thread: &ThreadId, text: &str) -> Command {
         text: text.into(),
         mentions: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 

@@ -392,7 +392,7 @@ fn a_sandbox_job_takes_only_allowed_folders_off_a_fine_grained_machine() {
         }
     }
     // His word on the turn names no folder either.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Render it".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Render it".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false }));
     assert!(row(&w, &worker).directed_by.is_some(), "the premise: his word");
     assert!(asked(&mut w, &worker, Some("/srv/private")));

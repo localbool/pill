@@ -2739,6 +2739,7 @@ impl Lab {
                     text: "Use the March figures.".into(),
                     mentions: Vec::new(),
                     execution_target: None,
+                    draft: None,
                 }),
             ),
             Op::Interrupt { thread } => plain(
@@ -2945,6 +2946,7 @@ impl Lab {
                         text: "Something new came in.".into(),
                         mentions: Vec::new(),
                         execution_target: None,
+                        draft: None,
                     }),
                     // A thread's wake or an item's, apart from `near`
                     // (`target % 4`), so both meet near and far targets.

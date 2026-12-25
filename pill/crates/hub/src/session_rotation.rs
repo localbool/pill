@@ -751,7 +751,7 @@ pub async fn sweep(record: &Record, now: Millis) -> Swept {
                 let age = now.saturating_sub(session_start(row).unwrap_or(now));
                 let text = nudge_text(age, policy, first, busy.unwrap_or("busy"));
                 let id = format!("rotation:{thread}:{generation}:nudge:{now}");
-                let say = ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None };
+                let say = ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None, draft: None };
                 // Into the turn running, else as a message its next turn takes.
                 let told = record.hub(format!("{id}:steer"), Command::ThreadSteer(say.clone())).await.is_ok()
                     || record.hub(format!("{id}:send"), Command::ThreadSend(say)).await.is_ok();

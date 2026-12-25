@@ -95,7 +95,7 @@ fn watching(scope: Value, name: &str) -> Command {
 
 /// The member's message to `thread`, taken by a turn of it.
 fn his_turn(w: &mut World, thread: &ThreadId) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Set it up, no need to ask".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Set it up, no need to ask".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
     assert_eq!(row.state, ThreadState::Running, "the turn runs");
@@ -1268,7 +1268,7 @@ fn a_kept_threads_word_goes_down_to_none_less_kept() {
         }
         assert_eq!(row(&r, &there).directed_by.is_some(), on == On::Bare, "{what}: a helper on the machine");
         // One steered by its parent.
-        r.w.ok(World::agent(&r.talk), Command::ThreadSteer(ThreadText { thread: there.clone(), text: "Set it up".into(), mentions: Vec::new(), execution_target: None }));
+        r.w.ok(World::agent(&r.talk), Command::ThreadSteer(ThreadText { thread: there.clone(), text: "Set it up".into(), mentions: Vec::new(), execution_target: None, draft: None }));
         assert_eq!(row(&r, &there).directed_by.is_some(), on == On::Bare, "{what}: steered");
         // A thread it hands work to, by its first message.
         let parent = ThreadParent { thread: r.talk.clone(), parent_as: ParentAs::Handoff };
@@ -1435,7 +1435,7 @@ fn a_child_set_to_run_on_a_machine_takes_none_of_its_parents_word() {
         let child: ThreadId = made(&r.w.ok(World::agent(&talk), Command::ThreadCreate(child)));
         ran_in_its_sandbox(&mut r, &child);
         let onto = set_target(&child, ExecTarget::Node { node: r.mac.clone() });
-        let send = Command::ThreadSend(ThreadText { thread: child.clone(), text: "Set it up".into(), mentions: Vec::new(), execution_target: None });
+        let send = Command::ThreadSend(ThreadText { thread: child.clone(), text: "Set it up".into(), mentions: Vec::new(), execution_target: None, draft: None });
         let waits = |r: &Rig| row(r, &child).queued.last().cloned().expect("its message waits").directed_by;
         if set_first {
             r.w.ok(World::agent(&talk), onto);
@@ -1592,7 +1592,7 @@ fn a_threads_own_late_answer_brings_no_word_back() {
     r.talk = parent.clone();
     let helps = helper(&mut r, None);
     let told = helper(&mut r, None);
-    r.w.ok(r.w.member(), Command::ThreadSteer(ThreadText { thread: told.clone(), text: "Do it my way".into(), mentions: Vec::new(), execution_target: None }));
+    r.w.ok(r.w.member(), Command::ThreadSteer(ThreadText { thread: told.clone(), text: "Do it my way".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let ask = |r: &mut Rig, asker: &ThreadId| match r.w.ok(World::agent(asker), command("thread.ask_peer", json!({ "thread": parent, "text": "Which one?" }))).output {
         Output::PeerAsked { question } => question,
         other => panic!("{other:?}"),
@@ -1699,7 +1699,7 @@ fn his_word_let_go_comes_back_with_no_job_nor_answer() {
     assert_eq!(job(&r, &started).thread, worker);
     let helps = helper(&mut r, None);
     let told = helper(&mut r, None);
-    r.w.ok(r.w.member(), Command::ThreadSteer(ThreadText { thread: told.clone(), text: "Do it my way".into(), mentions: Vec::new(), execution_target: None }));
+    r.w.ok(r.w.member(), Command::ThreadSteer(ThreadText { thread: told.clone(), text: "Do it my way".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(row(&r, &told).directed_by.and_then(|auth| auth.root_thread), Some(told.clone()), "the premise: he told it himself");
     for asker in [&talk, &helps, &told] {
         r.w.ok(World::agent(asker), command("thread.ask_peer", json!({ "thread": peer, "text": "Which one?" })));
@@ -1773,7 +1773,7 @@ fn worker_that_let_go(r: &mut Rig) -> (ThreadId, NodeId) {
 
 /// The member's steer into `thread`'s running turn.
 fn he_steers(r: &mut Rig, thread: &ThreadId) {
-    r.w.ok(r.w.member(), Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "Yes, there too".into(), mentions: Vec::new(), execution_target: None }));
+    r.w.ok(r.w.member(), Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "Yes, there too".into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 /// `thread` asks him for `command`, and he says yes.
@@ -2276,7 +2276,7 @@ fn a_dropped_carry_on_brings_back_no_word_let_go_of() {
                 if lets_go {
                     cut(&mut r, &worker);
                 } else {
-                    r.w.ok(r.w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Then the notes server".into(), mentions: Vec::new(), execution_target: None }));
+                    r.w.ok(r.w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Then the notes server".into(), mentions: Vec::new(), execution_target: None, draft: None }));
                     r.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
                     r.w.ok(r.w.member(), set_target(&worker, ExecTarget::Node { node: r.mac.clone() }));
                 }
@@ -2555,7 +2555,7 @@ fn a_message_of_his_still_waiting_says_his_word_and_one_put_back_does_not() {
         r.w.ok(r.w.member(), set_target(&worker, ExecTarget::SandboxAuto));
         his_turn(&mut r.w, &worker);
         if way == Unread::Waiting {
-            r.w.ok(r.w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Then the notes server".into(), mentions: Vec::new(), execution_target: None }));
+            r.w.ok(r.w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Then the notes server".into(), mentions: Vec::new(), execution_target: None, draft: None }));
         }
         r.w.ok(World::agent(&worker), set_target(&worker, ExecTarget::Node { node: mac }));
         r.talk = worker.clone();
@@ -2643,7 +2643,7 @@ fn a_handoff_that_changes_nothing_lets_go_of_nothing() {
     ran_in_its_sandbox(&mut r, &child);
     let onto = Command::ThreadHandoff(ThreadHandoff { thread: child.clone(), model: None, harness: None, effort: None, place: Some(r.mac_place.clone()), speed: None, source: None });
     r.w.ok(r.w.member(), onto.clone());
-    r.w.ok(World::agent(&talk), Command::ThreadSend(ThreadText { thread: child.clone(), text: "Set it up".into(), mentions: Vec::new(), execution_target: None }));
+    r.w.ok(World::agent(&talk), Command::ThreadSend(ThreadText { thread: child.clone(), text: "Set it up".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let started = sandbox_job(&mut r, &child);
     let before = row(&r, &child);
     assert_eq!(before.target, Some(ExecTarget::Node { node: r.mac.clone() }), "the premise: it runs there next");
@@ -2835,7 +2835,7 @@ fn a_turn_that_let_go_of_his_word_overrules_no_decision_of_his() {
         assert!(matches!(row(&r, &worker).turn_by, Some(Actor::Member { .. })), "the premise: the turn is still said to be his");
         overrules_nothing(&mut r, &worker, &second, "let go of his word since his message");
 
-        let steer = Command::ThreadSteer(ThreadText { thread: worker.clone(), text: "Friday, then".into(), mentions: Vec::new(), execution_target: None });
+        let steer = Command::ThreadSteer(ThreadText { thread: worker.clone(), text: "Friday, then".into(), mentions: Vec::new(), execution_target: None, draft: None });
         match way {
             Again::Steer => {
                 r.w.ok(r.w.member(), steer);
@@ -2874,7 +2874,7 @@ fn a_waiting_turn_of_his_overrules_no_decision_until_it_runs() {
     let worker = r.w.thread(Some(&web), "Builder");
     r.w.ok(r.w.member(), set_target(&worker, ExecTarget::SandboxAuto));
     r.w.ok(r.w.member(), Command::WorkspacePauseHub(NoArgs {}));
-    r.w.ok(r.w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Move it to Friday".into(), mentions: Vec::new(), execution_target: None }));
+    r.w.ok(r.w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Move it to Friday".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let wanted = || Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false });
     r.w.hub(wanted()).unwrap();
     let waits = row(&r, &worker);

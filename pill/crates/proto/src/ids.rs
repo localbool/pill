@@ -226,6 +226,8 @@ ids! {
     /// A note the owner's assistant and the conversations that share its
     /// hive mind keep for one another (`r_assistant_note`).
     AssistantNoteId => "ano_",
+    /// A prompt snippet the composer puts in (`r_snippet`).
+    SnippetId => "snp_",
     /// A `pill.link` card or preview an agent shared (`crate::cards`).
     CardId => "crd_",
 }
@@ -335,7 +337,7 @@ mod tests {
             "job_", "pag_", "not_", "mem_", "ctc_", "dev_", "nod_", "rtn_", "run_", "con_", "res_",
             "hld_", "pbk_", "gac_", "prl_", "trn_", "rcl_", "bch_", "bpo_", "cmp_",
             "enr_", "sbx_", "prq_", "bcl_", "bsc_", "bwt_", "bgr_", "wk_", "was_", "oac_", "spg_", "spe_", "arq_", "apv_", "aud_", "aam_", "asb_", "att_", "skl_", "mcp_",
-            "icn_", "ipf_", "igr_", "irq_", "del_", "rev_", "dnt_", "dec_", "ise_", "ano_", "crd_",
+            "icn_", "ipf_", "igr_", "irq_", "del_", "rev_", "dnt_", "dec_", "ise_", "ano_", "snp_", "crd_",
         ];
         let have: Vec<&str> = ID_PREFIXES.iter().map(|(p, _)| *p).collect();
         assert_eq!(have, wanted);

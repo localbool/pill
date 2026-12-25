@@ -423,7 +423,7 @@ fn second_wake_joins_waiting_wake_message_in_queue() {
     let mut w = World::new();
     let p = w.project("Broker merges");
     let you = w.thread(Some(&p), "Merge #701");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: you.clone(), text: "Merge it when CI is green".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: you.clone(), text: "Merge it when CI is green".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let waiting: WakeId = made(&w.ok(World::agent(&you), wake_at(&you, w.now + MINUTE)));
     w.pass(2 * MINUTE);
     w.tick();

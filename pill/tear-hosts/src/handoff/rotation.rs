@@ -604,7 +604,7 @@ impl RotApp {
             RotAct::Send => {
                 let before: Vec<String> = self.row().map(|row| row.queued.into_iter().map(|m| m.id).collect()).unwrap_or_default();
                 self.sent += 1;
-                let say = ThreadText { thread: self.thread.clone(), text: format!("Message {}", self.sent), mentions: Vec::new(), execution_target: None };
+                let say = ThreadText { thread: self.thread.clone(), text: format!("Message {}", self.sent), mentions: Vec::new(), execution_target: None, draft: None };
                 let actor = self.rec.member();
                 let sent = self.rec.send(actor, Command::ThreadSend(say));
                 if self.answered(sent, reply)?.is_some() {

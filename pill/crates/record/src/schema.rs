@@ -154,6 +154,15 @@ pub(crate) fn extra_cols(kind: RowKind) -> &'static [(&'static str, &'static str
         RowKind::DeliverablePin => &[("project", "TEXT")],
         RowKind::Decision => &[("project", "TEXT"), ("status", "TEXT"), ("at", "INTEGER")],
         RowKind::AssistantNote => &[("scope", "TEXT"), ("status", "TEXT"), ("contact_id", "TEXT"), ("at", "INTEGER")],
+        RowKind::Snippet => &[("project", "TEXT"), ("slug", "TEXT")],
+        RowKind::ComposerDraft => &[
+            ("member", "TEXT"),
+            ("target", "TEXT"),
+            ("thread", "TEXT"),
+            ("project", "TEXT"),
+            ("updated_at", "INTEGER"),
+            ("client_updated_at", "INTEGER"),
+        ],
         RowKind::AssistantRequest => &[("line", "TEXT"), ("state", "TEXT"), ("last_seen", "INTEGER")],
         RowKind::Preapproval => &[("line", "TEXT"), ("state", "TEXT")],
         RowKind::AuditEntry => &[("at", "INTEGER"), ("subject", "TEXT")],
@@ -542,6 +551,10 @@ fn indexes(kind: RowKind) -> &'static [&'static str] {
         // a scope, newest change last), those kept with or about one
         // contact, and all of them newest first.
         RowKind::AssistantNote => &["scope, status, rev", "contact_id, status", "at"],
+        // A place's snippets (one by its slug: `idx_snippet_scope_slug`).
+        RowKind::Snippet => &["project, gone"],
+        // A member's drafts (a thread's: `idx_composer_draft_thread`).
+        RowKind::ComposerDraft => &["member, gone"],
         RowKind::AssistantRequest => &["line, state", "state, last_seen"],
         RowKind::Preapproval => &["line, state"],
         RowKind::AuditEntry => &["at", "subject, at"],
@@ -602,6 +615,9 @@ pub(crate) const DECISION_KINDS: &[RowKind] = &[RowKind::Decision];
 /// owner's assistant and the conversations that share its hive mind keep
 /// for one another (Assistant Hive Mind S1).
 pub(crate) const ASSISTANT_NOTE_KINDS: &[RowKind] = &[RowKind::AssistantNote];
+/// The kinds the nineteenth shape of the record added: the composer's
+/// prompt snippets (C12) and the drafts members have not sent (C13).
+pub(crate) const COMPOSER_KINDS: &[RowKind] = &[RowKind::Snippet, RowKind::ComposerDraft];
 
 /// The kinds the third shape of the record added: the Assistant's held
 /// requests, pre-approvals, audit, agent-to-agent messages and
@@ -780,6 +796,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps) -> rusqlite::Resu
     create_assistant_notes(conn)?;
     mark_sent_folder_nodes(conn)?;
     mark_folder_access(conn)?;
+    create_composer(conn)?;
     #[cfg(feature = "next-schema")]
     create_next(conn)?;
     laps.lap("tables");
@@ -816,7 +833,7 @@ pub(crate) fn mark_folder_access(_conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The upgrade tests' step (schema version 19, the `next-schema` feature):
+/// The upgrade tests' step (schema version 20, the `next-schema` feature):
 /// a table backfilled from every event there is, and indexed. Real work
 /// over the rows a record holds, so a migration that takes a while is what
 /// the swap is shown with.
@@ -836,7 +853,7 @@ pub(crate) fn create_first(conn: &Connection) -> rusqlite::Result<()> {
     let mut ddl = kinds_ddl(
         RowKind::ALL
             .iter()
-            .filter(|kind| !WIKI_KINDS.contains(kind) && !ASSISTANT_KINDS.contains(kind) && !WIKI_ASSET_KINDS.contains(kind) && !OUTWARD_ACTION_KINDS.contains(kind) && !SKILL_MCP_KINDS.contains(kind) && !SIDEBAR_PAGE_KINDS.contains(kind) && !INTEGRATION_KINDS.contains(kind) && !DELIVERABLE_KINDS.contains(kind) && !DECISION_KINDS.contains(kind) && !INTEGRATION_SESSION_KINDS.contains(kind) && !ASSISTANT_NOTE_KINDS.contains(kind)),
+            .filter(|kind| !WIKI_KINDS.contains(kind) && !ASSISTANT_KINDS.contains(kind) && !WIKI_ASSET_KINDS.contains(kind) && !OUTWARD_ACTION_KINDS.contains(kind) && !SKILL_MCP_KINDS.contains(kind) && !SIDEBAR_PAGE_KINDS.contains(kind) && !INTEGRATION_KINDS.contains(kind) && !DELIVERABLE_KINDS.contains(kind) && !DECISION_KINDS.contains(kind) && !INTEGRATION_SESSION_KINDS.contains(kind) && !ASSISTANT_NOTE_KINDS.contains(kind) && !COMPOSER_KINDS.contains(kind)),
     );
     ddl.push_str(
         "CREATE TABLE IF NOT EXISTS events (\
@@ -1041,6 +1058,25 @@ pub(crate) fn create_integration_sessions(conn: &Connection) -> rusqlite::Result
 pub(crate) fn create_assistant_notes(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&kinds_ddl(ASSISTANT_NOTE_KINDS.iter()))
 }
+
+/// The nineteenth step (schema version 19): the composer's prompt snippets
+/// (`r_snippet`, C12), by project and slug, and the drafts members have not
+/// sent (`r_composer_draft`, C13), by member and thread. New tables, so
+/// nothing is backfilled: what a screen kept to itself it sends once.
+pub(crate) fn create_composer(conn: &Connection) -> rusqlite::Result<()> {
+    let mut ddl = kinds_ddl(COMPOSER_KINDS.iter());
+    ddl.push_str(COMPOSER);
+    conn.execute_batch(&ddl)
+}
+
+/// A live snippet's slug is unique in its place (its project, or Home: no
+/// project, said as `''` since two NULLs are never equal); one with no slug
+/// is left out. And the drafts in threads alone, which auto-settle reads
+/// every sweep and a removed thread's go by.
+const COMPOSER: &str = "\
+CREATE UNIQUE INDEX IF NOT EXISTS idx_snippet_scope_slug ON r_snippet(COALESCE(project, ''), slug) WHERE gone = 0 AND slug != '';
+CREATE INDEX IF NOT EXISTS idx_composer_draft_thread ON r_composer_draft(thread, gone) WHERE thread IS NOT NULL;
+";
 
 /// A live skill's slug, and a live MCP server's name, is unique.
 const SKILLS_MCP: &str = "\
@@ -1387,15 +1423,19 @@ const CORE_INDEXES: &[(&str, &[&str])] = &[
     ("curated_doc_scope", &["audience", "project_id", "kind", "at"]),
     ("retention_prov_lookup", &["integration_id", "profile_id", "at"]),
     ("retention_prov_at", &["integration_id", "at"]),
+    ("idx_composer_draft_thread", &["thread", "gone"]),
 ];
 
-/// The partial indexes among [`CORE_INDEXES`], with the `WHERE` each must
+/// The partial indexes among [`CORE_INDEXES`] (and one on an expression,
+/// which has no column to name there), with the `WHERE` each must
 /// keep: a query reads one only when its own terms imply it, so the same
 /// columns without it would leave a wiki's live pictures counted and paged
 /// by a scan of every picture its scope ever had.
 const PARTIAL_INDEXES: &[(&str, &str)] = &[
     ("r_wiki_asset_project_live", "WHERE gone = 0 AND project IS NOT NULL"),
     ("r_wiki_asset_contact_live", "WHERE gone = 0 AND contact IS NOT NULL"),
+    ("idx_snippet_scope_slug", "(COALESCE(project, ''), slug) WHERE gone = 0 AND slug != ''"),
+    ("idx_composer_draft_thread", "WHERE thread IS NOT NULL"),
 ];
 
 /// A table's columns and their declared types, as SQLite has them.

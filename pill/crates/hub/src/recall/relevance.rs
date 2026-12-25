@@ -2830,7 +2830,7 @@ mod tests {
         }
 
         fn say(&mut self, by: Actor, thread: &ThreadId, text: &str, at: Millis) {
-            let send = pill_proto::Command::ThreadSend(pill_proto::command::ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None });
+            let send = pill_proto::Command::ThreadSend(pill_proto::command::ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None });
             self.apply(by, send, at);
         }
 

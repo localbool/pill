@@ -430,7 +430,7 @@ fn a_question_that_will_not_be_answered_comes_back_with_why() {
 }
 
 fn says(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 /// The hub hands the turn `wants` started its first queued message, as it

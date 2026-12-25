@@ -60,7 +60,7 @@ fn queued(w: &World, thread: &ThreadId) -> usize {
 }
 
 fn says(thread: &ThreadId) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Peek inside".into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Peek inside".into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 /// A refusal of a thread kept from the routine reads as one of a thread

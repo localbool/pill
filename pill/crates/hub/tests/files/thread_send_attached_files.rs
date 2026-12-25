@@ -216,7 +216,7 @@ impl World {
     /// A plain `thread.send` (or, with `steer`, `thread.steer`) of `text` as
     /// `from`, under `id`, to `to`: words alone, any file named inline.
     async fn plain_as(&self, from: &ThreadId, id: &str, to: &ThreadId, steer: bool, text: &str) -> Result<pill_proto::Applied, Rejected> {
-        let words = ThreadText { thread: to.clone(), text: text.to_owned(), mentions: Vec::new(), execution_target: None };
+        let words = ThreadText { thread: to.clone(), text: text.to_owned(), mentions: Vec::new(), execution_target: None, draft: None };
         let command = if steer { Command::ThreadSteer(words) } else { Command::ThreadSend(words) };
         self.hub.way.apply(Envelope::new(id, Actor::Thread { thread: from.clone() }, command)).await
     }
@@ -847,7 +847,7 @@ async fn a_pages_plain_send_naming_a_file_inline_stays_words() {
     let page = pill_proto::SidebarPageId::parse(&page).unwrap();
 
     let words = format!("See [[pill:file::/workspace/shot.png]] and [[pill:file:{}:/a.png]]", w.suite);
-    let text = ThreadText { thread: w.receiver.clone(), text: words.clone(), mentions: Vec::new(), execution_target: None };
+    let text = ThreadText { thread: w.receiver.clone(), text: words.clone(), mentions: Vec::new(), execution_target: None, draft: None };
     let by = Actor::Page { page: page.clone(), member: w.owner.clone() };
     w.hub.way.apply(Envelope::new("page-send", by, Command::ThreadSend(text))).await.expect("a page sends words");
     let (message, _) = w.last_message().await;

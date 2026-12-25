@@ -336,7 +336,7 @@ fn everything_is_asked_before_a_thread_is_put_on_the_machine() {
         let mut c = cloud(None);
         asks_first(&mut c.w, AsksFirst::Everything);
         // His own message is what its turn acts on: asked all the same.
-        c.w.ok(c.w.member(), Command::ThreadSend(ThreadText { thread: c.cloud.clone(), text: "Work on my Mac".into(), mentions: Vec::new(), execution_target: None }));
+        c.w.ok(c.w.member(), Command::ThreadSend(ThreadText { thread: c.cloud.clone(), text: "Work on my Mac".into(), mentions: Vec::new(), execution_target: None, draft: None }));
         let before = (threads(&c.w), jobs(&c.w));
         let (what, command) = c.ways().remove(n);
         let ask = raised(&c.w.ok(World::agent(&c.cloud), command.clone()));

@@ -85,7 +85,7 @@ fn wants(thread: &ThreadId) -> Command {
 }
 
 fn says(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 type Make = fn(&ThreadId) -> Command;

@@ -84,7 +84,7 @@ fn member_files(w: &mut World, file: ItemFile) -> (ItemId, ThreadId) {
 }
 
 fn say(to: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn say_attached(to: &ThreadId, text: &str) -> Command {
@@ -101,6 +101,7 @@ fn say_attached(to: &ThreadId, text: &str) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 

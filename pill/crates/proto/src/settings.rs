@@ -1001,6 +1001,12 @@ pub const HUMAN_ONLY_COMMANDS: &[(&str, &str)] = &[
         "member.mark_in_app_read",
         "marks the member's In-app chat with his assistant read on every device of his: only his own screens say what he has read, never a thread",
     ),
+    // The member's drafts not sent yet (C13): his unfinished keystrokes,
+    // carried between his own screens. No thread reads, writes or clears
+    // one, and no read of the record's rows tells of them.
+    ("composer_draft.put", "carries the member's unfinished words between his own screens: a thread writing one would put words in his composer"),
+    ("composer_draft.clear", "throws away a draft the member has not sent: his own screens alone say it is gone"),
+    ("composer_draft.transfer", "moves the member's own draft to another composer: his own screens alone"),
     (
         "thread.edit",
         "rewrites a message the member sent and runs the thread again from it: the words are his",

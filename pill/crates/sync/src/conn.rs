@@ -214,9 +214,9 @@ impl State {
     /// again every time a write takes long; only its live pieces and
     /// pictures are dropped.
     /// Returns whether batches held behind a catch-up took the room made.
-    fn lag(&mut self, limits: &Limits) -> bool {
+    fn lag(&mut self, member: &MemberId, limits: &Limits) -> bool {
         let soft = matches!(self.rows, RowsState::Catching { .. } | RowsState::Draining { .. } | RowsState::Behind { .. });
-        self.drop_live(soft, limits)
+        self.drop_live(soft, member, limits)
     }
 
     /// Moves batches held behind a catch-up into the queue, oldest first,
@@ -225,7 +225,7 @@ impl State {
     /// the rows of threads it opens) and its live pieces. One goes into an
     /// empty queue whatever its size. Once none is held the client is
     /// live. Returns whether any was queued.
-    fn drain(&mut self, limits: &Limits) -> bool {
+    fn drain(&mut self, member: &MemberId, limits: &Limits) -> bool {
         let (frames_most, bytes_most) = (limits.frames / 4 * 3 + limits.frames % 4 * 3 / 4, limits.bytes / 4 * 3);
         let mut queued = false;
         loop {
@@ -240,7 +240,7 @@ impl State {
                 held.pop_front();
                 continue;
             }
-            let bytes = batch.frame();
+            let bytes = batch.frame(member);
             if !self.queue.is_empty() && (self.queue.len() + 1 > frames_most || self.bytes + bytes.len() > bytes_most) {
                 return queued;
             }
@@ -256,7 +256,7 @@ impl State {
     /// else the live rows too, and a live client is marked as behind (one
     /// behind already is behind from the first batch dropped, if earlier).
     /// Returns whether batches held behind a catch-up took the room made.
-    fn drop_live(&mut self, soft: bool, limits: &Limits) -> bool {
+    fn drop_live(&mut self, soft: bool, member: &MemberId, limits: &Limits) -> bool {
         let mut first_from = None;
         let mut kept = VecDeque::with_capacity(self.queue.len());
         for entry in self.queue.drain(..) {
@@ -286,7 +286,7 @@ impl State {
         }
         self.queue = kept;
         if soft {
-            return self.drain(limits);
+            return self.drain(member, limits);
         }
         match &mut self.rows {
             RowsState::Live { at } => {
@@ -750,18 +750,18 @@ impl Conn {
                 Do::Nothing => {}
                 Do::Send => {
                     state.rows = RowsState::Live { at: batch.to };
-                    let bytes = batch.frame();
+                    let bytes = batch.frame(&self.member);
                     state.push(Entry { bytes, kind: Kind::Rows { from: batch.from }, born: None });
                     wake = true;
                 }
                 Do::Lag => {
-                    wake = state.lag(&self.limits);
+                    wake = state.lag(&self.member, &self.limits);
                 }
                 Do::Hold => match &mut state.rows {
                     RowsState::Catching { held, .. } => held.push(batch.clone()),
                     RowsState::Draining { held, .. } => {
                         held.push_back(batch.clone());
-                        wake = state.drain(&self.limits);
+                        wake = state.drain(&self.member, &self.limits);
                     }
                     _ => {}
                 },
@@ -820,7 +820,7 @@ impl Conn {
                 again = true;
             } else {
                 state.rows = RowsState::Draining { at, held: held.into() };
-                state.drain(&self.limits);
+                state.drain(&self.member, &self.limits);
             }
         }
         self.readable.notify_one();
@@ -839,7 +839,7 @@ impl Conn {
                 state.rows = RowsState::Live { at };
             }
             if let RowsState::Live { .. } = state.rows {
-                state.lag(&self.limits);
+                state.lag(&self.member, &self.limits);
             }
         }
         self.nudge.notify_one();
@@ -858,7 +858,7 @@ impl Conn {
             // after (`Draining` that held too many), and the next catch-up
             // starts after them; kept, never dropped.
             let soft = state.catch_up_unsent > 0 || matches!(state.rows, RowsState::Catching { .. } | RowsState::Draining { .. } | RowsState::Behind { .. });
-            state.drop_live(soft, &self.limits)
+            state.drop_live(soft, &self.member, &self.limits)
         };
         if queued {
             self.readable.notify_one();
@@ -899,7 +899,7 @@ impl Conn {
                 });
                 wake = true;
             } else if !room {
-                wake = state.lag(&self.limits);
+                wake = state.lag(&self.member, &self.limits);
             } else {
                 // It lacks earlier pieces: its own task sends them from
                 // the tail, this one among them.
@@ -978,7 +978,7 @@ impl Conn {
                     }
                     // Room was made: batches held behind a catch-up take it.
                     let limits = self.limits;
-                    state.drain(&limits);
+                    state.drain(&self.member, &limits);
                     drop(state);
                     self.room.notify_waiters();
                     return Some(out);
@@ -1100,7 +1100,7 @@ mod pip_bound {
         assert_eq!(conn.lock().lagged, 0);
         // Falling behind drops a waiting picture.
         assert!(conn.push_pip(&a, Bytes::from_static(b"a3")));
-        conn.lock().lag(&limits);
+        conn.lock().lag(&conn.member, &limits);
         assert!(conn.pips_queued().is_empty());
     }
 

@@ -1216,6 +1216,12 @@ impl SqliteStore {
         self.pruning(|conn| crate::retention::events_before(conn, cutoff, current, at_most))
     }
 
+    /// [`Self::prune_events_before`], for the drafts members let go alone.
+    pub fn prune_draft_events_before(&mut self, cutoff: Millis, at_most: usize) -> Result<u64, StoreError> {
+        let current = self.rev.0 as i64;
+        self.pruning(|conn| crate::retention::draft_events_before(conn, cutoff, current, at_most))
+    }
+
     /// Compacts the history of rows still in the record: each keeps its
     /// newest `per_row` events and everything from `cutoff` on; at most
     /// `at_most` go, in one transaction. Rows, removal markers and the
@@ -1271,6 +1277,8 @@ impl SqliteStore {
                 self.prune_events_before(now.saturating_sub(kept), retention.at_most)?;
         }
         if let Some(kept) = retention.history_for {
+            let left = retention.at_most.saturating_sub(pruned.events as usize);
+            pruned.events += self.prune_draft_events_before(now.saturating_sub(kept), left)?;
             pruned.compacted = self.compact_history_before(
                 now.saturating_sub(kept),
                 retention.history_per_row,

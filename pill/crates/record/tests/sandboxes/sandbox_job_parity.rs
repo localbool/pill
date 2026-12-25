@@ -704,7 +704,7 @@ fn a_yes_after_the_askers_kept_sandbox_is_destroyed_runs_unpinned() {
 /// next acts on his direct word (`Ctx::directed`).
 fn his_turn(w: &mut World, thread: &ThreadId) {
     let member = w.member();
-    w.ok(member, Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Pull the build back".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(member, Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Pull the build back".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
     assert_eq!(row.state, ThreadState::Running, "the turn runs");

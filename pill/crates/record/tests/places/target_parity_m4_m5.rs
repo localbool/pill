@@ -464,7 +464,7 @@ fn hive_is_told_why_a_worker_on_an_inherited_target_could_not_start() {
     let mut l = lab();
     let (why, set) = gone_at(&mut l, SetAt::Role);
     let hive = l.w.hive(&l.lab);
-    l.w.ok(l.w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None }));
+    l.w.ok(l.w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let started = l.w.hub(Command::HubTurnWanted(TurnWanted { thread: hive.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started, "{:?}", started.output);
     for message in thread_row(&l.w, &hive).queued {

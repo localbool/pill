@@ -456,7 +456,7 @@ fn paths_that_touch_claimed_work_or_a_running_thread_hold_an_item_back() {
             expect_revision: None,
         }),
     );
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: busy.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: busy.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &busy);
     let mut record = held_for(&outcome, "Review the reducers", &reviewer);
     record.paths = vec!["/srv/repo/pill/crates/record/src/reduce".into()];
@@ -567,7 +567,7 @@ fn repeated_triggers_never_double_claim() {
     set_at_once(&mut w, &workhorse, 3);
     set_at_once(&mut w, &workhorse, 5);
     let other = w.thread(Some(&project), "Something else");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);
     end(&mut w, &other);
     // Within the claim's lease.
@@ -669,7 +669,7 @@ fn rows_from_before_read_as_off_and_new_filings_as_on() {
     let (old, _) = member_files(&mut w, off);
     assert_eq!(serde_json::to_value(w.item(&old)).unwrap()["auto_dispatch"], false, "off is said, not left out");
     let other = w.thread(Some(&project), "Something else");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);
     end(&mut w, &other);
     for _ in 0..8 {
@@ -701,7 +701,7 @@ fn rows_from_before_read_as_off_and_new_filings_as_on() {
 /// files or hands on mid-turn is its to place.
 fn hive_turn(w: &mut World, project: &ProjectId) -> ThreadId {
     let hive = w.hive(project);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(w, &hive);
     hive
 }
@@ -765,7 +765,7 @@ fn work_under_a_parked_outcome_waits_for_its_resume() {
     assert!(events_of(&filed.events, EventKind::ItemDispatched).is_empty());
     let (nested, _) = member_files(&mut w, held_for(&part, "Pick the photos", &workhorse));
     let other = w.thread(Some(&project), "Something else");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);
     let ended = end(&mut w, &other);
     assert!(events_of(&ended.events, EventKind::ItemDispatched).is_empty());
@@ -924,7 +924,7 @@ fn a_failing_worker_never_burns_through_the_backlog() {
     let failed = w.hub(Command::HubTurnEnd(TurnEnd { thread: worker.clone(), turn, how: HowEnded::Failed, reason: Some("the harness refused".into()) })).unwrap();
     assert!(events_of(&failed.events, EventKind::ItemDispatched).is_empty());
     let other = w.thread(Some(&project), "Something else");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);
     let ended = end(&mut w, &other);
     assert!(events_of(&ended.events, EventKind::ItemDispatched).is_empty());
@@ -955,7 +955,7 @@ fn a_refused_claim_is_undone_turned_off_and_told_to_hive() {
     assert!(!events_of(&filed.events, EventKind::HiveTold).is_empty(), "Hive places it");
     // Never tried again.
     let other = w.thread(Some(&project), "Something else");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);
     let ended = end(&mut w, &other);
     assert!(events_of(&ended.events, EventKind::ItemAutoDispatchOff).is_empty() && events_of(&ended.events, EventKind::ItemDispatched).is_empty());
@@ -1084,7 +1084,7 @@ fn what_hive_places_mid_turn_is_never_swept_by_anyone_elses_pass() {
     let (y, _) = member_files(&mut w, held_for(&outcome, "Y", &workhorse));
     assert!(claimer(&w, &y).is_some(), "Y started earlier");
     let other = w.thread(Some(&project), "Something else");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);
     let hive = hive_turn(&mut w, &project);
     let (x, _) = w.file(World::agent(&hive), held_for(&outcome, "X", &workhorse));
@@ -1141,7 +1141,7 @@ fn a_reservation_ends_with_hives_turn_and_never_blocks_its_next() {
     assert!(!started_in(&ended.events, &left), "held back beside the claimed gateway work");
     assert_eq!(placing(&w, &left), None, "its turn's end ends the reservation");
     // Hive's next turn runs; the gateway work closes: it starts.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Anything else?".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Anything else?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &hive);
     let closed = worker_closes(&mut w, &worker, &blocker, "Reworked.");
     dispatched_in(&closed, &left);
@@ -1519,7 +1519,7 @@ fn an_outcome_hive_resumes_mid_turn_reserves_its_parts_too() {
     let (nested, _) = member_files(&mut w, held_for(&part, "Pick the photos", &workhorse));
     let (deepest, _) = member_files(&mut w, held_for(&deeper, "Frame the cover", &workhorse));
     let other = w.thread(Some(&project), "Something else");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);
     let hive = hive_turn(&mut w, &project);
     let resumed = w.ok(World::agent(&hive), Command::OutcomeResume(OnOutcome { outcome: outcome.clone() }));
@@ -1550,7 +1550,7 @@ fn an_item_hive_moves_mid_turn_is_its_to_place() {
     let (moved, _) = member_files(&mut w, held_for(&parked, "Draft the notes", &workhorse));
     assert_eq!(claimer(&w, &moved), None, "parked");
     let other = w.thread(Some(&project), "Something else");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);
     let hive = hive_turn(&mut w, &project);
     let applied = w.ok(World::agent(&hive), Command::ItemMove(ItemMove { item: moved.clone(), outcome: Some(outcome.clone()), project: None, rank: None }));

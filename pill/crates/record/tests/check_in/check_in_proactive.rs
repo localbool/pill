@@ -612,7 +612,7 @@ fn an_active_project_carries_a_horizon_check_every_four_hours_kept_on_retry() {
 // ------------------------------------------------------- member discussions
 
 fn send(w: &mut World, thread: &ThreadId, text: &str) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 /// Discussions a member wrote in (a message, a steer) since the last
@@ -639,7 +639,7 @@ fn the_digest_names_discussions_a_member_wrote_in_since_the_last_check_in() {
     }
     assert_eq!(thread_row(&w, &topics[6]).state, ThreadState::Running, "the premise: it runs, so a steer reaches it");
     w.pass(SECOND);
-    w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: topics[6].clone(), text: "the bigger one".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: topics[6].clone(), text: "the bigger one".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(thread_row(&w, &topics[6]).last_member_at, Some(w.now));
     end(&mut w, &topics[6], HowEnded::Completed);
     // Topic 1 again: newest now.
@@ -785,7 +785,7 @@ fn a_member_turn_under_way_is_named_once_it_ends() {
     // An agent's turn after it takes the thread's turn: the member's still counts.
     let hive = w.hive(&launch);
     w.now = START + 27 * MINUTE;
-    w.ok(World::agent(&hive), Command::ThreadSend(ThreadText { thread: topic.clone(), text: "Here is the plan".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&hive), Command::ThreadSend(ThreadText { thread: topic.clone(), text: "Here is the plan".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &topic);
     end(&mut w, &topic, HowEnded::Completed);
     assert!(!matches!(thread_row(&w, &topic).turn_by, Some(Actor::Member { .. })), "the premise: an agent's turn last");
@@ -810,7 +810,7 @@ fn lead_waiting(w: &mut World, project: &ProjectId, title: &str) -> (ThreadId, T
     let helper = helper_of(w, &lead, project, &format!("{title}'s helper"));
     send(w, &lead, "Ship the four items");
     drain(w, project);
-    w.ok(World::agent(&lead), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Take the first".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&lead), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Take the first".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(w, &helper);
     assert_eq!(thread_row(w, &helper).state, ThreadState::Running, "the premise: its helper runs");
     assert_ne!(thread_row(w, &lead).state, ThreadState::Running, "the premise: its own turn is over");

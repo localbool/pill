@@ -17,7 +17,7 @@ fn row(w: &World, id: &ThreadId) -> Thread {
 }
 
 fn sends(w: &mut World, by: Actor, thread: &ThreadId, text: &str) {
-    w.ok(by, Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(by, Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 /// The turn the hub asks for: `person_waiting` as the runner says it.

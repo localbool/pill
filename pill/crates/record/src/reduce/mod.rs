@@ -40,6 +40,7 @@ mod sidebar_page;
 pub(crate) mod vault;
 pub(crate) mod decision;
 pub(crate) mod assistant_note;
+mod composer_draft;
 mod memory;
 mod native_ask_blocks;
 pub(crate) mod page;
@@ -53,6 +54,7 @@ mod project;
 pub(crate) mod routine;
 pub(crate) mod rule;
 mod skills_mcp;
+pub(crate) mod snippet;
 pub(crate) mod reach;
 pub(crate) mod remote;
 pub(crate) mod registry;
@@ -388,7 +390,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::RuleUsed(a) => rule::used(ctx, a),
 
         C::ThreadCreate(a) => run::thread_create(ctx, a),
-        C::ThreadSend(a) => run::thread_send(ctx, a),
+        C::ThreadSend(a) => run::thread_send(ctx, a).and_then(|out| composer_draft::sent(ctx, a.draft.as_ref(), out)),
         C::ThreadRename(a) => run::thread_rename(ctx, a),
         C::ThreadLink(a) => run::thread_link(ctx, a),
         C::ThreadMove(a) => run::thread_move(ctx, a),
@@ -407,8 +409,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::ThreadUnarchive(a) => run::thread_unarchive(ctx, a),
         C::ThreadsSettleIdle(a) => auto_settle::settle_idle(ctx, a),
         C::ThreadRemove(a) => run::thread_remove(ctx, a),
-        C::ThreadSteer(a) => run::thread_steer(ctx, a),
-        C::ThreadSendAttached(a) => attach::send_attached(ctx, a),
+        C::ThreadSteer(a) => run::thread_steer(ctx, a).and_then(|out| composer_draft::sent(ctx, a.draft.as_ref(), out)),
+        C::ThreadSendAttached(a) => attach::send_attached(ctx, a).and_then(|out| composer_draft::sent(ctx, a.draft.as_ref(), out)),
         C::JobStart(a) => job::start(ctx, a),
         C::JobStop(a) => job::stop(ctx, a),
         C::HubJobState(a) => job::state(ctx, a),
@@ -774,6 +776,11 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::DecisionRetract(a) => decision::retract(ctx, a),
         C::AssistantNoteWrite(a) => assistant_note::write(ctx, a),
         C::AssistantNoteResolve(a) => assistant_note::resolve(ctx, a),
+        C::SnippetSave(a) => snippet::save(ctx, a),
+        C::SnippetRemove(a) => snippet::remove(ctx, a),
+        C::ComposerDraftPut(a) => composer_draft::put(ctx, a),
+        C::ComposerDraftClear(a) => composer_draft::clear(ctx, a),
+        C::ComposerDraftTransfer(a) => composer_draft::transfer(ctx, a),
         C::PageCreate(a) => page::create(ctx, a),
         C::PageAddVersion(a) => page::add_version(ctx, a),
         C::PageSignOff(a) => page::sign_off(ctx, a),

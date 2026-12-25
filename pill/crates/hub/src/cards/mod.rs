@@ -613,7 +613,7 @@ where
 /// Always queued for a turn of its own, never steered into one that runs:
 /// what a card's viewer sent never goes into a turn on the member's word.
 async fn tell_thread(way: &WayIn, thread: &ThreadId, text: String) -> Result<(), pill_proto::Rejected> {
-    let say = pill_proto::command::ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None };
+    let say = pill_proto::command::ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None, draft: None };
     way.record.hub(format!("card-tell:{}", way.fresh_ulid()), pill_proto::Command::ThreadSend(say)).await.map(|_| ())
 }
 

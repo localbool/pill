@@ -244,7 +244,7 @@ fn the_members_turn_in_the_routines_thread_never_counts_against_it() {
     turn_over(&mut w, &at, HowEnded::Failed);
     assert_eq!(routine(&w, &id).failures, 1);
     // The member writes in it: his turn is no run's.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: at.clone(), text: "What happened?".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: at.clone(), text: "What happened?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let row = its_turn(&mut w, &at);
     assert!(matches!(row.turn_by, Some(Actor::Member { .. })), "{:?}", row.turn_by);
     assert_eq!(row.turn_routine_run, None, "a member's turn is no routine run's");
@@ -253,7 +253,7 @@ fn the_members_turn_in_the_routines_thread_never_counts_against_it() {
     let row = its_turn_if_waiting(&mut w, &at);
     assert!(row.is_none_or(|r| r.turn_routine_run.is_none()));
     // And his completed one recovers nothing of the routine's.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: at.clone(), text: "Try again.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: at.clone(), text: "Try again.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     its_turn(&mut w, &at);
     turn_over(&mut w, &at, HowEnded::Completed);
     assert_eq!(routine(&w, &id).failures, 1);

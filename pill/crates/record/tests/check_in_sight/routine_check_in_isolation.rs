@@ -391,7 +391,7 @@ fn a_routines_word_on_an_item_keeps_its_scope_with_no_room() {
 
     // A routine's message to the old item's archived worker keeps that
     // item's scope too.
-    w.ok(World::agent(&sweeper), Command::ThreadSend(ThreadText { thread: archived.clone(), text: "One more thing on the old one".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&sweeper), Command::ThreadSend(ThreadText { thread: archived.clone(), text: "One more thing on the old one".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let fresh = item_worker(&w, &pill.project, &old).expect("a worker of the old item's own opened for it");
     assert_ne!(fresh.id, archived);
     assert!(fresh.queued.iter().any(|m| m.text.contains("One more thing on the old one") && m.from_routine.as_ref() == Some(&routine)), "{:?}", fresh.queued);
@@ -450,7 +450,7 @@ fn a_routines_direct_message_still_marks_its_turn_and_what_it_starts() {
     let pill = launch(&mut w, "Pill");
     let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
     let worker = w.thread_in(&pill.project, &pill.workhorse, "Worker");
-    w.ok(World::agent(&sweeper), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Merge it".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&sweeper), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Merge it".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let row = thread_row(&w, &worker);
     assert!(row.queued.iter().any(|m| m.from_routine.as_ref() == Some(&routine)), "{:?}", row.queued);
     let running = start(&mut w, &worker);
@@ -985,7 +985,7 @@ fn a_freed_slot_marks_the_project_past_a_rerouted_only_check_in() {
     end(&mut w, &prior);
     assert_eq!(thread_row(&w, &prior).state, ThreadState::Archived, "the premise: its turn done, the last check-in is archived");
 
-    let report = ThreadText { thread: prior.clone(), text: "Notes drafted.".into(), mentions: Vec::new(), execution_target: None };
+    let report = ThreadText { thread: prior.clone(), text: "Notes drafted.".into(), mentions: Vec::new(), execution_target: None, draft: None };
     let sent = w.ok(World::agent(&reporter), Command::ThreadSend(report));
     let queued = events_of(&sent.events, EventKind::ThreadMessageQueued);
     assert_eq!(queued.len(), 1, "{:?}", sent.events);
@@ -1023,7 +1023,7 @@ fn a_hive_turns_unplaced_item_marks_the_project_past_a_routines_only_check_in() 
     let (routine, check_in) = a_routines_only_check_in(&mut w, &pill);
     assert!(!project_row(&w, &pill.project).dispatch_pending, "the premise: nothing pending");
 
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "File the shoot.".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "File the shoot.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let row = start(&mut w, &hive);
     assert!(row.turn_routine.is_none(), "the premise: Hive's turn is no routine's");
     w.file(World::agent(&hive), held_for(&pill.outcome, "Shoot the photos", &pill.workhorse));

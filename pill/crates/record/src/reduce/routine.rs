@@ -6042,7 +6042,7 @@ fn dispatch(ctx: &mut Ctx, row: &Routine, run: Option<&RunId>, test: bool, given
             }
         }
     };
-    let send = ThreadText { thread: thread.clone(), text: message, mentions: Vec::new(), execution_target: None };
+    let send = ThreadText { thread: thread.clone(), text: message, mentions: Vec::new(), execution_target: None, draft: None };
     if !matches!(super::run(ctx, &Command::ThreadSend(send))?, Output::Done) {
         let named: Thread = ctx.need(thread.as_str())?;
         return Ok(Dispatched::said(format!("A test run: it would have said in {}: {}", thread_title(&named), gist(text))));

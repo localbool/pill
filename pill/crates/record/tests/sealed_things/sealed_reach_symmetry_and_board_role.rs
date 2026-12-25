@@ -616,7 +616,7 @@ fn a_straddler_names_no_role_for_a_helper_not_even_its_own_projects() {
 }
 
 fn say(thread: &ThreadId, text: &str, mentions: Vec<TurnMention>) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions, execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions, execution_target: None, draft: None })
 }
 
 fn role_tag(role: &RoleId) -> TurnMention {

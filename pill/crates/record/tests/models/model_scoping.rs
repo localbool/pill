@@ -568,11 +568,11 @@ fn target(harness: Option<&str>, model: Option<&str>, effort: Option<&str>) -> E
 }
 
 fn send_to(thread: &ThreadId, text: &str, to: Option<ExecutionTarget>) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: to })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: to, draft: None })
 }
 
 fn steer_to(thread: &ThreadId, text: &str, to: Option<ExecutionTarget>) -> Command {
-    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: to })
+    Command::ThreadSteer(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: to, draft: None })
 }
 
 fn want(w: &mut World, thread: &ThreadId) -> Applied {
@@ -727,6 +727,7 @@ fn attached_to(thread: &ThreadId, text: &str, steer: bool, to: Option<ExecutionT
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: to,
+        draft: None,
     })
 }
 

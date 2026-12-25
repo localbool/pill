@@ -575,7 +575,7 @@ pub(crate) fn send_attached(ctx: &mut Ctx, a: &SendAttached) -> R<Output> {
     // rendered one (the same test `render_with` makes): words alone, even
     // ones that spell out a block, are stamped plain.
     let structured = !a.notes.is_empty() || !refs.is_empty() || !a.events.is_empty() || !attached.is_empty() || !files.is_empty();
-    let message = ThreadText { thread: a.thread.clone(), text, mentions: a.mentions.clone(), execution_target: a.execution_target.clone() };
+    let message = ThreadText { thread: a.thread.clone(), text, mentions: a.mentions.clone(), execution_target: a.execution_target.clone(), draft: None };
     if a.steer {
         super::run::thread_steer_carrying(ctx, &message, stored, structured)
     } else {

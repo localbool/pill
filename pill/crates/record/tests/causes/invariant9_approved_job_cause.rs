@@ -160,7 +160,7 @@ fn wants(thread: &ThreadId, person_waiting: bool) -> Command {
 
 /// The member writes to `thread`.
 fn says(w: &mut World, thread: &ThreadId, text: &str) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 /// A thread on a turn that took the member's own message.

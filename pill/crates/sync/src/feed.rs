@@ -31,7 +31,7 @@ use tokio_tungstenite::WebSocketStream;
 use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
 use crate::conn::{BoardSub, Conn, Counts, Cursor, Entry, Kind, Limits};
 use crate::mirror::{
-    change_json, collection_of, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
+    change_json, collection_of, given_to, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
     ThreadsPageFilters, Tier, WorkingSet, WORKING_SET_NOTICES_MOST,
 };
 use crate::needs::{Needs, Read, Since};
@@ -1123,14 +1123,14 @@ async fn copy_reaches(inner: &Inner, rev: Revision, within: Duration) -> bool {
 
 /// Changes as they are sent, in JSON.
 #[cfg(test)]
-pub(crate) fn as_json_for_tests(changes: Vec<Change>) -> Vec<String> {
-    as_json_cut(changes, false).iter().map(|json| json.to_string()).collect()
+pub(crate) fn as_json_for_tests(changes: Vec<Change>, member: &MemberId) -> Vec<String> {
+    as_json_cut(changes, false, member).iter().map(|json| json.to_string()).collect()
 }
 
-/// Changes read from the record as they are sent, in JSON; with `slim`,
-/// thread rows cut to what a list draws.
-fn as_json_cut(changes: Vec<Change>, slim: bool) -> Vec<Arc<str>> {
-    changes.into_iter().filter_map(|change| change_json(change, slim)).collect()
+/// Changes read from the record as they are sent to `member`'s screens, in
+/// JSON; with `slim`, thread rows cut to what a list draws.
+fn as_json_cut(changes: Vec<Change>, slim: bool, member: &MemberId) -> Vec<Arc<str>> {
+    changes.into_iter().filter(|change| given_to(&change.row_ref(), member)).filter_map(|change| change_json(change, slim)).collect()
 }
 
 /// What changed in `collections` after what the client has of each, read
@@ -1316,7 +1316,7 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
                     if ws.is_some() {
                         raw_record[n] = Some((rev, changes));
                     } else {
-                        from_record[n] = Some((rev, as_json_cut(changes, slim && collection == SyncCollection::Threads)));
+                        from_record[n] = Some((rev, as_json_cut(changes, slim && collection == SyncCollection::Threads, &conn.member)));
                     }
                 }
                 _ => plan[n] = Tier::Whole,
@@ -1378,18 +1378,18 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
             let cut_rows = slim && collection == SyncCollection::Threads;
             let changes = match (plan[n], from_record[n].take(), raw_record[n].take(), &working) {
                 (Tier::Memory, _, _, None) if mirror.knows_since(n, since) && !mirror.too_changed(n, since, config.whole_over) => {
-                    Some(mirror.delta(n, since, slim))
+                    Some(mirror.delta(n, &conn.member, since, slim))
                 }
                 (Tier::Memory, _, _, Some(working)) if mirror.knows_since(n, since) && !mirror.too_changed(n, since, config.whole_over) => {
-                    Some(ws_delta(&mirror, working, n, since, since, slim))
+                    Some(ws_delta(&mirror, &conn.member, working, n, since, since, slim))
                 }
                 (Tier::Store, Some((rev, mut changes)), _, _) if mirror.knows_since(n, rev) => {
-                    changes.extend(mirror.delta(n, rev, slim));
+                    changes.extend(mirror.delta(n, &conn.member, rev, slim));
                     Some(changes)
                 }
                 (Tier::Store, _, Some((rev, changes)), Some(working)) if mirror.knows_since(n, rev) => {
-                    let mut changes = ws_record(&mirror, working, n, since, changes, cut_rows);
-                    changes.extend(ws_delta(&mirror, working, n, since, rev, slim));
+                    let mut changes = ws_record(&mirror, &conn.member, working, n, since, changes, cut_rows);
+                    changes.extend(ws_delta(&mirror, &conn.member, working, n, since, rev, slim));
                     Some(changes)
                 }
                 _ => None,
@@ -1410,7 +1410,10 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
             let split = parts.is_some() && collection != SyncCollection::Core;
             // A working set cuts the thread index and open; core goes whole.
             let ws_cut = ws_cut_key.as_ref().filter(|_| collection != SyncCollection::Core);
-            let key = |cut: Cut| SnapKey { n, slim: slim && split, chunk, cut };
+            // What the member's own screens alone are given is in open: with
+            // any, theirs are sent a snapshot no other member's is.
+            let own = (collection == SyncCollection::Open && mirror.keeps_for(&conn.member)).then(|| conn.member.clone());
+            let key = |cut: Cut| SnapKey { n, slim: slim && split, chunk, cut, member: own.clone() };
             let keys = match (ws_cut, split) {
                 (Some(cut), true) => vec![key(Cut::WsFirst(cut.clone())), key(Cut::WsRest(cut.clone()))],
                 (Some(cut), false) => vec![key(Cut::WsAll(cut.clone()))],
@@ -1448,9 +1451,9 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
                             _ => 1,
                         })
                     };
-                    mirror.whole_pick(n, slim, 2, &pick)
+                    mirror.whole_pick(n, &conn.member, slim, 2, &pick)
                 } else {
-                    mirror.whole_pick(n, false, 1, &|_: &RowRef, fact: Option<&Fact>| working.holds(fact).then_some(0))
+                    mirror.whole_pick(n, &conn.member, false, 1, &|_: &RowRef, fact: Option<&Fact>| working.holds(fact).then_some(0))
                 }
             } else if split {
                 let first_threads = first_threads.get_or_insert_with(|| mirror.first_threads(on_screen.as_ref()));
@@ -1459,9 +1462,9 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
                     Fact::Thread(thread) | Fact::Seen(_, thread) => first_threads.contains(thread),
                     _ => false,
                 };
-                mirror.whole_split(n, slim, &first).into()
+                mirror.whole_split(n, &conn.member, slim, &first).into()
             } else {
-                vec![mirror.whole(n)]
+                vec![mirror.whole(n, &conn.member)]
             };
             for (k, (key, stamp, made)) in made.into_iter().enumerate() {
                 let reset = (k == 0).then_some(collection);
@@ -1613,14 +1616,15 @@ impl Lot {
 /// made after `since` or had ended by it ([`Mirror::job_ended_after`]). A row the client could hold at `since` is
 /// always sent as it is now, so none it holds goes stale (a job ended by
 /// then, in a thread not held, is read again as its thread is opened);
-/// every marker of a row that left is sent.
-fn ws_delta(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, after: Revision, slim: bool) -> Vec<Arc<str>> {
+/// every marker of a row that left is sent. Of what one member's screens
+/// alone are given, `member`'s only ([`given_to`]).
+fn ws_delta(mirror: &Mirror, member: &MemberId, working: &WorkingSet, n: usize, since: Revision, after: Revision, slim: bool) -> Vec<Arc<str>> {
     if n == index(SyncCollection::Threads) {
         let keep = |_: &RowRef, fact: Option<&Fact>| match fact {
             Some(Fact::Thread(thread) | Fact::Seen(_, thread)) => !mirror.thread_made_after(thread, since) || working.threads.contains(thread),
             _ => true,
         };
-        mirror.delta_keep(n, after, slim, &keep)
+        mirror.delta_keep(n, member, after, slim, &keep)
     } else if n == index(SyncCollection::Open) {
         let many_notices = mirror.notices_made_after(since) > WORKING_SET_NOTICES_MOST;
         let keep = |_: &RowRef, fact: Option<&Fact>| match fact {
@@ -1635,15 +1639,15 @@ fn ws_delta(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, af
             Some(Fact::Job(job)) => working.jobs.contains(job) || mirror.job_ended_after(job, since),
             _ => true,
         };
-        mirror.delta_keep(n, after, slim, &keep)
+        mirror.delta_keep(n, member, after, slim, &keep)
     } else {
-        mirror.delta(n, after, slim)
+        mirror.delta(n, member, after, slim)
     }
 }
 
 /// The record's changes for collection `n` after `since`, as [`ws_delta`]
 /// keeps them, in JSON; with `slim`, thread rows cut.
-fn ws_record(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, changes: Vec<Change>, slim: bool) -> Vec<Arc<str>> {
+fn ws_record(mirror: &Mirror, member: &MemberId, working: &WorkingSet, n: usize, since: Revision, changes: Vec<Change>, slim: bool) -> Vec<Arc<str>> {
     let many_notices = n == index(SyncCollection::Open) && mirror.notices_made_after(since) > WORKING_SET_NOTICES_MOST;
     let keeps = |change: &Change| match change {
         Change::Put { row: AnyRow::Thread(thread) } => thread.created_rev <= since || working.threads.contains(&thread.id),
@@ -1658,7 +1662,7 @@ fn ws_record(mirror: &Mirror, working: &WorkingSet, n: usize, since: Revision, c
         Change::Put { row: AnyRow::Job(job) } => working.jobs.contains(&job.id) || mirror.job_ended_after(&job.id, since),
         _ => true,
     };
-    changes.into_iter().filter(keeps).filter_map(|change| change_json(change, slim)).collect()
+    changes.into_iter().filter(|change| given_to(&change.row_ref(), member)).filter(keeps).filter_map(|change| change_json(change, slim)).collect()
 }
 
 /// Sends each new health row to every client, at most once a second.

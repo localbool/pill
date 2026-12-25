@@ -21,7 +21,7 @@ fn command(name: &str, args: serde_json::Value) -> Command {
 }
 
 fn send(thread: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn wants(thread: &ThreadId) -> Command {
@@ -1164,7 +1164,7 @@ fn wait_all_answers_carry_his_word_only_when_every_helper_does() {
     let three = helper_of(&mut w, &lead, "Three");
     let four = helper_of(&mut w, &lead, "Four");
     ended(&mut w, &lead);
-    w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: three.clone(), text: "Do it your own way".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSteer(ThreadText { thread: three.clone(), text: "Do it your own way".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(row(&w, &three).directed_by.map(|a| a.depth), Some(0), "the premise: his own word to the helper");
     ended(&mut w, &three);
     assert!(row(&w, &lead).helper_answers_pending_directed.is_empty(), "it carried none up");
@@ -1630,7 +1630,7 @@ fn the_members_steer_into_a_routines_turn_leaves_it_no_word() {
     assert_eq!(running.turn_routine, Some(routine.clone()), "the premise: the routine's run's turn");
     assert_eq!(running.directed_by, None, "the premise: no word of his");
 
-    w.ok(member, Command::ThreadSteer(ThreadText { thread: talk.clone(), text: "Also set the time zone to Paris".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(member, Command::ThreadSteer(ThreadText { thread: talk.clone(), text: "Also set the time zone to Paris".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let after = row(&w, &talk);
     assert_eq!(after.turn_routine, Some(routine), "still the routine's run's turn");
     assert_eq!(after.directed_by, None, "his steer into a routine's turn keeps no word for it");

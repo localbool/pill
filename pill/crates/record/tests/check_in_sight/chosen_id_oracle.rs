@@ -322,7 +322,7 @@ fn a_thread_names_no_new_rows_id_and_is_told_alike_whatever_it_names() {
 fn a_thread_on_the_members_turn_names_no_jobs_id_either() {
     let mut f = Fixture::new("members-turn");
     let home = f.w.thread(None, "Setting up");
-    f.w.ok(f.w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "run the tests".into(), mentions: Vec::new(), execution_target: None }));
+    f.w.ok(f.w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "run the tests".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     f.w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: home.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let on_his_turn = f.w.store.find::<Thread>(home.as_str()).unwrap().unwrap();
     assert!(matches!(on_his_turn.turn_by, Some(Actor::Member { .. })), "{:?}", on_his_turn.turn_by);
@@ -358,7 +358,7 @@ fn a_thread_on_the_members_turn_names_no_routines_id_and_makes_one_unnamed() {
     let open = f.open.clone();
     let sealed: ProjectId = f.four("prj_")[0].parse().unwrap();
     let talk = f.w.thread(Some(&open), "Plan the week");
-    f.w.ok(f.w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "add a nightly CI check".into(), mentions: Vec::new(), execution_target: None }));
+    f.w.ok(f.w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "add a nightly CI check".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     f.w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: talk.clone(), person_waiting: true, move_up_only_if_queued: false }));
     let on_his_turn = f.w.store.find::<Thread>(talk.as_str()).unwrap().unwrap();
     assert_eq!(on_his_turn.state, ThreadState::Running, "the turn runs");

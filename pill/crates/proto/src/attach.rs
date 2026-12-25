@@ -704,6 +704,14 @@ pub struct SendAttached {
     /// When steering a running turn, only the running harness is allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_target: Option<crate::rows::ExecutionTarget>,
+    /// The draft this message was written in, on a member's composer.
+    ///
+    /// Let go in the same write, unless it was changed since. A member's
+    /// screens' alone: left out, no draft is touched, and one from anyone
+    /// else is dropped by the hub and ignored by the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub draft: Option<crate::composer::ClearComposerDraft>,
 }
 
 fn too_long(what: &str, text: &str, most: usize) -> Result<(), String> {
@@ -1709,7 +1717,7 @@ mod tests {
     }
 
     fn send(notes: Vec<Note>) -> SendAttached {
-        SendAttached { thread: ThreadId::parse("thr_01JD0000000000000000000001").unwrap(), text: String::new(), notes, refs: vec![], events: vec![], steer: false, mentions: vec![], attachments: vec![], files: vec![], stored: vec![], promoted_files: Vec::new(), execution_target: None }
+        SendAttached { thread: ThreadId::parse("thr_01JD0000000000000000000001").unwrap(), text: String::new(), notes, refs: vec![], events: vec![], steer: false, mentions: vec![], attachments: vec![], files: vec![], stored: vec![], promoted_files: Vec::new(), execution_target: None, draft: None }
     }
 
     #[test]
@@ -1976,7 +1984,7 @@ mod tests {
         assert_eq!(code_spans("`a` b ``c``"), vec![(0, 3), (6, 11)]);
         assert_eq!(code_spans("```\nx\n```\ny"), vec![(0, 9)]);
         // Counted the same way: a message of only quoted chips names nothing.
-        let send = SendAttached { thread: ThreadId::parse("thr_01JD0000000000000000000001").unwrap(), text: format!("`{chip}`"), notes: vec![], refs: vec![], events: vec![], steer: false, mentions: vec![], attachments: vec![], files: vec![], stored: vec![], promoted_files: Vec::new(), execution_target: None };
+        let send = SendAttached { thread: ThreadId::parse("thr_01JD0000000000000000000001").unwrap(), text: format!("`{chip}`"), notes: vec![], refs: vec![], events: vec![], steer: false, mentions: vec![], attachments: vec![], files: vec![], stored: vec![], promoted_files: Vec::new(), execution_target: None, draft: None };
         assert!(send.wanted().attachments.is_empty());
     }
 

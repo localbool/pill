@@ -112,7 +112,7 @@ fn only_the_member_picks_a_faster_speed() {
     assert!(matches!(w.refused(agent.clone(), handoff(&thread, None, Some("ultrafast"))), Rejected::MembersOnly { .. }));
     assert_eq!(row(&w, &thread).speed, None);
     let faster = ExecutionTarget { speed: Some("fast".into()), ..ExecutionTarget::default() };
-    let send = |target: ExecutionTarget| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: Some(target) });
+    let send = |target: ExecutionTarget| Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: Some(target), draft: None });
     assert!(matches!(w.refused(agent.clone(), send(faster.clone())), Rejected::MembersOnly { .. }));
     // `standard` is anyone's.
     w.ok(agent.clone(), Command::ThreadCreate(on("gpt-6-sol", Some("standard"))));
@@ -404,7 +404,7 @@ fn a_speed_its_harness_cannot_send_is_refused_as_it_is_written() {
     // One queued for another harness.
     let thread: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(in_harness("gpt-6-sol", "codex", Some("fast")))));
     let target = ExecutionTarget { harness: Some("opencode".into()), speed: Some("fast".into()), ..ExecutionTarget::default() };
-    refused(&mut w, Command::ThreadSend(ThreadText { thread, text: "Go on".into(), mentions: Vec::new(), execution_target: Some(target) }), "runs no speed `fast`: it runs standard");
+    refused(&mut w, Command::ThreadSend(ThreadText { thread, text: "Go on".into(), mentions: Vec::new(), execution_target: Some(target), draft: None }), "runs no speed `fast`: it runs standard");
     // The default model and the Assistant's.
     let ultra = || SetDefaultModel { model: "claude-opus-5-5".into(), harness: Some("claude-code".into()), effort: None, speed: Some("ultrafast".into()) };
     refused(&mut w, Command::WorkspaceSetDefaultModel(ultra()), "runs no speed `ultrafast`");
@@ -762,7 +762,7 @@ fn a_yes_to_an_asked_project_leaves_out_a_speed_its_harness_cannot_send() {
     let member = old.w.member();
     let asker: ThreadId = made(&old.w.ok(member.clone(), Command::ThreadCreate(in_harness("claude-opus-5-5", "claude-code", None))));
     // On the member's own word: a thread names a team's models no other way.
-    old.w.ok(member.clone(), Command::ThreadSend(ThreadText { thread: asker.clone(), text: "Make the projects".into(), mentions: Vec::new(), execution_target: None }));
+    old.w.ok(member.clone(), Command::ThreadSend(ThreadText { thread: asker.clone(), text: "Make the projects".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     old.w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: asker.clone(), person_waiting: true, move_up_only_if_queued: false }));
     assert_eq!(row(&old.w, &asker).state, ThreadState::Running, "the premise: his turn runs");
     for (name, harness, runs) in [("Kept", Some("codex"), Some("fast")), ("Named", Some("opencode"), None), ("Picked", None, None)] {

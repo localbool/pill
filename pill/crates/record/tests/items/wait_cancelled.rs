@@ -18,7 +18,7 @@ fn row(w: &World, id: &ThreadId) -> Thread {
 }
 
 fn says(w: &mut World, thread: &ThreadId, text: &str) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 fn wants(w: &mut World, thread: &ThreadId) -> Output {

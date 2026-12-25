@@ -42,11 +42,11 @@ fn queued(w: &World, thread: &ThreadId) -> Vec<QueuedMessage> {
 }
 
 fn says(to: &ThreadId, text: &str) -> Command {
-    Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None })
+    Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None })
 }
 
 fn says_with(to: &ThreadId, text: &str, mentions: Vec<TurnMention>, execution_target: Option<ExecutionTarget>) -> Command {
-    Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions, execution_target })
+    Command::ThreadSend(ThreadText { thread: to.clone(), text: text.into(), mentions, execution_target, draft: None })
 }
 
 fn carrying(to: &ThreadId, text: &str, refs: Vec<Reference>) -> Command {
@@ -63,6 +63,7 @@ fn carrying(to: &ThreadId, text: &str, refs: Vec<Reference>) -> Command {
         stored: Vec::new(),
         promoted_files: Vec::new(),
         execution_target: None,
+        draft: None,
     })
 }
 

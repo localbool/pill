@@ -5295,7 +5295,7 @@ impl Runner {
             let message = self.in_flight.get(&thread).map(|flight| flight.message.id.clone());
             self.stale_work.mark_steered(&thread, depth, message.as_deref(), now);
         }
-        let say = pill_proto::command::ThreadText { thread: thread.clone(), text: notice.clone(), mentions: Vec::new(), execution_target: None };
+        let say = pill_proto::command::ThreadText { thread: thread.clone(), text: notice.clone(), mentions: Vec::new(), execution_target: None, draft: None };
         let (id, command) = if steer { (reaction_id("steer", source, &thread), Command::ThreadSteer(say)) } else { (reaction_id("wake", source, &thread), Command::ThreadSend(say)) };
         match self.record.hub(id, command).await {
             Ok(applied) => {
@@ -5397,7 +5397,7 @@ impl Runner {
                 self.stale_work.restore_pending(&thread, list);
                 continue;
             };
-            let say = pill_proto::command::ThreadText { thread: thread.clone(), text: wake.text.clone(), mentions: Vec::new(), execution_target: None };
+            let say = pill_proto::command::ThreadText { thread: thread.clone(), text: wake.text.clone(), mentions: Vec::new(), execution_target: None, draft: None };
             let id = format!("turn-end-stale-wake:{thread}:{rev}");
             match self.record.hub(id, Command::ThreadSend(say)).await {
                 Ok(applied) => {

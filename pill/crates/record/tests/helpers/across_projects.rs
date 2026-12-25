@@ -57,6 +57,7 @@ fn a_thread_asks_a_thread_of_another_project_and_both_projects_see_it() {
             text: "The page is ready for the post.".into(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
     let event = events_of(&sent.events, EventKind::ThreadMessageQueued)[0];
@@ -69,6 +70,7 @@ fn a_thread_asks_a_thread_of_another_project_and_both_projects_see_it() {
             text: "Have a look.".into(),
             mentions: Vec::new(),
             execution_target: None,
+            draft: None,
         }),
     );
     let event = events_of(&within.events, EventKind::ThreadMessageQueued)[0];

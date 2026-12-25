@@ -663,7 +663,7 @@ fn stalled_claims_go_oldest_idle_first_from_their_claim() {
 fn an_item_hive_is_placing_mid_turn_is_not_offered_as_ready() {
     let mut w = World::new();
     let (project, hive, outcome, workhorse) = launch(&mut w);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: hive.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started, "{:?}", started.output);
     let (item, _) = w.file(World::agent(&hive), held_for(&outcome, "Placed by Hive", &workhorse));
@@ -1798,7 +1798,7 @@ fn a_roles_actionable_count_matches_the_placeable_ready_items() {
 
     // A Hive thread placing one mid-turn: counted ready in its room, not
     // placeable, and not offered.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Place the work".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: hive.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let (placing, _) = w.file(World::agent(&hive), held_for(&outcome, "Being placed", &workhorse));
     assert_eq!(w.item(&placing).placing, Some(hive.clone()), "the premise");

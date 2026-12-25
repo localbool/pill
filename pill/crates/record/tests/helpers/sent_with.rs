@@ -15,7 +15,7 @@ fn row(w: &World, id: &ThreadId) -> Thread {
 
 /// Sends `text` to `thread` as the member, under the command id `id`, as a device does.
 fn send_as(w: &mut World, id: &str, thread: &ThreadId, text: &str) {
-    let command = Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None });
+    let command = Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None });
     w.store.apply(&Envelope::new(id, w.member(), command), w.now).unwrap_or_else(|refused| panic!("{refused}"));
 }
 

@@ -538,7 +538,7 @@ fn a_claim_in_two_limited_lanes_counts_in_both() {
 // ------------------------------------------------------- split outcomes
 
 fn used(w: &mut World, thread: &ThreadId) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Take this on".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Take this on".into(), mentions: Vec::new(), execution_target: None, draft: None }));
 }
 
 fn link(w: &mut World, thread: &ThreadId, outcome: &OutcomeId) {

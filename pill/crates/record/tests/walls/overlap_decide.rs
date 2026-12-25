@@ -811,7 +811,7 @@ impl Lab {
     fn hive_closes_mid_turn(&mut self, dep: &ItemId) -> Applied {
         let hive = self.hive.clone();
         let member = self.w.member();
-        self.w.ok(member, Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Close the review".into(), mentions: Vec::new(), execution_target: None }));
+        self.w.ok(member, Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Close the review".into(), mentions: Vec::new(), execution_target: None, draft: None }));
         self.run(&hive);
         let close = ItemClose { retention_sources: Default::default(), item: dep.clone(), proof: ProofOf::Manual { note: "reviewed".into() }, version: None, epoch: None, result: None, tags: Vec::new() };
         let closed = self.w.ok(self.hive(), Command::ItemClose(close));

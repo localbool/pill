@@ -2239,7 +2239,7 @@ fn agents_writing_to_each_other_stop_at_the_records_limits() {
     // Its own conversation is not held by that.
     w.ok(World::agent(&talk), send(None, None, &["Still here"]));
     // The member writes in the thread: it may name them again.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: assistant.clone(), text: "Keep going".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: assistant.clone(), text: "Keep going".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.ok(World::agent(&assistant), send(None, Some("Bot"), &["Hey after him"]));
     // An hour's worth from both threads stops too, plain replies or not.
     let mut sent_lately = plain + MOST_SENDS_SINCE_MEMBER as usize + 2;
@@ -3884,7 +3884,7 @@ fn a_line_message_never_overtakes_the_members_own_message_queued_in_the_app() {
     let home = workspace(&w).assistant_thread.unwrap();
     w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "me"), "Go", "c-1"))).unwrap();
     running(&mut w, &home);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let applied = w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "me"), "Then", "c-2"))).unwrap();
     assert!(!steered_in(&applied), "behind his own");
     let order: Vec<String> = thread(&w, &home).queued.iter().map(|m| m.text.clone()).collect();
@@ -3919,7 +3919,7 @@ fn steer_queued_for(w: &mut World, thread: &ThreadId, turn: &TurnId, message: &s
 fn line_messages_that_waited_for_a_turn_are_steered_into_it_once_it_runs() {
     let mut w = with_custom_chat();
     let home = workspace(&w).assistant_thread.unwrap();
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "me"), "one", "c-1"))).unwrap();
     w.hub(Command::HubChannelReceived(came("iMessage", at("phone", "+1 555 0100"), "two", "i-1"))).unwrap();
     let app = thread(&w, &home).queued.iter().find(|m| m.text == "From the app").unwrap().id.clone();
@@ -3984,7 +3984,7 @@ fn nothing_overtakes_what_its_sender_left_waiting_for_a_reason_of_its_own() {
         let go = thread(&w, &home).queued[0].id.clone();
         match which {
             "app" => {
-                w.ok(me.clone(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "first".into(), mentions: Vec::new(), execution_target: None }));
+                w.ok(me.clone(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "first".into(), mentions: Vec::new(), execution_target: None, draft: None }));
             }
             _ => {
                 // From another conversation of his on that line (a group),
@@ -4044,11 +4044,11 @@ fn nothing_is_steered_into_a_turn_that_tries_a_failed_message_again() {
 fn a_late_ask_for_a_turn_that_ended_steers_nothing_into_the_next() {
     let mut w = with_custom_chat();
     let home = workspace(&w).assistant_thread.unwrap();
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let app = thread(&w, &home).queued[0].id.clone();
     let first = turn_on(&mut w, &home, &app);
     w.hub(Command::HubTurnEnded(OnThread { thread: home.clone() })).unwrap();
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "Again from the app".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "Again from the app".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "me"), "one", "c-1"))).unwrap();
     let again = thread(&w, &home).queued.iter().find(|m| m.text == "Again from the app").unwrap().id.clone();
     let second = turn_on(&mut w, &home, &again);
@@ -4069,7 +4069,7 @@ fn a_late_ask_for_a_turn_that_ended_steers_nothing_into_the_next() {
 fn a_joined_burst_with_files_that_waited_is_steered_in_whole() {
     let mut w = with_custom_chat();
     let home = workspace(&w).assistant_thread.unwrap();
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: home.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let mut photo = came("Chat", at("user_id", "me"), "look", "p-1");
     photo.attachments = vec![picture("att_01ARZ3NDEKTSV4RRFFQ69G5FB4")];
     w.hub(Command::HubChannelReceived(photo)).unwrap();
@@ -4111,7 +4111,7 @@ fn a_contacts_answer_that_waited_on_the_owners_assistant_is_steered_in_and_leave
         w.hub(Command::HubQueuedSent(QueuedOne { thread: assistant.clone(), message: message.id })).unwrap();
     }
     // He writes in the app; her answer comes before that turn runs.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: assistant.clone(), text: "Any news?".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: assistant.clone(), text: "Any news?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "ana"), "Yes, after 7", "a-1"))).unwrap();
     let row = thread(&w, &assistant);
     let app = row.queued.iter().find(|m| m.text == "Any news?").unwrap().id.clone();
@@ -4597,7 +4597,7 @@ fn a_turn_answers_where_the_message_that_started_it_came_from() {
     let mut w = lines();
     let member_line = at("phone", "+1 555 0100");
     let assistant = workspace(&w).assistant_thread.unwrap();
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: assistant.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: assistant.clone(), text: "From the app".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     turn_running(&mut w, &assistant);
     assert_eq!(thread(&w, &assistant).turn_reply_on, None, "a turn from the app answers in the app");
     turn_ends(&mut w, &assistant);

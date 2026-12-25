@@ -1373,3 +1373,60 @@ async fn a_threads_jobs_are_read_on_demand_as_its_row_is() {
     assert!(most.contains(&job_id(1_299)) && !most.contains(&job_id(1_000)), "the newest");
     hub.stop();
 }
+
+/// Every draft not sent is in a working set (C13), its thread at rest and
+/// left out of it or a new one's: taken whole, as changes from the copy, and
+/// as changes from the record. One let go while away is told gone; and the
+/// composer's snippets (C12) come with core.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_working_set_holds_every_draft_whatever_its_thread() {
+    fn row(kind: RowKind, mut row: serde_json::Value) -> serde_json::Value {
+        row["__kind"] = json!(kind);
+        row["rev"] = json!(0);
+        row["created_rev"] = json!(0);
+        row
+    }
+    fn drafts(client: &Client) -> HashSet<String> {
+        client.rows[1].values().filter_map(|row| if let AnyRow::ComposerDraft(d) = row { Some(d.target.clone()) } else { None }).collect()
+    }
+    let world = small();
+    let member = world.member.clone();
+    let draft = |target: &str, words: &str| row(RowKind::ComposerDraft, json!({ "id": format!("{member}:{target}"), "member": member, "target": target, "words": words, "updated_at": 1, "client_updated_at": 1 }));
+    let mut left: Vec<String> = world.left.iter().map(ToString::to_string).collect();
+    left.sort();
+    world.synth.put_all(vec![
+        draft(&left[0], "In a thread left out"),
+        draft("new:home", "A new one"),
+        row(RowKind::Snippet, json!({ "id": SnippetId::from_ulid(ulid(1)), "title": "Weekly", "slug": "weekly", "body": "Report", "created_at": 1, "updated_at": 1, "updated_by": { "kind": "hub" } })),
+    ]);
+    for markers_kept in [quick().markers_kept, 1] {
+        let hub = SynthHub::start(world.synth.clone(), &world.member, Config { markers_kept, ..quick() }, None).await;
+        hub.level().await;
+        let mut client = Client::dial(hub.addr, ws_hello(Have::default(), Some(&world.on_screen))).await;
+        client.catch_up().await;
+        assert!(client.broken.is_empty(), "{:?}", client.broken);
+        assert!(!threads_held(&client).iter().any(|t| t.as_str() == left[0]), "the premise: its thread is not held");
+        assert_eq!(drafts(&client), HashSet::from([left[0].clone(), "new:home".to_owned()]));
+        assert_eq!(client.rows[0].values().filter(|r| r.kind() == RowKind::Snippet).count(), 1);
+        let (have, rows) = (client.have, client.rows.clone());
+        drop(client);
+
+        // Away: one goes, and one comes in another thread left out.
+        let going = RowRef::new(RowKind::ComposerDraft, format!("{member}:new:home"));
+        world.synth.gone(going);
+        world.synth.put(draft(&left[1], "Written while away"));
+        for k in 0..3 {
+            world.synth.gone(RowRef::new(RowKind::Wake, format!("wak_away_{markers_kept}_{k}")));
+        }
+        hub.level().await;
+        let mut back = Client::dial(hub.addr, ws_hello(have, Some(&world.on_screen))).await;
+        back.rows = rows;
+        back.catch_up().await;
+        assert!(back.broken.is_empty() && back.resets.is_empty(), "{:?} {:?}", back.broken, back.resets);
+        assert_eq!(drafts(&back), HashSet::from([left[0].clone(), left[1].clone()]), "markers kept: {markers_kept}");
+        hub.stop();
+        // As it was, for the next.
+        world.synth.gone(RowRef::new(RowKind::ComposerDraft, format!("{member}:{}", left[1])));
+        world.synth.put(draft("new:home", "A new one"));
+    }
+}

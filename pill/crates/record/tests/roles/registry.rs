@@ -1277,7 +1277,7 @@ fn who_may_register_a_thread_still_does_sealed_or_assistant() {
     w.ok(World::agent(&audit_hive), register(&secret_helper, "Ledger helper", "By its sealed project's Hive.", &[]));
 
     // The owner's assistant registers a helper it started.
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: mine.clone(), text: "look into the bill".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: mine.clone(), text: "look into the bill".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: mine.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     let wanted = HelperWanted { id: None, parent: mine.clone(), title: "Look it up".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
     let his_helper: ThreadId = made(&w.hub(Command::HubHelperWanted(wanted)).unwrap());

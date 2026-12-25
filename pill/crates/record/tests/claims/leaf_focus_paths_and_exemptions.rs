@@ -270,7 +270,7 @@ fn an_automatic_registration_drops_repo_root_mounts_and_keeps_leaf_files() {
     create.role = Some(w.project_role(&launch, ProjectRole::Workhorse));
     create.paths = paths.clone();
     let worker: ThreadId = made(&w.ok(World::agent(&hive), Command::ThreadCreate(create)));
-    w.ok(World::agent(&hive), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Restrict the gateway pick".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&hive), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Restrict the gateway pick".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     assert_eq!(reg(&w, &worker).focus_paths, ["/srv/repo/src/main.rs", "/srv/repo/crates/hub/src/runner.rs"], "only the leaf files");
     assert_eq!(thread_row(&w, &worker).paths.len(), paths.len(), "its task's paths themselves untouched");
 }
@@ -586,7 +586,7 @@ fn a_hub_summary_keeps_focus_paths_kept_from_before_as_they_are() {
     let (mut w, path) = file_world("summary-kept");
     let project = w.project("Spring launch");
     let talk = w.discussion(&project, "Launch talk");
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "Draft the launch post".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "Draft the launch post".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let kept = ["/Volumes/External/pill-videos", "crates/hub"];
     let raw = rusqlite::Connection::open(&path).unwrap();
     let json = serde_json::to_string(&kept).unwrap();
@@ -790,7 +790,7 @@ fn finish(w: &mut World, thread: &ThreadId) {
 
 /// The member writes to `thread`: a message waiting for a turn to take it.
 fn told(w: &mut World, thread: &ThreadId, text: &str) {
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let row = thread_row(w, thread);
     assert!(matches!(row.state, ThreadState::Warm | ThreadState::Asleep), "the premise: still between turns, not {:?}", row.state);
     assert!(row.queued.iter().any(|m| !m.id.starts_with(FAILED)), "the premise: a message waiting: {:?}", row.queued);
@@ -1076,7 +1076,7 @@ fn a_writing_helper_something_under_way_brings_back_holds_the_leads_claim() {
     let reading = helper_under(&mut w, &project, &writer, Some(&reviewer), "Its reading helper");
     let beside = probe(&mut w, &outcome, &workhorse, "Beside the lead's claim", touching(HUB_FILES));
     assert_eq!(conflict(&w, &project, &beside), None, "the premise: both idle, nothing written");
-    w.ok(World::agent(&writer), Command::ThreadSend(ThreadText { thread: reading.clone(), text: "Review the runner".into(), mentions: Vec::new(), execution_target: None }));
+    w.ok(World::agent(&writer), Command::ThreadSend(ThreadText { thread: reading.clone(), text: "Review the runner".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     let row = thread_row(&w, &writer);
     assert!(row.waits_on_helpers.contains(&reading), "the premise: it waits on its helper: {:?}", row.waits_on_helpers);
     assert!(matches!(row.state, ThreadState::Warm | ThreadState::Asleep) && row.queued.is_empty() && !row.holds_work, "the premise: otherwise idle");
