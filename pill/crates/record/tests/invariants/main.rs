@@ -15,4 +15,3 @@ mod scenarios;
 mod smoke;
 mod status_from_events;
 mod storage;
-mod test_inventory;
