@@ -1,0 +1,1496 @@
+Pill patch 0010 for libkrun v2.0.0 (Windows only; build-windows.sh): the guest
+deletes and replaces files it holds open as on Linux, and what the host renamed
+is ESTALE, once, to who comes by its old name.
+
+The first two are libkrun's own, after v2.0.0:
+https://github.com/libkrun/libkrun/pull/1068 (merged 2026-12-21), fitted to
+patch 0003, which already reaches metadata through the file's own handle and
+moves aside what Windows does not replace. Not taken: its last change, which
+reads extended attributes through the guest's open handle, for speed alone.
+
+- An unlink frees the name at once, also while the guest holds the file open
+  (FileDispositionInformationEx, POSIX semantics). It was left "delete pending"
+  until the last handle closed: making the name again was EACCES, and removing
+  its folder ENOTEMPTY. Without the class (FAT) it is as it was.
+- A rename over a file the guest holds open replaces it (`mv new.so lib.so`
+  under a running program). It was EACCES: the guest's files are opened by their
+  ID, and NTFS replaces no file open so. It is moved aside to a staged name,
+  deleted once the other has its name, and put back if that fails: for that
+  moment nothing is at the name. A file marked read-only, or one only a host
+  program holds open so, is refused as before.
+
+The third follows patches 0007 and 0009:
+
+- pill-vm-krun lets the guest keep names for a second (GUEST_KEEPS_MS). A file
+  the host renamed in it, F to G, still opened by its ID, so what the guest
+  wrote to F went to G, and `>` emptied G; a save that moves the old file aside
+  first had the guest read and write the backup. An open, or a chmod, truncate
+  or utimes by name, now looks first whether the names the guest was given (the
+  last, and the one before while it may keep it) still lead to the file. If not
+  it is ESTALE, before anything is done, and Linux asks for the name again. So
+  too when the renamed file does not open as asked (read-only, or held by a
+  program that does not share it), which was ENOENT.
+- Once to a thread, by patch 0009's list of who retries, which a chmod, truncate
+  or utimes is on and off as an open is. Who has no other name to ask for (a
+  shell in a folder the host renamed, /proc/self/fd) has the file on the retry.
+  With the list full it is ESTALE all the same: opened, the file written to
+  could be another than the program named.
+- Not for the guest's own renames, or a hard link it took away, nor an fchmod of
+  a file it holds open. A file just opened by its ID says itself what it is called
+  (FileNameInformation), at little cost. Only a name that is another, as one of a
+  file with several has, is asked for. A stat, lookup or listing costs no more.
+- With pill's permission mode, a chmod of a folder the host deleted used up its
+  one ESTALE unseen, and was ENOENT. It is ESTALE, as in the default mode.
+
+And what patch 0009 left: a thread was on that list for up to 10 s after an ESTALE
+whose retry never came from it, and an open it made in that time, of a file deleted
+by then but still open in the guest, was taken for the retry, so what it wrote was
+lost. It took a folder the host replaced, or a file it made anew and deleted again
+between Linux's two lookups. (So did any open through io_uring, whose retry another
+thread makes, but pill's guest kernel is built without it.) In each a name was
+missed, and Linux retries at once: once a thread missed a name the time is 100 ms
+now (RETRIES_WITHIN_ONCE_MISSED), else 1 s (RETRIES_WITHIN), and as long again after
+each lookup made in time. With 100 ms for all, more retries came too late.
+
+What stays of that: the same, within those 100 ms, or within the 1 s when an open
+that missed nothing fails before it is made (one refused by Linux itself). A retry
+that waits longer than its time behind a slow request is not known for one, nor is
+one that missed its name twice, as it may when another thread looks the name up in
+between. If its file is resized, renamed or gone once more by then, the program sees
+the ESTALE. Who has no other name to ask for sees it with no further change: the
+file still counts as renamed or resized. Tried again, it is asked anew, and nothing
+is lost by it.
+
+What stays as it was: within that second, work in a folder the host renamed goes
+to that folder. A file with several hard links is held to the last two names the
+guest looked it up by. A chmod, chown or utimes by the old name of a file the
+guest also holds open lands on it, as does a link, setxattr or removexattr of
+any. A file renamed between Linux's lookup and its open is opened, as on Linux.
+One in a folder the host renamed that does not open as asked is "No such file" to
+who works on in that folder, not the refusal (patch 0003 asks by its old path).
+
+diff --git a/src/devices/src/virtio/fs/windows/fs_utils.rs b/src/devices/src/virtio/fs/windows/fs_utils.rs
+index f24920e..af5ba3e 100644
+--- a/src/devices/src/virtio/fs/windows/fs_utils.rs
++++ b/src/devices/src/virtio/fs/windows/fs_utils.rs
+@@ -24,7 +24,8 @@ pub fn enosys() -> io::Error {
+ }
+ 
+ /// The entry an inode was looked up as is gone from the host (`PassthroughFs::entry_gone`), or has
+-/// another size than the guest was told (`InodeData::guest_has_size`): what the guest is given as
++/// another size than the guest was told (`InodeData::guest_has_size`), or another name
++/// (`PassthroughFs::is_moved`): what the guest is given as
+ /// ESTALE. Bit 29 marks a code as an application's own, so no Windows call
+ /// fails with it and nothing else becomes ESTALE.
+ pub const ERROR_ENTRY_GONE: i32 = 0x2000_0074;
+diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
+index d08b8d2..7bcac36 100644
+--- a/src/devices/src/virtio/fs/windows/passthrough.rs
++++ b/src/devices/src/virtio/fs/windows/passthrough.rs
+@@ -24,12 +24,15 @@ use libc::S_IFREG;
+ use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+ use windows_sys::Wdk::Storage::FileSystem::{
+     FILE_ACCESS_INFORMATION, FILE_ALL_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE,
+-    FILE_DISPOSITION_INFORMATION, FILE_FULL_EA_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION,
++    FILE_DISPOSITION_DELETE, FILE_DISPOSITION_INFORMATION, FILE_DISPOSITION_INFORMATION_EX,
++    FILE_DISPOSITION_POSIX_SEMANTICS, FILE_FULL_EA_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION,
+     FILE_OPEN, FILE_OPEN_BY_FILE_ID, FILE_OPEN_IF,
+     FILE_OPEN_REPARSE_POINT, FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION,
+     FILE_STANDARD_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FileAccessInformation,
+-    FileAllInformation, FileStandardInformation, FileLinkInformation, FileRenameInformation,
+-    FileAttributeTagInformation, FileDispositionInformation, FileIdBothDirectoryInformation,
++    FileAllInformation, FileStandardInformation, FileLinkInformation, FileNameInformation,
++    FileRenameInformation,
++    FileAttributeTagInformation, FileDispositionInformation, FileDispositionInformationEx,
++    FileIdBothDirectoryInformation,
+     FileStatInformation, FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK,
+     LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile,
+     FileFsFullSizeInformation, NtQueryDirectoryFile, NtQueryEaFile, NtQueryInformationByName,
+@@ -37,7 +40,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
+ };
+ use windows_sys::Wdk::System::SystemServices::FILE_FS_FULL_SIZE_INFORMATION;
+ use windows_sys::Win32::Foundation::{
+-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
++    CloseHandle, ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
+     ERROR_FILENAME_EXCED_RANGE, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
+     ERROR_INVALID_DATA, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
+     INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW, STATUS_FILE_IS_A_DIRECTORY,
+@@ -251,6 +254,8 @@ struct InodeData {
+     told_gone: AtomicBool,
+     told_size: Mutex<ToldSize>,
+     path: RwLock<Arc<PathBuf>>,
++    // The name it was last looked up by before `path`, and until when the guest may keep that.
++    former: Mutex<Option<(Arc<PathBuf>, Instant)>>,
+     refcount: AtomicU64,
+     // Set once a write has dropped `security.capability` and the suid/sgid bits, so the
+     // guest's kill-priv flag on every later write costs no host I/O. Only this server
+@@ -292,6 +297,37 @@ impl InodeData {
+             *self.path.write().unwrap() = Arc::new(new_path.to_path_buf());
+         }
+     }
++
++    /// The guest looked this up as `path`, and keeps a name for `keeps`. The one it had before is
++    /// kept beside it for as long as the guest may still open by that.
++    fn looked_up_as(&self, path: &Path, keeps: Duration) {
++        let before = self.get_path();
++        if **before != *path {
++            // Twice: the guest counts from when the reply that gave it the name got there.
++            *self.former.lock().unwrap() =
++                (!keeps.is_zero()).then(|| (before, Instant::now() + keeps * 2));
++            self.update_path_if_changed(path);
++        }
++    }
++
++    /// The guest itself took the name `path` from this, which has another.
++    fn name_taken(&self, path: &Path) {
++        let mut former = self.former.lock().unwrap();
++        if former.as_ref().is_some_and(|(name, _)| ***name == *path) {
++            *former = None;
++        } else if **self.get_path() == *path
++            && let Some((name, _)) = former.take()
++        {
++            self.update_path_if_changed(&name);
++        }
++    }
++
++    /// The names the guest may open this by: the last, and the one before while it may keep it.
++    fn names(&self) -> impl Iterator<Item = Arc<PathBuf>> {
++        let former = self.former.lock().unwrap().clone();
++        let former = former.filter(|(_, until)| Instant::now() < *until);
++        [Some(self.get_path()), former.map(|(path, _)| path)].into_iter().flatten()
++    }
+ }
+ 
+ /// The size of a file as the guest last had it from here. The guest goes by it for
+@@ -345,17 +381,29 @@ struct Retry {
+     inode: Inode,
+     /// What the thread has looked up since, as Linux does before it retries by name.
+     looked_up: LookedUp,
++    /// Whether it has missed a name since: its open may have failed for that, and none is to come.
++    missed: bool,
+     until: Instant,
+ }
+ 
++impl Retry {
++    /// Its thread was just told ESTALE, or has looked a name up in time: from now on it has as long
++    /// for what it asks next.
++    fn renew(&mut self) {
++        let within = if self.missed { RETRIES_WITHIN_ONCE_MISSED } else { RETRIES_WITHIN };
++        self.until = Instant::now() + within;
++    }
++}
++
+ /// What a thread that is to retry has looked up (`PassthroughFs::retry_looked_up`).
+ #[derive(Debug, PartialEq, Eq)]
+ enum LookedUp {
+     Nothing,
+     /// A name, and this has it. Linux opens what it looked up last, and nothing else.
+     Found(Inode),
+-    /// This name, in this directory, and nothing had it. Linux may ask for it once more in the
+-    /// same open: first whether the name it keeps still holds, then for what has it now.
++    /// This name, in this directory, and the lookup failed, for whatever reason. Linux may ask for
++    /// it once more in the same open: first whether the name it keeps still holds, then for what
++    /// has it now.
+     Missed(Inode, std::ffi::CString),
+ }
+ 
+@@ -363,9 +411,16 @@ enum LookedUp {
+ /// retry never comes from it (killed, or an io_uring one, which another thread makes).
+ const MOST_RETRYING: usize = 256;
+ 
+-/// How long a thread's next open is taken for its retry: far longer than a lookup takes, as a
+-/// program that was told ESTALE twice would see it.
+-const RETRIES_WITHIN: Duration = Duration::from_secs(10);
++/// How long after its ESTALE, or its last lookup since, what a thread asks is taken for its retry.
++/// Linux goes on at once, but may have to wait for a slow request before it: a retry that comes
++/// later is not known, and may be ESTALE to the program. The unit tests are not to fail on a slow
++/// machine.
++const RETRIES_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 20_000 } else { 1_000 });
++
++/// The same once it has missed a name, as an open that then failed has. Any longer, and an open
++/// that is no retry may be given a deleted file, and what it writes be lost.
++const RETRIES_WITHIN_ONCE_MISSED: Duration =
++    Duration::from_millis(if cfg!(test) { 10_000 } else { 100 });
+ 
+ impl InodeData {
+     /// The guest is given `attr`, as an answer Linux may drop (`TOLD_AT_ONCE`): when it is
+@@ -1274,14 +1329,22 @@ fn query_by_name(dir: HANDLE, name: &CStr) -> io::Result<Option<(FileInfo, Optio
+     Ok(get_file_info_by_name(dir, name)?.map(|info| (info, None)))
+ }
+ 
++/// Whether nothing is at the path; so too when what was a folder on the way is a file by now
++/// (ERROR_DIRECTORY), as `win_err_to_linux` has it.
+ fn is_missing(e: &io::Error) -> bool {
+-    matches!(e.raw_os_error(), Some(code)
+-        if code == ERROR_FILE_NOT_FOUND as i32 || code == ERROR_PATH_NOT_FOUND as i32)
++    matches!(e.raw_os_error().map(|code| code as u32),
++        Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DIRECTORY))
+ }
+ 
+ /// `T` must be the plain-data structure `class` fills.
+ fn query_information_by_name<T>(dir: HANDLE, name: &CStr, class: i32) -> io::Result<Option<T>> {
+-    let mut wide: Vec<u16> = cstr_to_path(name).as_os_str().encode_wide().collect();
++    query_information_by_path(dir, &cstr_to_path(name), class)
++}
++
++/// `query_information_by_name` of a path below `dir`. `T` must be the plain-data structure `class`
++/// fills.
++fn query_information_by_path<T>(dir: HANDLE, path: &Path, class: i32) -> io::Result<Option<T>> {
++    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+     wide.push(0);
+     let mut us = unicode_string(&mut wide)?;
+     let oa = OBJECT_ATTRIBUTES {
+@@ -1359,6 +1422,21 @@ fn deleted_and_size(handle: HANDLE) -> Option<(bool, i64)> {
+     ))
+ }
+ 
++/// The path below its volume the file system knows the entry open as `handle` by. None when it
++/// tells none, or a longer one than most are.
++fn name_on_volume(handle: HANDLE) -> Option<Vec<u16>> {
++    #[repr(C)]
++    struct NameInformation {
++        bytes: u32,
++        name: [u16; 1024],
++    }
++    let mut info = NameInformation { bytes: 0, name: [0; 1024] };
++    if query_information(handle, &mut info, FileNameInformation) < 0 {
++        return None;
++    }
++    info.name.get(..info.bytes as usize / 2).map(<[u16]>::to_vec)
++}
++
+ fn get_volume_serial_by_handle(handle: HANDLE) -> io::Result<u32> {
+     let mut serial = 0u32;
+     let res = unsafe {
+@@ -2402,8 +2480,36 @@ fn duplicate_handle(handle: HANDLE) -> io::Result<HANDLE> {
+     }
+ }
+ 
+-/// Mark an open handle for deletion. The actual removal happens on close.
++/// Mark an open handle for deletion, with POSIX semantics where the volume has them: the name goes
++/// at once, even while other handles hold the file open, as an unlink does on Linux. Without them
++/// it stays until the last handle closes: until then no open of it succeeds, nothing takes its
++/// name, and its directory cannot be removed. (libkrun's pull request 1068.)
+ fn set_delete_disposition(handle: HANDLE) -> io::Result<()> {
++    let info = FILE_DISPOSITION_INFORMATION_EX {
++        Flags: FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
++    };
++    let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
++    let status = unsafe {
++        NtSetInformationFile(
++            handle,
++            &mut iosb,
++            &info as *const _ as *const c_void,
++            mem::size_of::<FILE_DISPOSITION_INFORMATION_EX>() as u32,
++            FileDispositionInformationEx,
++        )
++    };
++    match status {
++        status if status >= 0 => return Ok(()),
++        // An older Windows 10, or a file system without the Ex class (FAT, exFAT, some
++        // redirectors).
++        STATUS_INVALID_INFO_CLASS
++        | STATUS_NOT_IMPLEMENTED
++        | STATUS_NOT_SUPPORTED
++        | STATUS_INVALID_PARAMETER
++        | STATUS_INVALID_DEVICE_REQUEST => {}
++        status => return Err(nt_status_to_io_error(status)),
++    }
++
+     let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+     let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
+ 
+@@ -2605,7 +2711,8 @@ impl PassthroughFs {
+         })
+     }
+ 
+-    /// The open of `inode` by the guest's thread `pid` is ESTALE. Linux asks for its name again
++    /// The open of `inode` by the guest's thread `pid` is ESTALE, or its change of it by name
++    /// (`tell_moved`), of which all here is as true. Linux asks for its name again
+     /// and retries once: a second ESTALE would reach the program. So its next open is known
+     /// (`retries`), of whatever file. By thread, as another's open in between has not asked.
+     /// False when it cannot be known again: 0, a thread the guest cannot name, or one too many.
+@@ -2613,8 +2720,10 @@ impl PassthroughFs {
+         let mut retrying = self.retrying.lock().unwrap();
+         let known = pid != 0 && retrying.len() < MOST_RETRYING;
+         if known {
+-            let until = Instant::now() + RETRIES_WITHIN;
+-            retrying.push(Retry { pid, inode, looked_up: LookedUp::Nothing, until });
++            let (looked_up, until) = (LookedUp::Nothing, Instant::now());
++            let mut retry = Retry { pid, inode, looked_up, missed: false, until };
++            retry.renew();
++            retrying.push(retry);
+         }
+         known
+     }
+@@ -2639,12 +2748,28 @@ impl PassthroughFs {
+             })
+     }
+ 
++    /// The guest's thread `pid` makes no retry (`will_retry`), if it was to make one.
++    fn clear_retry(&self, pid: i32) {
++        self.retrying.lock().unwrap().retain(|retry| retry.pid != pid);
++    }
++
+     /// The guest's thread `pid` looked `name` up in `parent`, for its retry (`will_retry`) if it is
+-    /// to make one, and `found` it or not. One that missed a name makes none when it goes on to
+-    /// another, nor when it misses it again: its open has failed, or makes the file.
+-    fn retry_looked_up(&self, pid: i32, parent: Inode, name: &CStr, found: Option<Inode>) {
++    /// to make one, and `found` it or not. It `asked` in time for that, or it is for something
++    /// else; its next request has time again (`Retry::renew`). One that missed a name is taken to
++    /// make none when it goes on to another, or misses it again: its open has failed, or makes the
++    /// file. Not always: Linux asks a third time when another thread looked the name up in
++    /// between. That retry may be ESTALE to the program, but no open that is none is taken for it.
++    fn retry_looked_up(
++        &self,
++        pid: i32,
++        parent: Inode,
++        name: &CStr,
++        found: Option<Inode>,
++        asked: Instant,
++    ) {
+         let mut retrying = self.retrying.lock().unwrap();
+-        let Some(at) = retrying.iter().position(|retry| retry.pid == pid) else {
++        let known = |retry: &Retry| retry.pid == pid && asked < retry.until;
++        let Some(at) = retrying.iter().position(known) else {
+             return;
+         };
+         let retry = &mut retrying[at];
+@@ -2657,6 +2782,8 @@ impl PassthroughFs {
+                 Some(inode) => LookedUp::Found(inode),
+                 None => LookedUp::Missed(parent, name.to_owned()),
+             };
++            retry.missed |= found.is_none();
++            retry.renew();
+         }
+     }
+ 
+@@ -2749,6 +2876,86 @@ impl PassthroughFs {
+         }
+     }
+ 
++    /// Whether `path`, below the share's root, still names the entry `data`; so too where that
++    /// cannot be told. Only looks: asked by name, or where the file system answers none, or tells
++    /// no whole ID so, by an open for attributes that is closed again.
++    fn is_named(&self, data: &InodeData, path: &Path) -> bool {
++        if !self.wide_ids
++            && let Ok(below) = path.strip_prefix(verbatim(&self.cfg.root_dir))
++        {
++            let root = *self.root_handle.read().unwrap();
++            match query_information_by_path::<FileInfo>(root, below, FileStatInformation) {
++                Ok(Some(info)) => return u128::from(info.FileId as u64) == data.file_id,
++                Ok(None) => {}
++                Err(e) => return !is_missing(&e),
++            }
++        }
++        let itself = OpenFlags {
++            desired_access: FILE_READ_ATTRIBUTES,
++            create_disposition: FILE_OPEN,
++            create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
++        };
++        match open_handle(path, &itself).map(HandleGuard) {
++            Ok(there) => self
++                .try_is_entry(there.as_raw(), data.volume_serial, data.file_id)
++                .unwrap_or(true),
++            Err(e) => !is_missing(&e),
++        }
++    }
++
++    /// Whether the host gave the file `data` another name, or its folder one, since the guest
++    /// looked it up. It opens by its ID all the same, but whoever came by the old name, which the
++    /// guest keeps for a while (`entry_timeout`), means what is there now: a save that moves the
++    /// file aside first puts the new one there, and what was written would go to the old. A guest
++    /// opens by inode and says no name, so any it may still have that leads elsewhere counts. The
++    /// guest's own renames do not (`update_paths_after_rename`). `opened`: an open of it just made
++    /// by its ID, which knows its name at a small part of what it costs to ask by one (`own_name`).
++    fn is_moved(&self, data: &InodeData, opened: Option<HANDLE>) -> bool {
++        // On another volume it is opened by its path, held to the entry (`open_inode`).
++        !self.cfg.entry_timeout.is_zero()
++            && !data.is_directory
++            && data.volume_serial == self.root_volume_serial
++            && {
++                let own = opened.and_then(|handle| self.own_name(handle));
++                let is_own = |name: &Path| own.as_deref().is_some_and(|own| name == own);
++                data.names().any(|name| !is_own(&name) && !self.is_named(data, &name))
++            }
++    }
++
++    /// The path the entry open as `handle` goes by now, spelled as `InodeData::path` is: one of
++    /// them, when it has several. None when that is not below the share's root, which may have
++    /// been renamed too, or cannot be told: then it is asked by name (`is_named`).
++    fn own_name(&self, handle: HANDLE) -> Option<PathBuf> {
++        let root = name_on_volume(*self.root_handle.read().unwrap())?;
++        let name = name_on_volume(handle)?;
++        let below = name.strip_prefix(root.as_slice())?;
++        let below = match root.last() {
++            // The root of the volume: its own name ends with the separator.
++            Some(&last) if last == u16::from(b'\\') => below,
++            _ => below.strip_prefix(&[u16::from(b'\\')])?,
++        };
++        Some(verbatim(&self.cfg.root_dir).join(OsString::from_wide(below)))
++    }
++
++    /// Whether what the guest's thread `pid` asks of `data` by a name is to be ESTALE, as the host
++    /// moved it (`is_moved`), so that Linux asks for the name again. `retry`: it did (`retries`),
++    /// and found this: it is in a folder the host renamed, or has a descriptor and no name. A
++    /// thread that cannot be known again (`will_retry`) as there are too many is told too: opened,
++    /// the file written to could be another than it named. Not 0, which is no program's.
++    fn tell_moved(
++        &self,
++        data: &InodeData,
++        opened: Option<HANDLE>,
++        pid: i32,
++        retry: bool,
++    ) -> bool {
++        let moved = pid != 0 && !retry && self.is_moved(data, opened);
++        if moved {
++            self.will_retry(pid, data.inode);
++        }
++        moved
++    }
++
+     /// Open an inode by file ID when it lives on the root's volume, by path
+     /// otherwise.
+     /// An open that may follow links (no FILE_OPEN_REPARSE_POINT) is refused, its handle
+@@ -2947,6 +3154,10 @@ impl PassthroughFs {
+     /// then, the entry replaced is moved aside to a staged name of its own directory, and deleted
+     /// through its handle once the other has its name; put back when that fails. For that moment
+     /// a host program finds nothing at the name.
++    ///
++    /// The same where the file replaced is one the guest holds open: its files are opened by their
++    /// ID, and NTFS replaces no file open so, though it lets it be renamed and deleted. The guest
++    /// has the file it opened until it closes it, as on Linux. (libkrun's pull request 1068.)
+     fn replace_by_handle(
+         &self,
+         (entry, old_dir, old_name): (HANDLE, HANDLE, &CStr),
+@@ -2993,10 +3204,21 @@ impl PassthroughFs {
+         }
+         drop(there);
+         // Two folders, or two that are files to Windows too: its own replacing rename.
++        let mut refused = None;
+         if moved.1 || !(moved.0 || replaced.0) {
+-            return rename(entry, dir, name, true).map(|()| true);
++            match rename(entry, dir, name, true) {
++                Err(e) if !moved.1 && e.raw_os_error() == eacces_linux().raw_os_error() => {
++                    refused = Some(e);
++                }
++                renamed => return renamed.map(|()| true),
++            }
+         }
+-        let there = open(DELETE).map_err(win_err_to_linux)?;
++        let there = match (open(DELETE), refused) {
++            (Ok(there), None) => there,
++            (Ok(there), Some(_)) if self.is_replaceable_open_file(there.as_raw()) => there,
++            (_, Some(refused)) => return Err(refused),
++            (Err(e), None) => return Err(win_err_to_linux(e)),
++        };
+         // Still what was looked at (a host program may change it): never a folder of files, nor
+         // another name of the entry moved, which would go with it.
+         if kind(there.as_raw())?.1 {
+@@ -3016,14 +3238,36 @@ impl PassthroughFs {
+             return Err(e);
+         }
+         if let Err(e) = set_delete_disposition(there.as_raw()) {
+-            if rename(entry, old_dir, old_name, false).is_ok() {
+-                put_back();
++            match rename(entry, old_dir, old_name, false) {
++                Ok(()) => put_back(),
++                Err(e) => warn!("could not undo a rename whose replaced file stays aside: {e}"),
+             }
+             return Err(win_err_to_linux(e));
+         }
+         Ok(true)
+     }
+ 
++    /// The inode the guest has of the entry open as `handle`, whose attributes are `info`.
++    fn inode_of(&self, handle: HANDLE, info: &FileInfo) -> Option<Arc<InodeData>> {
++        let volume_serial = get_volume_serial_by_handle(handle).ok()?;
++        let key = InodeAltKey {
++            file_id: self.file_id(handle, volume_serial, info).ok()?,
++            volume_serial,
++        };
++        self.inodes.read().unwrap().get_alt(&key).cloned()
++    }
++
++    /// Whether `handle` is open on a file the guest holds open too, which is why Windows would not
++    /// replace it. Not one marked read-only: that Windows replaces for nobody.
++    fn is_replaceable_open_file(&self, handle: HANDLE) -> bool {
++        get_file_info_by_handle(handle).is_ok_and(|info| {
++            info.FileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY) == 0
++                && self
++                    .inode_of(handle, &info)
++                    .is_some_and(|data| self.is_held_open(data.inode))
++        })
++    }
++
+     /// Where following the reparse point named `name` in the directory open as `dir` leads. One
+     /// whose directory's own path cannot be told is taken to lead outside.
+     fn reparse_leads_from(&self, dir: HANDLE, name: &CStr) -> Leads {
+@@ -3161,19 +3405,25 @@ impl PassthroughFs {
+     /// this a path-based operation on the moved entry, or on a child of a moved
+     /// directory, would use the name it had before the rename and fail.
+     fn update_paths_after_rename(&self, moves: &[(&Path, &Path)]) {
+-        let inodes = self.inodes.read().unwrap();
+-        for data in inodes.values() {
+-            let path = data.get_path();
+-            let Some(&(old, new)) = moves.iter().find(|(old, _)| path.starts_with(old)) else {
+-                continue;
+-            };
++        let moved = |path: &Path| {
++            let &(old, new) = moves.iter().find(|(old, _)| path.starts_with(old))?;
+             let rest = path.strip_prefix(old).unwrap_or(Path::new(""));
+-            let target = if rest.as_os_str().is_empty() {
++            Some(if rest.as_os_str().is_empty() {
+                 new.to_path_buf()
+             } else {
+                 new.join(rest)
+-            };
+-            data.update_path_if_changed(&target);
++            })
++        };
++        let inodes = self.inodes.read().unwrap();
++        for data in inodes.values() {
++            if let Some(target) = moved(&data.get_path()) {
++                data.update_path_if_changed(&target);
++            }
++            if let Some((former, _)) = &mut *data.former.lock().unwrap()
++                && let Some(target) = moved(former)
++            {
++                *former = Arc::new(target);
++            }
+         }
+     }
+ 
+@@ -3388,7 +3638,7 @@ impl PassthroughFs {
+         let data = {
+             let handle_existing = |existing: &Arc<InodeData>| {
+                 existing.refcount.fetch_add(1, Ordering::Acquire);
+-                existing.update_path_if_changed(child_path);
++                existing.looked_up_as(child_path, self.cfg.entry_timeout);
+                 existing.told_gone.store(false, Ordering::Relaxed);
+                 Arc::clone(existing)
+             };
+@@ -3422,6 +3672,7 @@ impl PassthroughFs {
+                         told_gone: AtomicBool::new(false),
+                         told_size: Mutex::default(),
+                         path: RwLock::new(Arc::new(child_path.to_path_buf())),
++                        former: Mutex::default(),
+                         refcount: AtomicU64::new(1),
+                         privs_dropped: AtomicBool::new(false),
+                         override_stat: Mutex::new(None),
+@@ -3555,6 +3806,10 @@ impl PassthroughFs {
+             // The retry's own is the program's: Linux makes no other.
+             if e.raw_os_error() == Some(ERROR_ENTRY_GONE) && !retry {
+                 self.will_retry(ctx.pid, inode);
++            } else if self.tell_moved(&data, None, ctx.pid, retry) {
++                // Renamed on the host, and not to be opened so (read-only, or held by a program
++                // that shares it with none): that is no answer to who came by the old name.
++                return stale();
+             }
+             win_err_to_linux(e)
+         })?;
+@@ -3571,6 +3826,11 @@ impl PassthroughFs {
+             self.will_retry(ctx.pid, inode);
+             return Err(stale());
+         }
++        // Renamed on the host: before anything is done to it.
++        if !deleted && self.tell_moved(&data, Some(h), ctx.pid, retry) {
++            unsafe { CloseHandle(h) };
++            return Err(stale());
++        }
+         let mut read_past = false;
+         if (linux_flags as i32 & LINUX_O_TRUNC) != 0 {
+             if let Err(e) = set_file_size_by_handle(h, 0) {
+@@ -3647,6 +3907,11 @@ impl PassthroughFs {
+         }
+     }
+ 
++    /// Whether the guest holds the file `inode` open.
++    fn is_held_open(&self, inode: Inode) -> bool {
++        self.open_files.lock().unwrap().contains_key(&inode)
++    }
++
+     /// Duplicate a guest file handle of `inode` that grants `desired_access`.
+     ///
+     /// Requests without a file handle (e.g. utimensat() or stat() by path)
+@@ -3784,6 +4049,7 @@ impl FileSystem for PassthroughFs {
+                 told_gone: AtomicBool::new(false),
+                 told_size: Mutex::default(),
+                 path: RwLock::new(Arc::new(root_path.clone())),
++                former: Mutex::default(),
+                 refcount: AtomicU64::new(2),
+                 privs_dropped: AtomicBool::new(false),
+                 override_stat: Mutex::new(None),
+@@ -3848,9 +4114,10 @@ impl FileSystem for PassthroughFs {
+     }
+ 
+     fn lookup(&self, ctx: Context, parent: Inode, name: &CStr) -> io::Result<Entry> {
++        let asked = Instant::now();
+         let found = self.do_lookup(&ctx, parent, name);
+         let inode = found.as_ref().ok().map(|entry| entry.inode);
+-        self.retry_looked_up(ctx.pid, parent, name, inode);
++        self.retry_looked_up(ctx.pid, parent, name, inode, asked);
+         found
+     }
+ 
+@@ -4118,6 +4385,19 @@ impl FileSystem for PassthroughFs {
+         valid: SetattrValid,
+     ) -> io::Result<(stat64, Duration)> {
+         let data = self.inode_data(inode)?;
++        // By a name (chmod, truncate, utimes) the host has since given another file, or none: as
++        // an open of it (`do_open`). Not a chmod, chown or utimes of a file the guest holds open:
++        // Linux names no handle for an fchmod either, and retries none, and the file is the one it
++        // means. For an ftruncate it does, so a size with none is by a name.
++        if handle.is_none() {
++            // Whichever it is: a thread that is to retry asks nothing else before, so this is that,
++            // though another holds the file open by now, or none is to come.
++            let retry = self.retries(ctx.pid, inode);
++            let by_name = valid.contains(SetattrValid::SIZE) || !self.is_held_open(inode);
++            if by_name && self.tell_moved(&data, None, ctx.pid, retry) {
++                return Err(win_err_to_linux(io::Error::from_raw_os_error(ERROR_ENTRY_GONE)));
++            }
++        }
+         // Stored metadata is read and written through the entry's own handle (`open_entry`),
+         // never its cached path.
+         let metadata = || self.open_entry(&data, FILE_READ_EA | FILE_WRITE_EA);
+@@ -4138,6 +4418,10 @@ impl FileSystem for PassthroughFs {
+                         write_new_metadata(entry.as_raw(), (None, None, Some(mode)), None)
+                     }) {
+                         Ok(()) => known_override = Some((None, None, Some(mode))),
++                        // A deleted directory's one (`is_stale`): the open below would not have it.
++                        Err(e) if e.raw_os_error() == Some(ERROR_ENTRY_GONE) => {
++                            return Err(win_err_to_linux(e));
++                        }
+                         Err(e) => debug!("keep the mode of inode {inode}: {e}"),
+                     }
+                 }
+@@ -4547,8 +4831,18 @@ impl FileSystem for PassthroughFs {
+         {
+             return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EISDIR)));
+         }
++        // One of several names of the file: the guest opens it by the others.
++        let named = (info.NumberOfLinks > 1)
++            .then(|| self.inode_of(child_g.as_raw(), &info))
++            .flatten();
+ 
+-        set_delete_disposition(child_g.as_raw()).map_err(win_err_to_linux)
++        set_delete_disposition(child_g.as_raw()).map_err(win_err_to_linux)?;
++        if let Some(data) = named
++            && let Ok(path) = joined_path(parent_data.get_path().as_path(), name)
++        {
++            data.name_taken(&path);
++        }
++        Ok(())
+     }
+ 
+     fn rename(
+@@ -4703,7 +4997,7 @@ impl FileSystem for PassthroughFs {
+         extensions: Extensions,
+     ) -> io::Result<(Entry, Option<Handle>, OpenOptions)> {
+         // A thread whose open was ESTALE, and that makes the file instead, has no retry to come.
+-        self.retries(ctx.pid, parent);
++        self.clear_retry(ctx.pid);
+         let linux_complete = matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete);
+         if linux_complete {
+             check_secctx(extensions.secctx.as_ref())?;
+@@ -7743,6 +8037,12 @@ mod tests {
+         attr
+     }
+ 
++    /// How pill serves a share, and how libkrun does unless told otherwise.
++    const PILLS_AND_DEFAULT: [PermissionSemantics; 2] = [
++        PermissionSemantics::LinuxSimplifiedFixedOwner,
++        PermissionSemantics::LinuxComplete,
++    ];
++
+     /// Every operation on the inode itself that a guest may ask for by a name it kept.
+     fn every_use_is_stale(fs: &PassthroughFs, inode: Inode, what: &str) {
+         for flags in [
+@@ -7868,19 +8168,24 @@ mod tests {
+     /// A file deleted while a handle is open on it still opens by its ID on Windows, where what is
+     /// written would be lost: the inode is stale to the first open, untouched by it, and only then
+     /// (one with no name to ask for again) the file it was. The host's delete and its replacing
+-    /// the file alike. Once the last handle is closed it is stale.
++    /// the file alike, and the guest's own unlink. Once the last handle is closed it is stale.
+     #[test]
+     fn a_file_deleted_while_open_is_stale_to_the_next_open() {
+-        for how in ["deleted", "replaced"] {
++        let ways = ["deleted", "replaced", "unlinked"];
++        for (semantics, how) in PILLS_AND_DEFAULT.into_iter().flat_map(|s| ways.map(|w| (s, w))) {
+             let share = Share::new("gone-open");
+             let path = share.root.join("f");
+             fs::write(&path, b"held").unwrap();
+-            let fs = share.served();
++            let fs = share.served_as(semantics);
+             let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
+             let (held, _) = fs.open(CTX, inode, false, 0).unwrap();
+             assert!(!deleted_and_size(held.unwrap() as HANDLE).unwrap().0, "{how}: not yet");
+-            // Not by a rename over it, which Windows refuses while it is open.
+-            fs::remove_file(&path).unwrap();
++            // Not by a rename over it, which Windows refuses the host while it is open.
++            if how == "unlinked" {
++                fs.unlink(CTX, fuse::ROOT_ID, c"f").unwrap();
++            } else {
++                fs::remove_file(&path).unwrap();
++            }
+             if how == "replaced" {
+                 fs::write(&path, b"new one").unwrap();
+             }
+@@ -8241,8 +8546,9 @@ mod tests {
+     }
+ 
+     /// Linux may look the name up twice before it retries, and find nothing only the first time: the
+-    /// file was made anew in between. Then it is still the retry; not when the thread looks another
+-    /// name up, misses the name again, or opens what it had, once nothing has the name.
++    /// file was made anew in between. Then it is still the retry. It is not taken for one when the
++    /// thread looks another name up, misses the name again, though Linux may still retry then
++    /// (`retry_looked_up`), or opens what it had, once nothing has the name.
+     #[test]
+     fn a_name_missed_once_and_found_is_still_retried() {
+         let thens = [("the name again", true), ("another", false), ("none", false), ("twice", false)];
+@@ -8315,6 +8621,72 @@ mod tests {
+         }
+     }
+ 
++    /// What a thread opens some time after its ESTALE, or after its last lookup since, is no retry:
++    /// that failed when it had missed the name once, say, or another thread made it (io_uring). Of
++    /// a file that is deleted by then, but still open, it is ESTALE. In time, it is the retry.
++    #[test]
++    fn a_thread_that_opens_late_is_not_given_a_deleted_file() {
++        let holds = |fs: &PassthroughFs, inode| fs.open(thread(2), inode, false, 0).unwrap().0;
++        // What the thread asked since, and what it was too late for.
++        for (asked, late) in [
++            ("missed, then found", ""),
++            ("missed, then found", "the lookup"),
++            ("missed, then found", "the open"),
++            ("found", ""),
++            ("found", "the lookup"),
++            ("found", "the open"),
++            ("nothing", ""),
++            ("nothing", "the open"),
++        ] {
++            let what = format!("asked: {asked}, late for: {late}");
++            let (_share, path, fs, mut inode) = listed("resized-late");
++            let held = if asked == "missed, then found" {
++                fs::remove_file(&path).unwrap();
++                refused(reads_past(&fs, 1, inode), estale(), &what);
++                refused(fs.lookup(thread(1), fuse::ROOT_ID, c"f"), enoent(), &what);
++                fs::write(&path, b"made anew").unwrap();
++                inode = fs.lookup(thread(2), fuse::ROOT_ID, c"f").unwrap().inode;
++                holds(&fs, inode)
++            } else {
++                let held = holds(&fs, inode);
++                grow(&path);
++                refused(reads_past(&fs, 1, inode), estale(), &what);
++                held
++            };
++            let until = || {
++                let retrying = fs.retrying.lock().unwrap();
++                assert_eq!(retrying.len(), 1, "{what}");
++                let missed = asked == "missed, then found";
++                assert_eq!(retrying[0].missed, missed, "{what}");
++                let most = if missed { RETRIES_WITHIN_ONCE_MISSED } else { RETRIES_WITHIN };
++                assert!(retrying[0].until <= Instant::now() + most, "{what}");
++                retrying[0].until
++            };
++            let too_late = || fs.retrying.lock().unwrap()[0].until = Instant::now();
++            if late == "the lookup" {
++                too_late();
++            }
++            if asked != "nothing" {
++                let was = until();
++                let found = fs.lookup(thread(1), fuse::ROOT_ID, c"f").unwrap().inode;
++                assert_eq!(found, inode, "{what}");
++                assert_eq!(until() > was, late != "the lookup", "{what}: has as long again");
++            }
++            if late == "the open" {
++                too_late();
++            }
++            fs::remove_file(&path).unwrap();
++            let opened = fs.open(thread(1), inode, false, (libc::O_RDWR | LINUX_O_APPEND) as u32);
++            if late.is_empty() {
++                let (handle, _) = opened.expect(&what);
++                fs.release(CTX, inode, 0, handle.unwrap(), false, false, None).unwrap();
++            } else {
++                refused(opened, estale(), &what);
++            }
++            fs.release(CTX, inode, 0, held.unwrap(), false, false, None).unwrap();
++        }
++    }
++
+     /// A thread is not taken for retrying when no retry comes: the name is gone, the time for it is
+     /// over, or it has opened something since. A place on the list is not kept for it either.
+     #[test]
+@@ -8555,6 +8927,560 @@ mod tests {
+         fs.release(CTX, inode, 0, handle, false, false, None).unwrap();
+     }
+ 
++    /// Opens `f` as the guest's thread `pid` with `flags`, and closes it.
++    fn opens(fs: &PassthroughFs, pid: i32, f: Inode, flags: i32) -> io::Result<()> {
++        let (handle, _) = fs.open(thread(pid), f, false, flags as u32)?;
++        fs.release(CTX, f, flags as u32, handle.unwrap(), false, false, None)
++    }
++
++    const WRITE: i32 = libc::O_WRONLY;
++    const EMPTY_AND_WRITE: i32 = libc::O_WRONLY | LINUX_O_TRUNC;
++
++    /// A file the host renamed is stale to an open by the name the guest kept, before anything is
++    /// done to it: the guest makes or finds what is at that name now, and what the host moved
++    /// keeps what it holds.
++    #[test]
++    fn a_file_the_host_renamed_is_stale_and_left_alone() {
++        for semantics in PILLS_AND_DEFAULT {
++            for (flags, listed_again) in [
++                (EMPTY_AND_WRITE, false),
++                (WRITE | LINUX_O_APPEND, false),
++                (libc::O_RDONLY, false),
++                // The guest saw the new name since, and may still have the old one.
++                (EMPTY_AND_WRITE, true),
++            ] {
++                let share = Share::new("renamed-by-host");
++                let (f, g) = (share.root.join("f"), share.root.join("g"));
++                fs::write(&f, b"kept").unwrap();
++                let fs = share.served_as(semantics);
++                let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++                opens(&fs, 1, inode, WRITE).expect("not yet");
++                fs::rename(&f, &g).unwrap();
++                if listed_again {
++                    assert_eq!(fs.lookup(CTX, fuse::ROOT_ID, c"g").unwrap().inode, inode);
++                }
++                let what = format!("open {flags:#x}, listed again: {listed_again}");
++                refused(opens(&fs, 1, inode, flags), estale(), &what);
++                assert_eq!(fs::read(&g).unwrap(), b"kept", "{what}");
++                refused(fs.lookup(thread(1), fuse::ROOT_ID, c"f"), enoent(), "the old name");
++
++                // By its new name it is the same file. Another thread is told once too, as it may
++                // have come by the old one, and then has it.
++                assert_eq!(fs.lookup(CTX, fuse::ROOT_ID, c"g").unwrap().inode, inode);
++                refused(opens(&fs, 2, inode, libc::O_RDONLY), estale(), "told once");
++                fs.lookup(thread(2), fuse::ROOT_ID, c"g").unwrap();
++                opens(&fs, 2, inode, WRITE).expect("its retry");
++            }
++        }
++    }
++
++    /// The name a file open by its ID goes by is what it is called now, wherever the host moved it
++    /// or a folder above it, though the host holds it open since before.
++    #[test]
++    fn a_file_opened_by_its_id_knows_its_name() {
++        let share = Share::new("own-name");
++        let at = |path: &str| share.root.join(path);
++        fs::create_dir_all(at("d/e")).unwrap();
++        fs::write(at("d/e/f"), b"kept").unwrap();
++        let fs = share.served();
++        let d = fs.lookup(CTX, fuse::ROOT_ID, c"d").unwrap().inode;
++        let e = fs.lookup(CTX, d, c"e").unwrap().inode;
++        let data = fs.inode_data(fs.lookup(CTX, e, c"f").unwrap().inode).unwrap();
++        let own_name = || {
++            let flags = parse_linux_open_flags(libc::O_RDONLY, false);
++            let opened = HandleGuard(fs.open_inode(&data, &flags).unwrap());
++            fs.own_name(opened.as_raw())
++        };
++        assert_eq!(own_name().as_deref(), Some(&**data.get_path()));
++        let below = |path: &str| Some(verbatim(&share.root).join(path));
++        assert_eq!(own_name(), below(r"d\e\f"));
++        let held = fs::File::open(at("d/e/f")).unwrap();
++        fs::rename(at("d/e/f"), at("d/g")).unwrap();
++        assert_eq!(own_name(), below(r"d\g"), "renamed while held open");
++        drop(held);
++        fs::rename(at("d"), at("h")).unwrap();
++        assert_eq!(own_name(), below(r"h\g"), "its folder renamed");
++    }
++
++    /// Of a file with two names, both of which the guest may have, the host takes one away or
++    /// gives it to another file: that is seen whichever of them the file says it goes by, and
++    /// though the host holds it open by the one or the other.
++    #[test]
++    fn either_name_of_a_file_the_host_takes_away_is_missed() {
++        for held_by in [None, Some("f"), Some("l")] {
++            for taken in [None, Some("f"), Some("l")] {
++                for how in ["deleted", "renamed", "replaced"] {
++                    let what = format!("held by {held_by:?}, {taken:?} {how}");
++                    let share = Share::new("two-names-taken");
++                    let at = |name: &str| share.root.join(name);
++                    fs::write(at("f"), b"kept").unwrap();
++                    fs::hard_link(at("f"), at("l")).unwrap();
++                    let fs = share.served();
++                    let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++                    assert_eq!(fs.lookup(CTX, fuse::ROOT_ID, c"l").unwrap().inode, inode);
++                    let held = held_by.map(|name| fs::File::open(at(name)).unwrap());
++                    opens(&fs, 1, inode, WRITE).expect(&what);
++                    let Some(name) = taken else {
++                        continue;
++                    };
++                    match how {
++                        "deleted" => fs::remove_file(at(name)).unwrap(),
++                        _ => fs::rename(at(name), at("m")).unwrap(),
++                    }
++                    if how == "replaced" {
++                        fs::write(at(name), b"another").unwrap();
++                    }
++                    refused(opens(&fs, 1, inode, EMPTY_AND_WRITE), estale(), &what);
++                    let other = if name == "f" { "l" } else { "f" };
++                    assert_eq!(fs::read(at(other)).unwrap(), b"kept", "{what}");
++                    drop(held);
++                }
++            }
++        }
++    }
++
++    /// An editor's save that moves the file aside first: the guest gets the new one, and nothing
++    /// it writes goes to the backup. Told apart by 64-bit IDs and by 128-bit ones.
++    #[test]
++    fn a_file_the_host_moved_aside_for_a_new_one_is_stale() {
++        let share = Share::new("saved-aside");
++        for (at, fs) in [share.served(), share.served_wide()].into_iter().enumerate() {
++            let (name, backup) = (format!("f{at}"), share.root.join(format!("f{at}~")));
++            let path = share.root.join(&name);
++            fs::write(&path, b"old").unwrap();
++            let name = name_of(Path::new(&name));
++            let old = fs.lookup(CTX, fuse::ROOT_ID, &name).unwrap().inode;
++            fs::rename(&path, &backup).unwrap();
++            fs::write(&path, b"new one").unwrap();
++
++            refused(opens(&fs, 1, old, EMPTY_AND_WRITE), estale(), "the old file");
++            let new = fs.lookup(thread(1), fuse::ROOT_ID, &name).unwrap();
++            assert!(new.inode != old && new.attr.st_size == 7);
++            opens(&fs, 1, new.inode, WRITE).expect("the new one");
++            assert_eq!(fs::read(&backup).unwrap(), b"old");
++            assert_eq!(fs::read(&path).unwrap(), b"new one");
++        }
++    }
++
++    /// Nor does a chmod or a truncate by the old name land on it; by a descriptor, which Linux
++    /// names no handle for and does not ask again for, it does.
++    #[test]
++    fn a_change_by_the_old_name_of_a_file_the_host_renamed_is_stale() {
++        for semantics in PILLS_AND_DEFAULT {
++            for valid in [SetattrValid::MODE, SetattrValid::SIZE, SetattrValid::MTIME_NOW] {
++                let share = Share::new("renamed-setattr");
++                let (f, g) = (share.root.join("f"), share.root.join("g"));
++                fs::write(&f, b"kept").unwrap();
++                let fs = share.served_as(semantics);
++                let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++                let (held, _) = fs.open(thread(1), inode, false, 0).unwrap();
++                fs::rename(&f, &g).unwrap();
++                let was = fs::metadata(&g).unwrap().modified().unwrap();
++
++                let change = |pid, attr| fs.setattr(thread(pid), inode, attr, None, valid);
++                if valid == SetattrValid::MODE {
++                    change(1, file_mode(0o640)).expect("held open: an fchmod");
++                    assert_eq!(permissions(&fs, inode), 0o640);
++                }
++                if valid == SetattrValid::SIZE {
++                    // An ftruncate names the handle: this is by the name, held open or not.
++                    refused(change(2, file_mode(0o600)), estale(), "a truncate of a held file");
++                    assert_eq!(fs::read(&g).unwrap(), b"kept");
++                    refused(fs.lookup(thread(2), fuse::ROOT_ID, c"f"), enoent(), "the old name");
++                    fs.retrying.lock().unwrap().clear();
++                }
++                fs.release(CTX, inode, 0, held.unwrap(), false, false, None).unwrap();
++                let what = format!("setattr {:#x}", valid.bits());
++                refused(change(1, file_mode(0o600)), estale(), &what);
++                assert_eq!(fs::read(&g).unwrap(), b"kept", "{what}");
++                assert_eq!(fs::metadata(&g).unwrap().modified().unwrap(), was, "{what}");
++                change(1, file_mode(0o600)).expect("its retry, as it found the file again");
++                assert!(fs.retrying.lock().unwrap().is_empty(), "{what}: it did retry");
++            }
++        }
++    }
++
++    /// One the host renamed and that does not open as asked (read-only, or held by a program that
++    /// shares it for reading alone) is stale too: the guest makes a new file at the name, and has
++    /// the refusal only when it finds no other.
++    #[test]
++    fn a_file_the_host_renamed_that_does_not_open_is_stale() {
++        for semantics in PILLS_AND_DEFAULT {
++            for read_only in [true, false] {
++                let share = Share::new("renamed-refused");
++                let (f, g) = (share.root.join("f"), share.root.join("g"));
++                fs::write(&f, b"kept").unwrap();
++                let fs = share.served_as(semantics);
++                let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++                fs::rename(&f, &g).unwrap();
++                let set_read_only = |yes: bool| {
++                    let mut permissions = fs::metadata(&g).unwrap().permissions();
++                    permissions.set_readonly(yes);
++                    fs::set_permissions(&g, permissions).unwrap();
++                };
++                let held = if read_only {
++                    set_read_only(true);
++                    None
++                } else {
++                    let held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&g);
++                    Some(held.unwrap())
++                };
++                let what = format!("read-only: {read_only}");
++                refused(opens(&fs, 1, inode, WRITE | LINUX_O_APPEND), estale(), &what);
++                assert!(opens(&fs, 1, inode, WRITE).is_err(), "{what}: its retry, of the same");
++                refused(opens(&fs, 1, inode, WRITE), estale(), &what);
++                refused(fs.lookup(thread(1), fuse::ROOT_ID, c"f"), enoent(), "the old name");
++                let flags = (WRITE | LINUX_O_CREAT) as u32;
++                let made = fs.create(
++                    thread(1), fuse::ROOT_ID, c"f", 0o644, false, flags, 0, Extensions::default(),
++                );
++                let (new, handle, _) = made.expect("a new file");
++                assert_ne!(new.inode, inode);
++                fs.release(CTX, new.inode, flags, handle.unwrap(), false, false, None).unwrap();
++                assert!(fs.retrying.lock().unwrap().is_empty(), "{what}: the create was its retry");
++                assert_eq!(fs::read(&g).unwrap(), b"kept", "{what}");
++                drop(held);
++                if read_only {
++                    set_read_only(false);
++                }
++            }
++        }
++    }
++
++    /// A name the guest itself took from a file with another is no rename of the host's, the last
++    /// it looked the file up by or the one before (git links an object to its name, and unlinks
++    /// the one it wrote it by).
++    #[test]
++    fn a_hard_link_the_guest_took_away_is_not_missed() {
++        for served_wide in [false, true] {
++            for taken in [c"tmp", c"f"] {
++                let share = Share::new("unlinked-link");
++                fs::write(share.root.join("tmp"), b"kept").unwrap();
++                let fs = if served_wide { share.served_wide() } else { share.served() };
++                let inode = fs.lookup(CTX, fuse::ROOT_ID, c"tmp").unwrap().inode;
++                assert_eq!(fs.link(CTX, inode, fuse::ROOT_ID, c"f").unwrap().inode, inode);
++                fs.unlink(CTX, fuse::ROOT_ID, taken).unwrap();
++                opens(&fs, 1, inode, WRITE).expect("by its other name");
++                // The host's rename of that is still seen.
++                let left = if taken == c"f" { "tmp" } else { "f" };
++                fs::rename(share.root.join(left), share.root.join("g")).unwrap();
++                refused(opens(&fs, 1, inode, WRITE), estale(), left);
++            }
++        }
++    }
++
++    /// In a folder the host renamed, whoever is in it still works on its files: told once, it asks
++    /// for the name in that folder and opens the same file, also when that grew meanwhile.
++    #[test]
++    fn a_file_in_a_folder_the_host_renamed_opens_on_the_retry() {
++        let share = Share::new("renamed-folder");
++        let fs = share.served();
++        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
++        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
++        fs::rename(share.root.join("sub"), share.root.join("moved")).unwrap();
++        for _ in 0..2 {
++            refused(opens(&fs, 1, file, libc::O_RDONLY), estale(), "by the old path");
++            assert_eq!(fs.lookup(thread(1), sub, c"inside.txt").unwrap().inode, file);
++            grow(&share.root.join("moved").join("inside.txt"));
++            assert!(reads_past(&fs, 1, file).unwrap(), "never told twice, and read whole");
++        }
++        // Its new name looked up, the guest has the right path again.
++        assert_eq!(fs.lookup(CTX, fuse::ROOT_ID, c"moved").unwrap().inode, sub);
++        assert_eq!(fs.lookup(CTX, sub, c"inside.txt").unwrap().inode, file);
++        assert_eq!(
++            **fs.inode_data(file).unwrap().get_path(),
++            *verbatim(&share.root).join("moved").join("inside.txt")
++        );
++    }
++
++    /// So is one whose folder the host renamed, whatever has the folder's name now: nothing, a file,
++    /// or another folder without it.
++    #[test]
++    fn a_file_whose_folder_the_host_took_away_is_stale() {
++        for now in ["nothing", "a file", "a folder"] {
++            for served_wide in [false, true] {
++                let share = Share::new("renamed-folder-replaced");
++                let (dir, moved) = (share.root.join("sub"), share.root.join("moved"));
++                let fs = if served_wide { share.served_wide() } else { share.served() };
++                let inode = inside(&fs);
++                fs::rename(&dir, &moved).unwrap();
++                match now {
++                    "a file" => fs::write(&dir, b"a file").unwrap(),
++                    "a folder" => fs::create_dir(&dir).unwrap(),
++                    _ => {}
++                }
++                refused(opens(&fs, 1, inode, EMPTY_AND_WRITE), estale(), now);
++                let cut = fs.setattr(thread(2), inode, file_mode(0), None, SetattrValid::SIZE);
++                refused(cut, estale(), now);
++                assert_eq!(fs::read(moved.join("inside.txt")).unwrap(), b"shared", "{now}");
++            }
++        }
++    }
++
++    /// The retry of a chmod is one also when another thread holds the file open by then, which
++    /// has it land without a look at the name: left on the list, the thread's next open would be
++    /// taken for the retry, and write to a file the host renamed since.
++    #[test]
++    fn a_chmod_that_finds_the_file_held_open_was_the_retry() {
++        for semantics in PILLS_AND_DEFAULT {
++            let share = Share::new("renamed-chmod-held");
++            let at = |name: &str| share.root.join(name);
++            fs::write(at("f"), b"kept").unwrap();
++            let fs = share.served_as(semantics);
++            let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++            let chmod = || fs.setattr(thread(1), inode, file_mode(0o600), None, SetattrValid::MODE);
++            fs::rename(at("f"), at("g")).unwrap();
++            refused(chmod(), estale(), "by the old name");
++            assert_eq!(fs.lookup(thread(1), fuse::ROOT_ID, c"g").unwrap().inode, inode);
++            let (held, _) = fs.open(CTX, inode, false, 0).unwrap();
++            chmod().expect("its retry");
++            fs.release(CTX, inode, 0, held.unwrap(), false, false, None).unwrap();
++
++            fs::rename(at("g"), at("h")).unwrap();
++            refused(opens(&fs, 1, inode, EMPTY_AND_WRITE), estale(), "renamed since");
++            assert_eq!(fs::read(at("h")).unwrap(), b"kept");
++        }
++    }
++
++    /// The guest's own renames and links make nothing stale, and neither does a file the host
++    /// left where it was, or gave a second name.
++    #[test]
++    fn a_file_the_guest_renamed_is_not_stale() {
++        let share = Share::new("renamed-by-guest");
++        fs::write(share.root.join("f"), b"kept").unwrap();
++        fs::write(share.root.join("other"), b"other").unwrap();
++        let fs = share.served();
++        let f = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++        let other = fs.lookup(CTX, fuse::ROOT_ID, c"other").unwrap().inode;
++        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
++        let open = |what: &str| {
++            for inode in [f, other] {
++                opens(&fs, 1, inode, WRITE).expect(what);
++            }
++        };
++        fs::hard_link(share.root.join("f"), share.root.join("second")).unwrap();
++        open("a second name by the host");
++        assert_eq!(fs.link(CTX, f, fuse::ROOT_ID, c"third").unwrap().inode, f);
++        open("a third by the guest");
++        fs.rename(CTX, fuse::ROOT_ID, c"third", sub, c"third", 0).unwrap();
++        open("moved to another folder");
++        fs.rename(CTX, fuse::ROOT_ID, c"f", sub, c"f", 0).unwrap();
++        open("and its other name");
++        fs.rename(CTX, fuse::ROOT_ID, c"sub", fuse::ROOT_ID, c"moved", 0).unwrap();
++        open("its folder renamed");
++        let swap = LINUX_RENAME_EXCHANGE as u32;
++        fs.rename(CTX, sub, c"f", fuse::ROOT_ID, c"other", swap).unwrap();
++        open("swapped with another");
++    }
++
++    /// The name a file had before counts only while the guest may keep it, and none does for a
++    /// guest that keeps no names.
++    #[test]
++    fn a_former_name_is_forgotten_with_the_guests() {
++        let kept_for = |keeps: Duration| {
++            let share = Share::new("renamed-later");
++            let cfg = Config {
++                root_dir: share.root.clone(),
++                entry_timeout: keeps,
++                ..Default::default()
++            };
++            let fs = PassthroughFs::new(cfg, Arc::new(InodeAllocator::new())).unwrap();
++            fs.init(FsOptions::empty()).unwrap();
++            fs::write(share.root.join("f"), b"kept").unwrap();
++            let f = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++            fs::rename(share.root.join("f"), share.root.join("g")).unwrap();
++            (share, fs, f)
++        };
++        let (_share, fs, f) = kept_for(Duration::ZERO);
++        opens(&fs, 1, f, WRITE).expect("no name is kept");
++
++        let (_share, fs, f) = kept_for(Duration::from_millis(50));
++        assert_eq!(fs.lookup(CTX, fuse::ROOT_ID, c"g").unwrap().inode, f);
++        std::thread::sleep(Duration::from_millis(150));
++        opens(&fs, 1, f, WRITE).expect("the guest has the new name alone");
++    }
++
++    /// A thread told of one name is told of the next one the host takes, too, whether it found
++    /// nothing at the first, or another file there.
++    #[test]
++    fn a_file_the_host_renamed_twice_is_stale_twice() {
++        for made_anew in [false, true] {
++            let share = Share::new("renamed-twice");
++            let at = |name: &str| share.root.join(name);
++            fs::write(at("f"), b"kept").unwrap();
++            let fs = share.served();
++            let looks_up = |name: &CStr| {
++                fs.lookup(thread(1), fuse::ROOT_ID, name).map(|entry| entry.inode)
++            };
++            let inode = looks_up(c"f").unwrap();
++            for (from, to, old, now) in [("f", "g", c"f", c"g"), ("g", "h", c"g", c"h")] {
++                fs::rename(at(from), at(to)).unwrap();
++                if made_anew {
++                    fs::write(at(from), b"new").unwrap();
++                }
++                refused(opens(&fs, 1, inode, EMPTY_AND_WRITE), estale(), from);
++                assert_eq!(fs::read(at(to)).unwrap(), b"kept", "{from}");
++                if made_anew {
++                    let new = looks_up(old).unwrap();
++                    assert_ne!(new, inode);
++                    opens(&fs, 1, new, WRITE).expect("its retry, of what has the name now");
++                } else {
++                    refused(looks_up(old), enoent(), from);
++                }
++                assert_eq!(looks_up(now).unwrap(), inode);
++                assert!(fs.retrying.lock().unwrap().is_empty(), "{from}: no retry is to come");
++            }
++            // By a name the guest still keeps, so with nothing looked up in between: no retry.
++            fs::rename(at("h"), at("i")).unwrap();
++            for _ in 0..2 {
++                refused(opens(&fs, 1, inode, EMPTY_AND_WRITE), estale(), "h");
++                refused(looks_up(c"h"), enoent(), "h");
++            }
++            assert_eq!(fs::read(at("i")).unwrap(), b"kept");
++        }
++    }
++
++    /// However many threads were told, one more is told of a file that was renamed: it may not
++    /// write to one it did not name.
++    #[test]
++    fn a_renamed_file_is_stale_to_every_thread() {
++        let share = Share::new("renamed-many");
++        fs::write(share.root.join("f"), b"kept").unwrap();
++        let fs = share.served();
++        let inode = fs.lookup(CTX, fuse::ROOT_ID, c"f").unwrap().inode;
++        fs::rename(share.root.join("f"), share.root.join("g")).unwrap();
++        for pid in 1..=MOST_RETRYING as i32 + 1 {
++            refused(opens(&fs, pid, inode, EMPTY_AND_WRITE), estale(), "told");
++        }
++        assert_eq!(fs.retrying.lock().unwrap().len(), MOST_RETRYING);
++        assert_eq!(fs::read(share.root.join("g")).unwrap(), b"kept");
++        opens(&fs, 1, inode, WRITE).expect("its retry");
++    }
++
++    /// A name the guest takes from a file it holds open is free at once: not listed, not found,
++    /// taken by a new file, and its folder removed. The open file is as it was until it is closed.
++    #[test]
++    fn an_unlinked_file_held_open_leaves_no_name() {
++        for semantics in PILLS_AND_DEFAULT {
++            let share = Share::new("unlink-open");
++            let dir = share.root.join("sub");
++            let fs = share.served_as(semantics);
++            let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
++            let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
++            let mode = |inode, mode, handle| {
++                fs.setattr(CTX, inode, file_mode(mode), handle, SetattrValid::MODE).unwrap();
++            };
++            mode(file, 0o600, None);
++            let (held, _) = fs.open(CTX, file, false, 0).unwrap();
++
++            fs.unlink(CTX, sub, c"inside.txt").unwrap();
++            assert_eq!(host_names(&dir), Vec::<String>::new());
++            refused(fs.lookup(CTX, sub, c"inside.txt"), enoent(), "still found");
++
++            let flags = (libc::O_WRONLY | LINUX_O_CREAT) as u32;
++            let (new, handle, _) = fs
++                .create(CTX, sub, c"inside.txt", 0o640, false, flags, 0, Extensions::default())
++                .expect("its name is free");
++            fs.release(CTX, new.inode, flags, handle.unwrap(), false, false, None)
++                .unwrap();
++            assert_ne!(new.inode, file);
++            assert_eq!(fs.getattr(CTX, file, held).unwrap().0.st_size, 6);
++            // The owner-write bit stays set: only the stored mode changes, and only the one's.
++            mode(file, 0o604, held);
++            assert_eq!(permissions(&fs, file), 0o604);
++            assert_eq!(permissions(&fs, new.inode), 0o640);
++
++            fs.unlink(CTX, sub, c"inside.txt").unwrap();
++            fs.rmdir(CTX, fuse::ROOT_ID, c"sub").expect("nothing is in it");
++            assert!(!dir.exists());
++            fs.release(CTX, file, 0, held.unwrap(), false, false, None).unwrap();
++        }
++    }
++
++    /// A rename over a file the guest holds open replaces it (`mv new.so lib.so` under a running
++    /// program): whoever holds it has the file it opened, and nothing is left beside.
++    #[test]
++    fn a_rename_replaces_a_file_the_guest_holds_open() {
++        for semantics in PILLS_AND_DEFAULT {
++            let share = Share::new("rename-over-open");
++            let dir = share.root.join("sub");
++            fs::write(share.root.join("new.txt"), b"replaced").unwrap();
++            let fs = share.served_as(semantics);
++            let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
++            let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
++            let new = fs.lookup(CTX, fuse::ROOT_ID, c"new.txt").unwrap().inode;
++            let (held, _) = fs.open(CTX, file, false, 0).unwrap();
++
++            fs.rename(CTX, fuse::ROOT_ID, c"new.txt", sub, c"inside.txt", 0)
++                .unwrap();
++            assert_eq!(fs::read(dir.join("inside.txt")).unwrap(), b"replaced");
++            assert_eq!(host_names(&dir), ["inside.txt"]);
++            assert!(!share.root.join("new.txt").exists());
++            assert_eq!(fs.getattr(CTX, file, held).unwrap().0.st_size, 6);
++            assert_eq!(fs.lookup(CTX, sub, c"inside.txt").unwrap().inode, new);
++            opens(&fs, 1, new, WRITE).expect("by its new name");
++            fs.release(CTX, file, 0, held.unwrap(), false, false, None).unwrap();
++            assert_eq!(host_names(&dir), ["inside.txt"]);
++        }
++    }
++
++    /// Not one marked read-only, one only a host program holds open so, nor by a folder: all stay
++    /// as they were.
++    #[test]
++    fn a_rename_over_an_open_file_replaces_no_other() {
++        let share = Share::new("rename-over-open-not");
++        let path = share.root.join("sub").join("inside.txt");
++        fs::write(share.root.join("new.txt"), b"replaced").unwrap();
++        fs::create_dir(share.root.join("dir")).unwrap();
++        let fs = share.served();
++        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
++        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
++        let rename = |from: &CStr| fs.rename(CTX, fuse::ROOT_ID, from, sub, c"inside.txt", 0);
++        let unchanged = |what: &str| {
++            assert_eq!(fs::read(&path).unwrap(), b"shared", "{what}");
++            assert_eq!(host_names(&share.root.join("sub")), ["inside.txt"], "{what}");
++            assert_eq!(fs::read(share.root.join("new.txt")).unwrap(), b"replaced", "{what}");
++        };
++
++        let flags = parse_linux_open_flags(0, false);
++        let id = fs.inode_data(file).unwrap().file_id;
++        let root = *fs.root_handle.read().unwrap();
++        let hosts = HandleGuard(open_by_id(root, id, fs.wide_ids, &flags).unwrap());
++        refused(rename(c"new.txt"), eacces(), "only the host holds it open");
++        unchanged("only the host holds it open");
++        drop(hosts);
++
++        let (held, _) = fs.open(CTX, file, false, 0).unwrap();
++        refused(rename(c"dir"), errno(libc::ENOTDIR), "a folder over it");
++        unchanged("a folder over it");
++        assert!(share.root.join("dir").is_dir());
++
++        let read_only = |yes: bool| {
++            let mut permissions = fs::metadata(&path).unwrap().permissions();
++            permissions.set_readonly(yes);
++            fs::set_permissions(&path, permissions).unwrap();
++        };
++        read_only(true);
++        refused(rename(c"new.txt"), eacces(), "read-only");
++        unchanged("read-only");
++        read_only(false);
++        fs.release(CTX, file, 0, held.unwrap(), false, false, None).unwrap();
++    }
++
++    /// An open by ID keeps no folder above the file from being renamed, which is why the guest's
++    /// files are opened so.
++    #[test]
++    fn a_folder_holding_an_open_file_can_be_renamed() {
++        let share = Share::new("rename-folder-with-open");
++        let fs = share.served();
++        let file = inside(&fs);
++        let (held, _) = fs.open(CTX, file, false, 0).unwrap();
++        fs.rename(CTX, fuse::ROOT_ID, c"sub", fuse::ROOT_ID, c"moved", 0)
++            .unwrap();
++        assert!(share.root.join("moved").join("inside.txt").exists());
++        fs.release(CTX, file, 0, held.unwrap(), false, false, None).unwrap();
++    }
++
+     /// An open that says O_CREAT (Linux sends none) makes nothing.
+     #[test]
+     fn an_open_never_makes_a_file() {
+@@ -8574,56 +9500,56 @@ mod tests {
+     /// Linux asks for its name again, and then ENOENT to who is in it and has no name to ask for.
+     #[test]
+     fn work_in_a_directory_the_host_deleted_is_enoent() {
+-        let share = Share::new("gone-dir");
+-        let dir = share.root.join("d");
+-        fs::create_dir(&dir).unwrap();
+-        fs::write(dir.join("f"), b"x").unwrap();
+-        let fs = share.served();
+-        let d = fs.lookup(CTX, fuse::ROOT_ID, c"d").unwrap().inode;
+-        let f = fs.lookup(CTX, d, c"f").unwrap().inode;
+-        fs::remove_dir_all(&dir).unwrap();
++        for semantics in PILLS_AND_DEFAULT {
++            let share = Share::new("gone-dir");
++            let dir = share.root.join("d");
++            fs::create_dir(&dir).unwrap();
++            fs::write(dir.join("f"), b"x").unwrap();
++            let fs = share.served_as(semantics);
++            let d = fs.lookup(CTX, fuse::ROOT_ID, c"d").unwrap().inode;
++            let f = fs.lookup(CTX, d, c"f").unwrap().inode;
++            fs::remove_dir_all(&dir).unwrap();
+ 
+-        refused(fs.lookup(CTX, d, c"f"), enoent(), "a lookup in it tells nothing of itself");
+-        refused(fs.getattr(CTX, d, None), estale(), "the directory itself");
+-        for _ in 0..2 {
+-            refused(fs.getattr(CTX, d, None), enoent(), "the directory itself, again");
+-            refused(fs.access(CTX, d, 0), enoent(), "access to it, again");
+-            refused(fs.getattr(CTX, f, None), estale(), "a file that was in it");
+-        }
+-        refused(fs.lookup(CTX, d, c"f"), enoent(), "lookup");
+-        refused(fs.unlink(CTX, d, c"f"), enoent(), "unlink");
+-        refused(fs.rmdir(CTX, d, c"s"), enoent(), "rmdir");
+-        refused(fs.rename(CTX, d, c"f", fuse::ROOT_ID, c"g", 0), enoent(), "rename");
+-        refused(fs.mkdir(CTX, d, c"n", 0o755, 0, Extensions::default()), enoent(), "mkdir");
+-        let flags = (libc::O_WRONLY | LINUX_O_CREAT) as u32;
+-        refused(
+-            fs.create(CTX, d, c"n", 0o644, false, flags, 0, Extensions::default()),
+-            enoent(),
+-            "create",
+-        );
+-        let (handle, _) = fs.opendir(CTX, d, 0).unwrap();
+-        refused(
+-            fs.readdir(CTX, d, handle.unwrap(), 4096, 0, |_| Ok(1)),
+-            enoent(),
+-            "readdir",
+-        );
+-        fs.releasedir(CTX, d, 0, handle.unwrap()).unwrap();
+-        assert!(!dir.exists(), "nothing was made");
++            refused(fs.lookup(CTX, d, c"f"), enoent(), "a lookup in it tells nothing of itself");
++            refused(fs.getattr(CTX, d, None), estale(), "the directory itself");
++            for _ in 0..2 {
++                refused(fs.getattr(CTX, d, None), enoent(), "the directory itself, again");
++                refused(fs.access(CTX, d, 0), enoent(), "access to it, again");
++                refused(fs.getattr(CTX, f, None), estale(), "a file that was in it");
++            }
++            refused(fs.lookup(CTX, d, c"f"), enoent(), "lookup");
++            refused(fs.unlink(CTX, d, c"f"), enoent(), "unlink");
++            refused(fs.rmdir(CTX, d, c"s"), enoent(), "rmdir");
++            refused(fs.rename(CTX, d, c"f", fuse::ROOT_ID, c"g", 0), enoent(), "rename");
++            refused(fs.mkdir(CTX, d, c"n", 0o755, 0, Extensions::default()), enoent(), "mkdir");
++            let flags = (libc::O_WRONLY | LINUX_O_CREAT) as u32;
++            refused(
++                fs.create(CTX, d, c"n", 0o644, false, flags, 0, Extensions::default()),
++                enoent(),
++                "create",
++            );
++            let (handle, _) = fs.opendir(CTX, d, 0).unwrap();
++            refused(
++                fs.readdir(CTX, d, handle.unwrap(), 4096, 0, |_| Ok(1)),
++                enoent(),
++                "readdir",
++            );
++            fs.releasedir(CTX, d, 0, handle.unwrap()).unwrap();
++            assert!(!dir.exists(), "nothing was made");
+ 
+-        // Another directory at its name: never the old one, and worked in by the path.
+-        fs::create_dir(&dir).unwrap();
+-        fs::write(dir.join("f"), b"new").unwrap();
+-        for _ in 0..2 {
+-            refused(fs.getattr(CTX, d, None), estale(), "a directory made anew");
++            // Another directory at its name: never the old one, and worked in by the path.
++            fs::create_dir(&dir).unwrap();
++            fs::write(dir.join("f"), b"new").unwrap();
++            for _ in 0..2 {
++                refused(fs.getattr(CTX, d, None), estale(), "a directory made anew");
++            }
++            assert_eq!(fs.lookup(CTX, d, c"f").unwrap().attr.st_size, 3);
+         }
+-        assert_eq!(fs.lookup(CTX, d, c"f").unwrap().attr.st_size, 3);
+     }
+ 
+     /// Whichever use of a deleted directory comes first is the one that is stale.
+     #[test]
+     fn a_directory_the_host_deleted_is_stale_to_its_first_use_alone() {
+-        let share = Share::new("gone-dir-first");
+-        let fs = share.served();
+         type Use = fn(&PassthroughFs, Inode) -> io::Result<()>;
+         let uses: [(&str, Use); 3] = [
+             ("open", |fs, d| fs.open(CTX, d, false, 0).map(drop)),
+@@ -8632,7 +9558,11 @@ mod tests {
+             }),
+             ("access", |fs, d| fs.access(CTX, d, 0)),
+         ];
+-        for (what, first) in uses {
++        for (semantics, (what, first)) in
++            PILLS_AND_DEFAULT.into_iter().flat_map(|s| uses.map(|u| (s, u)))
++        {
++            let share = Share::new("gone-dir-first");
++            let fs = share.served_as(semantics);
+             let dir = share.root.join(what);
+             fs::create_dir(&dir).unwrap();
+             let d = fs.lookup(CTX, fuse::ROOT_ID, &name_of(Path::new(what))).unwrap().inode;

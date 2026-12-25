@@ -894,7 +894,9 @@ const GUEST_USER: u32 = 1000;
 /// already told: every operation is checked again on the machine's own
 /// handles, a name that is not there is never kept, and an open of a file the
 /// machine has resized since has its size asked for again (libkrun's patch
-/// 0009), so that no read of it is cut short. What the guest tells of a file's
+/// 0009), so that no read of it is cut short, and an open of one it has renamed
+/// since has its name asked for again (patch 0010), so that no other file is
+/// written. What the guest tells of a file's
 /// size (`stat`), and a descriptor it had open already, may be that second old.
 const GUEST_KEEPS_MS: u32 = 1000;
 
