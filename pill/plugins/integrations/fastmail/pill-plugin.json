@@ -30,7 +30,7 @@
   "setup_note": "Sign in with your Fastmail password (no app password) and choose which access levels to grant.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Fastmail in the browser."
+      "text": "Sign in to Fastmail in the browser."
     },
     {
       "text": "On Fastmail's consent screen, choose read-only for a Read-only profile. For Standard, add write to let agents draft, file and update; add send only if agents should send mail for you."

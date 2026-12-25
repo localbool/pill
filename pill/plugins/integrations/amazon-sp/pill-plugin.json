@@ -32,7 +32,7 @@
   "setup_note": "Sign in to Seller Central and approve access. Amazon's server is in beta for US stores and may put new sellers on a waitlist.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Seller Central in the browser with the account that runs the store."
+      "text": "Sign in to Seller Central in the browser with the account that runs the store."
     },
     {
       "text": "Approve the access Amazon asks for. The browser then lands on a local address that does not load: copy that whole address and paste it back into Pill."

@@ -11,7 +11,7 @@
   "about": "Pulls up an incident's timeline, who is on call and similar past incidents, then updates or resolves it.",
   "tags": ["incidents", "on-call", "alerts", "paging", "schedules", "escalations", "retrospectives", "postmortems", "status-pages", "sre", "rootly"],
   "setup_url": "https://docs.rootly.com/integrations/mcp-server",
-  "setup_note": "Create a Rootly API key (a personal or team key with the access agents should have) and paste it below.",
+  "setup_note": "Create a Rootly API key (a personal or team key with the access agents should have) and paste it into Pill.",
   "category": "software_cloud",
   "subcategory": "monitoring_testing",
   "tier": "open_source_mcp",

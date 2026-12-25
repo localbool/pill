@@ -24,7 +24,7 @@
     "guardrails"
   ],
   "setup_url": "https://www.openpolicyagent.org/docs/latest/",
-  "setup_note": "No account needed: policies and data are files on the node.",
+  "setup_note": "No account needed: policies and data are files on the machine.",
   "category": "security_privacy",
   "subcategory": "compliance_audits",
   "tier": "open_source_cli",

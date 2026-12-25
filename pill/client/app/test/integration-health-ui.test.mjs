@@ -561,7 +561,7 @@ test("Health's action for an unchecked profile is its sign-in (Test connection s
 
 // ------------------------------------------------------------------ the three states (itm_01MAF8Q5CRF15PPC2A9WX1FAP8)
 
-test("Health's line says why, once: the reason alone with one profile, whose it is with several", () => {
+test("Health's line says why, once, in a word or two; whose it is with several is its Affects row", () => {
   const gh = byId("github");
   const studio = [mac("n1", "Studio")];
   const line = (states, k = conn()) => {
@@ -570,25 +570,31 @@ test("Health's line says why, once: the reason alone with one profile, whose it 
   };
   assert.equal(line(["ok"]), undefined);
   assert.equal(line(["expired"]), "Signed out");
-  assert.equal(line(["expired", "expired"]), "Work and Personal are signed out.");
+  assert.equal(line(["expired", "expired"]), "Signed out");
   assert.equal(line(["permission_revoked"]), "Not allowed");
-  assert.equal(line(["permission_revoked", "ok"]), "Work lost a permission on its machine.");
+  assert.equal(line(["permission_revoked", "ok"]), "Not allowed");
   assert.equal(line(["missing_binary"]), "Not installed");
-  assert.equal(line(["missing_binary", "ok"]), "Not installed: Work");
+  assert.equal(line(["missing_binary", "ok"]), "Not installed");
   assert.equal(line(["unreachable"]), "Unreachable");
-  assert.equal(line(["unreachable", "ok"]), "Unreachable: Work");
+  assert.equal(line(["unreachable", "ok"]), "Unreachable");
   assert.equal(line(["unchecked"]), "Unchecked");
-  assert.equal(line(["unchecked", "unchecked"]), "Unchecked: Work and Personal");
+  assert.equal(line(["unchecked", "unchecked"]), "Unchecked");
   assert.equal(line(["locked"]), "Locked. Pill cannot unlock it from here yet.");
   assert.equal(line([]), "Not signed in");
-  assert.equal(D.healthDetailLine(C.health(gh, conn(), [prof({ auth_state: "ok" })], [mac("n1", "Studio", false)]), 1), "Studio is not connected.");
+  const affects = (states) => C.health(gh, conn(), states.map((s, i) => prof({ id: `ipr_${i}`, name: ["Work", "Personal"][i], auth_state: s })), studio).facts;
+  for (const s of ["expired", "permission_revoked", "missing_binary", "unreachable", "unchecked"]) {
+    assert.equal(affects([s]), undefined, `${s}: with one profile, the page is about it`);
+    assert.deepEqual(affects([s, "ok"]), [{ name: "Affects", value: "Work" }], s);
+    assert.deepEqual(affects([s, s]), [{ name: "Affects", value: "Work and Personal" }], s);
+  }
+  assert.equal(D.healthDetailLine(C.health(gh, conn(), [prof({ auth_state: "ok" })], [mac("n1", "Studio", false)]), 1), "Not answering", "the machine is a row of its own");
   const pair = byId("your-browser");
   assert.equal(D.healthDetailLine(C.health(pair, conn({ integration_id: "your-browser" }), [prof({ integration_id: "your-browser", name: "Edge", node_id: "n1", auth_state: "expired" })], studio), 1), "Not paired");
 });
 
 test("the page reads the reason, never the state's word, where it decides: the vault's timer and Test connection", () => {
   const detail = source("settings/integrations/Detail.tsx");
-  assert.ok(detail.includes('const open = () => props.k.vault_state?.state === "unlocked" && props.h.status !== VAULT_LOCKED.word && (!until() || until() > Date.now());'));
+  assert.ok(detail.includes("const open = () => vaultStandsOpen(props.k, props.profiles);"));
   assert.doesNotMatch(detail, /h\.word [!=]== (?!STATUS_WORD)/, "no check on a word that is one of three");
   assert.equal(detail.match(/value=\{testing\(\) \? <Spin label="Testing" \/> : props\.h\.word\}/g).length, 2, "Health and a paired browser's");
   // A vault whose time ran out is no longer open: the state it is read from still says Locked.

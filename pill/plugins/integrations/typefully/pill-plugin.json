@@ -25,7 +25,7 @@
   "setup_note": "Sign in with Typefully and approve access; Pill keeps the tokens.",
   "setup_steps": [
     {
-      "text": "Press Connect, sign in to Typefully in the browser, and approve access."
+      "text": "Sign in to Typefully in the browser, and approve access."
     }
   ],
   "tips": [

@@ -22,7 +22,7 @@
     "uber"
   ],
   "setup_url": "https://m.uber.com",
-  "setup_note": "Sign in to Uber in pill's browser with your phone number and the code Uber texts you.",
+  "setup_note": "Sign in to Uber in Pill's browser with your phone number and the code Uber texts you.",
   "tips": [
     {
       "title": "Your sign-in stays safe",

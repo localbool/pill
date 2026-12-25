@@ -24,7 +24,7 @@
   "setup_note": "Sign in with Webflow and pick the sites or Workspace Pill may reach; Pill keeps the tokens.",
   "setup_steps": [
     {
-      "text": "Press Connect, sign in to Webflow, and choose the sites or the Workspace Pill may reach. Authorize only sites you work on."
+      "text": "Sign in to Webflow, and choose the sites or the Workspace Pill may reach. Authorize only sites you work on."
     },
     {
       "text": "Webflow adds its MCP Bridge App to the sites you authorize. Designer tools work while that app is open in the Webflow Designer."

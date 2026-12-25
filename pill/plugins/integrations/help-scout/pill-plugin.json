@@ -26,7 +26,7 @@
   "setup_url": "https://docs.helpscout.com/article/1779-connect-your-ai-agent-with-help-scout-to-search-conversations-and-pull-reports",
   "setup_note": "Sign in with your own Help Scout user and approve access. Your account needs API access.",
   "setup_steps": [
-    { "text": "Press Connect and sign in to Help Scout in the browser with your own user. Light users and the Free plan can't connect." },
+    { "text": "Sign in to Help Scout in the browser with your own user. Light users and the Free plan can't connect." },
     { "text": "To search help articles too, paste a Docs API key into Help Scout's own authorization page (Your Profile, Authentication, Docs API Keys). Leave it empty otherwise." },
     { "text": "Approve access. Pill keeps the tokens for this profile only." }
   ],

@@ -12,7 +12,7 @@
   "about": "Renders a chart before it goes in, and rolls a release back when an upgrade goes wrong.",
   "tags": ["kubernetes", "deploy", "packages", "k8s", "rollback", "releases"],
   "setup_url": "https://helm.sh/docs/",
-  "setup_note": "Nothing to sign in to here: Helm uses the node's kubeconfig.",
+  "setup_note": "Nothing to sign in to here: Helm uses the machine's kubeconfig.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",

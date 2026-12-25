@@ -14,7 +14,7 @@
   "setup_note": "Sign in with Airtable and pick the bases and workspaces Pill may reach.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in with Airtable in the browser."
+      "text": "Sign in with Airtable in the browser."
     },
     {
       "text": "Choose the bases, interfaces or workspaces Pill may reach, then approve. You can change them later in Airtable under Integrations, Third-party integrations."

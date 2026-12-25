@@ -24,7 +24,7 @@
   "setup_note": "Sign in with Sentry and choose what Pill may do on Sentry's consent page.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Sentry in the browser."
+      "text": "Sign in to Sentry in the browser."
     },
     {
       "text": "On Sentry's consent page, leave only Inspect Issues & Events ticked for a Read-only profile. Triage Issues and the others suit a Standard one."

@@ -11,10 +11,10 @@
   "summary": "Hosted browser agents that run web tasks for you",
   "tags": ["browser", "agent", "automation", "scraping", "cloud", "web-tasks", "proxy", "forms"],
   "setup_url": "https://docs.browser-use.com/cloud/guides/mcp-server",
-  "setup_note": "Create an API key in your Browser Use Cloud dashboard and paste it below; Pill keeps it.",
+  "setup_note": "Create an API key in your Browser Use Cloud dashboard and paste it into Pill.",
   "setup_steps": [
     { "text": "Open the Browser Use Cloud dashboard and create an API key." },
-    { "text": "Paste it below. Pill checks it with one read and keeps it for this profile only if Browser Use takes it." }
+    { "text": "Paste it into Pill. It is checked with one read, and kept for this profile only if Browser Use takes it." }
   ],
   "tips": [
     {

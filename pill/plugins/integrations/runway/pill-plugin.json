@@ -14,7 +14,7 @@
   "setup_url": "https://help.runwayml.com/hc/en-us/articles/51931843164691-Connecting-to-Runway-MCP",
   "setup_note": "Sign in with your Runway account. Every generation uses that account's credits, even with Unlimited Mode; Pill keeps the tokens.",
   "setup_steps": [
-    { "text": "Press Connect. Runway labels Pill an unverified app, as it does any app you add Runway to yourself: continue to Runway, sign in, then Allow access." },
+    { "text": "Runway labels Pill an unverified app, as it does any app you add Runway to yourself: continue to Runway, sign in, then Allow access." },
     { "text": "With more than one workspace, pick the one this profile uses; add a profile for each other workspace." },
     { "text": "On the Free plan, Runway shows its plans next: choose Continue to your app to finish connecting." }
   ],

@@ -218,6 +218,9 @@ export interface Trigger {
   every?: number;
 }
 
+/** One step of an entry's setup, as its manifest wrote it: `copy`, a value to copy there; `url`, its page, checked where it is drawn. */
+export interface SetupStepItem { text: string; copy?: string; url?: string }
+
 /** One entry of the catalog (section 3): what a row, a page and a sheet read. */
 export interface Entry {
   /** The catalog id: the manifest's folder, never changed by a rename (4.1 rule 6). */
@@ -267,6 +270,8 @@ export interface Entry {
   local: boolean;
   setup: RawAuth;
   setupNote?: string;
+  /** Its setup page, as written: checked where it is drawn (`setupHref`). */
+  setupUrl?: string;
   setupSteps: string[];
   /** The same steps with what each gives to copy and the page it opens, for the sign-in sheet's numbered guide. */
   setupStepItems: SetupStepItem[];
@@ -571,12 +576,23 @@ export type StatusWord = (typeof STATUS_WORD)[keyof typeof STATUS_WORD];
 export const RETIRED_WORD = "Retired";
 export const UNLISTED_WORD = "Unlisted";
 
+/** A labelled fact a page draws as a row of its own: "Last seen", "12 minutes ago". */
+export interface Fact {
+  name: string;
+  value: string;
+  line?: string;
+}
+
 /** A connection's or a plugin's state (section 4): one of the three words, whether it is a fault, why, and its fix. */
 export interface Health {
   /** One of the three (or `RETIRED_WORD`, `UNLISTED_WORD`); "" only where there is no connection to speak of. */
   word: StatusWord | typeof RETIRED_WORD | typeof UNLISTED_WORD | "";
   fault: boolean;
   why: string;
+  /** One short line a page keeps under Status, where the word and the rows leave the member asking why. */
+  line?: string;
+  /** What `why` says, as rows ("Affects", "Machine", "Last seen"): a page draws these in the sentence's stead. */
+  facts?: readonly Fact[];
   /** "Sign in again", "Pair again", "Approve", "Allow again": what the page's action reads. */
   fix?: string;
   /** The reason in a word or two ("Signed out", "Not paired", "Waiting for approval"): beside the state, never in its place. */

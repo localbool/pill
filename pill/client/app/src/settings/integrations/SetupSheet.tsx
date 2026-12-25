@@ -6,7 +6,7 @@
 //
 //   div.um-int-setup
 //     div.um-int-setup-top     the way in, where there are several, before anything waits
-//     div.um-int-setup-main    a fault's note, then the kind's own body (or the last step)
+//     div.um-int-setup-main    a fault's note, how it is set up (SetupGuide.tsx), then the kind's own body (or the last step)
 //     div.um-int-setup-on      "Runs on" (or "Sign-in kept on"), and Ruling 36's switch, while nothing waits
 //     div.um-int-setup-last    what a kind says under "Runs on", where it turns on the machine chosen
 //     p.u-sr[role=status]      what changed, for a screen reader
@@ -29,6 +29,7 @@ import { useModel } from "../../model";
 import { asSentence } from "../../shell/refusals";
 import { Ic, str } from "../../ui";
 import { FaultNote, IntegrationIcon, Scopes, scopesFor } from "./parts";
+import { SetupGuide, guideOnSheet } from "./SetupGuide";
 import { failureCopy } from "./failureCopy";
 import type { FailureCopy } from "./failureCopy";
 import { closeSetup, openIntegrations, setupRequest } from "./launch";
@@ -1751,6 +1752,14 @@ function Frame(props: FrameProps): JSX.Element {
   let fieldsDrawn = false;
   const fieldsHeld = () => fieldsDrawn || (!nowhere() && (fieldsDrawn = true));
 
+  /** The pages the way's own form links to: the guide never links to one of them a second time. */
+  const formLinks = () => {
+    const w = wayOf(provider());
+    return [...(w.fields ?? []), ...(w.secrets ?? [])].flatMap((d) => d.create_url ?? []);
+  };
+
+  const guide = () => (listing() || stage() === "done" || gone() || wayGone ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }));
+
   return (
     <SheetShell
       open={props.open()}
@@ -1785,6 +1794,10 @@ function Frame(props: FrameProps): JSX.Element {
               </Show>
               <Show when={gone()}>
                 <Note fault>{goneSays()}</Note>
+              </Show>
+              {/* Under nowhere's note it is hidden with the fields. */}
+              <Show when={guide()}>
+                <SetupGuide entry={e} formLinks={formLinks()} brief={guide() === "line"} />
               </Show>
               <Show when={wayGone && !gone()}>
                 <Note>{wayGone}</Note>

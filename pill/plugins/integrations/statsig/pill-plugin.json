@@ -30,7 +30,7 @@
       "text": "Make sure your Statsig organization lets your role create personal console API keys. An org owner sets this in organization settings."
     },
     {
-      "text": "Press Connect, sign in to Statsig in the browser and authorize Pill for your project."
+      "text": "Sign in to Statsig in the browser and authorize Pill for your project."
     }
   ],
   "tips": [

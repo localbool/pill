@@ -29,7 +29,7 @@
   "setup_note": "Sign in with Granola; agents reach only notes your account can see.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in with Granola in the browser."
+      "text": "Sign in with Granola in the browser."
     },
     {
       "text": "Approve access. Pill keeps the tokens for this profile only."

@@ -28,7 +28,7 @@
   "setup_note": "Sign in with Attio and pick the workspace Pill may reach.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in with Attio in the browser."
+      "text": "Sign in with Attio in the browser."
     },
     {
       "text": "Choose the workspace and approve access. Add a profile for each other workspace."

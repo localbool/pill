@@ -29,7 +29,7 @@
   "setup_note": "Sign in with Fireflies; agents reach only meetings your account can see.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in with Fireflies in the browser."
+      "text": "Sign in with Fireflies in the browser."
     },
     {
       "text": "Approve the access Fireflies shows. Pill keeps the tokens for this profile only."

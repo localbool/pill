@@ -11,7 +11,7 @@
   "about": "Deploys services, reads build and runtime logs, and manages variables, domains and attached databases.",
   "tags": ["railway", "deploy", "hosting", "paas", "databases", "logs", "services", "env-vars"],
   "setup_url": "https://railway.com/account/tokens",
-  "setup_note": "Create an account token for Pill on the Tokens page (no workspace), then paste it below.",
+  "setup_note": "Create an account token for Pill on the Tokens page (no workspace), then paste it into Pill.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",

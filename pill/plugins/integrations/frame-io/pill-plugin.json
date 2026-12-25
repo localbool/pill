@@ -32,7 +32,7 @@
   "setup_note": "Sign in with the Adobe ID tied to your Frame.io V4 account. Legacy Frame.io accounts can't connect.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in with your Adobe ID in the browser."
+      "text": "Sign in with your Adobe ID in the browser."
     },
     {
       "text": "Agents act with your own Frame.io permissions: they reach only the accounts, workspaces and projects you can."

@@ -15,7 +15,7 @@
   "setup_note": "Paste a Figma personal access token with read-only scopes. It reads only files that account can open.",
   "setup_steps": [
     { "text": "In Figma, open Settings, then Security, and generate a personal access token.", "url": "https://help.figma.com/hc/en-us/articles/8085703771159-Manage-personal-access-tokens" },
-    { "text": "Give it File content: Read only and Dev resources: Read only, pick an expiry, and paste it here." }
+    { "text": "Give it File content: Read only and Dev resources: Read only, pick an expiry, and paste it into Pill." }
   ],
   "tips": [
     {

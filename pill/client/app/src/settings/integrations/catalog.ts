@@ -10,7 +10,7 @@
 // - State words, worst first; where it runs; who may use it.
 
 import { apiOff, cleanDetails, failureCopy, noisy, redact, saysNoMore } from "./failureCopy";
-import type { AccessPolicyRow, AuthKind, Category, CategoryId, ConnectionRow, Entry, Health, Level, Machine, Place, PluginRow, ProfileRow, RawInput, RawManifest, RawWay, Tier, Trigger } from "./types";
+import type { AccessPolicyRow, AuthKind, Category, CategoryId, ConnectionRow, Entry, Fact, Health, Level, Machine, Place, PluginRow, ProfileRow, RawInput, RawManifest, RawWay, Tier, Trigger } from "./types";
 import { AUTH_KINDS, LEVELS, PROFILE_AUTH_STATES, RETIRED_WORD, STATUS_WORD, UNLISTED_WORD } from "./types";
 import { checkFailureWords } from "../../shell/refusals";
 import { midSentence } from "../connections";
@@ -223,6 +223,7 @@ export function toEntry(m: RawManifest): Entry | null {
     local,
     setup: m.auth ?? {},
     setupNote: m.setup_note,
+    setupUrl: m.setup_url,
     setupSteps: (m.setup_steps ?? []).map((s) => s.text).filter(Boolean),
     setupStepItems: (m.setup_steps ?? []).filter((s) => !!s.text).map((s) => ({ text: s.text, ...(s.copy ? { copy: s.copy } : {}), ...(s.url ? { url: s.url } : {}) })),
     plugin: tier === "plugin",
@@ -620,6 +621,12 @@ const awayWhy = (machines: readonly Machine[], id: string, now: number): string 
   return n.seen ? `${n.name} is not connected. Last seen ${ago(n.seen, now)}.` : `${n.name} is not connected.`;
 };
 
+/** The same as rows: the machine that is away, and when it was last seen where that is known. */
+const awayFacts = (machines: readonly Machine[], id: string, now: number): Fact[] => {
+  const seen = machines.find((m) => m.id === id)?.seen;
+  return [{ name: "Machine", value: machineName(machines, id) }, ...(seen ? [{ name: "Last seen", value: cap(ago(seen, now)) }] : [])];
+};
+
 /** "3 minutes ago", "2 hours ago", "yesterday". */
 export function ago(at: number, now: number): string {
   const s = Math.max(0, Math.round((now - at) / 1000));
@@ -883,6 +890,25 @@ export function autoReauthAdd(e: Pick<Entry, "id" | "name">): Record<string, unk
   };
 }
 
+/** What a page says under Status where the word alone leaves the member asking: why, in one short line. */
+export const LOCKED_SAYS = `${VAULT_CANNOT}.`;
+export const MUTE_SAYS = "Closed, or its extension is off.";
+
+/** Whether a vault is shut: locked, or its time ran out. */
+export const vaultShut = (k: Pick<ConnectionRow, "vault_state"> | undefined, now = Date.now()): boolean => {
+  const v = k?.vault_state;
+  return v?.state === "locked" || (v?.state === "unlocked" && !!v.until_ms && v.until_ms <= now);
+};
+
+/**
+ * Whether a profile reads Locked, as Health reads its connection: locked itself, or its vault is shut, but for what
+ * Health says first (signed out, a permission taken back, its tool gone).
+ */
+export function profileLocked(k: Pick<ConnectionRow, "vault_state"> | undefined, p: Pick<ProfileRow, "auth_state">, now = Date.now()): boolean {
+  const st = authStateOf(p);
+  return st === "locked" || (vaultShut(k, now) && st !== "expired" && st !== "permission_revoked" && st !== "missing_binary");
+}
+
 /**
  * A connection's state (section 4), the worst first: a machine that is away hides the rest; then a session that ended;
  * a browser that does not answer; a machine's own setting taken back; a tool gone from its machine (each Needs
@@ -896,8 +922,10 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
   if (!k) return { word: "", fault: false, why: "" };
   const pair = e.auth === "extension_pair";
   const hosts = eachMachine(e) && profiles.length ? [...new Set(profiles.map((p) => profileMachine(k, p)))] : k.default_node_id ? [k.default_node_id] : [];
-  const gone = e.tier === "remote" ? "" : (hosts.map((id) => awayWhy(machines, id, now)).find(Boolean) ?? "");
-  if (gone) return { word: STATUS_WORD.attention, fault: true, why: gone, status: "Not answering" };
+  const lost = e.tier === "remote" ? undefined : hosts.find((id) => awayWhy(machines, id, now));
+  if (lost) return { word: STATUS_WORD.attention, fault: true, why: awayWhy(machines, lost, now), status: "Not answering", facts: awayFacts(machines, lost, now) };
+  // Which of several profiles a state is about; with one, the page is about it already.
+  const affects = (ps: readonly ProfileRow[]): Pick<Health, "facts"> => (profiles.length > 1 ? { facts: [{ name: "Affects", value: said(ps.map((p) => p.name), "profiles") }] } : {});
   const out = profiles.filter((p) => p.auth_state === "expired");
   if (out.length)
     return {
@@ -906,30 +934,30 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
       why: `${said(out.map((p) => p.name), "profiles")} ${out.length === 1 ? "is" : "are"} ${pair ? "no longer paired" : "signed out"}.`,
       fix: pair ? "Pair again" : "Sign in again",
       status: pair ? "Not paired" : "Signed out",
+      ...affects(out),
     };
   // A browser that did not answer, as the last poll or test here heard it: never a field of the row.
   const mute = pair ? profiles.filter((p) => online(p) === false) : [];
   if (mute.length) {
     const on = said([...new Set(mute.map((p) => machineName(machines, profileMachine(k, p))))], "machines");
-    return { word: STATUS_WORD.attention, fault: true, why: `${said(mute.map((p) => p.name), "browsers")} did not answer on ${on}. Open ${mute.length === 1 ? "it" : "them"}, then test again.`, fix: "Test connection", status: "Not answering" };
+    return { word: STATUS_WORD.attention, fault: true, why: `${said(mute.map((p) => p.name), "browsers")} did not answer on ${on}. Open ${mute.length === 1 ? "it" : "them"}, then test again.`, line: MUTE_SAYS, facts: [...(affects(mute).facts ?? []), { name: "Machine", value: on }], fix: "Test connection", status: "Not answering" };
   }
   const revoked = profiles.filter((p) => p.auth_state === "permission_revoked");
-  if (revoked.length) return { word: STATUS_WORD.attention, fault: true, why: `${said(revoked.map((p) => p.name), "profiles")} lost a permission on its machine.`, fix: "Allow again", status: "Not allowed" };
+  if (revoked.length) return { word: STATUS_WORD.attention, fault: true, why: `${said(revoked.map((p) => p.name), "profiles")} lost a permission on its machine.`, fix: "Allow again", status: "Not allowed", ...affects(revoked) };
   // Its tool is gone from its machine (IH-1): a fault, never "Connected". Install it again, then test.
   const missing = profiles.filter((p) => authStateOf(p) === "missing_binary");
-  if (missing.length) return { word: STATUS_WORD.attention, fault: true, why: said(missing.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.missing_binary };
-  const vault = k.vault_state;
-  const shut = profiles.some((p) => p.auth_state === "locked") || vault?.state === "locked" || (vault?.state === "unlocked" && !!vault.until_ms && vault.until_ms <= now);
+  if (missing.length) return { word: STATUS_WORD.attention, fault: true, why: said(missing.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.missing_binary, ...affects(missing) };
+  const shut = profiles.some((p) => p.auth_state === "locked") || vaultShut(k, now);
   // Where the hub does not offer the unlock per lease, nothing here can unlock it: not usable, so never counted as ready.
   const rests = perLease && isLeaseVault(e);
-  if (shut && !rests) return { word: STATUS_WORD.disconnected, fault: false, why: `${VAULT_CANNOT}.`, status: VAULT_LOCKED.word, notYet: true };
+  if (shut && !rests) return { word: STATUS_WORD.disconnected, fault: false, why: LOCKED_SAYS, status: VAULT_LOCKED.word, notYet: true };
   // Two checks in a row did not reach it: still usable, so quiet, but never said to be connected and well.
   const away = profiles.filter((p) => authStateOf(p) === "unreachable");
-  if (away.length) return { word: STATUS_WORD.disconnected, fault: false, why: said(away.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unreachable };
+  if (away.length) return { word: STATUS_WORD.disconnected, fault: false, why: said(away.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unreachable, ...affects(away) };
   // Not checked yet (a sign-in left before it was done, moved in from Git, or a state this client does not know): said
   // as that, never "Connected", with the sign-in that puts it right beside Test connection.
   const unchecked = profiles.filter((p) => authStateOf(p) === "unchecked");
-  if (unchecked.length) return { word: STATUS_WORD.disconnected, fault: false, why: said(unchecked.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unchecked, fix: notYetWords(flowOf(e, k)).fix, notYet: true };
+  if (unchecked.length) return { word: STATUS_WORD.disconnected, fault: false, why: said(unchecked.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unchecked, fix: notYetWords(flowOf(e, k)).fix, notYet: true, ...affects(unchecked) };
   // A vault stands locked (NI-W4), every profile of it signed in: connected, and usable. It is unlocked for one lease at a
   // time in Inbox, with its credential typed there and never kept, and locks again once the item is fetched. Nothing here
   // offers an unlock. With no profile left it is not signed in, as below.
@@ -1068,6 +1096,16 @@ export function clampLevel(e: Pick<Entry, "levels">, l: Level | undefined): Leve
   return under.length ? under[under.length - 1] : offered[0];
 }
 
+/** A profile's own level: one kept without any reads as the hub's serde default (`standard`), never the highest offered. */
+export const profileLevel = (e: Pick<Entry, "levels">, p: Pick<ProfileRow, "capability_tier">): Level => p.capability_tier ?? clampLevel(e, "standard") ?? "standard";
+
+/** "Access level" in Health: each level its profiles hold, lowest first; "" where it offers none or has no profile. */
+export function accessLevelSays(e: Pick<Entry, "levels">, profiles: readonly Pick<ProfileRow, "capability_tier">[]): string {
+  if (!offeredLevels(e).length || !profiles.length) return "";
+  const held = new Set(profiles.map((p) => profileLevel(e, p)));
+  return [...held].sort((a, b) => rankOf(a) - rankOf(b)).map(levelWord).join(", ");
+}
+
 /** The level a new profile starts at: the highest the entry offers (Admin of three, Standard of two), none offered: undefined. */
 export const defaultLevel = (e: Pick<Entry, "levels">): Level | undefined => clampLevel(e, "admin");
 
@@ -1124,6 +1162,22 @@ export function accessSays(policy: AccessPolicyRow | undefined, profiles: readon
 }
 
 // ------------------------------------------------------------------ a sign-in's links (6.5, 6.6 rule 4)
+
+/**
+ * A setup page's address as a manifest gives it (a plugin's own too), or "" where it is not one to send a member to:
+ * `https` with a named host (never an IP address, however it is written), no user or password in it
+ * (`https://google.com@evil.example`), no spaces.
+ */
+export function setupHref(url: unknown): string {
+  const t = typeof url === "string" ? url.trim() : "";
+  if (!t || /\s/.test(t)) return "";
+  try {
+    const u = new URL(t);
+    return u.protocol === "https:" && !u.username && !u.password && /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(u.hostname) ? u.href : "";
+  } catch {
+    return "";
+  }
+}
 
 /**
  * A vendor's hosted server as the way's choices fill it in (`{environment.host}`: `mcp.paypal.com`, or the sandbox's

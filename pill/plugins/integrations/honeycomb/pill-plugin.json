@@ -12,13 +12,13 @@
   "about": "Queries traces and events to find what slow or erroring calls have in common.",
   "tags": ["observability", "traces", "tracing", "events", "queries", "monitoring", "slos", "triggers", "boards", "latency", "opentelemetry", "honeycomb"],
   "setup_url": "https://docs.honeycomb.io/integrations/mcp/",
-  "setup_note": "Pick the region your Honeycomb team is in, then sign in with your Honeycomb account when asked; pill keeps the tokens.",
+  "setup_note": "Pick the region your Honeycomb team is in, then sign in with your Honeycomb account when asked; Pill keeps the tokens.",
   "setup_steps": [
     {
       "text": "Pick your Honeycomb region: US (ui.honeycomb.io) or EU (ui.eu1.honeycomb.io)."
     },
     {
-      "text": "Press Connect and sign in to Honeycomb in the browser."
+      "text": "Sign in to Honeycomb in the browser."
     },
     {
       "text": "Approve the access Honeycomb asks for. Pill keeps the tokens for this profile only."

@@ -25,7 +25,7 @@
     "ip"
   ],
   "setup_url": "https://tailscale.com/download",
-  "setup_note": "Install Tailscale on this node and sign it in to your tailnet; pill uses the node's own CLI.",
+  "setup_note": "Install Tailscale on this machine and sign it in to your tailnet; Pill uses the machine's own CLI.",
   "category": "security_privacy",
   "tier": "open_source_cli",
   "license": "BSD-3-Clause",

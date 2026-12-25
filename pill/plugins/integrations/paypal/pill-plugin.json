@@ -33,7 +33,7 @@
       "text": "Pick Live for your business account, or Sandbox for a PayPal developer test account."
     },
     {
-      "text": "Press Connect, sign in to PayPal in the browser and approve the access it asks for. Pill keeps the tokens for this profile only."
+      "text": "Sign in to PayPal in the browser and approve the access it asks for. Pill keeps the tokens for this profile only."
     }
   ],
   "tips": [

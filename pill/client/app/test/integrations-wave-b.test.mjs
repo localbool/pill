@@ -382,7 +382,10 @@ test("a new connection starts at the highest level offered: Admin of three, Stan
   assert.match(setup, /const lv = level\(\) \?\? defaultLevel\(e\) \?\? "standard";/, "a project's first access falls back to the default, not Read-only");
   assert.doesNotMatch(setup, /level\(\) \?\? "read_only"/);
   // A kept profile that names no level reads as the hub's own default (standard), never raised to the highest offered.
-  assert.match(source("settings/integrations/Profile.tsx"), /props\.p\.capability_tier \?\? clampLevel\(props\.entry, "standard"\) \?\? "standard"/);
+  assert.equal(C.profileLevel(three, {}), "standard");
+  assert.equal(C.profileLevel(one, {}), "read_only");
+  assert.equal(C.profileLevel({ levels: [] }, {}), "standard");
+  assert.match(source("settings/integrations/Profile.tsx"), /const own = \(\) => profileLevel\(props\.entry, props\.p\);/);
 });
 
 test("Linear, Sentry and Supabase sign in on their vendors' own servers: one press, nothing to type, two levels", () => {

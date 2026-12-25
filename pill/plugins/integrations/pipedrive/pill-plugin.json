@@ -25,7 +25,7 @@
   "setup_note": "Sign in with Pipedrive and approve access.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in with Pipedrive in the browser."
+      "text": "Sign in with Pipedrive in the browser."
     },
     {
       "text": "Pick the company if you belong to more than one, then choose Allow and install."

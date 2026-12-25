@@ -15,7 +15,7 @@
   "setup_note": "Give Pill Full Disk Access to read Messages, and allow it to control Messages to send.",
   "setup_steps": [
     { "text": "Sign in to Messages on this Mac with the Apple ID you want Pill to use." },
-    { "text": "In System Settings, Privacy & Security, Full Disk Access, turn Pill on so it can read your messages." },
+    { "text": "In System Settings, Privacy & Security, Full Disk Access, turn on Pill Node so it can read your messages." },
     { "text": "The first time Pill sends, macOS asks whether Pill may control Messages. Allow it under Automation." }
   ],
   "tips": [

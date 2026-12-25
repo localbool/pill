@@ -23,13 +23,13 @@
     "hris"
   ],
   "setup_url": "https://developer.deel.com/mcp/introduction",
-  "setup_note": "Press Connect and sign in to Deel; Pill asks only for the permissions the level you pick needs.",
+  "setup_note": "Sign in to Deel; Pill asks only for the permissions the level you pick needs.",
   "setup_steps": [
     {
       "text": "You need a Deel account with API access. The server reaches only what your own Deel account can see."
     },
     {
-      "text": "Press Connect and sign in to Deel in the browser, then approve the access Deel lists. Read-only asks for Deel's read permissions alone."
+      "text": "Sign in to Deel in the browser, then approve the access Deel lists. Read-only asks for Deel's read permissions alone."
     },
     {
       "text": "Pill keeps the tokens for this profile only."

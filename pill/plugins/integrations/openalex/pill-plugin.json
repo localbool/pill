@@ -31,7 +31,7 @@
   "setup_note": "Sign in with a free OpenAlex account and approve access. Searches count against your daily budget.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in at openalex.org in the browser. A free account works."
+      "text": "Sign in at openalex.org in the browser. A free account works."
     },
     {
       "text": "Approve the access it asks for. Pill keeps the tokens for this profile only."

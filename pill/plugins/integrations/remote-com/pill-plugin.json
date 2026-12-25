@@ -23,13 +23,13 @@
     "hris"
   ],
   "setup_url": "https://developer.remote.com/docs/quick-start-guide-2",
-  "setup_note": "Pick Production or Sandbox, press Connect and sign in to Remote; the tools follow your Remote role.",
+  "setup_note": "Pick Production or Sandbox, then sign in to Remote; the tools follow your Remote role.",
   "setup_steps": [
     {
       "text": "Pick where your Remote account is: Production, or Remote's Sandbox demo company."
     },
     {
-      "text": "Press Connect and sign in to Remote in the browser with your own account. If your email has more than one Remote profile, pick the one this connection should use."
+      "text": "Sign in to Remote in the browser with your own account. If your email has more than one Remote profile, pick the one this connection should use."
     },
     {
       "text": "Pill keeps the tokens for this profile only. For a second Remote profile (a manager profile and a personal one), add a second Pill profile."

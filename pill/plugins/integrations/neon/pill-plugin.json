@@ -23,7 +23,7 @@
   "setup_note": "Sign in with your Neon account and approve access. A Read-only profile asks Neon for read access only.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Neon in the browser."
+      "text": "Sign in to Neon in the browser."
     },
     {
       "text": "Approve the access. Read-only asks only to read; Standard also asks to write, so agents can run SQL and create, reset or delete branches."

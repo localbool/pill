@@ -32,7 +32,7 @@
   "setup_note": "Sign in with your Dune account. Running queries uses that account's Dune credits.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Dune in the browser, then allow access."
+      "text": "Sign in to Dune in the browser, then allow access."
     },
     {
       "text": "Keep Read-only to search tables and read results of saved queries. Standard runs new queries (saved to your Dune account) and can also overwrite saved queries, archive dashboards, and delete charts, folders, schedules and materialized views."

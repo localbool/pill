@@ -24,7 +24,7 @@
   "setup_note": "Sign in with Klaviyo and approve access for one account; Pill keeps the tokens.",
   "setup_steps": [
     {
-      "text": "Press Connect, sign in to the Klaviyo account this profile uses, and approve the permissions it lists."
+      "text": "Sign in to the Klaviyo account this profile uses, and approve the permissions it lists."
     },
     {
       "text": "For another Klaviyo account, add another profile."

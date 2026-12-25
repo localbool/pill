@@ -14,7 +14,7 @@
   "setup_url": "https://fal.ai/docs/documentation/setting-up/mcp",
   "setup_note": "Sign in with your fal account. Every run uses that account's fal credits; Pill keeps the tokens.",
   "setup_steps": [
-    { "text": "Press Connect, sign in to fal in the browser, then allow access." },
+    { "text": "Sign in to fal in the browser, then allow access." },
     { "text": "Runs bill your personal fal account until you pick another: choose the Active MCP account under MCP & connectors at fal.ai/dashboard/ai-tools. The choice covers every app you've connected to fal." }
   ],
   "tips": [

@@ -25,7 +25,7 @@
     "scaling"
   ],
   "setup_url": "https://dashboard.heroku.com/account/applications",
-  "setup_note": "Create an authorization for Pill under Applications, then paste its token below.",
+  "setup_note": "Create an authorization for Pill under Applications, then paste its token into Pill.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",

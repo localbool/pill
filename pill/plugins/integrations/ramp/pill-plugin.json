@@ -31,7 +31,7 @@
   "setup_note": "Sign in to Ramp, choose Read-only or Full access on Ramp's screen to match this profile's level, then paste the address the browser lands on.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Ramp in the browser."
+      "text": "Sign in to Ramp in the browser."
     },
     {
       "text": "On Ramp's screen, choose Read-only for a Read-only profile, or Full access for a Standard one, and approve."

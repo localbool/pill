@@ -27,7 +27,7 @@
   "setup_note": "Pick the region your Intercom workspace is hosted in, then sign in with your Intercom account and approve access.",
   "setup_steps": [
     { "text": "Pick your workspace's region: app.intercom.com is United States, app.eu.intercom.com is Europe. Workspaces hosted in Australia can't connect yet." },
-    { "text": "Press Connect. Intercom first shows a consent page naming Pill and the address it returns to, then its own sign-in. Approve both." },
+    { "text": "Intercom first shows a consent page naming Pill and the address it returns to, then its own sign-in. Approve both." },
     { "text": "Intercom then sends the browser to an address on 127.0.0.1 that doesn't load. Copy that whole address from the address bar and paste it back into Pill. Pill keeps the tokens for this profile only." }
   ],
   "tips": [

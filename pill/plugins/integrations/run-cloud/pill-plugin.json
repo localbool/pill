@@ -14,7 +14,7 @@
   "setup_url": "https://docs.run.cloud/integrations/mcp",
   "setup_note": "Sign in with your Run Cloud account and choose the organization to bill; Pill keeps the tokens.",
   "setup_steps": [
-    { "text": "Press Connect and sign in with Run Cloud in the browser." },
+    { "text": "Sign in with Run Cloud in the browser." },
     { "text": "Choose the organization simulators are billed to, then approve." }
   ],
   "tips": [

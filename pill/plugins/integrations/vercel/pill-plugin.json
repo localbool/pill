@@ -12,7 +12,7 @@
   "about": "Inspects deployments and their logs, manages environment variables and domains, and promotes or rolls back a release.",
   "tags": ["vercel", "deploy", "hosting", "serverless", "domains", "logs", "nextjs", "rollback", "env-vars"],
   "setup_url": "https://vercel.com/login",
-  "setup_note": "Sign in to Vercel with the code the CLI shows; no token to copy.",
+  "setup_note": "Sign in to Vercel in your browser. No token to copy.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",

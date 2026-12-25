@@ -27,13 +27,13 @@
     "gusto"
   ],
   "setup_url": "https://docs.gusto.com/app-integrations/docs/mcp",
-  "setup_note": "Pick Production or Demo, press Connect and sign in to Gusto as a full admin of the company.",
+  "setup_note": "Pick Production or Demo, then sign in to Gusto as a full admin of the company.",
   "setup_steps": [
     {
       "text": "Pick where your Gusto account is: Production or Demo."
     },
     {
-      "text": "Press Connect and sign in to Gusto in the browser. Gusto lets only full (global) admins connect."
+      "text": "Sign in to Gusto in the browser. Gusto lets only full (global) admins connect."
     },
     {
       "text": "Choose the company and approve the access Gusto lists. Pill keeps the tokens for this profile only."

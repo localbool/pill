@@ -31,7 +31,7 @@
     "screenshots"
   ],
   "setup_url": "https://github.com/charmbracelet/vhs#installation",
-  "setup_note": "Nothing to sign in to. Needs ffmpeg on the node to encode the recording.",
+  "setup_note": "Nothing to sign in to. Needs ffmpeg on the machine to encode the recording.",
   "category": "web_media_design",
   "subcategory": "video_audio_images",
   "tier": "open_source_cli",

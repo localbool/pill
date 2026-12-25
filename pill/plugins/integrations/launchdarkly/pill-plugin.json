@@ -26,7 +26,7 @@
   "setup_note": "Sign in with LaunchDarkly. Pill acts with your own LaunchDarkly role.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to LaunchDarkly in the browser."
+      "text": "Sign in to LaunchDarkly in the browser."
     },
     {
       "text": "Authorize Pill. LaunchDarkly asks you to authorize it again every 90 days."

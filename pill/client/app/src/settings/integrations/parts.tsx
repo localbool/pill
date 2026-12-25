@@ -13,7 +13,7 @@ import { INTEGRATION_ICONS } from "./icons.gen";
 import type { IconDef, IconNode } from "./icons.gen";
 import { parsePluginIcon } from "./iconParse";
 import type { PluginIconDef } from "./iconParse";
-import type { Entry, Health, Level, RawWay, Tier } from "./types";
+import type { Entry, Fact, Health, Level, RawWay, Tier } from "./types";
 
 /**
  * The tier, as a chip: Custom, and only Custom. Open source is the rule and says nothing, unless `always`; a vendor's
@@ -254,6 +254,11 @@ export function FaultNote(props: { text: string; details?: string }): JSX.Elemen
       </div>
     </div>
   );
+}
+
+/** Labelled facts, a row each. */
+export function FactRows(props: { facts: readonly Fact[] }): JSX.Element {
+  return <For each={props.facts}>{(f) => <LRow name={f.name} line={f.line} value={f.value} />}</For>;
 }
 
 /**

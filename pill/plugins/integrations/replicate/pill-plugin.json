@@ -30,7 +30,7 @@
     "generative-ai"
   ],
   "setup_url": "https://replicate.com/account/api-tokens",
-  "setup_note": "Create an API token and paste it below. Installed through Replicate's own Homebrew tap, which builds from source on every platform. The tap (replicate/tap) and Homebrew's Go, about 250 MB, stay installed in your Homebrew afterwards. Runs are billed to your Replicate account.",
+  "setup_note": "Create an API token and paste it into Pill. Installed through Replicate's own Homebrew tap, which builds from source on every platform. The tap (replicate/tap) and Homebrew's Go, about 250 MB, stay installed in your Homebrew afterwards. Runs are billed to your Replicate account.",
   "category": "web_media_design",
   "subcategory": "video_audio_images",
   "tier": "open_source_cli",

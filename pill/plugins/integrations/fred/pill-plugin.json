@@ -34,7 +34,7 @@
   "setup_note": "Sign in with a free FRED connector account. No FRED API key is needed.",
   "setup_steps": [
     {
-      "text": "Press Connect, then sign in to the FRED connector or create its free account in the browser."
+      "text": "Sign in to the FRED connector or create its free account in the browser."
     },
     {
       "text": "Allow read access. FRED only offers reading, so the grant is Read-only."

@@ -13,7 +13,7 @@
   "about": "Joins, filters and totals large CSV and Parquet files in seconds, with no database server to set up.",
   "tags": ["sql", "analytics", "parquet", "csv", "spreadsheet", "tables", "database", "data-analysis", "query", "statistics", "data", "json"],
   "setup_url": "https://duckdb.org/docs/stable/clients/cli/overview",
-  "setup_note": "Nothing to sign in to: DuckDB reads files on the node it runs on.",
+  "setup_note": "Nothing to sign in to: DuckDB reads files on the machine it runs on.",
   "category": "research_data",
   "subcategory": "notebooks_data",
   "tier": "open_source_cli",

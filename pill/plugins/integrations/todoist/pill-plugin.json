@@ -24,7 +24,7 @@
   "setup_note": "Sign in with your Todoist account and approve access. A Read-only profile asks Todoist for read access only.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Todoist in the browser."
+      "text": "Sign in to Todoist in the browser."
     },
     {
       "text": "Approve the access. Read-only asks only to read; Standard also asks to write, so agents can add, complete and move tasks."

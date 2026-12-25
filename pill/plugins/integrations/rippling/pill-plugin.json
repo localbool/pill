@@ -25,13 +25,13 @@
     "rippling"
   ],
   "setup_url": "https://developer.rippling.com/documentation/rippling-platform/mcp-gateway/unified-mcp",
-  "setup_note": "Ask a Rippling admin for MCP Gateway access first, then press Connect and sign in to Rippling.",
+  "setup_note": "Ask a Rippling admin for MCP Gateway access first, then sign in to Rippling.",
   "setup_steps": [
     {
       "text": "Ask a Rippling admin to assign you the Rippling MCP and its tools in Rippling, under IT > MCP Gateway."
     },
     {
-      "text": "Press Connect and sign in to Rippling in the browser with your own account."
+      "text": "Sign in to Rippling in the browser with your own account."
     },
     {
       "text": "Pill keeps the tokens for this profile only. If a connector shows as not connected, connect it in Rippling under IT > My IT > MCP connectors."

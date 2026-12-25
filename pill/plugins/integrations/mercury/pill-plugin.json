@@ -31,7 +31,7 @@
   "setup_note": "Sign in to Mercury, pick the account to share and approve the access asked for. A Read-only profile asks for read access alone.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Mercury in the browser."
+      "text": "Sign in to Mercury in the browser."
     },
     {
       "text": "Pick the account to share and check the access listed, then press Allow. A Read-only profile asks only to read; a Standard profile also asks to request payments, transfers and new recipients, and to edit categories, budgets, receipts and reimbursements."

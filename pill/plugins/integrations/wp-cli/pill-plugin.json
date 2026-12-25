@@ -21,7 +21,7 @@
     "themes"
   ],
   "setup_url": "https://make.wordpress.org/cli/handbook/guides/installing/",
-  "setup_note": "Needs PHP on the node. WP-CLI works on a WordPress folder on the node (--path) or over SSH (--ssh=).",
+  "setup_note": "Needs PHP on the machine. WP-CLI works on a WordPress folder on the machine (--path) or over SSH (--ssh=).",
   "category": "business_finance",
   "subcategory": "marketing_web_customers",
   "tier": "open_source_cli",

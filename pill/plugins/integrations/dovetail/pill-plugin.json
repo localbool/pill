@@ -35,7 +35,7 @@
       "text": "Ask a Dovetail workspace admin to turn on Allow apps that connect with CIMD under Settings, Login methods, if it is not on yet."
     },
     {
-      "text": "Press Connect, sign in to Dovetail in the browser and enter your workspace's subdomain."
+      "text": "Sign in to Dovetail in the browser and enter your workspace's subdomain."
     },
     {
       "text": "Choose Read only for a Read-only profile, or Full access for a Standard one, and approve. The browser then lands on a local address that does not load: copy that whole address and paste it back into Pill."

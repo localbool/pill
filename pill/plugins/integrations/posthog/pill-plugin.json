@@ -23,7 +23,7 @@
   "setup_note": "Sign in with your PostHog account and approve access. US and EU accounts both work.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to PostHog in the browser."
+      "text": "Sign in to PostHog in the browser."
     },
     {
       "text": "Approve the access PostHog asks for. Pill keeps the tokens for this profile only."

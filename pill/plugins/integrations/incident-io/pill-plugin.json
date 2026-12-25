@@ -18,7 +18,7 @@
       "text": "An incident.io admin turns on the MCP server under Settings, then MCP server, and adds 127.0.0.1 to its allowed redirect domains."
     },
     {
-      "text": "Press Connect and sign in with incident.io. On the approval screen pick the organization, and Read only unless this profile should act."
+      "text": "Sign in with incident.io. On the approval screen pick the organization, and Read only unless this profile should act."
     },
     { "text": "Your browser then lands on a 127.0.0.1 page that does not load: copy its address and paste it into Pill." },
     { "text": "The approval lasts 28 days; Pill asks you to sign in again after that." }

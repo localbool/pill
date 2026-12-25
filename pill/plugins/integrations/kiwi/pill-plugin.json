@@ -24,12 +24,7 @@
     "trips"
   ],
   "setup_url": "https://www.kiwi.com/en/pages/mcp/",
-  "setup_note": "Nothing to sign in to: Kiwi.com's public flight search needs no account.",
-  "setup_steps": [
-    {
-      "text": "Press Connect. Kiwi.com's flight search needs no account or key; booking happens on Kiwi.com itself."
-    }
-  ],
+  "setup_note": "Nothing to sign in to: Kiwi.com's public flight search needs no account. Booking happens on Kiwi.com itself.",
   "tips": [
     {
       "title": "Closed-source hosted server",

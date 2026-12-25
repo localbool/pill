@@ -377,6 +377,7 @@ for (const [name, env, want] of [
   [
     "a hub that does not offer the unlock per lease shows none of it in Settings",
     {},
+    // Both pages say why under Status, in the same line (Wave 4A).
     () => ({ page: { status: { says: "Disconnected", cannot: true }, row: false }, profile: { status: { says: "Disconnected", cannot: true }, row: false }, token: false, perLease: false, cannot: true }),
   ],
   [

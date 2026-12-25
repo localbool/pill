@@ -25,7 +25,7 @@
   "setup_note": "Sign in with GrowthBook Cloud, then choose what the connection may do on GrowthBook's consent page.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to GrowthBook Cloud in the browser."
+      "text": "Sign in to GrowthBook Cloud in the browser."
     },
     {
       "text": "On GrowthBook's consent page, choose Read only for a Read-only profile. Human-in-the-Loop or Full access suit a Standard one."

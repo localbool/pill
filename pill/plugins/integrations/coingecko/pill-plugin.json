@@ -29,11 +29,6 @@
   ],
   "setup_url": "https://docs.coingecko.com/ai-integration/mcp-server",
   "setup_note": "Nothing to sign in to: this is CoinGecko's free public server.",
-  "setup_steps": [
-    {
-      "text": "Press Connect. CoinGecko's public server needs no account or key."
-    }
-  ],
   "tips": [
     {
       "title": "Closed-source hosted server",

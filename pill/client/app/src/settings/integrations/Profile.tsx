@@ -1,7 +1,8 @@
 // Settings → Integrations: one profile's page (INTEGRATIONS_UNIFIED_SPEC 7.2; the preview's `int-4-profile.js`).
 //
 // - Sign-in ("Pairing" for a browser, "Permission" for a machine's own setting): the account, the way in it took, its
-//   server, what was typed that is not secret, and its state; the fix as the section's action. A password vault
+//   server, what was typed that is not secret, then its state, the machine it is on, when it was last checked and
+//   what ends by itself, a fact a row; the fix as the section's action. Its level is Can do's alone. A password vault
 //   (Bitwarden, OpenBao) says `Locked` and `Unlocks per lease in Inbox` on a Vault row, with Lock now (NI-W4).
 // - Can do: its level, offered only among the levels the integration offers (#11966). Raising it signs in again, at
 //   the level asked for, since the vendor must grant more: the choice goes back, and the level rises only once the
@@ -27,13 +28,13 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, LEVEL_WORD, VAULT_CANNOT, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore } from "./catalog";
-import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord } from "./types";
+import { AUTH_STATE_WORD, LEVEL_WORD, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
+import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { openIntegrations, openSetup } from "./launch";
-import { ErrorDetailsRow, Scopes, scopesFor } from "./parts";
+import { ErrorDetailsRow, FactRows, Scopes, scopesFor } from "./parts";
 import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { AUTO_REAUTH, StopsRows, VaultRow, againWords, stopsWith, testedSays, useWakes, wokenNames } from "./Detail";
+import { AUTO_REAUTH, StopsRows, VaultRow, againWords, endsOf, stopsWith, testedSays, useWakes, wokenNames } from "./Detail";
 import type { StopGroup } from "./Detail";
 import { StripeLinkProfileWallet } from "./StripeLinkWallet";
 import { LINK_ID } from "./stripeLink";
@@ -125,16 +126,20 @@ export function signInState(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry
   const at = profileMachine(k, p);
   const m = machines.find((x) => x.id === at);
   const pair = e.auth === "extension_pair";
-  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return { word: STATUS_WORD.attention, why: `${m.name} is not connected.`, fault: true };
-  if (pair && online === false) return { word: STATUS_WORD.attention, why: `${p.name} is closed, or its extension is off.`, fault: true };
+  // The machine that is away is said by its own rows (`machineFacts`).
+  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return { word: STATUS_WORD.attention, why: "Not answering", fault: true };
+  if (pair && online === false) return { word: STATUS_WORD.attention, why: MUTE_SAYS, fault: true };
   if (p.auth_state === "expired") {
     // A hosted MCP server's sign-in run by the hub says why, where it says more than the word ("Level lowered, sign
     // in again"); any other kind's reason (a probe's own output) is never shown here.
     const reason = shownReason(e, p);
     return { word: STATUS_WORD.attention, why: reason && reason !== gone ? `${gone}. ${reason}` : gone, fault: true, fix: pair ? `Pair ${p.name} again` : fix };
   }
-  if (perLease && isLeaseVault(e) && (p.auth_state === "locked" || authStateOf(p) === "ok")) return { word: STATUS_WORD.connected, why: "", fault: false };
-  if (p.auth_state === "locked") return { word: STATUS_WORD.disconnected, why: statusWith(VAULT_LOCKED.word, `${VAULT_CANNOT}.`), fault: false };
+  // Offered the unlock per lease, a vault at rest is how one signed in stands: its Vault row says the lock.
+  const leased = perLease && isLeaseVault(e);
+  if (leased && (p.auth_state === "locked" || authStateOf(p) === "ok")) return { word: STATUS_WORD.connected, why: "", fault: false };
+  // Else a setup left before it finished is Locked with the vault, and its sign-in is still offered.
+  if (!leased && profileLocked(k, p)) return { word: STATUS_WORD.disconnected, why: statusWith(VAULT_LOCKED.word, LOCKED_SAYS), fault: false, ...(authStateOf(p) === "unchecked" && signsIn(e, k) ? { fix: notYetWords(flowOf(e, k)).fix } : {}) };
   if (p.auth_state === "permission_revoked") return { word: STATUS_WORD.attention, why: "Not allowed", fault: true, fix: "Allow again" };
   // Not installed, Unreachable, Unchecked (IH-1): each said as why, never Connected. Test connection is the way on;
   // an Unchecked one whose way signs in (a setup left before it finished) is offered its sign-in too, as the
@@ -146,6 +151,20 @@ export function signInState(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry
     return { word: fault ? STATUS_WORD.attention : STATUS_WORD.disconnected, why: AUTH_STATE_WORD[st], fault };
   }
   return { word: STATUS_WORD.connected, why: "", fault: false };
+}
+
+/**
+ * The machine a profile is on, as rows, and when that was last seen where it is away. A hosted server's is the hub.
+ * Nothing is said of a machine not listed yet before the machines have come (`loaded`).
+ */
+export function machineFacts(e: Pick<Entry, "tier"> & Partial<Pick<Entry, "raw">>, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], loaded: boolean, now = Date.now()): Fact[] {
+  if (hostedByHub(e)) return [{ name: "Sign-in kept on", value: hubName(machines) }];
+  const at = profileMachine(k, p);
+  if (!at) return [{ name: "Machine", value: "No machine yet" }];
+  const m = machines.find((x) => x.id === at);
+  if (!m && !loaded) return [];
+  const away = !!m && m.heard !== false && !m.connected;
+  return [{ name: "Machine", value: machineName(machines, at) }, ...(away && m.seen ? [{ name: "Last seen", value: cap(ago(m.seen, now)) }] : [])];
 }
 
 /** Assistant auto re-sign-in on a profile's page: on for the whole integration, for this profile alone, or off. */
@@ -294,6 +313,7 @@ function Page(props: { entry: Entry; p: ProfileRow; go: GoTo }): JSX.Element {
 
 /** Sign-in: who it is, how it got in, and whether it still is. */
 function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileRow }): JSX.Element {
+  const rows = integrationRows();
   const machines = useMachines();
   const pair = () => props.entry.auth === "extension_pair";
   // A browser's page asks its machine once whether the browser answers: the row never says it.
@@ -344,7 +364,6 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
           }
         >
           <LRow name={props.entry.setup.extension_pair?.stores_label ?? "Browser"} value={browser()} />
-          <LRow name="Machine" value={machineName(machines(), profileMachine(props.k, props.p))} />
         </Show>
         <Show when={provider()}>{(n) => <LRow name="Signs in with" value={n()} />}</Show>
         <Show when={props.p.host}>{(h) => <LRow name="Server" end={<code title={h()}>{h()}</code>} />}</Show>
@@ -363,6 +382,7 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
             ) : undefined
           }
         />
+        <FactRows facts={machineFacts(props.entry, props.k, props.p, machines(), machines.loaded())} />
         <LRow name="Last checked" value={testing() ? undefined : checked()} />
         <Show when={!testing() && err()}>
           {(e) => (
@@ -372,6 +392,8 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
             </>
           )}
         </Show>
+        {/* A vault that unlocks per lease says how it stands on its own row: what the connection kept is not said beside it. */}
+        <FactRows facts={endsOf(props.entry, hasFeature("vault_lease") && isLeaseVault(props.entry) ? undefined : props.k, [props.p], rows.grants())} />
         <Show when={hasFeature("vault_lease") && isLeaseVault(props.entry)}>
           <VaultRow integration={props.entry.id} profiles={[props.p]} />
         </Show>
@@ -387,8 +409,7 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
 function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[] }): JSX.Element {
   const rows = integrationRows();
   const offered = () => offeredLevels(props.entry);
-  // A kept profile without a level reads as the hub's serde default (`standard`), never raised to the highest offered.
-  const own = () => (props.p.capability_tier ?? clampLevel(props.entry, "standard") ?? "standard") as Level;
+  const own = () => profileLevel(props.entry, props.p);
   const lower = () => offered().filter((l) => rankOf(l) < rankOf(own()));
   /** The one level offered, where this profile is kept under it: agents can run nothing on it until it is raised. */
   const raiseTo = () => (offered().length === 1 && rankOf(own()) < rankOf(offered()[0]!) ? offered()[0]! : null);

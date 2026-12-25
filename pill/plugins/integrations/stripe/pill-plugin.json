@@ -25,7 +25,7 @@
   "setup_note": "Sign in with your Stripe account and pick the live account or sandbox agents may use.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Stripe in the browser."
+      "text": "Sign in to Stripe in the browser."
     },
     {
       "text": "Pick the live accounts or sandboxes to share, and what agents may do in each, then approve."

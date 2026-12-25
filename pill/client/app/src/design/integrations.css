@@ -2067,3 +2067,166 @@ html[data-u-at="phone"] :is(.um-int-setup, .um-int-add, .um-int-top) :is(input, 
     padding-block: 8px;
   }
 }
+
+/* ── How it is set up (SetupGuide.tsx, Wave 4A) ─────────────────────────────────────────────────────────────────── */
+/* One flat panel a tone step off what it stands on (the page's ground, the sheet's panel), no outline; its pills take
+   the next step, so they read as controls on it. */
+.um-int-setup-guide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+.um-int-setup-guide > * {
+  --u-step: var(--u-control);
+}
+.um-int-setup .um-int-setup-guide > * {
+  --u-step: var(--u-panel);
+}
+.us-sec > .um-int-setup-guide {
+  margin-top: 12px;
+}
+/* The phone's lists are panels of their own: this one stands where theirs do under a section's name. */
+html[data-u-at="phone"] .us-sec > .um-int-setup-guide {
+  margin-top: 0;
+}
+/* The line and its steps end on one edge, as wide as they read well. */
+.um-int-setup-guide-n,
+.um-int-setup-guide-x > .um-int-steps {
+  max-width: 76ch;
+}
+/* Over the sheet's form, a step further off than the form's own parts are (as a fault's note stands). */
+.um-int-setup-held > .um-int-setup-guide:not(:last-child) {
+  margin-block-end: 8px;
+}
+.um-int-setup-guide-n {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+}
+/* The steps' toggle at the start, the way to its page at the end of the same line. The steps open under both: they span
+   the row, and the link stands over the empty end of the toggle's line. */
+.um-int-setup-guide-a {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(0, auto);
+  align-items: start;
+}
+.um-int-setup-guide-x {
+  grid-area: 1 / 1 / 2 / -1;
+  min-width: 0;
+}
+.um-int-setup-guide-u {
+  grid-area: 1 / 2 / 2 / 3;
+}
+.um-int-setup-guide-u:only-child {
+  grid-area: 1 / 1 / 2 / -1;
+}
+.um-int-setup-guide-x > .um-int-why-t {
+  display: flex;
+  width: fit-content;
+  color: var(--u-text);
+}
+.um-int-setup-guide-x > .um-int-why-t > .um-int-why-i {
+  color: var(--u-text-2);
+}
+.um-int-setup-guide-x[open] > .um-int-why-t .um-int-why-i {
+  transform: rotate(90deg);
+}
+.um-int-setup-guide-x > .um-int-steps {
+  gap: 12px;
+  margin-top: 12px;
+}
+.um-int-setup-guide-x > .um-int-steps > li > div {
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+/* A value a step has the member paste elsewhere, whole, with its Copy: one block, a tone step off the guide. */
+.um-int-setup-guide-v {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  justify-self: stretch;
+  gap: 4px;
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+.um-int-setup-guide-v > code {
+  /* Its first line stands level with Copy. */
+  padding-block: calc((var(--u-tap) - 1lh) / 2);
+  color: var(--u-text);
+  font: var(--u-t-code);
+  /* Letter for letter: `--qr` is never drawn as one long dash. */
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+}
+/* A way out, as the toggle beside it is drawn. */
+.um-int-setup-guide-l {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-small);
+  text-decoration: none;
+}
+.um-int-setup-guide-l > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.um-int-setup-guide-l > .ic {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--u-text-2);
+}
+.um-int-setup-guide-l:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .um-int-setup-guide-l:hover > .ic {
+    color: var(--u-text);
+  }
+}
+/* The guide's steps are the sheet's one numbered list: the form's own pages under it are said by name alone, as under
+   #57526's guide. */
+.um-int-setup-guide:has(.um-int-setup-guide-x) ~ .um-int-inputs > .um-int-steps > li {
+  grid-template-columns: minmax(0, 1fr);
+}
+.um-int-setup-guide:has(.um-int-setup-guide-x) ~ .um-int-inputs > .um-int-steps > li::before {
+  content: none;
+}
+/* A finger's 44px with a 36px face, as Details' toggle is drawn; the 4px over and under the face are given back here,
+   so the panel's own gaps and padding stay as they are with a mouse. */
+@media (pointer: coarse) {
+  .um-int-setup-guide-x > .um-int-why-t,
+  .um-int-setup-guide-l {
+    box-sizing: border-box;
+    min-height: 44px;
+    margin-block: -4px;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+  .um-int-setup-guide-l {
+    padding: 0 12px 0 14px;
+  }
+}
+/* A sheet's rows stand on the sheet itself, not on the phone page's list panel (settings-surfaces.css). */
+html[data-u-at="phone"] .um-int-setup-sheet .um-int-setup-held > .us-rows {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}

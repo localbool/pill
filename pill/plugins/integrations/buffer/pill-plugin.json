@@ -25,7 +25,7 @@
   "setup_note": "Sign in with Buffer and approve access; Pill keeps the tokens.",
   "setup_steps": [
     {
-      "text": "Press Connect, sign in to Buffer in the browser, and approve access. It covers every organization and channel on the account."
+      "text": "Sign in to Buffer in the browser, and approve access. It covers every organization and channel on the account."
     }
   ],
   "tips": [

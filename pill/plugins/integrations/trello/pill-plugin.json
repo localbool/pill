@@ -15,7 +15,7 @@
   "setup_note": "Sign in with your Atlassian account and pick the Trello workspaces Pill may reach.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in with the Atlassian account you use for Trello."
+      "text": "Sign in with the Atlassian account you use for Trello."
     },
     {
       "text": "Choose one or more Trello workspaces, then approve. To add a workspace later, connect again."

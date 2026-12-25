@@ -26,7 +26,7 @@
     "weights"
   ],
   "setup_url": "https://huggingface.co/settings/tokens",
-  "setup_note": "Create an access token (read, or write to upload) and paste it below.",
+  "setup_note": "Create an access token (read, or write to upload) and paste it into Pill.",
   "category": "research_data",
   "tier": "open_source_cli",
   "license": "Apache-2.0",

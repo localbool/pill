@@ -23,13 +23,13 @@
     "performance-reviews"
   ],
   "setup_url": "https://help.workable.com/hc/en-us/articles/39415735712407-Using-the-Workable-MCP-server-to-connect-to-AI-assistant",
-  "setup_note": "Press Connect and sign in to Workable; Pill asks only for the permissions the level you pick needs.",
+  "setup_note": "Sign in to Workable; Pill asks only for the permissions the level you pick needs.",
   "setup_steps": [
     {
       "text": "Workable's MCP server comes with paid Workable plans. It reaches only what your own Workable account can see."
     },
     {
-      "text": "Press Connect and sign in to Workable in the browser, then approve the access Workable lists. Read-only asks for Workable's read permissions alone."
+      "text": "Sign in to Workable in the browser, then approve the access Workable lists. Read-only asks for Workable's read permissions alone."
     },
     {
       "text": "Pill keeps the tokens for this profile only."

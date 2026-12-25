@@ -29,7 +29,7 @@
   "setup_note": "Sign in with Close; Pill asks only for the access the profile's level needs.",
   "setup_steps": [
     {
-      "text": "Pick Read-only, Standard or Admin, then press Connect and sign in with Close in the browser."
+      "text": "Pick Read-only, Standard or Admin, then sign in with Close in the browser."
     },
     {
       "text": "Choose the organization and approve the access Close shows. Pill keeps the tokens for this profile only."

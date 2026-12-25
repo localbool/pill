@@ -25,7 +25,7 @@
     "status"
   ],
   "setup_url": "https://betterstack.com/docs/mcp/",
-  "setup_note": "Sign in with your Better Stack account when asked; pill keeps the tokens.",
+  "setup_note": "Sign in with your Better Stack account when asked; Pill keeps the tokens.",
   "category": "software_cloud",
   "subcategory": "monitoring_testing",
   "tier": "official_remote_mcp",

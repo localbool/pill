@@ -13,7 +13,7 @@
   "setup_url": "https://developers.notion.com/docs/mcp",
   "setup_note": "Sign in with Notion and pick the workspace and pages Pill may reach.",
   "setup_steps": [
-    { "text": "Press Connect and sign in with Notion in the browser." },
+    { "text": "Sign in with Notion in the browser." },
     { "text": "Choose the workspace, then the pages and databases Pill may reach. You can change this later in Notion's Connections settings." }
   ],
   "tips": [

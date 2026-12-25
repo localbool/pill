@@ -30,7 +30,7 @@
   "setup_note": "Sign in with Fathom; agents reach only meetings your account can view.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in with Fathom in the browser."
+      "text": "Sign in with Fathom in the browser."
     },
     {
       "text": "Approve access. Pill keeps the tokens for this profile only."

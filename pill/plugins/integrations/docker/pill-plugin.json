@@ -12,7 +12,7 @@
   "about": "Builds, runs and cleans up containers and Compose stacks on a machine where Docker is installed.",
   "tags": ["docker", "containers", "images", "volumes", "devops", "dockerfile", "container-logs"],
   "setup_url": "https://docs.docker.com/get-started/get-docker/",
-  "setup_note": "Needs Docker Engine or Docker Desktop running on this node; there is nothing to sign in to.",
+  "setup_note": "Needs Docker Engine or Docker Desktop running on this machine; there is nothing to sign in to.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",

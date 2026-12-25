@@ -27,7 +27,7 @@
   "setup_note": "Sign in with Productboard. A workspace admin must have MCP turned on for the workspace.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Productboard in the browser."
+      "text": "Sign in to Productboard in the browser."
     },
     {
       "text": "Approve access. Pill acts as you, within your role and the workspace's MCP settings."

@@ -14,7 +14,7 @@
   "setup_url": "https://support.transistor.fm/en/article/does-transistor-have-an-mcp-server-1ou45uk/",
   "setup_note": "Sign in with Transistor and grant access. Read-only asks for reading alone; included on every Transistor plan.",
   "setup_steps": [
-    { "text": "Press Connect and sign in to Transistor in the browser." },
+    { "text": "Sign in to Transistor in the browser." },
     { "text": "Check what is asked for, then choose Grant access. Read-only access never asks to make changes." }
   ],
   "tips": [

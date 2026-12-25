@@ -14,7 +14,7 @@
   "setup_url": "https://wiki.free.law/c/courtlistener/help/api/mcp/using-the-courtlistener-mcp-in-claude-chatgpt-and-other-ai-assistants",
   "setup_note": "Sign in with a free CourtListener account and approve access.",
   "setup_steps": [
-    { "text": "Press Connect and sign in to CourtListener in the browser. A free account works." },
+    { "text": "Sign in to CourtListener in the browser. A free account works." },
     { "text": "Approve the access it asks for. Pill keeps the tokens for this profile only." }
   ],
   "tips": [

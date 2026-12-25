@@ -30,7 +30,7 @@
   "setup_note": "Sign in to Shippo in the browser and approve access. It works on your live account.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Shippo in the browser."
+      "text": "Sign in to Shippo in the browser."
     },
     {
       "text": "Approve the access it asks for. Pill keeps the tokens for this profile only."

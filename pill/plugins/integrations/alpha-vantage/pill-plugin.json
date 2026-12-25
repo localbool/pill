@@ -32,13 +32,13 @@
     "commodities"
   ],
   "setup_url": "https://www.alphavantage.co/support/#api-key",
-  "setup_note": "Get a free Alpha Vantage API key, then press Connect and enter it on Alpha Vantage's own sign-in page.",
+  "setup_note": "Get a free Alpha Vantage API key, then enter it on Alpha Vantage's own sign-in page.",
   "setup_steps": [
     {
       "text": "Claim a free API key on Alpha Vantage's site, or use a premium key you already have."
     },
     {
-      "text": "Press Connect. Alpha Vantage opens its own page in the browser: enter the key there and allow access."
+      "text": "Alpha Vantage opens its own page in the browser: enter the key there and allow access."
     }
   ],
   "tips": [

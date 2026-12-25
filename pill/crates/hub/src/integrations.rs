@@ -5283,6 +5283,10 @@ pub const CODE_SIGN_IN: &str = "integration_code_sign_in";
 /// Why it is refused on a hub that does not offer it ([`IN_APP_LOGIN`]).
 pub const TELEGRAM_LOGIN_NOT_OFFERED: &str = "this Pill does not offer Telegram's sign-in by QR code or phone yet: paste a session string instead";
 
+/// The program that makes a Telegram session string, run by hand: how the step
+/// that gives its command is told from the others ([`before_in_app_login`]).
+const TELEGRAM_SESSION_COMMAND: &str = "telegram-mcp-generate-session";
+
 /// Whether this hub lets a profile of `entry` sign in with `provider`: no
 /// for Telegram's sign-in in the app, unless the hub offers it.
 pub fn way_offered(telegram_in_app_login: bool, entry: &Entry, provider: Option<&str>) -> Result<(), String> {
@@ -5310,14 +5314,19 @@ pub fn before_in_app_login(entry: &Entry) -> std::borrow::Cow<'_, Entry> {
     }
     before.raw["auth"] = Value::Object(way);
     before.raw["setup_note"] = json!("Create a Telegram app for its API ID and hash, then make a session string by signing in once. Installing needs git on this machine. Connect checks the session by reading your own profile.");
-    // The one step that names the pinned command, in the manifest's words.
-    let makes = entry.raw["setup_steps"].as_array().into_iter().flatten().filter_map(|step| step["text"].as_str()).find(|text| text.contains("telegram-mcp-generate-session")).unwrap_or_default();
-    let makes = makes.strip_prefix("Then, on ").map_or_else(|| makes.to_owned(), |rest| format!("On {rest}"));
-    before.raw["setup_steps"] = json!([
-        { "text": "Sign in at my.telegram.org, open API development tools and create an app. Copy its api_id and api_hash." },
-        { "text": makes },
-        { "text": "Paste the API ID, the API hash and the session string it prints. Connect reads your own profile once to check them." },
-    ]);
+    // The one step that gives the pinned command, as the manifest has it: in
+    // its `copy`, or in its words. Left out, never sent empty, where no step
+    // does.
+    let gives = |step: &&Value| ["copy", "text"].iter().any(|part| step[*part].as_str().is_some_and(|said| said.contains(TELEGRAM_SESSION_COMMAND)));
+    let makes = entry.raw["setup_steps"].as_array().into_iter().flatten().find(gives).cloned().map(|mut step| {
+        if let Some(rest) = step["text"].as_str().and_then(|text| text.strip_prefix("Then, on ")) {
+            step["text"] = json!(format!("On {rest}"));
+        }
+        step
+    });
+    let first = json!({ "text": "Sign in at my.telegram.org, open API development tools and create an app. Copy its api_id and api_hash." });
+    let last = json!({ "text": "Paste the API ID, the API hash and the session string it prints. Connect reads your own profile once to check them." });
+    before.raw["setup_steps"] = std::iter::once(first).chain(makes).chain([last]).collect();
     Cow::Owned(before)
 }
 
@@ -9878,8 +9887,10 @@ mod tests {
 
     /// On a hub that does not offer Telegram's sign-in in the app, its
     /// catalog entry is word for word the one from before it (the manifest
-    /// of `d3c6f14`), so a screen of any age draws the one way in it knows;
-    /// every other entry is left alone, and that sign-in is refused.
+    /// of `d3c6f14`), but for a hint and the step that gives the session
+    /// command, both said better since; so a screen of any age draws the one
+    /// way in it knows. Every other entry is left alone, and that sign-in is
+    /// refused.
     #[test]
     fn telegram_is_served_as_it_was_while_its_in_app_sign_in_is_hidden() {
         const SAME_APP: &str = " with the same app.";
@@ -9891,7 +9902,25 @@ mod tests {
         // The one word of its form said better since.
         let hint = served.pointer_mut("/auth/secrets/1/hint").unwrap();
         *hint = json!(format!("{}.", hint.as_str().unwrap().strip_suffix(SAME_APP).unwrap()));
-        assert_eq!(served, catalog_entry(&old));
+        // The step that gives the command: its words lead to it, and the
+        // command itself, the one the older step had in them, is to copy.
+        let old = catalog_entry(&old);
+        let older = &old["setup_steps"][1];
+        let step = std::mem::replace(&mut served["setup_steps"][1], older.clone());
+        assert_eq!(served, old);
+        let (text, copy) = (step["text"].as_str().unwrap(), step["copy"].as_str().unwrap());
+        assert!(text.starts_with("On a Mac") && text.contains("uv and git"), "{text}");
+        assert!(copy.contains(TELEGRAM_SESSION_COMMAND) && older["text"].as_str().unwrap().contains(copy), "{copy}");
+        for step in served["setup_steps"].as_array().unwrap().iter().chain([&step]) {
+            assert!(step["text"].as_str().is_some_and(|text| !text.trim().is_empty()), "{step}");
+        }
+        // A manifest with the command in a step's words is read the same way;
+        // one that gives it nowhere has that step left out, never empty.
+        let mut in_words = telegram.clone();
+        in_words.raw["setup_steps"] = json!([{ "text": format!("Then, on a Mac, run {TELEGRAM_SESSION_COMMAND}.") }]);
+        assert_eq!(before_in_app_login(&in_words).raw["setup_steps"][1], json!({ "text": format!("On a Mac, run {TELEGRAM_SESSION_COMMAND}.") }));
+        in_words.raw["setup_steps"] = json!([{ "text": "Nothing to run." }]);
+        assert_eq!(before_in_app_login(&in_words).raw["setup_steps"].as_array().unwrap().len(), 2);
         assert!(served["auth"].get("providers").is_none() && served["auth"].get("legacy_provider").is_none());
         // The manifest it is made from keeps both ways, and a profile of
         // either still runs.

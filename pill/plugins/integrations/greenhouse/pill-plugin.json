@@ -22,7 +22,7 @@
     "job-applications"
   ],
   "setup_url": "https://support.greenhouse.io/hc/en-us/articles/52096319906971-Set-up-Greenhouse-MCP-with-supported-AI-tools",
-  "setup_note": "A Site Admin adds Pill under Dev Center, MCP Access, with the redirect pattern below; then sign in to Greenhouse.",
+  "setup_note": "A Site Admin adds Pill under Dev Center, MCP Access, with the redirect pattern in the steps; then sign in to Greenhouse.",
   "setup_steps": [
     {
       "text": "Greenhouse's MCP server is in open beta on the Core, Plus and Pro tiers, and a Site Admin sets it up."
@@ -34,7 +34,7 @@
       "text": "On the same page the Site Admin picks what connected tools may reach. Greenhouse's default is read-only: applications, candidates, jobs, interview stages, rejection reasons, scorecards and users."
     },
     {
-      "text": "Press Connect and sign in to Greenhouse in the browser with your own account. Pill keeps the tokens for this profile only."
+      "text": "Sign in to Greenhouse in the browser with your own account. Pill keeps the tokens for this profile only."
     }
   ],
   "tips": [

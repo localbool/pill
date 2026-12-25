@@ -1385,7 +1385,8 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
   assert.match(show, /close\(\);[\s\S]*document\.getElementById\("int-host"\)\?\.closest\("section"\)[\s\S]*scrollIntoView\(\{ block: "center" \}\)[\s\S]*select:not\(:disabled\), button:not\(:disabled\), \[role=switch\][\s\S]*\.focus\(/);
   assert.doesNotMatch(show, /go\(|openIntegrations\(/);
   // The body: why, in the kind's place; no way choice, list of ways, Runs on or what it says under it (M3).
-  assert.match(SHEET, /<Show when=\{gone\(\)\}>\s*<Note fault>\{goneSays\(\)\}<\/Note>\s*<\/Show>\s*<Show when=\{wayGone && !gone\(\)\}>\s*<Note>\{wayGone\}<\/Note>\s*<\/Show>\s*<Show when=\{stage\(\) !== "done" && !gone\(\) && !wayGone\}>\s*<For each=\{wayKey\(\)\}>/);
+  assert.match(SHEET, /<Show when=\{gone\(\)\}>\s*<Note fault>\{goneSays\(\)\}<\/Note>\s*<\/Show>\s*(?:\{\/\*[^{}]*\*\/\}\s*)?<Show when=\{guide\(\)\}>\s*<SetupGuide [^>]*\/>\s*<\/Show>\s*<Show when=\{wayGone && !gone\(\)\}>\s*<Note>\{wayGone\}<\/Note>\s*<\/Show>\s*<Show when=\{stage\(\) !== "done" && !gone\(\) && !wayGone\}>\s*<For each=\{wayKey\(\)\}>/);
+  assert.match(SHEET, /const guide = \(\) => \(listing\(\) \|\| stage\(\) === "done" \|\| gone\(\)[^?]*\? "" : guideOnSheet\(/, "and goes with them");
   assert.match(SHEET, /<Show when=\{fault\(\) && !gone\(\)\}>/);
   assert.match(SHEET, /ways && !listing\(\) && idle\(\) && !gone\(\) \? \(\s*linkScoped \?[\s\S]*?<LinkScopes[\s\S]*?<WaysChoice/);
   assert.match(SHEET, /<Show when=\{listing\(\) && !gone\(\)\}>\s*<WaysList/);

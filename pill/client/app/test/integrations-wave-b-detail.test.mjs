@@ -156,7 +156,7 @@ test("#19691 m3: before the workspace's health has come, no machine is called no
   assert.notEqual(D.profileState(yb, k, prof(), [cold]).word, "Needs attention", "not heard: no fault");
   assert.deepEqual(D.profileState(yb, k, prof(), [away]), { word: "Needs attention", fault: true, detail: "Not answering" }, "heard, and away");
   assert.equal(P.signInState(yb, k, prof(), [cold]).word, "Connected");
-  assert.deepEqual(P.signInState(yb, k, prof(), [away]), { word: "Needs attention", why: "Mac mini is not connected.", fault: true });
+  assert.deepEqual(P.signInState(yb, k, prof(), [away]), { word: "Needs attention", why: "Not answering", fault: true });
   assert.deepEqual(C.eligible(docker, [cold]).map((n) => n.why), [""], "never 'Not connected' before it is known");
   assert.deepEqual(C.eligible(docker, [away]).map((n) => n.why), ["Not connected"]);
   const plug = { id: "x", name: "X", line: "", type: "cli", state: "ok", node: "mini" };
@@ -578,7 +578,7 @@ test("a profile's sign-in: its words, and never a secret", () => {
   const yb = byId("your-browser");
   const k = { id: "k", integration_id: "your-browser" };
   assert.deepEqual(P.signInState(yb, k, prof({ name: "Chrome", node_id: "m", auth_state: "expired" }), [mac("m", "Mac")]), { word: "Needs attention", why: "Not paired", fault: true, fix: "Pair Chrome again" });
-  assert.equal(P.signInState(yb, k, prof({ name: "Edge", node_id: "m", fields: { browser_id: "e1" } }), [mac("m", "Mac")], false).why, "Edge is closed, or its extension is off.");
+  assert.equal(P.signInState(yb, k, prof({ name: "Edge", node_id: "m", fields: { browser_id: "e1" } }), [mac("m", "Mac")], false).why, "Closed, or its extension is off.");
   assert.equal(P.signInState(byId("github"), k, prof({ auth_state: "expired" }), []).fix, "Sign in again");
   // N4: nothing here reads "Unlock": a vault unlocks per lease, in Inbox. Signed out, it says so: `Locked` is how a vault
   // signed in stands (NI-W4).

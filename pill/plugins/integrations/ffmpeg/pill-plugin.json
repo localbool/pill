@@ -13,7 +13,7 @@
   "about": "Handles nearly any audio or video format, from MP4 and MOV to MP3 and GIF, and pulls out frames or soundtracks.",
   "tags": ["video", "audio", "transcode", "media", "movie", "sound", "clip", "convert", "compress", "trim", "cut", "editing", "mp4", "mp3", "gif", "frames", "subtitles"],
   "setup_url": "https://ffmpeg.org/documentation.html",
-  "setup_note": "Nothing to sign in to. Pill installs Homebrew's ffmpeg 9.1 build, so Linux nodes need Homebrew.",
+  "setup_note": "Nothing to sign in to. Pill installs Homebrew's ffmpeg 9.1 build, so Linux machines need Homebrew.",
   "category": "web_media_design",
   "subcategory": "video_audio_images",
   "tier": "open_source_cli",

@@ -29,7 +29,7 @@
   "setup_note": "Sign in with Riverside. Needs a qualifying paid plan: Free and Pro accounts can't connect.",
   "setup_steps": [
     {
-      "text": "Press Connect, sign in to Riverside in the browser and approve access."
+      "text": "Sign in to Riverside in the browser and approve access."
     },
     {
       "text": "Riverside's sign-in lasts 7 days with no silent renewal: reconnect when it runs out."

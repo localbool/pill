@@ -12,7 +12,7 @@
   "about": "Starts and stops servers and manages storage buckets and databases in any region, mainland China included.",
   "tags": ["alibaba-cloud", "aliyun", "cloud", "ecs", "oss", "rds", "ram", "china", "vpc", "servers"],
   "setup_url": "https://ram.console.aliyun.com/manage/ak",
-  "setup_note": "Create an AccessKey pair for a RAM user (not the root account) and paste its ID and secret below.",
+  "setup_note": "Create an AccessKey pair for a RAM user (not the root account) and paste its ID and secret into Pill.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",

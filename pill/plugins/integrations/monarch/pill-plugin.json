@@ -30,7 +30,7 @@
   "setup_note": "Sign in with your Monarch account. A Read-only profile asks Monarch for view access only.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Monarch in the browser."
+      "text": "Sign in to Monarch in the browser."
     },
     {
       "text": "Read-only asks Monarch only for \"Can view\". Standard also asks for \"Can view and make changes\", which Monarch can't undo for you."

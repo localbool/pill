@@ -12,7 +12,7 @@
   "about": "Turns a Mermaid sketch or a list of boxes and arrows into a diagram you can keep editing by hand.",
   "tags": ["diagrams", "whiteboard", "mermaid", "svg", "flowchart", "sketch", "architecture", "drawing", "flowcharts", "diagram"],
   "setup_url": "https://plus.excalidraw.com/docs/cli",
-  "setup_note": "Nothing to sign in to. Needs Chrome or Chromium on the node to render.",
+  "setup_note": "Nothing to sign in to. Needs Chrome or Chromium on the machine to render.",
   "category": "web_media_design",
   "subcategory": "design_3d",
   "tier": "open_source_cli",

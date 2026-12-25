@@ -12,7 +12,7 @@
   "about": "Deploys, scales machines across regions, tails logs and sets secrets, volumes and certificates.",
   "tags": ["deploy", "hosting", "machines", "fly", "regions", "volumes", "apps", "logs"],
   "setup_url": "https://fly.io/user/personal_access_tokens",
-  "setup_note": "Create a token (or an org-scoped deploy token) and paste it below.",
+  "setup_note": "Create a token (or an org-scoped deploy token) and paste it into Pill.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",

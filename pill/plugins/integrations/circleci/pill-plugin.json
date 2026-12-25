@@ -12,7 +12,7 @@
   "about": "Shows why a run broke from its steps' output and test results, then reruns or cancels it.",
   "tags": ["runs", "workflows", "jobs", "builds", "tests", "flaky-tests", "artifacts", "deploys", "orbs", "circleci"],
   "setup_url": "https://app.circleci.com/settings/user/tokens",
-  "setup_note": "Create a personal API token in CircleCI's User Settings and paste it below.",
+  "setup_note": "Create a personal API token in CircleCI's User Settings and paste it into Pill.",
   "category": "software_cloud",
   "subcategory": "code",
   "tier": "open_source_cli",

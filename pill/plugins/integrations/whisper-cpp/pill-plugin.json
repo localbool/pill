@@ -31,7 +31,7 @@
     "local"
   ],
   "setup_url": "https://github.com/ggml-org/whisper.cpp#quick-start",
-  "setup_note": "Nothing to sign in to. Needs a ggml model file; Pill installs Homebrew's whisper.cpp, so Linux nodes need Homebrew.",
+  "setup_note": "Nothing to sign in to. Needs a ggml model file; Pill installs Homebrew's whisper.cpp, so Linux machines need Homebrew.",
   "category": "web_media_design",
   "subcategory": "video_audio_images",
   "tier": "open_source_cli",

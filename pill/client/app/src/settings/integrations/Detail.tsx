@@ -1,15 +1,16 @@
 // Settings → Integrations: one integration's page (INTEGRATIONS_UNIFIED_SPEC 7.1; the preview's `int-4-detail.js`).
 //
 // Before it is connected: its line, what sets it apart, the one way in ("Connect", or "Add Web Browser" where there
-// is no account), what it could wake an agent on and what would run. Where no machine can keep it, a note says so in
-// the primary's place, with "Add a machine" under it.
+// is no account), how it is set up (SetupGuide.tsx), what it could wake an agent on and what would run. Where no machine
+// can keep it, a note says so in the primary's place, with "Add a machine" under it.
 //
-// Once it is, in this order: Health (the state word, why, and the fix as the section's action), Profiles (each with
-// its account or its machine, and its level), Access (each project and Personal & Home, each row opening that place's
-// sheet), Signs in for (the connections that sign in through this tool), Runs on (the machine, moved only after a
-// confirm; or, for an entry that keeps a machine for each profile, the "Other machines and sandboxes" switch, drawn
-// only where every machine that keeps it holds calls from elsewhere in its own sandbox: Ruling 42), Triggers, What
-// they wake, What runs, and Disconnect last, with what stops listed in its confirm.
+// Once it is, in this order: Health (a fact a row: its state, what it affects, when it was last checked, what ends by
+// itself, its access level; the fix as the section's action), Profiles (each with its account or its machine, and its
+// level), Access (each project and Personal & Home, each row opening that place's sheet), Signs in for (the connections
+// that sign in through this tool), Runs on (the machine, moved only after a confirm; or, for an entry that keeps a
+// machine for each profile, the "Other machines and sandboxes" switch, drawn only where every machine that keeps it
+// holds calls from elsewhere in its own sandbox: Ruling 42), Triggers, What they wake, What runs, and Disconnect last,
+// with what stops listed in its confirm.
 //
 // A paired browser (Your Browser, `extension_pair`) keeps this order and says four things its own way: Health ends in
 // "Test connection" (each browser tested in turn, so the one that did not answer is named) and says when it was last
@@ -36,10 +37,11 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason } from "./catalog";
-import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger } from "./types";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut } from "./catalog";
+import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
-import { Apart, ErrorDetailsRow, IntegrationIcon, ToolSays } from "./parts";
+import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
+import { SetupGuide, guided } from "./SetupGuide";
 import { AccessSheet, placesUsing, toolAccessSays, usePlaces, who, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { TriggerRoutineSheet } from "./TriggerRoutineSheet";
@@ -80,7 +82,8 @@ export function profileState(e: Pick<Entry, "auth" | "tier">, k: ConnectionRow |
   if (e.auth === "extension_pair" && online === false) return wrong("Not answering");
   if (p.auth_state === "permission_revoked") return wrong("Not allowed");
   // Every other state the record keeps says itself (IH-1); only a profile signed in shows its level, a vault at rest
-  // among them.
+  // among them where it unlocks per lease.
+  if (!(perLease && isLeaseVault(e)) && profileLocked(k, p)) return wrong(AUTH_STATE_WORD.locked, false);
   const st = authStateOf(p);
   if (st !== "ok" && !(perLease && vaultAtRest(e, p))) return wrong(AUTH_STATE_WORD[st], authTone(st) === "fault");
   return { word: levelWord(p.capability_tier), fault: false };
@@ -90,11 +93,13 @@ export function profileState(e: Pick<Entry, "auth" | "tier">, k: ConnectionRow |
 const ONE_PROFILE_SAYS: ReadonlySet<string> = new Set(["Signed out", "Not paired", "Not allowed", AUTH_STATE_WORD.missing_binary, AUTH_STATE_WORD.unreachable, AUTH_STATE_WORD.unchecked]);
 
 /**
- * The line under Health's Status: why it is not connected. With one profile the reason alone ("Signed out"); with
- * several, whose it is too ("Work and Personal are signed out.", or Unchecked with their names). Nothing while it is connected.
+ * The line under Health's Status: why it is not connected, in a word or two ("Signed out"). Whose it is, and which machine,
+ * are rows of their own (`Health.facts`). Nothing while it is connected.
  */
-export function healthDetailLine(h: Pick<Health, "word" | "status" | "why">, profileCount: number): string | undefined {
-  if (h.word !== STATUS_WORD.connected && h.status && profileCount <= 1 && ONE_PROFILE_SAYS.has(h.status)) return h.status;
+export function healthDetailLine(h: Pick<Health, "word" | "status" | "why" | "line" | "facts">, profileCount: number): string | undefined {
+  if (h.word === STATUS_WORD.connected) return undefined;
+  if (h.line) return h.line;
+  if (h.status && (h.facts || (profileCount <= 1 && ONE_PROFILE_SAYS.has(h.status)))) return h.status;
   return statusHint(h) || undefined;
 }
 
@@ -263,6 +268,29 @@ export function testedSays(tried: readonly ProfileRow[], failed: ReadonlyArray<{
 export function span(ms: number): string {
   const m = Math.max(1, Math.round(ms / 60_000));
   return m < 90 ? count(m, "minute") : count(Math.round(m / 60), "hour");
+}
+
+/** Whether a vault stands open for a time its connection kept: not run out, and no profile of it locked. */
+const vaultStandsOpen = (k: Pick<ConnectionRow, "vault_state"> | undefined, profiles: readonly Pick<ProfileRow, "auth_state">[], now = Date.now()): boolean =>
+  k?.vault_state?.state === "unlocked" && !vaultShut(k, now) && !profiles.some((p) => p.auth_state === "locked");
+
+/**
+ * What ends by itself, as rows: a vault's own lock, then the access given to threads for once ("Allow once"). Only what
+ * the record keeps an end for: a sign-in has none there, so nothing is said of when it runs out. `profiles`: those the
+ * page is about.
+ */
+export function endsOf(e: Pick<Entry, "id">, k: Pick<ConnectionRow, "vault_state"> | undefined, profiles: readonly Pick<ProfileRow, "id" | "auth_state">[], grants: readonly ThreadGrantRow[], now = Date.now()): Fact[] {
+  const out: Fact[] = [];
+  const v = k?.vault_state;
+  if (v?.state === "unlocked" && vaultStandsOpen(k, profiles, now))
+    out.push(v.until_ms ? { name: "Auto-lock", value: `In ${span(v.until_ms - now)}` } : { name: "Auto-lock", value: "Off" });
+  const once = grants.filter((g) => g.integration_id === e.id && g.expires_at > now && (!g.profile || profiles.some((p) => p.id === g.profile)));
+  if (once.length) {
+    const left = span(Math.min(...once.map((g) => g.expires_at)) - now);
+    const threads = new Set(once.map((g) => g.thread)).size;
+    out.push(threads > 1 ? { name: "One-time access", line: count(threads, "thread"), value: `First expires in ${left}` } : { name: "One-time access", value: `Expires in ${left}` });
+  }
+  return out;
 }
 
 /** The stores an extension comes from, as the end of a sentence: "the Chrome Web Store or Edge Add-ons". */
@@ -461,6 +489,11 @@ function Offer(props: { entry: Entry; go: GoTo }): JSX.Element {
       </Show>
       <Show when={isGitForge(e().id)}>
         <LegacySection entry={e()} profiles={profilesOf(rows.profiles(), e().id)} go={props.go} />
+      </Show>
+      <Show when={guided(e())}>
+        <LSection name="Setup" id="int-setup">
+          <SetupGuide entry={e()} />
+        </LSection>
       </Show>
       <Show when={e().triggers.length}>
         <LSection name="Triggers" id="int-triggers">
@@ -695,21 +728,20 @@ export function VaultRow(props: { integration: string; profiles: readonly Pick<P
 }
 
 /**
- * Health: the state and why, when it was last checked, why its last check failed, and the fix as the section's one action;
- * with nothing to fix, Test connection (every runtime, a hosted server's by the hub). A password vault has its Vault row
- * under them (`VaultRow`): how it stands now, and Lock now (every profile locked, every lease revoked). Where the
- * assistant may sign it in again by itself, the member's switch for that ends it.
+ * Health: the state, why, and what it is about, when it was last checked, why its last check failed, what ends by itself, its
+ * access level, and the fix as the section's one action; with nothing to fix, Test connection (every runtime, a hosted
+ * server's by the hub). A password vault has its Vault row under them (`VaultRow`): how it stands now, and Lock now
+ * (every profile locked, every lease revoked). Where the assistant may sign it in again by itself, the member's switch
+ * for that ends it.
  */
 function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readonly ProfileRow[]; h: Health }): JSX.Element {
   const fix = () => healthFix(props.entry, props.h, props.profiles);
+  const rows = integrationRows();
   // A vault at rest is connected, with no line of its own (`healthDetailLine`): its Vault row alone says `Locked`, and that
   // it `Unlocks per lease in Inbox`.
   const vault = () => hasFeature("vault_lease") && isLeaseVault(props.entry) && props.profiles.length > 0;
-  const until = () => {
-    const v = props.k.vault_state;
-    return v?.state === "unlocked" ? (v.until_ms ?? 0) : 0;
-  };
-  const open = () => props.k.vault_state?.state === "unlocked" && props.h.status !== VAULT_LOCKED.word && (!until() || until() > Date.now());
+  // Open for a time the connection kept: its Auto-lock row says so in the Vault row's place.
+  const open = () => vaultStandsOpen(props.k, props.profiles);
   const [testing, setTesting] = createSignal(false);
   const test = async () => {
     if (testing()) return;
@@ -746,6 +778,7 @@ function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readon
             ) : undefined
           }
         />
+        <FactRows facts={props.h.facts ?? []} />
         <Show when={props.profiles.length}>
           <LRow name="Last checked" value={testing() ? undefined : lastCheckedOf(props.entry.id, props.k, props.profiles)} />
         </Show>
@@ -757,14 +790,11 @@ function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readon
             </>
           )}
         </Show>
-        <Show when={open()}>
-          <Show when={until()} fallback={<LRow name="Stays unlocked" value="Until you lock it" />}>
-            <LRow name="Locks itself in" value={span(until() - Date.now())} />
-          </Show>
-        </Show>
+        <FactRows facts={endsOf(props.entry, props.k, props.profiles, rows.grants())} />
         <Show when={vault() && !open()}>
           <VaultRow integration={props.entry.id} profiles={props.profiles} />
         </Show>
+        <Show when={accessLevelSays(props.entry, props.profiles)}>{(l) => <LRow name="Access level" value={l()} />}</Show>
         <Show when={autoReauthEligible(props.entry)}>
           <AutoReauthSwitch entry={props.entry} />
         </Show>
@@ -810,6 +840,7 @@ export const PAIR_LOOK_MS = 10_000;
 
 /** A paired browser's health: tested on the spot, each paired browser opening and closing a window. */
 function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly ProfileRow[]; h: Health }): JSX.Element {
+  const rows = integrationRows();
   const [testing, setTesting] = createSignal(false);
   // Each browser's machine's checklist as the page opens, then every 10 seconds while it is open: which browsers answer
   // now. Each profile is named (with 2+ browsers the hub needs it, and each may be on a machine of its own). A sheet
@@ -872,6 +903,7 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
           value={testing() ? <Spin label="Testing" /> : props.h.word}
           fault={!testing() && props.h.fault}
         />
+        <FactRows facts={props.h.facts ?? []} />
         <LRow name="Last checked" value={testing() ? undefined : checked()} />
         <Show when={!testing() && lastErrorOf(props.profiles)}>
           {(e) => (
@@ -881,6 +913,8 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
             </>
           )}
         </Show>
+        <FactRows facts={endsOf(props.entry, props.k, props.profiles, rows.grants())} />
+        <Show when={accessLevelSays(props.entry, props.profiles)}>{(l) => <LRow name="Access level" value={l()} />}</Show>
       </LRows>
     </LSection>
   );

@@ -32,7 +32,7 @@
   "setup_note": "Sign in with your Readwise account. A Read-only profile asks Readwise for read access only.",
   "setup_steps": [
     {
-      "text": "Press Connect, sign in to Readwise in the browser and authorize access."
+      "text": "Sign in to Readwise in the browser and authorize access."
     },
     {
       "text": "Read-only asks only for reading. Standard also asks to write, so agents can save documents, add tags, move items, and edit or delete highlights."

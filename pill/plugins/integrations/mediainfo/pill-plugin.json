@@ -31,7 +31,7 @@
     "inspect"
   ],
   "setup_url": "https://mediaarea.net/en/MediaInfo/Support/Formats",
-  "setup_note": "Nothing to sign in to. Pill installs Homebrew's media-info build, so Linux nodes need Homebrew.",
+  "setup_note": "Nothing to sign in to. Pill installs Homebrew's media-info build, so Linux machines need Homebrew.",
   "category": "web_media_design",
   "subcategory": "video_audio_images",
   "tier": "open_source_cli",

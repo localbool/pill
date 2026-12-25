@@ -27,7 +27,7 @@
   "setup_note": "Sign in with Canny and authorize Pill for your Canny workspace.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Canny in the browser."
+      "text": "Sign in to Canny in the browser."
     },
     {
       "text": "Authorize Pill for your workspace. Pill keeps the tokens for this profile only."

@@ -27,9 +27,9 @@
   "setup_url": "https://my.telegram.org/apps",
   "setup_note": "Scan a QR code with Telegram, or use your phone number and the code Telegram sends. Installing needs git on this machine. Connect checks the sign-in by reading your own profile.",
   "setup_steps": [
-    { "text": "QR code: in Telegram on your phone, open Settings, Devices, tap Link Desktop Device and scan the code. Phone: enter your number, then the code Telegram sends. If your account has a cloud password, enter it when asked." },
     { "text": "To paste a session string instead, sign in at my.telegram.org, open API development tools and create an app. Copy its api_id and api_hash." },
-    { "text": "Then, on an Apple silicon Mac, Linux or Windows computer with uv and git, run TELEGRAM_API_ID=<api_id> TELEGRAM_API_HASH=<api_hash> uvx --from git+https://github.com/chigwell/telegram-mcp@36a598f5abd11036e186bf04ba63a2981d9874d1 telegram-mcp-generate-session --qr (in PowerShell: $env:TELEGRAM_API_ID='<api_id>'; $env:TELEGRAM_API_HASH='<api_hash>'; then the same uvx command). Scan the code with Telegram on your phone, and answer No if it offers to save a .env file." },
+    { "text": "Then, on a Mac (Apple silicon), Linux or Windows computer with uv and git, run this with your two values in it. In PowerShell, set $env:TELEGRAM_API_ID and $env:TELEGRAM_API_HASH first, then run the part that starts with uvx. Scan the code it shows with Telegram on your phone, and answer No if it offers to save a .env file.",
+      "copy": "TELEGRAM_API_ID=<api_id> TELEGRAM_API_HASH=<api_hash> uvx --from git+https://github.com/chigwell/telegram-mcp@36a598f5abd11036e186bf04ba63a2981d9874d1 telegram-mcp-generate-session --qr" },
     { "text": "Then paste the API ID, the API hash and the session string it prints. Connect reads your own profile once to check them." }
   ],
   "tips": [

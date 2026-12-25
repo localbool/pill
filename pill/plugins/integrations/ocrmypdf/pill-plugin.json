@@ -26,7 +26,7 @@
     "deskew"
   ],
   "setup_url": "https://ocrmypdf.readthedocs.io/en/latest/installation.html",
-  "setup_note": "Needs Tesseract and Ghostscript on the node; the install guide lists the packages.",
+  "setup_note": "Needs Tesseract and Ghostscript on the machine; the install guide lists the packages.",
   "category": "files_documents",
   "subcategory": "pdfs_conversion",
   "tier": "open_source_cli",

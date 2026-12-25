@@ -23,10 +23,10 @@
     "interview-scheduling"
   ],
   "setup_url": "https://cal.com/docs/mcp-server",
-  "setup_note": "Press Connect and sign in to Cal.com; it shows what it will share before you approve.",
+  "setup_note": "Sign in to Cal.com; it shows what it will share before you approve.",
   "setup_steps": [
     {
-      "text": "Press Connect and sign in to Cal.com in the browser. Cal.com shows what the connection will reach; approve it."
+      "text": "Sign in to Cal.com in the browser. Cal.com shows what the connection will reach; approve it."
     },
     {
       "text": "Pill keeps the tokens for this profile only. Team and organization tools follow your role in each team."
