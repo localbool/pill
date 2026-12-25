@@ -15,7 +15,7 @@ import {
   sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource,
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, filterEntries, loginPolicyFor, providerOfName, scheduleWords,
   searchIndex, sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
-  HEALTH_WORDS, addressFromInput, editKeepsAll, loginDirection, massHeld, syncedWords,
+  HEALTH_WORDS, addressFromInput, loginDirection, massHeld, syncedWords,
   ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
 } from "../src/vault.js";
 import type { ConnectWay, SourceDraft, VaultEntry } from "../src/vault.js";
@@ -783,12 +783,6 @@ test("M1: an address a login has already goes back as it is; a new one may be th
   for (const bad of ["github", "not a host", "http://", "localhost.", "javascript:alert(1)"]) assert.equal(addressFromInput(bad), "", bad);
   const wrong = buildLoginEdit({ password: pw, urls: "http://localhost:8080/login\ngithub" }, kept);
   assert.ok(!wrong.ok && wrong.problems.urls === "Check github");
-});
-
-test("P1-3: a login with no source is edited here only where nothing unseen would be dropped", () => {
-  assert.ok(editKeepsAll(ent({ name: "GITHUB_LOGIN", meta: { username: "ops", url: "https://github.com" } })));
-  assert.ok(!editKeepsAll(ent({ name: "GITHUB_LOGIN", meta: { has_totp: true } })), "its code key would go");
-  assert.ok(!editKeepsAll(ent({ name: "1p/github", meta: { username: "ops" } })), "one kept from a manager may hold notes the app is never told of");
 });
 
 test("M2, M5: what a manager will not take back is never offered, and a login's direction says what goes back", () => {

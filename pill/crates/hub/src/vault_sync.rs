@@ -198,7 +198,7 @@ pub async fn kicked_wait() {
 
 /// If a source has at least this many live items, a complete pull missing
 /// more than [`MASS_TOMBSTONE_SHARE`] percent of them at once tombstones
-/// none until the owner syncs it himself.
+/// none until the owner says a sync may (`allow_mass`).
 pub const MASS_TOMBSTONE_FLOOR: usize = 20;
 pub const MASS_TOMBSTONE_SHARE: usize = 80;
 
@@ -347,7 +347,7 @@ pub(crate) fn normalize_for(item: &ExternalItem, mode: SyncMode) -> Result<Norma
     Err("empty")
 }
 
-/// A synced login's change (`sealed`, checked) with what the owner's client
+/// A login's change (`sealed`, checked) with what the owner's client
 /// never sees kept from the login it changes (`kept`): its notes and TOTP
 /// key, where the change leaves them out or blank. Sealed again with its
 /// metadata; None when there is nothing to keep.
@@ -541,7 +541,7 @@ fn new_name(keys: &Keys, source: &VaultSource, item: &ExternalItem, label: &str)
 
 /// One pulled batch reconciled into the vault (see the module's notes).
 /// `complete`: the batch is every item in scope, so one not in it is gone.
-/// `allow_mass`: the owner's own sync, which tombstones however many are
+/// `allow_mass`: the owner said so of this sync, which tombstones however many are
 /// missing (else more than [`MASS_TOMBSTONE_SHARE`]% of a source's live
 /// items missing at once tombstones none: `guarded`).
 ///
@@ -672,7 +672,7 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
     // grace so a filter edited back keeps its policies. A local edit owed
     // upstream meanwhile is a conflict, never dropped. Too many gone at
     // once (an adapter that listed nearly nothing) tombstones none until
-    // the owner syncs it himself.
+    // the owner says a sync may (`vault.source_sync`'s `allow_mass`).
     let synced = keys.synced_items(&source.id);
     if complete && !allow_mass {
         let live: Vec<&(String, Provenance)> = synced.iter().filter(|(_, prov)| !prov.tombstoned()).collect();
@@ -1116,7 +1116,7 @@ impl WayIn {
 
     async fn vault_source_sync(&self, sync: v::VaultSourceSync, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
         let source = self.vault_source(&sync.id).await?;
-        let report = self.run_source(&source, sync.mode, Asked::Owner { allow_mass: true }, key).await;
+        let report = self.run_source(&source, sync.mode, Asked::Owner { allow_mass: sync.allow_mass }, key).await;
         let r = &report.reconciled;
         Ok(self.vault_sync_done(Output::VaultSynced {
             id: source.id,
@@ -1813,18 +1813,6 @@ impl WayIn {
     /// runs once; one due whose machines are all away waits, counted. A
     /// halted source waits for the owner; a failing one for its backoff.
     pub async fn vault_sync_tick(&self) {
-        // Once a run: what a crash left of an adapter's private folders (a
-        // CLI's state, which may hold a session's tokens) is removed
-        // (VS-1R3): `pill-bw-*` and `pill-bws-*` among them.
-        static SWEPT: std::sync::Once = std::sync::Once::new();
-        SWEPT.call_once(|| {
-            tokio::task::spawn_blocking(|| {
-                let removed = vs::providers::sweep_orphan_dirs(&std::env::temp_dir(), vs::providers::ORPHAN_AGE);
-                if removed > 0 {
-                    eprintln!("pill-hub: {removed} password manager state folder(s) a crash left were removed");
-                }
-            });
-        });
         let Ok(sources) = self.vault_sources().await else { return };
         let now = self.clock.now();
         for source in sources {
@@ -1880,8 +1868,8 @@ impl WayIn {
 pub(crate) enum Asked {
     Schedule,
     /// The owner's own `Sync now` (a paused or halted source still runs, a
-    /// failed write-back is tried again). `allow_mass`: it lifts the mass
-    /// guard (never a conflict's settling, VS-1R).
+    /// failed write-back is tried again). `allow_mass`: he said it lifts the
+    /// mass guard (VS-1R4; never a conflict's settling, VS-1R).
     Owner { allow_mass: bool },
 }
 

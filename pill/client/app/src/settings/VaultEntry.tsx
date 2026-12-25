@@ -11,7 +11,7 @@
 
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { KIND_NAMES, PROVIDER_INFO, buildLoginEdit, cardMetaOf, editKeepsAll, entryFacts, entryHosts, entryTitle, lastSyncWords, loginDeletes, loginDirection, loginEdits } from "@pill/sync";
+import { KIND_NAMES, PROVIDER_INFO, buildLoginEdit, cardMetaOf, entryFacts, entryHosts, entryTitle, lastSyncWords, loginDeletes, loginDirection, loginEdits } from "@pill/sync";
 import type { VaultEntry } from "@pill/sync";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
@@ -191,9 +191,9 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
   const deletable = () => !synced() || (vaultSyncEnabled() && (source() ? !entry()!.read_only && loginDeletes(source()) : sourcesIn()));
   const clock = useNow();
   // Changed here: a login kept by hand, or one whose manager takes the change back (`loginEdits`: never pull only, live
-  // fetched, or 1Password's, which a write would cost its passkey). One kept by hand only while nothing the sheet cannot
-  // show would go with the change (`editKeepsAll`, until the hub carries it over: VS-1R4).
-  const editable = () => vaultSyncEnabled() && isLogin() && !gone() && !conflict() && (synced() ? !entry()!.read_only && loginEdits(source()) !== "none" : editKeepsAll(entry()!));
+  // fetched, or 1Password's, which a write would cost its passkey). What the sheet cannot show (notes, a code key), the hub
+  // carries over.
+  const editable = () => vaultSyncEnabled() && isLogin() && !gone() && !conflict() && (!synced() || (!entry()!.read_only && loginEdits(source()) !== "none"));
   const [editing, setEditing] = createSignal(false);
   const [resolving, setResolving] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);

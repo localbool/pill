@@ -1824,6 +1824,11 @@ pub struct VaultSourceSync {
     pub id: String,
     #[serde(default)]
     pub mode: SyncRunMode,
+    /// Lets go of however many items its manager no longer lists. Left out,
+    /// a pull that is missing most of them lets go of none
+    /// (`mass_tombstone_guard`), until the owner says it may.
+    #[serde(default)]
+    pub allow_mass: bool,
     /// Settings' unlock: with a Vault password on, what is owed to the
     /// source is opened and sent with it; without it, that waits.
     #[serde(default, skip_serializing)]
@@ -2013,6 +2018,19 @@ mod tests {
         assert!(save.value.is_some());
         assert!(!serde_json::to_string(&save).unwrap().contains("4242"));
         assert!(!format!("{save:?}").contains("4242"));
+    }
+
+    /// VS-1R4 P1-2: a sync lets go of most of a source's items only where it
+    /// says so: one from before the word is one that does not.
+    #[test]
+    fn a_sync_allows_a_mass_removal_only_where_it_says_so() {
+        for (args, allows) in [(serde_json::json!({ "id": "vs_a" }), false), (serde_json::json!({ "id": "vs_a", "allow_mass": false }), false), (serde_json::json!({ "id": "vs_a", "mode": "both", "allow_mass": true }), true)] {
+            let sync: VaultSourceSync = serde_json::from_value(args.clone()).unwrap();
+            assert_eq!(sync.allow_mass, allows, "{args}");
+            let written = serde_json::to_value(&sync).unwrap();
+            assert_eq!(written["allow_mass"], allows, "{written}");
+            assert_eq!(serde_json::from_value::<VaultSourceSync>(written).unwrap(), sync);
+        }
     }
 
     /// VP-1: no command carrying a password, a recovery key or a Settings

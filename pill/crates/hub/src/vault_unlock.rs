@@ -987,7 +987,7 @@ impl WayIn {
                 // One answer to an ask at a time: a second screen's finds it
                 // answered, and opens nothing.
                 let _turn = self.keys.unlocks.turn(&unlock.ask).await;
-                let target = self.vault_unlock_target(&unlock.ask, &unlock.part, unlock.expect_rev).await?;
+                let target = self.vault_unlock_target(&unlock.ask, &unlock.part, unlock.expect_rev, unlock.deny).await?;
                 let unlocked_until = if unlock.deny {
                     self.vault_unlock_denied(envelope.id.to_string(), member, &target, "web").await?;
                     None
@@ -1222,8 +1222,11 @@ impl WayIn {
     /// What `part` of `ask` unlocks now: an open part that is a
     /// `vault_unlock`, or a spend naming a card, of an item kept, of a kind
     /// that takes the use, that its asker still reaches. `seen`: the revision
-    /// it was read at, refused when the part was rewritten since.
-    pub(crate) async fn vault_unlock_target(&self, ask: &AskId, part: &str, seen: Option<pill_proto::Revision>) -> Result<UnlockTarget, Rejected> {
+    /// it was read at, refused when the part was rewritten since. A
+    /// `vault_unlock` its asker could not use from the Isolated VM it is in
+    /// now is refused too, unless it is being said no to (`deny`); a spend
+    /// is not, as its project's other threads may pay with it.
+    pub(crate) async fn vault_unlock_target(&self, ask: &AskId, part: &str, seen: Option<pill_proto::Revision>, deny: bool) -> Result<UnlockTarget, Rejected> {
         if !self.keys.vault_lock_on() {
             return Err(Rejected::invalid(format!("{NOT_ON}: answer the ask itself")));
         }
@@ -1273,7 +1276,11 @@ impl WayIn {
         if target.thread.is_none() {
             self.vault_unlock_reached(target.project.as_ref(), &target.secret).await?;
         }
-        target.action = self.vault_unlock_item(target.thread.as_ref(), &target.secret, target.action, None).await?;
+        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
+        target.action = self.vault_unlock_item(target.thread.as_ref(), &target.secret, target.action, None, ws.as_ref()).await?;
+        if !deny && matches!(found.spec, PartSpec::VaultUnlock { .. }) {
+            self.vault_unlock_used_outside_a_vm(target.thread.as_ref(), &target.secret, target.action, ws.as_ref()).await?;
+        }
         Ok(target)
     }
 
@@ -1300,8 +1307,9 @@ impl WayIn {
     /// thread asking: kept, not the hub's own, not gone upstream, of a kind
     /// that has that use, and within its reach. `hidden`: said as not kept
     /// too when the owner keeps it from projects' lists (the asker's own
-    /// raise).
-    async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>) -> Result<VaultUnlockAction, Rejected> {
+    /// raise). `ws`: whose sources say which locked logins are fetched live,
+    /// so may have a TOTP key nothing here tells of.
+    async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<VaultUnlockAction, Rejected> {
         let not_kept = || Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"));
         let typed = self.keys.secret_typed(secret).ok_or_else(not_kept)?;
         if self.hub_keeps(secret) || hidden == Some(true) {
@@ -1315,13 +1323,34 @@ impl WayIn {
         if self.keys.provenance(secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream) {
             return Err(not_kept());
         }
-        let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true));
+        let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true)) || (typed.kind == SecretKind::Password && self.is_synced_jit(secret, ws));
         action.of_kind(typed.kind, has_totp).ok_or_else(|| {
             Rejected::invalid(match typed.kind {
                 SecretKind::Custom => format!("`{secret}` is a custom secret: no tool uses one, so there is nothing to unlock it for"),
                 kind => format!("`{secret}` is a {} secret: it has no `{}` use", kind.as_str(), action.as_str()),
             })
         })
+    }
+
+    /// Refuses an unlock that `thread`, in an Isolated VM, could never use:
+    /// a fill, or a code fetched live from a machine, each done outside the
+    /// VM. Asked only once [`WayIn::vault_unlock_item`] took the item, so it
+    /// tells nothing of one the thread may not know of. Whether it is in a
+    /// VM unread: refused.
+    async fn vault_unlock_used_outside_a_vm(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, ws: Option<&Workspace>) -> Result<(), Rejected> {
+        let Some(thread) = thread else { return Ok(()) };
+        match action {
+            VaultUnlockAction::CardFill | VaultUnlockAction::LoginFill => self.fills_from_outside_a_vm(&Actor::Thread { thread: thread.clone() }).await,
+            VaultUnlockAction::Totp if self.is_synced_jit(secret, ws) => {
+                let prov = self.keys.provenance(secret);
+                let source = prov.and_then(|prov| ws?.vault_sources.iter().find(|source| source.id == prov.source_id));
+                match source {
+                    Some(source) => self.fetches_from_outside_a_vm(Some(thread), source).await,
+                    None => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Each `vault_unlock` part a thread raises names an item it may use,
@@ -1345,7 +1374,8 @@ impl WayIn {
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
         for (secret, action) in asked {
             let hidden = !assistant && ws.as_ref().is_some_and(|ws| ws.vault_policies.iter().any(|p| p.secret == secret && !p.allow_projects_list));
-            self.vault_unlock_item(thread.as_ref(), secret, action, Some(hidden)).await?;
+            let action = self.vault_unlock_item(thread.as_ref(), secret, action, Some(hidden), ws.as_ref()).await?;
+            self.vault_unlock_used_outside_a_vm(thread.as_ref(), secret, action, ws.as_ref()).await?;
         }
         Ok(())
     }

@@ -450,7 +450,7 @@ async fn a_pool_all_away_owes_its_pull_until_a_machine_comes_back() {
 /// is adopted (so the next write-back is checked against it); an item
 /// edited here and deleted there is a conflict, never a silent drop; and a
 /// complete pull missing most of a large source's items tombstones none
-/// unless the owner syncs it himself.
+/// unless the owner says it may.
 #[test]
 fn revisions_are_adopted_edits_meet_deletes_as_conflicts_and_mass_deletes_are_held() {
     let dir = scratch("conflicts");
@@ -483,7 +483,7 @@ fn revisions_are_adopted_edits_meet_deletes_as_conflicts_and_mass_deletes_are_he
     assert!(held.guarded && held.tombstoned == 0, "{held:?}");
     assert_eq!(counts(&keys, "vs_big").0, 30);
     let asked = reconcile(&keys, &big, SALT, &many[..2], true, true, 6_000).unwrap();
-    assert_eq!((asked.guarded, asked.tombstoned), (false, 28), "the owner's own sync lifts it");
+    assert_eq!((asked.guarded, asked.tombstoned), (false, 28), "the owner's word lifts it");
 }
 
 /// VS-1 P2-4: a write-back names the fields changed since the last sync

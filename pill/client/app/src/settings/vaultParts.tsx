@@ -8,6 +8,7 @@ import type { JSX } from "@solidjs/web";
 import { BRAND_NAMES, SYNC_STATE_WORDS, cardMetaOf, expiryText, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
 import type { CardMeta, SecretKind, SyncState, VaultEntry, VaultSource } from "@pill/sync";
 import { lineDown, link, status, useRow, useRowsLoaded } from "../sync";
+import { hasFeature } from "../features";
 import { Ic } from "../ui";
 import { itemTitle } from "../secret-form/vaultWords";
 import { lapseVault, onVaultShut, vaultRead, vaultShut } from "./vaultLock";
@@ -58,8 +59,7 @@ export function useNow(every = 30_000): () => number {
  * on. Off, no source is drawn and none of `vault.source_*` or `vault.conflict_resolve` can be sent; what the vault held
  * before it (cards, secrets, one-time codes) stays as it was.
  */
-const FEATURE = "feat:vault_sync_ui";
-export const vaultSyncEnabled = (): boolean => status()?.features?.includes(FEATURE) === true;
+export const vaultSyncEnabled = (): boolean => hasFeature("vault_sync_ui");
 /** The hub has welcomed this app, so what it can do is known: before that, off is not yet an answer. */
 export const vaultSyncKnown = (): boolean => status()?.features !== undefined;
 

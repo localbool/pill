@@ -1636,66 +1636,290 @@ async fn an_item_its_manager_keeps_is_unlocked_and_fetched_at_its_use() {
     h.hub.stop().await;
 }
 
-/// VS-1R3 with a Vault password on: an item a machine's manager keeps is
-/// refused to a thread in an Isolated VM, the owner's unlock and all, and
-/// no machine asked; hidden, it reads as one not kept. The unlock is left
-/// whole: the thread moved out of the VM has its code on that very one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unlock_never_fetches_from_a_machine_for_a_thread_in_a_vm() {
+/// The owner's machine, which fills, syncs a manager, fetches from it live,
+/// and runs threads in an Isolated VM.
+async fn vm_machine(h: &Hubbed) -> StandIn {
     use pill_proto::vault::{VAULT_SYNC_FEATURE, VAULT_SYNC_JIT_FEATURE};
     use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
-    use pill_proto::wire::{VaultSyncBatch, VaultSyncJitFetched};
-    managers();
-    let h = start_hub("vp-vm-jit").await;
-    let mut member = h.client();
     let id = NodeId::parse(MACHINE).unwrap();
-    member.done("node.pair", json!({ "id": MACHINE, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MACHINE}")) }));
-    let features = ["durable_steer", "microvm", VAULT_SYNC_FEATURE, VAULT_SYNC_JIT_FEATURE];
-    let mut mac = match StandIn::hello_full(&format!("ws://{}", h.hub.node_address()), MACHINE, &format!("key-of-{MACHINE}"), None, false, &features).await {
+    h.client().done("node.pair", json!({ "id": MACHINE, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MACHINE}")) }));
+    let features = ["durable_steer", "microvm", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_SYNC_FEATURE, VAULT_SYNC_JIT_FEATURE];
+    let mac = match StandIn::hello_full(&format!("ws://{}", h.hub.node_address()), MACHINE, &format!("key-of-{MACHINE}"), None, false, &features).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
     said_connected_when(&h.hub, &id, VAULT_SYNC_JIT_FEATURE, |nodes| nodes.says(&id, VAULT_SYNC_JIT_FEATURE)).await;
     let report = VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: VmSettings::default(), active: Vec::new() };
     h.hub.record.apply(pill_proto::Envelope::new("vm-reported", Actor::Hub, pill_proto::Command::HubNodeVmReported(pill_proto::command::NodeVmReported { node: id, report }))).await.unwrap();
-    let (project, _) = h.project_and_thread();
-    let thread = member.created("thread.create", json!({ "project": project, "title": "In the VM", "target": format!("vm:{MACHINE}") }));
+    mac
+}
 
+/// Where a thread runs: in the machine's Isolated VM, or on the machine.
+fn in_the_vm() -> String {
+    format!("vm:{MACHINE}")
+}
+
+fn on_the_machine() -> String {
+    format!("node:{MACHINE}")
+}
+
+/// A live-fetch source of the machine's 1Password, its one pull answered
+/// with `items` (as listed: no value read).
+async fn pooled_live_source(h: &Hubbed, mac: &mut StandIn, items: Vec<ExternalItem>) {
+    use pill_proto::wire::VaultSyncBatch;
     let added = h.output("vault.source_add", json!({ "provider": "onepassword", "label": "1Password", "mode": "jit_metadata", "locality": "machine_pool", "machine_pool": [MACHINE], "schedule": { "every": "manual" }, "credential": "op-0123456789" })).await;
     let pulling = h.sending("vault.source_sync", json!({ "id": added["id"], "mode": "pull" }));
     let pull = mac.until("the pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
-    let codes = || ExternalItem::new("o1", "Codes").with(|i| i.kind = SecretKind::Totp);
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull, ok: true, items: vec![codes()], complete: true, supports_writeback: false, truncated: false, error: None, detail: None })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull, ok: true, items, complete: true, supports_writeback: false, truncated: false, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
-    h.enable().await;
+}
+
+/// A thread's code, on its way.
+fn code_asked(h: &Hubbed, thread: &str, name: &str, ask: &str) -> tokio::task::JoinHandle<Result<Applied, Rejected>> {
+    let (way, thread, args) = (h.hub.way.clone(), ThreadId::parse(thread).unwrap(), json!({ "name": name, "ask": ask }));
+    tokio::spawn(async move { way.send(Actor::Thread { thread }, None, "secret.totp_code", args, vec![]).await })
+}
+
+/// The machine's answer to the one live fetch it is asked for.
+async fn fetched_live(mac: &mut StandIn, item: ExternalItem) {
+    use pill_proto::wire::VaultSyncJitFetched;
+    let id = mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some(order.id.clone()) } else { None }).await;
+    mac.send(&NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id, ok: true, item: Some(item), error: None, detail: None })).await;
+}
+
+/// The code a thread was given, six digits.
+fn given_a_code(applied: Applied) {
+    let given = serde_json::to_value(&applied.output).unwrap();
+    assert_eq!(given["code"].as_str().map(str::len), Some(6), "{given}");
+}
+
+/// Refused as a thread in an Isolated VM is.
+fn refused_in_a_vm(said: &str) -> bool {
+    said.contains("isolated VM")
+}
+
+/// VS-1R3 with a Vault password on: an item a machine's manager keeps is
+/// refused to a thread in an Isolated VM, as it asks for the unlock (VS-1R4)
+/// and, unlocked before it was moved into the VM, as it is used, with no
+/// machine asked; hidden, it reads as one not kept. The unlock is left
+/// whole: the thread moved out of the VM has its code on that very one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_never_fetches_from_a_machine_for_a_thread_in_a_vm() {
+    managers();
+    let h = start_hub("vp-vm-jit").await;
+    let mut member = h.client();
+    let mut mac = vm_machine(&h).await;
+    let (project, _) = h.project_and_thread();
+    let thread = member.created("thread.create", json!({ "project": project, "title": "In the VM", "target": in_the_vm() }));
+    let codes = || ExternalItem::new("o1", "Codes").with(|i| i.kind = SecretKind::Totp);
+    pooled_live_source(&h, &mut mac, vec![codes()]).await;
+    let (_, token) = h.enable().await;
     let name = "1p/codes";
+    let hide = |hidden: bool| json!({ "secret": name, "allow_projects_list": !hidden, "settings_token": token });
+
+    // Asked for in the VM: refused before any ask is raised.
+    for action in ["totp", "use"] {
+        let refused = raise(&mut h.thread(&thread), unlock_part(name, action)).expect_err("never from a machine");
+        assert!(refused_in_a_vm(&refused), "{action}: {refused}");
+    }
+    h.output("secret.set_policy", hide(true)).await;
+    let (hidden, missing) = (raise(&mut h.thread(&thread), unlock_part(name, "totp")).unwrap_err(), raise(&mut h.thread(&thread), unlock_part("1p/none", "totp")).unwrap_err());
+    assert!(missing.contains("nothing is kept"), "{missing}");
+    assert_eq!(hidden.replace(name, "X"), missing.replace("1p/none", "X"));
+    h.output("secret.set_policy", hide(false)).await;
+
+    // Unlocked on the machine, then moved into the VM: refused as it is used.
+    member.done("thread.set_target", json!({ "thread": thread, "target": on_the_machine() }));
     let ask = raise(&mut h.thread(&thread), unlock_part(name, "totp")).unwrap();
     h.unlock(&ask, "u").await;
-    let code = || {
-        let (way, thread, args) = (h.hub.way.clone(), ThreadId::parse(&thread).unwrap(), json!({ "name": name, "ask": ask }));
-        tokio::spawn(async move { way.send(Actor::Thread { thread }, None, "secret.totp_code", args, vec![]).await })
-    };
-    let refused = code().await.unwrap().expect_err("never from a machine");
-    assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("isolated VM")), "{refused:?}");
-    let opened = h.output("vault.settings_unlock", json!({ "password": PASSWORD })).await;
-    let token = opened["settings_token"].as_str().unwrap();
-    h.output("secret.set_policy", json!({ "secret": name, "allow_projects_list": false, "settings_token": token })).await;
-    let refused = why(&code().await.unwrap().expect_err("hidden"));
+    member.done("thread.set_target", json!({ "thread": thread, "target": in_the_vm() }));
+    let refused = code_asked(&h, &thread, name, &ask).await.unwrap().expect_err("never from a machine");
+    assert!(matches!(&refused, Rejected::NotAllowed { reason } if refused_in_a_vm(reason)), "{refused:?}");
+    h.output("secret.set_policy", hide(true)).await;
+    let refused = why(&code_asked(&h, &thread, name, &ask).await.unwrap().expect_err("hidden"));
     assert!(refused.contains("no TOTP key is kept"), "{refused}");
-    h.output("secret.set_policy", json!({ "secret": name, "settings_token": token })).await;
+    h.output("secret.set_policy", hide(false)).await;
     let until = tokio::time::Instant::now() + Duration::from_millis(500);
     while let Ok(frame) = mac.next(until.saturating_duration_since(tokio::time::Instant::now())).await {
         assert!(!matches!(frame, HubFrame::VaultSyncJitFetch(_)), "the machine was asked for an item");
     }
 
-    member.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{MACHINE}") }));
-    let fetching = code();
-    let fetch = mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some(order.id.clone()) } else { None }).await;
-    let full = codes().with(|i| i.totp_uri = Some(format!("otpauth://totp/Codes:me?secret={SEED}&issuer=Codes")));
-    mac.send(&NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id: fetch, ok: true, item: Some(full), error: None, detail: None })).await;
-    let given = serde_json::to_value(&fetching.await.unwrap().expect("fetched on its machine").output).unwrap();
-    assert_eq!(given["code"].as_str().map(str::len), Some(6), "{given}");
+    member.done("thread.set_target", json!({ "thread": thread, "target": on_the_machine() }));
+    let fetching = code_asked(&h, &thread, name, &ask);
+    fetched_live(&mut mac, codes().with(|i| i.totp_uri = Some(format!("otpauth://totp/Codes:me?secret={SEED}&issuer=Codes")))).await;
+    given_a_code(fetching.await.unwrap().expect("fetched on its machine"));
     mac.close().await;
+    h.hub.stop().await;
+}
+
+/// VS-1R4 (#62590): a login its manager keeps, listed with no word of a
+/// TOTP key, is unlocked for its code while the vault is locked, and its key
+/// told only as it is fetched, by the hub (for a thread in an Isolated VM
+/// too) or on a machine. One with none gives no code, and says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_logins_code_is_unlocked_and_fetched_from_its_manager() {
+    let manager = managers().1.clone();
+    let h = start_hub("vp-jit-login").await;
+    let mut member = h.client();
+    let mut mac = vm_machine(&h).await;
+    let (project, _) = h.project_and_thread();
+    let outside = member.created("thread.create", json!({ "project": project, "title": "On the machine", "target": on_the_machine() }));
+    let inside = member.created("thread.create", json!({ "project": project, "title": "In the VM", "target": in_the_vm() }));
+    let login = |id: &str, title: &str| {
+        ExternalItem::new(id, title).with(|i| {
+            i.kind = SecretKind::Password;
+            i.vault = Some("Logins".into());
+            i.username = "me".into();
+            i.urls = vec!["https://portal.example.com".into()];
+        })
+    };
+    let full = |item: ExternalItem, totp: bool| {
+        item.with(|i| {
+            i.password = "fetched-secret-0123".into();
+            i.totp_uri = totp.then(|| format!("otpauth://totp/Portal:me?secret={SEED}&issuer=Portal"));
+        })
+    };
+    let hub = [("j1", "Hub login"), ("j2", "Plain login")];
+    for (id, title) in hub {
+        manager.put_upstream(b"any", login(id, title));
+    }
+    let added = h.output("vault.source_add", json!({ "provider": "onepassword", "label": "Hub 1Password", "mode": "jit_metadata", "locality": "hub", "scope": { "vaults": ["Logins"] }, "schedule": { "every": "manual" }, "credential": "op-9876543210" })).await;
+    h.output("vault.source_sync", json!({ "id": added["id"], "mode": "pull" })).await;
+    manager.put_upstream(b"any", full(login("j1", "Hub login"), true));
+    manager.put_upstream(b"any", full(login("j2", "Plain login"), false));
+    pooled_live_source(&h, &mut mac, vec![login("p1", "Pool login")]).await;
+    h.stocked(&project).await;
+    h.send("secret.save", json!({ "name": "NO_CODE", "kind": "password", "value": json!({ "username": "me", "password": "hunter2-correct", "urls": ["https://example.com"] }).to_string() })).await.expect("kept");
+    let (_, token) = h.enable().await;
+    let list = h.list(Some(&token));
+    for name in ["1p/logins/hub-login", "1p/logins/plain-login", "1p/logins/pool-login"] {
+        let entry = listed(&list, name);
+        assert!(entry["kind"] == "password" && entry["meta"]["has_totp"] != true, "the premise, {name}: {entry}");
+        assert!(h.hub.keys.test_secret(name).is_none(), "the premise: {name} is locked");
+    }
+
+    // By the hub: for a thread on a machine, and for one in a VM.
+    for thread in [&outside, &inside] {
+        let ask = raise(&mut h.thread(thread), unlock_part("1p/logins/hub-login", "totp")).unwrap();
+        let locked = why(&code_asked(&h, thread, "1p/logins/hub-login", &ask).await.unwrap().expect_err("not unlocked yet"));
+        assert!(locked.contains(LOCKED), "{locked}");
+        h.unlock(&ask, "u").await;
+        given_a_code(code_asked(&h, thread, "1p/logins/hub-login", &ask).await.unwrap().expect("fetched by the hub"));
+        assert!(code_asked(&h, thread, "1p/logins/hub-login", &ask).await.unwrap().is_err(), "once");
+    }
+    // One whose fetched item has no TOTP key.
+    let ask = raise(&mut h.thread(&outside), unlock_part("1p/logins/plain-login", "totp")).unwrap();
+    h.unlock(&ask, "u").await;
+    let none = why(&code_asked(&h, &outside, "1p/logins/plain-login", &ask).await.unwrap().expect_err("no key"));
+    assert!(none.contains("no TOTP key") && !none.contains("fetched-secret-0123"), "{none}");
+
+    // On its machine: never for the thread in the VM.
+    let refused = raise(&mut h.thread(&inside), unlock_part("1p/logins/pool-login", "totp")).expect_err("never from a machine");
+    assert!(refused_in_a_vm(&refused), "{refused}");
+    let ask = raise(&mut h.thread(&outside), unlock_part("1p/logins/pool-login", "totp")).unwrap();
+    h.unlock(&ask, "u").await;
+    let fetching = code_asked(&h, &outside, "1p/logins/pool-login", &ask);
+    fetched_live(&mut mac, full(login("p1", "Pool login"), true)).await;
+    given_a_code(fetching.await.unwrap().expect("fetched on its machine"));
+
+    // A login kept here that has none is refused as it always was.
+    let refused = raise(&mut h.thread(&outside), unlock_part("NO_CODE", "totp")).unwrap_err();
+    assert!(refused.contains("no `totp` use"), "{refused}");
+    mac.close().await;
+    h.hub.stop().await;
+}
+
+/// VS-1R4 (#62935): a thread in an Isolated VM fills nothing, so it is
+/// refused as it asks to; hidden, the item reads as one not kept. Its codes
+/// kept here it still has. Moved into the VM since it asked, the owner is
+/// told before a password is tried, and may still say no. A spend is its
+/// project's, so stays one its threads outside the VM pay with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_in_a_vm_asks_for_no_fill_it_could_never_make() {
+    let h = start_hub("vp-vm-fill").await;
+    let mut member = h.client();
+    let mut mac = vm_machine(&h).await;
+    let (project, _) = h.project_and_thread();
+    h.stocked(&project).await;
+    let (_, token) = h.enable().await;
+    let thread = member.created("thread.create", json!({ "project": project, "title": "In the VM", "target": in_the_vm() }));
+    let buyer = member.created("thread.create", json!({ "project": project, "title": "On the machine", "target": on_the_machine() }));
+    let mut agent = h.thread(&thread);
+    for (secret, action) in [("TRAVEL_CARD", "card_fill"), ("TRAVEL_CARD", "use"), ("GH_LOGIN", "login_fill"), ("GH_LOGIN", "use")] {
+        let refused = raise(&mut agent, unlock_part(secret, action)).expect_err("fills nothing");
+        assert!(refused_in_a_vm(&refused) && refused.contains("fills no card or login"), "{secret} {action}: {refused}");
+    }
+    let missing = raise(&mut agent, unlock_part("NO_SUCH", "use")).unwrap_err();
+    for (secret, action) in [("TRAVEL_CARD", "card_fill"), ("GH_LOGIN", "login_fill")] {
+        h.output("secret.set_policy", json!({ "secret": secret, "allow_projects_list": false, "settings_token": token })).await;
+        let hidden = raise(&mut agent, unlock_part(secret, action)).unwrap_err();
+        assert_eq!(hidden.replace(secret, "X"), missing.replace("NO_SUCH", "X"), "{action}");
+        h.output("secret.set_policy", json!({ "secret": secret, "settings_token": token })).await;
+    }
+    for secret in ["GH_LOGIN", "OPS_TOTP"] {
+        let ask = raise(&mut agent, unlock_part(secret, "totp")).unwrap();
+        h.unlock(&ask, "u").await;
+        given_a_code(code_asked(&h, &thread, secret, &ask).await.unwrap().expect("kept by the hub"));
+    }
+
+    // Moved into the VM since it asked.
+    member.done("thread.set_target", json!({ "thread": thread, "target": on_the_machine() }));
+    let asks = [("GH_LOGIN", "login_fill"), ("TRAVEL_CARD", "card_fill")].map(|(secret, action)| raise(&mut agent, unlock_part(secret, action)).unwrap());
+    member.done("thread.set_target", json!({ "thread": thread, "target": in_the_vm() }));
+    for ask in &asks {
+        let said = h.refused("vault.unlock_for_ask", json!({ "ask": ask, "part": "u", "password": "a wrong password" })).await;
+        assert!(refused_in_a_vm(&said), "before the password is looked at: {said}");
+    }
+    let no = h.output("vault.unlock_for_ask", json!({ "ask": asks[0], "part": "u", "deny": true })).await;
+    assert!(no["unlocked_until"].is_null(), "{no}");
+    member.done("thread.set_target", json!({ "thread": thread, "target": on_the_machine() }));
+    h.unlock(&asks[1], "u").await;
+
+    // A spend raised in the VM, paid by its project's thread outside it.
+    member.done("thread.set_target", json!({ "thread": thread, "target": in_the_vm() }));
+    let ask = raise(&mut agent, spend(25000)).unwrap();
+    h.unlock(&ask, "pay").await;
+    assert_eq!(filled(&h, &mut mac, &buyer, "secret.card_fill", card_fill("card_number", Some(&ask))).await.as_deref(), Ok(PAN));
+    let refused = filled(&h, &mut mac, &thread, "secret.card_fill", card_fill("card_number", Some(&ask))).await.unwrap_err();
+    assert!(refused_in_a_vm(&refused), "{refused}");
+    mac.close().await;
+    h.hub.stop().await;
+}
+
+/// VS-1R4 P1-3 with a Vault password on: a login changed from Settings
+/// keeps the notes and TOTP key it is never shown, opened with that very
+/// screen's unlock; without it nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_logins_change_keeps_its_notes_and_totp_key() {
+    let h = start_hub("vp-save-keeps").await;
+    let (_, thread) = h.project_and_thread();
+    let totp = format!("otpauth://totp/Bank:me?secret={SEED}&issuer=Bank");
+    let save = |password: &str, extra: Value| {
+        let mut value = json!({ "username": "me", "password": password, "urls": ["https://bank.example.com"] });
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({ "name": "BANK", "kind": "password", "label": "Bank", "value": value.to_string(), "replace": true })
+    };
+    h.send("secret.save", save("first-0123", json!({ "totp_uri": totp, "notes": "PIN hint: the old house" }))).await.expect("kept");
+    let (_, token) = h.enable().await;
+    assert!(h.hub.keys.test_secret("BANK").is_none(), "the premise: locked");
+    for given in [None, Some("vsu_nope")] {
+        let mut args = save("never-0123", json!({}));
+        if let Some(given) = given {
+            args["settings_token"] = json!(given);
+        }
+        assert!(h.refused("secret.save", args).await.contains("Settings' Vault is locked"));
+    }
+    let mut args = save("second-0123", json!({ "totp_uri": "", "notes": " " }));
+    args["settings_token"] = json!(token);
+    h.output("secret.save", args).await;
+    assert!(h.hub.keys.test_secret("BANK").is_none(), "locked still");
+    assert_eq!(listed(&h.list(Some(&token)), "BANK")["meta"]["has_totp"], true);
+    let ask = raise(&mut h.thread(&thread), unlock_part("BANK", "totp")).unwrap();
+    h.unlock(&ask, "u").await;
+    given_a_code(code_asked(&h, &thread, "BANK", &ask).await.unwrap().expect("its TOTP key is kept"));
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    let kept: Value = serde_json::from_str(&h.hub.keys.test_secret("BANK").unwrap().0).unwrap();
+    assert_eq!((kept["password"].as_str(), kept["totp_uri"].as_str(), kept["notes"].as_str()), (Some("second-0123"), Some(totp.as_str()), Some("PIN hint: the old house")));
     h.hub.stop().await;
 }
 

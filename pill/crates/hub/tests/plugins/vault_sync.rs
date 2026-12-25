@@ -1185,3 +1185,112 @@ async fn a_conflict_tells_upstreams_side_as_metadata_alone() {
     assert!(forum["sync_state"] != "conflict" && forum["meta"].get("upstream").is_none(), "let go once settled: {forum}");
     h.hub.stop().await;
 }
+
+/// VS-1R4 P1-3: a login with no source is changed as a synced one is: its
+/// notes and TOTP key, never shown to the owner's client, stay where the
+/// change leaves them out or blank, and change where it names them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_kept_by_hand_keeps_its_notes_and_totp_key_when_changed() {
+    const OTHER_TOTP: &str = "otpauth://totp/Bank:me?secret=KRSXG5CTMVRXEZLU&issuer=Bank";
+    let h = start_hub("vault-manual-save-keeps").await;
+    let mut member = h.client();
+    let kept = |name: &str| serde_json::from_str::<Value>(&h.hub.keys.test_secret(name).expect("kept").0).unwrap();
+    let save = |name: &str, kind: &str, value: String, replace: bool| h.send("secret.save", json!({ "name": name, "kind": kind, "label": "Bank", "value": value, "replace": replace }));
+    let login = |password: &str, extra: Value| {
+        let mut value = json!({ "username": "me", "password": password, "urls": ["https://bank.example.com"] });
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        value.to_string()
+    };
+    save("BANK", "password", login("first-0123", json!({ "totp_uri": BANK_TOTP, "notes": "PIN hint: the old house" })), false).await.expect("kept");
+
+    // Left out, then blank: both stay.
+    for (password, extra) in [("second-0123", json!({})), ("third-0123", json!({ "totp_uri": " ", "notes": "" }))] {
+        save("BANK", "password", login(password, extra), true).await.expect("changed");
+        let value = kept("BANK");
+        assert_eq!((value["password"].as_str(), value["totp_uri"].as_str(), value["notes"].as_str()), (Some(password), Some(BANK_TOTP), Some("PIN hint: the old house")));
+        assert_eq!(listed(&mut member, "BANK")["meta"]["has_totp"], true);
+        h.send("secret.totp_code", json!({ "name": "BANK" })).await.expect("its TOTP key still gives a code");
+    }
+    // Named, they change; one alone leaves the other.
+    save("BANK", "password", login("fourth-0123", json!({ "notes": "A new hint" })), true).await.expect("changed");
+    assert_eq!((kept("BANK")["totp_uri"].as_str(), kept("BANK")["notes"].as_str()), (Some(BANK_TOTP), Some("A new hint")));
+    save("BANK", "password", login("fifth-0123", json!({ "totp_uri": OTHER_TOTP })), true).await.expect("changed");
+    assert_eq!((kept("BANK")["totp_uri"].as_str(), kept("BANK")["notes"].as_str()), (Some(OTHER_TOTP), Some("A new hint")));
+
+    // Without `replace` nothing is written, and another kind is written over
+    // whole: a login takes nothing from what was no login.
+    assert!(matches!(save("BANK", "password", login("sixth-0123", json!({})), false).await, Err(Rejected::SecretExists { .. })));
+    assert_eq!(kept("BANK")["password"], "fifth-0123");
+    save("A_NOTE", "generic", json!({ "notes": "not a login's", "totp_uri": BANK_TOTP }).to_string(), false).await.expect("kept");
+    save("A_NOTE", "password", login("first-0123", json!({})), true).await.expect("written over");
+    assert!(!kept("A_NOTE").to_string().contains("not a login's"));
+    assert_ne!(listed(&mut member, "A_NOTE")["meta"]["has_totp"], true);
+    h.hub.stop().await;
+}
+
+/// VS-1R4 P1-3: a login kept when its source went (`keep_items`) is the
+/// owner's own, and keeps its notes and TOTP key through a change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_kept_after_its_source_went_keeps_its_notes_and_totp_key() {
+    let bitwarden = adapters().bitwarden.clone();
+    let h = start_hub("vault-detached-save-keeps").await;
+    let added = h.send("vault.source_add", json!({ "provider": "bitwarden", "label": "Bitwarden", "locality": "hub", "schedule": { "every": "manual" }, "scope": { "vaults": ["Kept"] }, "credential": "bw-0123456789" })).await.expect("added");
+    let id = source_id(&added);
+    bitwarden.put_upstream(b"any", ExternalItem::new("k1", "Wiki").with(|i| {
+        i.vault = Some("Kept".into());
+        i.username = "me".into();
+        i.password = "wiki-first-0123".into();
+        i.urls = vec!["https://wiki.example.com".into()];
+        i.totp_uri = Some(BANK_TOTP.into());
+        i.notes = Some("Ask Bea for the backup codes".into());
+    }));
+    h.send("vault.source_sync", json!({ "id": id, "mode": "pull" })).await.expect("pulled");
+    h.send("vault.source_delete", json!({ "id": id, "keep_items": true })).await.expect("let go");
+    let change = json!({ "username": "me", "password": "wiki-second-0123", "urls": ["https://wiki.example.com"] }).to_string();
+    h.send("secret.save", json!({ "name": "bw/wiki", "kind": "password", "label": "Wiki", "value": change, "replace": true })).await.expect("changed");
+    let kept: Value = serde_json::from_str(&h.hub.keys.test_secret("bw/wiki").unwrap().0).unwrap();
+    assert_eq!((kept["password"].as_str(), kept["notes"].as_str()), (Some("wiki-second-0123"), Some("Ask Bea for the backup codes")));
+    let entry = listed(&mut h.client(), "bw/wiki");
+    assert!(entry["meta"]["has_totp"] == true && entry.get("source_id").is_none_or(Value::is_null), "{entry}");
+    h.send("secret.totp_code", json!({ "name": "bw/wiki" })).await.expect("its TOTP key is kept");
+    h.hub.stop().await;
+}
+
+/// VS-1R4 P1-2: the owner's own sync holds a mass removal as a scheduled
+/// one does, every item still there, until it says `allow_mass`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owners_sync_removes_most_of_a_source_only_where_it_says_so() {
+    const ITEMS: usize = 20;
+    let keeper = adapters().keeper.clone();
+    let h = start_hub("vault-mass-sync").await;
+    let added = h.send("vault.source_add", json!({ "provider": "keeper", "label": "Keeper", "locality": "hub", "schedule": { "every": "manual" }, "scope": { "vaults": ["Mass"] }, "credential": "ksm-0123456789" })).await.expect("added");
+    let id = source_id(&added);
+    for n in 0..ITEMS {
+        keeper.put_upstream(b"any", ExternalItem::new(format!("m{n}"), format!("Mass {n}")).with(|i| {
+            i.vault = Some("Mass".into());
+            i.password = format!("mass-secret-{n}");
+            i.urls = vec![format!("https://mass{n}.example.com")];
+        }));
+    }
+    let sync = async |extra: Value| {
+        let mut args = json!({ "id": id, "mode": "pull" });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::to_value(&h.send("vault.source_sync", args).await.expect("synced").output).unwrap()
+    };
+    let gone = || h.hub.keys.synced_items(&id).iter().filter(|(_, prov)| prov.tombstoned()).count();
+    assert_eq!(sync(json!({})).await["changed"], ITEMS);
+    for n in 1..ITEMS {
+        keeper.remove_upstream(&format!("m{n}"));
+    }
+    for unsaid in [json!({}), json!({ "allow_mass": false })] {
+        let held = sync(unsaid.clone()).await;
+        assert_eq!((held["error"].as_str(), held["tombstoned"].as_u64()), (Some("mass_tombstone_guard"), Some(0)), "{unsaid}: {held}");
+        assert_eq!(gone(), 0, "{unsaid}: every item stands");
+    }
+    assert_eq!(workspace_source(&mut h.client(), &id)["status"]["last_error_code"], "mass_tombstone_guard");
+    let allowed = sync(json!({ "allow_mass": true })).await;
+    assert!(allowed["error"].is_null() && allowed["tombstoned"] == ITEMS - 1, "{allowed}");
+    assert_eq!(gone(), ITEMS - 1);
+    assert!(workspace_source(&mut h.client(), &id)["status"]["last_error_code"].is_null());
+    h.hub.stop().await;
+}

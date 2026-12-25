@@ -219,7 +219,7 @@ test("P2-4, M12: Push and Delete only where the hub takes them; an upstream told
   assert.match(c, /upstream\(\)!\.gone \? "Remove from Pill" : `Keep \$\{manager\(\)\} version`/, "keeping one that is gone is removing it: the press says so");
   const v = code("settings/VaultEntry.tsx");
   assert.match(v, /const deletable = \(\) => !synced\(\) \|\| \(vaultSyncEnabled\(\) && \(source\(\) \? !entry\(\)!\.read_only && loginDeletes\(source\(\)\) : sourcesIn\(\)\)\);/, "a source not read yet is never taken for one that is gone");
-  assert.match(v, /const editable = \(\) => vaultSyncEnabled\(\) && isLogin\(\) && !gone\(\) && !conflict\(\) && \(synced\(\) \? !entry\(\)!\.read_only && loginEdits\(source\(\)\) !== "none" : editKeepsAll\(entry\(\)!\)\);/, "Edit only where the manager takes it, and where nothing unseen would go (P1-3)");
+  assert.match(v, /const editable = \(\) => vaultSyncEnabled\(\) && isLogin\(\) && !gone\(\) && !conflict\(\) && \(!synced\(\) \|\| \(!entry\(\)!\.read_only && loginEdits\(source\(\)\) !== "none"\)\);/, "Edit wherever it is the owner's own, else only where the manager takes it (P1-3: the hub keeps what is not shown)");
   assert.match(v, /<Show when=\{deletable\(\)\}>\s*<LDanger/);
 });
 
@@ -312,10 +312,10 @@ test("the tabs are Integrations' own row, one line at every width, their ends he
 
 test("password manager sync is drawn only on the hub's word, and every way to one of its commands is behind it", () => {
   const parts = code("settings/vaultParts.tsx");
-  assert.match(parts, /const FEATURE = "feat:vault_sync_ui";/);
-  assert.match(parts, /export const vaultSyncEnabled = \(\): boolean => status\(\)\?\.features\?\.includes\(FEATURE\) === true;/, "the welcome's features and nothing else: no address, no storage, no build flag");
+  assert.match(parts, /import \{ hasFeature \} from "\.\.\/features";/);
+  assert.match(parts, /export const vaultSyncEnabled = \(\): boolean => hasFeature\("vault_sync_ui"\);/, "the welcome's features and nothing else: no address, no storage, no build flag");
   assert.match(parts, /export const vaultSourcesOf = [^\n]*vaultSyncEnabled\(\) && !vaultShut\(\) \? sourcesOf\(workspace\?\.vault_sources\) : \[\]/);
-  for (const f of ALL) assert.ok(!/feat:|import\.meta\.env|location\.(search|hash)/.test(f === "settings/vaultParts.tsx" ? code(f).replace(/const FEATURE = "[^"]*";/, "") : code(f)), `${f}: no other way to turn it on`);
+  for (const f of ALL) assert.ok(!/feat:|import\.meta\.env|location\.(search|hash)/.test(code(f)), `${f}: no other way to turn it on`);
   // Each file that sends one of its commands, and the one guard all of them are drawn behind.
   const sends = ALL.filter((f) => /vaultSend\("vault\./.test(code(f))).sort();
   assert.deepEqual(sends, ["settings/VaultConflictSheet.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultSources.tsx", "settings/vaultWrites.ts"]);

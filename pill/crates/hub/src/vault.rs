@@ -1063,7 +1063,7 @@ impl WayIn {
                 let value = value.ok_or_else(|| Rejected::invalid("give the secret's `value`"))?;
                 return self.vault_synced_save_on_heap(save, value, key).await;
             }
-            return self.secret_save(save, value).await;
+            return self.secret_save(save, value, key.as_deref()).await;
         }
         if let Command::SecretSetPolicy(policy) = &envelope.command {
             self.policy_names_a_card(policy)?;
@@ -1190,7 +1190,8 @@ impl WayIn {
         Ok(())
     }
 
-    async fn secret_save(&self, save: v::SecretSave, value: Option<Zeroizing<String>>) -> Result<Applied, Rejected> {
+    /// `key`: the vault's, of the owner's own unlocked screen that saves it.
+    async fn secret_save(&self, save: v::SecretSave, value: Option<Zeroizing<String>>, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
         let value = value.ok_or_else(|| Rejected::invalid("give the secret's `value`"))?;
         let name = name_checked(&self.keys, &save.name)?;
         let owner = owner_of(save.owner.as_deref()).map_err(Rejected::invalid)?;
@@ -1201,11 +1202,16 @@ impl WayIn {
                 return Err(Rejected::invalid(format!("no project {project}")));
             }
         }
-        let parsed = parse(save.kind, &value, save.label.as_deref(), &[]).map_err(Rejected::invalid)?;
+        let mut parsed = parse(save.kind, &value, save.label.as_deref(), &[]).map_err(Rejected::invalid)?;
         drop(value);
+        let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
+        // A login written over is opened, locked or not: what is never shown
+        // of it is carried over below.
+        let changes_login = save.replace && save.kind == SecretKind::Password;
         // One that does not open, or holds a sign-in, is never written over.
-        let prior = match self.keys.try_secret_raw(&name) {
-            Ok(found) => found.map(|(value, _)| Zeroizing::new(value)),
+        let prior = match self.keys.secret_for_upkeep(&name, key.filter(|_| changes_login)) {
+            Ok(found) => found,
+            Err(why) if changes_login && is_vault_locked_err(&why) => return Err(Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED)),
             // Locked by the Vault password, it is no sign-in (none is ever
             // locked), and is written over with nothing opened.
             Err(why) if is_vault_locked_err(&why) => None,
@@ -1214,8 +1220,16 @@ impl WayIn {
         if prior.as_deref().is_some_and(|prior| crate::signed_in::Held::is_held(prior)) {
             return Err(Rejected::invalid(format!("`{name}` holds a sign-in: it is never written over here")));
         }
+        // A login's notes and TOTP key are never shown to the owner's client:
+        // left out (or blank), the kept ones stay, as a synced login's do
+        // (VS-1R4). Only a login's: another kind's fields are none of them.
+        if let Some(prior) = prior.as_deref().filter(|_| changes_login && self.keys.secret_typed(&name).is_some_and(|typed| typed.kind == SecretKind::Password)) {
+            if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {
+                parsed.value = value;
+                parsed.typed.meta = Some(meta);
+            }
+        }
         drop(prior);
-        let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
         let version = self
             .keys
             .put_typed_secret_as(&name, &parsed.value, self.clock.now(), Some(&owner), &parsed.typed, !save.replace, infra.as_ref())
@@ -1279,7 +1293,7 @@ impl WayIn {
 
     /// Refuses a fill to a thread in an Isolated VM: it types into a browser
     /// on a machine outside the VM, whatever grant or yes it holds.
-    async fn fills_from_outside_a_vm(&self, actor: &Actor) -> Result<(), Rejected> {
+    pub(crate) async fn fills_from_outside_a_vm(&self, actor: &Actor) -> Result<(), Rejected> {
         match crate::file_write::actor_in_vm(&self.record, actor).await {
             Ok(false) => Ok(()),
             Ok(true) => Err(Rejected::not_allowed(VM_FILLS_NOTHING)),
@@ -1315,17 +1329,18 @@ impl WayIn {
         self.keys.unlock_used(unlock, name, place, self.clock.now()).map_err(|why| Rejected::not_allowed(why.said(name)))
     }
 
-    /// Refuses `caller` an item of `source` fetched live when it is a thread
-    /// in an Isolated VM and the source syncs on the owner's machines: the
-    /// fetch runs the manager's program there, outside the VM, whatever
-    /// grant or yes it holds. Whether it is in one unread: refused. What the
-    /// hub fetches itself reaches no machine, and is refused no one here.
-    async fn fetches_from_outside_a_vm(&self, caller: &VaultCaller, source: &v::VaultSource) -> Result<(), Rejected> {
-        let Some(thread) = &caller.thread else { return Ok(()) };
+    /// Refuses `thread` (none: the owner) an item of `source` fetched live
+    /// when it is in an Isolated VM and the source syncs on the owner's
+    /// machines: the fetch runs the manager's program there, outside the VM,
+    /// whatever grant or yes it holds. Whether it is in one unread: refused.
+    /// What the hub fetches itself reaches no machine, and is refused no one
+    /// here.
+    pub(crate) async fn fetches_from_outside_a_vm(&self, thread: Option<&ThreadId>, source: &v::VaultSource) -> Result<(), Rejected> {
+        let Some(thread) = thread else { return Ok(()) };
         if source.locality == v::SyncLocality::Hub {
             return Ok(());
         }
-        match crate::file_write::actor_in_vm(&self.record, &Actor::Thread { thread: thread.id.clone() }).await {
+        match crate::file_write::actor_in_vm(&self.record, &Actor::Thread { thread: thread.clone() }).await {
             Ok(false) => Ok(()),
             Ok(true) => Err(Rejected::not_allowed(VM_FETCHES_NOTHING)),
             Err(error) => Err(Rejected::Failed { error }),
@@ -1358,20 +1373,21 @@ impl WayIn {
         // A login's own TOTP key (VS-1) gives its code too, one login never
         // split into two entries.
         // A live-fetch login's list read no value (VS-1R3 X1): whether it has
-        // a TOTP key is the fetched item's to say.
-        let login_totp = typed.kind == SecretKind::Password && (typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == json!(true)) || self.synced_jit(&name));
+        // a TOTP key is the fetched item's to say, one the Vault password
+        // locks too (VS-1R4).
+        let says_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == json!(true));
+        let ws = match typed.kind {
+            SecretKind::Totp => None,
+            SecretKind::Password if says_totp => None,
+            _ => self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?,
+        };
+        let login_totp = typed.kind == SecretKind::Password && (says_totp || self.is_synced_jit(&name, ws.as_ref()));
         if typed.kind != SecretKind::Totp && !login_totp {
             // A secret kept from projects' lists is to a project's thread as
             // one not kept, whatever its kind (VS-1R): the kind is told only
             // to whoever may know it is there.
-            let hidden = match &caller.thread {
-                Some(_) if !caller.assistant => {
-                    let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-                    ws.is_some_and(|ws| ws.vault_policies.iter().any(|p| p.secret == name && !p.allow_projects_list))
-                }
-                _ => false,
-            };
-            if hidden {
+            let hidden = ws.is_some_and(|ws| ws.vault_policies.iter().any(|p| p.secret == name && !p.allow_projects_list));
+            if hidden && caller.thread.is_some() && !caller.assistant {
                 return Err(not_kept());
             }
             return Err(Rejected::invalid(format!("`{name}` is no TOTP key, nor a login with one")));
@@ -1754,7 +1770,7 @@ impl WayIn {
                 Err(_) => source.mode == v::SyncMode::JitMetadata,
             };
             if live {
-                match self.fetches_from_outside_a_vm(caller, source).await {
+                match self.fetches_from_outside_a_vm(caller.thread.as_ref().map(|thread| &thread.id), source).await {
                     Ok(()) => {}
                     Err(_) if hidden => return Err(not_kept()),
                     Err(refused) => return Err(refused),
@@ -1863,9 +1879,16 @@ impl WayIn {
     }
 
     /// Whether `name` is a synced item kept as metadata alone (a
-    /// `jit_metadata` source's): its values fetched when used.
-    fn synced_jit(&self, name: &str) -> bool {
-        self.keys.provenance(name).is_some_and(|prov| !prov.source_id.is_empty()) && self.keys.try_secret_raw(name).ok().flatten().is_some_and(|(text, _)| is_jit(&Zeroizing::new(text)))
+    /// `jit_metadata` source's): its values fetched when used. One the Vault
+    /// password locks cannot say so itself: its source's mode does, as `ws`
+    /// has it. One that cannot be read otherwise is taken for none.
+    pub(crate) fn is_synced_jit(&self, name: &str, ws: Option<&Workspace>) -> bool {
+        let Some(prov) = self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty()) else { return false };
+        match self.keys.try_secret_raw(name) {
+            Ok(kept) => kept.is_some_and(|(text, _)| is_jit(&Zeroizing::new(text))),
+            Err(why) if is_vault_locked_err(&why) => ws.is_some_and(|ws| ws.vault_sources.iter().any(|source| source.id == prov.source_id && source.mode == v::SyncMode::JitMetadata)),
+            Err(_) => false,
+        }
     }
 
     /// An item's sealed value: kept here, or for a source that keeps
@@ -1892,7 +1915,7 @@ impl WayIn {
             (None, None) => return Err(not_kept()),
         };
         let source = self.vault_source(&prov.source_id).await?;
-        self.fetches_from_outside_a_vm(caller, &source).await?;
+        self.fetches_from_outside_a_vm(caller.thread.as_ref().map(|thread| &thread.id), &source).await?;
         // Where the source syncs: on the hub, or on a machine of its pool
         // (VS-1R3 X2), fail closed when none is online.
         let item = match self.jit_fetch_item(&source, prov).await {
@@ -2021,7 +2044,7 @@ impl WayIn {
         if others && crate::way_in::secret_ask_reach(&self.record, &row, None).await.map_err(|error| Rejected::Failed { error })?.sealed {
             return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no unlock link is made for it"));
         }
-        let target = self.vault_unlock_target(ask, part, None).await?;
+        let target = self.vault_unlock_target(ask, part, None, false).await?;
         self.channels_may_unlock().await?;
         let typed = self.keys.secret_typed(&target.secret).unwrap_or_default();
         Ok(Ticket {
@@ -2543,9 +2566,10 @@ mod tests {
         let away = way.item_sealed(&outside, "dl/codes", Some(&prov), None, None).await.expect_err("no machine is on");
         assert!(away.to_string().contains("machine_away"), "it went looking for the machine: {away}");
         let mut source = way.vault_source(&id).await.unwrap();
-        assert!(way.fetches_from_outside_a_vm(&unread, &source).await.is_err());
+        let unread = unread.thread.as_ref().map(|thread| &thread.id);
+        assert!(way.fetches_from_outside_a_vm(unread, &source).await.is_err());
         source.locality = v::SyncLocality::Hub;
-        way.fetches_from_outside_a_vm(&unread, &source).await.expect("the hub's own reaches no machine");
+        way.fetches_from_outside_a_vm(unread, &source).await.expect("the hub's own reaches no machine");
         hub.stop().await;
     }
 

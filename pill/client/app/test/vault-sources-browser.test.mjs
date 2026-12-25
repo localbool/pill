@@ -425,15 +425,13 @@ test("where a source syncs from is said once in its row, however wide the list",
   }
 });
 
-test("P1-3: a login kept after its source went is not edited here while a change would drop its code or notes", async () => {
-  for (const path of ["bw/old-forum", "bw/wiki"]) {
+test("P1-3: a login kept after its source went is edited here as one made by hand: the hub keeps its code and notes", async () => {
+  for (const path of ["bw/old-forum", "bw/wiki", "GITHUB_LOGIN"]) {
     await open({ kept: "1", path });
     assert.ok(await has('[data-vault="entry-head"]'), path);
-    assert.ok(!(await has(".vt-edit-b")), `${path}: no Edit`);
-    assert.ok(await has(".us-danger"), `${path}: still the owner's to delete`);
+    assert.ok(await has(".vt-edit-b"), `${path}: Edit`);
+    assert.ok(await has(".us-danger"), `${path}: the owner's to delete`);
   }
-  await open({ path: "GITHUB_LOGIN" });
-  assert.ok(await has(".vt-edit-b"), "one made by hand, all of it seen here, is");
 });
 
 test("P2-1: a search finds across everything, whatever source was picked, and the pick comes back with the tabs", async () => {

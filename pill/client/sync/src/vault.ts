@@ -1028,12 +1028,6 @@ export const conflictPushes = (s: VaultSource | null | undefined, e: Partial<Pic
 /** How a login of `s` syncs, in the words its source's Direction uses; one whose edits stay in its manager goes back only as it is deleted. */
 export const loginDirection = (s: VaultSource | null | undefined, e: Pick<VaultEntry, "read_only">): string =>
   e.read_only || !sourceWritesBack(s) ? "Pull only" : loginEdits(s) !== "none" ? "Two-way" : loginDeletes(s) ? "Deletes only" : "Pull only";
-/**
- * Whether a login with no source may be edited here without losing what the sheet cannot show. One that came from a manager
- * and was kept (`1p/github`) may hold notes, and one with a code its key: until the hub carries both over on every replace
- * (VS-1R4), writing over either would drop them.
- */
-export const editKeepsAll = (e: VaultEntry): boolean => !entryHasCode(e) && providerOfName(e.name) === null;
 
 /** Whether Disconnect may keep its items as the owner's own: never a live-fetch source's, whose values were never here. */
 export const keepItemsAllowed = (s: VaultSource): boolean => s.mode !== "jit_metadata";

@@ -225,7 +225,7 @@ impl Intake {
         let _turn = way.keys.unlocks.turn(ask).await;
         // An ask answered, withdrawn or rewritten since is told so before
         // any password is tried.
-        let target = way.vault_unlock_target(ask, part, None).await.map_err(|rejected| said(&rejected))?;
+        let target = way.vault_unlock_target(ask, part, None, deny).await.map_err(|rejected| said(&rejected))?;
         if ticket.part_rev != Some(target.part_rev) {
             return Err("this ask was answered, withdrawn or changed since: ask for a new link".into());
         }

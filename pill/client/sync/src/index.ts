@@ -61,7 +61,7 @@ export {
   domainFromInput, domainOk, entryAddresses, entryHasCode, entryHosts, entryInFilter, entrySearchText, filterEntries, isVaultProvider, loginPolicyFor, providerOfName,
   scheduleOf, scheduleWords, searchIndex, sourceHealth, sourceOf, sourceStatusOf, sourceTokens, sourcesOf, spanShort, syncErrorWords, wayOnHub,
   ACCESS_WORDS, PROBE_WORDS, byTitle, credentialFixes, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
-  EXPORT_WANTED, addressFromInput, editKeepsAll, loginDirection, massHeld, misplacedTo, moveSource, remakes, sourceErrorWords, syncedWords,
+  EXPORT_WANTED, addressFromInput, loginDirection, massHeld, misplacedTo, moveSource, remakes, sourceErrorWords, syncedWords,
 } from "./vault.js";
 export type {
   Built, CardBrand, CardMeta, CardPayload, CustomMeta, CustomPayload, OtpAuth, PasswordMeta, PasswordPayload, PolicyGrant, PolicyMode,
