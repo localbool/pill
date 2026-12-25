@@ -580,10 +580,13 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // one asked (`hub::ask_satisfies_gate`), so with none, or with one that
     // may be skipped, the ask could be answered and the item stay gated.
     if let (Some(gate), Some(item)) = (&a.gate, &item) {
-        let mut acting = parts.iter().filter(|p| p.spec.acts()).peekable();
-        if item.gate.iter().any(|g| g == gate) && (acting.peek().is_none() || acting.any(|p| !p.required)) {
+        let acting: Vec<&Part> = parts.iter().filter(|p| p.spec.acts()).collect();
+        // Those that may be skipped, each named by its id and kind.
+        let optional: Vec<String> = acting.iter().filter(|p| !p.required).map(|p| format!("part `{}` (`{}`)", p.id, p.spec.kind().as_str())).collect();
+        if item.gate.iter().any(|g| g == gate) && (acting.is_empty() || !optional.is_empty()) {
+            let found = if optional.is_empty() { String::new() } else { format!(" (optional here: {})", optional.join(", ")) };
             return invalid(format!(
-                "an ask for an item's `{gate}` gate needs at least one required approval, draft or spend part, and no optional ones: the gate lifts only once each one asked is answered yes, never on a choice or words alone (make every such part required, alongside a choice or `when` its proceed option is chosen, or omit `gate` for a plain question)"
+                "an ask for an item's `{gate}` gate needs at least one required approval or other part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease` or `vault_unlock`), and no optional ones{found}: the gate lifts only once each one asked is answered yes, never on a choice or words alone (make every such part required, alongside a choice or `when` its proceed option is chosen, or omit `gate` for a plain question)"
             ));
         }
     }
@@ -932,8 +935,11 @@ fn thread_retry_of(ctx: &Ctx, ask: &Ask, pinned: &[DeliverableRefBlock], routed:
         // A `To send` draft merged into another's ask: its parts there, one
         // merge's worth (`merge_into` stamps each with the merge's time and
         // renumbers it), in order.
-        // A held draft is never merged (`raise`), so never found merged.
-        let mergeable = |x: &Ask| x.to_send() && !x.blocking && x.for_hive.is_none() && x.held.is_none() && x.blocks.is_empty() && x.parts.iter().all(|p| p.when.is_none());
+        // A held draft is never merged (`raise`), so never found merged. Nor
+        // is one for a gate, on either side (`merge_target`): the same words
+        // raised again for a gate are an ask of their own, whose yes lifts
+        // it, never the merged one, which is for none.
+        let mergeable = |x: &Ask| x.to_send() && x.gate.is_none() && !x.blocking && x.for_hive.is_none() && x.held.is_none() && x.blocks.is_empty() && x.parts.iter().all(|p| p.when.is_none());
         // Nor is one bringing deliverables (`merge_target`). The ask it
         // merged into may have been pinned since: still where it went.
         if !mergeable(ask)
@@ -1409,14 +1415,14 @@ fn seen_page(ctx: &Ctx, page: &PageId) -> R<()> {
 }
 
 /// The parts' `when`s, checked as an ask is raised or updated: each within
-/// its bounds and naming parts the ask has, with no cycle, and at least one
-/// required part asked before anything is answered.
+/// its bounds and naming parts the ask has, and options those parts have
+/// (`check_when_parts`), with no cycle, and at least one required part asked
+/// before anything is answered.
 fn check_branches(parts: &[Part]) -> R<()> {
-    let graph: Vec<(&str, Option<&When>)> = parts.iter().map(|p| (p.id.as_str(), p.when.as_ref())).collect();
-    if let Err(why) = check_when_graph(&graph) {
+    if let Err(why) = check_when_parts(&parts.iter().map(|p| (p.id.as_str(), &p.spec, p.when.as_ref())).collect::<Vec<_>>()) {
         return invalid(why);
     }
-    let first = active_parts(&graph.iter().map(|(id, when)| (*id, *when, None)).collect::<Vec<_>>());
+    let first = active_parts(&parts.iter().map(|p| (p.id.as_str(), p.when.as_ref(), None)).collect::<Vec<_>>());
     if !parts.iter().zip(first).any(|(p, on)| on && p.required) {
         return invalid("at least one required part is asked before anything is answered (has no `when`, or one that holds with no answers)");
     }
@@ -1526,7 +1532,17 @@ fn parts_fit_together(into: &[Part], new: &[Part]) -> bool {
 /// `Viewer::sees_ask`). The thread raising it for another thread it
 /// answers for is a party of the new draft too: the merged ask is
 /// returned to it.
+///
+/// Never one for a gate either, on either side, whatever gate and item the
+/// other is for: an ask for a gate stays as it was raised. A gate is lifted
+/// by the ask's own `gate` and `item` (`hub::ask_satisfies_gate`), never by
+/// those of a draft in `merged`, so a gated draft folded into another would
+/// lift nothing; and one folded into a gated ask would be answered under a
+/// gate it was not raised for, its no keeping that gate on.
 fn merge_target(ctx: &Ctx, new: &Ask) -> R<Option<Ask>> {
+    if new.gate.is_some() {
+        return Ok(None);
+    }
     // Blocks on an ask belong to its own question: an ask showing any is
     // never folded into another, nor another into it, so none is lost.
     // Its pinned deliverables the same.
@@ -1568,6 +1584,7 @@ fn merge_target(ctx: &Ctx, new: &Ask) -> R<Option<Ask>> {
         if !ask.to_send()
             || ask.blocking
             || ask.for_hive.is_some()
+            || ask.gate.is_some()
             || ask.held.is_some()
             || ask.to != new.to
             || ask.project != new.project

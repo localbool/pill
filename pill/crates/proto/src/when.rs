@@ -16,7 +16,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ask::AnswerValue;
+use crate::ask::{AnswerValue, PartSpec};
 
 /// How deep conditions nest.
 pub const WHEN_DEPTH_MOST: usize = 8;
@@ -128,6 +128,17 @@ impl When {
             When::Selected { part, .. } | When::Equals { part, .. } | When::AnyOf { part, .. } | When::Answered { part } | When::NonEmpty { part } => f(part),
             When::All(list) | When::Any(list) => list.iter().for_each(|w| w.each_part(f)),
             When::Not(not) => not.each_part(f),
+        }
+    }
+
+    /// Each `selected` in it, however deep: the part it reads and the option
+    /// it names. The first `Err` ends the walk.
+    fn try_each_selected(&self, f: &mut impl FnMut(&str, &str) -> Result<(), String>) -> Result<(), String> {
+        match self {
+            When::Selected { part, option } => f(part, option),
+            When::Equals { .. } | When::AnyOf { .. } | When::Answered { .. } | When::NonEmpty { .. } => Ok(()),
+            When::All(list) | When::Any(list) => list.iter().try_for_each(|w| w.try_each_selected(f)),
+            When::Not(not) => not.try_each_selected(f),
         }
     }
 
@@ -274,6 +285,32 @@ pub fn check_when_graph(parts: &[(&str, Option<&When>)]) -> Result<(), String> {
     Ok(())
 }
 
+/// [`check_when_graph`], and each `selected` names an option its part has:
+/// one of a `choice`'s ids or a `pick`'s entries. One naming any other
+/// option, or reading a part of another kind, could never hold, so what it
+/// opens would never be asked. `equals` and `any_of` name any value: every
+/// part may be answered in words.
+pub fn check_when_parts(parts: &[(&str, &PartSpec, Option<&When>)]) -> Result<(), String> {
+    check_when_graph(&parts.iter().map(|(id, _, when)| (*id, *when)).collect::<Vec<_>>())?;
+    let specs: BTreeMap<&str, &PartSpec> = parts.iter().map(|(id, spec, _)| (*id, *spec)).collect();
+    for (id, _, when) in parts {
+        let Some(when) = when else { continue };
+        when.try_each_selected(&mut |target, option| match specs.get(target) {
+            Some(PartSpec::Choice { options, .. }) if options.iter().any(|o| o.id == option) => Ok(()),
+            Some(PartSpec::Pick { from, .. }) if from.iter().any(|name| name == option) => Ok(()),
+            Some(PartSpec::Choice { .. }) => Err(format!("part `{id}`'s `when` selects option `{option}` of part `{target}`, which has no option with that id")),
+            Some(PartSpec::Pick { .. }) => Err(format!("part `{id}`'s `when` selects `{option}` of part `{target}`, which is not in its list (`from`)")),
+            Some(spec) => Err(format!(
+                "part `{id}`'s `when` has `selected` read part `{target}`, a `{}` part: `selected` only reads a `choice` or `pick` part (use `equals`, `answered` or `non_empty` for another)",
+                spec.kind().as_str()
+            )),
+            // Refused above: every part a `when` reads is one the ask has.
+            None => Err(format!("part `{id}`'s `when` reads part `{target}`, which the ask does not have")),
+        })?;
+    }
+    Ok(())
+}
+
 /// Every shape a `when` takes, with examples, for `reply_formats`.
 pub fn ask_when_format() -> Value {
     json!({
@@ -410,6 +447,91 @@ mod tests {
         assert!(w(json!({ "any_of": { "part": "p1", "values": [] } })).check().is_err());
         assert!(w(json!({ "selected": { "part": "p1", "option": " " } })).check().is_err());
         assert!(w(json!({ "answered": { "part": "" } })).check().is_err());
+    }
+
+    fn spec(v: Value) -> PartSpec {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// What `when`, on an approval, is refused with beside a choice
+    /// (`venue`), a pick (`days`), a text (`words`) and an approval (`go`).
+    fn checked(when: &When) -> Result<(), String> {
+        let venue = spec(json!({ "kind": "choice", "question": "Which venue?", "options": [{ "id": "hall", "label": "The hall" }, { "id": "other", "label": "Somewhere else" }] }));
+        let days = spec(json!({ "kind": "pick", "question": "Which days?", "from": ["Monday", "Friday"] }));
+        let words = spec(json!({ "kind": "text", "question": "Say?" }));
+        let go = spec(json!({ "kind": "approve", "action": "Book it", "does": "Books it.", "where": "Its site", "undo": "Cancel it." }));
+        check_when_parts(&[("venue", &venue, None), ("days", &days, None), ("words", &words, None), ("go", &go, None), ("then", &go, Some(when))])
+    }
+
+    /// `leaf` alone, and inside each join, beside a condition that is sound.
+    fn everywhere(leaf: Value) -> Vec<When> {
+        let sound = json!({ "answered": { "part": "words" } });
+        vec![
+            w(leaf.clone()),
+            w(json!({ "all": [sound, leaf] })),
+            w(json!({ "any": [sound, leaf] })),
+            w(json!({ "not": leaf })),
+            w(json!({ "all": [sound, { "any": [sound, { "not": leaf }] }] })),
+        ]
+    }
+
+    #[test]
+    fn selected_names_an_option_its_choice_or_pick_has() {
+        for (part, option) in [("venue", "hall"), ("venue", "other"), ("days", "Monday"), ("days", "Friday")] {
+            for when in everywhere(json!({ "selected": { "part": part, "option": option } })) {
+                assert_eq!(checked(&when), Ok(()), "{when:?}");
+            }
+        }
+        // An id is read exactly: never a label, another case or another part's option.
+        for (part, option) in [("venue", "ship"), ("venue", "The hall"), ("venue", "Hall"), ("venue", "Monday"), ("days", "Sunday"), ("days", "monday"), ("days", "hall")] {
+            for when in everywhere(json!({ "selected": { "part": part, "option": option } })) {
+                let why = checked(&when).unwrap_err();
+                assert!([part, option, "then"].iter().all(|named| why.contains(&format!("`{named}`"))), "{when:?}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn selected_reads_only_a_choice_or_a_pick() {
+        for (part, kind) in [("words", "text"), ("go", "approve")] {
+            for when in everywhere(json!({ "selected": { "part": part, "option": "yes" } })) {
+                let why = checked(&when).unwrap_err();
+                assert!([part, kind, "then"].iter().all(|named| why.contains(&format!("`{named}`"))), "{when:?}: {why}");
+                assert!(why.contains("only reads a `choice` or `pick` part"), "{when:?}: {why}");
+            }
+        }
+        // Every other kind too: none is ever answered with an option chosen.
+        for kind in crate::ask::PartKind::ALL {
+            let mut one = kind.example();
+            one["id"] = json!("p1");
+            let read: crate::ask::NewPart = serde_json::from_value(one).unwrap();
+            let when = w(json!({ "selected": { "part": "p1", "option": "no such option" } }));
+            let words = spec(json!({ "kind": "text", "question": "Say?" }));
+            let why = check_when_parts(&[("p1", &read.spec, None), ("p2", &words, Some(&when))]).unwrap_err();
+            let chosen_of = matches!(kind, crate::ask::PartKind::Choice | crate::ask::PartKind::Pick);
+            assert_eq!(why.contains("only reads"), !chosen_of, "{}: {why}", kind.as_str());
+        }
+    }
+
+    /// Any part may be answered in words, so `equals` and `any_of` name any
+    /// value; and the graph is checked first, as on its own.
+    #[test]
+    fn other_leaves_name_any_value_and_the_graph_is_still_checked() {
+        for leaf in [
+            json!({ "equals": { "part": "venue", "value": "the roof" } }),
+            json!({ "any_of": { "part": "days", "values": ["Sunday", "whenever"] } }),
+            json!({ "equals": { "part": "go", "value": "yes" } }),
+            json!({ "answered": { "part": "words" } }),
+            json!({ "non_empty": { "part": "venue" } }),
+        ] {
+            for when in everywhere(leaf) {
+                assert_eq!(checked(&when), Ok(()), "{when:?}");
+            }
+        }
+        let why = checked(&w(json!({ "selected": { "part": "gone", "option": "hall" } }))).unwrap_err();
+        assert!(why.contains("`gone`, which the ask does not have"), "{why}");
+        assert!(checked(&w(json!({ "selected": { "part": "then", "option": "hall" } }))).unwrap_err().contains("reads its own answer"));
+        assert!(checked(&w(json!({ "all": [] }))).is_err());
     }
 
     #[test]

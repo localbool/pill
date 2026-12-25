@@ -3838,7 +3838,7 @@ pub fn ask_parts_format() -> Value {
     let needs: serde_json::Map<String, Value> =
         PartKind::ALL.iter().map(|kind| (kind.as_str().to_owned(), json!(if *kind == PartKind::Connect { CONNECT_NEEDS } else { kind.required_fields() }))).collect();
     json!({
-        "how": "Each of `ask_raise`'s `parts` is one flat object: its `kind` and the fields of that kind side by side, never nested under `spec`, with `id`, `required`, `recommended`, `on`, `blocks` and `when` beside them. A part that lacks what its kind needs is refused with what is missing and an example. A `connect` part needs its `connection` or its `account`, or, for an integration profile's sign-in, its `integration_id` and `integration_profile`. A `computer_use` part asks the member, in Inbox, to turn on computer use or grant OS `permissions` on a machine (`node`; left out, the asking thread's), and is answered yes by itself once that machine reports it ready: wait for the answer, then use the desktop again. An outcome, a routine, a role, a project's memory or a whole new project's setup is changed through its own command, never a `change` part. A model is asked for with a `model` part: what you suggest goes in `suggested`, never `recommended`. A `text` part may start filled with an editable proposal in `initial`. An ask with a `gate` may come back `withdrawn` at once, naming a standing approval: that is a yes, on that approval's terms. One naming its item's own `gate` needs at least one `approve`, `draft` or `spend` part (beside a `choice`, or asked `when` it picks going ahead), every one of them required, since a choice or words alone never lift a gate: leave `gate` out of a plain question.",
+        "how": "Each of `ask_raise`'s `parts` is one flat object: its `kind` and the fields of that kind side by side, never nested under `spec`, with `id`, `required`, `recommended`, `on`, `blocks` and `when` beside them. A part that lacks what its kind needs is refused with what is missing and an example. A `connect` part needs its `connection` or its `account`, or, for an integration profile's sign-in, its `integration_id` and `integration_profile`. A `computer_use` part asks the member, in Inbox, to turn on computer use or grant OS `permissions` on a machine (`node`; left out, the asking thread's), and is answered yes by itself once that machine reports it ready: wait for the answer, then use the desktop again. An outcome, a routine, a role, a project's memory or a whole new project's setup is changed through its own command, never a `change` part. A model is asked for with a `model` part: what you suggest goes in `suggested`, never `recommended`. A `text` part may start filled with an editable proposal in `initial`. An ask with a `gate` may come back `withdrawn` at once, naming a standing approval: that is a yes, on that approval's terms. One naming its item's own `gate` needs at least one part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease` or `vault_unlock`), each such part required; a `choice` may sit beside it, or open it with `when`, since a choice or words alone never lift a gate: leave `gate` out of a plain question.",
         "part": part,
         "needs": needs,
         "examples": PartKind::ALL.map(|kind| kind.example()),
@@ -4269,6 +4269,14 @@ mod tests {
         let format = ask_parts_format();
         // Said here alone: `ask_raise` is held to 4 KiB as sent.
         assert!(format["how"].as_str().is_some_and(|how| how.contains("`withdrawn` at once, naming a standing approval: that is a yes")));
+        // What an ask for its item's own gate needs names every kind that acts.
+        let gated = format["how"].as_str().and_then(|how| how.split_once("its item's own `gate`")).expect("what such an ask needs").1;
+        for kind in PartKind::ALL {
+            let part: NewPart = serde_json::from_value(kind.example()).expect("an example is a part");
+            if part.spec.acts() {
+                assert!(gated.contains(&format!("`{}`", kind.as_str())), "{} acts, and is not named: {gated}", kind.as_str());
+            }
+        }
         let args = &format["part"];
         // Every kind lists the fields it is refused without as required,
         // with no default that says they may be left out and no `null`.

@@ -502,16 +502,129 @@ fn pick(option: &str) -> AnswerValue {
 }
 
 /// `by`'s ask for `item`'s `deploy` gate is refused as one that could never
-/// lift it, and nothing is written.
-fn raise_refused(lab: &mut Lab, by: &ThreadId, item: &ItemId, parts: Vec<NewPart>, what: &str) {
+/// lift it, and nothing is written. What it said.
+fn raise_refused(lab: &mut Lab, by: &ThreadId, item: &ItemId, parts: Vec<NewPart>, what: &str) -> String {
+    let said = raise_invalid(lab, by, item, parts, what);
+    assert!(said.contains("`deploy` gate needs at least one required approval") && said.contains("no optional ones") && said.contains("omit `gate`"), "{what}: {said}");
+    said
+}
+
+/// `by`'s ask for `item`'s `deploy` gate is refused as invalid, and nothing
+/// is written: no ask, the item and the record's revision as they were.
+/// What it said.
+fn raise_invalid(lab: &mut Lab, by: &ThreadId, item: &ItemId, parts: Vec<NewPart>, what: &str) -> String {
     let (before, asks, rev) = (snapshot(&lab.w.item(item)), lab.w.store.all::<Ask>().unwrap().len(), lab.w.store.revision());
     let refused = lab.w.refused(World::agent(by), gate_ask(None, None, item, parts, Vec::new()));
     assert!(matches!(refused, Rejected::Invalid { .. }), "{what}: {refused:?}");
-    let said = refused.to_string();
-    assert!(said.contains("`deploy` gate needs at least one required approval") && said.contains("no optional ones") && said.contains("omit `gate`"), "{what}: {said}");
     assert_eq!(lab.w.store.all::<Ask>().unwrap().len(), asks, "{what}: no ask made");
     assert_eq!(snapshot(&lab.w.item(item)), before, "{what}: the item is as it was");
     assert_eq!(lab.w.store.revision(), rev, "{what}: nothing was written");
+    refused.to_string()
+}
+
+/// `part`, asked only once `of` chose `option`.
+fn on_selected(of: &str, option: &str, mut part: NewPart) -> NewPart {
+    part.when = Some(pill_proto::when::When::Selected { part: of.into(), option: option.into() });
+    part
+}
+
+/// An approval asked only once an option is chosen that its choice or pick
+/// does not have, or that a part of another kind could never choose, would
+/// never be asked: the ask would be answered and the gate stay on. Refused
+/// as it is raised, with nothing written; one naming an option that is
+/// there lifts the gate.
+#[test]
+fn an_approval_waiting_on_an_option_that_is_not_there_is_never_raised() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let item = lab.gated("Roll it out", &[DEPLOY], true, None);
+    let picks = || part("p1", serde_json::json!({ "kind": "pick", "question": "Which regions?", "from": ["Europe", "Asia"] }));
+    let text = part("p1", serde_json::json!({ "kind": "text", "question": "When should it go out?" }));
+    let go = || approve("p2", DEPLOY);
+    for (what, parts, named) in [
+        ("an option the choice does not have", vec![choice("p1"), on_selected("p1", "ship", go())], ["`p2`", "`p1`", "`ship`"]),
+        ("an option's label", vec![choice("p1"), on_selected("p1", "Ship", go())], ["`p2`", "`p1`", "`Ship`"]),
+        ("an entry the pick does not have", vec![picks(), on_selected("p1", "Africa", go())], ["`p2`", "`p1`", "`Africa`"]),
+        ("a text part", vec![text, on_selected("p1", "a", go())], ["`p2`", "`p1`", "`text`"]),
+        ("an approval", vec![approve("p1", DEPLOY), on_selected("p1", "yes", go())], ["`p2`", "`p1`", "`approve`"]),
+    ] {
+        let said = raise_invalid(&mut lab, &hive, &item, parts, what);
+        assert!(named.iter().all(|name| said.contains(name)), "{what}: {said}");
+    }
+    // Inside a join too, beside a condition that is sound.
+    let mut nested = go();
+    nested.when = Some(
+        serde_json::from_value(serde_json::json!({ "any": [{ "selected": { "part": "p1", "option": "a" } }, { "not": { "selected": { "part": "p1", "option": "ship" } } }] })).unwrap(),
+    );
+    let said = raise_invalid(&mut lab, &hive, &item, vec![choice("p1"), nested], "nested");
+    assert!(said.contains("`ship`"), "{said}");
+
+    let ask = lab.raise(&hive, &item, Some(DEPLOY), vec![picks(), on_selected("p1", "Europe", go())]);
+    let member = lab.w.member();
+    lab.w.ok(member.clone(), answer(&ask, "p1", pick("Europe"), ""));
+    assert_eq!(lab.gate(&item), vec![DEPLOY.to_owned()], "picked, not approved");
+    lab.w.ok(member, answer(&ask, "p2", AnswerValue::Yes, ""));
+    assert!(lab.gate(&item).is_empty(), "the pick asked the approval, whose yes lifted the gate");
+}
+
+/// An open ask is never changed so that a part waits on an option no longer
+/// there: refused, the ask is as it was. The part that waits on it changed
+/// in the same update, it goes through.
+#[test]
+fn an_update_never_drops_an_option_a_part_still_waits_on() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let item = lab.gated("Roll it out", &[DEPLOY], true, None);
+    let ask = lab.raise(&hive, &item, None, vec![choice("p1"), on_a(part("p2", serde_json::json!({ "kind": "text", "question": "Which hour?" })))]);
+    let update = |parts: Vec<NewPart>| -> Command {
+        Command::AskUpdate(serde_json::from_value(serde_json::json!({ "ask": ask, "reason": "The first build was dropped", "replace_parts": parts })).expect("an update"))
+    };
+    // Its options are `b` and `c` now: `a` is gone.
+    let mut without_a = choice("p1");
+    if let PartSpec::Choice { options, .. } = &mut without_a.spec {
+        options[0].id = "c".into();
+    }
+    let (before, rev) = (lab.w.ask(&ask), lab.w.store.revision());
+    let refused = lab.w.refused(World::agent(&hive), update(vec![without_a.clone()]));
+    assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
+    let said = refused.to_string();
+    assert!(said.contains("`p2`") && said.contains("`p1`") && said.contains("`a`"), "{said}");
+    assert_eq!(lab.w.ask(&ask), before, "the ask is as it was");
+    assert_eq!(lab.w.store.revision(), rev, "nothing was written");
+
+    let follow = on_selected("p1", "c", part("p2", serde_json::json!({ "kind": "text", "question": "Which hour?" })));
+    lab.w.ok(World::agent(&hive), update(vec![without_a, follow]));
+    assert_ne!(lab.w.ask(&ask), before, "both changed together");
+}
+
+/// Refused for a part that acts and may be skipped, whatever its kind: the
+/// refusal names that part and its kind, never the required one, and says
+/// every kind that acts.
+#[test]
+fn a_gates_refusal_names_the_optional_part_that_acts() {
+    let mut lab = lab(any_member);
+    // One whose role drafts outward: any other's draft is refused for that.
+    let press = lab.w.role("press", |role| role.drafts_outward = true);
+    let project = lab.project.clone();
+    let asker = lab.w.thread_in(&project, &press, "The release");
+    let item = lab.gated("Roll it out", &[DEPLOY], true, None);
+    let mut acting = 0;
+    for kind in PartKind::ALL {
+        let mut optional = part("p2", kind.example());
+        if !optional.spec.acts() {
+            continue;
+        }
+        acting += 1;
+        optional.required = false;
+        let kind = kind.as_str();
+        let said = raise_refused(&mut lab, &asker, &item, vec![approve("p1", DEPLOY), optional], kind);
+        assert!(said.contains(&format!("part `p2` (`{kind}`)")), "{kind}: {said}");
+        assert!(!said.contains("part `p1`"), "{kind}: {said}");
+        // With none that acts at all, no part is named, but every kind is.
+        let said = raise_refused(&mut lab, &asker, &item, vec![choice("p1")], "a choice alone");
+        assert!(said.contains(&format!("`{kind}`")) && !said.contains("optional here"), "{kind}: {said}");
+    }
+    assert_eq!(acting, 7, "each kind that acts was tried");
 }
 
 /// A choice with an approval asked only once it picks going ahead: putting

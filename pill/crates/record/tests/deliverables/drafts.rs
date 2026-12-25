@@ -866,6 +866,148 @@ fn what_keeps_drafts_apart_and_how_parts_are_named() {
     assert_eq!(ids(&w), ["p1", "p3", "p4"]);
 }
 
+/// An open item of the launch with `gate` on it.
+fn gated_item(w: &mut World, outcome: &OutcomeId, title: &str, gate: &str) -> ItemId {
+    let mut file = item_under(outcome, title);
+    file.gate = vec![gate.into()];
+    let (item, _) = w.file(w.member(), file);
+    assert_eq!(w.item(&item).gate, [gate], "the premise: gated");
+    item
+}
+
+fn answered(w: &mut World, ask: &Ask, value: AnswerValue) {
+    let member = w.member();
+    w.ok(
+        member,
+        Command::AskAnswer(AskAnswer {
+            retention_sources: Default::default(),
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: Vec::new(),
+            ask: ask.id.clone(),
+            part: "p1".into(),
+            value,
+            through: "the app".into(),
+            note: String::new(),
+            expect_rev: None,
+        }),
+    );
+    assert_eq!(w.ask(&ask.id).state, AskState::Answered);
+}
+
+/// The ask stands alone, for the gate and item it was raised for.
+fn stands_alone(w: &World, ask: &Ask, gate: Option<&str>, item: Option<&ItemId>, what: &str) {
+    let now = w.ask(&ask.id);
+    assert_eq!((now.gate.as_deref(), now.item.as_ref()), (gate, item), "{what}");
+    assert_eq!((now.parts.len(), now.merged.len(), now.state), (1, 0, AskState::Open), "{what}");
+}
+
+/// A draft for its item's gate never joins an open ask: folded into one for
+/// no gate, its yes would lift nothing. Its own ask keeps the gate and the
+/// item, and the yes on it lifts the gate.
+#[test]
+fn a_draft_for_a_gate_never_joins_an_open_ask() {
+    let Desk { mut w, launch, writer, billing, .. } = desk();
+    let outcome = w.outcome(&launch, "The announcement");
+    let announced = gated_item(&mut w, &outcome, "Tell Dana it is on", "outside");
+    let plain = raised(&w.ok(World::agent(&writer), raise(&writer, None, vec![draft("Dana Reyes", "The 4th.", None)])));
+    w.pass(MINUTE);
+    let applied = w.ok(World::agent(&billing), gated(raise(&billing, Some(&announced), vec![draft("Dana Reyes", "It is on.", None)]), "outside"));
+    let own = raised(&applied);
+    assert_ne!(own.id, plain.id);
+    assert!(events_of(&applied.events, EventKind::AskDraftsMerged).is_empty());
+    stands_alone(&w, &plain, None, None, "the one for no gate");
+    stands_alone(&w, &own, Some("outside"), Some(&announced), "the one for the gate");
+
+    answered(&mut w, &own, AnswerValue::Yes);
+    assert!(w.item(&announced).gate.is_empty(), "its yes lifts the gate");
+    assert_eq!(w.ask(&plain.id).state, AskState::Open, "the other is still to answer");
+}
+
+/// A draft raised for no gate, merged into another's ask, then raised again
+/// for its item's gate is no retry of the first: the merged ask is for no
+/// gate, so its yes would lift nothing. The second is an ask of its own,
+/// whose yes lifts the gate, and the merged one is as it was. Raised again
+/// for no gate, it is still taken for a retry.
+#[test]
+fn a_merged_draft_raised_again_for_a_gate_is_an_ask_of_its_own() {
+    let Desk { mut w, launch, writer, billing, .. } = desk();
+    let outcome = w.outcome(&launch, "The announcement");
+    let announced = gated_item(&mut w, &outcome, "Tell Dana it is on", "outside");
+    let first = raised(&w.ok(World::agent(&writer), raise(&writer, None, vec![draft("Dana Reyes", "The 4th.", None)])));
+    w.pass(MINUTE / 2);
+    let again = || raise(&billing, Some(&announced), vec![draft("Dana Reyes", "It is on.", None)]);
+    let joined = w.ok(World::agent(&billing), again());
+    assert_eq!(events_of(&joined.events, EventKind::AskDraftsMerged).len(), 1, "the premise: merged");
+    let merged = w.ask(&first.id);
+    assert_eq!((merged.parts.len(), merged.gate.as_deref()), (2, None), "the premise: merged, for no gate");
+
+    // Within the two minutes a retry is looked for in.
+    w.pass(MINUTE / 2);
+    assert_eq!(raised(&w.ok(World::agent(&billing), again())).id, first.id, "the same for no gate: a retry");
+    let applied = w.ok(World::agent(&billing), gated(again(), "outside"));
+    let own = raised(&applied);
+    assert_ne!(own.id, first.id, "for the gate: no retry");
+    assert_eq!(events_of(&applied.events, EventKind::AskRaised).len(), 1);
+    assert!(events_of(&applied.events, EventKind::AskDraftsMerged).is_empty());
+    stands_alone(&w, &own, Some("outside"), Some(&announced), "the one for the gate");
+    assert_eq!(w.ask(&first.id), merged, "the merged one is as it was");
+    // Its own retry is itself.
+    assert_eq!(raised(&w.ok(World::agent(&billing), gated(again(), "outside"))).id, own.id);
+    assert_eq!(open_asks(&w).len(), 2);
+
+    answered(&mut w, &own, AnswerValue::Yes);
+    assert!(w.item(&announced).gate.is_empty(), "its yes lifts the gate");
+    assert_eq!(w.ask(&first.id), merged, "the merged one is still to answer");
+}
+
+/// Nothing joins an open ask for a gate: not a draft for no gate, for
+/// another gate, for the same gate on another item, nor for the very same
+/// gate and item. Each is answered on its own: a no to the one for no gate
+/// keeps no gate on, and each yes lifts its own item's gate alone.
+#[test]
+fn nothing_joins_an_open_ask_for_a_gate() {
+    let Desk { mut w, launch, press, writer, billing, .. } = desk();
+    let outcome = w.outcome(&launch, "The announcement");
+    let first_item = gated_item(&mut w, &outcome, "Tell Dana it is on", "outside");
+    let second_item = gated_item(&mut w, &outcome, "Tell Dana the price", "outside");
+    let paid_item = gated_item(&mut w, &outcome, "Offer Dana a deposit", "spends");
+    let venue = w.thread_in(&launch, &press, "The venue");
+
+    let first = raised(&w.ok(World::agent(&writer), gated(raise(&writer, Some(&first_item), vec![draft("Dana Reyes", "It is on.", None)]), "outside")));
+    w.pass(MINUTE / 4);
+    let mut own = Vec::new();
+    for (what, thread, gate, item, text) in [
+        ("for no gate", &billing, None, None, "Your invoice."),
+        ("for another gate", &billing, Some("spends"), Some(&paid_item), "A deposit of 200."),
+        ("for the gate on another item", &venue, Some("outside"), Some(&second_item), "It costs 900."),
+        ("for the same gate and item", &venue, Some("outside"), Some(&first_item), "It is on, at noon."),
+    ] {
+        let command = raise(thread, item, vec![draft("Dana Reyes", text, None)]);
+        let applied = w.ok(World::agent(thread), match gate {
+            Some(gate) => gated(command, gate),
+            None => command,
+        });
+        assert!(events_of(&applied.events, EventKind::AskDraftsMerged).is_empty(), "{what}");
+        let ask = raised(&applied);
+        stands_alone(&w, &ask, gate, item, what);
+        stands_alone(&w, &first, Some("outside"), Some(&first_item), what);
+        own.push(ask);
+    }
+    assert_eq!(open_asks(&w).len(), 5);
+
+    let [plain, paid, second, again] = &own[..] else { panic!("{own:?}") };
+    answered(&mut w, plain, AnswerValue::No);
+    answered(&mut w, &first, AnswerValue::Yes);
+    assert!(w.item(&first_item).gate.is_empty(), "a no to an unrelated draft keeps no gate on");
+    assert_eq!(w.item(&second_item).gate, ["outside"], "its own yes alone lifts it");
+    answered(&mut w, second, AnswerValue::Yes);
+    assert!(w.item(&second_item).gate.is_empty());
+    assert_eq!(w.item(&paid_item).gate, ["spends"], "still to answer");
+    assert_eq!((w.ask(&paid.id).state, w.ask(&again.id).state), (AskState::Open, AskState::Open));
+}
+
 /// The drafts window is a day at most.
 #[test]
 fn the_drafts_window_is_a_day_at_most() {
