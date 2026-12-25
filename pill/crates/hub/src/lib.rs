@@ -2793,6 +2793,9 @@ async fn seed_harnesses(record: &Record, defaults: &config::HarnessDefaults) {
             if name == "pi" && bare.is_empty() {
                 tell_pi_extension_behind(record, &row.settings, &settings).await;
             }
+            for unread in settings::codex_gates_unread(&name, &row.settings, &settings) {
+                eprintln!("pill-hub: warning: {unread}");
+            }
             let changes = if bare.is_empty() { settings::harness_upgrades(&name, &row.settings, &settings) } else { bare };
             if changes.is_empty() {
                 continue;

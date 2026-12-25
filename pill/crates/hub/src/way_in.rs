@@ -3159,7 +3159,13 @@ impl WayIn {
         // beneath those given, never a bare row that runs without its home,
         // tools or install. Told again, the shape it may have been taken in
         // first is kept, should the record refuse this one as reused.
-        let told_again_as = self.hydrate_harness_add(&envelope.id, &mut envelope.command).await?;
+        let mut told_again_as = self.hydrate_harness_add(&envelope.id, &mut envelope.command).await?;
+        // A Codex config saved with nothing said of its remote feature
+        // gates: switched off from this save on, not the hub's next start.
+        // Told again, as above. On the heap (`future_sizes`).
+        if matches!(&envelope.command, Command::HarnessSet(set) if set.harness == "codex") {
+            told_again_as = built_on_heap(|| self.switch_codex_gates_off(&envelope.id, &mut envelope.command)).await?;
+        }
         // A sandbox provider, a channel or a Git account removed, or its
         // key changed: the hub-named secrets it alone used are dropped once
         // the record took it. What every row names before is noted first.
@@ -3314,9 +3320,10 @@ impl WayIn {
                 self.transcripts.forget(dest);
             }
         }
-        // A shipped harness's add told again, refused as another command
-        // under its id: the record took it in its other shape the first
-        // time (filled, or as it came), and is answered from that.
+        // A shipped harness's add, or a Codex config's save, told again and
+        // refused as another command under its id: the record took it in
+        // its other shape the first time (filled, or as it came), and is
+        // answered from that.
         if let (Some(again), Err(Rejected::IdReused { .. })) = (again, &applied) {
             command = again.command.clone();
             applied = self.record.apply(again).await;
@@ -8186,6 +8193,31 @@ impl WayIn {
         }
         let other = if crate::settings::harness_add_finds_bare(row.as_ref()) { std::mem::replace(add, filled) } else { filled };
         Ok(again.then_some(Command::HarnessAdd(other)))
+    }
+
+    /// `harness.set` of Codex's config or its account's, its remote feature
+    /// gates switched off where the one saved says nothing of them
+    /// ([`crate::settings::switch_codex_gates_off`]); one that cannot be
+    /// checked is saved as it came, and the log says so. A hub with no
+    /// defaults: as it came.
+    ///
+    /// Told again under an id the record took already, the command as it
+    /// came is handed back too, for a record that took it so (a hub from
+    /// before this did), as `hydrate_harness_add` does.
+    async fn switch_codex_gates_off(&self, id: &str, command: &mut Command) -> Result<Option<Command>, Rejected> {
+        let Command::HarnessSet(set) = command else { return Ok(None) };
+        let Some(defaults) = self.places.config.harnesses.as_ref() else { return Ok(None) };
+        let Some(shipped) = crate::settings::shipped_settings(defaults, &set.harness) else { return Ok(None) };
+        for unread in crate::settings::codex_gates_unread(&set.harness, &set.settings, &shipped) {
+            eprintln!("pill-hub: warning: {unread}");
+        }
+        let given = set.clone();
+        if !crate::settings::switch_codex_gates_off(set, &shipped) {
+            return Ok(None);
+        }
+        let id = id.to_owned();
+        let again = self.record.read(move |store| store.recorded(&id)).await.map_err(failed)?;
+        Ok(again.then_some(Command::HarnessSet(given)))
     }
 
     /// The commands the hub answers itself until the record builds them:

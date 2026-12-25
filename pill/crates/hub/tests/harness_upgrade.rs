@@ -5,7 +5,7 @@
 //! the thread's model and its API route, Muse installs with bash, and OpenCode installs and
 //! reads its sessions as 2.x (the only OpenCode pill runs). What a member
 //! changed stays as it is, but for Codex's remote feature gates, switched
-//! off where their config says nothing of them. A Gemini CLI (`acp.gemini`) table an earlier hub shipped
+//! off where their config says nothing of them (as it is saved, too). A Gemini CLI (`acp.gemini`) table an earlier hub shipped
 //! is no longer taken: pill no longer runs it.
 //!
 //! Run with `cargo test -p pill-hub --test harness_upgrade`.
@@ -580,7 +580,8 @@ fn a_codex_row_seeded_with_its_remote_feature_gates_on_switches_them_off_and_a_m
 /// gates have them switched off at every start that finds them so, not the
 /// first alone: the very same text saved again (or the line taken out) is
 /// the same change to make, and is made again. The log says so each time it
-/// was done, and only then.
+/// was done, and only then. Each is saved while the hub's defaults name no
+/// switch, as an earlier hub's did not, so the save leaves it silent.
 #[test]
 fn a_codex_config_saved_again_without_its_gates_has_them_switched_off_again() {
     let refreshed = |hub: &HubProcess| hub.log_text().matches("harness codex's shipped defaults refreshed").count();
@@ -592,6 +593,7 @@ fn a_codex_config_saved_again_without_its_gates_has_them_switched_off_again() {
     let silent = "[features]\nfast_mode = true\n";
     let silent_account = json!({ "files": [{ "path": "{home}/config.toml", "body": silent }] }).to_string();
     let switched_off = format!("{silent}{gates_off}");
+    let earlier = codex_gates_on().to_string();
     // Config and account together, then each alone.
     let saves = [
         json!({ CONFIG: silent, "account": silent_account }),
@@ -603,10 +605,16 @@ fn a_codex_config_saved_again_without_its_gates_has_them_switched_off_again() {
     ];
     let before = refreshed(&hub);
     for (n, settings) in saves.iter().enumerate() {
+        write_defaults(&folder, &earlier);
         let mut client = hub.client();
         client.done("harness.set", json!({ "harness": "codex", "settings": settings }));
+        let saved = settings_of(&mut client, "codex");
+        for (key, value) in settings.as_object().unwrap() {
+            assert_eq!(&saved[key], value, "silent until the start: {key}, save {}", n + 1);
+        }
         drop(client);
         hub.stop();
+        write_all(&folder, CODEX, ANTIGRAVITY, MUSE);
         hub.start_again();
         let codex = settings_of(&mut hub.client(), "codex");
         assert_eq!(codex[CONFIG].as_str(), Some(switched_off.as_str()), "the config, start {}", n + 1);
@@ -619,6 +627,135 @@ fn a_codex_config_saved_again_without_its_gates_has_them_switched_off_again() {
     hub.start_again();
     assert_eq!(settings_of(&mut hub.client(), "codex"), codex);
     assert_eq!(refreshed(&hub), before + saves.len(), "{}", hub.log_tail());
+}
+
+/// A member's save of Codex's config or its account's that says nothing of
+/// its remote feature gates has them switched off as it is saved, with no
+/// restart, and the rest as they wrote it. Their own word on them, on or
+/// off, a setting taken out, and any other harness's are saved as given.
+#[test]
+fn a_codex_config_saved_silent_on_its_gates_has_them_switched_off_at_once() {
+    let gates_off = gates_off_line();
+    let scratch = Scratch::new("harness-set-gates");
+    let folder = scratch.dir.join("defaults");
+    write_all(&folder, CODEX, ANTIGRAVITY, MUSE);
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESSES", folder.to_str().unwrap())]);
+    let mut client = hub.client();
+    let account_of = |body: &str| json!({ "drop_env": ["MINE"], "files": [{ "path": "{home}/config.toml", "body": body }] }).to_string();
+    let silent = "# mine\nmodel = \"o9\" # why\n\n[otel]\nexporter = \"none\"\n# end\n";
+    let switched_off = format!("{silent}\n[features]\n{gates_off}");
+    let before = settings_of(&mut client, "codex");
+
+    // The config alone, then the account alone.
+    client.done("harness.set", json!({ "harness": "codex", "settings": { CONFIG: silent } }));
+    let codex = settings_of(&mut client, "codex");
+    assert_eq!(codex[CONFIG].as_str(), Some(switched_off.as_str()));
+    assert_eq!(codex["account"], before["account"], "not saved, not changed");
+    client.done("harness.set", json!({ "harness": "codex", "settings": { "account": account_of(silent) } }));
+    let codex = settings_of(&mut client, "codex");
+    assert_eq!(account_config(&codex), switched_off);
+    let account: Value = serde_json::from_str(codex["account"].as_str().unwrap()).unwrap();
+    assert_eq!(account["drop_env"], json!(["MINE"]));
+    let mut others = codex.clone();
+    others.insert(CONFIG.to_owned(), before[CONFIG].clone());
+    others.insert("account".to_owned(), before["account"].clone());
+    assert_eq!(others, before, "nothing else changes");
+
+    // Nothing is left for the next start.
+    drop(client);
+    hub.stop();
+    hub.start_again();
+    let mut client = hub.client();
+    assert_eq!(settings_of(&mut client, "codex"), codex);
+
+    // Their own word, on or off, each file on its own.
+    for said in [gates_off.replace("= false", "= true"), gates_off.clone()] {
+        let mine = format!("[features]\n{said}# mine\n");
+        client.done("harness.set", json!({ "harness": "codex", "settings": { CONFIG: mine, "account": account_of(&mine) } }));
+        let codex = settings_of(&mut client, "codex");
+        assert_eq!(codex[CONFIG].as_str(), Some(mine.as_str()));
+        assert_eq!(codex["account"].as_str(), Some(account_of(&mine).as_str()));
+        client.done("harness.set", json!({ "harness": "codex", "settings": { CONFIG: silent } }));
+        let codex = settings_of(&mut client, "codex");
+        assert_eq!(codex[CONFIG].as_str(), Some(switched_off.as_str()));
+        assert_eq!(codex["account"].as_str(), Some(account_of(&mine).as_str()), "their word in the account stays");
+    }
+
+    // Taken out, they stay out; another harness's is its own.
+    client.done("harness.set", json!({ "harness": "codex", "settings": { CONFIG: "", "account": "" } }));
+    let codex = settings_of(&mut client, "codex");
+    assert!(!codex.contains_key(CONFIG) && !codex.contains_key("account"), "{codex:?}");
+    client.done("harness.set", json!({ "harness": "muse", "settings": { CONFIG: silent } }));
+    assert_eq!(settings_of(&mut client, "muse")[CONFIG].as_str(), Some(silent));
+    assert!(!hub.log_text().contains("could not be checked for its remote feature gates"), "{}", hub.log_tail());
+}
+
+/// A save of a silent Codex config told again under its id is answered from
+/// the first time, whether the record took it with its gates switched off or
+/// (from an earlier hub) as it came; another save under that id is refused.
+#[test]
+fn a_silent_codex_config_saved_again_under_its_id_is_answered_from_the_first_time() {
+    let scratch = Scratch::new("harness-set-gates-again");
+    let folder = scratch.dir.join("defaults");
+    write_all(&folder, CODEX, ANTIGRAVITY, MUSE);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESSES", folder.to_str().unwrap())]);
+    let mut client = hub.client();
+    let set = |id: &str, body: &str| json!({ "do": "command", "name": "harness.set", "id": id, "args": { "harness": "codex", "settings": { CONFIG: body } } });
+    let silent = "model = \"o9\"\n";
+    for (id, as_it_came) in [("gates-1", false), ("gates-2", true)] {
+        if as_it_came {
+            // Defaults that name no switch: the save goes as it came.
+            write_defaults(&folder, &codex_gates_on().to_string());
+        }
+        let first = client.ask(set(id, silent));
+        assert_eq!(first["ok"], json!(true), "{first}");
+        let kept = settings_of(&mut client, "codex");
+        assert_eq!(kept[CONFIG].as_str() == Some(silent), as_it_came, "{id}: {kept:?}");
+        write_all(&folder, CODEX, ANTIGRAVITY, MUSE);
+        let again = client.ask(set(id, silent));
+        assert_eq!(again["ok"], json!(true), "{id} told again: its first answer, not a reused id: {again}");
+        assert_eq!(again["result"]["replayed"], json!(true), "{again}");
+        assert_eq!(again["result"]["revision"], first["result"]["revision"]);
+        let other = client.ask(set(id, "model = \"o8\"\n"));
+        assert_ne!(other["ok"], json!(true), "another save under the same id: refused: {other}");
+        assert_eq!(settings_of(&mut client, "codex"), kept);
+    }
+}
+
+/// A Codex config or account that cannot be checked for its remote feature
+/// gates is saved as it came, and the log says which and why, quoting none
+/// of it: as it is saved, and at each start that finds it so.
+#[test]
+fn a_codex_config_that_cannot_be_checked_for_its_gates_is_said_in_the_log() {
+    let scratch = Scratch::new("harness-set-gates-unread");
+    let folder = scratch.dir.join("defaults");
+    write_all(&folder, CODEX, ANTIGRAVITY, MUSE);
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESSES", folder.to_str().unwrap())]);
+    let said = |hub: &HubProcess, called: &str| hub.log_text().matches(&format!("pill-hub: warning: harness codex's {called} could not be checked for its remote feature gates (")).count();
+    let counts = |hub: &HubProcess| (said(hub, "config.toml"), said(hub, "account config.toml"));
+    assert_eq!(counts(&hub), (0, 0), "{}", hub.log_tail());
+    let placeholder = "key = \"sk-mine\"\nn = {models.count}\n";
+    let verbatim = "{verbatim}key = \"sk-mine\"\n";
+    let twice = "key = \"sk-mine\"\nkey = \"sk-mine\"\n";
+    let account = json!({ "files": [{ "path": "{home}/config.toml", "body": twice }] }).to_string();
+    let mut client = hub.client();
+    client.done("harness.set", json!({ "harness": "codex", "settings": { CONFIG: verbatim } }));
+    assert_eq!(counts(&hub), (1, 0), "{}", hub.log_tail());
+    client.done("harness.set", json!({ "harness": "codex", "settings": { CONFIG: placeholder, "account": account } }));
+    assert_eq!(counts(&hub), (2, 1), "{}", hub.log_tail());
+    let codex = settings_of(&mut client, "codex");
+    assert_eq!(codex[CONFIG].as_str(), Some(placeholder));
+    assert_eq!(codex["account"].as_str(), Some(account.as_str()));
+    // A save of anything else says nothing.
+    client.done("harness.set", json!({ "harness": "codex", "settings": { "models.default": "o9" } }));
+    assert_eq!(counts(&hub), (2, 1), "{}", hub.log_tail());
+    let codex = settings_of(&mut client, "codex");
+    drop(client);
+    hub.stop();
+    hub.start_again();
+    assert_eq!(settings_of(&mut hub.client(), "codex"), codex, "stays as they wrote it");
+    assert_eq!(counts(&hub), (3, 2), "{}", hub.log_tail());
+    assert!(!hub.log_text().contains("sk-mine"), "quotes none of it: {}", hub.log_tail());
 }
 
 /// A shipped harness's settings as a row holds them: what the hub's own

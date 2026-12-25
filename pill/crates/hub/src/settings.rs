@@ -1119,22 +1119,104 @@ fn with_gates_off(before: &str, shipped: &str) -> Option<String> {
 /// shipped configs.
 const GATES_OFF: &str = "_gates = false";
 
+/// The name of the switch for Codex's remote feature gates, read from
+/// `shipped`, today's config, as [`with_gates_off`] reads its line.
+fn gates_switch(shipped: &str) -> Option<&str> {
+    shipped.lines().find(|line| line.ends_with(GATES_OFF))?.split(" = ").next()
+}
+
 /// A Codex `config.toml` a member changed (`body`) with its remote feature
 /// gates switched off under `[features]`, where it says nothing of them:
 /// from Codex 0.180.0 a config that is silent has them on, and they fetch
 /// from a third party, which only the member may choose. The rest stays as
-/// they wrote it. The switch's name is read from `shipped`, as
-/// [`with_gates_off`] reads it. None: nothing to add (the config says on or
-/// off itself, is not TOML, or has a `features` that is no table).
-fn with_gates_unsaid_off(body: &str, shipped: &str) -> Option<String> {
-    let switch = shipped.lines().find(|line| line.ends_with(GATES_OFF))?.split(" = ").next()?;
-    let mut config: toml_edit::DocumentMut = body.parse().ok()?;
-    let features = config.entry("features").or_insert_with(toml_edit::table).as_table_like_mut()?;
+/// they wrote it: a `[features]` it lacks goes last, after any comments the
+/// file ends with. None: nothing to add (the config says on or off itself,
+/// or `shipped` names no switch). An error: why `body` cannot be checked,
+/// in words that quote none of it (it may hold a key).
+fn with_gates_unsaid_off(body: &str, shipped: &str) -> Result<Option<String>, String> {
+    let Some(switch) = gates_switch(shipped) else { return Ok(None) };
+    if body.starts_with(pill_proto::wire::VERBATIM) {
+        return Err(format!("it begins with `{}`", pill_proto::wire::VERBATIM));
+    }
+    let mut config: toml_edit::DocumentMut = body.parse().map_err(|err: toml_edit::TomlError| {
+        let line = err.span().and_then(|at| body.get(..at.start)).map(|before| before.matches('\n').count() + 1);
+        line.map_or_else(|| err.message().to_owned(), |line| format!("line {line}: {}", err.message()))
+    })?;
+    if !config.contains_key("features") {
+        let mut features = toml_edit::Table::new();
+        // Last, wherever the tables before it were written.
+        features.set_position(Some(isize::MAX));
+        let ending = config.trailing().as_str().unwrap_or_default().to_owned();
+        if !ending.trim().is_empty() {
+            let gap = if ending.ends_with("\n\n") { "" } else if ending.ends_with('\n') { "\n" } else { "\n\n" };
+            features.decor_mut().set_prefix(format!("{ending}{gap}"));
+            config.set_trailing("");
+        }
+        config.insert("features", toml_edit::Item::Table(features));
+    }
+    let features = config.get_mut("features").and_then(toml_edit::Item::as_table_like_mut).ok_or("its `features` is not a table")?;
     if features.contains_key(switch) {
-        return None;
+        return Ok(None);
     }
     features.insert(switch, toml_edit::value(false));
-    Some(config.to_string())
+    Ok(Some(config.to_string()))
+}
+
+/// The settings of a Codex row that hold a `config.toml`, each with what a
+/// member knows it by: its config, and how it runs on a sign-in.
+const CODEX_CONFIGS: [(&str, &str); 2] = [(CODEX_CONFIG, "config.toml"), ("account", "account config.toml")];
+
+/// One of [`CODEX_CONFIGS`] (`key`) as a member has it (`value`), with its
+/// `config.toml`'s remote feature gates switched off where it says nothing
+/// of them ([`with_gates_unsaid_off`]). None: nothing to add, as for an
+/// empty value (it takes the setting out) or an account with no
+/// `config.toml` of its own (it runs on the config).
+fn codex_setting_gates_off(key: &str, value: &str, shipped: &str) -> Result<Option<String>, String> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if key != "account" {
+        return with_gates_unsaid_off(value, shipped);
+    }
+    let mut unread = None;
+    let off = with_account_config(value, |body| with_gates_unsaid_off(body, shipped).unwrap_or_else(|why| {
+        unread = Some(why);
+        None
+    }));
+    unread.map_or(Ok(off), Err)
+}
+
+/// What to say of each `config.toml` in the `settings` of the harness
+/// `name` that cannot be checked for Codex's remote feature gates, so that
+/// they may be on with nobody told: one line each, quoting none of it.
+/// Empty for any other harness, and where `shipped` names no switch.
+pub fn codex_gates_unread(name: &str, settings: &BTreeMap<String, String>, shipped: &BTreeMap<String, String>) -> Vec<String> {
+    let Some(now) = shipped.get(CODEX_CONFIG).filter(|_| name == "codex") else { return Vec::new() };
+    let Some(switch) = gates_switch(now) else { return Vec::new() };
+    let unread = |(key, called): (&str, &str)| {
+        let why = codex_setting_gates_off(key, settings.get(key)?, now).err()?;
+        Some(format!("harness codex's {called} could not be checked for its remote feature gates ({why}): Codex has them on unless it says `{switch} = false` under `[features]`"))
+    };
+    CODEX_CONFIGS.into_iter().filter_map(unread).collect()
+}
+
+/// A `harness.set` of Codex's `config.toml`, or its account's, with its
+/// remote feature gates switched off where the one saved says nothing of
+/// them: from the save on, not from the hub's next start
+/// ([`harness_upgrades`]). Every other setting, and any other harness's, is
+/// left as given. Whether it changed.
+pub fn switch_codex_gates_off(set: &mut pill_proto::command::HarnessSet, shipped: &BTreeMap<String, String>) -> bool {
+    let Some(now) = shipped.get(CODEX_CONFIG).filter(|_| set.harness == "codex") else { return false };
+    let mut changed = false;
+    for (key, _) in CODEX_CONFIGS {
+        if let Some(value) = set.settings.get_mut(key) {
+            if let Ok(Some(off)) = codex_setting_gates_off(key, value, now) {
+                *value = off;
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// What of a harness row's settings is brought up to the defaults it ships
@@ -1328,14 +1410,14 @@ pub fn harness_upgrades(name: &str, have: &BTreeMap<String, String>, shipped: &B
             // What is left is a member's own, and stays so, but for the
             // remote feature gates where it says nothing of them.
             if let Some(now) = shipped.get(CODEX_CONFIG) {
-                if !out.contains_key(CODEX_CONFIG) {
-                    if let Some(off) = have.get(CODEX_CONFIG).and_then(|config| with_gates_unsaid_off(config, now)) {
-                        out.insert(CODEX_CONFIG.to_owned(), off);
+                // One that cannot be checked stays, and is said
+                // (`codex_gates_unread`).
+                for (key, _) in CODEX_CONFIGS {
+                    if out.contains_key(key) {
+                        continue;
                     }
-                }
-                if !out.contains_key("account") {
-                    if let Some(off) = have.get("account").and_then(|account| with_account_config(account, |body| with_gates_unsaid_off(body, now))) {
-                        out.insert("account".to_owned(), off);
+                    if let Some(Ok(Some(off))) = have.get(key).map(|value| codex_setting_gates_off(key, value, now)) {
+                        out.insert(key.to_owned(), off);
                     }
                 }
             }
@@ -3571,9 +3653,18 @@ mod upgrade_tests {
             ("features.goals = true\nmodel = \"o9\"\n", format!("features.goals = true\nfeatures.{line}model = \"o9\"\n")),
             ("features = {}\n", format!("features = {{ {} }}\n", line.trim_end())),
             ("[features.mine]\nenabled = true\n", format!("[features]\n{line}[features.mine]\nenabled = true\n")),
+            // Comments the file ends with stay where they were, above the
+            // new table and not in it.
+            ("# mine\n", format!("# mine\n\n[features]\n{line}")),
+            ("model = \"o9\"\n# end\n", format!("model = \"o9\"\n# end\n\n[features]\n{line}")),
+            ("model = \"o9\"\n\n# end\n\n", format!("model = \"o9\"\n\n# end\n\n[features]\n{line}")),
+            ("[otel]\nexporter = \"none\"\n# end", format!("[otel]\nexporter = \"none\"\n# end\n\n[features]\n{line}")),
+            ("[otel]\r\nexporter = \"none\"\r\n# end\r\n", format!("[otel]\nexporter = \"none\"\n# end\n\n[features]\n{line}")),
+            ("[a.x]\n[b]\n[a.y]\n# end\n", format!("[a.x]\n[b]\n[a.y]\n# end\n\n[features]\n{line}")),
+            ("[features]\ngoals = true\n# end\n", format!("[features]\ngoals = true\n{line}# end\n")),
         ] {
-            assert_eq!(with_gates_unsaid_off(body, &now[CODEX_CONFIG]).as_deref(), Some(want.as_str()), "{body}");
-            assert_eq!(with_gates_unsaid_off(&want, &now[CODEX_CONFIG]), None, "once is enough: {want}");
+            assert_eq!(with_gates_unsaid_off(body, &now[CODEX_CONFIG]), Ok(Some(want.clone())), "{body}");
+            assert_eq!(with_gates_unsaid_off(&want, &now[CODEX_CONFIG]), Ok(None), "once is enough: {want}");
         }
         for theirs in [
             format!("[features]\n{switch} = true\n"),
@@ -3581,13 +3672,11 @@ mod upgrade_tests {
             format!("[features]\n\"{switch}\"=true\n"),
             format!("features.{switch} = true\n"),
             format!("features = {{ {switch} = true }}\n"),
-            "features = true\n".to_owned(),
-            "not toml [\n".to_owned(),
         ] {
-            assert_eq!(with_gates_unsaid_off(&theirs, &now[CODEX_CONFIG]), None, "{theirs}");
+            assert_eq!(with_gates_unsaid_off(&theirs, &now[CODEX_CONFIG]), Ok(None), "{theirs}");
         }
         // Defaults that do not name the switch give nothing to add.
-        assert_eq!(with_gates_unsaid_off("model = \"o9\"\n", CODEX_CONFIG_GATES_ON), None);
+        assert_eq!(with_gates_unsaid_off("model = \"o9\"\n", CODEX_CONFIG_GATES_ON), Ok(None));
         // The config and the account each on its own: one that speaks for
         // itself stays, the other is switched off. An account with no
         // `config.toml` of its own runs on the config, and stays.
@@ -3601,6 +3690,75 @@ mod upgrade_tests {
         row.insert("account".into(), r#"{"drop_env":["MINE"]}"#.into());
         let changes = harness_upgrades("codex", &row, &now);
         assert_eq!(changes, BTreeMap::from([(CODEX_CONFIG.to_owned(), format!("model = \"o9\"\n\n[features]\n{line}"))]));
+    }
+
+    /// A Codex config that cannot be checked for its remote feature gates
+    /// stays as it is and is said, by which it is and why, with nothing it
+    /// holds quoted; one that can, and any other harness's, is not.
+    #[test]
+    fn a_codex_config_that_cannot_be_checked_for_its_remote_feature_gates_is_said() {
+        let now = shipped(CODEX);
+        for (body, why) in [
+            ("key = \"sk-mine\"\nn = {models.count}\n", "(line 2: "),
+            ("key = \"sk-mine\"\nkey = \"sk-mine\"\n", "(line 2: duplicate key)"),
+            ("sk-mine [\n", "(line 1: "),
+            ("{verbatim}key = \"sk-mine\"\n", "(it begins with `{verbatim}`)"),
+            ("features = \"sk-mine\"\n", "(its `features` is not a table)"),
+        ] {
+            let account = serde_json::json!({ "files": [{ "path": "{home}/config.toml", "body": body }] }).to_string();
+            for (key, value, called) in [(CODEX_CONFIG, body, "codex's config.toml "), ("account", &account, "codex's account config.toml ")] {
+                let mut row = now.clone();
+                row.insert(key.into(), value.into());
+                let said = codex_gates_unread("codex", &row, &now);
+                assert_eq!(said.len(), 1, "{key} {body}: {said:?}");
+                assert!(said[0].contains(called) && said[0].contains(why) && said[0].contains(gates_off_line(&now).trim_end()), "{key} {body}: {said:?}");
+                assert!(!said[0].contains("sk-mine"), "quotes none of it: {said:?}");
+                assert!(harness_upgrades("codex", &row, &now).is_empty(), "stays: {body}");
+                let mut set = pill_proto::command::HarnessSet { harness: "codex".into(), settings: BTreeMap::from([(key.to_owned(), value.to_owned())]) };
+                assert!(!switch_codex_gates_off(&mut set, &now), "saved as given: {body}");
+                assert_eq!(set.settings[key], value);
+                assert!(codex_gates_unread("codex-security", &row, &now).is_empty());
+            }
+        }
+        assert!(codex_gates_unread("codex", &now, &now).is_empty());
+        let silent = BTreeMap::from([(CODEX_CONFIG.to_owned(), "model = \"o9\"\n".to_owned()), ("account".to_owned(), "{}".to_owned())]);
+        assert!(codex_gates_unread("codex", &silent, &now).is_empty(), "silent is not unread");
+    }
+
+    /// A save of Codex's config or account has its remote feature gates
+    /// switched off where it says nothing of them; a setting taken out, any
+    /// other one, and any other harness's are saved as given.
+    #[test]
+    fn a_save_of_a_codex_config_silent_on_its_remote_feature_gates_switches_them_off() {
+        let now = shipped(CODEX);
+        let line = gates_off_line(&now);
+        let set = |harness: &str, settings: &[(&str, &str)]| pill_proto::command::HarnessSet {
+            harness: harness.into(),
+            settings: settings.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
+        };
+        let silent = "# mine\nmodel = \"o9\" # why\n";
+        let account = serde_json::json!({ "drop_env": ["MINE"], "files": [{ "path": "{home}/config.toml", "body": silent }] }).to_string();
+        let off = format!("{silent}\n[features]\n{line}");
+        let mut both = set("codex", &[(CODEX_CONFIG, silent), ("account", &account), ("models.default", "o9")]);
+        assert!(switch_codex_gates_off(&mut both, &now));
+        assert_eq!(both.settings[CODEX_CONFIG], off);
+        assert_eq!(account_body(&both.settings["account"]), off);
+        assert!(both.settings["account"].contains("MINE"));
+        assert_eq!(both.settings["models.default"], "o9");
+        assert_eq!(both.settings.len(), 3);
+        assert!(!switch_codex_gates_off(&mut both, &now), "once is enough");
+        let on = format!("[features]\n{}", line.replace("= false", "= true"));
+        for as_given in [
+            set("codex", &[(CODEX_CONFIG, ""), ("account", "")]),
+            set("codex", &[(CODEX_CONFIG, &on)]),
+            set("codex", &[("account", r#"{"drop_env":["MINE"]}"#), ("models.default", "o9")]),
+            set("codex-security", &[(CODEX_CONFIG, silent)]),
+        ] {
+            let mut saved = as_given.clone();
+            assert!(!switch_codex_gates_off(&mut saved, &now), "{as_given:?}");
+            assert_eq!(saved.settings, as_given.settings);
+        }
+        assert!(!switch_codex_gates_off(&mut set("codex", &[(CODEX_CONFIG, silent)]), &BTreeMap::new()), "no shipped config, no switch");
     }
 
     const CLAUDE: &str = include_str!("../../../harnesses/claude-code.json");
