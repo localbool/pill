@@ -7821,6 +7821,12 @@ pub struct GitBundleExport {
     /// The largest bundle the hub takes ([`GIT_HANDOFF_BUNDLE_MOST`]).
     #[serde(default = "git_handoff_bundle_most")]
     pub max_bytes: u64,
+    /// Whether the working tree has changes is known already (a branch a
+    /// checkpoint's list named): not looked at, and
+    /// [`GitExportInfo::dirty`] says nothing. A node from before it looks
+    /// all the same.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_dirty: bool,
 }
 
 fn git_handoff_bundle_most() -> u64 {
@@ -8065,8 +8071,9 @@ pub struct GitCheckpointBranches {
 /// One branch (or detached HEAD) a checkpoint keeps.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitCheckpointBranch {
-    /// Its name; for a detached HEAD one made of its commit
-    /// (`detached-<first 12 hex>`), which no ref has.
+    /// Its name; for a detached HEAD one made of its commit, which no
+    /// branch there has: `detached-<first 12 hex>`, or where one has that,
+    /// `detached-<40 hex>`, then `detached-<40 hex>-2`, `-3` and so on.
     pub branch: String,
     /// Its head, 40 hex.
     pub commit: String,
@@ -8396,8 +8403,8 @@ mod git_handoff_wire_tests {
     fn handoff_frames_round_trip_and_old_peers_pass_them_over() {
         let thread = ThreadId::parse("thr_01JD0000000000000000000009").unwrap();
         let orders = [
-            HubFrame::GitBundleExport(GitBundleExport { id: "g1".into(), thread: thread.clone(), folder: None, branch: Some("feat/x".into()), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST }),
-            HubFrame::GitBundleExport(GitBundleExport { id: "g1b".into(), thread: thread.clone(), folder: None, branch: Some("detached-aaaaaaaaaaaa".into()), commit: Some("a".repeat(40)), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST }),
+            HubFrame::GitBundleExport(GitBundleExport { id: "g1".into(), thread: thread.clone(), folder: None, branch: Some("feat/x".into()), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false }),
+            HubFrame::GitBundleExport(GitBundleExport { id: "g1b".into(), thread: thread.clone(), folder: None, branch: Some("detached-aaaaaaaaaaaa".into()), commit: Some("a".repeat(40)), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false }),
             HubFrame::GitCheckpointBranches(GitCheckpointBranches { id: "g6".into(), thread: thread.clone(), folder: Some("web".into()) }),
             HubFrame::GitBundleReadPiece(GitBundleReadPiece { id: "g2".into(), token: "t".into(), offset: 0, length: ATTACHMENT_PIECE_MOST, release: false }),
             HubFrame::GitBundleCheckBase(GitBundleCheckBase { id: "g3".into(), thread: thread.clone(), folder: None, base_commit: "a".repeat(40), prerequisites: vec![] }),
@@ -8462,10 +8469,18 @@ mod git_handoff_wire_tests {
     #[test]
     fn an_exports_commit_is_optional_and_checkpoint_branches_are_a_feature() {
         let thread = ThreadId::parse("thr_01JD0000000000000000000009").unwrap();
-        let plain = serde_json::to_value(HubFrame::GitBundleExport(GitBundleExport { id: "g1".into(), thread: thread.clone(), folder: None, branch: Some("feat/x".into()), commit: None, base: None, max_bytes: 1 })).unwrap();
+        let plain = serde_json::to_value(HubFrame::GitBundleExport(GitBundleExport { id: "g1".into(), thread: thread.clone(), folder: None, branch: Some("feat/x".into()), commit: None, base: None, max_bytes: 1, skip_dirty: false })).unwrap();
         assert!(plain.get("commit").is_none(), "{plain}");
         let HubFrame::GitBundleExport(old) = serde_json::from_value::<HubFrame>(plain).unwrap() else { panic!("an export") };
         assert_eq!(old.commit, None);
+        // So with `skip_dirty`: said only when set, false from a hub before it.
+        assert!(!old.skip_dirty);
+        let said = serde_json::to_value(HubFrame::GitBundleExport(old.clone())).unwrap();
+        assert!(said.get("skip_dirty").is_none(), "{said}");
+        let set = GitBundleExport { skip_dirty: true, ..old };
+        let said = serde_json::to_value(HubFrame::GitBundleExport(set.clone())).unwrap();
+        assert_eq!(said["skip_dirty"], true);
+        assert_eq!(serde_json::from_value::<HubFrame>(said).unwrap(), HubFrame::GitBundleExport(set));
         assert_eq!(serde_json::to_value(HubFrame::GitCheckpointBranches(GitCheckpointBranches { id: "g".into(), thread, folder: None })).unwrap()["frame"], "git_checkpoint_branches");
         let bare = serde_json::from_str::<NodeFrame>(r#"{"frame":"git_checkpoint_branches_result","id":"g"}"#).unwrap();
         assert_eq!(bare, NodeFrame::GitCheckpointBranchesResult(GitCheckpointBranchesResult { id: "g".into(), ..Default::default() }));

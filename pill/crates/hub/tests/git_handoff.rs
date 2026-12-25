@@ -146,7 +146,7 @@ impl Node {
                 self.folders.push(o.folder.clone());
                 let out = self.dir.join(unique_name("exp-"));
                 let base = GitBundleExported { id: o.id.clone(), ..Default::default() };
-                NodeFrame::GitBundleExported(match git.export(&ExportRequest { folder: &self.repos[&o.thread], branch: o.branch.as_deref(), commit: o.commit.as_deref(), base: o.base.as_deref(), max_bytes: o.max_bytes, out: &out }) {
+                NodeFrame::GitBundleExported(match git.export(&ExportRequest { folder: &self.repos[&o.thread], branch: o.branch.as_deref(), commit: o.commit.as_deref(), base: o.base.as_deref(), max_bytes: o.max_bytes, skip_dirty: o.skip_dirty, out: &out }) {
                     Ok(info) => {
                         let bytes = std::fs::read(&out).unwrap();
                         if bytes.len() as u64 <= GIT_HANDOFF_INLINE_MOST {

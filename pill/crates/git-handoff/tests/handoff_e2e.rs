@@ -85,7 +85,7 @@ fn sandbox(tmp: &Dir, name: &str, bare: &Path) -> PathBuf {
 }
 
 fn export(git: &Git, repo: &Path, branch: Option<&str>, out: &Path) -> pill_proto::wire::GitExportInfo {
-    git.export(&ExportRequest { folder: repo, branch, commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, out }).unwrap()
+    git.export(&ExportRequest { folder: repo, branch, commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out }).unwrap()
 }
 
 fn check(git: &Git, repo: &Path, base: &str) -> BaseCheck {
@@ -320,7 +320,7 @@ fn a_handoff_more_than_a_mebibyte_travels_whole() {
     assert_eq!(sh(&b, &["rev-parse", "refs/pill/handoffs/feat/big:blob.bin"]), sh(&a, &["rev-parse", "HEAD:blob.bin"]));
     // Too large for the receiver's limit: refused at export, nothing left.
     let small = tmp.at("small.bundle");
-    let refused = git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: None, max_bytes: 1 << 20, out: &small }).unwrap_err();
+    let refused = git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: None, max_bytes: 1 << 20, skip_dirty: false, out: &small }).unwrap_err();
     assert!(refused.contains("past the 1 MiB"), "{refused}");
     assert!(!small.exists());
 }
@@ -335,14 +335,14 @@ fn tampered_bundles_unsafe_names_and_empty_branches_are_refused() {
 
     // Nothing past the base.
     sh(&a, &["checkout", "-q", "-b", "feat/empty"]);
-    let none = git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &tmp.at("none.bundle") }).unwrap_err();
+    let none = git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &tmp.at("none.bundle") }).unwrap_err();
     assert!(none.contains("no commits past its base"), "{none}");
 
     // Option injection and ranges, as branch, base or target.
     for branch in ["--upload-pack=touch /tmp/pwned", "-b", "a..b", "x@{1}", "has space", "HEAD"] {
-        assert!(git.export(&ExportRequest { folder: &a, branch: Some(branch), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &tmp.at("x.bundle") }).is_err(), "{branch}");
+        assert!(git.export(&ExportRequest { folder: &a, branch: Some(branch), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &tmp.at("x.bundle") }).is_err(), "{branch}");
     }
-    assert!(git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: Some("--output=/tmp/x"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &tmp.at("x.bundle") }).is_err());
+    assert!(git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: Some("--output=/tmp/x"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &tmp.at("x.bundle") }).is_err());
     assert!(git.check_base(&a, "--all").is_err() && git.check_base(&a, &b0[..20]).is_err());
 
     let c1 = commit_file(&a, "z.txt", "z\n", "C1");
@@ -414,7 +414,7 @@ fn a_base_not_on_origin_is_never_bridged_or_pushed() {
     sh(&a, &["checkout", "-q", "-b", "feat/o"]);
     let c1 = commit_file(&a, "o.txt", "o\n", "C1");
     let bundle = tmp.at("o.bundle");
-    let info = git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &bundle }).unwrap();
+    let info = git.export(&ExportRequest { folder: &a, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &bundle }).unwrap();
     assert_eq!(info.base_commit, local_base);
     let cache = tmp.at("cache.git");
     git.sync_cache(&cache, &local(&bare)).unwrap();
@@ -1317,7 +1317,7 @@ fn delta_handoff(git: &Git, tmp: &Dir, d: &Diverged) -> (pill_proto::wire::GitEx
     let m = sh(&publisher, &["rev-parse", "HEAD"]);
     commit_file(&publisher, "t.txt", "t\n", "T");
     let bundle = tmp.at(&unique_name("t-"));
-    let info = git.export(&ExportRequest { folder: &publisher, branch: Some("feat/t"), commit: None, base: Some("origin/wip/c"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &bundle }).unwrap();
+    let info = git.export(&ExportRequest { folder: &publisher, branch: Some("feat/t"), commit: None, base: Some("origin/wip/c"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &bundle }).unwrap();
     assert_eq!(info.base_commit, d.c[2]);
     let (needs, _) = bundle_header(&bundle).unwrap();
     assert_eq!(sorted(needs), sorted(vec![d.c[2].clone(), d.b0.clone()]));
@@ -1498,7 +1498,7 @@ fn a_side_root_that_fits_is_taken_over_a_heads_way_past_the_most() {
     sh(&publisher, &["checkout", "-q", "-b", "feat/u", "origin/wip/c"]);
     commit_file(&publisher, "u.txt", "u\n", "U");
     let bundle = tmp.at("u.bundle");
-    let info = git.export(&ExportRequest { folder: &publisher, branch: Some("feat/u"), commit: None, base: Some("origin/wip/c"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &bundle }).unwrap();
+    let info = git.export(&ExportRequest { folder: &publisher, branch: Some("feat/u"), commit: None, base: Some("origin/wip/c"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &bundle }).unwrap();
     assert_eq!(info.base_commit, c3);
     assert_eq!(bundle_header(&bundle).unwrap().0, std::slice::from_ref(&c3));
     let cache = tmp.at("cache.git");
@@ -1636,7 +1636,7 @@ fn a_sandbox_on_dev_fetches_handoffs_on_a_far_main_and_the_next_go_through_its_s
         sh(&publisher, &["checkout", "-q", "-b", branch, on]);
         commit_file(&publisher, &format!("{branch}.txt"), "f\n", branch);
         let bundle = tmp.at(&unique_name("f-"));
-        let info = git.export(&ExportRequest { folder: &publisher, branch: Some(branch), commit: None, base: Some(on), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &bundle }).unwrap();
+        let info = git.export(&ExportRequest { folder: &publisher, branch: Some(branch), commit: None, base: Some(on), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &bundle }).unwrap();
         (info, bundle)
     };
     let reads = |info: &pill_proto::wire::GitExportInfo| {
@@ -1953,7 +1953,7 @@ fn a_criss_cross_diverged_base_is_bridged_below_every_merge_base() {
     let m = sh(&publisher, &["rev-parse", "HEAD"]);
     commit_file(&publisher, "t.txt", "t\n", "T");
     let bundle = tmp.at("t.bundle");
-    let info = git.export(&ExportRequest { folder: &publisher, branch: Some("feat/t"), commit: None, base: Some("origin/wip/c"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &bundle }).unwrap();
+    let info = git.export(&ExportRequest { folder: &publisher, branch: Some("feat/t"), commit: None, base: Some("origin/wip/c"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &bundle }).unwrap();
     assert_eq!(info.base_commit, c3);
 
     let r = sandbox(&tmp, "r", &bare);
@@ -3313,7 +3313,7 @@ fn exported_from_a_bitmap_checkout(below: Below, kind: Bitmap) {
     }
     assert_stored_below(&publisher, &h, below);
     let bundle = tmp.at("feat.bundle");
-    let info = git.export(&ExportRequest { folder: &publisher, branch: Some("feat/bitmap"), commit: None, base: Some("origin/main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &bundle }).unwrap();
+    let info = git.export(&ExportRequest { folder: &publisher, branch: Some("feat/bitmap"), commit: None, base: Some("origin/main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &bundle }).unwrap();
     assert_eq!((info.base_commit.as_str(), info.commit.as_str()), (h.p1.as_str(), h.tip.as_str()));
     let cache = tmp.at("cache.git");
     let recv = empty_repo(&tmp, "recv");
@@ -4029,7 +4029,7 @@ fn refs_of(repo: &Path) -> String {
 /// fresh from origin: there, at its commit.
 fn kept_and_restored(git: &Git, tmp: &Dir, bare: &Path, repo: &Path, b: &pill_proto::wire::GitCheckpointBranch) -> PathBuf {
     let bundle = tmp.at(&unique_name("cp-"));
-    let info = git.export(&ExportRequest { folder: repo, branch: Some(&b.branch), commit: b.detached.then_some(b.commit.as_str()), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &bundle }).unwrap();
+    let info = git.export(&ExportRequest { folder: repo, branch: Some(&b.branch), commit: b.detached.then_some(b.commit.as_str()), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &bundle }).unwrap();
     assert_eq!((&info.branch, &info.commit, &info.base_commit), (&b.branch, &b.commit, &b.base_commit), "as it was listed");
     let (needs, refs) = bundle_header(&bundle).unwrap();
     assert!(needs.contains(&b.base_commit), "{needs:?}");
@@ -4147,7 +4147,7 @@ fn a_detached_worktrees_commits_are_kept_without_a_ref_written() {
     }
     // What an export of a commit refuses.
     let repo = tmp.at("full");
-    let refused = |branch: Option<&str>, commit: &str| git.export(&ExportRequest { folder: &repo, branch, commit: Some(commit), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &tmp.at("no.bundle") }).unwrap_err();
+    let refused = |branch: Option<&str>, commit: &str| git.export(&ExportRequest { folder: &repo, branch, commit: Some(commit), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &tmp.at("no.bundle") }).unwrap_err();
     assert!(refused(Some("x"), &"1".repeat(40)).contains("is not held here"));
     assert!(refused(Some("x"), "--all").contains("not a full commit id"));
     assert!(refused(None, &b0).contains("name it"));
@@ -4334,6 +4334,181 @@ fn a_damaged_branch_is_left_out_by_name_and_hides_no_other() {
             // The branch checked out is still one an export takes.
             export(&git, &repo, None, &tmp.at("alone.bundle"));
         }
+    }
+}
+
+/// A commit's object made one no git reads, though its file is there: a walk
+/// that meets it dies, where it would pass over one missing.
+fn garble(repo: &Path, sha: &str) {
+    std::fs::remove_file(loose_object(repo, sha)).unwrap();
+    std::fs::write(loose_object(repo, sha), "junk").unwrap();
+}
+
+/// A commit garbled below an `origin/*` tip hides no branch or detached
+/// HEAD whose own history reads: each is listed, measured from every origin
+/// ref that reads (one origin has is still not), and the list is said
+/// partial. So whether every walk from origin dies of it (just below the
+/// tip) or only those that go down as far (well below).
+#[test]
+fn a_commit_garbled_below_an_origin_tip_hides_no_branch_that_reads() {
+    for deep in [false, true] {
+        let tmp = Dir::new(&format!("cp-garbled-origin-{deep}"));
+        let git = Git::default();
+        let (bare, _dev, b0) = origin(&tmp);
+        let repo = tmp.at("repo");
+        sh(&tmp.0, &["clone", "-q", &file_url(&bare), repo.to_str().unwrap()]);
+        let start: i64 = sh(&repo, &["log", "-1", "--format=%ct"]).parse().unwrap();
+        sh(&repo, &["checkout", "-q", "-b", "landed"]);
+        let landed = commit_at(&repo, "landed.txt", "landed\n", "landed", start + 10);
+        sh(&repo, &["checkout", "-q", "-b", "well", "main"]);
+        let well = commit_at(&repo, "well.txt", "well\n", "well", start + 20);
+        let (loose_at, landed_at) = (tmp.at("loose"), tmp.at("landed-at"));
+        sh(&repo, &["worktree", "add", "-q", "--detach", loose_at.to_str().unwrap(), "main"]);
+        let loose = commit_at(&loose_at, "loose.txt", "loose\n", "loose", start + 30);
+        sh(&repo, &["checkout", "-q", "-b", "pushed", "main"]);
+        let below = commit_at(&repo, "pushed.txt", "p0\n", "p0", start + 40);
+        for n in 1..=if deep { 12 } else { 1 } {
+            commit_at(&repo, "pushed.txt", &format!("p{n}\n"), &format!("p{n}"), start + 40 + n);
+        }
+        sh(&repo, &["push", "-q", "origin", "pushed", "landed"]);
+        sh(&repo, &["checkout", "-q", "main"]);
+        // Its commits on origin, no branch here reaching them.
+        sh(&repo, &["branch", "-q", "-D", "landed"]);
+        sh(&repo, &["worktree", "add", "-q", "--detach", landed_at.to_str().unwrap(), &landed]);
+        let whole = git.list_checkpoint_candidates(&repo, &tmp.0).unwrap();
+        assert_eq!((whole.branches.len(), whole.omitted.len(), whole.partial), (2, 0, false), "{whole:?}");
+
+        garble(&repo, &below);
+        assert_eq!(sh_ok(&repo, &["rev-list", "--ignore-missing", "--not", "--remotes=origin"]), deep, "only a walk down to it dies when it is far below");
+        assert!(!sh_ok(&repo, &["rev-list", "--ignore-missing", "well", "--not", "--remotes=origin"]));
+        let found = git.list_checkpoint_candidates(&repo, &tmp.0).unwrap();
+        let mut said: Vec<_> = found.branches.iter().map(|b| (b.branch.clone(), b.commit.clone(), b.base_commit.clone(), b.detached)).collect();
+        said.sort();
+        assert_eq!(said, vec![(format!("detached-{}", &loose[..12]), loose, b0.clone(), true), ("well".to_owned(), well, b0.clone(), false)], "deep {deep}: neither `main` nor what `origin/landed` has");
+        assert_eq!((found.omitted.clone(), found.partial), (Vec::<String>::new(), true), "deep {deep}: `pushed` is at origin's own tip, so not left out");
+        for b in &found.branches {
+            kept_and_restored(&git, &tmp, &bare, &repo, b);
+        }
+        // Past origin's tip, on the damaged history: left out by name.
+        sh(&repo, &["update-ref", "refs/remotes/origin/pushed", "main"]);
+        let found = git.list_checkpoint_candidates(&repo, &tmp.0).unwrap();
+        assert_eq!((found.branches.len(), found.omitted.clone(), found.partial), (2, vec!["pushed".to_owned()], false), "deep {deep}: {found:?}");
+    }
+}
+
+/// A branch merged into an origin branch, or a detached HEAD behind one, is
+/// on origin however damaged the history below them both: neither listed
+/// nor said left out, with nothing unsure of it. So on `main` and on
+/// another branch, close above the damage and further up.
+#[test]
+fn a_branch_behind_a_damaged_origin_tip_is_on_origin_and_not_left_out() {
+    for line in ["main", "feature"] {
+        let tmp = Dir::new(&format!("cp-behind-damaged-{line}"));
+        let git = Git::default();
+        let (bare, _dev, _) = origin(&tmp);
+        let repo = tmp.at("repo");
+        sh(&tmp.0, &["clone", "-q", &file_url(&bare), repo.to_str().unwrap()]);
+        let start: i64 = sh(&repo, &["log", "-1", "--format=%ct"]).parse().unwrap();
+        if line != "main" {
+            sh(&repo, &["checkout", "-q", "-b", line]);
+        }
+        let made: Vec<String> = (0..5).map(|n| commit_at(&repo, "line.txt", &format!("{n}\n"), &format!("L{n}"), start + 10 * (n + 1))).collect();
+        sh(&repo, &["push", "-q", "origin", line]);
+        // Each merged long since: behind the tip by one, two and three.
+        for (name, at) in [("near", 3), ("older", 2), ("oldest", 1)] {
+            sh(&repo, &["branch", name, &made[at]]);
+        }
+        let behind = tmp.at("behind");
+        sh(&repo, &["worktree", "add", "-q", "--detach", behind.to_str().unwrap(), &made[2]]);
+        garble(&repo, &made[0]);
+        for name in ["near", "older", "oldest"] {
+            assert!(!sh_ok(&repo, &["rev-list", "--ignore-missing", name, "--not", "--remotes=origin"]), "{line}: measuring {name} meets the damage");
+        }
+        let found = git.list_checkpoint_candidates(&repo, &tmp.0).unwrap();
+        assert!(found.branches.is_empty() && found.omitted.is_empty() && !found.partial, "{line}: {found:?}");
+        // A commit of its own on that history is not on origin: said left out.
+        sh(&repo, &["update-ref", "refs/heads/near", &sh(&repo, &["commit-tree", &format!("{}^{{tree}}", made[3]), "-p", &made[1], "-m", "Mine"])]);
+        let found = git.list_checkpoint_candidates(&repo, &tmp.0).unwrap();
+        assert_eq!((found.branches.len(), found.omitted), (0, vec!["near".to_owned()]), "{line}");
+    }
+}
+
+/// With no origin, a branch whose tip reads but whose history does not
+/// hides neither the other branches nor a detached HEAD; one a branch that
+/// reads reaches is still that branch's.
+#[test]
+fn a_branch_garbled_below_its_tip_with_no_origin_hides_no_detached_head() {
+    let tmp = Dir::new("cp-garbled-local");
+    let git = Git::default();
+    let repo = tmp.at("repo");
+    sh(&tmp.0, &["init", "-q", "-b", "main", repo.to_str().unwrap()]);
+    let root = commit_file(&repo, "a.txt", "a\n", "A");
+    let mut hurt = Vec::new();
+    for name in ["hurt-a", "hurt-b"] {
+        sh(&repo, &["checkout", "-q", "-b", name, "main"]);
+        hurt.push(commit_file(&repo, name, "1\n", "one"));
+        commit_file(&repo, name, "2\n", "two");
+    }
+    sh(&repo, &["checkout", "-q", "-b", "well", "main"]);
+    let first = commit_file(&repo, "well.txt", "1\n", "one");
+    let well = commit_file(&repo, "well.txt", "2\n", "two");
+    let (loose_at, within) = (tmp.at("loose"), tmp.at("within"));
+    sh(&repo, &["worktree", "add", "-q", "--detach", loose_at.to_str().unwrap(), "main"]);
+    let loose = commit_file(&loose_at, "loose.txt", "l\n", "Loose");
+    sh(&repo, &["worktree", "add", "-q", "--detach", within.to_str().unwrap(), &first]);
+    for sha in &hurt {
+        garble(&repo, sha);
+    }
+    let found = git.list_checkpoint_candidates(&repo, &tmp.0).unwrap();
+    let mut said: Vec<_> = found.branches.iter().map(|b| (b.branch.clone(), b.commit.clone(), b.base_commit.clone())).collect();
+    said.sort();
+    assert_eq!(said, vec![(format!("detached-{}", &loose[..12]), loose, root.clone()), ("well".to_owned(), well, root)], "{found:?}");
+    let mut omitted = found.omitted.clone();
+    omitted.sort();
+    assert_eq!((omitted, found.partial), (vec!["hurt-a".to_owned(), "hurt-b".into(), "main".into()], true));
+}
+
+/// A detached HEAD's made name is never one a branch has, however many of
+/// them were made of its commit.
+#[test]
+fn a_detached_heads_made_name_is_never_a_branchs() {
+    let tmp = Dir::new("cp-made-names");
+    let git = Git::default();
+    let (bare, _dev, b0) = origin(&tmp);
+    let repo = sandbox(&tmp, "repo", &bare);
+    sh(&repo, &["checkout", "-q", "--detach"]);
+    let loose = commit_file(&repo, "x.txt", "x\n", "X");
+    let full = format!("detached-{loose}");
+    for (taken, made) in [(format!("detached-{}", &loose[..12]), full.clone()), (full.clone(), format!("{full}-2")), (format!("{full}-2"), format!("{full}-3"))] {
+        sh(&repo, &["branch", &taken, &b0]);
+        let found = git.list_checkpoint_candidates(&repo, &tmp.0).unwrap();
+        assert_eq!(found.branches.iter().map(|b| b.branch.as_str()).collect::<Vec<_>>(), vec![made.as_str()], "{taken} is a branch's");
+        kept_and_restored(&git, &tmp, &bare, &repo, &found.branches[0]);
+    }
+}
+
+/// An export told the working tree is known already never looks at it, and
+/// says it clean; any other looks, as ever.
+#[cfg(unix)]
+#[test]
+fn an_export_that_skips_the_working_tree_never_asks_its_status() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = Dir::new("cp-skip-dirty");
+    let (bare, _dev, _) = origin(&tmp);
+    let repo = sandbox(&tmp, "repo", &bare);
+    sh(&repo, &["checkout", "-q", "-b", "feat/x"]);
+    commit_file(&repo, "x.txt", "x\n", "X");
+    std::fs::write(repo.join("README.md"), "changed\n").unwrap();
+    let (bin, ran) = (tmp.at("git"), tmp.at("ran"));
+    std::fs::write(&bin, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n", ran.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let git = Git::new(&bin);
+    for skip_dirty in [true, false] {
+        let _ = std::fs::remove_file(&ran);
+        let info = git.export(&ExportRequest { folder: &repo, branch: None, commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty, out: &tmp.at("x.bundle") }).unwrap();
+        let asked = std::fs::read_to_string(&ran).unwrap();
+        let status = asked.lines().any(|line| line.split(' ').any(|word| word == "status"));
+        assert_eq!((info.dirty, status), (!skip_dirty, !skip_dirty), "{asked}");
     }
 }
 

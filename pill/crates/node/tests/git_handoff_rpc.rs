@@ -109,7 +109,7 @@ async fn a_branch_travels_between_two_threads_in_pieces_through_the_node() {
     let b = thread_in(&hub, "create-b", &dst, true).await;
 
     // Bundled on A's side: too large to come inline.
-    let export = |id: &str, folder: Option<&str>, branch: Option<&str>| HubFrame::GitBundleExport(GitBundleExport { id: id.into(), thread: a.clone(), folder: folder.map(str::to_owned), branch: branch.map(str::to_owned), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST });
+    let export = |id: &str, folder: Option<&str>, branch: Option<&str>| HubFrame::GitBundleExport(GitBundleExport { id: id.into(), thread: a.clone(), folder: folder.map(str::to_owned), branch: branch.map(str::to_owned), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false });
     let NodeFrame::GitBundleExported(exported) = ask(&hub, "exp-1", export("exp-1", None, None)).await else { panic!("not an export's answer") };
     assert!(exported.error.is_none(), "{:?}", exported.error);
     let info = exported.info.unwrap();
@@ -291,7 +291,7 @@ async fn a_local_clones_origin_is_said_as_the_network_remote_it_came_from() {
     hub.hellos(1, SOON).await;
     let a = thread_in(&hub, "create-local-a", &own, false).await;
 
-    let export = HubFrame::GitBundleExport(GitBundleExport { id: "exp-local".into(), thread: a.clone(), folder: Some("wt".into()), branch: None, commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST });
+    let export = HubFrame::GitBundleExport(GitBundleExport { id: "exp-local".into(), thread: a.clone(), folder: Some("wt".into()), branch: None, commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false });
     let NodeFrame::GitBundleExported(exported) = ask(&hub, "exp-local", export).await else { panic!("not an export's answer") };
     assert!(exported.error.is_none(), "{:?}", exported.error);
     let info = exported.info.unwrap();
@@ -361,7 +361,7 @@ async fn a_checkpoints_branches_are_listed_and_a_detached_commit_bundled() {
     said.sort();
     assert_eq!(said, vec![(name.as_str(), loose.as_str(), b0.as_str(), true), ("wip/wt", branch.as_str(), b0.as_str(), false)]);
 
-    let export = HubFrame::GitBundleExport(GitBundleExport { id: "cp-exp".into(), thread: a.clone(), folder: Some("repo".into()), branch: Some(name.clone()), commit: Some(loose.clone()), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST });
+    let export = HubFrame::GitBundleExport(GitBundleExport { id: "cp-exp".into(), thread: a.clone(), folder: Some("repo".into()), branch: Some(name.clone()), commit: Some(loose.clone()), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false });
     let NodeFrame::GitBundleExported(exported) = ask(&hub, "cp-exp", export).await else { panic!("not an export's answer") };
     assert_eq!(exported.error, None);
     let info = exported.info.unwrap();

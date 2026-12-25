@@ -298,6 +298,7 @@ CREATE INDEX IF NOT EXISTS git_handoffs_branch ON git_handoffs(project_id, branc
 CREATE INDEX IF NOT EXISTS git_handoffs_commit ON git_handoffs(project_id, commit_sha);
 CREATE INDEX IF NOT EXISTS git_handoffs_expiry ON git_handoffs(expires_at);
 CREATE INDEX IF NOT EXISTS git_handoffs_thread ON git_handoffs(project_id, source_thread, created_at);
+CREATE INDEX IF NOT EXISTS git_handoffs_source ON git_handoffs(source_thread);
 CREATE INDEX IF NOT EXISTS git_handoffs_item ON git_handoffs(project_id, item_id, created_at);
 CREATE TABLE IF NOT EXISTS git_handoff_pushes (
     id TEXT PRIMARY KEY,
@@ -414,6 +415,15 @@ impl Store {
     /// Keeps a handoff whose bundle is at `bundle` (moved into place,
     /// atomically).
     pub fn insert(&self, handoff: &Handoff, bundle: &Path) -> Result<(), String> {
+        self.insert_unless_given_up(handoff, bundle, None)
+    }
+
+    /// [`Store::insert`], for a caller that may give up on it meanwhile, as
+    /// its `state` says ([`insert_or_undo`]). Whether it did is looked at
+    /// and the row put in as one step, the store and `state` held (always in
+    /// that order): once given up no one ever finds the row, and once it is
+    /// in its caller knows to take it out.
+    fn insert_unless_given_up(&self, handoff: &Handoff, bundle: &Path, state: Option<&Mutex<InsertState>>) -> Result<(), String> {
         let at = self.bundle_path(&handoff.project, &handoff.id);
         if let Some(parent) = at.parent() {
             pill_git_handoff::private_dir(parent)?;
@@ -424,7 +434,13 @@ impl Store {
             std::fs::set_permissions(bundle, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("the bundle: {e}"))?;
         }
         std::fs::rename(bundle, &at).map_err(|e| format!("the bundle could not be kept: {e}"))?;
-        let done = self.db().execute(
+        let db = self.db();
+        let mut state = state.map(|state| state.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if state.as_deref() == Some(&InsertState::GivenUp) {
+            let _ = std::fs::remove_file(&at);
+            return Err("it was given up before it was kept".into());
+        }
+        let done = db.execute(
             &format!("INSERT INTO git_handoffs ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"),
             params![
                 handoff.id,
@@ -452,6 +468,9 @@ impl Store {
         if let Err(err) = done {
             let _ = std::fs::remove_file(&at);
             return Err(db_err(err));
+        }
+        if let Some(state) = state.as_deref_mut() {
+            *state = InsertState::Inserted;
         }
         Ok(())
     }
@@ -499,6 +518,36 @@ impl Store {
             let _ = std::fs::remove_file(self.bundle_path(project, id));
         }
         Ok(gone > 0)
+    }
+
+    /// [`Store::delete_auto_if_unpushed`], of every checkpoint the hub kept
+    /// of `thread` (gone for good), whatever project it was in then. How
+    /// many went.
+    pub fn delete_auto_for_thread_unpushed(&self, thread: &str) -> Result<usize, String> {
+        let kept: Vec<(String, String)> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT project_id, id FROM git_handoffs WHERE source_thread = ?1 AND auto = 1").map_err(db_err)?;
+            let rows = stmt.query_map([thread], |row| Ok((row.get(0)?, row.get(1)?))).map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        let mut gone = 0;
+        for (project, id) in kept {
+            gone += usize::from(self.delete_auto_if_unpushed(&project, &id)?);
+        }
+        Ok(gone)
+    }
+
+    /// The bytes of the bundles of those of `ids` the hub kept on its own
+    /// ([`Handoff::auto`]), each counted once.
+    pub fn auto_bytes_of(&self, ids: &std::collections::HashSet<String>) -> Result<u64, String> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT bundle_bytes FROM git_handoffs WHERE id = ?1 AND auto = 1").map_err(db_err)?;
+        let mut all = 0u64;
+        for id in ids {
+            let bytes: Option<i64> = stmt.query_row([id], |row| row.get(0)).optional().map_err(db_err)?;
+            all = all.saturating_add(bytes.unwrap_or(0).max(0) as u64);
+        }
+        Ok(all)
     }
 
     /// `project`'s handoffs, newest first, narrowed by `filter`.
@@ -2963,7 +3012,7 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
         (None, Some(repo)) => Some(crate::sandbox_git::dir_of(repo)),
         (None, None) => None,
     };
-    let order = HubFrame::GitBundleExport(GitBundleExport { id: new_id("export"), thread: flow.thread.clone(), folder, branch, commit: None, base, max_bytes: GIT_HANDOFF_BUNDLE_MOST });
+    let order = HubFrame::GitBundleExport(GitBundleExport { id: new_id("export"), thread: flow.thread.clone(), folder, branch, commit: None, base, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false });
     let answer = flow.ask(order).await?;
     let NodeFrame::GitBundleExported(exported) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
     if let Some(why) = exported.error {
@@ -3229,13 +3278,22 @@ fn checkpoint_refused(why: String) -> CheckpointOutcome {
     }
 }
 
+const CHECKPOINT_NO_TIME: &str = "its time ran out";
+const CHECKPOINT_NO_ANSWER: &str = "the machine did not answer in time";
+
+/// Whether a checkpoint failed for want of time alone: given more, the same
+/// ask may be answered.
+pub fn checkpoint_out_of_time(why: &str) -> bool {
+    why == CHECKPOINT_NO_TIME || why == CHECKPOINT_NO_ANSWER
+}
+
 /// One ask of a checkpoint, never past its step's wait nor its deadline.
 async fn checkpoint_ask(node: &dyn NodeLink, at: &Checkpoint<'_>, order: HubFrame) -> Result<NodeFrame, String> {
     let left = at.deadline.saturating_duration_since(tokio::time::Instant::now()).min(at.step_wait);
     if left.is_zero() {
-        return Err("its time ran out".into());
+        return Err(CHECKPOINT_NO_TIME.into());
     }
-    tokio::time::timeout(left, node.ask(order)).await.map_err(|_| "the machine did not answer in time".to_owned())?
+    tokio::time::timeout(left, node.ask(order)).await.map_err(|_| CHECKPOINT_NO_ANSWER.to_owned())?
 }
 
 /// Lets go of a bundle the machine staged and the hub will not read.
@@ -3325,10 +3383,16 @@ pub async fn checkpoint_branch(files: &Arc<crate::files::Files>, node: &NodeId, 
     checkpoint_branch_with(&WayNode { files: files.clone(), node: node.clone() }, at, repo, listed).await
 }
 
+/// The live handoff the thread already has of the branch a machine
+/// `listed`, at that commit: one [`checkpoint_branch`] asks nothing for.
+pub fn checkpoint_kept(at: &Checkpoint<'_>, repo: &str, listed: &GitCheckpointBranch) -> Result<Option<Handoff>, String> {
+    at.store.find_for_thread_commit(at.project.as_str(), at.thread.as_str(), repo, &listed.branch, &listed.commit, &listed.base_commit, at.now)
+}
+
 /// [`checkpoint_branch`] over any link to the machine.
 pub(crate) async fn checkpoint_branch_with(node: &dyn NodeLink, at: &Checkpoint<'_>, repo: &str, listed: &GitCheckpointBranch) -> CheckpointOutcome {
     let done = async {
-        if let Some(existing) = at.store.find_for_thread_commit(at.project.as_str(), at.thread.as_str(), repo, &listed.branch, &listed.commit, &listed.base_commit, at.now)? {
+        if let Some(existing) = checkpoint_kept(at, repo, listed)? {
             return Ok(CheckpointOutcome::Saved { handoff: Box::new(Handoff { dirty: listed.dirty, ..existing }), reused: true });
         }
         checkpoint_run(node, at, Some(listed)).await
@@ -3344,7 +3408,17 @@ pub(crate) async fn checkpoint_with(node: &dyn NodeLink, at: &Checkpoint<'_>) ->
 /// Bundles and keeps `listed`, or with none the branch checked out.
 async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option<&GitCheckpointBranch>) -> Result<CheckpointOutcome, String> {
     let max_bytes = at.max_bytes.clamp(1, GIT_HANDOFF_BUNDLE_MOST);
-    let order = HubFrame::GitBundleExport(GitBundleExport { id: new_id("checkpoint"), thread: at.thread.clone(), folder: at.folder.map(str::to_owned), branch: listed.map(|l| l.branch.clone()), commit: listed.filter(|l| l.detached).map(|l| l.commit.clone()), base: None, max_bytes });
+    let order = HubFrame::GitBundleExport(GitBundleExport {
+        id: new_id("checkpoint"),
+        thread: at.thread.clone(),
+        folder: at.folder.map(str::to_owned),
+        branch: listed.map(|l| l.branch.clone()),
+        commit: listed.filter(|l| l.detached).map(|l| l.commit.clone()),
+        base: None,
+        max_bytes,
+        // The list said whether it has changes.
+        skip_dirty: listed.is_some(),
+    });
     let answer = checkpoint_ask(node, at, order).await?;
     let NodeFrame::GitBundleExported(exported) = answer else { return Err(error_of(&answer).unwrap_or_default()) };
     if let Some(why) = exported.error {
@@ -3432,9 +3506,54 @@ async fn checkpoint_run(node: &dyn NodeLink, at: &Checkpoint<'_>, listed: Option
         expires_at: at.now + TTL_MS,
         auto: true,
     };
-    let (store, kept, path) = (at.store.clone(), handoff.clone(), incoming.0.clone());
-    blocking(move || store.insert(&kept, &path)).await?;
+    insert_or_undo(&at.store, &handoff, &incoming.0).await?;
     Ok(CheckpointOutcome::Saved { handoff: Box::new(handoff), reused: false })
+}
+
+/// How far an insert a caller may give up on got ([`insert_or_undo`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InsertState {
+    /// Not in yet.
+    Pending,
+    Inserted,
+    /// Its caller gave up before it was in: it never is.
+    GivenUp,
+    /// Its caller has it.
+    Kept,
+}
+
+/// Takes a checkpoint back out as its caller is dropped before it was told
+/// of it: no one would note it, nor let it go before it runs out.
+struct InsertGuard {
+    state: Arc<Mutex<InsertState>>,
+    store: Arc<Store>,
+    project: String,
+    id: String,
+}
+
+impl Drop for InsertGuard {
+    fn drop(&mut self) {
+        // Let go of before the store is taken, which an insert holds first.
+        let stood = std::mem::replace(&mut *self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner), InsertState::GivenUp);
+        if stood == InsertState::Inserted {
+            if let Err(why) = self.store.delete_auto_if_unpushed(&self.project, &self.id) {
+                eprintln!("pill-hub: the sandbox checkpoint {} was given up but could not be let go: {why}", self.id);
+            }
+        }
+    }
+}
+
+/// Keeps a checkpoint ([`Store::insert`]) for a caller that may be dropped
+/// at any wait (a refresh its sandbox's sleep cuts short): its row is then
+/// never put in, or is out again by the time the caller is gone, so what
+/// comes after (the sleep's own pass) never reuses one about to go.
+async fn insert_or_undo(store: &Arc<Store>, handoff: &Handoff, bundle: &Path) -> Result<(), String> {
+    let state = Arc::new(Mutex::new(InsertState::Pending));
+    let guard = InsertGuard { state: state.clone(), store: store.clone(), project: handoff.project.clone(), id: handoff.id.clone() };
+    let (store, kept, path) = (store.clone(), handoff.clone(), bundle.to_path_buf());
+    blocking(move || store.insert_unless_given_up(&kept, &path, Some(&state))).await?;
+    *guard.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = InsertState::Kept;
+    Ok(())
 }
 
 pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, String> {

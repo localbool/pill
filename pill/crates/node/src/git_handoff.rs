@@ -735,7 +735,7 @@ fn export(node: &Node, dir: &Path, order: &GitBundleExport) -> GitBundleExported
         let out = staged(dir, &token, "out")?;
         let max = order.max_bytes.clamp(1, GIT_HANDOFF_BUNDLE_MOST);
         let git = git();
-        let mut info = git.export(&ExportRequest { folder: &folder, branch: order.branch.as_deref(), commit: order.commit.as_deref(), base: order.base.as_deref(), max_bytes: max, out: &out })?;
+        let mut info = git.export(&ExportRequest { folder: &folder, branch: order.branch.as_deref(), commit: order.commit.as_deref(), base: order.base.as_deref(), max_bytes: max, skip_dirty: order.skip_dirty, out: &out })?;
         resolve_origin(&git, &own, &folder, &mut info.origin_url);
         if info.bundle_bytes <= GIT_HANDOFF_INLINE_MOST {
             let bytes = std::fs::read(&out).map_err(|e| format!("the bundle: {e}"));
@@ -1244,7 +1244,7 @@ mod tests {
         sh(&src, &["commit", "-q", "-m", "C1"]);
         let c1 = sh(&src, &["rev-parse", "HEAD"]);
         let out = root.join("n.bundle");
-        let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &out }).unwrap();
+        let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap();
         let bytes = std::fs::read(&out).unwrap();
         let order = |sha: String| GitBundleApply {
             id: "a".into(),
@@ -1445,7 +1445,7 @@ mod tests {
         sh(&src, &["commit", "-q", "-m", "C1"]);
         let c1 = sh(&src, &["rev-parse", "HEAD"]);
         let out = root.join("n.bundle");
-        let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &out }).unwrap();
+        let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap();
         assert_eq!(info.base_commit, b0);
         let bytes = std::fs::read(&out).unwrap();
         // The bridge the hub builds for a folder with nothing: B0 whole.
@@ -1537,7 +1537,7 @@ mod tests {
             sh(&src, &["commit", "-q", "-m", "C1"]);
             let c1 = sh(&src, &["rev-parse", "HEAD"]);
             let out = root.join("n.bundle");
-            let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &out }).unwrap();
+            let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap();
             let nothing = check_target(&FetchTarget::EmptyDir(own.join("empty")), &b0, std::slice::from_ref(&b0)).unwrap();
             let pack = root.join("bridge.pack");
             let plan = git().build_bridge_for(&src, std::slice::from_ref(&b0), Some(&b0), &nothing, 1000, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap();

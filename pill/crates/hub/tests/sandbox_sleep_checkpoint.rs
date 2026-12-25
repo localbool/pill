@@ -21,7 +21,7 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -60,7 +60,7 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// HTTP 503 with no code (as `offbox-server` says `max concurrent VMs`);
 /// every `stop` tried is noted in `stop-tries` (and every `stop` asked,
 /// of a sandbox it has or not, in `stop-calls`); `stop-gate`: each `stop`
-/// waits while it is there; `destroy-strict`: `destroy` of a sandbox it
+/// waits while it is there (`destroy-gate`: each `destroy`); `destroy-strict`: `destroy` of a sandbox it
 /// does not have says `not_found`; `resume-forgets`: a woken
 /// sandbox's server did not come back (its secret is gone, so it is
 /// refused until a bootstrap); `no-endpoint`: `endpoint`
@@ -129,6 +129,7 @@ stop) shift; id="$1"; echo "$id" >> "$here/stop-calls"; while [ -f "$here/stop-g
   if [ -f "$here/stop-fails" ]; then echo '{"error":{"code":"unavailable","message":"cannot stop now"}}'; exit 1; fi
   echo stopped > "$root/$id/state"; echo "$id" >> "$here/stops"; echo "{\"id\":\"$id\",\"state\":\"stopped\"}" ;;
 destroy) shift
+  while [ -f "$here/destroy-gate" ]; do sleep 0.05; done
   if [ -f "$here/destroy-fails" ]; then echo '{"error":{"code":"unavailable","message":"cannot destroy now"}}'; exit 1; fi
   if [ -f "$here/destroy-strict" ] && [ ! -d "$root/$1" ]; then gone; fi
   rm -rf "$root/$1"; echo "$1" >> "$here/destroyed"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
@@ -302,7 +303,7 @@ impl Sandboxd {
 /// or staged under `token` in `staged` when large.
 fn export_answer(o: &pill_proto::wire::GitBundleExport, repo: &Path, out: &Path, token: &str, staged: &mut HashMap<String, Vec<u8>>) -> NodeFrame {
     let b64 = base64::engine::general_purpose::STANDARD;
-    let request = pill_git_handoff::ExportRequest { folder: repo, branch: o.branch.as_deref(), commit: o.commit.as_deref(), base: o.base.as_deref(), max_bytes: o.max_bytes, out };
+    let request = pill_git_handoff::ExportRequest { folder: repo, branch: o.branch.as_deref(), commit: o.commit.as_deref(), base: o.base.as_deref(), max_bytes: o.max_bytes, skip_dirty: o.skip_dirty, out };
     let base = GitBundleExported { id: o.id.clone(), ..Default::default() };
     NodeFrame::GitBundleExported(match pill_git_handoff::Git::default().export(&request) {
         Ok(info) => {
@@ -399,10 +400,21 @@ impl Conn {
     /// [`Conn::serve_until_closed`], as `served` says: what was asked.
     async fn serve_all(&mut self, repo: &Path, scratch: &Path, mut served: Served) -> Served {
         loop {
-            match self.next().await {
-                Ok(frame) => self.answer(frame, repo, scratch, &mut served).await,
-                Err(why) if why.starts_with("closed") => return served,
-                Err(why) => panic!("the link was not closed: {why}"),
+            let due = served.late.iter().map(|(at, _)| *at).min();
+            let frame = tokio::select! {
+                frame = self.next() => Some(frame),
+                () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => None,
+            };
+            match frame {
+                Some(Ok(frame)) => self.answer(frame, repo, scratch, &mut served).await,
+                Some(Err(why)) if why.starts_with("closed") => return served,
+                Some(Err(why)) => panic!("the link was not closed: {why}"),
+                None => {
+                    let now = tokio::time::Instant::now();
+                    for (_, answer) in served.late.extract_if(.., |(at, _)| *at <= now).collect::<Vec<_>>() {
+                        self.send(&answer).await;
+                    }
+                }
             }
         }
     }
@@ -427,10 +439,17 @@ impl Conn {
     /// `list-partial` is, and names what `list-omits` holds as left out.
     async fn answer(&mut self, frame: HubFrame, repo: &Path, scratch: &Path, served: &mut Served) {
         let b64 = base64::engine::general_purpose::STANDARD;
+        // As a node does, beside the others: each order runs `git status`.
+        let looks = match &frame {
+            HubFrame::GitCheckpointBranches(o) => Some(&o.folder),
+            HubFrame::GitBundleExport(o) if !o.skip_dirty => Some(&o.folder),
+            _ => None,
+        };
+        let late = served.slow_folder.as_ref().filter(|(slow, _)| looks.is_some_and(|folder| folder.as_ref() == Some(slow))).map(|(_, takes)| tokio::time::Instant::now() + *takes);
         let answer = match frame {
             HubFrame::GitCheckpointBranches(o) => {
                 served.lists += 1;
-                if served.no_list {
+                if served.no_list || (o.folder.is_some() && o.folder == served.hang_folder) {
                     return;
                 }
                 let base = GitCheckpointBranchesResult { id: o.id, ..Default::default() };
@@ -443,9 +462,10 @@ impl Conn {
             }
             HubFrame::GitBundleExport(o) => {
                 served.exports += 1;
-                if served.hang {
+                if served.hang || (o.folder.is_some() && o.folder == served.hang_folder) {
                     return;
                 }
+                tokio::time::sleep(served.export_takes).await;
                 let named = pill_git_handoff::unique_name(&format!("gh-{}-", self.sandbox));
                 export_answer(&o, repo, &scratch.join(&named), &named, &mut served.staged)
             }
@@ -462,7 +482,10 @@ impl Conn {
                 None => return,
             },
         };
-        self.send(&answer).await;
+        match late {
+            Some(at) => served.late.push((at, answer)),
+            None => self.send(&answer).await,
+        }
     }
 }
 
@@ -479,6 +502,16 @@ struct Served {
     no_list: bool,
     /// What a list says, read already. None: read as it is asked.
     listed: Option<pill_git_handoff::CheckpointCandidates>,
+    /// Neither is, of this folder.
+    hang_folder: Option<String>,
+    /// How long each bundle takes.
+    export_takes: Duration,
+    /// How long `git status` takes in this folder: its list, and a bundle
+    /// not told to leave it be, are answered so much later
+    /// ([`Conn::serve_all`]).
+    slow_folder: Option<(String, Duration)>,
+    /// Answers under way, and when each is sent.
+    late: Vec<(tokio::time::Instant, NodeFrame)>,
 }
 
 /// What a node lists of `repo`.
@@ -1448,6 +1481,267 @@ async fn a_backup_stands_while_the_list_is_cut_short_or_names_its_branch_left_ou
     }
 }
 
+/// Commits a file of `bytes` that do not compress.
+fn commit_noise(repo: &Path, name: &str, bytes: u64) -> String {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let noise: Vec<u8> = (0..bytes / 8)
+        .flat_map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed.to_le_bytes()
+        })
+        .collect();
+    std::fs::write(repo.join(name), noise).unwrap();
+    sh(repo, &["add", "--", name]);
+    sh(repo, &["commit", "-q", "-m", "Large"]);
+    sh(repo, &["rev-parse", "HEAD"])
+}
+
+/// A turn of `thread`, its cooldown over, and what the refresh after it asks
+/// until it has listed, bundled `exports` times and gone quiet.
+async fn refreshed(s: &mut Setup, thread: &ThreadId, conn: &mut Conn, exports: usize, words: &str) {
+    s.clock.advance(31_000);
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go on" }));
+    let (_, last) = conn.run_turn(thread, words).await;
+    let mut quiet = None;
+    let served = conn
+        .serve_while_open("the refresh to end", &s.repo, &s.node_dir, |served| served.lists == 1 && served.exports >= exports && quiet.get_or_insert_with(std::time::Instant::now).elapsed() > Duration::from_secs(1))
+        .await;
+    assert_eq!((served.lists, served.exports), (1, exports), "{words}");
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+}
+
+/// A repository that answers nothing as its sandbox sleeps takes its own
+/// share of the time alone: the next is listed and kept all the same,
+/// within the budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repository_that_hangs_leaves_the_next_its_share_of_the_sleep() {
+    let (mut s, thread, mut conn) = lists_branches("sandbox-sleep-two-repos", "Two repositories").await;
+    let (_, last) = conn.run_turn(&thread, "Started.").await;
+    conn.serve_while_open("the turn's own list", &s.repo, &s.node_dir, |served| served.lists == 1).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    let project = project_of(&s, &thread).await;
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:octo", "how": "token" } }));
+    s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/slow", "git_account": account }, { "repo": "acme/well", "git_account": account }] }));
+    sh(&s.repo, &["checkout", "-q", "-b", "feat/well"]);
+    let head = commit(&s.repo, "well.txt", "well\n", "Well");
+    let began = std::time::Instant::now();
+    let served = sleep_listed(&s, &mut conn, Served { hang_folder: Some("slow".into()), ..Served::default() }).await;
+    let took = began.elapsed();
+    assert_eq!((served.lists, served.exports), (2, 2), "both listed; the first's branch checked out tried in vain");
+    let kept: Vec<_> = s.hub.sandbox_links.checkpoints_of(&thread).into_iter().map(|cp| (cp.folder, cp.branch, cp.commit)).collect();
+    assert_eq!(kept, vec![("well".to_owned(), "feat/well".to_owned(), head)]);
+    assert!(took < pill_hub::sandbox_links::CHECKPOINT_TOTAL_BUDGET, "{took:?}");
+}
+
+/// A repository slow to list, but not past what the sleep has in all, is
+/// looked at again with what the quick ones after it left: every branch of
+/// each is kept, within the budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_repository_is_kept_with_the_time_the_quick_ones_leave() {
+    let (mut s, thread, mut conn) = lists_branches("sandbox-sleep-slow-first", "Slow first").await;
+    let (_, last) = conn.run_turn(&thread, "Started.").await;
+    conn.serve_while_open("the turn's own list", &s.repo, &s.node_dir, |served| served.lists == 1).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    let project = project_of(&s, &thread).await;
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:octo", "how": "token" } }));
+    let repos: Vec<_> = ["acme/large", "acme/quick", "acme/quicker"].iter().map(|repo| json!({ "repo": repo, "git_account": account })).collect();
+    s.member.done("project.set_repos", json!({ "project": project, "repos": repos }));
+    sh(&s.repo, &["checkout", "-q", "-b", "feat/aside"]);
+    let aside = commit(&s.repo, "aside.txt", "aside\n", "Aside");
+    sh(&s.repo, &["checkout", "-q", "-b", "feat/out", "main"]);
+    let out = commit(&s.repo, "out.txt", "out\n", "Out");
+    // Longer than its first list is waited for, and than what its share
+    // leaves after that for the branch checked out alone.
+    let takes = Duration::from_millis(3_200);
+    let budget = pill_hub::sandbox_links::CHECKPOINT_TOTAL_BUDGET;
+    assert!(takes > budget / 6 && takes < budget / 3);
+    let began = std::time::Instant::now();
+    let served = sleep_listed(&s, &mut conn, Served { slow_folder: Some(("large".into(), takes)), ..Served::default() }).await;
+    let took = began.elapsed();
+    assert_eq!(served.lists, 4, "the slow one's twice");
+    let mut kept: Vec<_> = s.hub.sandbox_links.checkpoints_of(&thread).into_iter().map(|cp| (cp.folder, cp.branch, cp.commit)).collect();
+    kept.sort();
+    let wanted: Vec<_> = ["large", "quick", "quicker"].iter().flat_map(|folder| [("feat/aside", &aside), ("feat/out", &out)].map(|(branch, commit)| ((*folder).to_owned(), branch.to_owned(), commit.clone()))).collect();
+    assert_eq!(kept, wanted);
+    assert!(took < budget, "{took:?}");
+}
+
+/// The one bundle a sleep has to wait for may take longer than a step does
+/// when others wait after it: it is not cut while the budget lasts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sleeps_only_bundle_may_take_what_is_left_of_the_budget() {
+    let (mut s, thread, mut conn) = lists_branches("sandbox-sleep-slow-bundle", "Slow bundle").await;
+    let (_, last) = conn.run_turn(&thread, "Started.").await;
+    conn.serve_while_open("the turn's own list", &s.repo, &s.node_dir, |served| served.lists == 1).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    sh(&s.repo, &["checkout", "-q", "-b", "feat/slow"]);
+    let head = commit(&s.repo, "slow.txt", "slow\n", "Slow");
+    let export_takes = pill_hub::sandbox_links::CHECKPOINT_STEP_BUDGET + Duration::from_secs(1);
+    let served = sleep_listed(&s, &mut conn, Served { export_takes, ..Served::default() }).await;
+    assert_eq!((served.lists, served.exports), (1, 1));
+    assert_eq!(noted(&s, &thread), vec![("feat/slow".to_owned(), head)]);
+}
+
+/// The sweep refreshes a sandbox in use before it destroys any left over,
+/// so a provider slow to destroy one never holds up the others' backups.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_destroy_never_holds_up_the_sweeps_refreshes() {
+    let (mut s, gone, mut conn) = lists_branches("sandbox-refresh-slow-destroy", "Let go").await;
+    let gone_box = conn.sandbox.clone();
+    let (_, last) = conn.run_turn(&gone, "Done.").await;
+    s.member.at_rest(gone.as_str(), last - 1, WITHIN);
+    std::fs::write(s.here.join("destroy-fails"), "").unwrap();
+    let (links, torn) = (s.hub.sandbox_links.clone(), gone.clone());
+    let teardown = tokio::spawn(async move { links.teardown(&torn, Some("the member destroyed the thread's sandbox")).await });
+    conn.serve_until_closed(&s.repo, &s.node_dir, false).await;
+    teardown.await.unwrap();
+    assert_eq!(s.hub.sandbox_links.binding(&gone).unwrap().state, BindingState::Destroying, "its destroy failed");
+
+    // Another in use, with work its turn could not have backed up yet.
+    let thread = project_thread(&mut s, "In use");
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = s.sandboxd.next().await;
+    sh(&s.repo, &["checkout", "-q", "-b", "feat/used"]);
+    commit(&s.repo, "used.txt", "one\n", "One");
+    let (_, last) = conn.run_turn(&thread, "One.").await;
+    let links = s.hub.sandbox_links.clone();
+    conn.serve_while_open("the first backup", &s.repo, &s.node_dir, |_| links.checkpoints_of(&thread).len() == 1).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    s.member.done("thread.send", json!({ "thread": thread, "text": "More" }));
+    let head = commit(&s.repo, "used.txt", "two\n", "Two");
+    let (_, last) = conn.run_turn(&thread, "Two.").await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    std::fs::write(s.here.join("destroy-gate"), "").unwrap();
+    std::fs::remove_file(s.here.join("destroy-fails")).unwrap();
+    s.clock.advance(31_000);
+    let reaper = links.clone();
+    let reaped = tokio::spawn(async move { reaper.reap_now().await });
+    conn.serve_while_open("its backup, the destroy still under way", &s.repo, &s.node_dir, |_| links.checkpoints_of(&thread).iter().any(|cp| cp.commit == head)).await;
+    let destroyed = s.here.join("destroyed");
+    assert!(!reaped.is_finished() && !lines(&destroyed).contains(&gone_box), "the sweep still waits on the destroy");
+    std::fs::remove_file(s.here.join("destroy-gate")).unwrap();
+    assert_eq!(reaped.await.unwrap(), 0);
+    assert!(lines(&destroyed).contains(&gone_box));
+}
+
+/// With no list, the branch checked out past the most a checkpoint keeps is
+/// bundled once by the refreshes, and again by a sleep, or once a list came
+/// in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checked_out_branch_too_large_is_bundled_once_by_refreshes_with_no_list() {
+    let (mut s, thread, mut conn) = lists_branches("sandbox-refresh-large-unlisted", "Large, unlisted").await;
+    let (_, last) = conn.run_turn(&thread, "Started.").await;
+    conn.serve_while_open("the first list", &s.repo, &s.node_dir, |served| served.lists == 1).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    sh(&s.repo, &["checkout", "-q", "-b", "large"]);
+    commit_noise(&s.repo, "large.bin", pill_hub::git_handoff::CHECKPOINT_BUNDLE_MOST + (1 << 20));
+    let fails = s.node_dir.join("list-fails");
+    std::fs::write(&fails, "").unwrap();
+    refreshed(&mut s, &thread, &mut conn, 1, "Large.").await;
+    refreshed(&mut s, &thread, &mut conn, 0, "Not again.").await;
+    // Listed once: too large as a listed branch, the other forgotten.
+    std::fs::remove_file(&fails).unwrap();
+    refreshed(&mut s, &thread, &mut conn, 1, "Listed.").await;
+    std::fs::write(&fails, "").unwrap();
+    refreshed(&mut s, &thread, &mut conn, 1, "Unlisted again.").await;
+    refreshed(&mut s, &thread, &mut conn, 0, "Nor again.").await;
+    let served = sleep_listed(&s, &mut conn, Served::default()).await;
+    assert_eq!((served.lists, served.exports), (1, 1), "tried again as it sleeps");
+    assert!(noted(&s, &thread).is_empty());
+}
+
+/// With still no list, the branch checked out that a sleep found to fit
+/// again, or to have nothing to keep, is bundled by the refreshes after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checked_out_branch_that_fits_again_is_bundled_by_refreshes_with_no_list() {
+    let (mut s, thread, mut conn) = lists_branches("sandbox-refresh-fits-again", "Fits again").await;
+    let (_, last) = conn.run_turn(&thread, "Started.").await;
+    conn.serve_while_open("the first list", &s.repo, &s.node_dir, |served| served.lists == 1).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    std::fs::write(s.node_dir.join("list-fails"), "").unwrap();
+    for shrunk in ["small", "nothing"] {
+        sh(&s.repo, &["checkout", "-q", "-B", "work", "main"]);
+        commit_noise(&s.repo, "large.bin", pill_hub::git_handoff::CHECKPOINT_BUNDLE_MOST + (1 << 20));
+        refreshed(&mut s, &thread, &mut conn, 1, "Large.").await;
+        refreshed(&mut s, &thread, &mut conn, 0, "Not again.").await;
+        sh(&s.repo, &["reset", "-q", "--hard", "main"]);
+        if shrunk == "small" {
+            commit(&s.repo, "small.txt", "small\n", "Small");
+        }
+        let served = sleep_listed(&s, &mut conn, Served::default()).await;
+        assert_eq!((served.lists, served.exports), (1, 1), "{shrunk}: tried as it sleeps");
+        s.member.done("thread.send", json!({ "thread": thread, "text": "Go on" }));
+        conn = s.sandboxd.next().await;
+        s.clock.advance(31_000);
+        let head = commit(&s.repo, "after.txt", &format!("after {shrunk}\n"), "After");
+        let (_, last) = conn.run_turn(&thread, "On.").await;
+        let links = s.hub.sandbox_links.clone();
+        conn.serve_while_open("the refresh after it", &s.repo, &s.node_dir, |_| links.checkpoints_of(&thread).iter().any(|cp| cp.commit == head)).await;
+        s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    }
+}
+
+/// A branch the thread has no room left for is not kept, and none it has is
+/// let go for it; nor is it taken for one too large, so it is kept by the
+/// first refresh there is room at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_branch_with_no_room_left_is_kept_once_there_is() {
+    let (mut s, thread, mut conn) = lists_branches("sandbox-refresh-room", "No room").await;
+    let (_, last) = conn.run_turn(&thread, "Started.").await;
+    conn.serve_while_open("the first list", &s.repo, &s.node_dir, |served| served.lists == 1).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    // Other folders' backups, all but 64 KiB of what it may keep.
+    let handoffs = pill_hub::git_handoff::Store::of(&s.hub.config.data).unwrap();
+    let project = project_of(&s, &thread).await;
+    let links = pill_hub::sandbox_links::Store::open(&s.hub.config.data.join("sandbox_threads.db")).unwrap();
+    let now = s.clock.now();
+    for (n, bytes) in [(0, pill_hub::sandbox_links::CHECKPOINT_THREAD_BYTES_MOST - (16 << 20)), (1, (16 << 20) - (64 << 10))] {
+        let id = format!("gho_01JD000000000000000000000{n}");
+        let bundle = s.node_dir.join(&id);
+        std::fs::write(&bundle, b"abc").unwrap();
+        let h = pill_hub::git_handoff::Handoff {
+            id: id.clone(),
+            project: project.to_string(),
+            repo: "local".into(),
+            branch: "feat/other".into(),
+            commit: "a".repeat(40),
+            base_commit: "b".repeat(40),
+            base_ref: "origin/main".into(),
+            origin_url: None,
+            source_thread: thread.to_string(),
+            item: None,
+            note: None,
+            commit_count: 1,
+            subjects: Vec::new(),
+            files: Vec::new(),
+            dirty: false,
+            bundle_bytes: bytes,
+            bundle_sha256: "c".repeat(64),
+            created_at: now,
+            expires_at: now + pill_hub::git_handoff::TTL_MS,
+            auto: true,
+        };
+        handoffs.insert(&h, &bundle).unwrap();
+        links
+            .put_checkpoint(&pill_hub::sandbox_links::SandboxCheckpoint { thread: thread.clone(), project: h.project, sandbox_id: conn.sandbox.clone(), repo: h.repo, folder: format!("other-{n}"), handoff_id: id, branch: h.branch, commit: h.commit, commit_count: 1, dirty: false, saved_at: now })
+            .unwrap();
+    }
+    sh(&s.repo, &["checkout", "-q", "-b", "wide"]);
+    let wide = commit_noise(&s.repo, "wide.bin", 256 << 10);
+    for words in ["No room.", "Nor now."] {
+        refreshed(&mut s, &thread, &mut conn, 1, words).await;
+        assert_eq!(s.hub.sandbox_links.checkpoints_of(&thread).iter().map(|cp| cp.folder.as_str()).collect::<HashSet<_>>(), HashSet::from(["other-0", "other-1"]), "{words}");
+        assert_eq!(handoffs.list(project.as_str(), &pill_hub::git_handoff::Filter { limit: 10, include_auto: true, ..Default::default() }, now).unwrap().len(), 2, "{words}");
+    }
+    links.delete_checkpoint(&thread, &conn.sandbox, "other-1", None);
+    refreshed(&mut s, &thread, &mut conn, 1, "Room.").await;
+    assert_eq!(s.hub.sandbox_links.checkpoints_of(&thread).into_iter().filter(|cp| cp.folder.is_empty()).map(|cp| cp.commit).collect::<Vec<_>>(), vec![wide]);
+}
+
 /// A branch past the most a checkpoint keeps is bundled once by the
 /// refreshes, and again only by a sleep; until it is kept, no earlier
 /// backup is let go, for it may be all there is of its commits (here the
@@ -1464,18 +1758,7 @@ async fn a_branch_too_large_is_bundled_once_by_refreshes_and_lets_no_earlier_bac
     let kept = vec![("small".to_owned(), small)];
 
     sh(&s.repo, &["branch", "-q", "-m", "small", "large"]);
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let noise: Vec<u8> = (0..(pill_hub::git_handoff::CHECKPOINT_BUNDLE_MOST + (1 << 20)) / 8)
-        .flat_map(|_| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed.to_le_bytes()
-        })
-        .collect();
-    std::fs::write(s.repo.join("large.bin"), noise).unwrap();
-    sh(&s.repo, &["add", "--", "large.bin"]);
-    sh(&s.repo, &["commit", "-q", "-m", "Large"]);
+    commit_noise(&s.repo, "large.bin", pill_hub::git_handoff::CHECKPOINT_BUNDLE_MOST + (1 << 20));
     for (exports, words) in [(1, "Large."), (0, "Again.")] {
         s.clock.advance(31_000);
         s.member.done("thread.send", json!({ "thread": thread, "text": "Go on" }));

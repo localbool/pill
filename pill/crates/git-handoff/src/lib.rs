@@ -366,6 +366,9 @@ pub struct ExportRequest<'a> {
     pub commit: Option<&'a str>,
     pub base: Option<&'a str>,
     pub max_bytes: u64,
+    /// Whether the working tree has changes is known already: never looked
+    /// at, said clean ([`GitExportInfo::dirty`]).
+    pub skip_dirty: bool,
     /// Where the bundle is written.
     pub out: &'a Path,
 }
@@ -405,6 +408,59 @@ struct Walked {
     past: HashMap<String, i64>,
     /// Those whose history cannot be read.
     damaged: HashSet<String>,
+    /// Some of what they are measured from could not be read, so one said
+    /// past may be reached from there all the same.
+    unsure: bool,
+}
+
+/// What [`Git::not_reached`] measures commits from, beside its cuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    /// Every `refs/remotes/origin/*`.
+    Origin,
+    /// Nothing more.
+    Nothing,
+    /// Nothing at all: each is only looked at, its history not walked.
+    Itself,
+}
+
+impl Known {
+    /// As `rev-list` takes it, after `--not`.
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Known::Origin => &["--remotes=origin"],
+            Known::Nothing => &[],
+            Known::Itself => &["--no-walk"],
+        }
+    }
+}
+
+/// The most times what commits are measured from is split to find which of
+/// it cannot be read: past it the rest is not measured from.
+const ISOLATE_SPLITS_MOST: usize = 64;
+
+/// The most of origin's newest commits looked through for one that may be a
+/// branch's, where its history is damaged below them.
+const ORIGIN_COMMITS_LOOKED_MOST: &str = "100000";
+
+/// None of the user's own hooks run for a git started with it (`-c`): a
+/// folder of hooks that is none.
+#[cfg(windows)]
+const NO_HOOKS: &str = "core.hooksPath=NUL";
+#[cfg(not(windows))]
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+
+/// The name a detached HEAD at `commit` is kept under: made of its commit,
+/// and none of `taken`.
+fn detached_name(commit: &str, taken: &HashSet<String>) -> String {
+    let (short, full) = (format!("detached-{}", &commit[..12]), format!("detached-{commit}"));
+    let mut name = if taken.contains(&short) { full.clone() } else { short };
+    let mut n = 2u32;
+    while taken.contains(&name) {
+        name = format!("{full}-{n}");
+        n += 1;
+    }
+    name
 }
 
 /// One working tree of a repository, as `git worktree list` says it.
@@ -1636,7 +1692,7 @@ impl Git {
             commit_count: count,
             subjects,
             files_changed,
-            dirty: self.dirty(root).unwrap_or(false),
+            dirty: !req.skip_dirty && self.dirty(root).unwrap_or(false),
             is_shallow: repo.is_shallow,
             bundle_bytes: bytes,
             bundle_sha256,
@@ -1668,7 +1724,7 @@ impl Git {
         // hooks (`reference-transaction`) for it. (It borrows objects, which a
         // repository of someone else's may not.)
         let own = |args: &[&str]| self.run(Some(&bare), &os(&[&["-c", NO_MULTI_PACK_INDEX], args].concat()), Input::Null, Output::Capture, &[], true);
-        let made = own(&["-c", "core.hooksPath=/dev/null", "update-ref", &name, commit])?;
+        let made = own(&["-c", NO_HOOKS, "update-ref", &name, commit])?;
         if !made.ok {
             return Err(format!("git update-ref failed: {}", said(&made.stderr)));
         }
@@ -1694,7 +1750,8 @@ impl Git {
     ///
     /// A branch whose history is damaged is left out by name, the others
     /// listed all the same; the list is said partial where one cannot even
-    /// be named.
+    /// be named, or where what they are measured from is damaged in part
+    /// (one listed may be on origin already).
     pub fn list_checkpoint_candidates(&self, folder: &Path, own: &Path) -> Result<CheckpointCandidates, String> {
         struct Found {
             branch: String,
@@ -1719,7 +1776,8 @@ impl Git {
         listed.partial = !whole && trees.is_empty();
         let mut found: Vec<Found> = Vec::new();
         let mut names: HashSet<String> = HashSet::new();
-        let mut tips: BTreeSet<String> = BTreeSet::new();
+        // Each with a branch it is the tip of.
+        let mut tips: BTreeMap<String, String> = BTreeMap::new();
         // Its commits' dates are read below, one that is damaged apart: here
         // one missing would fail them all.
         let refs = self.git_ok(&root, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"])?;
@@ -1736,7 +1794,7 @@ impl Git {
             if !whole && checked_out.is_none() {
                 continue;
             }
-            tips.insert(commit.to_owned());
+            tips.entry(commit.to_owned()).or_insert_with(|| name.to_owned());
             // A name Pill never hands to Git is one no export takes.
             if check_git_ref_name(name).is_err() {
                 listed.partial = true;
@@ -1748,7 +1806,8 @@ impl Git {
         let mut cuts: Vec<String> = self.shallow_roots(&root)?.into_iter().take(SHALLOW_LINES_MOST).collect();
         // With no origin each is measured from its base below: only looked
         // at here, its history not walked.
-        let walked = if has_origin { self.not_reached(&root, &tips, &cuts, &["--remotes=origin"])? } else { self.not_reached(&root, &tips, &[], &["--no-walk"])? };
+        let walked = if has_origin { self.not_reached(&root, &tips, &cuts, Known::Origin)? } else { self.not_reached(&root, &tips, &[], Known::Itself)? };
+        listed.partial |= walked.unsure;
         found.retain_mut(|f| {
             if walked.damaged.contains(&f.commit) {
                 listed.leave_out(&f.branch);
@@ -1761,13 +1820,19 @@ impl Git {
         let loose: BTreeMap<String, &Worktree> = trees.iter().rev().filter(|tree| tree.branch.is_none()).map(|tree| (tree.head.clone(), tree)).collect();
         if !loose.is_empty() {
             if whole {
-                cuts.extend(tips.into_iter().filter(|tip| !walked.damaged.contains(tip)));
+                cuts.extend(tips.into_keys().filter(|tip| !walked.damaged.contains(tip)));
             }
-            let known: &[&str] = if has_origin { &["--remotes=origin"] } else { &[] };
-            let walked = self.not_reached(&root, &loose.keys().cloned().collect(), &cuts, known)?;
+            let mut named: BTreeMap<String, String> = BTreeMap::new();
+            for commit in loose.keys() {
+                let name = detached_name(commit, &names);
+                check_git_ref_name(&name)?;
+                names.insert(name.clone());
+                named.insert(commit.clone(), name);
+            }
+            let walked = self.not_reached(&root, &named, &cuts, if has_origin { Known::Origin } else { Known::Nothing })?;
+            listed.partial |= walked.unsure;
             for (commit, tree) in loose {
-                let short = format!("detached-{}", &commit[..12]);
-                let branch = if names.contains(&short) { format!("detached-{commit}") } else { short };
+                let Some(branch) = named.remove(&commit) else { continue };
                 if walked.damaged.contains(&commit) {
                     listed.leave_out(&branch);
                 } else if let Some(at) = walked.past.get(&commit) {
@@ -1793,59 +1858,154 @@ impl Git {
         Ok(listed)
     }
 
-    /// Of `tips`, those reached neither from `known` (`rev-list`'s own
-    /// `--remotes=…`) nor from `cuts`, and those whose history cannot be
-    /// read (a commit missing or corrupt), told apart so that one never
-    /// hides the others. Refused when what they are measured from is what
-    /// cannot be read.
-    fn not_reached(&self, root: &Path, tips: &BTreeSet<String>, cuts: &[String], known: &[&str]) -> Result<Walked, String> {
+    /// Of `tips` (each with a name to measure it by), those reached neither
+    /// from `known` nor from `cuts`, and those whose history cannot be read
+    /// (a commit missing or corrupt), told apart so that one never hides
+    /// the others. What they are measured from damaged below its own tips
+    /// is found apart too ([`Git::measure_apart`]); refused when one of
+    /// those tips itself cannot be read.
+    fn not_reached(&self, root: &Path, tips: &BTreeMap<String, String>, cuts: &[String], known: Known) -> Result<Walked, String> {
         let mut walked = Walked::default();
         if tips.is_empty() {
             return Ok(walked);
         }
         // A tip not held is passed over by the walk itself, as if reached.
-        let lines: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
+        let lines: String = tips.keys().map(|tip| format!("{tip}\n")).collect();
         let ran = self.run(Some(root), &os(&["cat-file", "--batch-check=%(objectname) %(objecttype)"]), Input::Bytes(lines.into_bytes()), Output::Capture, &[], false)?;
         if !ran.ok {
             return Err(format!("git cat-file failed: {}", said(&ran.stderr)));
         }
         let held: HashSet<String> = ran.text().lines().filter_map(|line| line.strip_suffix(" commit")).map(str::to_owned).collect();
-        let (whole, gone): (Vec<&String>, Vec<&String>) = tips.iter().partition(|tip| held.contains(*tip));
+        let (whole, gone): (Vec<&String>, Vec<&String>) = tips.keys().partition(|tip| held.contains(*tip));
         walked.damaged.extend(gone.into_iter().cloned());
         let excluded: String = cuts.iter().map(|cut| format!("^{cut}\n")).collect();
         // A cut or a ref whose commit is not held is passed over.
         let mut args = vec!["rev-list", "--timestamp", "--ignore-missing", "--stdin", "--not"];
-        args.extend_from_slice(known);
+        args.extend_from_slice(known.args());
         let walk = |some: &[&String]| {
             let input = some.iter().map(|tip| format!("{tip}\n")).collect::<String>() + &excluded;
             self.run(Some(root), &os(&args), Input::Bytes(input.into_bytes()), Output::Capture, &[], false)
         };
         // All at once; when that fails, by halves down to those it fails for.
         let mut shared_read = false;
+        let mut suspects: Vec<&String> = Vec::new();
         let mut left: Vec<&[&String]> = vec![whole.as_slice()];
         while let Some(some) = left.pop().filter(|some| !some.is_empty()) {
             let ran = walk(some)?;
             if ran.ok {
-                walked.past.extend(ran.text().lines().filter_map(|line| line.split_once(' ')).filter(|(_, sha)| tips.contains(*sha)).map(|(at, sha)| (sha.to_owned(), at.parse().unwrap_or(0))));
+                walked.past.extend(ran.text().lines().filter_map(|line| line.split_once(' ')).filter(|(_, sha)| tips.contains_key(*sha)).map(|(at, sha)| (sha.to_owned(), at.parse().unwrap_or(0))));
                 continue;
             }
-            if !std::mem::replace(&mut shared_read, true) {
-                let shared = walk(&[])?;
+            if !std::mem::replace(&mut shared_read, true) && !walk(&[])?.ok {
+                // It would fail for each of them.
+                let mut args = vec!["rev-list", "--no-walk", "--ignore-missing", "--stdin"];
+                args.extend_from_slice(known.args());
+                let input: String = cuts.iter().map(|cut| format!("{cut}\n")).collect();
+                let shared = self.run(Some(root), &os(&args), Input::Bytes(input.into_bytes()), Output::Capture, &[], false)?;
                 if !shared.ok {
                     return Err(format!("git rev-list failed: {}", said(&shared.stderr)));
                 }
+                suspects.extend(some.iter().chain(left.drain(..).flatten()).copied());
+                break;
             }
             match some {
-                [one] => {
-                    walked.damaged.insert((*one).clone());
-                }
+                [one] => suspects.push(one),
                 _ => {
                     let (first, second) = some.split_at(some.len() / 2);
                     left.extend([second, first]);
                 }
             }
         }
+        if known == Known::Itself {
+            walked.damaged.extend(suspects.into_iter().cloned());
+        } else if !suspects.is_empty() {
+            self.measure_apart(root, tips, &suspects, cuts, known, &mut walked)?;
+        }
         Ok(walked)
+    }
+
+    /// Tells the `suspects` of [`Git::not_reached`], whose walk failed,
+    /// whose own history past their base ([`Git::base_of`]) reads from
+    /// those damaged: the first are measured from each cut and origin ref
+    /// whose history reads, and said unsure where one does not.
+    fn measure_apart(&self, root: &Path, tips: &BTreeMap<String, String>, suspects: &[&String], cuts: &[String], known: Known, walked: &mut Walked) -> Result<(), String> {
+        let mut from: BTreeSet<String> = cuts.iter().cloned().collect();
+        if known == Known::Origin {
+            from.extend(self.git_ok(root, &["for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"])?.text().lines().filter(|sha| check_commit_sha(sha).is_ok()).map(str::to_owned));
+        }
+        // One that is itself what they are measured from is reached, however
+        // damaged below; so is one origin's own history comes to before it
+        // meets the damage: git names each commit on its way down, with its
+        // parents, and dies only then.
+        let mut reached: HashSet<String> = suspects.iter().filter(|tip| from.contains(**tip)).map(|tip| (*tip).clone()).collect();
+        if known == Known::Origin {
+            let ran = self.git(root, &["rev-list", "--parents", "--ignore-missing", "-n", ORIGIN_COMMITS_LOOKED_MOST, "--remotes=origin"])?;
+            reached.extend(ran.text().split_whitespace().filter(|sha| tips.contains_key(*sha)).map(str::to_owned));
+        }
+        let suspects: Vec<&String> = suspects.iter().copied().filter(|tip| !reached.contains(*tip)).collect();
+        let mut from: Vec<String> = from.into_iter().collect();
+        let mut splits = 0;
+        for tip in suspects {
+            // The time of `tip` when it is past `base` and `group`, none
+            // when reached; no answer when one of them cannot be read.
+            let past = |base: Option<&String>, group: &[String]| -> Result<Option<Option<i64>>, String> {
+                let input: String = std::iter::once(format!("{tip}\n")).chain(base.into_iter().chain(group).map(|sha| format!("^{sha}\n"))).collect();
+                let ran = self.run(Some(root), &os(&["rev-list", "--timestamp", "--ignore-missing", "--stdin"]), Input::Bytes(input.into_bytes()), Output::Capture, &[], false)?;
+                Ok(ran.ok.then(|| ran.text().lines().filter_map(|line| line.split_once(' ')).find(|(_, sha)| sha == tip).map(|(at, _)| at.parse().unwrap_or(0))))
+            };
+            let (base, at) = match self.base_of(root, &tips[tip], tip, None) {
+                Ok((base, _)) => {
+                    let range = self.git(root, &["rev-list", "--timestamp", &format!("{base}..{tip}")])?;
+                    let at = range.text().lines().filter_map(|line| line.split_once(' ')).find(|(_, sha)| sha == tip).map(|(at, _)| at.parse().unwrap_or(0));
+                    match at.filter(|_| range.ok) {
+                        Some(at) => (Some(base), Some(at)),
+                        None => {
+                            walked.damaged.insert(tip.clone());
+                            continue;
+                        }
+                    }
+                }
+                // It is an ancestor of that base, one of origin's own.
+                Err(why) if why.contains("has no commits past its base (origin/") => continue,
+                // It reads down to that base, which reaches it.
+                Err(why) if why.contains("has no commits past its base") => (None, None),
+                Err(_) => {
+                    walked.damaged.insert(tip.clone());
+                    continue;
+                }
+            };
+            let mut reached = false;
+            let mut unread: HashSet<String> = HashSet::new();
+            let mut groups: Vec<&[String]> = vec![from.as_slice()];
+            while let Some(group) = groups.pop().filter(|_| !reached) {
+                match past(base.as_ref(), group)? {
+                    Some(at) => reached = at.is_none(),
+                    None => {
+                        walked.unsure = true;
+                        if let [one] = group {
+                            unread.insert(one.clone());
+                        } else if splits < ISOLATE_SPLITS_MOST && !group.is_empty() {
+                            splits += 1;
+                            let (first, second) = group.split_at(group.len() / 2);
+                            groups.extend([second, first]);
+                        }
+                    }
+                }
+            }
+            if !reached {
+                match at {
+                    Some(at) => {
+                        walked.past.insert(tip.clone(), at);
+                    }
+                    None => {
+                        walked.damaged.insert(tip.clone());
+                    }
+                }
+            }
+            // Never asked of the next.
+            from.retain(|sha| !unread.contains(sha));
+        }
+        Ok(())
     }
 
     /// Whether the working tree at `path` has changes not committed, by
@@ -2086,9 +2246,9 @@ impl Git {
                 Some(short) => {
                     // The short name is a branch, never an option.
                     check_git_ref_name(short)?;
-                    self.git(root, &["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", short, "--"])?
+                    self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", short, "--"])?
                 }
-                None => self.git(root, &["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", req.expected_commit, "--"])?,
+                None => self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--detach", req.expected_commit, "--"])?,
             };
             if !ran.ok {
                 return Err(format!("the handoff was fetched onto `{}` but could not be checked out: {}", req.target_ref, said(&ran.stderr)));
@@ -2103,7 +2263,7 @@ impl Git {
     /// names): no hook run, and no submodule
     /// fetched (one that fails after the ref moved would fail the fetch).
     fn fetch_bundle(&self, root: &Path, bundle: &str, refspec: &str) -> Result<Ran, String> {
-        self.git(root, &["-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--quiet", bundle, refspec])
+        self.git(root, &["-c", NO_HOOKS, "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--quiet", bundle, refspec])
     }
 
     /// After a fetch into a repository that may be shallow failed
@@ -2503,7 +2663,7 @@ impl Git {
         let mut full: Vec<OsString> = Vec::new();
         full.push("--git-dir".into());
         full.push(cache.as_os_str().to_owned());
-        for setting in ["credential.helper=", "http.followRedirects=false", "protocol.allow=never", "protocol.https.allow=always", "core.hooksPath=/dev/null", "core.askPass="] {
+        for setting in ["credential.helper=", "http.followRedirects=false", "protocol.allow=never", "protocol.https.allow=always", NO_HOOKS, "core.askPass="] {
             full.push("-c".into());
             full.push(setting.into());
         }
@@ -2785,7 +2945,7 @@ impl Git {
     /// [`Git::hub_git`], its standard input `input`.
     fn hub_git_with(&self, cache: &Path, args: &[&str], input: Input<'_>) -> Result<Ran, String> {
         let mut full: Vec<OsString> = Vec::new();
-        for setting in ["credential.helper=", "core.hooksPath=/dev/null", "protocol.allow=never", "protocol.file.allow=always"] {
+        for setting in ["credential.helper=", NO_HOOKS, "protocol.allow=never", "protocol.file.allow=always"] {
             full.push("-c".into());
             full.push(setting.into());
         }
@@ -5042,7 +5202,7 @@ mod tests {
             assert_eq!(git.repo_info(root).unwrap().root, *root);
             let out = scratch.0.join("bundle");
             let base = sh(&hostile.root, &["-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "rev-parse", "other~1"]);
-            let info = git.export(&ExportRequest { folder: root, branch: Some("other"), commit: None, base: Some(&base), max_bytes: 1 << 20, out: &out }).unwrap();
+            let info = git.export(&ExportRequest { folder: root, branch: Some("other"), commit: None, base: Some(&base), max_bytes: 1 << 20, skip_dirty: false, out: &out }).unwrap();
             assert_eq!(info.commit, hostile.commit);
             assert_eq!(hostile.ran(), Default::default(), "own hooks: {own_hooks}");
         }
@@ -5060,6 +5220,44 @@ mod tests {
                 let given = said.lines().find_map(|line| line.strip_prefix(var)?.strip_prefix('='));
                 assert_eq!(given, value, "{var}, isolated: {isolated}");
             }
+        }
+    }
+
+    /// Nor by a checkpoint's list, its walks around a damaged history among
+    /// them, or the bundle of a commit no branch has.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_a_hostile_repositorys_config_names_is_run_for_a_checkpoint_of_a_damaged_one() {
+        use pill_git_confine::testing::{git as plain, good, Hostile};
+        for own_hooks in [false, true] {
+            let dir = std::env::temp_dir().join(unique_name("pill-gho-hostile-"));
+            private_dir(&dir).unwrap();
+            let scratch = Scratch(dir);
+            let hostile = Hostile::make(&scratch.0, own_hooks);
+            let (root, base) = (&hostile.root, &hostile.commit);
+            let made = |parent: &str, message: &str| good(root, &["commit-tree", &format!("{base}^{{tree}}"), "-p", parent, "-m", message]).trim().to_owned();
+            let below = made(base, "below");
+            let merged = made(&below, "merged");
+            let (pushed, mine) = (made(&merged, "pushed"), made(base, "mine"));
+            for (name, at) in [("refs/remotes/origin/main", base), ("refs/remotes/origin/pushed", &pushed), ("refs/heads/merged", &merged), ("refs/heads/other", &mine)] {
+                good(root, &["update-ref", name, at]);
+            }
+            assert!(hostile.ran().contains("hook"), "plain git runs its hook");
+            let object = root.join(".git/objects").join(&below[..2]).join(&below[2..]);
+            std::fs::remove_file(&object).unwrap();
+            std::fs::write(&object, "junk").unwrap();
+            assert!(!plain(root, &["rev-list", "other", "--not", "--remotes=origin"]).status.success(), "measuring it meets the damage");
+            hostile.forget();
+
+            let git = Git::new("git");
+            let found = git.list_checkpoint_candidates(root, &scratch.0).unwrap();
+            assert_eq!(found.branches.iter().map(|b| (b.branch.as_str(), &b.commit, &b.base_commit)).collect::<Vec<_>>(), vec![("other", &mine, base)], "{found:?}");
+            assert!(found.omitted.is_empty() && found.partial, "{found:?}");
+            assert_eq!(hostile.ran(), Default::default(), "the list, own hooks: {own_hooks}");
+            let out = scratch.0.join("bundle");
+            let info = git.export(&ExportRequest { folder: root, branch: Some("detached-mine"), commit: Some(&mine), base: Some(base), max_bytes: 1 << 20, skip_dirty: true, out: &out }).unwrap();
+            assert_eq!(info.commit, mine);
+            assert_eq!(hostile.ran(), Default::default(), "the bundle, own hooks: {own_hooks}");
         }
     }
 
@@ -5084,7 +5282,7 @@ mod tests {
         sh(&own, &["bundle", "create", "-q", out.to_str().unwrap(), "stolen", &format!("^{base}")]);
         for commit in [None, Some(head.as_str())] {
             let _ = std::fs::remove_file(&out);
-            let made = Git::new("git").export(&ExportRequest { folder: &own, branch: Some("stolen"), commit, base: Some(&base), max_bytes: 1 << 20, out: &out });
+            let made = Git::new("git").export(&ExportRequest { folder: &own, branch: Some("stolen"), commit, base: Some(&base), max_bytes: 1 << 20, skip_dirty: false, out: &out });
             assert!(made.as_ref().is_err_and(|why| why.contains("git bundle create failed") && why.contains(&secret)), "{commit:?}: {made:?}");
             assert!(!out.exists(), "{commit:?}");
         }

@@ -360,7 +360,7 @@ impl GitApp {
             }
             GitAct::Publish => {
                 let path = self.root.join(format!("bundle-{}", self.bundles.len() + 1));
-                match self.git.export(&ExportRequest { folder: &self.publisher, branch: Some(BRANCH), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, out: &path }) {
+                match self.git.export(&ExportRequest { folder: &self.publisher, branch: Some(BRANCH), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &path }) {
                     Ok(info) => {
                         reply.ok = true;
                         reply.commit = self.name(Some(info.commit.clone()));

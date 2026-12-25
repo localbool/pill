@@ -226,6 +226,7 @@ impl Store {
                  workspace TEXT NOT NULL DEFAULT '',
                  member_stopped INTEGER NOT NULL DEFAULT 0
              );
+             CREATE INDEX IF NOT EXISTS idx_thread_sandboxes_link_id ON thread_sandboxes (link_id);
              CREATE TABLE IF NOT EXISTS link_helpers (
                  thread_id TEXT PRIMARY KEY,
                  link_id TEXT NOT NULL
@@ -294,6 +295,12 @@ impl Store {
             .optional()
             .map(Option::flatten)
             .map_err(|err| format!("sandbox_threads.db: {err}"))
+    }
+
+    /// The binding whose sandbox is reached over the link `link`.
+    pub fn by_link(&self, link: &NodeId) -> Option<Binding> {
+        let conn = self.conn();
+        conn.query_row(&format!("SELECT {} FROM thread_sandboxes WHERE link_id = ?1 LIMIT 1", Self::COLUMNS), [link.as_str()], Self::row).optional().ok().flatten().flatten()
     }
 
     /// The provider whose sandbox the link `link` is, by that column alone:
@@ -776,6 +783,9 @@ struct CheckpointSlot {
     /// Folder, branch and commit of each bundle found past the most a
     /// checkpoint keeps.
     too_large: HashSet<(String, String, String)>,
+    /// Each folder whose branches could not be listed and whose branch
+    /// checked out, kept alone in their place, was past that most.
+    fallback_too_large: HashSet<String>,
 }
 
 impl CheckpointSlot {
@@ -786,6 +796,7 @@ impl CheckpointSlot {
             self.wanted = false;
             self.tried_at = None;
             self.too_large.clear();
+            self.fallback_too_large.clear();
         }
     }
 
@@ -814,14 +825,72 @@ impl Drop for Refresh<'_> {
 }
 
 /// How one pass over a sandbox's repositories runs.
+#[derive(Clone, Copy)]
 struct CheckpointRun<'a> {
     note: &'a str,
     /// When it stops, however far it got.
     deadline: tokio::time::Instant,
-    /// The longest any one ask of the sandbox waits.
+    /// The longest any one ask of the sandbox waits
+    /// ([`CheckpointRun::step`]).
     step_wait: Duration,
     /// In the background, no lock of the thread's held.
     refresh: bool,
+    /// A second look at a folder its first one ran out of time for.
+    again: bool,
+}
+
+/// What one look at a folder had no answer to in time, and how long it
+/// waited for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CutShort {
+    /// The list of its branches.
+    List(Duration),
+    /// A bundle; no time at all when some was never asked for.
+    Bundle(Duration),
+}
+
+impl CheckpointRun<'_> {
+    fn left(&self) -> Duration {
+        self.deadline.saturating_duration_since(tokio::time::Instant::now())
+    }
+
+    /// This pass over one of the `folders` left to look at: until its even
+    /// share of what time is left, so one that hangs never takes that of
+    /// those after it. What one leaves unused is the next ones'.
+    fn share(&self, folders: usize) -> Self {
+        let share = self.left() / u32::try_from(folders.max(1)).unwrap_or(u32::MAX);
+        CheckpointRun { deadline: tokio::time::Instant::now() + share, ..*self }
+    }
+
+    /// How long the list of a folder's branches is waited for: half of what
+    /// time is left at most, so some is left to keep them. A second look,
+    /// its branch checked out tried already, gives it what a node may take
+    /// at least.
+    fn list_wait(&self) -> Duration {
+        let half = self.left() / 2;
+        self.step_wait.min(if self.again { half.max(self.left().min(CHECKPOINT_LIST_LEAST)) } else { half })
+    }
+
+    /// Whether a second look would wait notably longer for what was `cut`
+    /// short. For about as long again it would only be cut short again, and
+    /// a sandbox that hangs would hold its sleep up for nothing.
+    fn is_worth(&self, cut: CutShort) -> bool {
+        let (now, before) = match cut {
+            CutShort::List(before) => (self.list_wait(), before),
+            CutShort::Bundle(before) => (self.left(), before),
+        };
+        !now.is_zero() && now >= before + before / 4
+    }
+
+    /// The longest one ask waits: as long as is left when a sleep has
+    /// nothing `more` to ask after it.
+    fn step(&self, more: bool) -> Duration {
+        if self.refresh || more {
+            self.step_wait
+        } else {
+            self.left()
+        }
+    }
 }
 
 fn millis(wait: Duration) -> Millis {
@@ -2128,7 +2197,7 @@ impl SandboxLinks {
     /// helpers, as the runner reads it (`Runner::is_link_helper`).
     fn binding_for(&self, thread: &ThreadId) -> Option<Binding> {
         self.binding(thread).or_else(|| {
-            let of_link = |link: NodeId| self.store.all().into_iter().find(|b| b.link == link);
+            let of_link = |link: NodeId| self.store.by_link(&link);
             match self.transcripts.view(thread).and_then(|v| v.runner()) {
                 // What runs it now: a sandbox's link, that sandbox; a
                 // machine, none.
@@ -2269,7 +2338,7 @@ impl SandboxLinks {
             return;
         };
         self.note_checkpoint_attempt(b);
-        self.checkpoint_now(&files, b, &CheckpointRun { note, deadline, step_wait: CHECKPOINT_STEP_BUDGET, refresh: false }).await;
+        self.checkpoint_now(&files, b, &CheckpointRun { note, deadline, step_wait: CHECKPOINT_STEP_BUDGET, refresh: false, again: false }).await;
     }
 
     /// Refreshes the checkpoints of the sandbox `thread` runs in (its own,
@@ -2316,7 +2385,7 @@ impl SandboxLinks {
             // while this waited.
             let Some(b) = self.binding(&b.thread).filter(|now| now.sandbox_id == b.sandbox_id && refreshable(now)) else { return };
             let deadline = tokio::time::Instant::now() + CHECKPOINT_REFRESH_BUDGET;
-            self.checkpoint_now(&files, &b, &CheckpointRun { note, deadline, step_wait: CHECKPOINT_REFRESH_STEP, refresh: true }).await;
+            self.checkpoint_now(&files, &b, &CheckpointRun { note, deadline, step_wait: CHECKPOINT_REFRESH_STEP, refresh: true, again: false }).await;
         };
         tokio::select! {
             biased;
@@ -2386,7 +2455,9 @@ impl SandboxLinks {
     }
 
     /// One pass over `b`'s repositories ([`SandboxLinks::checkpoint_before_sleep`]),
-    /// the thread's pass held. Stops at its deadline, what it kept until
+    /// the thread's pass held. Each gets its share of the time in turn; what
+    /// is left once all had theirs goes to those cut short, where it is
+    /// worth asking them again. Stops at its deadline, what it kept until
     /// then kept.
     async fn checkpoint_now(&self, files: &Arc<crate::files::Files>, b: &Binding, run: &CheckpointRun<'_>) {
         let now = self.clock.now();
@@ -2401,33 +2472,51 @@ impl SandboxLinks {
                 return;
             }
         };
-        let every_branch = files.takes_git_checkpoint_branches(&b.link);
-        for folder in &plan.folders {
-            if tokio::time::Instant::now() >= run.deadline {
+        let mut again: Vec<(&Option<String>, CutShort)> = Vec::new();
+        for (n, folder) in plan.folders.iter().enumerate() {
+            if run.left().is_zero() {
                 eprintln!("pill-hub: thread {}'s sandbox {}: its checkpoint ran out of time before every repository was looked at", b.thread, b.sandbox_id);
-                break;
+                return;
             }
-            let at = || crate::git_handoff::Checkpoint {
-                store: store.clone(),
-                project: &plan.project,
-                thread: &b.thread,
-                folder: folder.as_deref(),
-                item: plan.item.as_deref(),
-                note: run.note,
-                max_bytes: crate::git_handoff::CHECKPOINT_BUNDLE_MOST,
-                deadline: run.deadline,
-                step_wait: run.step_wait,
-                now,
-                id: format!("gho_{}", self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(now)),
-            };
-            let key = folder.clone().unwrap_or_default();
-            if every_branch {
-                self.checkpoint_every_branch(files, b, run, &store, &key, &at).await;
-            } else {
-                let outcome = crate::git_handoff::checkpoint_folder(files, &b.link, &at()).await;
-                self.settle_checkpoint(b, run, &store, &key, None, outcome, now);
+            if let Some(cut) = self.checkpoint_folder_of(files, b, &run.share(plan.folders.len() - n), &store, &plan, folder.as_deref(), now).await {
+                again.push((folder, cut));
             }
         }
+        let run = CheckpointRun { again: true, ..*run };
+        for (n, (folder, cut)) in again.iter().enumerate() {
+            let share = run.share(again.len() - n);
+            if share.is_worth(*cut) {
+                self.checkpoint_folder_of(files, b, &share, &store, &plan, folder.as_deref(), now).await;
+            }
+        }
+    }
+
+    /// One look at one of `plan`'s folders: what it had no answer to in time,
+    /// if anything.
+    #[allow(clippy::too_many_arguments)]
+    async fn checkpoint_folder_of(&self, files: &Arc<crate::files::Files>, b: &Binding, run: &CheckpointRun<'_>, store: &Arc<crate::git_handoff::Store>, plan: &CheckpointPlan, folder: Option<&str>, now: Millis) -> Option<CutShort> {
+        let at = || crate::git_handoff::Checkpoint {
+            store: store.clone(),
+            project: &plan.project,
+            thread: &b.thread,
+            folder,
+            item: plan.item.as_deref(),
+            note: run.note,
+            max_bytes: crate::git_handoff::CHECKPOINT_BUNDLE_MOST,
+            deadline: run.deadline,
+            step_wait: run.step(false),
+            now,
+            id: format!("gho_{}", self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(now)),
+        };
+        let key = folder.unwrap_or_default();
+        if files.takes_git_checkpoint_branches(&b.link) {
+            return self.checkpoint_every_branch(files, b, run, store, key, &at).await;
+        }
+        let asked = tokio::time::Instant::now();
+        let outcome = crate::git_handoff::checkpoint_folder(files, &b.link, &at()).await;
+        let cut = out_of_time(&outcome).then(|| CutShort::Bundle(asked.elapsed()));
+        self.settle_checkpoint(b, run, store, key, None, outcome, now);
+        cut
     }
 
     /// One repository's branches and detached worktrees with commits origin
@@ -2439,39 +2528,78 @@ impl SandboxLinks {
     ///
     /// With no list (it failed, or ran out of time) the branch checked out
     /// is kept alone, as of a machine that lists none, and nothing let go.
-    async fn checkpoint_every_branch<'a>(&self, files: &Arc<crate::files::Files>, b: &Binding, run: &CheckpointRun<'_>, store: &crate::git_handoff::Store, key: &str, at: &(dyn Fn() -> crate::git_handoff::Checkpoint<'a> + Send + Sync)) {
-        // Half of what time is left at most, so some is left to keep them.
-        let half = run.deadline.saturating_duration_since(tokio::time::Instant::now()) / 2;
-        let first = crate::git_handoff::Checkpoint { step_wait: run.step_wait.min(half), ..at() };
+    ///
+    /// What it had no answer to in time, if anything.
+    async fn checkpoint_every_branch<'a>(&self, files: &Arc<crate::files::Files>, b: &Binding, run: &CheckpointRun<'_>, store: &crate::git_handoff::Store, key: &str, at: &(dyn Fn() -> crate::git_handoff::Checkpoint<'a> + Send + Sync)) -> Option<CutShort> {
+        let first = crate::git_handoff::Checkpoint { step_wait: run.list_wait(), ..at() };
         let now = first.now;
         let listed = match crate::git_handoff::checkpoint_branches(files, &b.link, &first).await {
-            Ok(Some(listed)) => listed,
-            Ok(None) => return,
+            Ok(listed) => {
+                self.note_fallback_too_large(&b.thread, key, false);
+                listed?
+            }
             Err(why) => {
+                let unlisted = crate::git_handoff::checkpoint_out_of_time(&why).then_some(CutShort::List(first.step_wait));
+                // Refused for its size already: bundled again by a sleep
+                // alone, and once, as a listed branch is.
+                if (run.refresh || run.again) && self.is_fallback_too_large(&b.thread, key) {
+                    return unlisted;
+                }
                 eprintln!("pill-hub: warning: thread {}'s sandbox {}: its branches could not be listed ({}), so the one checked out alone is kept: {why}", b.thread, b.sandbox_id, run.note);
+                let asked = tokio::time::Instant::now();
                 let outcome = crate::git_handoff::checkpoint_folder(files, &b.link, &at()).await;
+                let cut = unlisted.or_else(|| out_of_time(&outcome).then(|| CutShort::Bundle(asked.elapsed())));
+                match &outcome {
+                    // Whatever it was before, it fits now, or has nothing.
+                    crate::git_handoff::CheckpointOutcome::Saved { .. } | crate::git_handoff::CheckpointOutcome::Clean { .. } => self.note_fallback_too_large(&b.thread, key, false),
+                    refused if too_large(refused) => self.note_fallback_too_large(&b.thread, key, true),
+                    _ => {}
+                }
                 if !matches!(outcome, crate::git_handoff::CheckpointOutcome::Clean { .. }) {
                     self.settle_checkpoint(b, run, store, key, None, outcome, now);
                 }
-                return;
+                return cut;
             }
         };
         self.forget_too_large(&b.thread, key, &listed.branches);
+        // Those kept already ask nothing of the sandbox.
+        let kept: Vec<bool> = listed.branches.iter().map(|branch| crate::git_handoff::checkpoint_kept(&first, &listed.repo, branch).is_ok_and(|kept| kept.is_some())).collect();
         let mut all_kept = true;
-        for branch in &listed.branches {
+        let mut cut: Option<Duration> = None;
+        for (n, branch) in listed.branches.iter().enumerate() {
             // Refused for its size already: bundled again by a sleep alone,
-            // never at every refresh.
-            if run.refresh && self.is_too_large(&b.thread, key, branch) {
+            // and once, never at every refresh.
+            if (run.refresh || run.again) && self.is_too_large(&b.thread, key, branch) {
                 all_kept = false;
                 continue;
             }
-            if tokio::time::Instant::now() >= run.deadline {
+            if run.left().is_zero() {
                 eprintln!("pill-hub: thread {}'s sandbox {}: its checkpoint ran out of time before every branch was kept", b.thread, b.sandbox_id);
-                return;
+                return Some(CutShort::Bundle(Duration::ZERO));
             }
-            let outcome = crate::git_handoff::checkpoint_branch(files, &b.link, &at(), &listed.repo, branch).await;
-            if matches!(&outcome, crate::git_handoff::CheckpointOutcome::Skipped(why) if crate::git_handoff::checkpoint_too_large(why)) {
-                self.note_too_large(&b.thread, key, branch);
+            // No more is asked for than the thread has room for; refused
+            // for that, the branch itself is not too large.
+            let room = if kept[n] { u64::MAX } else { self.checkpoint_room(b, store, key, &branch.branch) };
+            let most = room.min(crate::git_handoff::CHECKPOINT_BUNDLE_MOST);
+            let asked = tokio::time::Instant::now();
+            let outcome = if most == 0 {
+                crate::git_handoff::CheckpointOutcome::Skipped(no_room())
+            } else {
+                let more = kept[n + 1..].contains(&false);
+                let at = crate::git_handoff::Checkpoint { step_wait: run.step(more), max_bytes: most, ..at() };
+                crate::git_handoff::checkpoint_branch(files, &b.link, &at, &listed.repo, branch).await
+            };
+            let outcome = match outcome {
+                refused if !too_large(&refused) => refused,
+                _ if most < crate::git_handoff::CHECKPOINT_BUNDLE_MOST => crate::git_handoff::CheckpointOutcome::Skipped(no_room()),
+                refused => {
+                    self.note_too_large(&b.thread, key, branch);
+                    refused
+                }
+            };
+            if out_of_time(&outcome) {
+                let waited = asked.elapsed();
+                cut = Some(cut.map_or(waited, |before| before.min(waited)));
             }
             all_kept &= self.settle_checkpoint(b, run, store, key, Some(&branch.branch), outcome, now);
         }
@@ -2483,6 +2611,7 @@ impl SandboxLinks {
             let dropped = self.store.delete_checkpoints_but(&b.thread, &b.sandbox_id, key, &standing);
             self.prune_checkpoints(store, dropped);
         }
+        cut.map(CutShort::Bundle)
     }
 
     /// Notes what became of a checkpoint of `branch` (none: the one checked
@@ -2491,11 +2620,18 @@ impl SandboxLinks {
     #[allow(clippy::too_many_arguments)]
     fn settle_checkpoint(&self, b: &Binding, run: &CheckpointRun<'_>, store: &crate::git_handoff::Store, key: &str, branch: Option<&str>, outcome: crate::git_handoff::CheckpointOutcome, now: Millis) -> bool {
         match outcome {
-            crate::git_handoff::CheckpointOutcome::Saved { handoff, .. } => {
+            crate::git_handoff::CheckpointOutcome::Saved { handoff, reused } => {
                 let handoff = *handoff;
                 // A refresh holds no lock of the thread's: its sandbox may
                 // have been let go, and its checkpoints with it, meanwhile.
                 if run.refresh && !self.still_its_sandbox(b, run) {
+                    self.prune_checkpoints(store, vec![(handoff.project, handoff.id)]);
+                    return false;
+                }
+                // Past what the thread may keep, the new one goes: never
+                // one it has already.
+                if !reused && handoff.auto && handoff.bundle_bytes > self.checkpoint_room(b, store, key, &handoff.branch) {
+                    eprintln!("pill-hub: warning: thread {}'s sandbox {}: branch {} was not checkpointed ({}): {}", b.thread, b.sandbox_id, plain(&handoff.branch, 100), run.note, no_room());
                     self.prune_checkpoints(store, vec![(handoff.project, handoff.id)]);
                     return false;
                 }
@@ -2549,6 +2685,37 @@ impl SandboxLinks {
         self.binding(&b.thread).is_some_and(|now| now.sandbox_id == b.sandbox_id && (!run.refresh || now.state == BindingState::Running))
     }
 
+    /// The bytes a new checkpoint of `branch` of one folder may take: what
+    /// the thread's others leave of [`CHECKPOINT_THREAD_BYTES_MOST`], the
+    /// one it replaces and what the thread published not counted. All of it
+    /// when they cannot be counted: a backup is never lost for that.
+    fn checkpoint_room(&self, b: &Binding, store: &crate::git_handoff::Store, folder: &str, branch: &str) -> u64 {
+        let others = self.checkpoints_of(&b.thread).into_iter().filter(|cp| !(cp.sandbox_id == b.sandbox_id && cp.folder == folder && cp.branch == branch)).map(|cp| cp.handoff_id).collect();
+        match store.auto_bytes_of(&others) {
+            Ok(bytes) => CHECKPOINT_THREAD_BYTES_MOST.saturating_sub(bytes),
+            Err(why) => {
+                eprintln!("pill-hub: thread {}'s sandbox checkpoints could not be counted: {why}", b.thread);
+                CHECKPOINT_THREAD_BYTES_MOST
+            }
+        }
+    }
+
+    /// Whether the branch checked out in `folder`, kept alone for want of a
+    /// list, was past the most a checkpoint keeps.
+    fn note_fallback_too_large(&self, thread: &ThreadId, folder: &str, too_large: bool) {
+        if let Some(slot) = self.checkpointing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(thread) {
+            if too_large {
+                slot.fallback_too_large.insert(folder.to_owned());
+            } else {
+                slot.fallback_too_large.remove(folder);
+            }
+        }
+    }
+
+    fn is_fallback_too_large(&self, thread: &ThreadId, folder: &str) -> bool {
+        self.checkpointing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).is_some_and(|slot| slot.fallback_too_large.contains(folder))
+    }
+
     /// A branch's bundle was past the most a checkpoint keeps.
     fn note_too_large(&self, thread: &ThreadId, folder: &str, branch: &pill_proto::wire::GitCheckpointBranch) {
         if let Some(slot) = self.checkpointing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(thread) {
@@ -2583,15 +2750,16 @@ impl SandboxLinks {
     }
 
     /// Every checkpoint of a thread removed let go, and the hub's own
-    /// handoffs they named with them.
+    /// handoffs of it with them, those no checkpoint names any more (told
+    /// to a sandbox made since) too: never one published, nor ever pushed.
     fn forget_checkpoints(&self, thread: &ThreadId) {
-        let named = self.store.clear_checkpoints(thread);
-        if named.is_empty() {
+        self.store.clear_checkpoints(thread);
+        // No handoff was ever kept here: no store is made to look in.
+        if !self.data.join(crate::git_handoff::DB_FILE).exists() {
             return;
         }
-        match crate::git_handoff::Store::of(&self.data) {
-            Ok(store) => self.prune_checkpoints(&store, named),
-            Err(why) => eprintln!("pill-hub: thread {thread}'s sandbox checkpoints could not be let go: {why}"),
+        if let Err(why) = crate::git_handoff::Store::of(&self.data).and_then(|store| store.delete_auto_for_thread_unpushed(thread.as_str())) {
+            eprintln!("pill-hub: thread {thread}'s sandbox checkpoints could not be let go: {why}");
         }
     }
 
@@ -4995,20 +5163,26 @@ impl SandboxLinks {
         let first = !self.warm_swept.swap(true, Ordering::AcqRel);
         let workspace = self.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.ok().flatten();
         let providers = workspace.as_ref().map(|w| w.sandbox_providers.clone()).unwrap_or_default();
+        // The most jobs each provider was set (none: no pressure is
+        // weighed there).
+        let set_most = |id: &SandboxProviderId| workspace.as_ref().and_then(|w| member_set_most(&w.sandbox_jobs, id));
+        let idle_ms_at = |live: usize, most: Option<u32>| pressure_idle(self.config.idle_after, live, most).as_millis().min(i64::MAX as u128) as i64;
+        // Quiet for as long as it may be, its thread and every helper over
+        // its link alike, and no turn of any of them open or handed.
+        let quiet = |b: &Binding, now: Millis, idle_ms: i64| now - self.link_last_active(b) >= idle_ms;
+        // Before anything is destroyed or put to sleep (each may take a
+        // while): those in use, which this sweep leaves running.
+        let (now, live) = (self.clock.now(), self.live_thread_counts());
+        let in_use: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running && !quiet(b, now, idle_ms_at(live.get(&b.provider).copied().unwrap_or(0), set_most(&b.provider)))).collect();
+        self.refresh_due_checkpoints(&in_use);
         self.warm.reap_leftovers(self.sandboxes(), &providers, !first).await;
         // Threads' sandboxes let go whose destroy failed, at their providers
         // as they are, or as they were when removed.
         let mut at = providers.clone();
         at.extend(self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|p| !providers.iter().any(|q| q.id == p.id)).cloned());
         crate::sandboxes::destroy_leftovers(self.sandboxes(), &at, &self.doomed, true).await;
-        // The most jobs each provider was set (none: no pressure is
-        // weighed there), and its threads' live sandboxes now.
-        let set_most = |id: &SandboxProviderId| workspace.as_ref().and_then(|w| member_set_most(&w.sandbox_jobs, id));
+        // Each provider's threads' live sandboxes now.
         let mut live = self.live_thread_counts();
-        let idle_ms_at = |live: usize, most: Option<u32>| pressure_idle(self.config.idle_after, live, most).as_millis().min(i64::MAX as u128) as i64;
-        // Quiet for as long as it may be, its thread and every helper over
-        // its link alike, and no turn of any of them open or handed.
-        let quiet = |b: &Binding, now: Millis, idle_ms: i64| now - self.link_last_active(b) >= idle_ms;
         let mut slept = 0;
         // Those a terminal is open in are in use as of now, each asked at
         // once: one whose shell ends (or whose link drops) later is idle
@@ -5023,11 +5197,6 @@ impl SandboxLinks {
             let Some(b) = self.binding(&b.thread).filter(|cur| cur.state == BindingState::Destroying && cur.link == b.link) else { continue };
             self.destroy_now(&b).await;
         }
-        // Before any is put to sleep (each may take a while): those in use,
-        // which this sweep leaves running.
-        let now = self.clock.now();
-        let in_use: Vec<Binding> = running.iter().filter(|b| !quiet(b, now, idle_ms_at(live.get(&b.provider).copied().unwrap_or(0), set_most(&b.provider)))).cloned().collect();
-        self.refresh_due_checkpoints(&in_use);
         // Idle longest first: under pressure, those go to sleep first.
         running.sort_by_cached_key(|b| self.link_last_active(b));
         for b in running {
@@ -5480,8 +5649,13 @@ const STOPPED_WAITS: Duration = Duration::from_secs(30);
 /// The longest a sandbox's checkpoint before it sleeps or is let go
 /// ([`SandboxLinks::checkpoint_before_sleep`]) holds that up, in all.
 pub const CHECKPOINT_TOTAL_BUDGET: Duration = Duration::from_secs(15);
-/// The longest any one ask of a checkpoint waits for the sandbox.
+/// The longest any one ask of a checkpoint waits for the sandbox while
+/// there is more to ask after it: the last may take all that is left.
 pub const CHECKPOINT_STEP_BUDGET: Duration = Duration::from_secs(8);
+/// What a second look at a folder waits for its list at least, where there is
+/// as much left: a node spends up to three seconds of one on `git status`
+/// alone (`CHECKPOINT_DIRTY_WAIT` of `pill-git-handoff`).
+const CHECKPOINT_LIST_LEAST: Duration = Duration::from_millis(3_500);
 /// A checkpoint's budget when its sandbox sleeps to make room for another
 /// thread's being woken ([`SandboxLinks::pause_idle_for`]): that wake waits
 /// on it.
@@ -5502,6 +5676,10 @@ const CHECKPOINT_REFRESHES_MOST: usize = 6;
 /// How long a teardown waits for a refresh told to stop: it does at its
 /// next wait.
 const CHECKPOINT_STOP_WAIT: Duration = Duration::from_secs(1);
+/// The most bytes of the hub's own checkpoints one thread's sandboxes keep
+/// at a time: a new one past it is not kept, never an earlier one let go
+/// for it.
+pub const CHECKPOINT_THREAD_BYTES_MOST: u64 = 256 << 20;
 /// The most repositories of a project a checkpoint looks at.
 const CHECKPOINT_FOLDERS_MOST: usize = 16;
 /// The most checkpoints a replacement sandbox's note names.
@@ -5627,6 +5805,21 @@ fn checkpoint_item(items: &[pill_proto::Item], project: &pill_proto::ProjectId, 
         (Some(only), None) => Some(only.id.to_string()),
         _ => None,
     }
+}
+
+/// Whether a checkpoint was not kept for want of time alone.
+fn out_of_time(outcome: &crate::git_handoff::CheckpointOutcome) -> bool {
+    matches!(outcome, crate::git_handoff::CheckpointOutcome::Skipped(why) if crate::git_handoff::checkpoint_out_of_time(why))
+}
+
+/// Whether a checkpoint was refused for its bundle's size.
+fn too_large(outcome: &crate::git_handoff::CheckpointOutcome) -> bool {
+    matches!(outcome, crate::git_handoff::CheckpointOutcome::Skipped(why) if crate::git_handoff::checkpoint_too_large(why))
+}
+
+/// Why a checkpoint its thread has no room for is not kept.
+fn no_room() -> String {
+    format!("with it the thread's sandbox checkpoints would pass the {} MiB they may take", CHECKPOINT_THREAD_BYTES_MOST >> 20)
 }
 
 /// Of `pending`, the checkpoints whose handoff `store` still keeps for
@@ -8443,8 +8636,8 @@ esac
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn kept_handoff(handoffs: &crate::git_handoff::Store, dir: &std::path::Path, id: &str, project: &pill_proto::ProjectId, by: &ThreadId, at: Millis, auto: bool) {
-        let h = crate::git_handoff::Handoff {
+    fn handoff_of(id: &str, project: &pill_proto::ProjectId, by: &ThreadId, at: Millis, auto: bool) -> crate::git_handoff::Handoff {
+        crate::git_handoff::Handoff {
             id: id.into(),
             project: project.to_string(),
             repo: "https://github.com/pill-tech/pill".into(),
@@ -8465,7 +8658,11 @@ esac
             created_at: at,
             expires_at: at + crate::git_handoff::TTL_MS,
             auto,
-        };
+        }
+    }
+
+    fn kept_handoff(handoffs: &crate::git_handoff::Store, dir: &std::path::Path, id: &str, project: &pill_proto::ProjectId, by: &ThreadId, at: Millis, auto: bool) {
+        let h = handoff_of(id, project, by, at, auto);
         let incoming = dir.join(format!("in-{id}"));
         std::fs::write(&incoming, b"abc").unwrap();
         handoffs.insert(&h, &incoming).unwrap();
@@ -8517,10 +8714,11 @@ esac
         slot.refreshing = Some(tokio::sync::watch::channel(false).0);
         assert!(!slot.is_due(1_000 + interval));
         slot.too_large.insert((String::new(), "big".into(), "c".into()));
+        slot.fallback_too_large.insert("web".into());
         slot.of("sb-1");
-        assert!(slot.wanted && slot.tried_at.is_some() && !slot.too_large.is_empty());
+        assert!(slot.wanted && slot.tried_at.is_some() && !slot.too_large.is_empty() && !slot.fallback_too_large.is_empty());
         slot.of("sb-2");
-        assert!(!slot.wanted && slot.tried_at.is_none() && slot.too_large.is_empty() && slot.refreshing.is_some());
+        assert!(!slot.wanted && slot.tried_at.is_none() && slot.too_large.is_empty() && slot.fallback_too_large.is_empty() && slot.refreshing.is_some());
     }
 
     /// A refresh writes and lets go of nothing once its sandbox no longer
@@ -8542,7 +8740,7 @@ esac
             crate::git_handoff::CheckpointOutcome::Saved { handoff: Box::new(handoffs.get(project.as_str(), id, 2_000).unwrap().unwrap()), reused: false }
         };
         let clean = || crate::git_handoff::CheckpointOutcome::Clean { branch: Some("feat/sleepy".into()) };
-        let run = |refresh: bool| CheckpointRun { note: "a test", deadline: tokio::time::Instant::now() + Duration::from_secs(5), step_wait: Duration::from_secs(5), refresh };
+        let run = |refresh: bool| CheckpointRun { note: "a test", deadline: tokio::time::Instant::now() + Duration::from_secs(5), step_wait: Duration::from_secs(5), refresh, again: false };
         let noted = || links.checkpoints_of(&t).into_iter().map(|cp| cp.handoff_id).collect::<Vec<_>>();
 
         assert!(links.settle_checkpoint(&b, &run(true), &handoffs, "", Some("feat/sleepy"), saved("gho_1"), 2_000));
@@ -8591,6 +8789,156 @@ esac
         let next = links.begin_refresh(&b).expect("another, once that is over");
         assert!(!*next.stop.borrow(), "a stop is of one refresh alone");
         drop(next);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder's share of a pass is what time is left over those left to
+    /// look at, the last's all of it; a sleep's last ask waits as long as is
+    /// left, one with more after it (and any of a refresh) its step at most.
+    #[tokio::test(start_paused = true)]
+    async fn a_pass_shares_its_time_over_the_folders_left() {
+        let run = CheckpointRun { note: "a test", deadline: tokio::time::Instant::now() + CHECKPOINT_TOTAL_BUDGET, step_wait: CHECKPOINT_STEP_BUDGET, refresh: false, again: false };
+        let first = run.share(3);
+        assert_eq!(first.left(), CHECKPOINT_TOTAL_BUDGET / 3);
+        // It hangs for all of its share: the others' are untouched.
+        tokio::time::advance(first.left()).await;
+        assert!(first.left().is_zero());
+        assert_eq!(run.share(2).left(), CHECKPOINT_TOTAL_BUDGET / 3);
+        // The next takes no time: the last has the rest.
+        assert_eq!(run.share(1).left(), CHECKPOINT_TOTAL_BUDGET / 3 * 2);
+        assert_eq!((run.step(true), run.step(false)), (CHECKPOINT_STEP_BUDGET, run.left()));
+        assert!(run.step(false) > CHECKPOINT_STEP_BUDGET);
+        let refresh = CheckpointRun { refresh: true, ..run };
+        assert_eq!(refresh.step(false), CHECKPOINT_STEP_BUDGET);
+    }
+
+    /// What is left once every folder had its share goes to those cut short,
+    /// only where that is notably longer than they had: a list never less
+    /// than a node may take, where there is as much.
+    #[tokio::test(start_paused = true)]
+    async fn a_second_look_is_taken_only_where_it_waits_notably_longer() {
+        let left = |secs: f64, again: bool| CheckpointRun { note: "a test", deadline: tokio::time::Instant::now() + Duration::from_secs_f64(secs), step_wait: CHECKPOINT_STEP_BUDGET, refresh: false, again };
+        for (budget, folders, worth) in [(CHECKPOINT_TOTAL_BUDGET, 2, false), (CHECKPOINT_TOTAL_BUDGET, 3, true), (CHECKPOINT_TOTAL_BUDGET, 16, true), (CHECKPOINT_EVICT_BUDGET, 1, false), (CHECKPOINT_EVICT_BUDGET, 2, true), (CHECKPOINT_EVICT_BUDGET, 5, true)] {
+            let run = left(budget.as_secs_f64(), false);
+            let first = run.share(folders);
+            let cut = CutShort::List(first.list_wait());
+            assert_eq!(first.list_wait(), first.left() / 2, "{budget:?} over {folders}");
+            // The first takes all of its share, the others none of theirs.
+            let rest = left((budget - first.left()).as_secs_f64(), true);
+            assert_eq!(rest.is_worth(cut), worth, "{budget:?} over {folders}");
+            if worth {
+                assert!(rest.list_wait() >= CHECKPOINT_LIST_LEAST, "{budget:?} over {folders}: {:?}", rest.list_wait());
+            }
+        }
+        // A bundle never asked for is, with any time left; and with none
+        // nothing is.
+        assert!(left(0.5, true).is_worth(CutShort::Bundle(Duration::ZERO)));
+        assert!(!left(0.0, true).is_worth(CutShort::Bundle(Duration::ZERO)) && !left(0.0, true).is_worth(CutShort::List(Duration::ZERO)));
+        assert!(!left(5.0, true).is_worth(CutShort::Bundle(Duration::from_secs(5))) && left(5.0, true).is_worth(CutShort::Bundle(Duration::from_secs(4))));
+    }
+
+    /// The binding a link's sandbox is of is found by the link alone,
+    /// through its index.
+    #[test]
+    fn a_binding_is_found_by_its_link_through_the_index() {
+        let dir = scratch_dir("by-link");
+        let store = Store::open(&dir.join("sandbox_threads.db")).unwrap();
+        let mut ids = pill_proto::IdGen::new();
+        let made: Vec<Binding> = (0..3).map(|n| binding_of(&ids.id(n), &format!("sb-{n}"), ids.id(10 + n))).collect();
+        for b in &made {
+            store.put(b).unwrap();
+        }
+        for b in &made {
+            let found = store.by_link(&b.link).unwrap();
+            assert_eq!((found.thread, found.sandbox_id), (b.thread.clone(), b.sandbox_id.clone()));
+        }
+        assert!(store.by_link(&ids.id(99)).is_none());
+        let plan: String = store.conn().query_row("EXPLAIN QUERY PLAN SELECT thread_id FROM thread_sandboxes WHERE link_id = ?1 LIMIT 1", ["nod_x"], |row| row.get(3)).unwrap();
+        assert!(plan.contains("idx_thread_sandboxes_link_id"), "{plan}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread's new checkpoint past what all of them may take is not kept,
+    /// and none it has is let go for it. One in place of another is counted
+    /// without it, what the thread published and one kept already never.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_checkpoint_past_the_threads_most_is_not_kept_and_lets_no_other_go() {
+        let (hub, dir) = bare_hub("checkpoint-room").await;
+        let links = hub.sandbox_links.clone();
+        let t: ThreadId = pill_proto::IdGen::new().id(1);
+        let _held = links.hold_for_tests(&t).await;
+        let b = binding_of(&t, "sb-1", links.fresh_link(1));
+        links.store.put(&b).unwrap();
+        let project: pill_proto::ProjectId = "prj_01JD0000000000000000000003".parse().unwrap();
+        let handoffs = crate::git_handoff::Store::of(&links.data).unwrap();
+        let mib = |n: u64| n << 20;
+        let saved = |id: &str, branch: &str, bytes: u64, auto: bool| {
+            let h = crate::git_handoff::Handoff { branch: branch.into(), bundle_bytes: bytes, auto, ..handoff_of(id, &project, &t, 1_000, auto) };
+            let incoming = dir.join(format!("in-{id}"));
+            std::fs::write(&incoming, b"abc").unwrap();
+            handoffs.insert(&h, &incoming).unwrap();
+            h
+        };
+        let run = CheckpointRun { note: "a test", deadline: tokio::time::Instant::now() + Duration::from_secs(5), step_wait: Duration::from_secs(5), refresh: false, again: false };
+        let settle = |folder: &str, h: crate::git_handoff::Handoff, reused: bool| {
+            let branch = h.branch.clone();
+            links.settle_checkpoint(&b, &run, &handoffs, folder, Some(&branch), crate::git_handoff::CheckpointOutcome::Saved { handoff: Box::new(h), reused }, 2_000)
+        };
+        let noted = || {
+            let mut ids: Vec<String> = links.checkpoints_of(&t).into_iter().map(|cp| cp.handoff_id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(links.checkpoint_room(&b, &handoffs, "", "x"), CHECKPOINT_THREAD_BYTES_MOST);
+        // Of a folder of its own, 16 MiB each, but the last: 2 MiB left.
+        for n in 0..15 {
+            assert!(settle(&format!("f{n:02}"), saved(&format!("gho_{n:02}"), "x", mib(16), true), false));
+        }
+        assert!(settle("f15", saved("gho_15", "x", mib(14), true), false));
+        // Published by the thread: never counted.
+        assert!(settle("f16", saved("gho_16", "x", mib(16), false), true));
+        let full = noted();
+        assert_eq!((full.len(), links.checkpoint_room(&b, &handoffs, "", "x")), (17, mib(2)));
+
+        assert!(!settle("", saved("gho_past", "x", mib(2) + 1, true), false), "a byte past it: not all kept");
+        assert_eq!(noted(), full, "none let go for it");
+        assert!(handoffs.get(project.as_str(), "gho_past", 2_000).unwrap().is_none() && !handoffs.bundle_path(project.as_str(), "gho_past").exists(), "itself let go");
+        // In place of a branch's own: counted without that one.
+        assert_eq!(links.checkpoint_room(&b, &handoffs, "f15", "x"), mib(16));
+        assert!(settle("f15", saved("gho_15b", "x", mib(16), true), false));
+        assert!(handoffs.get(project.as_str(), "gho_15", 2_000).unwrap().is_none(), "replaced");
+        assert_eq!(links.checkpoint_room(&b, &handoffs, "", "x"), 0);
+        // Kept already: it takes no more by being named.
+        assert!(settle("", saved("gho_there", "x", mib(16), true), true));
+        assert!(noted().contains(&"gho_there".to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread removed takes every unpushed backup of its with it, those
+    /// no checkpoint names any more too; one archived keeps them all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_threads_unnamed_backups_go_and_an_archived_ones_stay() {
+        let (hub, dir) = bare_hub("forget-sweep").await;
+        let links = hub.sandbox_links.clone();
+        links.let_go_checkpoints(&pill_proto::IdGen::new().id(9), ThreadFate::Removed);
+        assert!(!links.data.join(crate::git_handoff::DB_FILE).exists(), "no store is made for a thread that kept nothing");
+        let project: pill_proto::ProjectId = "prj_01JD0000000000000000000003".parse().unwrap();
+        let handoffs = crate::git_handoff::Store::of(&links.data).unwrap();
+        let mut ids = pill_proto::IdGen::new();
+        for (fate, stay) in [(ThreadFate::Archived, true), (ThreadFate::Unknown, true), (ThreadFate::Live, true), (ThreadFate::Removed, false)] {
+            let t: ThreadId = ids.id(1);
+            let named = [format!("gho_named_{fate:?}"), format!("gho_unnamed_{fate:?}"), format!("gho_pub_{fate:?}")];
+            for id in &named {
+                kept_handoff(&handoffs, &dir, id, &project, &t, 1_000, !id.contains("pub"));
+            }
+            links.store.put_checkpoint(&checkpoint(&t, "sb-old", "", &named[0], 10)).unwrap();
+            links.let_go_checkpoints(&t, fate);
+            for id in &named {
+                let kept = stay || id.contains("pub");
+                assert_eq!((handoffs.get(project.as_str(), id, 2_000).unwrap().is_some(), handoffs.bundle_path(project.as_str(), id).is_file()), (kept, kept), "{id}");
+            }
+            assert_eq!(links.checkpoints_of(&t).is_empty(), matches!(fate, ThreadFate::Archived | ThreadFate::Removed), "{fate:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

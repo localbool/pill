@@ -1199,7 +1199,7 @@ impl EngineNode {
         Ok(match order {
             HubFrame::GitBundleExport(o) => {
                 let out = self.dir.join(unique_name("exp-"));
-                let request = pill_git_handoff::ExportRequest { folder: &self.repos[&o.thread], branch: o.branch.as_deref(), commit: o.commit.as_deref(), base: o.base.as_deref(), max_bytes: o.max_bytes, out: &out };
+                let request = pill_git_handoff::ExportRequest { folder: &self.repos[&o.thread], branch: o.branch.as_deref(), commit: o.commit.as_deref(), base: o.base.as_deref(), max_bytes: o.max_bytes, skip_dirty: o.skip_dirty, out: &out };
                 let base = pill_proto::wire::GitBundleExported { id: o.id.clone(), ..Default::default() };
                 NodeFrame::GitBundleExported(match git.export(&request) {
                     Ok(info) => {
@@ -4427,6 +4427,207 @@ async fn a_listed_branch_kept_already_asks_nothing_of_the_machine() {
     assert_eq!(handoff_rows(&store, &project).len(), 1);
 }
 
+/// Polls `keeping` once, no one waiting on it: whether it is done.
+fn polled<T>(keeping: &mut Pin<Box<dyn Future<Output = T> + '_>>) -> Option<T> {
+    match keeping.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+        std::task::Poll::Ready(done) => Some(done),
+        std::task::Poll::Pending => None,
+    }
+}
+
+/// A checkpoint whose caller is dropped as it is kept (a refresh a sleep
+/// cuts short) leaves no row and no bundle: before its insert begins, once
+/// its bundle is in place and its row is not, in the middle of the row
+/// going in, or once it is in and before the caller hears. The first two
+/// never put a row in at all, so no pass after can find one to reuse; the
+/// others have it out before the caller lets go of what it holds (its
+/// thread's pass). One its caller hears of stays.
+#[test]
+fn a_checkpoint_given_up_as_it_is_kept_leaves_nothing_behind() {
+    let tmp = Tmp::new();
+    let store = Arc::new(Store::open(&tmp.0).unwrap());
+    let p = "prj_01JD0000000000000000000001";
+    // Every row ever put in, whatever became of it.
+    store.db().execute_batch("CREATE TABLE ever (id TEXT); CREATE TRIGGER noted AFTER INSERT ON git_handoffs BEGIN INSERT INTO ever VALUES (NEW.id); END;").unwrap();
+    let ever = |id: &str| store.db().query_row("SELECT COUNT(*) FROM ever WHERE id = ?1", [id], |row| row.get::<_, i64>(0)).unwrap() > 0;
+    // One thread for what blocks, so what is given it runs in order.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+    let _in = rt.enter();
+    let settled = || rt.block_on(tokio::task::spawn_blocking(|| ())).unwrap();
+    let new = |id: &str| {
+        let mut h = handoff(id, p, "feat/x", &"a".repeat(40), 1_000);
+        h.auto = true;
+        let incoming = tmp.0.join(format!("in-{id}"));
+        std::fs::write(&incoming, b"abc").unwrap();
+        (h, incoming)
+    };
+    // As a pass looks for one to reuse.
+    let found = || store.find_for_thread_commit(p, "thr_01JD0000000000000000000009", "https://github.com/o/r", "feat/x", &"a".repeat(40), &"b".repeat(40), 2_000).unwrap().map(|h| h.id);
+    let gone = |id: &str| store.get(p, id, 2_000).unwrap().is_none() && !store.bundle_path(p, id).exists();
+    let until = |what: &str, look: &dyn Fn() -> bool| {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !look() {
+            assert!(std::time::Instant::now() < until, "waited for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let (h, incoming) = new("gho_before");
+    let (free, held) = std::sync::mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || held.recv());
+    let mut keeping: Pin<Box<dyn Future<Output = _> + '_>> = Box::pin(insert_or_undo(&store, &h, &incoming));
+    assert!(polled(&mut keeping).is_none());
+    drop(keeping);
+    free.send(()).unwrap();
+    settled();
+    assert!(gone("gho_before") && !ever("gho_before"));
+
+    let (h, incoming) = new("gho_placed");
+    let mut keeping: Pin<Box<dyn Future<Output = _> + '_>> = Box::pin(insert_or_undo(&store, &h, &incoming));
+    let db = store.db();
+    assert!(polled(&mut keeping).is_none());
+    until("its bundle to be in place", &|| store.bundle_path(p, "gho_placed").exists());
+    // Given up at once, though the store is held.
+    drop(keeping);
+    drop(db);
+    assert_eq!(found(), None, "none to reuse from the moment it is given up");
+    settled();
+    assert!(gone("gho_placed") && !ever("gho_placed"), "no row was ever put in");
+
+    // Another holds the file: the row's insert waits for it, begun.
+    let (h, incoming) = new("gho_during");
+    let other = Connection::open(tmp.0.join(DB_FILE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut keeping: Pin<Box<dyn Future<Output = _> + '_>> = Box::pin(insert_or_undo(&store, &h, &incoming));
+    assert!(polled(&mut keeping).is_none());
+    until("its insert to begin", &|| store.bundle_path(p, "gho_during").exists() && store.db.try_lock().is_err());
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        other.execute_batch("ROLLBACK").unwrap();
+    });
+    drop(keeping);
+    assert_eq!(found(), None, "none to reuse once its caller is gone");
+    let_go.join().unwrap();
+    settled();
+    assert!(gone("gho_during"));
+
+    /// Looks as it is let go.
+    struct Pass<F: Fn()>(F);
+    impl<F: Fn()> Drop for Pass<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let (h, incoming) = new("gho_after");
+    let looked = std::cell::Cell::new(false);
+    let mut keeping: Pin<Box<dyn Future<Output = _> + '_>> = Box::pin(async {
+        let _pass = Pass(|| looked.set(gone("gho_after") && found().is_none()));
+        insert_or_undo(&store, &h, &incoming).await
+    });
+    assert!(polled(&mut keeping).is_none());
+    settled();
+    assert_eq!(found().as_deref(), Some("gho_after"), "in, its caller not told");
+    drop(keeping);
+    assert!(looked.get(), "out before what its caller holds is let go of");
+
+    let (h, incoming) = new("gho_kept");
+    rt.block_on(insert_or_undo(&store, &h, &incoming)).unwrap();
+    settled();
+    assert!(!gone("gho_kept") && ever("gho_kept"));
+}
+
+/// [`EngineNode`], noting whether each export was told to leave the working
+/// tree be.
+struct SkipsNode {
+    inner: EngineNode,
+    skips: Mutex<Vec<bool>>,
+}
+
+impl NodeLink for SkipsNode {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        if let HubFrame::GitBundleExport(o) = &order {
+            self.skips.lock().unwrap().push(o.skip_dirty);
+        }
+        Box::pin(std::future::ready(self.inner.answer(order)))
+    }
+}
+
+/// A whole checkpoint dropped once its handoff is in the store, before it
+/// says so, leaves none; run again it is kept. A listed branch's export
+/// leaves the working tree be, its changes said as they were listed; the
+/// one checked out's looks.
+#[test]
+fn a_whole_checkpoint_given_up_leaves_no_handoff_and_a_listed_one_skips_the_working_tree() {
+    let tmp = Tmp::new();
+    let bare = tmp.0.join("origin.git");
+    sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    let work = tmp.0.join("work");
+    sh(&tmp.0, &["clone", "-q", &file_url(&bare), work.to_str().unwrap()]);
+    sh(&work, &["checkout", "-q", "-b", "main"]);
+    commit(&work, "README.md", "hi\n", "B0");
+    sh(&work, &["push", "-q", "origin", "main"]);
+    sh(&work, &["checkout", "-q", "-b", "feat/x"]);
+    commit(&work, "x.txt", "x\n", "X");
+    std::fs::write(work.join("README.md"), "changed\n").unwrap();
+    let thread = thread_n(1);
+    let inner = EngineNode { repos: HashMap::from([(thread.clone(), work.clone())]), dir: tmp.0.clone(), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let node = SkipsNode { inner, skips: Mutex::default() };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+    let _in = rt.enter();
+    let at = |id: &str| checkpoint_of(&store, &project, &thread, id, 1_000, CHECKPOINT_BUNDLE_MOST, Duration::from_secs(30));
+    let listed = Git::default().list_checkpoint_candidates(&work, &tmp.0).unwrap();
+    let repo = normal_url(listed.origin_url.as_deref().unwrap());
+    let [branch] = listed.branches.as_slice() else { panic!("{listed:?}") };
+    assert!(branch.dirty);
+
+    let first = at("gho_1");
+    let mut keeping: Pin<Box<dyn Future<Output = _> + '_>> = Box::pin(checkpoint_branch_with(&node, &first, &repo, branch));
+    for _ in 0..20 {
+        if !handoff_rows(&store, &project).is_empty() {
+            break;
+        }
+        assert!(polled(&mut keeping).is_none(), "its handoff is seen in the store before it is told of");
+        rt.block_on(tokio::task::spawn_blocking(|| ())).unwrap();
+    }
+    assert_eq!(handoff_rows(&store, &project).len(), 1);
+    drop(keeping);
+    assert!(handoff_rows(&store, &project).is_empty() && !store.bundle_path(project.as_str(), "gho_1").exists());
+
+    let kept = rt.block_on(checkpoint_branch_with(&node, &at("gho_2"), &repo, branch));
+    assert!(matches!(&kept, CheckpointOutcome::Saved { handoff, reused: false } if handoff.id == "gho_2" && handoff.dirty), "{kept:?}");
+    let alone = rt.block_on(checkpoint_with(&node, &at("gho_3")));
+    assert!(matches!(&alone, CheckpointOutcome::Saved { handoff, reused: true } if handoff.dirty), "{alone:?}");
+    assert_eq!(*node.skips.lock().unwrap(), [true, true, false]);
+}
+
+/// A thread's own unpushed checkpoints all go at once, whatever project
+/// each is in, bundles and all: never what it published, one ever pushed,
+/// or another thread's. Only the hub's own are counted, each once.
+#[test]
+fn a_threads_unpushed_checkpoints_all_go_and_only_the_hubs_own_are_counted() {
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let (p1, p2) = ("prj_01JD0000000000000000000001", "prj_01JD0000000000000000000002");
+    let (thread, other) = ("thr_01JD0000000000000000000009", "thr_01JD0000000000000000000008");
+    for (id, project, by, auto) in [("gho_a", p1, thread, true), ("gho_b", p2, thread, true), ("gho_pub", p1, thread, false), ("gho_pushed", p1, thread, true), ("gho_theirs", p1, other, true)] {
+        let mut h = handoff(id, project, "feat/x", &"a".repeat(40), 1_000);
+        (h.source_thread, h.auto, h.bundle_bytes) = (by.into(), auto, 100);
+        keep(&store, &tmp, &h);
+    }
+    let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+    assert_eq!(store.auto_bytes_of(&ids(&["gho_a", "gho_b", "gho_pub", "gho_none"])).unwrap(), 200);
+    store
+        .record_push(&PushRecord { id: "ghp_1".into(), project: p1.into(), thread: thread.into(), parent: None, item: None, handoff: "gho_pushed".into(), repo: "https://github.com/o/r".into(), remote_ref: "refs/heads/wip/x".into(), old: None, new: "a".repeat(40), at: 1_000, any_branch: Some(false) })
+        .unwrap();
+    assert_eq!(store.delete_auto_for_thread_unpushed(thread).unwrap(), 2);
+    for (id, project, left) in [("gho_a", p1, false), ("gho_b", p2, false), ("gho_pub", p1, true), ("gho_pushed", p1, true), ("gho_theirs", p1, true)] {
+        assert_eq!((store.get(project, id, 2_000).unwrap().is_some(), store.bundle_path(project, id).is_file()), (left, left), "{id}");
+    }
+    assert_eq!(store.delete_auto_for_thread_unpushed(thread).unwrap(), 0);
+}
+
 impl NodeLink for SilentNode {
     fn ask<'a>(&'a self, _order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
         Box::pin(std::future::pending())
@@ -4609,7 +4810,7 @@ fn the_engines_own_refusals_read_as_a_checkpoint_expects() {
     let tmp = Tmp::new();
     let git = Git::default();
     let out = tmp.0.join("out.bundle");
-    let export = |folder: &Path| git.export(&pill_git_handoff::ExportRequest { folder, branch: None, commit: None, base: None, max_bytes: CHECKPOINT_BUNDLE_MOST, out: &out }).unwrap_err();
+    let export = |folder: &Path| git.export(&pill_git_handoff::ExportRequest { folder, branch: None, commit: None, base: None, max_bytes: CHECKPOINT_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap_err();
     // A clone with nothing past origin: clean, its branch named.
     let bare = tmp.0.join("origin.git");
     sh(&tmp.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
