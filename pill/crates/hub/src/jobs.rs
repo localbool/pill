@@ -80,6 +80,12 @@ const SAVE_BYTES: usize = 16 * 1024;
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 /// How long a node has to say it started a job.
 const START_WITHIN: Duration = Duration::from_secs(20);
+/// How long a job open on a node when the hub restarted waits for that node
+/// to come back and name it ([`Jobs::sweep`]). A node that lost the hub
+/// dials it again every few seconds, so one not back by then is away.
+const NODE_REATTACH_GRACE: Duration = Duration::from_secs(60);
+/// Why a job the hub's restart lost failed.
+const LOST: &str = "The hub restarted while it ran";
 /// How long a thread's machine may take to pack a folder for a sandbox,
 /// counted from once the pack has its turn ([`PACKS_PER_NODE`]).
 const PACK_WITHIN: Duration = Duration::from_secs(15 * 60);
@@ -850,6 +856,9 @@ struct Out {
     /// Where its order stands in the hub's order of sends, once it was
     /// sent: a node's hello speaks only for jobs sent before it.
     sent: Option<u64>,
+    /// Open on its node when the hub restarted, and that node not heard on
+    /// it since: failed once its grace is up ([`Jobs::reattach_expired`]).
+    reattaching: bool,
     /// The next chunk's number.
     next_seq: u64,
     /// One higher with every change to its output; on disk, a snapshot
@@ -2465,7 +2474,11 @@ pub struct Jobs {
     pull_within: Duration,
     /// How a piece of a pull lost on the line is asked again.
     pull_retry: PullRetry,
-    /// The hub's order of sends of jobs and of nodes' hellos.
+    /// How long a job open when the hub restarted waits for its node
+    /// ([`NODE_REATTACH_GRACE`]).
+    node_reattach_grace: Mutex<Duration>,
+    /// The hub's order of sends of jobs and of nodes' hellos. From 1: a job
+    /// sent before the hub restarted stands at 0, before every hello.
     sends: AtomicU64,
     /// Set once the hub runs sandbox jobs.
     sandboxes: OnceLock<Arc<SandboxSetup>>,
@@ -2579,7 +2592,8 @@ impl Jobs {
             pack_within,
             pull_within,
             pull_retry,
-            sends: AtomicU64::new(0),
+            node_reattach_grace: Mutex::new(NODE_REATTACH_GRACE),
+            sends: AtomicU64::new(1),
             sandboxes: OnceLock::new(),
             reads: OnceLock::new(),
             sandbox_links: OnceLock::new(),
@@ -3005,6 +3019,13 @@ impl Jobs {
 
     fn deliver_pace(&self) -> DeliverPace {
         *self.deliver_pace.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How long a job open when the hub restarted waits for its node
+    /// ([`NODE_REATTACH_GRACE`]), before [`Jobs::sweep`]: tests alone.
+    #[cfg(test)]
+    fn set_node_reattach_grace(&self, grace: Duration) {
+        *self.node_reattach_grace.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = grace;
     }
 
     /// How long a thread's machine that is away is waited for before a
@@ -3617,11 +3638,136 @@ impl Jobs {
     /// Fails an open job and tells its node to stop it: if the node starts
     /// it after all, it ends it at once.
     async fn fail(&self, job: &JobId, node: Option<&NodeId>, reason: &str) {
+        self.end_open(job, node, JobState::Failed, reason).await;
+    }
+
+    /// Ends an open job as `state`, its node told to stop it. In this order:
+    /// a hello taken as it ends either finds it ended in memory
+    /// ([`Jobs::claimed`]) or came on a line already up, which the stop
+    /// then reaches, so its node never runs on a job that ended here.
+    async fn end_open(&self, job: &JobId, node: Option<&NodeId>, state: JobState, reason: &str) {
         self.finish(job).await;
         if let Some(node) = node {
             self.outbox.send(node, &HubFrame::StopJob(StopJob { job: job.clone() }));
         }
-        self.state(job, JobState::Failed, None, Some(reason.to_owned())).await;
+        self.state(job, state, None, Some(reason.to_owned())).await;
+    }
+
+    /// The node an open job of a stopped hub runs on, if it may still come
+    /// back to it: the machine a remote command names; else, for one whose
+    /// place its thread has left since, that place's; else the one that
+    /// holds its thread (as [`Jobs::start`] finds it, else as its row says).
+    /// A place that is still its thread's own says nothing of where it was
+    /// sent: a pinned thread's job runs wherever its thread does. None for a
+    /// sandbox job, and for one nobody waits for ([`Jobs::job_owner_gone`]);
+    /// an error where the record could not be read, never taken as none.
+    async fn node_of(&self, row: &Job) -> Result<Option<NodeId>, crate::record::RecordError> {
+        if row.sandbox.is_some() || self.job_owner_gone(row).await {
+            return Ok(None);
+        }
+        if let Some(node) = &row.node {
+            return Ok(Some(node.clone()));
+        }
+        let (of, place) = (row.thread.clone(), row.place.clone());
+        let (left, held) = self
+            .record
+            .read(move |store| {
+                let thread = store.find::<Thread>(of.as_str())?;
+                let own = thread.as_ref().and_then(|thread| thread.pinned_place.as_ref().or(thread.place.as_ref()));
+                let left = match place.filter(|place| own != Some(place)) {
+                    Some(place) => store.find::<Place>(place.as_str())?.and_then(|place| place.node),
+                    None => None,
+                };
+                Ok((left, thread.and_then(|thread| thread.node)))
+            })
+            .await?;
+        Ok(left.or_else(|| self.transcripts.view(&row.thread).and_then(|view| view.runner())).or(held))
+    }
+
+    /// The row of `job`, not in memory, if `node` runs it by the record's
+    /// word: a node never takes another's job by naming it. An error where
+    /// the record could not be read: not known, never taken as not its own.
+    async fn row_on(&self, job: &JobId, node: &NodeId) -> Result<Option<Job>, crate::record::RecordError> {
+        let of = job.clone();
+        let Some(row) = self.record.read(move |store| store.find::<Job>(of.as_str())).await? else { return Ok(None) };
+        Ok((self.node_of(&row).await?.as_ref() == Some(node)).then_some(row))
+    }
+
+    /// A job open on `node` when the hub restarted, kept for it to come
+    /// back to: what the disk kept of it kept on, and marked as waiting,
+    /// unless its node came back to it already (its hello taken as this
+    /// ran). How long it waits is counted only from
+    /// [`Jobs::arm_reattach_deadlines`].
+    async fn await_node(&self, row: &Job, node: NodeId) {
+        let job = &row.id;
+        self.keep_again(job, Some(node)).await;
+        // Open on disk again: the store's sweep marked it ended.
+        self.reopen_output(job).await;
+        let mut inner = self.inner();
+        let Some(out) = inner.jobs.get_mut(job).filter(|out| !out.ended && out.sent.is_none()) else { return };
+        out.sent = Some(0);
+        out.started |= row.state == JobState::Running;
+        out.reattaching = true;
+    }
+
+    /// Nodes are let in from now on: each job that waits for its node since
+    /// the hub restarted ([`Jobs::await_node`]) fails once its grace is up
+    /// with nothing heard. Called once nodes can connect, never before: the
+    /// rest of a slow start is not time a node had to come back in.
+    pub fn arm_reattach_deadlines(&self) {
+        let waiting: Vec<(JobId, NodeId)> = self.inner().jobs.iter().filter(|(_, out)| out.reattaching && !out.ended).filter_map(|(job, out)| Some((job.clone(), out.node.clone()?))).collect();
+        let grace = *self.node_reattach_grace.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (job, node) in waiting {
+            // Held weakly: a hub that stops meanwhile fails nothing.
+            let me = self.me.clone();
+            let run = tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(grace).await;
+                    let Some(jobs) = me.upgrade() else { return };
+                    if jobs.reattach_expired(&job, &node).await {
+                        return;
+                    }
+                }
+            });
+            self.note_run(&run);
+        }
+    }
+
+    /// The grace of a job kept for its node is up: it fails, unless its node
+    /// spoke of it, it was stopped, or the record has it ended. False when
+    /// the record could not be read: it waits on, looked at again later.
+    async fn reattach_expired(&self, job: &JobId, node: &NodeId) -> bool {
+        if !self.inner().jobs.get(job).is_some_and(|out| !out.ended && out.reattaching) {
+            return true;
+        }
+        let Some(state) = self.states(vec![job.clone()]).await.get(job).copied() else { return false };
+        // Taken under the lock: its node, or a stop, may have come since.
+        if !self.heard_again(job) {
+            return true;
+        }
+        if state.is_some_and(|state| state.ended()) {
+            self.finish(job).await;
+        } else {
+            self.fail(job, Some(node), LOST).await;
+        }
+        true
+    }
+
+    /// `job` waits for its node no more. Whether it did, still open.
+    fn heard_again(&self, job: &JobId) -> bool {
+        self.inner().jobs.get_mut(job).is_some_and(|out| std::mem::take(&mut out.reattaching) && !out.ended)
+    }
+
+    /// A node's hello (`mark`) named a job the record has open and this hub
+    /// holds for it: it goes on. False when it ended here meanwhile.
+    fn claimed(&self, job: &JobId, mark: u64) -> bool {
+        let mut inner = self.inner();
+        let Some(out) = inner.jobs.get_mut(job).filter(|out| !out.ended) else { return false };
+        out.reattaching = false;
+        out.started = true;
+        out.heard_ms = Some(crate::job_output::now_ms());
+        out.sent.get_or_insert(mark);
+        true
     }
 
     /// Whether `thread` is no longer open (removed or archived): `false` on a
@@ -3650,19 +3796,28 @@ impl Jobs {
     }
 
     /// How the record has each of `jobs`, `None` for one it does not hold.
+    /// One whose row could not be read is left out, and it alone: how it
+    /// stands is not known, and it is never taken as ended.
     async fn states(&self, jobs: Vec<JobId>) -> HashMap<JobId, Option<JobState>> {
         let read = self
             .record
             .read(move |store| {
                 let mut out = HashMap::new();
                 for job in jobs {
-                    let state = store.find::<Job>(job.as_str())?.map(|row| row.state);
-                    out.insert(job, state);
+                    match store.find::<Job>(job.as_str()) {
+                        Ok(row) => {
+                            out.insert(job, row.map(|row| row.state));
+                        }
+                        Err(err) => eprintln!("pill-hub: how job {job} stands could not be read: {err:?}"),
+                    }
                 }
                 Ok(out)
             })
             .await;
-        read.unwrap_or_default()
+        read.unwrap_or_else(|err| {
+            eprintln!("pill-hub: how jobs stand could not be read: {err:?}");
+            HashMap::new()
+        })
     }
 
     /// Where a node's hello stands in the hub's order of sends: taken
@@ -3676,7 +3831,12 @@ impl Jobs {
     /// A node's hello named the jobs it runs, or whose end it has still to
     /// say. One the record thinks runs on it, sent before the hello
     /// (`mark`, from [`Jobs::hello_mark`]), that is not there failed; one
-    /// there that the record thinks ended, or does not hold, is stopped.
+    /// there that is open goes on, also one from before the hub restarted
+    /// ([`Jobs::await_node`]); one there that the record thinks ended, or
+    /// does not hold, or that is another node's, is stopped. One the record
+    /// could not be read for is neither failed nor stopped: it goes on if
+    /// this hub holds it, and else is taken up as its node next speaks of
+    /// it ([`Jobs::out`]).
     pub async fn reconnected(&self, node: &NodeId, running: Vec<JobId>, mark: u64) {
         // A folder being packed there that it no longer names was lost; one
         // it names goes on.
@@ -3707,25 +3867,77 @@ impl Jobs {
         for job in ours {
             let open = states.get(&job).copied().flatten().is_some_and(|s| !s.ended());
             if open && !running.contains(&job) {
-                self.fail(&job, Some(node), "Its machine lost it while it was away").await;
+                let why = if self.heard_again(&job) { LOST } else { "Its machine lost it while it was away" };
+                self.fail(&job, Some(node), why).await;
             }
         }
         for job in running {
-            let open = states.get(&job).copied().flatten().is_some_and(|s| !s.ended());
-            let known = self.inner().jobs.get(&job).is_some_and(|out| out.node.as_ref() == Some(node));
-            if !known && open {
-                // Kept again (the hub restarted since): what it says now
-                // is heard, after what the disk kept of it.
-                self.keep_again(&job, Some(node.clone())).await;
-            }
-            if !open {
-                if !known {
-                    self.keep_again(&job, Some(node.clone())).await;
+            let held = self.inner().jobs.get(&job).map(|out| out.node.as_ref() == Some(node));
+            let Some(state) = states.get(&job).copied() else {
+                if held == Some(true) {
+                    self.claimed(&job, mark);
                 }
-                self.finish(&job).await;
+                continue;
+            };
+            let open = state.is_some_and(|s| !s.ended());
+            // In memory, its node is the one it was sent to; else (the hub
+            // restarted since) the one the record says.
+            let (own, row) = match held {
+                Some(own) => (own, None),
+                None => match self.row_on(&job, node).await {
+                    Ok(row) => (row.is_some(), row),
+                    Err(err) => {
+                        eprintln!("pill-hub: whose job {job} is could not be read, so it is left as it is: {err:?}");
+                        continue;
+                    }
+                },
+            };
+            if !own {
+                eprintln!("pill-hub: node {node} named a job this hub does not hold for it; it is told to stop it");
                 self.outbox.send(node, &HubFrame::StopJob(StopJob { job }));
+                continue;
             }
+            match row {
+                Some(row) if open => {
+                    if self.take_up(&row, node, mark).await {
+                        continue;
+                    }
+                }
+                // Ended: what its node says yet is heard after what the
+                // disk kept of it.
+                Some(_) => self.keep_again(&job, Some(node.clone())).await,
+                None if open && self.claimed(&job, mark) => {
+                    // Its start was said to the hub before, and never
+                    // recorded.
+                    if state == Some(JobState::Queued) {
+                        self.state(&job, JobState::Running, None, None).await;
+                    }
+                    continue;
+                }
+                None => {}
+            }
+            self.finish(&job).await;
+            self.outbox.send(node, &HubFrame::StopJob(StopJob { job }));
         }
+    }
+
+    /// Takes up an open job of `node`'s that this hub does not hold (it
+    /// restarted since, and its sweep did not come to it): what it says now
+    /// is heard after what the disk kept of it. One asked to stop before is
+    /// told so again. False when it ended here meanwhile.
+    async fn take_up(&self, row: &Job, node: &NodeId, mark: u64) -> bool {
+        self.keep_again(&row.id, Some(node.clone())).await;
+        self.reopen_output(&row.id).await;
+        if !self.claimed(&row.id, mark) {
+            return false;
+        }
+        if row.state == JobState::Queued {
+            self.state(&row.id, JobState::Running, None, None).await;
+        }
+        if row.stopped_by.is_some() {
+            self.outbox.send(node, &HubFrame::StopJob(StopJob { job: row.id.clone() }));
+        }
+        true
     }
 
     async fn state(&self, job: &JobId, state: JobState, exit_code: Option<i32>, reason: Option<String>) {
@@ -3846,6 +4058,16 @@ impl Jobs {
         self.save(snap).await;
     }
 
+    /// What every open job printed and the disk does not have yet, written
+    /// now: as the hub drains, once it took in what its nodes said, so a hub
+    /// that starts again goes on from exactly what was read before.
+    pub async fn flush_all_output(&self) {
+        let open: Vec<JobId> = self.inner().jobs.iter().filter(|(_, out)| !out.ended).map(|(job, _)| job.clone()).collect();
+        for job in open {
+            self.flush_output(&job).await;
+        }
+    }
+
     /// A sandbox job's run, on its way: in tests, noted so a crash ends it.
     #[cfg_attr(not(test), allow(clippy::unused_self))]
     fn note_run(&self, run: &tokio::task::JoinHandle<()>) {
@@ -3878,13 +4100,16 @@ impl Jobs {
     /// A sandbox job whose command this hub started (its journal notes it,
     /// [`crate::sandboxes::ActiveJobs`]) is reattached to in its sandbox and
     /// goes on: its output from where it was read to, its stop, its slot,
-    /// what it brings back and its receipt. Every other one has failed
-    /// (nothing runs it now: a node's job, one queued, one whose command
-    /// never started, or one that cannot be found again), saying so, its
-    /// end waking whoever waits for it. What the disk kept of their output
-    /// stays readable. A job this hub runs already is left as it is.
+    /// what it brings back and its receipt. A node's job, which its node runs
+    /// on without the hub, is kept open for it to come back to
+    /// ([`Jobs::await_node`]), for as long as
+    /// [`Jobs::arm_reattach_deadlines`] gives it. Every other one has failed
+    /// (nothing runs it now: a sandbox job queued, one whose command never
+    /// started, one that cannot be found again, a node's whose node is not
+    /// known or that nobody waits for), saying so, its end waking whoever
+    /// waits for it. What the disk kept of their output stays readable. A
+    /// job this hub runs already is left as it is.
     pub async fn sweep(self: &Arc<Self>) {
-        const LOST: &str = "The hub restarted while it ran";
         // Not read: nothing is known to be open, so nothing is failed, let
         // go or destroyed for it (all of it would be, read as none open).
         let open = self.record.read(|store| Ok(store.all::<Job>()?.into_iter().filter(|job| !job.state.ended()).collect::<Vec<_>>())).await;
@@ -3951,10 +4176,17 @@ impl Jobs {
                 continue;
             }
             let (Some(asked), Some(setup)) = (row.sandbox.as_ref(), setup.as_ref()) else {
-                // Their nodes are told to stop them when they say hello:
-                // each names the jobs it runs, and these the record says
-                // ended.
-                self.state(&row.id, JobState::Failed, None, Some(LOST.into())).await;
+                match self.node_of(row).await {
+                    // Left as it is: taken up as its node names it.
+                    Err(err) => eprintln!("pill-hub: where job {} runs could not be read, so it is left open: {err:?}", row.id),
+                    // Asked to stop before the hub did, the word perhaps
+                    // never at its node: never taken up again.
+                    Ok(node) if row.stopped_by.is_some() => self.end_open(&row.id, node.as_ref(), JobState::Stopped, "Stopped").await,
+                    Ok(Some(node)) => self.await_node(row, node).await,
+                    // Its node, if it runs one, is told to stop it when it
+                    // says hello, naming a job the record says ended.
+                    Ok(None) => self.fail(&row.id, None, LOST).await,
+                }
                 continue;
             };
             let Some(noted) = noted.get(row.id.as_str()) else {
@@ -4228,7 +4460,6 @@ impl Jobs {
     /// one handing on what it brought back: its sandbox is no longer
     /// needed). Why not, else, as the job is to say it failed.
     async fn reattachable(&self, setup: &SandboxSetup, row: &Job, asked: &JobSandbox, noted: &crate::sandboxes::ActiveJob, providers: &[SandboxProvider], leased: &[crate::sandboxes::Leased]) -> Result<Option<SandboxProvider>, String> {
-        const LOST: &str = "The hub restarted while it ran";
         let provider = providers.iter().find(|p| p.id.as_str() == noted.provider_id);
         // Its command exited before the hub stopped (its files were being
         // dropped): it ends as it exited, nothing looked at again, its exit
@@ -4772,6 +5003,16 @@ impl Jobs {
             return;
         }
         let node = self.inner().jobs.get(job).and_then(|out| out.node.clone());
+        // Its node not back since the hub restarted: it cannot say it
+        // stopped, so it is ended here, and stopped there if it does come.
+        if self.heard_again(job) {
+            if let Some(jobs) = self.me.upgrade() {
+                let job = job.clone();
+                let run = tokio::spawn(async move { jobs.end_open(&job, node.as_ref(), JobState::Stopped, "Stopped").await });
+                self.note_run(&run);
+            }
+            return;
+        }
         if let Some(node) = node {
             self.outbox.send(&node, &HubFrame::StopJob(StopJob { job: job.clone() }));
         }
@@ -4839,6 +5080,7 @@ impl Jobs {
         if let Some(out) = self.inner().jobs.get_mut(job) {
             if out.node.as_ref() == Some(from) {
                 out.started = true;
+                out.reattaching = false;
             }
         }
     }
@@ -4863,13 +5105,27 @@ impl Jobs {
                 eprintln!("pill-hub: node {from} spoke of a job of another machine's; not heard");
                 return;
             }
-            None => {
-                if matches!(out, JobOutKind::Started | JobOutKind::Printed { .. }) {
-                    self.outbox.send(from, &HubFrame::StopJob(StopJob { job }));
+            // Not held: its own all the same, and open, where the record
+            // could not be read as the hub started or as its node said
+            // hello. It is taken up now, never stopped for that.
+            None => match Box::pin(self.row_on(&job, from)).await {
+                Ok(Some(row)) if !row.state.ended() => {
+                    Box::pin(self.take_up(&row, from, self.hello_mark())).await;
                 }
-                return;
-            }
+                Ok(_) => {
+                    if matches!(out, JobOutKind::Started | JobOutKind::Printed { .. }) {
+                        self.outbox.send(from, &HubFrame::StopJob(StopJob { job }));
+                    }
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("pill-hub: node {from} spoke of job {job}, which could not be read; not heard: {err:?}");
+                    return;
+                }
+            },
         }
+        // Its node speaks of it: it is back.
+        self.heard_again(&job);
         match out {
             JobOutKind::Started => {
                 if let Some(out) = self.inner().jobs.get_mut(&job) {
@@ -4877,8 +5133,8 @@ impl Jobs {
                     out.heard_ms = Some(crate::job_output::now_ms());
                 }
                 // Started after the record ended it (failed while it was
-                // away, stopped): it stops now.
-                let ended = self.states(vec![job.clone()]).await.get(&job).copied().flatten().is_none_or(|s| s.ended());
+                // away, stopped): it stops now. Not read, it goes on.
+                let ended = self.states(vec![job.clone()]).await.get(&job).is_some_and(|state| state.is_none_or(|s| s.ended()));
                 if ended {
                     self.finish(&job).await;
                     self.outbox.send(from, &HubFrame::StopJob(StopJob { job }));
@@ -8640,23 +8896,439 @@ mod tests {
         assert_eq!(stops, 0, "neither job its node started is stopped");
     }
 
-    /// The hub restarted while a job ran: the record fails it, and the node,
-    /// naming it in its hello, is told to stop it.
+    /// The hub restarted while a job ran, and its node was not back within
+    /// its grace, counted from when nodes are let in, never from the sweep:
+    /// the record fails it, and the node, naming it in a later
+    /// hello, is told to stop it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_job_open_when_the_hub_restarts_fails_and_its_node_stops_it() {
+    async fn a_job_open_when_the_hub_restarts_fails_once_its_grace_is_up_and_its_node_stops_it() {
         let mut w = World::new("sweep").await;
         let job = w.job().await;
         w.jobs(START_WITHIN).start(job.clone()).await;
         assert!(w.sent().iter().any(|f| matches!(f, HubFrame::RunJob(r) if r.job == job && !r.isolated)));
-        // A new hub: its jobs know nothing, and the sweep fails what is open.
+        // A new hub: its jobs know nothing, and its node is not back.
         let again = w.jobs(START_WITHIN);
+        again.set_node_reattach_grace(Duration::from_millis(300));
         again.sweep().await;
-        assert_eq!(w.state(&job).await, JobState::Failed);
+        // No node is let in yet: however long the start takes, it waits.
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(w.state(&job).await, JobState::Queued, "kept for its node");
+        assert!(again.inner().jobs.get(&job).unwrap().reattaching, "its grace is not counted yet");
+        again.arm_reattach_deadlines();
+        let row = w.ended(&job).await;
+        assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(LOST)));
+        let _ = w.sent();
         again.reconnected(&w.node, vec![job.clone()], again.hello_mark()).await;
         assert_eq!(w.stops(&job), 1, "the node that still runs it is told to stop it");
         // Its end, from that node, is heard and changes nothing.
         again.out(&w.node, said(&job, JobOutKind::Ended { exit_code: None, stopped: true })).await;
         assert_eq!(w.state(&job).await, JobState::Failed);
+    }
+
+    /// A job begun on its node before the hub restarted, its output so far
+    /// on disk, and a new hub over the same disk with `grace` for its node.
+    async fn restarted(w: &mut World, job: &JobId, node: &NodeId, before: &str, grace: Duration) -> Arc<Jobs> {
+        let first = w.kept_jobs();
+        first.note_features(node, &[pill_proto::wire::REMOTE_JOB_FEATURE.to_owned()]);
+        first.start(job.clone()).await;
+        says(&first, node, job, vec![JobOutKind::Started, printed_on(JobStream::Stdout, before)]).await;
+        on_disk(&w.output_path(), job, before.len() as u64).await;
+        assert_eq!(w.state(job).await, JobState::Running);
+        drop(first);
+        let _ = w.sent();
+        let again = w.kept_jobs();
+        again.set_node_reattach_grace(grace);
+        again
+    }
+
+    const LONG_GRACE: Duration = Duration::from_secs(600);
+
+    /// A remote command its machine runs on while the hub restarts: open
+    /// after the sweep, taken up again at the machine's hello, never told to
+    /// stop, its output one run on disk and to who reads it, its end the
+    /// one its machine said, waking its thread once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remote_job_goes_on_across_a_hub_restart() {
+        let mut w = World::new("node-reattach-remote").await;
+        let mut mac = w.remote("MacBook Pro", true).await;
+        let start = json!({ "thread": mac.thread, "command": "make", "node": mac.node, "notify_on_end": true });
+        let job = JobId::parse(&w.made("job.start", start).await).unwrap();
+        let node = mac.node.clone();
+        let again = restarted(&mut w, &job, &node, "before\n", Duration::from_millis(300)).await;
+        let _ = mac.sent();
+        again.sweep().await;
+        again.arm_reattach_deadlines();
+        assert_eq!(w.state(&job).await, JobState::Running, "not failed by the restart");
+        assert_eq!(all_text(&again, &job), "before\n");
+        let watch = again.subscribe(&job);
+        again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+        // Its grace passes: it was heard.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(w.state(&job).await, JobState::Running);
+        says(&again, &node, &job, vec![printed_on(JobStream::Stdout, "after\n")]).await;
+        assert_eq!(again.read(&job, &OutputQuery::from_after(7)).unwrap()["chunks"][0]["text"], "after\n", "its offsets go on");
+        assert!(!on_disk(&w.output_path(), &job, 13).await.ended, "open on disk again");
+        says(&again, &node, &job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+        let row = w.ended(&job).await;
+        assert_eq!((row.state, row.exit_code, row.output_bytes), (JobState::Done, Some(0), 13));
+        assert!(watch.ended());
+        assert_eq!(all_text(&again, &job), "before\nafter\n");
+        assert!(!mac.sent().iter().any(|f| matches!(f, HubFrame::StopJob(_))), "never told to stop");
+        let of = mac.thread.clone();
+        let told = w.record.read(move |store| store.find::<Thread>(of.as_str())).await.unwrap().unwrap();
+        assert_eq!(told.queued.iter().filter(|m| m.id.starts_with(pill_record::JOB_ENDED_MSG)).count(), 1, "{:?}", told.queued);
+        // Another restart reads it all from disk.
+        let third = w.kept_jobs();
+        third.sweep().await;
+        assert_eq!(all_text(&third, &job), "before\nafter\n");
+    }
+
+    /// A thread's own job, which names no machine, is kept for the one that
+    /// holds its thread. One that ended while the hub was away is named in
+    /// the hello all the same, and ends as its node says after it, a start
+    /// the stopped hub never recorded made good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_own_job_goes_on_across_a_hub_restart_or_ends_as_it_did_meanwhile() {
+        let mut w = World::new("node-reattach-own").await;
+        let (runs, ended) = (w.job().await, w.job().await);
+        assert!(w.row(&runs).await.node.is_none());
+        // Sent, and its start never heard.
+        w.kept_jobs().start(ended.clone()).await;
+        let node = w.node.clone();
+        let again = restarted(&mut w, &runs, &node, "before\n", LONG_GRACE).await;
+        again.sweep().await;
+        assert_eq!((w.state(&runs).await, w.state(&ended).await), (JobState::Running, JobState::Queued));
+        again.reconnected(&node, vec![runs.clone(), ended.clone()], again.hello_mark()).await;
+        assert_eq!(w.state(&ended).await, JobState::Running, "its node said it was there");
+        says(&again, &node, &ended, vec![JobOutKind::Started, printed_on(JobStream::Stdout, "while away\n"), JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+        says(&again, &node, &runs, vec![printed_on(JobStream::Stdout, "after\n"), JobOutKind::Ended { exit_code: Some(3), stopped: false }]).await;
+        assert_eq!((w.state(&ended).await, all_text(&again, &ended)), (JobState::Done, "while away\n".to_owned()));
+        let row = w.row(&runs).await;
+        assert_eq!((row.state, row.exit_code, all_text(&again, &runs)), (JobState::Failed, Some(3), "before\nafter\n".to_owned()));
+        assert!(!w.sent().iter().any(|f| matches!(f, HubFrame::StopJob(_))), "neither told to stop");
+    }
+
+    /// The node's hello taken before the sweep, or while it runs: the job
+    /// goes on either way, left waiting for no grace to pass, its output kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hello_before_or_during_the_sweep_keeps_its_job() {
+        let mut w = World::new("node-reattach-race").await;
+        let node = w.node.clone();
+        for round in 0..12 {
+            let job = w.job().await;
+            let again = restarted(&mut w, &job, &node, "before\n", LONG_GRACE).await;
+            let mark = again.hello_mark();
+            if round == 0 {
+                again.reconnected(&node, vec![job.clone()], mark).await;
+                again.sweep().await;
+            } else {
+                let sweep = tokio::spawn({
+                    let again = again.clone();
+                    async move { again.sweep().await }
+                });
+                tokio::time::sleep(Duration::from_micros(round * 300)).await;
+                again.reconnected(&node, vec![job.clone()], mark).await;
+                sweep.await.unwrap();
+            }
+            assert_eq!(again.inner().jobs.get(&job).map(|out| (out.reattaching, out.started)), Some((false, true)), "round {round}: it waits for its node no more");
+            assert_eq!(w.state(&job).await, JobState::Running, "round {round}");
+            says(&again, &node, &job, vec![printed_on(JobStream::Stdout, "after\n")]).await;
+            assert!(!on_disk(&w.output_path(), &job, 13).await.ended, "round {round}: open on disk");
+            says(&again, &node, &job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+            assert_eq!((w.state(&job).await, all_text(&again, &job)), (JobState::Done, "before\nafter\n".to_owned()), "round {round}");
+            assert_eq!(w.stops(&job), 0, "round {round}");
+        }
+    }
+
+    /// Its node back without it after the hub restarted: failed at once, no
+    /// grace waited for. Back with it, then back again without: lost there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_back_without_a_job_after_a_hub_restart_fails_it_at_once() {
+        let mut w = World::new("node-reattach-without").await;
+        let node = w.node.clone();
+        for (held, why) in [(false, LOST), (true, "Its machine lost it while it was away")] {
+            let job = w.job().await;
+            let again = restarted(&mut w, &job, &node, "before\n", LONG_GRACE).await;
+            again.sweep().await;
+            if held {
+                again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+                assert_eq!(w.state(&job).await, JobState::Running);
+            }
+            again.reconnected(&node, Vec::new(), again.hello_mark()).await;
+            let row = w.row(&job).await;
+            assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(why)));
+            assert_eq!(all_text(&again, &job), "before\n");
+        }
+    }
+
+    /// A job whose thread was archived is not waited for: it fails as the
+    /// hub starts, and its node is told to stop it when it names it. One a
+    /// member asked to stop before the restart is not taken up again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_nobody_wants_any_more_is_not_waited_for_after_a_hub_restart() {
+        let mut w = World::new("node-reattach-unwanted").await;
+        let node = w.node.clone();
+        for (archived, state) in [(true, JobState::Failed), (false, JobState::Stopped)] {
+            let job = w.job().await;
+            let again = restarted(&mut w, &job, &node, "before\n", LONG_GRACE).await;
+            if archived {
+                let thread = w.row(&job).await.thread;
+                w.set("thread.archive", json!({ "thread": thread })).await;
+                assert_eq!(w.state(&job).await, JobState::Running, "the premise: archived, its job open");
+            } else {
+                w.set("job.stop", json!({ "job": job })).await;
+                assert_eq!(w.state(&job).await, JobState::Running, "the premise: asked to stop, not yet stopped");
+            }
+            again.sweep().await;
+            assert_eq!(w.state(&job).await, state);
+            let _ = w.sent();
+            again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+            assert_eq!(w.stops(&job), 1);
+            assert_eq!(w.state(&job).await, state);
+        }
+    }
+
+    /// A job whose thread was archived is waited for all the same while the
+    /// thread its end wakes is another, live one, as a sandbox job is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_another_live_thread_waits_for_is_kept_though_its_own_is_archived() {
+        let mut w = World::new("node-reattach-waiter").await;
+        let node = w.node.clone();
+        let (parent, _) = w.thread_job(None).await;
+        let helper = w.helper_of(&parent).await;
+        let job = w.job_as(&parent, json!({ "thread": helper, "command": "make" })).await;
+        assert_eq!(w.row(&job).await.notify_thread.as_ref(), Some(&parent), "the premise: its end wakes another thread");
+        let again = restarted(&mut w, &job, &node, "before\n", LONG_GRACE).await;
+        w.set("thread.archive", json!({ "thread": helper })).await;
+        assert_eq!(w.state(&job).await, JobState::Running, "the premise: archived, its job open");
+        again.sweep().await;
+        assert_eq!(w.state(&job).await, JobState::Running, "the thread it wakes still waits");
+        again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+        says(&again, &node, &job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+        assert_eq!(w.state(&job).await, JobState::Done);
+        assert_eq!(w.stops(&job), 0);
+    }
+
+    /// Where a thread's own job runs, after a restart: on the machine of the
+    /// place it was started at once its thread moved to another; and, its
+    /// thread only pinned to a place, where its thread runs, never at the
+    /// place pinned, as it was sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_is_looked_for_where_it_was_sent_though_its_thread_moved_since() {
+        let mut w = World::new("node-reattach-moved").await;
+        let (mac, mac_place, _mac_rx) = w.paired_place().await;
+        let node = w.node.clone();
+        // Pinned to the Mac, and run by the node: sent to the node.
+        let (_, pinned) = w.plain_job_after(&node, "thread.pin_place", &mac_place).await;
+        let jobs = w.jobs(START_WITHIN);
+        assert_eq!(jobs.node_of(&w.row(&pinned).await).await.unwrap(), Some(node.clone()), "where its thread runs, not where it is pinned");
+        // Started at the Mac, its thread moved to another place since, and
+        // run by the node now.
+        let spare: PlaceId = w.made("place.add", json!({ "name": "Spare", "where": "here", "at_once": 1, "when_full": { "then": "queue" } })).await.parse().unwrap();
+        let (thread, moved) = w.plain_job_after(&node, "thread.pin_place", &mac_place).await;
+        w.set("thread.pin_place", json!({ "thread": thread, "place": spare })).await;
+        assert_eq!(jobs.node_of(&w.row(&moved).await).await.unwrap(), Some(mac), "the machine it was started at");
+    }
+
+    /// The body of `job`'s row in the record, set to `body` on its disk: one
+    /// that is no job cannot be read. What it was.
+    fn set_row(w: &World, job: &JobId, body: &str) -> String {
+        let conn = rusqlite::Connection::open(w.dir.join("record.db")).unwrap();
+        conn.busy_timeout(Duration::from_secs(10)).unwrap();
+        let was = conn.query_row("SELECT body FROM r_job WHERE id = ?1", [job.as_str()], |row| row.get(0)).unwrap();
+        assert_eq!(conn.execute("UPDATE r_job SET body = ?1 WHERE id = ?2", [body, job.as_str()]).unwrap(), 1);
+        was
+    }
+
+    /// A job whose row cannot be read, as its node comes back, is neither
+    /// stopped nor ended, and nor is any other job of that node's: held in
+    /// memory, it goes on, its grace never ending it unread; not held (the
+    /// sweep could not read it either), it is taken up as its node speaks of
+    /// it once it reads again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_the_record_cannot_be_read_for_is_never_stopped() {
+        let mut w = World::new("node-reattach-unread").await;
+        let node = w.node.clone();
+        for swept in [true, false] {
+            let (bad, good) = (w.job().await, w.job().await);
+            let _ = restarted(&mut w, &bad, &node, "before\n", LONG_GRACE).await;
+            let again = restarted(&mut w, &good, &node, "before\n", Duration::from_millis(100)).await;
+            let row = if swept {
+                again.sweep().await;
+                let row = set_row(&w, &bad, "{}");
+                // Its grace passes, unread: it waits on.
+                again.reconnected(&node, vec![good.clone()], again.hello_mark()).await;
+                again.arm_reattach_deadlines();
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                assert!(again.inner().jobs.get(&bad).is_some_and(|out| out.reattaching && !out.ended), "never failed unread");
+                row
+            } else {
+                let row = set_row(&w, &bad, "{}");
+                again.sweep().await;
+                assert!(!again.inner().jobs.contains_key(&bad), "the premise: the open jobs were not read");
+                row
+            };
+            again.reconnected(&node, vec![bad.clone(), good.clone()], again.hello_mark()).await;
+            says(&again, &node, &bad, vec![printed_on(JobStream::Stdout, "unread\n")]).await;
+            assert!(!w.sent().iter().any(|f| matches!(f, HubFrame::StopJob(_))), "swept {swept}: no job is told to stop");
+            assert_eq!(again.inner().jobs.get(&bad).map(|out| (out.ended, out.reattaching)), swept.then_some((false, false)), "swept {swept}");
+            assert_eq!(again.inner().jobs.get(&good).map(|out| (out.ended, out.reattaching)), Some((false, false)), "swept {swept}: the other goes on");
+            // It reads again: its node goes on, and ends it.
+            set_row(&w, &bad, &row);
+            assert_eq!(w.state(&bad).await, JobState::Running, "swept {swept}: never ended");
+            for job in [&bad, &good] {
+                says(&again, &node, job, vec![printed_on(JobStream::Stdout, "after\n"), JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+                assert_eq!(w.state(job).await, JobState::Done, "swept {swept}");
+            }
+            assert_eq!(all_text(&again, &good), "before\nafter\n", "swept {swept}");
+            assert_eq!(all_text(&again, &bad), if swept { "before\nunread\nafter\n" } else { "before\nafter\n" }, "swept {swept}");
+            assert!(!w.sent().iter().any(|f| matches!(f, HubFrame::StopJob(_))), "swept {swept}");
+        }
+    }
+
+    /// A job asked to stop before the restart and taken up without the sweep
+    /// having come to it (named in a hello, or spoken of) is told to stop
+    /// again, and ends as its node says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_asked_to_stop_and_taken_up_late_is_told_to_stop_again() {
+        let mut w = World::new("node-reattach-late-stop").await;
+        let node = w.node.clone();
+        for named in [true, false] {
+            let job = w.job().await;
+            let again = restarted(&mut w, &job, &node, "before\n", LONG_GRACE).await;
+            w.set("job.stop", json!({ "job": job })).await;
+            if named {
+                again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+            } else {
+                says(&again, &node, &job, vec![printed_on(JobStream::Stdout, "after\n")]).await;
+            }
+            assert_eq!(w.stops(&job), 1, "named {named}");
+            assert_eq!(w.state(&job).await, JobState::Running, "named {named}: its node ends it");
+            says(&again, &node, &job, vec![JobOutKind::Ended { exit_code: None, stopped: true }]).await;
+            assert_eq!(w.row(&job).await.log.as_deref(), Some("Stopped by the member"), "named {named}");
+        }
+    }
+
+    /// What open jobs printed a moment ago is on disk once the hub flushed
+    /// it as it drains, not up to two seconds later: a new hub goes on from
+    /// it, and one reading from where it had read misses nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_drain_keeps_what_open_jobs_printed_last() {
+        let mut w = World::new("node-reattach-flush").await;
+        let node = w.node.clone();
+        let job = w.job().await;
+        let first = w.kept_jobs();
+        first.start(job.clone()).await;
+        // The first print is written at once; the next waits its turn.
+        says(&first, &node, &job, vec![JobOutKind::Started, printed_on(JobStream::Stdout, "one\n")]).await;
+        on_disk(&w.output_path(), &job, 4).await;
+        says(&first, &node, &job, vec![printed_on(JobStream::Stdout, "two\n")]).await;
+        first.flush_all_output().await;
+        let stands = JobOutputStore::open(&w.output_path()).unwrap().stands(job.as_str()).unwrap().unwrap();
+        assert_eq!((stands.total_end, stands.ended), (8, false), "all of it, as the flush returned");
+        drop(first);
+        let again = w.kept_jobs();
+        again.sweep().await;
+        again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+        says(&again, &node, &job, vec![printed_on(JobStream::Stdout, "three\n")]).await;
+        assert_eq!(again.read(&job, &OutputQuery::from_after(8)), Some(json!({ "chunks": [{ "stream": "stdout", "text": "three\n" }], "next": 14, "end": 14, "dropped": false })));
+        assert_eq!(all_text(&again, &job), "one\ntwo\nthree\n");
+    }
+
+    /// A job waiting for its node after a restart keeps its secrets hidden:
+    /// redacted as before where they read as they did, and nothing shown
+    /// where one was set again meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reattached_jobs_secrets_stay_hidden() {
+        for rotated in [false, true] {
+            let mut w = World::new(if rotated { "node-reattach-rotated" } else { "node-reattach-secret" }).await;
+            let keys = w.keys();
+            let env = [pill_proto::wire::JOB_ENV_FEATURE.to_owned()];
+            let first = w.kept_jobs();
+            first.use_keys(keys.clone());
+            first.note_features(&w.node, &env);
+            let job = w.job_given(None, json!({ "GH_TOKEN": "github-token" })).await;
+            first.start(job.clone()).await;
+            let node = w.node.clone();
+            says(&first, &node, &job, vec![JobOutKind::Started, printed_on(JobStream::Stdout, &format!("before {GIVEN}\n"))]).await;
+            on_disk(&w.output_path(), &job, "before [redacted]\n".len() as u64).await;
+            drop(first);
+            if rotated {
+                keys.put_secret("github-token", "ghp_track3-rotated-value-0123456789", w.row(&job).await.at + 1).unwrap();
+            }
+            let again = w.kept_jobs();
+            again.use_keys(keys);
+            again.note_features(&w.node, &env);
+            again.sweep().await;
+            assert_eq!(again.inner().jobs.get(&job).unwrap().scrub.as_ref().unwrap().blind, rotated);
+            // Heard on the jobs lane before its hello is taken.
+            says(&again, &node, &job, vec![printed_on(JobStream::Stdout, &format!("after {GIVEN}\n"))]).await;
+            again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+            says(&again, &node, &job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+            assert_eq!(w.state(&job).await, JobState::Done);
+            let after = if rotated { "" } else { "after [redacted]\n" };
+            assert_eq!(all_text(&again, &job), format!("before [redacted]\n{after}"));
+        }
+    }
+
+    /// A stop while a job waits for its node after a restart ends it there
+    /// and then, never overwritten as its grace passes; its node, back with
+    /// it, is told to stop it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_stopped_while_it_waits_for_its_node_stays_stopped() {
+        let mut w = World::new("node-reattach-stop").await;
+        let node = w.node.clone();
+        let job = w.job().await;
+        let again = restarted(&mut w, &job, &node, "before\n", Duration::from_millis(400)).await;
+        again.sweep().await;
+        again.arm_reattach_deadlines();
+        // Away: nothing reaches it.
+        assert!(w.outbox.take(&node, 1));
+        w.set("job.stop", json!({ "job": job })).await;
+        again.stop(&job);
+        assert_eq!(w.ended(&job).await.state, JobState::Stopped);
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let row = w.row(&job).await;
+        assert_eq!((row.state, row.log.as_deref()), (JobState::Stopped, Some("Stopped by the member")));
+        let (line, rx) = w.outbox.line();
+        w.outbox.put(&node, 2, line);
+        w.rx = rx;
+        again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+        assert_eq!(w.stops(&job), 1);
+        assert_eq!(w.state(&job).await, JobState::Stopped);
+    }
+
+    /// A node that names another's job in its hello never takes it, before
+    /// the sweep or after: it is told to stop it, and the job's own node
+    /// takes it up as ever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_never_takes_up_another_nodes_job_after_a_hub_restart() {
+        let mut w = World::new("node-reattach-spoof").await;
+        let node = w.node.clone();
+        let other: NodeId = IdGen::new().id(8);
+        let (line, mut rx) = w.outbox.line();
+        w.outbox.put(&other, 1, line);
+        for swept in [false, true] {
+            let job = w.job().await;
+            let again = restarted(&mut w, &job, &node, "before\n", LONG_GRACE).await;
+            if swept {
+                again.sweep().await;
+            }
+            again.reconnected(&other, vec![job.clone()], again.hello_mark()).await;
+            let told = std::iter::from_fn(|| rx.try_recv().ok()).filter(|line| matches!(line, Line::Frame(text) if matches!(serde_json::from_str(text), Ok(HubFrame::StopJob(s)) if s.job == job))).count();
+            assert_eq!(told, 1, "swept {swept}");
+            says(&again, &other, &job, vec![printed_on(JobStream::Stdout, "forged\n"), JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+            assert_eq!(w.state(&job).await, JobState::Running, "swept {swept}");
+            if !swept {
+                again.sweep().await;
+            }
+            assert_eq!(again.inner().jobs.get(&job).map(|out| (out.node.clone(), out.reattaching)), Some((Some(node.clone()), true)), "swept {swept}: it waits for its own");
+            again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+            says(&again, &node, &job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+            assert_eq!((w.state(&job).await, all_text(&again, &job)), (JobState::Done, "before\n".to_owned()), "swept {swept}");
+            assert_eq!(w.stops(&job), 0, "swept {swept}");
+        }
     }
 
     /// A node that never says it started a job: failed, and told to stop
@@ -9316,8 +9988,13 @@ esac
         /// A sandbox job for `thread` that `by` started (asked of the
         /// member and said yes to, when it must be): its end wakes `by`.
         async fn sandbox_job_as(&mut self, by: &ThreadId, thread: &ThreadId, command: &str, sandbox: Value) -> JobId {
+            self.job_as(by, json!({ "thread": thread, "command": command, "sandbox": sandbox })).await
+        }
+
+        /// As [`World::sandbox_job_as`], any job, started with `args`.
+        async fn job_as(&mut self, by: &ThreadId, args: Value) -> JobId {
             use pill_proto::{AnswerValue, ChangeOf, PartSpec};
-            let start: Command = serde_json::from_value(json!({ "name": "job.start", "args": { "thread": thread, "command": command, "sandbox": sandbox } })).unwrap();
+            let start: Command = serde_json::from_value(json!({ "name": "job.start", "args": args })).unwrap();
             let out = self.as_thread(by, start).await;
             let ask = match out {
                 pill_proto::Output::Created { row } => return JobId::parse(&row.id).unwrap(),
@@ -14958,8 +15635,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     /// The hub stopped while a job ran: what it printed until then, written
-    /// as it printed, reads after the restart, and the disk has it ended.
-    /// Its node, back, still running it, goes on after it.
+    /// as it printed, reads after the restart, and once its node was not
+    /// back in time, the disk has it ended. Its node, back after that and
+    /// still running it, goes on after it until it stops it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_jobs_output_until_the_hub_stopped_mid_run_reads_after_the_restart() {
         let mut w = World::new("output-mid-run").await;
@@ -14976,9 +15654,12 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(!stands.ended, "it runs");
         assert_eq!(w.state(&job).await, JobState::Running);
         let again = w.kept_jobs();
+        again.set_node_reattach_grace(Duration::from_millis(200));
         again.sweep().await;
-        assert_eq!(w.state(&job).await, JobState::Failed);
-        let read = again.read(&job, &OutputQuery::from_after(0)).expect("read from disk");
+        again.arm_reattach_deadlines();
+        assert_eq!(w.ended(&job).await.state, JobState::Failed);
+        let _ = w.sent();
+        let read = again.read(&job, &OutputQuery::from_after(0)).expect("kept from disk");
         assert_eq!(read, json!({ "chunks": [{ "stream": "stdout", "text": "half " }, { "stream": "stderr", "text": "way\n" }], "next": 9, "end": 9, "dropped": false }));
         let stands = JobOutputStore::open(&w.output_path()).unwrap().stands(job.as_str()).unwrap().unwrap();
         assert!(stands.ended && stands.ended_at_ms.is_some(), "marked ended, to be let go in its turn: {stands:?}");

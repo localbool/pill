@@ -40,8 +40,25 @@ use crate::node::Node;
 /// most `GATHER`.
 const PIECE: usize = 16 * 1024;
 const GATHER: Duration = Duration::from_millis(60);
-/// How long a stopped job has after its SIGTERM before its SIGKILL.
-const GRACE: Duration = Duration::from_secs(3);
+/// How long a stopped job has after its SIGTERM before its SIGKILL: enough
+/// for its shell's own clean-up (a `trap` that ends what it started on
+/// another machine). The node's own stop waits less ([`stop_these`]).
+const GRACE: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+thread_local! {
+    /// In tests: a shorter [`GRACE`] for the jobs of this thread's runtime.
+    static TEST_GRACE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`GRACE`], or what a test set in its stead.
+fn grace() -> Duration {
+    #[cfg(test)]
+    if let Some(grace) = TEST_GRACE.get() {
+        return grace;
+    }
+    GRACE
+}
 /// How often a stopped job's group is looked at while it outlives its
 /// shell, and how long the kernel has to clear it once it is killed.
 #[cfg(unix)]
@@ -827,7 +844,7 @@ fn group_alive(group: i32) -> bool {
 /// group is never signalled again.
 #[cfg(unix)]
 async fn reap_group(group: i32, stopped_at: tokio::time::Instant) {
-    let deadline = stopped_at + GRACE;
+    let deadline = stopped_at + grace();
     while group_alive(group) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(GROUP_POLL).await;
     }
@@ -849,8 +866,9 @@ async fn reap_group(group: i32, stopped_at: tokio::time::Instant) {
 /// group, so its id cannot have been reused (POSIX) by another's.
 fn end_group(job: JobId, group: i32) {
     signal_group(group, SIGTERM);
+    let grace = grace();
     tokio::spawn(async move {
-        tokio::time::sleep(GRACE).await;
+        tokio::time::sleep(grace).await;
         // Under the table's lock: its job still holds the group, and a
         // process still in it keeps its id from being reused.
         let t = table();
@@ -1238,6 +1256,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stopped_job_kills_what_outlives_its_shell_before_it_ends() {
+        TEST_GRACE.set(Some(Duration::from_secs(1)));
         let seen = Seen::default();
         let pidfile = std::env::temp_dir().join(format!("pill-job-linger-{}", std::process::id()));
         let _ = std::fs::remove_file(&pidfile);
@@ -1253,9 +1272,32 @@ mod tests {
         assert!(live_in_group(group).is_empty(), "its group outlived its job's end: {:?}", live_in_group(group));
         // Its shell ended at its SIGTERM, by its trap, not by a SIGKILL.
         assert_eq!(got.last().unwrap().out, JobOutKind::Ended { exit_code: Some(143), stopped: true });
-        assert!(began.elapsed() < GRACE + Duration::from_secs(2), "it took {:?}", began.elapsed());
+        assert!(began.elapsed() < grace() + Duration::from_secs(2), "it took {:?}", began.elapsed());
         assert!(!running_ids().contains(&id(12)));
         let _ = std::fs::remove_file(pidfile);
+    }
+
+    /// A stopped job's shell runs its clean-up to the end and exits by it,
+    /// though it takes longer than a moment (what it runs in front is ended
+    /// by the same SIGTERM, so the trap runs at once): with the grace jobs
+    /// have, not a test's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_job_runs_its_shells_clean_up_before_it_is_killed() {
+        let seen = Seen::default();
+        let dir = std::env::temp_dir().join(format!("pill-job-trap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ready, marker) = (dir.join("ready"), dir.join("marker"));
+        let command = format!("trap 'sleep 4; echo cleaned > \"{}\"; exit 0' TERM; echo 1 > '{}'; sleep 30; echo never", marker.display(), ready.display());
+        spawn(seen.clone(), id(19), command, std::env::temp_dir());
+        pid_in(&ready).await;
+        stop(&StopJob { job: id(19) });
+        let got = seen.until_ended().await;
+        assert_eq!(got.last().unwrap().out, JobOutKind::Ended { exit_code: Some(0), stopped: true }, "by its trap, not a SIGKILL");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "cleaned\n");
+        assert!(!text(&got, JobStream::Stdout).contains("never"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A stopped pipeline ends with every process of its group gone, one
@@ -1263,6 +1305,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stopped_pipeline_ends_with_its_whole_group_gone() {
+        TEST_GRACE.set(Some(Duration::from_secs(1)));
         let seen = Seen::default();
         let pidfile = std::env::temp_dir().join(format!("pill-job-pipeline-{}", std::process::id()));
         let _ = std::fs::remove_file(&pidfile);

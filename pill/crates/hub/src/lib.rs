@@ -2154,6 +2154,12 @@ impl Hub {
         }
         // After what it follows is set: who reads `true` finds it.
         local_node_on.store(local.is_some(), std::sync::atomic::Ordering::Release);
+        // Nodes can come back only from here on: what jobs that wait for
+        // theirs have to be heard in is counted from now, never from the
+        // sweep above, however long the start took since.
+        if !shadow {
+            jobs.arm_reattach_deadlines();
+        }
         // A revoke of this node that landed between `local::paired`'s look
         // and the store above cleared the flag before it was set, so it is
         // read again now: a revoke in the record by then is seen here, and
@@ -2428,6 +2434,11 @@ impl Hub {
                 }
             };
             tokio::join!(channels, nodes);
+            // Every node's last word is taken in: what its jobs printed is
+            // written now, for the hub that comes back to go on from.
+            if let Some(jobs) = self.places.jobs.get() {
+                jobs.flush_all_output().await;
+            }
             self.sweeps.abort_all();
             self.settle().await;
             // No client is left to send another: a change of pill-router

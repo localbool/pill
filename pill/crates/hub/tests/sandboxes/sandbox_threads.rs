@@ -8416,12 +8416,18 @@ impl pill_hub::clock::Clock for Ticking {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_marks_those_to_be_reached_again_before_it_sweeps_jobs_and_starts_the_reaper() {
     use pill_hub::clock::Clock as _;
+    use pill_proto::wire::{JobOut, JobOutKind};
     let mut m = setup_many("sandbox-start-order", &[("Mock Cloud", CLOUD)]).await;
     let at = format!("sandbox:{}", m.provs[0].provider.id);
     let thread = thread_at(&mut m, "Held work", &at);
     let mut before = holding_work_after_a_turn(&mut m, &thread).await;
-    // Left open by the hub that stops: the sweep of the next one ends it.
+    // Left open by the hub that stops, asked to stop and its sandbox never
+    // saying it did: the sweep of the next one ends it.
     let job = job_on(&mut m.member, &mut before, &thread).await;
+    before.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+    job_until(&m.hub, &job, pill_proto::JobState::Running).await;
+    m.member.done("job.stop", json!({ "job": job }));
+    assert_eq!(job_state(&m.hub, &job).await, pill_proto::JobState::Running, "asked to stop, open still");
 
     let Many { _scratch, config, hub, clock, member, mut provs, .. } = m;
     drop(member);
@@ -8430,7 +8436,7 @@ async fn a_hub_marks_those_to_be_reached_again_before_it_sweeps_jobs_and_starts_
 
     let id = job.clone();
     let row = hub.record.read(move |s| s.find::<pill_proto::Job>(id.as_str())).await.unwrap().unwrap();
-    assert_eq!((row.state, row.log.as_deref()), (pill_proto::JobState::Failed, Some("The hub restarted while it ran")));
+    assert_eq!((row.state, row.log.as_deref()), (pill_proto::JobState::Stopped, Some("Stopped by the member")));
     let swept = row.ended.expect("ended by the sweep");
     let order = hub.sandbox_links.start_order_for_tests();
     let (marked, reaching, reaping) = (order.marked.expect("marked"), order.reaching.expect("reached"), order.reaping.expect("reaped"));

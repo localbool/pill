@@ -1,7 +1,8 @@
 //! A job's output read through `job.output` after the hub restarted on the
 //! same data folder: a job that ended reads as it did, from any byte; one
 //! that printed nothing reads empty; one that ran when the hub stopped
-//! reads what it printed until then. None reads as `gone`. Where in Git a
+//! reads what it printed until then, running still while its node may come
+//! back to it and failed once the node is back without it. None reads as `gone`. Where in Git a
 //! sandbox job's folder was packed from (P0-B.1) is said after the restart
 //! too, and once its output is let go, from its receipt. A read capped by
 //! `max_bytes`, from the `tail` or filtered by `grep` answers alike from
@@ -148,12 +149,20 @@ async fn a_jobs_output_is_read_after_the_hub_restarts() {
     let read = output(&mut member, &quiet, 0);
     assert_eq!(printed_part(&read), json!({ "chunks": [], "next": 0, "end": 0, "dropped": false, "gone": null }), "{read}");
     assert_eq!(read["state"], "done", "{read}");
-    // The one that ran: failed by the restart, its output until then kept.
+    // The one that ran: its node, not back yet, may run it still, so it
+    // runs on, its output until then kept and open on disk.
+    let half = json!({ "chunks": [{ "stream": "stdout", "text": "half way\n" }], "next": 9, "end": 9, "dropped": false, "gone": null });
     let read = output(&mut member, &running, 0);
-    assert_eq!(read["state"], "failed", "{read}");
-    assert_eq!(printed_part(&read), json!({ "chunks": [{ "stream": "stdout", "text": "half way\n" }], "next": 9, "end": 9, "dropped": false, "gone": null }), "{read}");
-    let stands = wait("the running job marked ended on disk", Duration::from_secs(10), || store.stands(running.as_str()).unwrap().filter(|s| s.ended));
-    assert!(stands.ended_at_ms.is_some());
+    assert_eq!((read["state"].as_str(), printed_part(&read)), (Some("running"), half.clone()), "{read}");
+    assert!(!store.stands(running.as_str()).unwrap().unwrap().ended, "open on disk");
+    // Its node back without it: failed at once, its output kept, ended on
+    // disk.
+    let (node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), NODE_KEY).await;
+    let read = wait("the job its node lost, failed", Duration::from_secs(10), || Some(output(&mut member, &running, 0)).filter(|read| read["state"] == "failed"));
+    assert_eq!(printed_part(&read), half, "{read}");
+    let stands = store.stands(running.as_str()).unwrap().unwrap();
+    assert!(stands.ended && stands.ended_at_ms.is_some() && stands.total_end == 9, "{stands:?}");
+    node.close().await;
 
     // Where in Git it was packed from: read from the disk after the restart.
     let read = output(&mut member, &done, 0);
@@ -170,6 +179,50 @@ async fn a_jobs_output_is_read_after_the_hub_restarts() {
     assert_eq!(conn.execute("DELETE FROM job_output_meta WHERE job_id = ?1", [failed.as_str()]).unwrap(), 1);
     let read = output(&mut member, &failed, 0);
     assert_eq!((read["gone"].as_bool(), read["git_dirty"].as_bool(), read.get("git_head")), (Some(true), Some(true), None), "{read}");
+    hub.stop().await;
+}
+
+/// A hub told to restart writes what a running job printed last before it
+/// goes: the hub that comes back reads on from where a reader had read,
+/// nothing missed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_that_restarts_in_order_loses_nothing_a_running_job_printed() {
+    let scratch = Scratch::new("job-output-drain");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+    let node_id: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(NODE_KEY) }));
+    member.harness("a-harness");
+    let (project, _) = member.project_with("Builds", json!({ "harness": "a-harness" }));
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), NODE_KEY).await;
+    let me = worker(&mut member, &mut node, &project).await;
+    let job = job_on(&mut member, &mut node, &me, "cargo build").await;
+    // The first print is written at once; the next, small and right after
+    // it, would wait two seconds for its turn.
+    says(&mut node, &job, vec![JobOutKind::Started, printed(JobStream::Stdout, "one\n")]).await;
+    let store = JobOutputStore::open(&config.job_output_path()).unwrap();
+    wait("the first print on disk", SOON, || store.stands(job.as_str()).unwrap().filter(|s| s.total_end == 4));
+    // Sent, and the hub told to restart at once: taken in as it drains.
+    says(&mut node, &job, vec![printed(JobStream::Stdout, "two\n")]).await;
+    drop(member);
+    let node_side = async {
+        while node.next(Duration::from_secs(10)).await.is_ok() {}
+        node.close().await;
+    };
+    let (flushed, ()) = tokio::join!(hub.drain_for_restart(Duration::from_secs(10)), node_side);
+    assert!(flushed, "written within the drain");
+
+    let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    let read = output(&mut member, &job, 4);
+    assert_eq!(read["state"], "running", "{read}");
+    assert_eq!(printed_part(&read), json!({ "chunks": [{ "stream": "stdout", "text": "two\n" }], "next": 8, "end": 8, "dropped": false, "gone": null }), "{read}");
+    drop(member);
     hub.stop().await;
 }
 

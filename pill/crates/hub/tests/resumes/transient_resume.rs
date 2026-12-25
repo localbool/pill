@@ -2575,9 +2575,31 @@ destroy) shift; rm -rf "$root/$1"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}
 esac
 "#;
 
+/// The paired machine `id`, running remote commands, connected.
+#[cfg(target_os = "linux")]
+async fn a_machine(hub: &HubProcess, id: &str, key: &str) -> StandIn {
+    match StandIn::hello_full(&hub.address(), id, key, None, false, &[pill_proto::wire::REMOTE_JOB_FEATURE]).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    }
+}
+
+/// A command of `thread` on the machine `on`, begun there.
+#[cfg(target_os = "linux")]
+async fn remote_job_of(client: &mut Client, node: &mut StandIn, thread: &str, on: &str) -> JobId {
+    let job: JobId = client.created("job.start", json!({ "thread": thread, "command": "cargo test", "node": on, "notify_on_end": false })).parse().expect("a job's id");
+    node.until("the job, sent", |frame| matches!(frame, HubFrame::RunJob(run) if run.job == job).then_some(())).await;
+    node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+    job_is(client, &job, "running");
+    job
+}
+
 /// A hub restarted before the run again began makes its carry-on anew, and
 /// names the jobs as they stand then: a sandbox job the hub took up again
-/// still, a job on its machine, which the restart failed, no more.
+/// and a job whose machine is not back yet still (it may run there), a job
+/// whose machine came back without it no more. Both are on machines other
+/// than the thread's own: its machine's welcome sets off the carry-on and
+/// the look at its jobs at once, in no order.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_carry_on_made_again_after_a_hub_restart_names_only_the_jobs_that_outlived_it() {
@@ -2591,7 +2613,12 @@ async fn a_carry_on_made_again_after_a_hub_restart_names_only_the_jobs_that_outl
     std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
     client.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "Mock", "fields": {}, "use_for_heavy_jobs": true }));
     begun(&mut client, &mut node, &thread, &tid).await;
-    let local = job_of(&mut client, &mut node, &thread, "cargo test", true).await;
+    let (lost_id, lost_key) = hub.pair("the mini");
+    let (away_id, away_key) = hub.pair("the studio");
+    let mut lost_on = a_machine(&hub, &lost_id, &lost_key).await;
+    let mut away_on = a_machine(&hub, &away_id, &away_key).await;
+    let lost = remote_job_of(&mut client, &mut lost_on, &thread, &lost_id).await;
+    let away = remote_job_of(&mut client, &mut away_on, &thread, &away_id).await;
     // Held open until the test lets it go.
     let gate = scratch.dir.join("gate");
     std::fs::write(&gate, "").unwrap();
@@ -2605,22 +2632,30 @@ async fn a_carry_on_made_again_after_a_hub_restart_names_only_the_jobs_that_outl
 
     faults_after_writing(&mut node, &tid, 2).await;
     let again = turn_of(&mut node, &tid).await;
-    for job in [&local, &sandboxed] {
+    for job in [&lost, &away, &sandboxed] {
         assert!(again.message.text.contains(&format!("- `{job}` (running)")), "{:?}", again.message.text);
     }
-    drop(node);
+    drop((node, lost_on, away_on));
     drop(client);
     hub.stop();
     hub.start_again();
     let mut client = hub.client();
+    // Back without its job, before the thread's machine is back.
+    job_is(&mut client, &lost, "running");
+    let _lost_on = a_machine(&hub, &lost_id, &lost_key).await;
+    job_is(&mut client, &lost, "failed");
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
     let carried = turn_of(&mut node, &tid).await;
-    job_is(&mut client, &local, "failed");
-    job_is(&mut client, &sandboxed, "running");
+    for job in [&away, &sandboxed] {
+        job_is(&mut client, job, "running");
+    }
     let text = &carried.message.text;
     assert!(carries_on(&carried), "{text:?}");
     assert_eq!(carried.id, again.id, "the same frame: a node that took it already does it once");
-    assert!(text.contains(&format!("- `{sandboxed}` (running)")) && !text.contains(local.as_str()), "{text:?}");
+    for job in [&away, &sandboxed] {
+        assert!(text.contains(&format!("- `{job}` (running)")), "{text:?}");
+    }
+    assert!(!text.contains(lost.as_str()), "{text:?}");
     std::fs::remove_file(&gate).unwrap();
     job_is(&mut client, &sandboxed, "done");
 }
