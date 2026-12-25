@@ -7,7 +7,7 @@
 //
 //   node pill/e2e/lib/mock-s3.mjs [--port <n>]    # prints its port
 //
-//   GET  /_stats            {"objects", "requests": {"GET 200": n, ...}, "keys": [...], "tokens"}
+//   GET  /_stats            {"objects", "requests": {"GET 200": n, ...}, "keys": [...], "tokens", "refused": [<object of each PUT refused>]}
 //   POST /_mode?put=403     PUT answers 403 AccessDenied, as to a read-only
 //        /_mode?get=403     token; the same for GET and HEAD; 200 undoes it.
 //                           Either also sets the counts back to nothing.
@@ -20,6 +20,7 @@ const mode = { get: "200", put: "200" };
 let requests = {};
 let keys = new Set();
 let tokens = 0;
+let refused = [];
 
 const error = (code, message) => `<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>${code}</Code><Message>${message}</Message></Error>`;
 
@@ -30,13 +31,14 @@ createServer((req, res) => {
   req.on("end", () => {
     if (url.pathname === "/_stats") {
       res.setHeader("content-type", "application/json");
-      return res.end(JSON.stringify({ objects: objects.size, requests, keys: [...keys], tokens }));
+      return res.end(JSON.stringify({ objects: objects.size, requests, keys: [...keys], tokens, refused }));
     }
     if (url.pathname === "/_mode") {
       for (const k of ["get", "put"]) if (url.searchParams.has(k)) mode[k] = url.searchParams.get(k);
       requests = {};
       keys = new Set();
       tokens = 0;
+      refused = [];
       return res.end();
     }
     const answer = (status, content = "", type = "application/xml") => {
@@ -50,7 +52,10 @@ createServer((req, res) => {
     if (req.headers["x-amz-security-token"]) tokens += 1;
     const write = req.method === "PUT";
     if (!write && req.method !== "GET" && req.method !== "HEAD") return answer(501, error("NotImplemented", req.method));
-    if (mode[write ? "put" : "get"] === "403") return answer(403, error("AccessDenied", "Access Denied"));
+    if (mode[write ? "put" : "get"] === "403") {
+      if (write) refused.push(url.pathname);
+      return answer(403, error("AccessDenied", "Access Denied"));
+    }
     if (write) {
       objects.set(url.pathname, Buffer.concat(body));
       return answer(200);

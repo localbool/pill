@@ -854,7 +854,11 @@ test("real sccache: a PUT answered 403 never fails a build, at the server's star
     assert.match(got.said, /^42 /);
     assert.equal(got.stats.writes, 0);
     assert.equal(got.stats.writeErrors, 3);
-    assert.equal((await s3stats()).requests["PUT 403"], 3, "not tried again");
+    // Sourced again, `--start-server` looks at the bucket before it finds the port taken: that is the fourth.
+    const { refused } = await s3stats();
+    assert.equal(refused.filter((o) => o.endsWith("/.sccache_check")).length, 1, refused.join("\n"));
+    assert.equal(refused.length, 4, refused.join("\n"));
+    assert.equal(new Set(refused).size, 4, "no object tried twice");
   });
 });
 
