@@ -14,11 +14,11 @@ const J = JSON.stringify;
 const skip = !process.env.CHROME && "CHROME is not set";
 
 /** The app on a demo hub told `features` (`PILL_HUB_FEATURES`). */
-async function appOn(features) {
+async function appOn(features, t) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
   try {
-    return await openApp({ width: 1440, height: 900, hover: true });
+    return await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -56,8 +56,8 @@ for (const [name, features, want] of [
   ["a Stable hub draws a plain file in every place", "stable", { thread: "file", marked: false, expanded: "file", notice: "file", ask: "file", pinned: 1 }],
   ["a Redpill hub draws the card and its actions", "redpill", { thread: "card", marked: true, expanded: "card", notice: "card", ask: "card", pinned: 0 }],
 ]) {
-  test(name, { skip, timeout: 240_000 }, async () => {
-    const app = await appOn(features);
+  test(name, { skip, timeout: 240_000 }, async (t) => {
+    const app = await appOn(features, t);
     try {
       assert.deepEqual(await walk(app), want);
     } finally {

@@ -28,19 +28,19 @@ const places = async (app, title, ...path) => {
   await app.until(`${TITLE} === ${J(title)}`, 20_000);
 };
 
-async function appOn(features) {
+async function appOn(features, t) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J(features ? { PILL_HUB_FEATURES: features } : {});
   try {
-    return await openApp({ remoteCommands: true });
+    return await openApp({ remoteCommands: true, signal: t.signal });
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
   }
 }
 
-test("folder access is set for the workspace, a machine that is offline, a project and one machine of a project", { skip: !process.env.CHROME && "CHROME is not set", timeout: 300_000 }, async () => {
-  const app = await appOn("sent_folder_machines,folder_access_policy");
+test("folder access is set for the workspace, a machine that is offline, a project and one machine of a project", { skip: !process.env.CHROME && "CHROME is not set", timeout: 300_000 }, async (t) => {
+  const app = await appOn("sent_folder_machines,folder_access_policy", t);
   try {
     const { home, studio, cobalt } = app.world.remote;
     const node = (id) => rows(app.hub, "node").find((n) => n.id === id);
@@ -125,8 +125,8 @@ test("folder access is set for the workspace, a machine that is offline, a proje
   }
 });
 
-test("a hub that does not say the part draws none of it", { skip: !process.env.CHROME && "CHROME is not set", timeout: 180_000 }, async () => {
-  const app = await appOn("sent_folder_machines");
+test("a hub that does not say the part draws none of it", { skip: !process.env.CHROME && "CHROME is not set", timeout: 180_000 }, async (t) => {
+  const app = await appOn("sent_folder_machines", t);
   try {
     const { home, cobalt } = app.world.remote;
     await places(app, "File access", "file-access");
