@@ -879,6 +879,11 @@ async fn tls_to(host: &str, upstream: TcpStream) -> Result<tokio_rustls::client:
 pub(crate) struct ExecAllow {
     pub files: Vec<PathBuf>,
     pub dirs: Vec<PathBuf>,
+    /// The program and what its `#!` line runs (two hops), as named: read
+    /// by name alone, never what the sandbox lets run (`files` is).
+    pub program_chain: Vec<PathBuf>,
+    /// The same of each helper program.
+    pub helper_chains: Vec<PathBuf>,
 }
 
 /// Each path as given and as the system names it (links followed), once.
@@ -1311,12 +1316,9 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
         }
         chain
     };
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let program_chain = chain_of(program);
-    let mut files: Vec<PathBuf> = program_chain.clone();
-    for helper in helpers {
-        files.extend(chain_of(helper));
-    }
+    let helper_chains: Vec<PathBuf> = helpers.iter().flat_map(|helper| chain_of(helper)).collect();
+    let mut files: Vec<PathBuf> = program_chain.iter().chain(&helper_chains).cloned().collect();
     // macOS's re-exec shims: `/bin/sh` runs the shell `/private/var/select/sh`
     // names, an Xcode shim in `/usr/bin` the tool `xcrun` finds.
     #[cfg(target_os = "macos")]
@@ -1367,7 +1369,7 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
             dirs.push(dir);
         }
     }
-    ExecAllow { files, dirs }
+    ExecAllow { files, dirs, program_chain, helper_chains }
 }
 
 /// Where `name` is found as a run's helper program, as the node finds its

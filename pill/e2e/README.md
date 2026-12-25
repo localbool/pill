@@ -267,10 +267,12 @@ Dormant until v1.0. From then, each release runs
 `scripts/release-connect-matrix-gate.sh` blocks a release on any new breach in
 the built-in integrations' connect flow. It runs only when the release's
 changes touch a trigger path (`lib/integration-matrix/gate-paths.mjs`: built-in
-manifests, the hub's/node's integration code, the integrations wire model, a
-hosted server's sign-in, the plugin installer, Pill's own helper programs, the
-record's integration rows, the way in, Settings → Integrations and its styles,
-what each release track offers, the gate's own harness); anything else prints `skip: no integration/auth/setup-sheet/node-runner changes` and exits 0.
+manifests, the hub's/node's integration code and what confines a run on the
+node, the integrations wire model, a hosted server's sign-in, the plugin
+installer, Pill's own helper programs, the record's integration rows, the way
+in, Settings → Integrations and its styles, what each release track offers, the
+gate's own harness); anything else prints
+`skip: no integration/auth/setup-sheet/node-runner changes` and exits 0.
 
 | Tier | Harness | What |
 |---|---|---|
@@ -349,25 +351,38 @@ included), every install failure and phantom Connected, and Tier 2's
 Exit 0 skip/pass · 1 new breaches alone · 2 bad call/unsafe environment · 3 a
 check did not run: a crashed tier or cell, a built-in not tried (new breaches
 beside it or not), missing builds, programs or a web app that are not what the
-manifest says, or a failed `--build`.
+manifest says, or a failed `--build` · 4 the Seatbelt smoke alone did not pass
+(a Mac).
 
 `scripts/integration-matrix-boat.sh` and `scripts/integration-matrix-macos.sh`
 run the full Tier 1 sweep on Linux and macOS sandboxes.
 
-The macOS script first runs a live Seatbelt smoke: the node's test
+On a Mac both routes, that macOS script and the release gate (`--os macos`, or
+no `--os` on a Mac; not with `--tier2-only`), first run a live Seatbelt smoke
+(`scripts/seatbelt-smoke.sh`): the node's test
 `a_confined_imagemagick_run_reads_its_policy_and_nothing_beside_it`, held by the
 real `/usr/bin/sandbox-exec`, built in release into the same target folder. It
 passes only when its log says `confinable() = true`, `ran confined, exit Some(0)`
-and one test passed, so a skipped test is a failure. The log is
-`out/seatbelt-smoke.log`, the result `out/seatbelt-smoke-status` (`pass`, `fail`,
-`skipped`). A failure makes `out/matrix-exit-code`, the Mac leg's result, 1 even
-when the matrix passed. `PILL_MATRIX_SKIP_SEATBELT_SMOKE=1` leaves the smoke out
-of a run by hand; with `--gate` it is ignored.
+and one test passed, so a skipped test is a failure. Off a Mac it fails too:
+`--os macos` on Linux never passes the gate. It is not a breach, so no waiver
+reaches it, and the matrix runs whatever it says.
 
-A release's Mac leg passes only with `out/matrix-exit-code` 0 **and**
-`out/seatbelt-smoke-status` `pass`. Read both: a matrix breach gives exit code 1
-as a failed smoke does, so the code alone does not say which it was, and a breach
-can hide a failed smoke.
+A gate run without the smoke (Linux) whose changes touch node confinement code
+(`integration_egress*`, `integrations/imagemagick*`) prints `MAC RUN OWED` after
+its verdict: it can pass, but the release still needs `--os macos` on a real Mac.
+
+| Route | Result | Log |
+|---|---|---|
+| release gate | `gate.json` `checks.seatbelt_smoke.status` (`pass`, `fail`) | `<out>/seatbelt-smoke.log` |
+| macOS script | `out/seatbelt-smoke-status` (`pass`, `fail`, `skipped`) | `out/seatbelt-smoke.log` |
+
+Exit code 4 (the script's `out/matrix-exit-code`) says the smoke is all that
+failed. With a matrix breach or crash as well, the macOS script's code is the
+matrix's (1 or 2) and the release gate's is 1 for a breach or 3 for a crash (its
+2 is a bad call or an unsafe environment), so read the smoke's result too: a
+release's Mac leg passes only with code 0 **and** the smoke `pass`.
+`PILL_MATRIX_SKIP_SEATBELT_SMOKE=1` leaves the smoke out of the macOS script run
+by hand; with `--gate` it is ignored.
 
 ## Report
 

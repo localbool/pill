@@ -18,14 +18,15 @@
 //     [--changed-paths BASE..HEAD [--repo DIR]] [--files a,b] [--stdin] [--force] [--force-full]
 //
 // Prints the decision as one JSON line: { run, reason, files, matched, scope,
-// slugs, scope_reason }. `scope` is `none` (a skip), `full` (every visible
+// slugs, scope_reason, confinement }. `scope` is `none` (a skip), `full` (every visible
 // built-in) or `manifests`: every change is inside the folders of built-ins
 // that are still here and offered, or changes none of them (INERT), so the
 // matrix need try only those and the ones that sign in with them, or that they
 // sign in with (`slugs`). Anything else is `full`: shared
 // code beside a manifest, a file at the manifests' root, a built-in removed,
 // renamed, held back or unknown, a path that cannot be read plainly, --force
-// and --force-full.
+// and --force-full. `confinement` lists the changed files that confine a run on the
+// node, which only a Mac's Seatbelt smoke proves there.
 // Exits 0 on a decision (run or skip), 2 on a bad call.
 
 import { execFileSync } from "node:child_process";
@@ -43,6 +44,8 @@ export const TRIGGER_PATHS = Object.freeze([
   "pill/crates/hub/src/integrations",
   "pill/crates/hub/src/way_in.rs",
   "pill/crates/node/src/integrations",
+  // What holds a call from elsewhere: the Seatbelt and Landlock rules, and its network.
+  "pill/crates/node/src/integration_egress",
   "pill/crates/plugin/src/integration",
   "pill/crates/plugin/src/installer",
   // The node's BUILT_IN_HELPERS, each by name: the channels' programs beside them (pill-telegram, …) go with the hub,
@@ -65,8 +68,13 @@ export const TRIGGER_PATHS = Object.freeze([
   "pill/e2e/integration-connect-ui-matrix.mjs",
   "pill/e2e/lib/integration-matrix",
   "pill/e2e/scripts/release-connect-matrix-gate.sh",
+  "pill/e2e/scripts/seatbelt-smoke.sh",
+  "pill/e2e/scripts/integration-matrix-macos.sh",
   "pill/client/app/test/integrations-live-node.mjs",
 ]);
+
+/** What holds a call from elsewhere on the node, which only the Seatbelt smoke proves on a Mac: its rules, and ImageMagick's policy. */
+const CONFINEMENT = /^pill\/crates\/node\/src\/(integration_egress([./]|$)|integrations\/imagemagick)/i;
 
 /** A `git diff --name-status` line's status: `M`, `A`, `R100`, `C075`, … and its tab. */
 const NAME_STATUS = /^[ACDMRTUX]\d*\t/;
@@ -195,15 +203,17 @@ export function scopeOf(paths, catalog = null) {
 }
 
 /**
- * The decision: `{ run, reason, files, matched: [{ path, trigger }], scope, slugs, scope_reason }`. `catalog`: the
- * built-ins here (`builtInCatalog()`); without it a run is never narrowed.
+ * The decision: `{ run, reason, files, matched: [{ path, trigger }], confinement: [path], scope, slugs, scope_reason }`.
+ * `confinement`: node confinement code. `catalog`: the built-ins here (`builtInCatalog()`); without it a run is never
+ * narrowed.
  */
 export function decide({ files = [], force = false, forceFull = false, catalog = null } = {}) {
   const uniq = [...new Set(files.map(normalizePath).filter(Boolean))];
   const matched = uniq.map((path) => ({ path, trigger: matchTrigger(path) })).filter((m) => m.trigger);
-  if (force || forceFull) return { run: true, reason: "forced", files: uniq.length, matched, scope: "full", slugs: [], scope_reason: "forced" };
-  if (matched.length) return { run: true, reason: `${matched.length} integration path(s) changed`, files: uniq.length, matched, ...scopeOf(uniq, catalog) };
-  return { run: false, reason: SKIP_MESSAGE, files: uniq.length, matched, scope: "none", slugs: [], scope_reason: SKIP_MESSAGE };
+  const said = { files: uniq.length, matched, confinement: uniq.filter((path) => CONFINEMENT.test(path)) };
+  if (force || forceFull) return { run: true, reason: "forced", ...said, scope: "full", slugs: [], scope_reason: "forced" };
+  if (matched.length) return { run: true, reason: `${matched.length} integration path(s) changed`, ...said, ...scopeOf(uniq, catalog) };
+  return { run: false, reason: SKIP_MESSAGE, ...said, scope: "none", slugs: [], scope_reason: SKIP_MESSAGE };
 }
 
 /** The files a `BASE..HEAD` (or `BASE...HEAD`) range changes, by `git diff --name-only`. */

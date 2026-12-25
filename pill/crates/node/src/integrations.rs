@@ -2723,6 +2723,9 @@ impl Runner {
         if proxied && run.block_bare_env_vars {
             debug_assert!(proxied_empty_env_ref(argv, empty_env_names(&env)).is_none(), "a variable was set empty after the empty-variable check");
         }
+        // What its program's and its helpers' `#!` lines run, for the
+        // ImageMagick check below.
+        let (mut program_chain, mut helper_chains) = (Vec::new(), Vec::new());
         // A call from elsewhere runs in the OS's own sandbox too: it writes
         // only its run's folder and its profile's, and reads none of pill's
         // other files or the person's private ones.
@@ -2784,6 +2787,7 @@ impl Runner {
             // Only its own program, its interpreter and its package run:
             // never a shared `bin`, a folder it writes or a temporary one.
             let exec = crate::integration_egress::exec_allow(&program, &helpers, &self.path, &self.data, home.as_deref(), &write);
+            (program_chain, helper_chains) = (exec.program_chain, exec.helper_chains);
             let no_read = crate::integration_egress::shared_bin_dirs(&self.data, &self.path, home.as_deref());
             Some(Confine { write, read, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone() })
         } else {
@@ -2791,9 +2795,11 @@ impl Runner {
         };
         // A call from elsewhere to ImageMagick reads the node's own strict
         // `policy.xml` ([`imagemagick_policy`]): `MAGICK_CONFIGURE_PATH` at
-        // its folder alone, read in its sandbox and never written. Fails
+        // its folder alone, read in its sandbox and never written. So does
+        // one whose `#!` line or helper program is ImageMagick. Fails
         // closed.
-        imagemagick_policy::hold(&self.data, run, proxied, &mut env, confine.as_mut())?;
+        let programs = imagemagick_policy::Programs { program: &program, chain: &program_chain, helpers: &helper_chains };
+        imagemagick_policy::hold(&self.data, run, programs, proxied, &mut env, confine.as_mut())?;
         // Uber's CLI on macOS starts as its own Node with the node's
         // Keychain guard imported first ([`uber_guard`]): never through
         // `NODE_OPTIONS`, and never for another program. Fails closed.
@@ -6768,7 +6774,7 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
         write = subpaths(&confine.write),
         private = subpaths(&confine.private),
         own = subpaths(&own),
-        egress = crate::integration_egress::seatbelt_rules(confine.proxy_port, &crate::integration_egress::ExecAllow { files: confine.exec_files.clone(), dirs: confine.exec_dirs.clone() }),
+        egress = crate::integration_egress::seatbelt_rules(confine.proxy_port, &crate::integration_egress::ExecAllow { files: confine.exec_files.clone(), dirs: confine.exec_dirs.clone(), ..Default::default() }),
     )
 }
 
@@ -9850,7 +9856,7 @@ esac
         // Proxied: the policy's folder, read alone.
         let mut env = BTreeMap::from([("LANG".to_owned(), "C".to_owned())]);
         let mut confine = base.clone();
-        imagemagick_policy::hold(&data, &run, true, &mut env, Some(&mut confine)).unwrap();
+        imagemagick_policy::hold(&data, &run, imagemagick_policy::Programs::alone(Path::new(&run.program)), true, &mut env, Some(&mut confine)).unwrap();
         let folder = PathBuf::from(&env[imagemagick_policy::CONFIGURE_ENV]);
         assert_eq!(folder.parent(), Some(runtime.as_path()), "a folder of its own under the runtime folder");
         assert_eq!(std::fs::read_to_string(folder.join("policy.xml")).unwrap(), imagemagick_policy::POLICY_SOURCE);
@@ -9860,32 +9866,32 @@ esac
         let names: &[&str] = if cfg!(windows) { &["LANG", "MAGICK_CONFIGURE_PATH", "MAGICK_TEMPORARY_PATH", "TEMP", "TMP", "TMPDIR"] } else { &["LANG", "MAGICK_CONFIGURE_PATH", "MAGICK_TEMPORARY_PATH", "TMPDIR"] };
         assert_eq!(env.keys().collect::<Vec<_>>(), names, "its policy's folder and its temporary one, nothing else");
         // Held again: the same folder, read once.
-        imagemagick_policy::hold(&data, &run, true, &mut env, Some(&mut confine)).unwrap();
+        imagemagick_policy::hold(&data, &run, imagemagick_policy::Programs::alone(Path::new(&run.program)), true, &mut env, Some(&mut confine)).unwrap();
         assert_eq!(confine.read.iter().filter(|read| **read == folder).count(), 1);
         // By any of its programs, under another id.
         for program in ["convert", "IDENTIFY.exe", "/usr/local/bin/mogrify"] {
             let mut other = spec(program, &[]);
             other.integration_id = "custom-im".into();
             let (mut env, mut confine) = (BTreeMap::new(), base.clone());
-            imagemagick_policy::hold(&data, &other, true, &mut env, Some(&mut confine)).unwrap();
+            imagemagick_policy::hold(&data, &other, imagemagick_policy::Programs::alone(Path::new(&other.program)), true, &mut env, Some(&mut confine)).unwrap();
             assert_eq!(env.get(imagemagick_policy::CONFIGURE_ENV), Some(&folder.to_string_lossy().into_owned()), "{program}");
         }
 
         // A run on this machine, and another integration's, untouched.
         for (run, proxied) in [(run.clone(), false), (spec("ffmpeg", &["-i", "a.mp4"]), true), (spec("ex-tool", &[]), true)] {
             let (mut env, mut confine) = (BTreeMap::new(), base.clone());
-            imagemagick_policy::hold(&data, &run, proxied, &mut env, Some(&mut confine)).unwrap();
+            imagemagick_policy::hold(&data, &run, imagemagick_policy::Programs::alone(Path::new(&run.program)), proxied, &mut env, Some(&mut confine)).unwrap();
             assert!(env.is_empty(), "{} proxied={proxied}", run.program);
             assert_eq!(confine.read, base.read);
-            imagemagick_policy::hold(&data, &run, proxied, &mut BTreeMap::new(), None).unwrap();
+            imagemagick_policy::hold(&data, &run, imagemagick_policy::Programs::alone(Path::new(&run.program)), proxied, &mut BTreeMap::new(), None).unwrap();
         }
 
         // Fails closed: no sandbox, a folder it writes over the policy's, or
         // a policy folder that is a link.
-        assert!(imagemagick_policy::hold(&data, &run, true, &mut BTreeMap::new(), None).unwrap_err().contains("the run was not started"));
+        assert!(imagemagick_policy::hold(&data, &run, imagemagick_policy::Programs::alone(Path::new(&run.program)), true, &mut BTreeMap::new(), None).unwrap_err().contains("the run was not started"));
         let mut overlapping = Confine { write: vec![runtime.clone()], ..Confine::default() };
         let mut env = BTreeMap::new();
-        assert!(imagemagick_policy::hold(&data, &run, true, &mut env, Some(&mut overlapping)).unwrap_err().contains("overlaps a folder its run writes"));
+        assert!(imagemagick_policy::hold(&data, &run, imagemagick_policy::Programs::alone(Path::new(&run.program)), true, &mut env, Some(&mut overlapping)).unwrap_err().contains("overlaps a folder its run writes"));
         assert!(env.is_empty() && overlapping.read.is_empty());
         std::fs::remove_file(folder.join("policy.xml")).unwrap();
         std::fs::remove_dir(&folder).unwrap();
@@ -9893,7 +9899,7 @@ esac
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
         let mut env = BTreeMap::new();
-        assert!(imagemagick_policy::hold(&data, &run, true, &mut env, Some(&mut base.clone())).is_err());
+        assert!(imagemagick_policy::hold(&data, &run, imagemagick_policy::Programs::alone(Path::new(&run.program)), true, &mut env, Some(&mut base.clone())).is_err());
         assert!(env.is_empty() && std::fs::read_dir(&elsewhere).unwrap().count() == 0, "nothing written through the link");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -9939,7 +9945,7 @@ esac
         run.integration_id = "dev.pill.imagemagick".into();
         let mut confine = Confine { write: vec![data.join(DIR).join(RUNS).join("r1")], private: vec![data.clone()], ..Confine::default() };
         let mut env = BTreeMap::new();
-        imagemagick_policy::hold(&data, &run, true, &mut env, Some(&mut confine)).unwrap();
+        imagemagick_policy::hold(&data, &run, imagemagick_policy::Programs::alone(Path::new(&run.program)), true, &mut env, Some(&mut confine)).unwrap();
         let folder = PathBuf::from(&env[imagemagick_policy::CONFIGURE_ENV]);
         let profile = seatbelt_profile(&confine);
         let line = |head: &str| profile.lines().position(|line| line.starts_with(head)).unwrap_or_else(|| panic!("{head}: {profile}"));
@@ -10023,6 +10029,17 @@ esac
         let runtime = runner.data.join(DIR).join(uber_guard::RUNTIME);
         assert!(!confine.read.contains(&runtime) && !confine.write.iter().any(|write| folder.starts_with(write) || write.starts_with(&folder)), "{confine:?}");
         drop(prepared);
+        // A custom manifest's own name for it, a link to `magick`, is found
+        // with links followed, and held the same.
+        std::os::unix::fs::symlink(runner.bin().join("magick"), runner.bin().join("im")).unwrap();
+        let mut custom = spec("im", &["in.png", "out.png"]);
+        custom.proxied = true;
+        let prepared = runner.prepare(&custom, &custom.argv.clone(), false, false).unwrap();
+        assert_eq!(prepared.env.get(imagemagick_policy::CONFIGURE_ENV), Some(&folder.to_string_lossy().into_owned()));
+        assert!(prepared.confine.as_ref().is_some_and(|confine| confine.read.contains(&folder)));
+        // `policy.xml` keeps temporary files in `.`: the run's own folder.
+        assert_eq!(prepared.env["MAGICK_TEMPORARY_PATH"], prepared.cwd.to_string_lossy());
+        drop(prepared);
         // Another integration's proxied run is never pointed at it.
         let mut other = spec("ex-tool", &["list"]);
         other.proxied = true;
@@ -10030,7 +10047,42 @@ esac
         crate::test_files::write_executable(&tool, "#!/bin/sh\nexit 0\n");
         let prepared = runner.prepare(&other, &other.argv.clone(), false, false).unwrap();
         assert!(!prepared.env.contains_key(imagemagick_policy::CONFIGURE_ENV));
+        drop(prepared);
+        // A program whose `#!` line runs `magick-script` does not start.
+        std::fs::write(&tool, format!("#!/usr/bin/env {}\n", runner.bin().join("magick-script").display())).unwrap();
+        let said = runner.prepare(&other, &other.argv.clone(), false, false).expect_err("refused");
+        assert!(said.contains("`magick-script`") && said.contains("the run was not started"), "{said}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Review 1 Minor 1: a wrapper whose helper program is ImageMagick is
+    /// held to the policy as ImageMagick is, and one whose helper is
+    /// `magick-script` does not start; another helper changes nothing.
+    #[test]
+    fn a_prepared_run_with_an_imagemagick_helper_carries_the_policy() {
+        if !confinable() {
+            return;
+        }
+        // Never a temporary folder, where no helper is run from: beside this
+        // test program, as an install is.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("pill-im-helper-{}", uuid::Uuid::new_v4().simple()));
+        let runner = runner(&dir, "wrap", "#!/bin/sh\nexit 0\n");
+        for helper in ["magick", "magick-script", "ghostscript"] {
+            let file = runner.bin().join(helper);
+            std::fs::write(&file, "").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let policy = |helper: &str| {
+            let mut run = spec("wrap", &["in.png"]);
+            run.proxied = true;
+            run.exec_helpers = vec![helper.into()];
+            runner.prepare(&run, &run.argv.clone(), false, false).map(|prepared| prepared.env.contains_key(imagemagick_policy::CONFIGURE_ENV))
+        };
+        let (magick, script, ghostscript) = (policy("magick"), policy("magick-script"), policy("ghostscript"));
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(magick, Ok(true));
+        assert!(script.as_ref().is_err_and(|said| said.contains("`magick-script`")), "{script:?}");
+        assert_eq!(ghostscript, Ok(false));
     }
 
     /// A call from elsewhere reads its config file's folder, never writes it.

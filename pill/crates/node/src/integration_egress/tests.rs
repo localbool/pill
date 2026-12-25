@@ -440,7 +440,7 @@ async fn a_dropped_runs_proxy_stops_accepting_and_ends_its_tunnels() {
 
 #[test]
 fn the_seatbelt_rules_deny_every_connection_program_keychain_and_resolver_but_the_runs_own() {
-    let exec = ExecAllow { files: vec![PathBuf::from("/opt/pill/integrations/installs/gh/2.0/bin/gh"), PathBuf::from("/usr/bin/env")], dirs: vec![PathBuf::from("/opt/homebrew/Cellar/node/22.1.0")] };
+    let exec = ExecAllow { files: vec![PathBuf::from("/opt/pill/integrations/installs/gh/2.0/bin/gh"), PathBuf::from("/usr/bin/env")], dirs: vec![PathBuf::from("/opt/homebrew/Cellar/node/22.1.0")], ..ExecAllow::default() };
     let rules = seatbelt_rules(Some(41234), &exec);
     for rule in ["(deny network-outbound)\n", "(deny network-inbound)\n", "(deny network-bind)\n", "(allow network-outbound (remote tcp \"localhost:41234\"))\n", "(deny process-exec*)\n"] {
         assert!(rules.contains(rule), "{rule}: {rules}");

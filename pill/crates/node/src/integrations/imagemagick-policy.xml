@@ -12,7 +12,8 @@
   sandbox (a proxied run of `dev.pill.imagemagick`). The node writes it
   read-only to its own folder and points MAGICK_CONFIGURE_PATH there; a
   manifest may never set that variable. Built-in raster coders (PNG, JPEG,
-  WebP, HEIC, GIF, TIFF, BMP, AVIF, INFO, LABEL, CAPTION, XC) still work.
+  WebP, GIF, TIFF, BMP, AVIF, INFO, LABEL, CAPTION, XC) still work. HEIC
+  is read only: this policy allows it, but the build has no encoder for it.
   The limits below hold against a caller's `-limit`, which only lowers them.
 -->
 <policymap>
@@ -51,6 +52,11 @@
   <policy domain="resource" name="memory" value="2GiB"/>
   <policy domain="resource" name="map" value="4GiB"/>
   <policy domain="resource" name="disk" value="4GiB"/>
+  <!--
+    Temporary files stay in the folder a run starts in, its own. Read last, so
+    a call's `-set registry:temporary-path` (or a variable) never moves them.
+  -->
+  <policy domain="resource" name="temporary-path" value="."/>
   <!--
     Seconds for each image, counted from when it is made, not for the whole run:
     a run of many images may take longer. What ends a run is the node's own

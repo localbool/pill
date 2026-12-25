@@ -22,7 +22,7 @@
 # a run by hand; with --gate it always runs.
 #
 # With --gate the gate's result is the code in out/matrix-exit-code: the
-# matrix's own (0 pass, 1 breach, 2 crash), or 1 when the matrix passed and the
+# matrix's own (0 pass, 1 breach, 2 crash), or 4 when the matrix passed and the
 # Seatbelt smoke did not. This script's own exit code is not it.
 #
 # It always exits 0 once the matrix ran, so a job's `pull` brings the reports
@@ -129,13 +129,8 @@ if [ "${PILL_MATRIX_SKIP_BUILD:-0}" != 1 ]; then
 fi
 
 # ---------------------------------------------------------------- seatbelt smoke
-# Whether a log says the one test ran, held in the OS's sandbox: the test
-# itself passes, saying so, on a machine that cannot hold a run.
-seatbelt_smoke_ok() {
-  grep -qF 'a_confined_imagemagick_run: confinable() = true' "$1" &&
-    grep -qF 'a_confined_imagemagick_run: ran confined, exit Some(0)' "$1" &&
-    grep -q '^test result: ok\. 1 passed' "$1"
-}
+# The same smoke release-connect-matrix-gate.sh runs on a Mac.
+. "$here/seatbelt-smoke.sh"
 smoke=fail
 if [ "${PILL_MATRIX_SKIP_SEATBELT_SMOKE:-0}" = 1 ] && [ "$gate" = 0 ]; then
   smoke=skipped
@@ -144,15 +139,12 @@ else
   [ "${PILL_MATRIX_SKIP_SEATBELT_SMOKE:-0}" = 1 ] && say "PILL_MATRIX_SKIP_SEATBELT_SMOKE is ignored with --gate"
   t3=$(date +%s)
   say "seatbelt smoke: a confined ImageMagick run (release)"
-  (cd "$pill" && cargo test --release --locked --manifest-path crates/node/Cargo.toml --lib \
-    integrations::tests::a_confined_imagemagick_run_reads_its_policy_and_nothing_beside_it -- --exact --nocapture) >"$out/seatbelt-smoke.log" 2>&1
-  smoke_rc=$?
-  if [ "$smoke_rc" = 0 ] && seatbelt_smoke_ok "$out/seatbelt-smoke.log"; then
+  if seatbelt_smoke "$pill" "$CARGO_TARGET_DIR" "$out/seatbelt-smoke.log"; then
     smoke=pass
   else
     tail -40 "$out/seatbelt-smoke.log" >&2
   fi
-  say "seatbelt smoke: $smoke (cargo exited $smoke_rc) after $(( $(date +%s) - t3 )) s"
+  say "seatbelt smoke: $smoke after $(( $(date +%s) - t3 )) s"
 fi
 echo "$smoke" >"$out/seatbelt-smoke-status"
 
@@ -163,9 +155,13 @@ t2=$(date +%s)
 node "$pill/e2e/integration-connect-matrix.mjs" --bin-dir "$CARGO_TARGET_DIR/release" "$@" 2>>"$log"
 rc=$?
 say "matrix exited $rc after $(( $(date +%s) - t2 )) s"
-if [ "$rc" = 0 ] && [ "$smoke" = fail ]; then
-  say "FAILED: the matrix passed and the seatbelt smoke did not (out/seatbelt-smoke.log)"
-  rc=1
+if [ "$smoke" = fail ]; then
+  if [ "$rc" = 0 ]; then
+    say "FAILED: the matrix passed and the seatbelt smoke did not (out/seatbelt-smoke.log)"
+    rc=4
+  else
+    say "FAILED: the seatbelt smoke did not pass either (out/seatbelt-smoke.log)"
+  fi
 fi
 echo "$rc" >"$out/matrix-exit-code"
 exit 0

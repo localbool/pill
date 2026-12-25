@@ -12,7 +12,8 @@
 // file (exit 2).
 //
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --out DIR --decision '<json>' \
-//     [--tier1 EXIT] [--tier2 EXIT] [--expect all|ID,ID] [--known-waivers FILE] [--error 'why']
+//     [--seatbelt-smoke pass|fail] [--tier1 EXIT] [--tier2 EXIT] [--expect all|ID,ID] [--known-waivers FILE] \
+//     [--error 'why']
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-waivers FILE
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-only ID,ID
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --ui-plan all|ID,ID
@@ -25,9 +26,12 @@
 // built-in exactly once in Tier 1, and exactly once in every cell and phase of Tier 2. One missing, there twice or not
 // asked for is a harness crash, whatever the tier's exit code says.
 //
-// Writes DIR/gate.json and prints one line. Exits 0 when the gate passes, 1 on new breaches alone, 3 when a check did
-// not run (a crashed tier, a cell that could not run, an UNWAIVABLE breach, a gap in what was tried, --error), new
-// breaches beside it or not, and 2 on a bad call.
+// `--seatbelt-smoke` is the Mac's own check (scripts/seatbelt-smoke.sh), `checks.seatbelt_smoke` in gate.json: not a
+// breach, so no waiver reaches it.
+//
+// Writes DIR/gate.json and prints one line. Exits 0 when the gate passes, 1 on new breaches (the smoke failed too or
+// not), 3 when a check did not run (a crashed tier, a cell that could not run, an UNWAIVABLE breach, a gap in what was
+// tried, --error), new breaches beside it or not, 4 when the Seatbelt smoke alone did not pass, and 2 on a bad call.
 //
 // `--stage-bins` puts programs built elsewhere where both tiers look (`--into`, by the names cargo gives them), each
 // checked before any is put there: a regular file anyone may run and, with `--bin-manifest`, the sha256 it lists for
@@ -178,8 +182,8 @@ export function judgeTier(tier, code, report, waivers = new Set(), expected = nu
   return { exit: code, pass: !unwaivable.length && !fresh.length, crashed, unwaivable, waived, new_breaches: fresh, ...(covered ? { coverage: covered } : {}) };
 }
 
-/** gate.json: the decision, each tier's verdict, the waived and new breaches across tiers, and the result. */
-export function gateReport({ decision, out, tier1 = null, tier2 = null, reports = {}, waivers = new Set(), waiversFile = null, error = null, expected = null, bins = null, dist = null }) {
+/** gate.json: the decision, the Seatbelt smoke's verdict where it ran, each tier's verdict, the waived and new breaches across tiers, and the result. */
+export function gateReport({ decision, out, seatbeltSmoke = null, tier1 = null, tier2 = null, reports = {}, waivers = new Set(), waiversFile = null, error = null, expected = null, bins = null, dist = null }) {
   const tiers = {};
   if (tier1 != null) tiers.tier1 = judgeTier("tier1", tier1, reports.tier1, waivers, expected);
   if (tier2 != null) tiers.tier2 = judgeTier("tier2", tier2, reports.tier2, waivers, expected);
@@ -188,7 +192,11 @@ export function gateReport({ decision, out, tier1 = null, tier2 = null, reports 
   const waived = Object.entries(tiers).flatMap(([t, v]) => v.waived.map(tag(t)));
   const fresh = Object.entries(tiers).flatMap(([t, v]) => v.new_breaches.map(tag(t)));
   const used = new Set(waived.map((w) => w.key));
-  const pass = !error && (decision?.run === false || (ran.length > 0 && ran.every((v) => v.pass)));
+  const checks = {};
+  // Anything but "pass" fails it.
+  if (seatbeltSmoke != null) checks.seatbelt_smoke = { status: seatbeltSmoke, pass: seatbeltSmoke === "pass", log: "seatbelt-smoke.log" };
+  const checked = Object.values(checks).every((c) => c.pass);
+  const pass = !error && checked && (decision?.run === false || (ran.length > 0 && ran.every((v) => v.pass)));
   return {
     decision,
     ...(error ? { error } : {}),
@@ -199,11 +207,13 @@ export function gateReport({ decision, out, tier1 = null, tier2 = null, reports 
     waivers_file: waiversFile,
     waivers: waivers.size,
     unused_waivers: [...waivers].filter((k) => !used.has(k)).sort(),
+    checks,
     tiers,
     waived,
     new_breaches: fresh,
     pass,
-    exit: pass ? 0 : error || !ran.length || ran.some((v) => v.crashed) ? 3 : 1,
+    // 4: every tier passed, so the smoke is all that failed.
+    exit: pass ? 0 : error || !ran.length || ran.some((v) => v.crashed) ? 3 : ran.some((v) => !v.pass) ? 1 : 4,
     out,
   };
 }
@@ -348,7 +358,7 @@ export function stageBins({ dir, into, need, manifest = null, expectedCommit = n
 // ------------------------------------------------------------------ the command line
 
 function parseArgs(argv) {
-  const o = { out: null, decision: null, tier1: null, tier2: null, waivers: null, error: null, check: null, expect: null, checkOnly: null, uiPlan: null, stage: null, into: null, need: null, checkDist: null, distDigest: null, binManifest: null, expectedCommit: null };
+  const o = { out: null, decision: null, seatbeltSmoke: null, tier1: null, tier2: null, waivers: null, error: null, check: null, expect: null, checkOnly: null, uiPlan: null, stage: null, into: null, need: null, checkDist: null, distDigest: null, binManifest: null, expectedCommit: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => {
@@ -363,6 +373,10 @@ function parseArgs(argv) {
     switch (a) {
       case "--out": o.out = val(); break;
       case "--decision": o.decision = JSON.parse(val()); break;
+      case "--seatbelt-smoke":
+        o.seatbeltSmoke = val();
+        if (!["pass", "fail"].includes(o.seatbeltSmoke)) throw new Error(`${a} is pass or fail, got ${JSON.stringify(o.seatbeltSmoke)}`);
+        break;
       case "--tier1": o.tier1 = code(val()); break;
       case "--tier2": o.tier2 = code(val()); break;
       case "--known-waivers": o.waivers = val() || null; break;
@@ -433,9 +447,10 @@ export function main(argv = process.argv.slice(2)) {
     const ids = new Set(expectedBuiltIns(o.expect));
     expected = manifests().filter((m) => ids.has(m.id));
   }
-  const g = gateReport({ expected, bins: readJson(join(out, "bins.json")), dist: readJson(join(out, "dist.json")), decision: o.decision, out, tier1: o.tier1, tier2: o.tier2, reports, waivers, waiversFile: o.waivers ? resolve(o.waivers) : null, error: o.error });
+  const g = gateReport({ expected, bins: readJson(join(out, "bins.json")), dist: readJson(join(out, "dist.json")), decision: o.decision, out, seatbeltSmoke: o.seatbeltSmoke, tier1: o.tier1, tier2: o.tier2, reports, waivers, waiversFile: o.waivers ? resolve(o.waivers) : null, error: o.error });
   writeFileSync(join(out, "gate.json"), JSON.stringify(g, null, 2) + "\n");
   const t = Object.entries(g.tiers).map(([k, v]) => `${k} exit ${v.exit}${v.waived.length ? ` (${v.waived.length} waived)` : ""}${v.new_breaches.length ? ` ${v.new_breaches.length} new` : ""}${v.unwaivable.length ? ` ${v.unwaivable.length} unwaivable` : ""}${v.coverage ? ` (tried ${v.coverage.swept}/${v.coverage.expected})` : ""}`);
+  if (g.checks.seatbelt_smoke) t.unshift(`seatbelt smoke ${g.checks.seatbelt_smoke.status}`);
   console.log(`connect gate: ${g.pass ? "PASS" : "FAIL"}${t.length ? ` · ${t.join(" · ")}` : ""}${g.error ? ` · ${g.error}` : ""} · ${join(out, "gate.json")}`);
   if (!g.pass) for (const b of g.new_breaches.slice(0, 20)) console.error(`[connect-gate] new: ${b.tier} ${b.key}${b.cells ? ` (${b.cells.join(", ")})` : ""}`);
   for (const [tier, v] of Object.entries(g.tiers)) for (const why of v.unwaivable) console.error(`[connect-gate] did not run: ${tier} ${why}`);

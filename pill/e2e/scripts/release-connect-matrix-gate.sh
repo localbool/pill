@@ -12,6 +12,15 @@
 #   Tier 2  e2e/integration-connect-ui-matrix.mjs --gate  every Connect sheet in
 #           the real web client, Desktop/iPad/Phone × Dark/Light
 #
+# On a Mac (Tier 1 for macos) it first runs the live Seatbelt smoke
+# (scripts/seatbelt-smoke.sh): the node's own test that a call from elsewhere
+# is held by the real /usr/bin/sandbox-exec. It is a check of its own in
+# gate.json (`checks.seatbelt_smoke`), never a breach and never waived; its log
+# is seatbelt-smoke.log beside it. Where the smoke is no part of the run (Linux)
+# and the changes touch node confinement code (integration_egress*,
+# integrations/imagemagick*), it says that a Mac run (--os macos) is still owed:
+# a notice, never the verdict.
+#
 # Both start their own ephemeral hub (throwaway data folders, release check
 # off) and pair their own node. Before anything else (the build included) this
 # script drops every setting that could point a run at a live hub (PILL_HUB_*,
@@ -83,13 +92,16 @@
 #                 pill/target) and the web app when its dist is missing,
 #                 before the run. Programs --bin-manifest proves are not
 #                 built again; --bin-dir with no manifest proves nothing, so
-#                 --build builds unless --require-bin-dir
+#                 --build builds unless --require-bin-dir. The Seatbelt smoke
+#                 builds its test into pill/target too, whatever is given
 # Other:          --dry-run prints the decision and the commands, runs nothing
 #
-# Exits 0 on a skip or a pass, 1 on new breaches alone, 2 on a bad call or an
-# unsafe environment, 3 when a check did not run: a tier crashed, a cell or a
-# built-in was not tried (new breaches beside it or not), what a tier needs is
-# missing or not what its manifest says, or --build failed.
+# Exits 0 on a skip or a pass, 1 on new breaches, 2 on a bad call or an unsafe
+# environment, 3 when a check did not run: a tier crashed, a cell or a built-in
+# was not tried (new breaches beside it or not), what a tier needs is missing or
+# not what its manifest says, or --build failed. 4 when the Seatbelt smoke did
+# not pass and nothing else failed (with either of those too it is 1 or 3:
+# gate.json says both).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -138,6 +150,7 @@ while [ $# -gt 0 ]; do
     --ui-shards) [ -n "${2:-}" ] || die "--ui-shards needs a number"; ui_shards="$2"; shift 2 ;;
     --ui-shards=*) ui_shards="${1#*=}"; [ -n "$ui_shards" ] || die "--ui-shards needs a number"; shift ;;
     --os) [ $# -ge 2 ] || die "--os needs linux or macos"; os="$2"; shift 2 ;;
+    --os=*) os="${1#*=}"; shift ;;
     --build) build=1; shift ;;
     --dry-run) dry=1; shift ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -214,17 +227,33 @@ t2=(node "$e2e/integration-connect-ui-matrix.mjs" --gate --json "$out/tier2.json
 return 0
 }
 plan_tiers
+# The Seatbelt smoke goes with Tier 1 for macos: said, or this machine's own.
+seatbelt=0
+if [ "$tier1" = 1 ]; then
+  case "${os:-$(uname -s)}" in macos|Darwin) seatbelt=1 ;; esac
+fi
+# Without it, a change to node confinement code is not proved on a Mac: said
+# beside the plan and the verdict, whatever that is.
+owed=""
+if [ "$seatbelt" = 0 ]; then
+  owed="$(printf '%s' "$decision" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).confinement.join(", ")))')"
+fi
+mac_owed() {
+  [ -z "$owed" ] || echo "MAC RUN OWED: node confinement code changed ($owed) and the macOS Seatbelt smoke did not run here. Before release, run this gate with --os macos on a real Mac."
+}
 
 if [ "$dry" = 1 ]; then
   echo "decision: $decision"
   echo "programs: $bin_dir${bin_manifest:+ (checked against $bin_manifest, commit $expected_commit)}"
   echo "waivers: ${waivers:-none}"
+  [ "$seatbelt" = 1 ] && echo "seatbelt-smoke: $out/seatbelt-smoke.log"
   [ "$tier1" = 1 ] && echo "tier1: ${t1[*]}"
   [ "$tier2" = 1 ] && echo "tier2: ${t2[*]}"
+  mac_owed
   exit 0
 fi
 # An earlier run's reports in the same folder are never this run's verdict.
-rm -rf "$out/gate.json" "$out/tier1.json" "$out/tier1.md" "$out/tier1.log" "$out/tier2.json" "$out/tier2.md" "$out/tier2.log" "$out/tier2-parts" "$out/bins.json" "$out/dist.json"
+rm -rf "$out/gate.json" "$out/tier1.json" "$out/tier1.md" "$out/tier1.log" "$out/tier2.json" "$out/tier2.md" "$out/tier2.log" "$out/tier2-parts" "$out/bins.json" "$out/dist.json" "$out/seatbelt-smoke.log"
 
 # ---------------------------------------------------------------- isolate (before any build)
 # Nothing that could reach a live hub: the harnesses make their own.
@@ -309,7 +338,8 @@ if [ "$compile" = 1 ] || { [ "$build" = 1 ] && [ "$tier2" = 1 ] && [ ! -f "$dist
     cd "$pill"
     unset CARGO_TARGET_DIR
     if [ "$compile" = 1 ]; then
-      if [ -f scripts/boat-rust-tools.sh ]; then bash scripts/boat-rust-tools.sh >&2; . scripts/boat-rust-env.sh; fi
+      # Linux's tools alone: on a Mac the script refuses to run.
+      if [ "$(uname -s)" = Linux ] && [ -f scripts/boat-rust-tools.sh ]; then bash scripts/boat-rust-tools.sh >&2; . scripts/boat-rust-env.sh; fi
       # The hub and the helpers in one call: a second one builds what they share again, with the features it alone asks.
       cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin "${helpers[@]/#/--bin=}" >&2
       # pill-node is a workspace of its own (crates/node/Cargo.toml).
@@ -379,6 +409,24 @@ if [ "$tier2" = 1 ] && [ "$bin_dir" != "$built_dir" ]; then
 fi
 plan_tiers
 
+codes=()
+# ---------------------------------------------------------------- seatbelt smoke
+# Before the tiers, which would share its CPUs, and the throwaway HOMEs, as
+# integration-matrix-macos.sh runs it. The tiers run whatever it says, for their
+# reports. A process group of its own, as a tier's, for cleanup: it is a cargo build.
+if [ "$seatbelt" = 1 ]; then
+  . "$e2e/scripts/seatbelt-smoke.sh"
+  log "seatbelt smoke: a confined ImageMagick run (release)"
+  set -m
+  seatbelt_smoke "$pill" "$pill/target" "$out/seatbelt-smoke.log" </dev/null &
+  pids+=($!)
+  set +m
+  if wait "$!"; then smoke=pass; else smoke=fail; tail -n 40 "$out/seatbelt-smoke.log" >&2 || true; fi
+  pids=()
+  codes+=(--seatbelt-smoke "$smoke")
+  log "seatbelt smoke: $smoke (log $out/seatbelt-smoke.log)"
+fi
+
 # ---------------------------------------------------------------- throwaway HOMEs
 real_home="${HOME:-/root}"
 # Toolchains stay where they are; everything a run writes under HOME is thrown away.
@@ -407,7 +455,7 @@ launch() {
 # Both at once; what is said about them comes after both, always in the same order.
 if [ "$tier1" = 1 ]; then log "tier 1: ${t1[*]}"; launch 1 "${t1[@]}"; p1=$!; fi
 if [ "$tier2" = 1 ]; then log "tier 2: ${t2[*]}"; launch 2 "${t2[@]}"; p2=$!; fi
-codes=() c1=0 c2=0
+c1=0 c2=0
 if [ "$tier1" = 1 ]; then wait "$p1" || c1=$?; codes+=(--tier1 "$c1"); fi
 if [ "$tier2" = 1 ]; then wait "$p2" || c2=$?; codes+=(--tier2 "$c2"); fi
 pids=()
@@ -415,7 +463,8 @@ if [ "$tier1" = 1 ]; then log "tier 1 exit $c1 (log $out/tier1.log)"; tail -n 5 
 if [ "$tier2" = 1 ]; then log "tier 2 exit $c2 (log $out/tier2.log)"; tail -n 3 "$out/tier2.log" >&2 || true; fi
 
 v=0; verdict "${codes[@]}" --expect "${only:-all}" || v=$?
-case "$v" in 0|1|3) exit "$v" ;; esac
+mac_owed
+case "$v" in 0|1|3|4) exit "$v" ;; esac
 log "could not write the verdict (exit $v)"
 # A waiver file gone bad under the run is a bad call still; anything else, a check that did not run.
 [ -z "$waivers" ] || node "$verdict_js" --check-waivers "$waivers" >/dev/null || exit 2

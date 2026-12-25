@@ -39,6 +39,8 @@ const TRIGGERED = [
   "pill/crates/hub/src/way_in.rs",
   "pill/crates/node/src/integrations.rs",
   "pill/crates/node/src/integrations/runner.rs",
+  "pill/crates/node/src/integration_egress.rs",
+  "pill/crates/node/src/integration_egress/w0.rs",
   "pill/crates/plugin/src/integration.rs",
   "pill/crates/plugin/src/installer.rs",
   "pill/crates/plugin/src/bin/pill-quickbooks.rs",
@@ -56,6 +58,8 @@ const TRIGGERED = [
   "pill/e2e/lib/integration-matrix/verdict.mjs",
   "pill/e2e/lib/integration-matrix/known-waivers.txt",
   "pill/e2e/scripts/release-connect-matrix-gate.sh",
+  "pill/e2e/scripts/seatbelt-smoke.sh",
+  "pill/e2e/scripts/integration-matrix-macos.sh",
   "pill/client/app/test/integrations-live-node.mjs",
 ];
 
@@ -70,7 +74,7 @@ const UNRELATED = [
   "pill/client/app/src/settings/General.tsx",
   "pill/crates/hub/src/runner.rs",
   "pill/crates/hub/src/way_out.rs",
-  "pill/crates/node/src/integration_egress.rs",
+  "pill/crates/node/src/integration_triggers.rs",
   "pill/crates/record/src/reduce/integration_sessions.rs",
   "pill/crates/plugin/src/manifest.rs",
   "pill/crates/plugin/src/bin/pill.rs",
@@ -118,6 +122,19 @@ test("a channel's program, or any other beside the helpers, skips", () => {
   for (const source of CHANNEL_SOURCES) assert.ok(others.includes(source), `${source} moved, or is a built-in helper now`);
   for (const source of others) assert.equal(matchTrigger(source), null, `${source} should not trigger`);
   assert.equal(decide({ files: others }).run, false);
+});
+
+test("a change to the macOS matrix script, which runs the smoke and sets exit code 4, runs the gate", () => {
+  assert.equal(matchTrigger("pill/e2e/scripts/integration-matrix-macos.sh"), "pill/e2e/scripts/integration-matrix-macos.sh");
+  assert.equal(decide({ files: ["pill/e2e/scripts/integration-matrix-macos.sh"] }).run, true);
+});
+
+test("node confinement code is named in the decision, other integration code is not", () => {
+  const held = ["pill/crates/node/src/integration_egress.rs", "pill/crates/node/src/integration_egress/w0.rs", "pill/crates/node/src/integrations/imagemagick_policy.rs", "pill/crates/node/src/integrations/imagemagick-policy.xml"];
+  for (const p of held) assert.ok(matchTrigger(p), `${p} should trigger`);
+  assert.deepEqual(decide({ files: [...held, ...UNRELATED, "pill/crates/hub/src/integrations.rs", "pill/plugins/integrations/imagemagick/AUDIT.md"] }).confinement, held);
+  assert.deepEqual(decide({ files: ["crates/node/src/integration_egress.rs"] }).confinement, ["pill/crates/node/src/integration_egress.rs"], "an inner-folder path too");
+  assert.deepEqual(decide({ files: UNRELATED, force: true }).confinement, []);
 });
 
 test("docs, styles and other code skip cleanly", () => {
@@ -241,6 +258,7 @@ test("gate: bad calls exit 2", () => {
   assert.equal(gate([]).code, 2);
   assert.equal(gate(["--force", "--tier1-only", "--tier2-only"]).code, 2);
   assert.equal(gate(["--force", "--os", "windows"]).code, 2);
+  assert.equal(gate(["--force", "--os=windows"]).code, 2);
   assert.equal(gate(["--nope"]).code, 2);
   assert.equal(gate(["--changed-paths", "not-a-range"]).code, 2);
   const h = gate(["--help"]);
@@ -266,7 +284,7 @@ test("gate: without --build, a built-in helper missing beside pill-node is exit 
     const bins = join(dir, "bin");
     const helpers = [...builtInHelpers()];
     const run = () => {
-      const r = gate(["--force", "--tier1-only", "--only", "github", "--bin-dir", bins, "--out", join(dir, "out")]);
+      const r = gate(["--force", "--tier1-only", "--os", "linux", "--only", "github", "--bin-dir", bins, "--out", join(dir, "out")]);
       return { ...r, missing: [...r.err.matchAll(/^ {2}tier1: (.*)$/gm)].map((m) => m[1]) };
     };
     putBins(bins, ["pill-hub", "pill-node", ...helpers]);
@@ -711,7 +729,7 @@ test("gate: a tier that crashes fails the gate (exit 3, gate.json pass:false), a
     mkdirSync(out);
     // A passing report left from an earlier run must not decide this one.
     writeFileSync(join(out, "tier1.json"), JSON.stringify({ gate: { breaches: [] } }));
-    const r = gate(["--force", "--tier1-only", "--only", "github", "--bin-dir", bins, "--out", out]);
+    const r = gate(["--force", "--tier1-only", "--os", "linux", "--only", "github", "--bin-dir", bins, "--out", out]);
     assert.equal(r.code, 3, r.err + r.out);
     const j = JSON.parse(readFileSync(join(out, "gate.json"), "utf8"));
     assert.equal(j.pass, false);
@@ -1269,8 +1287,8 @@ console.log("tier " + tier + " stub done");
 process.exit(mine.exit);
 `;
 
-/** The gate itself in a pill/ of its own (linked, but for target/, scripts/ and the built app), its tiers TIER_STUB. */
-function gateTree() {
+/** The gate itself in a pill/ of its own (linked, but for target/, scripts/ and the built app), its tiers TIER_STUB, on a machine whose uname says `system`; `cargo(dir)`: another cargo's body. */
+function gateTree({ system = "Linux", cargo = null } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "gate-both-")));
   const pill = join(dir, "pill");
   mkdirSync(pill);
@@ -1282,7 +1300,8 @@ function gateTree() {
   const home = join(dir, "home");
   const bin = join(home, ".cargo/bin");
   const calls = join(dir, "cargo.calls");
-  putBins(bin, ["cargo"], cargoStub(calls, 0));
+  putBins(bin, ["cargo"], cargo ? cargo(dir) : cargoStub(calls, 0));
+  putBins(bin, ["uname"], `echo ${system}`);
   putBins(bin, ["chrome"], "exit 0");
   putBins(bin, ["npm"], `echo "$*" >>"${dir}/npm.calls"`);
   putBins(bin, ["node"], `case "$1" in\n*/integration-connect-matrix.mjs) t=1 ;;\n*/integration-connect-ui-matrix.mjs) t=2 ;;\n*) exec "${process.execPath}" --preserve-symlinks --preserve-symlinks-main "$@" ;;\nesac\nshift\nexec "${process.execPath}" "${dir}/tier.mjs" "${dir}" $t "$@"`);
@@ -1618,11 +1637,13 @@ test("Mac leg: a smoke that failed, was skipped inside the test, or ran no test 
     const r = macLeg(given);
     assert.equal(r.code, 0, "the script exits 0 so the reports are pulled");
     assert.equal(r.status, "fail", why);
-    assert.equal(r.result, "1", why);
+    assert.equal(r.result, "4", `${why}: its own code, never a breach's`);
     assert.ok(r.node, `${why}: the matrix still ran, for its report`);
   }
   // The matrix's own failure is kept as it is.
-  assert.equal(macLeg({ smokeExit: 101, matrixExit: 2 }).result, "2");
+  const both = macLeg({ smokeExit: 101, matrixExit: 2 });
+  assert.deepEqual([both.result, both.status], ["2", "fail"]);
+  assert.match(both.err, /the seatbelt smoke did not pass either/);
   assert.equal(macLeg({ matrixExit: 1 }).result, "1");
 });
 
@@ -1636,9 +1657,182 @@ test("Mac leg: the smoke is left out only by hand, never of a --gate run", () =>
   for (const args of [["--gate"], ["--gate=1"], ["--tier", "all", "--gate=true"]]) {
     const gated = macLeg({ args, env, smokeExit: 101 });
     assert.equal(gated.status, "fail", args.join(" "));
-    assert.equal(gated.result, "1", args.join(" "));
+    assert.equal(gated.result, "4", args.join(" "));
     assert.match(gated.err, /ignored with --gate/);
   }
   assert.equal(macLeg({ args: ["--gateway"], env }).status, "skipped", "another flag is not the gate");
   assert.equal(macLeg({ args: [], env: { PILL_MATRIX_SKIP_SEATBELT_SMOKE: "0" } }).status, "pass");
+});
+
+/** release-connect-matrix-gate.sh itself on a stand-in machine: uname, cargo and the tiers' node are stubs. */
+function macGate({ system = "Darwin", smoke = SMOKE_RAN, smokeExit = 0, tierExit = 0, args = ["--os", "macos"] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "mac-gate-"));
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const stub = (name, body) => {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(bin, name), 0o755);
+    };
+    writeFileSync(join(dir, "smoke.txt"), smoke.join("\n") + "\n");
+    stub("uname", `echo ${system}`);
+    stub("cargo", `echo "$CARGO_TARGET_DIR|$PWD|$HOME|$*" >>"${dir}/cargo.calls"\ncat "${dir}/smoke.txt"\nexit ${smokeExit}`);
+    // Tier 1 alone is a stand-in, writing its report; the gate's own helpers are the real ones.
+    const report = JSON.stringify({ gate: { breaches: tierExit === 1 ? [{ id: "exa", kind: "install_asset_404", severity: "P1" }] : [] }, results: TWO.map((m) => ({ id: m.id })) });
+    stub("node", `case "$1" in *integration-connect-matrix.mjs) while [ $# -gt 0 ]; do [ "$1" = --json ] && printf '%s' '${report}' >"$2"; shift; done; exit ${tierExit} ;; esac\nexec "${process.execPath}" "$@"`);
+    for (const b of ["pill-hub", "pill-node", ...builtInHelpers()]) stub(b, "exit 0");
+    const out = join(dir, "out");
+    mkdirSync(out);
+    // Left from an earlier run: never this one's.
+    writeFileSync(join(out, "seatbelt-smoke.log"), SMOKE_RAN.join("\n") + "\n");
+    const home = join(dir, "home");
+    const r = gate(["--force", "--tier1-only", "--only", "exa,imessage", "--bin-dir", bin, "--out", out, ...args], { env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, CARGO_HOME: join(home, ".cargo") } });
+    const read = (path) => {
+      try {
+        return readFileSync(path, "utf8").trim();
+      } catch {
+        return null;
+      }
+    };
+    return { ...r, json: JSON.parse(read(join(out, "gate.json"))), log: read(join(out, "seatbelt-smoke.log")), cargo: read(join(dir, "cargo.calls")), home };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("gate on a Mac: the Seatbelt smoke runs, in the gate's own target folder, and is a check of its own", () => {
+  // Said, or this machine's own.
+  for (const args of [["--os", "macos"], []]) {
+    const r = macGate({ args });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.deepEqual(r.json.checks, { seatbelt_smoke: { status: "pass", pass: true, log: "seatbelt-smoke.log" } });
+    assert.equal(r.json.pass, true);
+    assert.match(r.out, /connect gate: PASS · seatbelt smoke pass · tier1 exit 0/);
+    const [target, cwd, home, words] = r.cargo.split("|");
+    assert.equal(resolve(target), resolve(here, "../../target"));
+    assert.equal(resolve(cwd), resolve(here, "../.."));
+    assert.equal(home, r.home, "before the throwaway HOME");
+    assert.match(words, /^test --release --locked --manifest-path crates\/node\/Cargo\.toml --lib integrations::tests::a_confined_imagemagick_run_reads_its_policy_and_nothing_beside_it -- --exact --nocapture$/);
+  }
+});
+
+test("gate on a Mac: a smoke that did not pass exits 4, or 1 beside a breach and 3 beside a crash, and gate.json names each", () => {
+  for (const given of [{ smokeExit: 101 }, { smoke: [] }, { smoke: SMOKE_RAN.map((line) => line.replace("= true", "= false")) }]) {
+    const r = macGate(given);
+    assert.equal(r.code, 4, r.err + r.out);
+    assert.equal(r.json.pass, false);
+    assert.equal(r.json.checks.seatbelt_smoke.status, "fail");
+    assert.equal(r.json.tiers.tier1.pass, true, "the tier still ran, and passed");
+    assert.deepEqual(r.json.new_breaches, [], "no breach a waiver could name");
+  }
+  const both = macGate({ smokeExit: 101, tierExit: 1 });
+  assert.equal(both.code, 1, both.err);
+  assert.equal(both.json.checks.seatbelt_smoke.status, "fail");
+  assert.deepEqual(both.json.new_breaches.map((b) => b.key), ["exa:install_asset_404"]);
+  assert.match(both.out, /FAIL · seatbelt smoke fail · tier1 exit 1 1 new/);
+  const crash = macGate({ smokeExit: 101, tierExit: 2 });
+  assert.equal(crash.code, 3, crash.err);
+  assert.equal(crash.json.checks.seatbelt_smoke.status, "fail");
+  assert.deepEqual([crash.json.tiers.tier1.crashed, crash.json.exit], [true, 3]);
+  const breach = macGate({ tierExit: 1 });
+  assert.equal(breach.code, 1);
+  assert.equal(breach.json.checks.seatbelt_smoke.status, "pass");
+});
+
+test("gate: --os macos off a Mac fails the smoke without running it; Linux's leg has none", () => {
+  for (const args of [["--os", "macos"], ["--os=macos"]]) {
+    const off = macGate({ system: "Linux", args });
+    assert.equal(off.code, 4, off.err);
+    assert.equal(off.cargo, null, "Linux would pass the same test under Landlock");
+    assert.match(off.log, /runs on a Mac alone; uname says Linux/);
+  }
+  for (const given of [{ system: "Linux", args: [] }, { system: "Darwin", args: ["--os", "linux"] }]) {
+    const r = macGate(given);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.cargo, null);
+    assert.deepEqual(r.json.checks, {});
+  }
+  // A dry run says so and runs nothing; Tier 2 alone has none.
+  assert.match(gate(["--force", "--dry-run", "--os", "macos"]).out, /^seatbelt-smoke: \S+seatbelt-smoke\.log$/m);
+  assert.doesNotMatch(gate(["--force", "--dry-run", "--os", "macos", "--tier2-only"]).out, /seatbelt/);
+  assert.doesNotMatch(gate(["--force", "--dry-run", "--os", "linux"]).out, /seatbelt/);
+});
+
+test("gate: a change to node confinement code with no smoke says a Mac run is owed, and changes no verdict", () => {
+  const egress = "pill/crates/node/src/integration_egress.rs";
+  const policy = "pill/crates/node/src/integrations/imagemagick-policy.xml";
+  const changed = ["--files", `${egress},${policy},pill/crates/hub/src/way_in.rs`];
+  const owed = /^MAC RUN OWED: node confinement code changed \((.*)\) and the macOS Seatbelt smoke did not run here\..*--os macos on a real Mac\.$/m;
+  for (const [tierExit, code] of [[0, 0], [1, 1]]) {
+    const r = macGate({ system: "Linux", args: changed, tierExit });
+    assert.equal(r.code, code, r.err);
+    assert.equal(r.out.match(owed)?.[1], `${egress}, ${policy}`, r.out);
+    assert.deepEqual(r.json.decision.confinement, [egress, policy]);
+  }
+  // Said by a dry run too, and where the smoke is left out on a Mac.
+  assert.match(gate([...changed, "--dry-run", "--os", "linux"]).out, owed);
+  assert.match(gate([...changed, "--dry-run", "--os", "macos", "--tier2-only"]).out, owed);
+  // Not where the smoke runs, nor for a change to anything else.
+  const mac = macGate({ args: [...changed, "--os", "macos"] });
+  assert.equal(mac.code, 0, mac.err);
+  assert.doesNotMatch(mac.out + mac.err, /MAC RUN OWED/);
+  assert.doesNotMatch(macGate({ system: "Linux", args: ["--files", "pill/crates/hub/src/way_in.rs"] }).out, /MAC RUN OWED/);
+});
+
+test("gate-verdict: the smoke's word is pass or fail, no waiver reaches it, and 4 is its own failure alone", () => {
+  const base = { decision: { run: true }, out: "/x", tier1: 0 };
+  assert.equal(gateReport({ ...base, seatbeltSmoke: "pass" }).exit, 0);
+  const failed = gateReport({ ...base, seatbeltSmoke: "fail", waivers: new Set(["seatbelt_smoke:fail"]) });
+  assert.deepEqual([failed.pass, failed.exit], [false, 4]);
+  const breach = { tier1: 1, reports: { tier1: t1Report([{ id: "exa", kind: "install_asset_404" }]) } };
+  assert.equal(gateReport({ ...base, ...breach, seatbeltSmoke: "fail" }).exit, 1);
+  assert.equal(gateReport({ ...base, ...breach, waivers: new Set(["exa:install_asset_404"]), seatbeltSmoke: "fail" }).exit, 4, "the breach is waived, the smoke never");
+  // A check that did not run is 3, the smoke failed too or not.
+  assert.equal(gateReport({ ...base, tier1: 2, seatbeltSmoke: "fail" }).exit, 3);
+  assert.equal(gateReport({ ...base, tier2: 2, seatbeltSmoke: "fail" }).exit, 3, "either tier");
+  assert.equal(gateReport({ ...base, seatbeltSmoke: "fail", error: "x" }).exit, 3);
+  assert.equal(gateReport({ ...base, tier1: null, seatbeltSmoke: "fail" }).exit, 3, "no tier ran");
+  assert.equal(gateReport({ ...base, reports: { tier1: { ...t1Report([]), results: [] } }, expected: TWO, seatbeltSmoke: "fail" }).exit, 3, "a built-in not tried");
+  const r = spawnSync("node", [VERDICT, "--out", tmpdir(), "--decision", "{}", "--seatbelt-smoke", "skipped"], { encoding: "utf8" });
+  assert.equal(r.status, 2, r.stderr);
+});
+
+test("gate on a Mac: the smoke is over before either tier starts, then both run at once, and its failure is 4", () => {
+  // The smoke's cargo writes down which tiers had started.
+  const cargo = (dir) => `sleep 0.3\nls "${dir}" | grep -c '^started' >"${dir}/seen"\ncat "${dir}/smoke.txt"`;
+  const t = gateTree({ system: "Darwin", cargo });
+  try {
+    putBins(t.release, T2_BINS.slice(0, -1));
+    putBins(join(t.release, "examples"), ["stand_in_node"]);
+    for (const [smoke, code] of [[SMOKE_RAN, 0], [[], 4]]) {
+      writeFileSync(join(t.dir, "smoke.txt"), smoke.join("\n") + "\n");
+      const r = t.run({ meet: true, tier1: okT1(), tier2: okT2() });
+      assert.equal(r.code, code, r.err + r.out);
+      assert.equal(readFileSync(join(t.dir, "seen"), "utf8").trim(), "0", "no tier beside it");
+      assert.deepEqual([r.ran, r.gate.exit, r.gate.checks.seatbelt_smoke.pass], [[1, 2], code, code === 0]);
+      assert.deepEqual([r.gate.tiers.tier1.pass, r.gate.tiers.tier2.pass], [true, true]);
+    }
+  } finally {
+    t.done();
+  }
+});
+
+test("gate on a Mac: stopped during the smoke, it takes the smoke's build with it and starts no tier", async () => {
+  const t = gateTree({ system: "Darwin", cargo: (dir) => `echo $$ >"${dir}/cargo.pid.new"\nmv "${dir}/cargo.pid.new" "${dir}/cargo.pid"\nexec sleep 60` });
+  try {
+    putBins(t.release, T2_BINS.slice(0, -1));
+    putBins(join(t.release, "examples"), ["stand_in_node"]);
+    writeFileSync(join(t.dir, "plan.json"), JSON.stringify({ tier1: okT1(), tier2: okT2() }));
+    const c = spawn("bash", t.args(["--force", "--only", "exa,imessage"]), { cwd: t.dir, env: t.env, stdio: "ignore" });
+    const ended = new Promise((res) => c.on("exit", (code) => res(code)));
+    const file = join(t.dir, "cargo.pid");
+    for (let i = 0; i < 400 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 25));
+    const pid = Number(readFileSync(file, "utf8"));
+    c.kill("SIGTERM");
+    assert.equal(await ended, 143);
+    assert.throws(() => process.kill(pid, 0), /ESRCH/);
+    assert.deepEqual([t.started(1), t.started(2)], [null, null]);
+  } finally {
+    t.done();
+  }
 });

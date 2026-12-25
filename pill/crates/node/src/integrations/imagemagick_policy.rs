@@ -1,6 +1,8 @@
 //! ImageMagick's strict policy for a call from elsewhere (`#51068`,
 //! Review 1 N1): a proxied run of ImageMagick (`dev.pill.imagemagick`, or
-//! any of its programs) reads the node's own `policy.xml`
+//! any of its programs, by the name its manifest gives, the file that leads
+//! to, what that file's `#!` line runs or a helper program:
+//! [`is_imagemagick`]) reads the node's own `policy.xml`
 //! ([`POLICY_SOURCE`], `imagemagick-policy.xml`), which denies `@file`
 //! paths, the coders that read or render any file, run a script, delete
 //! what they read or reach the network (`TEXT`, `MSL`, `EPHEMERAL`,
@@ -27,13 +29,17 @@
 //!   too). `$HOME/.magick` is ImageMagick 6's, looked in all the same.
 //! - **No program that is a script.** ImageMagick started under a name
 //!   ending in `script` runs its first word as a script, past the
-//!   manifest's blocked `-script`: refused ([`runs_a_script`]).
+//!   manifest's blocked `-script`: refused, as the program, what its `#!`
+//!   line runs or a helper ([`script_started`]).
 //! - **Temporary files in the run's own folder.** ImageMagick keeps large
 //!   images in files (up to the policy's `disk`) and removes them as it
 //!   ends, but a run the node stops (its time limit) is killed first. So
 //!   its temporary folder is the run's own (`<data>/integrations/runs/<id>`),
 //!   never the profile's `tmp`: the node removes it however the run ends,
 //!   and sweeps what a crash left as it starts ([`keep_temporary_files_in`]).
+//!   The policy says so too (`temporary-path`, `.`: a run starts in that
+//!   folder), since a call's own `-set registry:temporary-path` is read
+//!   before the variables, and the policy's after both.
 //! - **A folder of its own.** The policy is written once per version to
 //!   `<data>/integrations/runtime/imagemagick-policy-<sha>/policy.xml`
 //!   ([`super::uber_guard::materialize_source_in`]: `0700` folders that are
@@ -47,6 +53,7 @@
 //!   (`:`; `;` on Windows), does not start. A run on the member's own machine
 //!   keeps the policy the member's ImageMagick has.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -70,17 +77,69 @@ const IDS: [&str; 2] = ["imagemagick", "dev.pill.imagemagick"];
 /// ImageMagick's programs: `magick` and the commands it is also run as.
 const PROGRAMS: [&str; 10] = ["magick", "convert", "mogrify", "identify", "composite", "montage", "conjure", "compare", "stream", "magick-script"];
 
-/// Whether a run is ImageMagick's: by its integration's id, or by its
-/// program's file name, any case, `.exe` left off (`/opt/im/bin/Magick.EXE`)
-/// and a Debian build's `-im6`/`-im7` suffix too (`convert-im6.q16`,
-/// `identify-im6.q16hdri`).
-pub(crate) fn is_imagemagick(run: &IntegrationRunSpec) -> bool {
-    if IDS.iter().any(|id| run.integration_id.eq_ignore_ascii_case(id)) {
-        return true;
+/// The programs a run starts, or may start, that are looked at by name.
+#[derive(Clone, Copy)]
+pub(crate) struct Programs<'a> {
+    /// The file the run starts, links followed (`Runner::locate`).
+    pub program: &'a Path,
+    /// What its `#!` line runs (`ExecAllow::program_chain`).
+    pub chain: &'a [PathBuf],
+    /// Its helper programs (`runtime.exec_helpers`) and what their `#!`
+    /// lines run (`ExecAllow::helper_chains`).
+    pub helpers: &'a [PathBuf],
+}
+
+#[cfg(test)]
+impl<'a> Programs<'a> {
+    /// A program that is no script and has no helper.
+    pub(crate) fn alone(program: &'a Path) -> Self {
+        Self { program, chain: &[], helpers: &[] }
     }
-    let name = run.program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    PROGRAMS.contains(&debian_base(name))
+}
+
+/// Whether a run is ImageMagick's: itself ([`is_itself`]), or by the name of
+/// what its `#!` line runs or of a helper program: a wrapper with
+/// `exec_helpers: ["magick"]` starts ImageMagick too, and hands it the
+/// variables it was given. One that starts ImageMagick some other way (from
+/// a package's own folder, or a copy under another name) is not seen here:
+/// the OS's sandbox alone holds it.
+pub(crate) fn is_imagemagick(run: &IntegrationRunSpec, programs: Programs) -> bool {
+    is_itself(run, programs.program) || programs.chain.iter().chain(programs.helpers).any(|file| both_names(file).iter().any(|name| is_a_program(name)))
+}
+
+/// Whether the run's own program is ImageMagick: by its integration's id, or
+/// by the program's file name, as its manifest names it or as the file that
+/// leads to: a custom manifest's `im` that links to `magick` is ImageMagick.
+fn is_itself(run: &IntegrationRunSpec, program: &Path) -> bool {
+    IDS.iter().any(|id| run.integration_id.eq_ignore_ascii_case(id)) || names_of(run, program).iter().any(|name| is_a_program(name))
+}
+
+/// Whether a file's name is one of ImageMagick's [`PROGRAMS`]: any case,
+/// `.exe` left off (`/opt/im/bin/Magick.EXE`) and a Debian build's
+/// `-im6`/`-im7` suffix too (`convert-im6.q16`, `identify-im6.q16hdri`).
+fn is_a_program(name: &str) -> bool {
+    PROGRAMS.contains(&debian_base(&bare_name(name)))
+}
+
+/// A run's program by both its names: the one its manifest gives, and the
+/// file that leads to, which is what starts.
+fn names_of<'a>(run: &'a IntegrationRunSpec, program: &'a Path) -> [Cow<'a, str>; 2] {
+    [Cow::Borrowed(run.program.as_str()), program.to_string_lossy()]
+}
+
+/// A `#!` line's program or a helper by both its names: as it is named,
+/// which is the name it is started under, and with links followed (as named
+/// where it cannot be).
+fn both_names(file: &Path) -> [String; 2] {
+    let named = file.to_string_lossy().into_owned();
+    let real = std::fs::canonicalize(file).map_or_else(|_| named.clone(), |real| real.to_string_lossy().into_owned());
+    [named, real]
+}
+
+/// A program's file name, lower case, `.exe` left off.
+fn bare_name(program: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name)
 }
 
 /// A Debian alternative's base name (`convert-im6.q16` is `convert`): what
@@ -105,9 +164,25 @@ fn debian_base(name: &str) -> &str {
 /// off, as it is and as a Debian alternative's base name
 /// (`magick-script-im7.q16`).
 fn runs_a_script(program: &str) -> bool {
-    let name = program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    name.ends_with("script") || debian_base(name).ends_with("script")
+    let name = bare_name(program);
+    name.ends_with("script") || debian_base(&name).ends_with("script")
+}
+
+/// The name of an ImageMagick this run starts, or may start, that would run
+/// its first word as a script ([`runs_a_script`]).
+///
+/// - Where the run's own program is ImageMagick ([`is_itself`]): any name
+///   that ends in `script`, the program's or one its `#!` line runs (a
+///   `magick` that is `#!/usr/bin/env magick-script`).
+/// - Anywhere else, a helper always: only a file that is ImageMagick by
+///   either of its names. Another tool's own script (`tool-script`,
+///   `Rscript`) or a helper such as `ghostscript` is none of this policy's.
+fn script_started(run: &IntegrationRunSpec, programs: Programs) -> Option<String> {
+    let itself = is_itself(run, programs.program);
+    let scripted = |names: [String; 2], any: bool| if any || names.iter().any(|name| is_a_program(name)) { names.into_iter().find(|name| runs_a_script(name)) } else { None };
+    scripted(names_of(run, programs.program).map(Cow::into_owned), itself)
+        .or_else(|| programs.chain.iter().find_map(|file| scripted(both_names(file), itself)))
+        .or_else(|| programs.helpers.iter().find_map(|file| scripted(both_names(file), false)))
 }
 
 /// Whether `folder` would be split into more than one configure folder:
@@ -189,8 +264,8 @@ fn real_folder(dir: &Path) -> bool {
 
 /// Whether a run starts under the strict policy: ImageMagick's, held as a
 /// call from elsewhere (`proxied`).
-pub(crate) fn applies(run: &IntegrationRunSpec, proxied: bool) -> bool {
-    proxied && is_imagemagick(run)
+pub(crate) fn applies(run: &IntegrationRunSpec, programs: Programs, proxied: bool) -> bool {
+    proxied && is_imagemagick(run, programs)
 }
 
 /// The policy's folder name, by what it holds.
@@ -266,7 +341,7 @@ fn keep_temporary_files_in(env: &mut BTreeMap<String, String>, folder: &str, win
 
 /// A run's environment and OS sandbox held to the strict policy where it
 /// applies ([`applies`]): a program that would run a script refused
-/// ([`runs_a_script`]), the policy made ([`materialize`]),
+/// ([`script_started`]), the policy made ([`materialize`]),
 /// `MAGICK_CONFIGURE_PATH` set to its folder alone, and that folder (never
 /// the runtime folder above it) read, never written, in the run's sandbox;
 /// and its temporary files kept in the run's own folder, the first it writes
@@ -276,18 +351,17 @@ fn keep_temporary_files_in(env: &mut BTreeMap<String, String>, folder: &str, win
 /// or that finds a configure folder it could have written
 /// ([`writable_configure_dirs`]), does not start; any other run is left as
 /// it is. Called once `env` is the run's own (`HOME`, the XDG folders).
-pub(crate) fn hold(data: &Path, run: &IntegrationRunSpec, proxied: bool, env: &mut BTreeMap<String, String>, confine: Option<&mut super::Confine>) -> Result<(), String> {
-    if !applies(run, proxied) {
+pub(crate) fn hold(data: &Path, run: &IntegrationRunSpec, programs: Programs, proxied: bool, env: &mut BTreeMap<String, String>, confine: Option<&mut super::Confine>) -> Result<(), String> {
+    if !applies(run, programs, proxied) {
         return Ok(());
     }
     let confine = confine.ok_or("a call from elsewhere to ImageMagick runs in the OS's sandbox alone: the run was not started")?;
     // A program named `…script` runs its first word as a script, past every
     // flag the manifest blocks. Read on the name the manifest gives and on
     // the file it leads to: links are followed before it starts
-    // (`Runner::find`), so that file's name is the one ImageMagick sees, and
-    // it is among the only files the run may start.
-    let started = confine.exec_files.iter().filter_map(|file| file.file_name()).map(|name| name.to_string_lossy());
-    if let Some(name) = std::iter::once(run.program.as_str().into()).chain(started).find(|name| runs_a_script(name)) {
+    // (`Runner::find`), so that file's name is the one ImageMagick sees.
+    if let Some(name) = script_started(run, programs) {
+        let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
         return Err(format!(
             "ImageMagick started as `{}` runs its first word as a script (a program whose name ends in `script` does): a call from elsewhere may not, use `magick` (the run was not started)",
             name
@@ -329,8 +403,15 @@ mod tests {
         IntegrationRunSpec { integration_id: integration.into(), profile: "default".into(), program: program.into(), ..IntegrationRunSpec::default() }
     }
 
+    /// A run whose program is no link: the file it starts has its name.
+    fn plain(run: &IntegrationRunSpec) -> Programs<'_> {
+        Programs::alone(Path::new(&run.program))
+    }
+
     #[test]
     fn imagemagick_is_known_by_its_ids_or_any_of_its_programs() {
+        let is_imagemagick = |run: &IntegrationRunSpec| super::is_imagemagick(run, plain(run));
+        let applies = |run: &IntegrationRunSpec, proxied: bool| super::applies(run, plain(run), proxied);
         assert!(is_imagemagick(&run("imagemagick", "magick")));
         assert!(is_imagemagick(&run("dev.pill.imagemagick", "anything")));
         assert!(is_imagemagick(&run("DEV.PILL.IMAGEMAGICK", "anything")));
@@ -369,6 +450,24 @@ mod tests {
         assert!(applies(&run("dev.pill.imagemagick", "magick"), true));
         assert!(!applies(&run("dev.pill.imagemagick", "magick"), false), "a run on the member's own machine keeps its own policy");
         assert!(!applies(&run("ffmpeg", "ffmpeg"), true));
+    }
+
+    /// Review 1 Minor 6 (#54533): a custom manifest's `im` that links to
+    /// ImageMagick is ImageMagick, and a link of its name to another tool
+    /// still is by the name its manifest gives.
+    #[test]
+    fn imagemagick_is_known_by_the_file_its_program_links_to() {
+        for file in ["/opt/homebrew/Cellar/imagemagick/7.1.2-37/bin/magick", "/usr/bin/convert-im6.q16", "/usr/bin/magick-im7.q16hdri", "/opt/im/bin/Magick.EXE", "\\\\?\\C:\\im\\magick.exe"] {
+            let programs = Programs::alone(Path::new(file));
+            assert!(is_imagemagick(&run("custom", "im"), programs), "{file}");
+            assert!(applies(&run("custom", "im"), programs, true) && !applies(&run("custom", "im"), programs, false), "{file}");
+        }
+        assert!(is_imagemagick(&run("custom", "magick"), Programs::alone(Path::new("/opt/im/libexec/im-7.1"))), "the manifest's own name still counts");
+        assert!(is_imagemagick(&run("dev.pill.imagemagick", "im"), Programs::alone(Path::new("/opt/im/libexec/im-7.1"))));
+        // By the file alone, never a folder on its path.
+        for file in ["/opt/magick/bin/ffmpeg", "/usr/bin/gs", "/opt/im/bin/magick.sh"] {
+            assert!(!is_imagemagick(&run("custom", "im"), Programs::alone(Path::new(file))), "{file}");
+        }
     }
 
     #[test]
@@ -419,7 +518,7 @@ mod tests {
             .filter_map(|rest| rest.strip_suffix(r#""/>"#))
             .filter_map(|rest| rest.split_once(r#"" value=""#))
             .collect();
-        assert_eq!(limits, [("width", "32KP"), ("height", "32KP"), ("list-length", "1024"), ("area", "128MP"), ("memory", "2GiB"), ("map", "4GiB"), ("disk", "4GiB"), ("time", "570")]);
+        assert_eq!(limits, [("width", "32KP"), ("height", "32KP"), ("list-length", "1024"), ("area", "128MP"), ("memory", "2GiB"), ("map", "4GiB"), ("disk", "4GiB"), ("temporary-path", "."), ("time", "570")]);
         let seconds: u64 = limits.iter().find(|(name, _)| *name == "time").unwrap().1.parse().unwrap();
         assert!(seconds * 1000 < pill_proto::integrations_exec::EXEC_TIMEOUT_MOST_MS, "one image's time is up before a call's longest");
         // One allocation's size, the one system switch set.
@@ -445,7 +544,10 @@ mod tests {
     fn a_program_named_script_is_never_started_from_elsewhere() {
         let data = std::env::temp_dir().join(format!("pill-im-script-{}", uuid::Uuid::new_v4().simple()));
         let base = super::super::Confine { write: vec![PathBuf::from("/data/integrations/runs/r1")], ..super::super::Confine::default() };
-        let held = |integration: &str, program: &str, proxied: bool| hold(&data, &run(integration, program), proxied, &mut BTreeMap::new(), Some(&mut base.clone()));
+        let held = |integration: &str, program: &str, proxied: bool| {
+            let run = run(integration, program);
+            hold(&data, &run, plain(&run), proxied, &mut BTreeMap::new(), Some(&mut base.clone()))
+        };
         for (integration, program) in [
             ("custom", "magick-script"),
             ("custom", "MAGICK-SCRIPT.EXE"),
@@ -460,19 +562,24 @@ mod tests {
             ("dev.pill.imagemagick", "tool-im7.script"),
         ] {
             let said = held(integration, program, true).unwrap_err();
-            assert!(said.contains(program) && said.contains("the run was not started"), "{integration} {program}: {said}");
+            let file = program.rsplit(['/', '\\']).next().unwrap();
+            assert!(said.contains(&format!("`{file}`")) && said.contains("the run was not started"), "{integration} {program}: {said}");
             assert!(!data.exists(), "{program}: nothing is written first");
             assert_eq!(held(integration, program, false), Ok(()), "{program}: a run on the member's own machine is left as it is");
         }
         for program in ["magick", "convert", "identify", "Magick.exe", "/opt/script/bin/magick", "convert-im6.q16", "scripted", "magick-script.sh"] {
             assert!(!runs_a_script(program), "{program}");
         }
-        // `magick` that is a link to one is started under the file's own name.
-        let linked = super::super::Confine { exec_files: vec![PathBuf::from("/data/integrations/installs/im/bin/magick-script")], ..base.clone() };
-        let said = hold(&data, &run("dev.pill.imagemagick", "magick"), true, &mut BTreeMap::new(), Some(&mut linked.clone())).unwrap_err();
-        assert!(said.contains("`magick-script`") && !data.exists(), "{said}");
+        // One that is a link to a script is started under the file's own
+        // name, whatever its manifest calls it.
+        let script = Path::new("/data/integrations/installs/im/bin/magick-script");
+        for (integration, program) in [("dev.pill.imagemagick", "magick"), ("custom", "im")] {
+            let said = hold(&data, &run(integration, program), Programs::alone(script), true, &mut BTreeMap::new(), Some(&mut base.clone())).unwrap_err();
+            assert!(said.contains("`magick-script`") && !said.contains("/data/") && !data.exists(), "{said}");
+        }
         // Another tool's own script is none of this policy's.
         assert_eq!(held("custom", "foo-script", true), Ok(()));
+        assert!(!data.exists());
     }
 
     #[test]
@@ -672,7 +779,7 @@ mod tests {
             let held = |env: &BTreeMap<String, String>| {
                 let mut env = env.clone();
                 let mut confine = base.clone();
-                hold(&data, &run, true, &mut env, Some(&mut confine)).map(|()| env.contains_key(CONFIGURE_ENV))
+                hold(&data, &run, super::plain(&run), true, &mut env, Some(&mut confine)).map(|()| env.contains_key(CONFIGURE_ENV))
             };
             assert_eq!(held(&isolated), Ok(true), "nothing planted: the run starts");
             let planted = [xdg.join("ImageMagick"), home.join(".config").join("ImageMagick"), home.join(".magick")];
@@ -704,7 +811,7 @@ mod tests {
             // A run on the member's own machine is never looked at.
             std::fs::create_dir_all(home.join(".magick")).unwrap();
             let mut env = isolated.clone();
-            assert_eq!(hold(&data, &run, false, &mut env, None), Ok(()));
+            assert_eq!(hold(&data, &run, super::plain(&run), false, &mut env, None), Ok(()));
             assert!(!env.contains_key(CONFIGURE_ENV));
         }
 
@@ -720,7 +827,7 @@ mod tests {
             let held = |write: Vec<PathBuf>| {
                 let mut env = env.clone();
                 let mut confine = super::super::super::Confine { write, ..super::super::super::Confine::default() };
-                hold(&data, &run, true, &mut env, Some(&mut confine)).map(|()| env)
+                hold(&data, &run, super::plain(&run), true, &mut env, Some(&mut confine)).map(|()| env)
             };
             // The first folder it writes is the run's own (`Runner::prepare`).
             let set = held(vec![own.clone(), profile.clone()]).unwrap();
@@ -734,8 +841,89 @@ mod tests {
             assert!(!data.join(super::super::super::DIR).exists(), "a run that is refused writes nothing");
             // A run on the member's own machine keeps its own.
             let mut local = env.clone();
-            hold(&data, &run, false, &mut local, None).unwrap();
+            hold(&data, &run, super::plain(&run), false, &mut local, None).unwrap();
             assert_eq!(local, env);
+        }
+
+        /// A run of `program` (its integration `id`), `chain` what its `#!`
+        /// line runs and `helpers` its helpers: whether it starts under the
+        /// policy, or why it does not start.
+        fn held(id: &str, program: &str, chain: &[&str], helpers: &[&str]) -> Result<bool, String> {
+            let data = scratch("programs");
+            let files = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+            let (chain, helpers) = (files(chain), files(helpers));
+            let mut confine = super::super::super::Confine { write: vec![data.join("run")], ..super::super::super::Confine::default() };
+            let mut env = BTreeMap::new();
+            let run = super::run(id, program);
+            let said = hold(&data, &run, Programs { program: Path::new(program), chain: &chain, helpers: &helpers }, true, &mut env, Some(&mut confine)).map(|()| env.contains_key(CONFIGURE_ENV));
+            let written = data.join(super::super::super::DIR).exists();
+            assert_eq!(written, said == Ok(true), "the policy is written for a run it holds alone: {said:?}");
+            let _ = std::fs::remove_dir_all(data);
+            said
+        }
+
+        /// Step 3 P2-1: what the program's own `#!` line runs is looked at
+        /// as the program is, so a wrapper never starts `magick-script`.
+        #[test]
+        fn a_wrapper_whose_first_line_runs_magick_script_is_refused() {
+            let env = "/usr/bin/env";
+            for (id, program) in [("dev.pill.imagemagick", "/opt/im/bin/magick"), ("custom", "/opt/im/bin/magick"), ("custom", "/opt/im/bin/wrap")] {
+                for script in ["/usr/bin/magick-script", "/usr/bin/magick-script-im7.q16", "/opt/im/bin/Magick-Script"] {
+                    let said = held(id, program, &[program, env, script], &[]).unwrap_err();
+                    let file = script.rsplit('/').next().unwrap();
+                    assert!(said.contains(&format!("`{file}`")) && !said.contains("/bin/"), "{id} {program}: {said}");
+                }
+                assert_eq!(held(id, program, &[program, env, "/usr/bin/magick"], &[]), Ok(true), "{id} {program}: ImageMagick, and no script");
+            }
+            // ImageMagick's own under any name that ends so, as before.
+            assert!(held("dev.pill.imagemagick", "/opt/im/bin/magick", &["/opt/im/bin/magick", "/opt/im/bin/im-script"], &[]).unwrap_err().contains("`im-script`"));
+            // Another tool's interpreter is none of this policy's.
+            assert_eq!(held("custom", "/opt/r/bin/plot", &["/opt/r/bin/plot", env, "/usr/bin/Rscript"], &[]), Ok(false));
+        }
+
+        /// Review 1 Minor 5 (#54533): a helper (`runtime.exec_helpers`) that
+        /// is no ImageMagick never refuses the run, whatever its name ends in.
+        #[test]
+        fn a_helper_that_is_no_imagemagick_never_refuses_the_run() {
+            let helpers = ["/usr/bin/ghostscript", "/usr/bin/tool-script"];
+            assert_eq!(held("dev.pill.imagemagick", "/opt/im/bin/magick", &["/opt/im/bin/magick"], &helpers), Ok(true));
+            assert!(held("dev.pill.imagemagick", "/opt/im/bin/magick-script", &[], &helpers).unwrap_err().contains("`magick-script`"));
+            assert_eq!(held("custom", "/opt/x/bin/wrap", &["/opt/x/bin/wrap"], &helpers), Ok(false), "nor is it held to the policy");
+        }
+
+        /// Review 1 Minor 1: a wrapper whose helper is ImageMagick is held
+        /// to the policy, and refused where the helper would run a script.
+        #[test]
+        fn an_imagemagick_helper_holds_the_run_to_the_policy() {
+            let wrap = "/opt/x/bin/wrap";
+            for helper in ["/usr/bin/magick", "/usr/bin/convert-im6.q16", "/opt/im/bin/Identify"] {
+                assert_eq!(held("custom", wrap, &[wrap], &["/usr/bin/ghostscript", helper]), Ok(true), "{helper}");
+            }
+            for program in [wrap, "/opt/im/bin/magick"] {
+                assert!(held("custom", program, &[program], &["/usr/bin/magick-script"]).unwrap_err().contains("`magick-script`"), "{program}");
+                // A helper's own `#!` line.
+                assert!(held("custom", program, &[program], &["/opt/x/bin/thumb", "/usr/bin/env", "/usr/bin/magick-script"]).is_err(), "{program}");
+            }
+            // The wrapper's own name, or its interpreter's, is no ImageMagick's.
+            assert_eq!(held("custom", "/opt/x/bin/tool-script", &["/opt/x/bin/tool-script", "/usr/bin/Rscript"], &["/usr/bin/magick"]), Ok(true));
+        }
+
+        /// A helper by both its names: the one it is started under, and the
+        /// file that leads to.
+        #[test]
+        fn a_linked_helper_is_known_by_either_name() {
+            let dir = scratch("linked-helper");
+            let magick = dir.join("magick");
+            std::fs::write(&magick, "").unwrap();
+            for name in ["im", "magick-script", "im-script"] {
+                std::os::unix::fs::symlink(&magick, dir.join(name)).unwrap();
+            }
+            let helped = |name: &str| held("custom", "/opt/x/bin/wrap", &[], &[dir.join(name).to_str().unwrap()]);
+            assert_eq!(helped("im"), Ok(true));
+            for script in ["magick-script", "im-script"] {
+                assert!(helped(script).unwrap_err().contains(&format!("`{script}`")), "{script}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
         }
 
         #[test]
