@@ -4068,7 +4068,7 @@ impl McpHub {
             return if stale.is_some() { Err(Renewal::SignedOut("its token was refused, and nothing renews it".into())) } else { Ok(tokens) };
         };
         let renewed = crate::remote_mcp::refresh_tokens(transport, &tokens.client(), &refresh, &tokens.resource, &tokens.signed_in_scopes).await.map_err(|why| Renewal::of_refresh(&why))?;
-        crate::remote_mcp::verify_token_audience(&renewed.access_token, &tokens.resource, &tokens.issuer, &tokens.token_audiences).map_err(Renewal::SignedOut)?;
+        crate::remote_mcp::verify_token_audience(&renewed.access_token, &tokens.resource, &tokens.issuer, &tokens.token_audiences, tokens.allow_issuer_subdomain_audiences).map_err(Renewal::SignedOut)?;
         let kept = tokens.renewed(renewed, now_ms());
         match store.save_if(token_key, &kept, version, now_ms()) {
             Ok(Some(_)) => Ok(kept),
@@ -7185,6 +7185,7 @@ mod tests {
             auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
             resource: REMOTE.into(),
             token_audiences: Vec::new(),
+            allow_issuer_subdomain_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),

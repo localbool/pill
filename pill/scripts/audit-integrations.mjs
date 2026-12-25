@@ -510,9 +510,10 @@ APPDROP_DEVELOPER_WORDS.push(...APPDROP_BUILD_WORDS);
 // (`STEM_SUFFIXES`, longest first) stripped while a stem keeps three
 // letters, a doubled last letter undone (never `ll`, `ss`, `zz`), a last
 // `y` of a word with a vowel an `i`, a last `ll` of a longer word one `l`.
-// A word under four letters is its own stem.
+// A word under four letters is its own stem, as is one that is no plural
+// (`STEM_NO_PLURAL`).
 const STEM_SUFFIXES = ['ings', 'ies', 'ing', 'ers', 'es', 'ed', 'er', 's', 'e'];
-const STEM_NO_PLURAL = ['news'];
+const STEM_NO_PLURAL = ['canvas', 'news'];
 function stem(word) {
   if (STEM_NO_PLURAL.includes(word)) return word;
   const once = (w) => {
@@ -536,7 +537,7 @@ function stem(word) {
   let out = word;
   for (let i = 0; i < 6; i++) {
     const shorter = once(out);
-    if (shorter === null) break;
+    if (shorter === null || STEM_NO_PLURAL.includes(out)) break;
     out = shorter;
   }
   if (out.endsWith('ll') && [...out].length >= 5) out = out.slice(0, -1);
@@ -4218,7 +4219,7 @@ async function selfTest() {
       ['version', 'version'], ['versions', 'version'], ['versioning', 'version'], ['update', 'updat'], ['updated', 'updat'], ['updating', 'updat'], ['updater', 'updat'],
       ['distribution', 'distribution'], ['distributions', 'distribution'], ['device', 'devic'], ['devices', 'devic'], ['devise', 'devi'], ['technically', 'technicalli'],
       ['play', 'plai'], ['consoles', 'consol'], ['trimming', 'trim'], ['logged', 'log'], ['shipper', 'ship'], ['billing', 'bill'], ['passed', 'pas'], ['policies', 'polici'],
-      ['modelling', 'model'], ['install', 'instal'], ['news', 'news'], ['notes', 'not'], ['boxes', 'box'], ['app', 'app'],
+      ['modelling', 'model'], ['install', 'instal'], ['news', 'news'], ['canvas', 'canvas'], ['canvases', 'canvas'], ['canva', 'canva'], ['notes', 'not'], ['boxes', 'box'], ['app', 'app'],
     ]) ok(stem(word) === want, `stem(${word}) is ${want}, not ${stem(word)}`);
     for (const form of ['device', 'versions', 'updated', 'updating', 'building', 'builder', 'distributions', 'Builds', 'testflights', 'Play Consoles']) {
       for (const [where, mutate] of [

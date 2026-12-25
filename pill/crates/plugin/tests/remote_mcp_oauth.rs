@@ -684,6 +684,130 @@ fn pagerduty_signs_in_with_the_members_own_app_and_holds_read_only_by_scopes() {
     assert!(pagerduty.resolve_remote_mcp_oauth_client(None, &fields(&[("region", "eu"), ("client_id", id)]), &BTreeMap::new(), 51122).is_err());
 }
 
+/// A field for an app the member makes says what to tick by level, held to
+/// a secret's own rules.
+#[test]
+fn a_fields_permissions_are_listed_by_level_as_a_secrets_are() {
+    let with = |permissions: Value| {
+        let mut manifest = remote();
+        manifest["auth"]["fields"] = json!([{ "name": "client_id", "label": "Client ID", "create_url": "https://example.com/apps", "permissions": permissions }]);
+        manifest
+    };
+    passes(with(json!({ "read_only": ["things:read"], "standard": ["things:read", "things:write"] })));
+    passes(with(json!({ "standard": ["things:write"] })));
+    for (permissions, words) in [
+        (json!({}), "lists nothing at any level"),
+        (json!({ "read_only": [] }), "lists nothing at read_only"),
+        (json!({ "read_only": ["things:read", " "] }), "has an empty entry"),
+        (json!({ "standard": ["things:read", "things:read"] }), "twice"),
+        (json!({ "admin": ["everything"] }), "a level runtime.capability_tiers does not offer"),
+    ] {
+        refused(with(permissions), words);
+    }
+    for unreadable in [json!(["things:read"]), json!({ "owner": ["x"] }), json!({ "read_only": "things:read" })] {
+        assert!(IntegrationManifest::from_value(with(unreadable.clone())).is_err(), "{unreadable}");
+    }
+    // Kept as written, and left out where there are none.
+    let kept = serde_json::to_value(parse(with(json!({ "read_only": ["things:read"] })))).unwrap();
+    assert_eq!(kept["auth"]["fields"][0]["permissions"], json!({ "read_only": ["things:read"] }));
+    assert!(serde_json::to_value(parse(regional())).unwrap()["auth"]["fields"][0].get("permissions").is_none());
+}
+
+/// Canva, Miro and Calendly register a public client on the fly. None of
+/// them holds a Read-only grant by scopes (each grants writes whatever is
+/// asked for), so each vendor's own tool annotations do.
+#[test]
+fn canva_miro_and_calendly_register_on_the_fly_and_hold_read_only_by_annotations() {
+    for (folder, url, network) in [
+        ("canva", "https://mcp.canva.com/mcp", vec!["mcp.canva.com"]),
+        ("miro", "https://mcp.miro.com/", vec!["mcp.miro.com"]),
+        ("calendly", "https://mcp.calendly.com/", vec!["mcp.calendly.com", "calendly.com"]),
+    ] {
+        let manifest = shipped(folder);
+        assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
+        assert_eq!(manifest.remote_mcp_url(None, &BTreeMap::new()).unwrap(), url);
+        assert_eq!(manifest.permissions.network, network, "{folder}");
+        assert_eq!(manifest.runtime.capability_tiers, vec![CapabilityTier::ReadOnly, CapabilityTier::Standard], "{folder}");
+        assert!(manifest.auth.fields.is_empty() && manifest.auth.secrets.is_empty(), "{folder}: nothing to type");
+        let client = manifest.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51180).unwrap();
+        assert_eq!((client.registration, client.client_id.as_deref(), client.client_secret.as_deref()), (RemoteMcpClientRegistration::Dcr, None, None), "{folder}");
+        assert_eq!(client.read_only_enforcement, ReadOnlyEnforcement::ToolAnnotations, "{folder}");
+        assert!(client.token_audiences.is_empty(), "{folder}");
+        // Where the browser can land on a loopback page, the steps say so.
+        assert!(manifest.setup_steps.iter().any(|step| step.text.contains("does not load") && step.text.contains("paste it into Pill")), "{folder}");
+    }
+    // Canva refuses an https callback only once the browser is there, so
+    // its address is pinned; the other two take the hub's own.
+    let pinned = |folder: &str| shipped(folder).auth.remote_mcp_oauth.unwrap().redirect_uri;
+    assert_eq!(pinned("canva").as_deref(), Some("http://127.0.0.1:51180/"));
+    assert_eq!((pinned("miro"), pinned("calendly")), (None, None));
+    // Canva is still asked for no more than its level needs.
+    let canva = shipped("canva");
+    let read_only = canva.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
+    let standard = canva.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
+    assert_eq!((read_only.len(), standard.len()), (10, 16));
+    assert!(read_only.iter().all(|scope| scope.ends_with(":read") && standard.contains(scope)), "{read_only:?}");
+    // Miro and Calendly refuse or ignore a narrower ask: none is made.
+    for folder in ["miro", "calendly"] {
+        assert_eq!(shipped(folder).remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap(), Vec::<String>::new(), "{folder}: the server's own");
+    }
+}
+
+/// Zoom takes a loopback redirect from an app's public client alone: the
+/// member's own public client ID, PKCE and no secret. Its tokens name
+/// `https://oauth.zoom.us`, which counts because Pill ships the manifest.
+#[test]
+fn zoom_signs_in_with_the_members_public_client_and_holds_read_only_by_scopes() {
+    let zoom = shipped("zoom");
+    assert_eq!(zoom.check(None, true), Ok(()));
+    assert_eq!(zoom.remote_mcp_url(None, &BTreeMap::new()).unwrap(), "https://mcp.zoom.us/mcp/meeting/streamable");
+    assert_eq!(zoom.permissions.network, vec!["mcp.zoom.us", "zoom.us", "oauth.zoom.us"]);
+    assert!(zoom.auth.secrets.is_empty(), "a public client has no secret");
+    let id = "AbC_dEf-123456789012";
+    let client = zoom.resolve_remote_mcp_oauth_client(None, &fields(&[("client_id", id)]), &BTreeMap::new(), 9).unwrap();
+    assert_eq!((client.registration, client.client_id.as_deref(), client.client_secret.as_deref()), (RemoteMcpClientRegistration::ByoClient, Some(id), None));
+    assert_eq!(client.token_endpoint_auth_method, Some(TokenEndpointAuthMethod::None));
+    let redirect = "http://127.0.0.1:51138/callback";
+    assert_eq!(client.redirect_uri, redirect, "fixed, whatever port the hub offers");
+    assert!(zoom.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 9).is_err(), "no client id, no sign-in");
+    // Read-only: four read scopes, and only where Zoom says what it granted.
+    assert_eq!((client.read_only_enforcement, client.require_granted_scope), (ReadOnlyEnforcement::OauthScopes, true));
+    let read_only = zoom.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
+    assert_eq!(read_only, vec!["meeting:read:search", "meeting:read:assets", "cloud_recording:read:list_user_recordings", "cloud_recording:read:content"]);
+    let standard = zoom.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
+    assert_eq!(standard[..4], read_only[..]);
+    assert_eq!(standard[4..], ["meeting:write:meeting", "meeting:update:meeting", "meeting:delete:meeting", "meeting:update:in_meeting_controls"]);
+    // One setup step ends with the address and offers it to copy; the
+    // scopes are the field's, listed under the steps.
+    let asks: Vec<_> = zoom.setup_steps.iter().filter(|step| step.text.ends_with(redirect)).collect();
+    assert_eq!(asks.len(), 1, "{:?}", zoom.setup_steps);
+    assert_eq!(asks[0].copy.as_deref(), Some("{redirect_uri}"));
+    assert!(standard.iter().all(|scope| zoom.setup_steps.iter().all(|step| !step.text.contains(scope.as_str()))), "{:?}", zoom.setup_steps);
+    // The one field carries the address too, for a client that draws no
+    // setup step, and the scopes by level: the very ones the sign-in asks
+    // for, at every level.
+    let field = &zoom.auth.fields[0];
+    assert!(field.create_note.as_deref().is_some_and(|note| note.contains(&format!("{redirect} "))), "{:?}", field.create_note);
+    let ticked = field.permissions.as_ref().expect("the scopes to add to the app");
+    for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
+        assert_eq!(ticked.at(tier).to_vec(), zoom.remote_mcp_oauth_scopes(None, tier).unwrap_or_default(), "{}: what the sheet lists is what the sign-in asks for", tier.as_str());
+    }
+    assert_eq!((ticked.at(CapabilityTier::ReadOnly).len(), ticked.at(CapabilityTier::Standard).len()), (4, 8));
+    // The audience on a subdomain of the issuer: a built-in's alone.
+    assert_eq!((client.token_audiences.as_slice(), client.allow_issuer_subdomain_audiences), (&["https://oauth.zoom.us".to_owned()][..], true));
+    let mut own = serde_json::to_value(&zoom).unwrap();
+    own["built_in"] = json!(false);
+    let own: IntegrationManifest = serde_json::from_value(own).unwrap();
+    assert!(!own.resolve_remote_mcp_oauth_client(None, &fields(&[("client_id", id)]), &BTreeMap::new(), 9).unwrap().allow_issuer_subdomain_audiences, "never a plugin of the owner's");
+    // No other built-in has the member register the same address.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+    for entry in std::fs::read_dir(root).unwrap() {
+        let folder = entry.unwrap().file_name().into_string().unwrap();
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(&folder).join("pill-plugin.json")).unwrap_or_default();
+        assert!(folder == "zoom" || !text.contains(":51138"), "{folder} also pins port 51138");
+    }
+}
+
 #[test]
 fn pandadoc_reaches_its_two_regions_and_holds_read_only_by_scopes_and_annotations() {
     let pandadoc = shipped("pandadoc");

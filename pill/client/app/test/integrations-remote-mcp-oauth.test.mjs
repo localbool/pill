@@ -1100,18 +1100,18 @@ async function drawn(folder, { provider, origin = "https://hub.tail", again } = 
 /** A page's address up to its query: Slack's carries a whole app in it. */
 const upToQuery = (l) => l.replace(/\?.*$/, "");
 
-const OWN_APP = { xero: "http://localhost:51122/", hubspot: "http://localhost:51129/callback", front: "http://localhost:51134/callback", pagerduty: "http://localhost:51130/callback" };
+const OWN_APP = { xero: "http://localhost:51122/", hubspot: "http://localhost:51129/callback", front: "http://localhost:51134/callback", pagerduty: "http://localhost:51130/callback", zoom: "http://127.0.0.1:51138/callback" };
 
 /** Where each of them opens the page the app is made on, and the step (from 0) that asks for the redirect address. */
-const PAGE = { xero: "https://developer.xero.com/app/manage", hubspot: "https://app.hubspot.com/l/mcp-auth-apps/", front: "https://app.frontapp.com/settings/developers", pagerduty: "https://app.pagerduty.com/" };
-const ASKS = { xero: 0, hubspot: 1, front: 1, pagerduty: 1 };
+const PAGE = { xero: "https://developer.xero.com/app/manage", hubspot: "https://app.hubspot.com/l/mcp-auth-apps/", front: "https://app.frontapp.com/settings/developers", pagerduty: "https://app.pagerduty.com/", zoom: "https://marketplace.zoom.us/develop/create" };
+const ASKS = { xero: 0, hubspot: 1, front: 1, pagerduty: 1, zoom: 1 };
 
 test("the member's own app on a hosted server: each step holds the page it opens and the address it asks for, then the fields", async () => {
   for (const [folder, uri] of Object.entries(OWN_APP)) {
     const { out, copies, notes, entry, way, inputs } = await drawn(folder);
     const steps = entry.setupSteps.flatMap((s, i) => [`S:${s.endsWith(uri) ? s.slice(0, -uri.length - 1) : s}`, ...(i === ASKS[folder] ? [`C:${uri}`] : []), ...(i === 0 ? [`L:${PAGE[folder]}`] : [])]);
     assert.deepEqual(out, [...(folder === "pagerduty" ? ["FIRST:region"] : []), ...steps, "FIELDS"], folder);
-    assert.match(out.find((l, i) => out[i + 1] === `C:${uri}`), /redirect URI:$/, `${folder}: the row finishes the line that asks for it`);
+    assert.match(out.find((l, i) => out[i + 1] === `C:${uri}`), /redirect UR[IL]:$/i, `${folder}: the row finishes the line that asks for it`);
     assert.ok([...inputs.fields, ...(inputs.secrets ?? [])].every((d) => !d.create_url && !d.create_label), `${folder}: under the steps, the fields alone`);
     assert.deepEqual(copies, [["Copy redirect URI", uri]], folder);
     assert.equal(way.remote_mcp_oauth.redirect_uri, uri, `${folder}: the address the manifest pins`);
@@ -1171,7 +1171,7 @@ test("Email's own clients have no steps: the address stays under the fields, who
 test("showsInlineSetupGuide says exactly where the steps are drawn, for every built-in's OAuth ways", async () => {
   const K = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./SetupFields": { asksAnything: (w) => !!(w?.fields?.length || w?.secrets?.length) } });
   const shown = CATALOG.flatMap((e) => (e.setup.providers ?? [e.setup]).filter((w) => K.showsInlineSetupGuide(e, w)).map((w) => (w.id ? `${e.id}:${w.id}` : e.id)));
-  assert.deepEqual(shown.sort(), ["asana", "bamboohr", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq"]);
+  assert.deepEqual(shown.sort(), ["asana", "bamboohr", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq", "zoom"]);
   for (const [folder, provider] of [["xero"], ["personio"], ["whoop"], ["zoho-cliq"], ["shiphero"], ["better-stack"], ["emails", "outlook_oauth"]]) {
     const { out, guided } = await drawn(folder, { provider });
     assert.equal(guided, out.some((l) => l.startsWith("S:")), folder);
@@ -1216,7 +1216,7 @@ test("a profile that has signed in before gets no steps and no pinned address, a
     assert.equal(guided, true, `${folder}: the shared rule is the way's, not the profile's`);
     for (const d of inputs?.fields ?? []) {
       assert.ok(!d.create_label || d.create_label === `Your app in ${entry.name}`, `${folder}: ${d.create_label}`);
-      assert.doesNotMatch(d.create_url ?? "", /new_app=1|clientType=desktop/, `${folder}: a link that only makes another app`);
+      assert.doesNotMatch(d.create_url ?? "", /new_app=1|clientType=desktop|\/create\/?$/, `${folder}: a link that only makes another app`);
     }
   }
   // Slack's ID and secret are found on one page: one heading over both, not a page and a count for the secret alone.

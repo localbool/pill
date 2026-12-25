@@ -27,8 +27,9 @@
 //!   listed; the hub's callback is kept where listed; else the sign-in moves
 //!   to the pasted loopback address (`paste`) where that is listed; else it
 //!   stops, naming the document, before any browser is opened or flow kept.
-//!   A registration the server refuses for the hub's callback falls back to
-//!   the pasted loopback address too ([`dcr_client`]).
+//!   A registration the server refuses for an address the manifest does not
+//!   pin falls back to the pasted loopback address too, then to its
+//!   `localhost` form ([`paste_localhost_redirect`], [`dcr_client`]).
 //! - `integration.remote_mcp_oauth_poll`: whether the hub's callback kept the
 //!   browser's return yet ([`crate::front`] stages it, never more); finished
 //!   here and then when it did.
@@ -74,7 +75,7 @@ use serde_json::{json, Value};
 use crate::integrations::{Entry, RemoteMcpAuth};
 use crate::remote_mcp::{
     discover, exchange_code, mcp_delete, mcp_post, percent_decode, plan_client, register_client, same_origin, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth,
-    RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, TokenClient, Tokens, Transport, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
+    RegisterError, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, TokenClient, Tokens, Transport, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
 };
 use crate::way_in::WayIn;
 
@@ -944,7 +945,9 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
     let bundle_resources = crate::remote_mcp::discover_bundle(&transport, &found, &bundle_urls).await.map_err(|why| failed(why, &hidden))?;
     let scopes = scopes_to_request(&manifest_scopes, found.challenge.as_ref(), &found.protected);
     let plan = plan_client(&client, &found.server).map_err(|why| failed(why, &hidden))?;
-    let audiences = client.token_audiences.clone();
+    // Its `token_audiences`, and whether one counts on a subdomain of the
+    // issuer's host: an integration Pill ships alone.
+    let (audiences, subdomains) = (client.token_audiences.clone(), client.allow_issuer_subdomain_audiences);
     let mut registered_redirect = None;
     let mut registered_scopes: Vec<String> = Vec::new();
     let mut reused_client = false;
@@ -964,7 +967,9 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
             //
             // A server that refuses to register the hub's own callback (Zoho's
             // refuses an address on a tailnet's private `.tail` name) is
-            // registered for the loopback address pasted back instead
+            // registered for the loopback address pasted back instead, or for
+            // its `localhost` form where the server takes no other
+            // (Calendly's); an address the manifest pins alone is held to
             // ([`dcr_client`]).
             if mode == CallbackMode::Paste && !pinned {
                 redirect = paste.clone();
@@ -973,13 +978,13 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
             let healthy = row.as_ref().is_none_or(|p| p.auth_state == ProfileAuthState::Ok);
             let kept = if healthy { RemoteMcpTokenStore::new(way.keys.clone()).load(&key).map(|(kept, _)| kept) } else { None };
             let prior = |redirect: &str| kept.clone().filter(|kept| reusable_registration(kept, redirect, &found.server.issuer, &scopes) && !way.remote_mcp_oauth.buried(&key, &kept.client_id));
-            let chosen = dcr_client(&transport, &found.server, &paste, &redirect, mode, &scopes, prior).await.map_err(|why| failed(why, &hidden))?;
+            let chosen = dcr_client(&transport, &found.server, (!pinned).then_some(paste.as_str()), &redirect, mode, &scopes, prior).await.map_err(|why| failed(why, &hidden))?;
             redirect = chosen.redirect;
             mode = chosen.mode;
             registered_redirect = Some(redirect.clone());
             registered_scopes = chosen.registered_scopes;
             reused_client = chosen.reused;
-            TokenClient::from_authorization_server(&found.server, chosen.client_id, chosen.client_secret, chosen.method, audiences)
+            TokenClient::from_authorization_server(&found.server, chosen.client_id, chosen.client_secret, chosen.method, audiences, subdomains)
         }
         ClientPlan::Cimd { client_id } => {
             // A Client ID Metadata Document's client sends the browser to
@@ -990,9 +995,9 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
             let (resolved, resolved_mode) = cimd_redirect(&transport, client_id, &redirect, mode, pinned).await.map_err(|why| failed(why, &hidden))?;
             redirect = resolved;
             mode = resolved_mode;
-            TokenClient::from_plan(&found.server, &plan, audiences).map_err(|why| failed(why, &hidden))?
+            TokenClient::from_plan(&found.server, &plan, audiences, subdomains).map_err(|why| failed(why, &hidden))?
         }
-        plan => TokenClient::from_plan(&found.server, plan, audiences).map_err(|why| failed(why, &hidden))?,
+        plan => TokenClient::from_plan(&found.server, plan, audiences, subdomains).map_err(|why| failed(why, &hidden))?,
     };
     let started = start_authorization_with_params(&found.server, &token_client.client_id, &redirect, &scopes, &found.resource, &client.extra_params).map_err(|why| failed(why, &hidden))?;
     let flow_id = random_id()?;
@@ -1040,6 +1045,15 @@ fn reusable_registration(kept: &RemoteMcpTokens, redirect: &str, issuer: &str, s
 /// ([`PASTE_PORT`]): nothing answers there, and the address bar holds the code.
 pub(crate) fn paste_redirect() -> String {
     format!("http://127.0.0.1:{PASTE_PORT}/")
+}
+
+/// The pasted-back address `paste` ([`paste_redirect`], or the caller's own
+/// port) by its name, on the same port, for a server that registers
+/// `http://localhost` and refuses `http://127.0.0.1` (Calendly's:
+/// "must start with https in Production"). Tried only once `paste` was
+/// refused ([`dcr_client`]).
+pub(crate) fn paste_localhost_redirect(paste: &str) -> String {
+    format!("{}callback", paste.replacen("//127.0.0.1:", "//localhost:", 1))
 }
 
 /// Where a sign-in through a Client ID Metadata Document at `cimd_url`
@@ -1105,64 +1119,53 @@ impl std::fmt::Debug for DcrClient {
     }
 }
 
-/// Whether a registration failed because the server refused it: what
-/// `register_client` says of a 4xx answer alone ("`<endpoint>` refused the
-/// registration: `<code>`…", or "… refused the registration (`<status>`)").
-/// Never a 5xx (worded "`<endpoint>` answered `<status>`…" whatever its body
-/// says), a server not reached or slow, or an answer that could not be read.
-fn registration_refused(why: &str) -> bool {
-    why.contains(" refused the registration")
-}
-
 /// A dynamically registered client for a sign-in sending the browser to
 /// `redirect` (`mode`): one registered before for that very redirect
 /// (`prior`, [`reusable_registration`]), else a new registration.
 ///
-/// Where the browser would come back to the hub's own callback and the
-/// server refuses to register it (Zoho's refuses any address on a private,
-/// non-ICANN name such as a tailnet's `https://hub.tail`), the sign-in falls
-/// back to the loopback address pasted back (`paste`: [`paste_redirect`],
-/// or the caller's own port; [`CallbackMode::Paste`]): a client registered before for it, else a new
-/// registration for it. Where that is refused too, both refusals are said.
-/// Only a refusal falls back ([`registration_refused`]): a server down,
-/// unreached, slow or answering nonsense is said as it is, after one call,
-/// and a member whose hub callback works is never moved to pasting by it.
-/// A pasted-back sign-in's own refusal is said as it is: there is nowhere
-/// further to fall back to.
-async fn dcr_client<T: Transport>(transport: &T, server: &crate::remote_mcp::AuthorizationServer, paste: &str, redirect: &str, mode: CallbackMode, scopes: &[String], prior: impl Fn(&str) -> Option<RemoteMcpTokens>) -> Result<DcrClient, String> {
-    let reused = |kept: RemoteMcpTokens, redirect: &str, mode: CallbackMode| DcrClient {
-        client_id: kept.client_id,
-        client_secret: kept.client_secret,
-        method: kept.auth_method,
-        redirect: redirect.to_owned(),
-        mode,
-        registered_scopes: kept.registered_scopes,
-        reused: true,
-    };
-    let fresh = |made: crate::remote_mcp::RegisteredClient, redirect: &str, mode: CallbackMode| DcrClient {
-        client_id: made.client_id,
-        client_secret: made.client_secret,
-        method: made.method,
-        redirect: redirect.to_owned(),
-        mode,
-        registered_scopes: scopes.to_vec(),
-        reused: false,
-    };
-    if let Some(kept) = prior(redirect) {
-        return Ok(reused(kept, redirect, mode));
+/// An address the manifest pins (no `paste`) is the only one tried. Any other
+/// the server refuses to register moves on, in order, each a client
+/// registered before for it, else a new registration for it:
+///
+/// 1. the hub's own callback (`mode` [`CallbackMode::Hub`]), where the
+///    sign-in has one: Zoho's refuses any address on a private, non-ICANN
+///    name such as a tailnet's `https://hub.tail`;
+/// 2. the loopback address pasted back (`paste`: [`paste_redirect`], or the
+///    caller's own port; [`CallbackMode::Paste`]);
+/// 3. its `localhost` form, on the same port ([`paste_localhost_redirect`]): Calendly's
+///    refuses `http://127.0.0.1` and takes `http://localhost`.
+///
+/// Where every one is refused, every refusal is said. Only a refusal moves
+/// on ([`RegisterError::Refused`]): a server down, unreached, slow, busy or
+/// answering nonsense is said as it is, at once, and a member whose hub
+/// callback works is never moved to pasting by it.
+async fn dcr_client<T: Transport>(transport: &T, server: &crate::remote_mcp::AuthorizationServer, paste: Option<&str>, redirect: &str, mode: CallbackMode, scopes: &[String], prior: impl Fn(&str) -> Option<RemoteMcpTokens>) -> Result<DcrClient, String> {
+    let mut candidates = vec![(redirect.to_owned(), mode)];
+    if let Some(paste) = paste {
+        if mode == CallbackMode::Hub {
+            candidates.push((paste.to_owned(), CallbackMode::Paste));
+        }
+        let localhost = paste_localhost_redirect(paste);
+        if redirect != localhost {
+            candidates.push((localhost, CallbackMode::Paste));
+        }
     }
-    let refused = match register_client(transport, server, redirect, scopes).await {
-        Ok(made) => return Ok(fresh(made, redirect, mode)),
-        Err(why) if mode == CallbackMode::Hub && registration_refused(&why) => why,
-        Err(why) => return Err(why),
-    };
-    if let Some(kept) = prior(paste) {
-        return Ok(reused(kept, paste, CallbackMode::Paste));
+    let mut refusals: Vec<String> = Vec::new();
+    for (address, mode) in candidates {
+        if let Some(kept) = prior(&address) {
+            return Ok(DcrClient { client_id: kept.client_id, client_secret: kept.client_secret, method: kept.auth_method, redirect: address, mode, registered_scopes: kept.registered_scopes, reused: true });
+        }
+        match register_client(transport, server, &address, scopes).await {
+            Ok(made) => return Ok(DcrClient { client_id: made.client_id, client_secret: made.client_secret, method: made.method, redirect: address, mode, registered_scopes: scopes.to_vec(), reused: false }),
+            Err(RegisterError::Refused(why)) => refusals.push(why),
+            // Not a refusal: said with what was refused before it, if anything.
+            Err(RegisterError::Other(why)) => {
+                refusals.push(why);
+                break;
+            }
+        }
     }
-    match register_client(transport, server, paste, scopes).await {
-        Ok(made) => Ok(fresh(made, paste, CallbackMode::Paste)),
-        Err(again) => Err(format!("{refused}; registering for a pasted-back address failed too: {again}")),
-    }
+    Err(refusals.join("; registering for a pasted-back address failed too: "))
 }
 
 /// Whether a kept sign-in holds a client secret of its own to reuse: one sent
@@ -1267,7 +1270,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     let probe_transport = way.remote_mcp_oauth.probe_transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
     let tokens: Tokens = exchange_code(&transport, &flow.token_client, &code, &flow.start.verifier, &flow.start.redirect_uri, &flow.start.resource).await.map_err(|why| failed(why, &hidden))?;
     hidden.extend([Some(tokens.access_token.clone()), tokens.refresh_token.clone()].into_iter().flatten());
-    verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences).map_err(|why| failed(why, &hidden))?;
+    verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences, flow.token_client.allow_issuer_subdomain_audiences).map_err(|why| failed(why, &hidden))?;
     held_to_level(flow, &tokens.scope)?;
     let now = way.clock.now();
     let kept = RemoteMcpTokens {
@@ -1284,6 +1287,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
         auth_method: flow.token_client.method,
         resource: flow.start.resource.clone(),
         token_audiences: flow.token_client.token_audiences.clone(),
+        allow_issuer_subdomain_audiences: flow.token_client.allow_issuer_subdomain_audiences,
         registered_redirect: flow.registered_redirect.clone(),
         registered_scopes: flow.registered_scopes.clone(),
         bundle_resources: flow.bundle_resources.clone(),
@@ -2453,7 +2457,7 @@ pub(crate) mod tests {
             bundle_urls: Vec::new(),
             bundle_resources: Vec::new(),
             start,
-            token_client: TokenClient::from_authorization_server(&server, "pill", Some("client-secret-value".into()), TokenEndpointAuthMethod::ClientSecretPost, Vec::new()),
+            token_client: TokenClient::from_authorization_server(&server, "pill", Some("client-secret-value".into()), TokenEndpointAuthMethod::ClientSecretPost, Vec::new(), false),
             issuer: server.issuer.clone(),
             requested_scopes: vec!["read".into()],
             auth: RemoteMcpAuth { signs_in: true, enforcement: Default::default(), read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None },
@@ -2704,6 +2708,7 @@ pub(crate) mod tests {
             auth_method: TokenEndpointAuthMethod::ClientSecretBasic,
             resource: "https://mcp.docusign.com/mcp".into(),
             token_audiences: Vec::new(),
+            allow_issuer_subdomain_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
@@ -2722,9 +2727,12 @@ pub(crate) mod tests {
     /// redirect on a private name (`.tail`) refused with its own non-OAuth
     /// body, any other registered, or (`refuse_all`) every one refused. The
     /// redirect each registration named, kept in order.
+    /// `refuse_loopback_ip` refuses `http://127.0.0.1` too, as Calendly's
+    /// (`calendly.com/oauth/register`) does while it takes `http://localhost`.
     #[derive(Default)]
     struct Registrar {
         refuse_all: bool,
+        refuse_loopback_ip: bool,
         asked: Mutex<Vec<String>>,
     }
 
@@ -2734,6 +2742,10 @@ pub(crate) mod tests {
             let redirect = body["redirect_uris"][0].as_str().unwrap_or_default().to_owned();
             self.asked.lock().unwrap().push(redirect.clone());
             let json = vec![("content-type".to_owned(), "application/json".to_owned())];
+            if self.refuse_loopback_ip && redirect.starts_with("http://127.0.0.1") {
+                let refused = json!({ "error": "invalid_client_metadata", "errors": { "redirect_uri": ["must start with https in Production."] } });
+                return Ok(crate::remote_mcp::HttpResponse { status: 400, headers: json, body: refused.to_string().into_bytes() });
+            }
             if self.refuse_all || redirect.contains(".tail/") {
                 let refused = json!({ "status": "failure", "data": { "message": "Invalid redirect url. Only HTTP/HTTPs redirect URLs are allowed. Kindly verify and try again.", "error_code": "INVALID_INPUT" } });
                 return Ok(crate::remote_mcp::HttpResponse { status: 400, headers: json, body: refused.to_string().into_bytes() });
@@ -2758,6 +2770,7 @@ pub(crate) mod tests {
             auth_method: TokenEndpointAuthMethod::None,
             resource: "https://mcp.example.com/mcp".into(),
             token_audiences: Vec::new(),
+            allow_issuer_subdomain_audiences: false,
             registered_redirect: Some(redirect.into()),
             registered_scopes: vec!["read".into()],
             bundle_resources: Vec::new(),
@@ -2774,7 +2787,7 @@ pub(crate) mod tests {
     async fn a_refused_hub_callback_registration_falls_back_to_a_pasted_loopback_one() {
         let registrar = Registrar::default();
         let scopes = vec!["read".to_owned()];
-        let chosen = dcr_client(&registrar, &server(), &paste_redirect(), TAIL, CallbackMode::Hub, &scopes, |_| None).await.expect("fell back");
+        let chosen = dcr_client(&registrar, &server(), Some(&paste_redirect()), TAIL, CallbackMode::Hub, &scopes, |_| None).await.expect("fell back");
         assert_eq!(chosen.mode, CallbackMode::Paste);
         assert_eq!(chosen.redirect, paste_redirect());
         assert_eq!(chosen.client_id, format!("client-for-{}", paste_redirect()));
@@ -2793,7 +2806,7 @@ pub(crate) mod tests {
     async fn an_accepted_hub_callback_registration_stays_on_the_hub() {
         let registrar = Registrar::default();
         let public = "https://hub.example.net/oauth/remote-mcp/callback";
-        let chosen = dcr_client(&registrar, &server(), &paste_redirect(), public, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap();
+        let chosen = dcr_client(&registrar, &server(), Some(&paste_redirect()), public, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap();
         assert_eq!((chosen.mode, chosen.redirect.as_str()), (CallbackMode::Hub, public));
         assert_eq!(registrar.asked.lock().unwrap().len(), 1);
     }
@@ -2807,43 +2820,122 @@ pub(crate) mod tests {
         let paste = paste_redirect();
         let kept = registered_before(&paste);
         let prior = |redirect: &str| (redirect == paste).then(|| kept.clone());
-        let chosen = dcr_client(&registrar, &server(), &paste_redirect(), TAIL, CallbackMode::Hub, &["read".into()], prior).await.unwrap();
+        let chosen = dcr_client(&registrar, &server(), Some(&paste_redirect()), TAIL, CallbackMode::Hub, &["read".into()], prior).await.unwrap();
         assert!(chosen.reused && chosen.mode == CallbackMode::Paste && chosen.client_id == "kept-client", "{chosen:?}");
         assert_eq!(*registrar.asked.lock().unwrap(), vec![TAIL.to_owned()], "only the hub's callback was tried");
         let on_hub = registered_before(TAIL);
-        let chosen = dcr_client(&registrar, &server(), &paste_redirect(), TAIL, CallbackMode::Hub, &["read".into()], |redirect: &str| (redirect == TAIL).then(|| on_hub.clone())).await.unwrap();
+        let chosen = dcr_client(&registrar, &server(), Some(&paste_redirect()), TAIL, CallbackMode::Hub, &["read".into()], |redirect: &str| (redirect == TAIL).then(|| on_hub.clone())).await.unwrap();
         assert!(chosen.reused && chosen.mode == CallbackMode::Hub);
         assert_eq!(registrar.asked.lock().unwrap().len(), 1, "no call for a client kept for the hub's callback");
     }
 
-    /// Both refused: both said, with no secret; a pasted-back sign-in's own
-    /// refusal is said as it is, with nothing further to try.
+    /// Calendly on a hub whose own callback is refused: the loopback address
+    /// is refused too, and its `localhost` form is taken. The return pasted
+    /// from it is this sign-in's.
     #[tokio::test]
-    async fn every_refused_registration_is_said_and_a_pasted_one_never_falls_further() {
+    async fn a_server_that_refuses_the_loopback_ip_is_registered_for_localhost() {
+        let localhost = paste_localhost_redirect(&paste_redirect());
+        assert_eq!(localhost, "http://localhost:51180/callback");
+        assert_eq!(check_remote_mcp_redirect_uri("redirect_uri", &localhost), Ok(()));
+        let registrar = Registrar { refuse_loopback_ip: true, ..Default::default() };
+        let scopes = vec!["read".to_owned()];
+        let chosen = dcr_client(&registrar, &server(), Some(&paste_redirect()), TAIL, CallbackMode::Hub, &scopes, |_| None).await.expect("fell back twice");
+        assert_eq!((chosen.mode, chosen.redirect.as_str(), chosen.reused), (CallbackMode::Paste, localhost.as_str(), false));
+        assert_eq!((chosen.client_id, chosen.registered_scopes), (format!("client-for-{localhost}"), scopes.clone()));
+        assert_eq!(*registrar.asked.lock().unwrap(), vec![TAIL.to_owned(), paste_redirect(), localhost.clone()], "each in order, once");
+        let started = start_authorization(&server(), "client", &chosen.redirect, &scopes, "https://mcp.example.com/mcp").unwrap();
+        assert_eq!(started.redirect_uri, localhost);
+        assert!(started.url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A51180%2Fcallback"), "{}", started.url);
+        assert!(pasted_return(&format!("{localhost}?code=c&state={}", started.state), &started).is_ok(), "the address bar's return is taken");
+        assert!(pasted_return(&format!("{}?code=c&state={}", paste_redirect(), started.state), &started).is_err(), "never another address's");
+    }
+
+    /// Calendly on a hub with no callback to offer (a loopback or headless
+    /// one): the pasted address moves to `localhost`, and signing in again
+    /// uses the client kept from it, registering nothing new.
+    #[tokio::test]
+    async fn a_pasted_sign_in_moves_to_localhost_and_keeps_its_client() {
+        let localhost = paste_localhost_redirect(&paste_redirect());
+        let registrar = Registrar { refuse_loopback_ip: true, ..Default::default() };
+        let chosen = dcr_client(&registrar, &server(), Some(&paste_redirect()), &paste_redirect(), CallbackMode::Paste, &["read".into()], |_| None).await.expect("fell back");
+        assert_eq!((chosen.mode, chosen.redirect.as_str(), chosen.reused), (CallbackMode::Paste, localhost.as_str(), false));
+        assert_eq!(*registrar.asked.lock().unwrap(), vec![paste_redirect(), localhost.clone()]);
+        let kept = registered_before(&localhost);
+        let registrar = Registrar { refuse_loopback_ip: true, ..Default::default() };
+        let again = dcr_client(&registrar, &server(), Some(&paste_redirect()), &paste_redirect(), CallbackMode::Paste, &["read".into()], |redirect: &str| (redirect == localhost).then(|| kept.clone())).await.unwrap();
+        assert!(again.reused && again.client_id == "kept-client" && again.redirect == localhost && again.mode == CallbackMode::Paste, "{again:?}");
+        assert_eq!(*registrar.asked.lock().unwrap(), vec![paste_redirect()], "nothing registered for localhost again");
+        // Started at localhost, it is not tried twice.
         let registrar = Registrar { refuse_all: true, ..Default::default() };
-        let why = dcr_client(&registrar, &server(), &paste_redirect(), TAIL, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap_err();
-        assert!(why.contains("refused the registration (400)") && why.contains("registering for a pasted-back address failed too"), "{why}");
-        assert_eq!(registrar.asked.lock().unwrap().len(), 2);
+        assert!(dcr_client(&registrar, &server(), Some(&paste_redirect()), &localhost, CallbackMode::Paste, &["read".into()], |_| None).await.is_err());
+        assert_eq!(*registrar.asked.lock().unwrap(), vec![localhost]);
+    }
+
+    /// A caller that listens on a port of its own is come back to there,
+    /// under either name, never at the port nothing answers on.
+    #[tokio::test]
+    async fn a_callers_own_port_is_kept_as_the_sign_in_moves_to_localhost() {
+        let own = crate::oauth_capture::client_redirect(49200);
+        let localhost = "http://localhost:49200/callback";
+        assert_eq!(paste_localhost_redirect(&own), localhost);
+        for (redirect, mode, asked) in [(TAIL, CallbackMode::Hub, vec![TAIL, own.as_str(), localhost]), (own.as_str(), CallbackMode::Paste, vec![own.as_str(), localhost])] {
+            let registrar = Registrar { refuse_loopback_ip: true, ..Default::default() };
+            let chosen = dcr_client(&registrar, &server(), Some(&own), redirect, mode, &["read".into()], |_| None).await.expect("fell back");
+            assert_eq!((chosen.mode, chosen.redirect.as_str()), (CallbackMode::Paste, localhost));
+            assert_eq!(*registrar.asked.lock().unwrap(), asked);
+        }
+    }
+
+    /// An address the manifest pins is the only one ever tried: the vendor's
+    /// refusal of it is said as it is.
+    #[tokio::test]
+    async fn a_pinned_address_never_falls_back() {
+        for (redirect, mode) in [("http://127.0.0.1:51133/callback".to_owned(), CallbackMode::Paste), (paste_redirect(), CallbackMode::Paste), (TAIL.to_owned(), CallbackMode::Hub)] {
+            let registrar = Registrar { refuse_all: true, ..Default::default() };
+            let why = dcr_client(&registrar, &server(), None, &redirect, mode, &["read".into()], |_| None).await.unwrap_err();
+            assert!(why.contains("refused the registration (400)") && !why.contains("pasted-back"), "{why}");
+            assert_eq!(*registrar.asked.lock().unwrap(), vec![redirect]);
+        }
+        let registrar = Registrar::default();
+        let pinned = "http://127.0.0.1:51133/callback";
+        let chosen = dcr_client(&registrar, &server(), None, pinned, CallbackMode::Paste, &["read".into()], |_| None).await.unwrap();
+        assert_eq!((chosen.redirect.as_str(), chosen.mode), (pinned, CallbackMode::Paste));
+    }
+
+    /// Every one refused: every one said, with no secret.
+    #[tokio::test]
+    async fn every_refused_registration_is_said() {
         let registrar = Registrar { refuse_all: true, ..Default::default() };
-        let why = dcr_client(&registrar, &server(), &paste_redirect(), &paste_redirect(), CallbackMode::Paste, &["read".into()], |_| None).await.unwrap_err();
-        assert!(why.contains("refused the registration (400)") && !why.contains("pasted-back"), "{why}");
-        assert_eq!(registrar.asked.lock().unwrap().len(), 1, "never tried again");
+        let why = dcr_client(&registrar, &server(), Some(&paste_redirect()), TAIL, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap_err();
+        assert_eq!(why.matches("refused the registration (400)").count(), 3, "{why}");
+        assert_eq!(why.matches("registering for a pasted-back address failed too").count(), 2, "{why}");
+        assert_eq!(*registrar.asked.lock().unwrap(), vec![TAIL.to_owned(), paste_redirect(), paste_localhost_redirect(&paste_redirect())]);
+        let registrar = Registrar { refuse_all: true, ..Default::default() };
+        let why = dcr_client(&registrar, &server(), Some(&paste_redirect()), &paste_redirect(), CallbackMode::Paste, &["read".into()], |_| None).await.unwrap_err();
+        assert_eq!(why.matches("refused the registration (400)").count(), 2, "{why}");
+        assert_eq!(*registrar.asked.lock().unwrap(), vec![paste_redirect(), paste_localhost_redirect(&paste_redirect())]);
         let shown = format!("{:?}", DcrClient { client_id: "c".into(), client_secret: Some("dcr-secret-value".into()), method: TokenEndpointAuthMethod::ClientSecretPost, redirect: TAIL.into(), mode: CallbackMode::Hub, registered_scopes: Vec::new(), reused: false });
         assert!(!shown.contains("dcr-secret-value"), "{shown}");
     }
 
     /// A registration endpoint answering every call the same way (`answer`),
     /// or not answering at all (`Err`): what a server down, slow or
-    /// unreached does. Its calls are counted.
+    /// unreached does. Its first `refusals` calls are refused (a bare 403)
+    /// before that. Its calls are counted.
     struct Answering {
+        refusals: usize,
         answer: Result<(u16, Value), String>,
         calls: Mutex<usize>,
     }
 
     impl crate::remote_mcp::Transport for Answering {
         async fn send(&self, _request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
-            *self.calls.lock().unwrap() += 1;
-            let (status, body) = self.answer.clone()?;
+            let call = {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                *calls
+            };
+            let (status, body) = if call <= self.refusals { (403, json!({})) } else { self.answer.clone()? };
             Ok(crate::remote_mcp::HttpResponse { status, headers: vec![("content-type".to_owned(), "application/json".to_owned())], body: body.to_string().into_bytes() })
         }
     }
@@ -2856,7 +2948,9 @@ pub(crate) mod tests {
     /// hub callback works over to pasting.
     #[tokio::test]
     async fn only_a_refused_registration_falls_back_never_a_server_down_or_unreached() {
-        let not_refusals: [Result<(u16, Value), String>; 8] = [
+        let not_refusals: [Result<(u16, Value), String>; 10] = [
+            Ok((408, json!({ "error": "request_timeout" }))),
+            Ok((429, json!({ "error": "invalid_client_metadata", "error_description": "too many registrations" }))),
             Ok((503, json!({ "message": "run.cloud is temporarily offline" }))),
             Ok((500, json!({ "error": "server_error" }))),
             Ok((503, json!({ "error": "temporarily_unavailable" }))),
@@ -2867,29 +2961,39 @@ pub(crate) mod tests {
             Err("https://auth.example.com/register could not be reached".into()),
         ];
         for answer in not_refusals {
-            let server_side = Answering { answer: answer.clone(), calls: Mutex::new(0) };
-            let why = dcr_client(&server_side, &server(), &paste_redirect(), TAIL, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap_err();
+            let server_side = Answering { refusals: 0, answer: answer.clone(), calls: Mutex::new(0) };
+            let why = dcr_client(&server_side, &server(), Some(&paste_redirect()), TAIL, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap_err();
             assert_eq!(*server_side.calls.lock().unwrap(), 1, "one call, no fallback: {answer:?}");
             assert!(!why.contains("pasted-back") && !why.contains("refused"), "{why}");
-            assert!(!registration_refused(&why), "{why}");
             if let Ok((status, _)) = &answer {
-                assert!(why.contains(&format!(" answered {status}")), "a 5xx is said as the server's answer: {why}");
+                assert!(why.contains(&format!(" answered {status}")), "said as the server's answer: {why}");
             }
+            // A pasted-back sign-in's own is said after its one call too.
+            let server_side = Answering { refusals: 0, answer: answer.clone(), calls: Mutex::new(0) };
+            assert!(dcr_client(&server_side, &server(), Some(&paste_redirect()), &paste_redirect(), CallbackMode::Paste, &["read".into()], |_| None).await.is_err());
+            assert_eq!(*server_side.calls.lock().unwrap(), 1, "{answer:?}");
+            // Down once the hub's callback was refused: localhost is not tried.
+            let server_side = Answering { refusals: 1, answer: answer.clone(), calls: Mutex::new(0) };
+            let why = dcr_client(&server_side, &server(), Some(&paste_redirect()), TAIL, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap_err();
+            assert_eq!(*server_side.calls.lock().unwrap(), 2, "it stops there: {answer:?}");
+            assert!(why.contains("refused the registration (403); registering for a pasted-back address failed too: "), "{why}");
         }
         // An RFC 7591 refusal (400 invalid_redirect_uri) and a bare 4xx both fall back.
         for (status, body) in [(400, json!({ "error": "invalid_redirect_uri", "error_description": "not allowed" })), (403, json!({}))] {
-            let refusing = Answering { answer: Ok((status, body)), calls: Mutex::new(0) };
-            let why = dcr_client(&refusing, &server(), &paste_redirect(), TAIL, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap_err();
-            assert_eq!(*refusing.calls.lock().unwrap(), 2, "the hub's callback, then loopback: {why}");
+            let refusing = Answering { refusals: 0, answer: Ok((status, body)), calls: Mutex::new(0) };
+            let why = dcr_client(&refusing, &server(), Some(&paste_redirect()), TAIL, CallbackMode::Hub, &["read".into()], |_| None).await.unwrap_err();
+            assert_eq!(*refusing.calls.lock().unwrap(), 3, "the hub's callback, then loopback, then localhost: {why}");
             assert!(why.contains("registering for a pasted-back address failed too"), "{why}");
         }
-        // The wordings it reads are register_client's own.
-        assert!(registration_refused("https://a.example/register refused the registration: invalid_client_metadata: bad"));
-        assert!(registration_refused("https://a.example/oauth2/clients refused the registration (400)"));
-        assert!(!registration_refused("https://a.example/register answered 502"));
-        assert!(!registration_refused("https://a.example/register answered 500: InternalServerError"));
-        assert!(!registration_refused("https://a.example/register answered with no JSON"));
-        assert!(!registration_refused("the authorization server offers no dynamic client registration"));
+        // Its words are never read: a 5xx that says it was "refused the
+        // registration" upstream is still the server at fault, one call.
+        for (redirect, mode) in [(TAIL.to_owned(), CallbackMode::Hub), (paste_redirect(), CallbackMode::Paste)] {
+            let body = json!({ "error": "server_error", "error_description": "upstream refused the registration" });
+            let misleading = Answering { refusals: 0, answer: Ok((500, body)), calls: Mutex::new(0) };
+            let why = dcr_client(&misleading, &server(), Some(&paste_redirect()), &redirect, mode, &["read".into()], |_| None).await.unwrap_err();
+            assert_eq!(*misleading.calls.lock().unwrap(), 1, "{why}");
+            assert!(why.contains(" answered 500: server_error") && !why.contains("pasted-back"), "{why}");
+        }
     }
 
     #[test]
@@ -3072,7 +3176,7 @@ pub(crate) mod tests {
     /// `start` makes it: the plan's token client, the resolved redirect.
     fn cimd_start(redirect: &str) -> (AuthorizationStart, TokenClient) {
         let plan = ClientPlan::Cimd { client_id: CIMD.into() };
-        let token_client = TokenClient::from_plan(&cimd_server(), &plan, Vec::new()).unwrap();
+        let token_client = TokenClient::from_plan(&cimd_server(), &plan, Vec::new(), false).unwrap();
         let started = start_authorization(&cimd_server(), &token_client.client_id, redirect, &["read".into()], "https://mcp.example.com/mcp").unwrap();
         (started, token_client)
     }

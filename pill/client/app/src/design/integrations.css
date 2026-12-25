@@ -719,6 +719,11 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
 .um-int-scopes code {
   font: var(--u-t-code);
 }
+/* A long one wraps inside its step on a phone (Zoom's `cloud_recording:read:list_user_recordings`). */
+.um-int-scopes > li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .um-int-scopes > li > .u-ic {
   flex: none;
   width: 16px;

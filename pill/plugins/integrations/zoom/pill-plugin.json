@@ -1,0 +1,186 @@
+{
+  "spec": 1,
+  "id": "dev.pill.zoom",
+  "name": "Zoom",
+  "aliases": [
+    "Zoom Meetings",
+    "Zoom Workplace",
+    "video call"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Meetings, cloud recordings, transcripts and summaries",
+  "about": "Finds past and upcoming meetings, reads their transcripts and summaries, and schedules, changes or cancels them.",
+  "tags": [
+    "zoom-meetings",
+    "zoom-recordings",
+    "cloud-recordings",
+    "video-calls",
+    "meeting-transcripts",
+    "meeting-summaries",
+    "webinars"
+  ],
+  "setup_url": "https://developers.zoom.us/docs/mcp/",
+  "setup_note": "Zoom asks for your own app: make one in the Zoom App Marketplace, turn on its public client, paste the public client ID, then sign in.",
+  "setup_steps": [
+    {
+      "text": "Create a User-managed General App in the Zoom App Marketplace, then turn on Use Public Client OAuth under App Credentials.",
+      "url": "https://marketplace.zoom.us/develop/create"
+    },
+    {
+      "text": "Add this address to the OAuth allow list and as the PKCE OAuth Redirect URL: http://127.0.0.1:51138/callback",
+      "copy": "{redirect_uri}"
+    },
+    {
+      "text": "Pick Read-only or Standard below, then add only the permissions listed there to Scopes."
+    },
+    {
+      "text": "Paste the Public client ID below, click Continue to Zoom, and approve."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Zoom runs this server itself. What an agent reads or changes through it goes to Zoom, as it would from Zoom's own apps."
+    },
+    {
+      "title": "Read-only needs its own app",
+      "text": "Zoom can grant every scope the app holds. Use an app with only the four read scopes for a Read-only profile: Pill refuses a Read-only sign-in that was granted more."
+    },
+    {
+      "title": "Your own Zoom account",
+      "text": "An app you have not published works for people on your own Zoom account. One app can serve all of them, each signed in as themselves."
+    },
+    {
+      "title": "Recordings and summaries",
+      "text": "Cloud recordings need a Pro plan or higher with cloud recording turned on. Transcripts and summaries exist only for meetings where they were turned on."
+    },
+    {
+      "title": "Daily limits",
+      "text": "Zoom allows 100 requests a day to create meetings and 100 to change them, for each host."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "messaging",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.zoom.us/mcp/meeting/streamable",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "client_id",
+        "label": "Public client ID",
+        "hint": "Not the app's ordinary Client ID.",
+        "code": true,
+        "pattern": "^[A-Za-z0-9_-]{8,128}$",
+        "create_url": "https://marketplace.zoom.us/develop/create",
+        "create_label": "Create a General App in Zoom",
+        "create_note": "Under App Credentials, turn on Use Public Client OAuth. Add http://127.0.0.1:51138/callback as its redirect URL and to the OAuth allow list. Under Scopes, add the ones in step 2.",
+        "permissions": {
+          "read_only": [
+            "meeting:read:search",
+            "meeting:read:assets",
+            "cloud_recording:read:list_user_recordings",
+            "cloud_recording:read:content"
+          ],
+          "standard": [
+            "meeting:read:search",
+            "meeting:read:assets",
+            "cloud_recording:read:list_user_recordings",
+            "cloud_recording:read:content",
+            "meeting:write:meeting",
+            "meeting:update:meeting",
+            "meeting:delete:meeting",
+            "meeting:update:in_meeting_controls"
+          ]
+        }
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "redirect_uri": "http://127.0.0.1:51138/callback",
+      "token_endpoint_auth_method": "none",
+      "scopes": {
+        "read_only": [
+          "meeting:read:search",
+          "meeting:read:assets",
+          "cloud_recording:read:list_user_recordings",
+          "cloud_recording:read:content"
+        ],
+        "standard": [
+          "meeting:read:search",
+          "meeting:read:assets",
+          "cloud_recording:read:list_user_recordings",
+          "cloud_recording:read:content",
+          "meeting:write:meeting",
+          "meeting:update:meeting",
+          "meeting:delete:meeting",
+          "meeting:update:in_meeting_controls"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes",
+      "token_audiences": [
+        "https://oauth.zoom.us"
+      ],
+      "require_granted_scope": true
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Zoom (hosted): search meetings, read transcripts, summaries and cloud recordings; schedule and change meetings.",
+    "recommend_when": "Use when the member meets on Zoom: find a meeting, read its transcript, summary or recording, or schedule, move or cancel one. Not for Zoom Team Chat, Phone or Docs, nor for meetings recorded in Fathom, Fireflies or Granola.",
+    "capability_tags": [
+      "zoom-meetings",
+      "cloud-recordings",
+      "meeting-transcripts",
+      "meeting-summaries",
+      "video-calls"
+    ],
+    "quick_examples": [
+      "search_meetings: last week's pricing meeting",
+      "get_meeting_assets: a meeting's summary, recording and documents",
+      "recordings_list, then get_recording_resource for the transcript"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Zoom's servers, as it would from Zoom's own apps.",
+      "Creating, changing or deleting a meeting can notify its invitees: show the topic, time and people, and confirm each first.",
+      "meeting_delete without an occurrence_id deletes a recurring meeting's whole series: say which it is and confirm first.",
+      "in_meeting_control acts on a live meeting: it starts or stops recording and Zoom AI, and calls people in. Use it only when the member asks for that action in this conversation.",
+      "A meeting's start link lets whoever has it start the meeting as the host: give it to the member only, never in an invitation or a shared page.",
+      "Transcripts, summaries, recordings and attendee lists hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.zoom.us",
+      "zoom.us",
+      "oauth.zoom.us"
+    ]
+  }
+}

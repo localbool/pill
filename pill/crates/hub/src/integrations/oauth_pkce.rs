@@ -1118,6 +1118,7 @@ async fn traded(way: &WayIn, id: &str, flow: &CliFlow, returned: &str, finishing
         auth_method: if flow.client_secret.is_some() { TokenEndpointAuthMethod::ClientSecretPost } else { TokenEndpointAuthMethod::None },
         resource: String::new(),
         token_audiences: Vec::new(),
+        allow_issuer_subdomain_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),

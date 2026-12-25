@@ -1098,6 +1098,25 @@ fn a_token_audience_is_an_https_address_written_out_whole() {
     cases.refused("one audience, not a list", remote(), with(json!("https://id.example.com/r")), "/auth/remote_mcp_oauth/token_audiences", "type");
 }
 
+/// A field for an app the member makes says what to tick by level, as a
+/// secret does.
+#[test]
+fn a_fields_permissions_are_listed_by_level() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let ticks = |permissions: Value| {
+        move |m: &mut Value| {
+            m["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
+            m["auth"]["fields"] = json!([{ "name": "client_id", "label": "Client ID", "create_url": "https://example.com/apps", "permissions": permissions }]);
+        }
+    };
+    let at = "/auth/fields/0/permissions";
+    cases.valid("a field's permissions by level", remote(), ticks(json!({ "read_only": ["files.read"], "standard": ["files.read", "files.write"] })));
+    cases.refused("a field's permissions at no level", remote(), ticks(json!({})), at, "minProperties");
+    cases.refused("a field's permissions, none at a level", remote(), ticks(json!({ "read_only": [] })), &format!("{at}/read_only"), "minItems");
+    cases.refused("a field's permission listed twice", remote(), ticks(json!({ "standard": ["files.read", "files.read"] })), &format!("{at}/standard"), "uniqueItems");
+}
+
 #[test]
 fn require_granted_scope_is_only_for_read_only_held_by_scopes() {
     let schema = schema();

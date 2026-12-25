@@ -55,7 +55,7 @@ webhook setting can never slip through. Shared fields:
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |
 | `summary` | The line under its name in the catalog, at most 90 characters. A built-in's is held tighter (see [names](#categories-and-badges)). |
 | `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. |
-| `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own. A profile that has signed in before draws no guide when it signs in again. |
+| `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
 | `permissions` | `network` (the hosts it reaches), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
 Integration fields:
@@ -1821,8 +1821,10 @@ its tools are held to these rules, whatever the server says:
   no redirect is followed, and the key is kept for that host and port
   alone: a profile whose address changes is asked for its key again.
 - **Discovery.** The server's `WWW-Authenticate: Bearer` challenge may
-  name its RFC 9728 metadata, which must be on the server's own origin;
-  else `/.well-known/oauth-protected-resource<path>`, then the root. The
+  name its RFC 9728 metadata; it is read there only on the server's own
+  origin. Where it names none, or a public `https://` one on another origin
+  (never fetched), the server's own
+  `/.well-known/oauth-protected-resource<path>` is read, then the root. The
   metadata's `resource` must be the server's address exactly, and each
   authorization server's RFC 8414 metadata must name the issuer asked for
   exactly, offer PKCE `S256`, and keep every endpoint on a public
@@ -1847,7 +1849,8 @@ its tools are held to these rules, whatever the server says:
 - **Tokens.** Every authorization, code exchange and refresh names the
   server as its RFC 8707 `resource`. A JWT access token that names an
   audience must name this server, or one of `token_audiences` on the
-  issuer's own origin. What was granted is the token answer's `scope`
+  issuer's own origin (a built-in's may be on a subdomain of the issuer's
+  host). What was granted is the token answer's `scope`
   together with a JWT access token's `scope` and `scp` claims (`scp` is
   how Microsoft Entra ID and Okta say it; each a space-separated string or
   a list of strings), which are read whether or not the answer says
@@ -1919,11 +1922,11 @@ its tools are held to these rules, whatever the server says:
 | `cimd_url` | The document's address, which is the client id: a public `https://` address with a path, no query, no fragment. `cimd` takes no secret and no other client id. |
 | `client_id` | Written out, or one field whole (`{client_id}`). `byo_client` needs it. |
 | `client_secret` | One text secret whole (`{client_secret}`), never a secret written out. Needs `client_id`. |
-| `redirect_uri` | A loopback address (`http://127.0.0.1:port/`, `localhost`, `[::1]`) or a public `https://` one, or one field whole. Left out: `http://127.0.0.1:<port>/`. |
+| `redirect_uri` | A loopback address (`http://127.0.0.1:port/`, `localhost`, `[::1]`) or a public `https://` one, or one field whole. Written here, it is the only one used. Left out: the hub's own callback, or a pasted-back `http://127.0.0.1:51180/`; where the server refuses to register one, the next is tried, `http://localhost:51180/callback` last. |
 | `token_endpoint_auth_method` | `none`, `client_secret_basic` or `client_secret_post`. Left out: agreed with the server, and refused where it takes none of them. A declared `none` (a public PKCE app) is taken even where the server lists only secret methods, as Xero does: the sign-in still needs PKCE `S256` and never sends a secret. |
 | `scopes` | One list, or a list per level, as `oauth.scopes`. Left out: the server's own. |
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`), `oauth_scopes` (a sign-in with the `read_only` scopes alone, checked against what was granted) or `both`. `oauth_scopes` and `both` need `read_only` in `runtime.capability_tiers` and a `read_only` list in `scopes`. |
-| `token_audiences` | Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints every token for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address, no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin (scheme, host and port), matched exactly; any other `aud` is refused. |
+| `token_audiences` | Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints every token for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address, no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin (scheme, host and port), matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port (Zoom: `https://oauth.zoom.us` under `https://zoom.us`). Any other `aud` is refused. |
 | `require_granted_scope` | `true`: a Read-only grant held by scopes counts only where the server said what it granted (the token answer's `scope`, or a JWT access token's `scope` or `scp` claim). An opaque token whose answer leaves `scope` out, or a JWT with neither claim, then verifies nothing. Left out (`false`): a server that says nothing is taken to have granted what was asked for. Only with `read_only_enforcement` `oauth_scopes` or `both`. |
 | `extra_params` | Up to 8 more query parameters for the authorization address, for a server that wants one said there before it lets a sign-in renew itself (Dropbox: `"token_access_type": "offline"`, or the sign-in ends after four hours). Held to the same rule as `oauth.extra_params`: keys are lower case (`^[a-z][a-z0-9_]{0,31}$`), values plain (`^[A-Za-z0-9._~-]{1,64}$`), and never one reserved for the sign-in itself: `response_type`, `client_id`, `client_secret`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method`, `resource`, `request`, `request_uri`, `response_mode`, `code_verifier`, `grant_type`, `refresh_token`, `access_token` or `audience`. The hub checks them again as it makes the address, and stops the sign-in where the server's own authorization address already carries one. Never a secret: the address is opened in a browser. |
 
@@ -1991,7 +1994,7 @@ A sign-in is drawn from two lists, in this order:
 | `code` | An identifier or a path: set in code type. |
 | `options`, `none` | `select` only. Each option is `{ value, label, hint?, set?, vars? }`: `set` moves other inputs by name (`{ "imap_port": 993 }`; another `select` only to one of its own options), `vars` gives named parts an address may use (`{ "app": "app.datadoghq.eu" }`). `none` is what it says before a choice. |
 | `port` | `host` only: `{ name, default, env? }`, a port beside the server's name. |
-| `create_url`, `create_label`, `create_note` | For a value made on a page that is not secret (an access key's ID). |
+| `create_url`, `create_label`, `create_note`, `permissions` | For a value made on a page that is not secret (an access key's ID, an app's client ID). |
 
 | `secrets[]` key | |
 |---|---|

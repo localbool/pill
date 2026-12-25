@@ -1,0 +1,155 @@
+{
+  "spec": 1,
+  "id": "dev.pill.canva",
+  "name": "Canva",
+  "aliases": [
+    "Canva Pro",
+    "graphic design",
+    "social media graphics"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Designs, brand templates, comments and exports",
+  "about": "Finds, makes and edits designs, fills in brand templates, and exports to PDF, PNG, PowerPoint or video.",
+  "tags": [
+    "canva",
+    "graphic-design",
+    "brochures",
+    "infographics",
+    "social-graphics",
+    "presentations",
+    "brand-kit",
+    "brand-templates",
+    "thumbnails"
+  ],
+  "setup_url": "https://www.canva.dev/docs/mcp/",
+  "setup_note": "Sign in to Canva and approve, then paste back the address your browser lands on.",
+  "setup_steps": [
+    {
+      "text": "Sign in to Canva in the browser, then approve the access it shows."
+    },
+    {
+      "text": "Canva sends the browser to a 127.0.0.1 page that does not load: copy that whole address and paste it into Pill."
+    },
+    {
+      "text": "Pill keeps the tokens for this profile only. Add a profile for each Canva account you use."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Canva runs this server itself. What an agent reads or changes through it goes to Canva, as it would from Canva's own apps."
+    },
+    {
+      "title": "Some tools need a paid plan",
+      "text": "Resizing, brand kits, brand templates and autofill need Canva Pro or above. Free accounts export at standard quality, and a design with premium elements may not export."
+    },
+    {
+      "title": "What Read-only does",
+      "text": "Canva's approval screen can list more access than a Read-only profile uses. Pill then lists and calls only the tools Canva marks read-only."
+    },
+    {
+      "title": "Image and design generation",
+      "text": "Generating designs and images can use up your Canva plan's AI allowance."
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.canva.com/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "redirect_uri": "http://127.0.0.1:51180/",
+      "scopes": {
+        "read_only": [
+          "profile:read",
+          "design:meta:read",
+          "design:content:read",
+          "folder:read",
+          "brandtemplate:content:read",
+          "brandtemplate:meta:read",
+          "comment:read",
+          "asset:read",
+          "brandkit:read",
+          "help:answers:read"
+        ],
+        "standard": [
+          "profile:read",
+          "design:meta:read",
+          "design:content:read",
+          "design:content:write",
+          "folder:read",
+          "folder:write",
+          "brandtemplate:content:read",
+          "brandtemplate:content:write",
+          "brandtemplate:meta:read",
+          "comment:read",
+          "comment:write",
+          "asset:read",
+          "asset:write",
+          "brandkit:read",
+          "help:answers:read",
+          "help:answers:write"
+        ]
+      },
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Canva (hosted): search, create, edit, resize and export designs; brand templates, folders, assets and comments.",
+    "recommend_when": "Use when the member works in Canva: find or make a design, brochure, infographic, social graphic or presentation, fill in a brand template, export it, or answer comments on it. Not for Figma files, local image edits (ImageMagick) or diagrams (Excalidraw, Miro).",
+    "capability_tags": [
+      "graphic-design",
+      "brochures",
+      "social-graphics",
+      "presentations",
+      "brand-templates"
+    ],
+    "quick_examples": [
+      "search-designs: the latest onboarding deck",
+      "generate-design, show the candidates, then create-design-from-candidate with the one the member picks",
+      "get-export-formats, then export-design as PDF"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Canva's servers, as it would from Canva's own apps.",
+      "Edits are drafts until commit-editing-transaction: show what will change and confirm before committing, and never say an edit is saved before it.",
+      "autofill-design with update_in_place overwrites the design and can't be undone: confirm first, or fill in a copy made with copy-design.",
+      "Comments and replies reach the people on a design, and publish-brand-template shares a design with the member's organization: confirm each first.",
+      "Generating designs and images can use the member's Canva AI allowance: don't make more than was asked for.",
+      "Use brand kits only for designs made in Canva, and read designs, folders and brand kits only for the task at hand: Canva's terms forbid copying brand kits out and crawling an account."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.canva.com"
+    ]
+  }
+}

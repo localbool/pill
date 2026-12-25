@@ -3143,7 +3143,8 @@
           "port",
           "create_url",
           "create_label",
-          "create_note"
+          "create_note",
+          "permissions"
         ]
       },
       "properties": {
@@ -3238,6 +3239,9 @@
         },
         "create_note": {
           "$ref": "#/$defs/nonblank"
+        },
+        "permissions": {
+          "$ref": "#/$defs/levels"
         }
       },
       "required": [
@@ -3633,7 +3637,7 @@
             "type": "string",
             "pattern": "^https://[^\\s/?#{}@*\\\\]+(/[^\\s?#{}*\\\\]*)?$"
           },
-          "description": "Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints its tokens for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address with no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin, matched exactly."
+          "description": "Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints its tokens for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address with no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin, matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port."
         },
         "require_granted_scope": {
           "type": "boolean",

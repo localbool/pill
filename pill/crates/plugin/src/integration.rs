@@ -2087,6 +2087,10 @@ pub struct AuthField {
     pub create_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_note: Option<String>,
+    /// For an app the member makes: the vendor's own names for what to
+    /// tick, by level, as on a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<LevelMap>,
 }
 
 /// OAuth endpoints, for `oauth_pkce` and `device_code`. The addresses may
@@ -2484,7 +2488,9 @@ pub struct RemoteMcpOauthSpec {
     /// `https://identity.xero.com/resources`). Each is written out whole
     /// ([`check_token_audience`]) on a host in `permissions.network`. The
     /// hub takes one only where it is on the discovered issuer's own
-    /// origin, and never as a pattern.
+    /// origin (or, a built-in's alone, on a subdomain of the issuer's host:
+    /// Zoom's `https://oauth.zoom.us` under `https://zoom.us`), and never
+    /// as a pattern.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_audiences: Vec<String>,
     /// A Read-only grant held by scopes (`oauth_scopes` or `both`) is
@@ -2527,6 +2533,10 @@ pub struct RemoteMcpOauthClient {
     pub read_only_enforcement: ReadOnlyEnforcement,
     /// The manifest's `token_audiences`, as written.
     pub token_audiences: Vec<String>,
+    /// Whether one of them also counts on a subdomain of the issuer's
+    /// host: only for an integration Pill ships
+    /// ([`IntegrationManifest::built_in`]), never a plugin of the owner's.
+    pub allow_issuer_subdomain_audiences: bool,
     /// The manifest's `require_granted_scope`: a Read-only grant held by
     /// scopes needs the server to have said what it granted.
     pub require_granted_scope: bool,
@@ -2545,6 +2555,7 @@ impl fmt::Debug for RemoteMcpOauthClient {
             .field("token_endpoint_auth_method", &self.token_endpoint_auth_method)
             .field("read_only_enforcement", &self.read_only_enforcement)
             .field("token_audiences", &self.token_audiences)
+            .field("allow_issuer_subdomain_audiences", &self.allow_issuer_subdomain_audiences)
             .field("require_granted_scope", &self.require_granted_scope)
             .field("extra_params", &self.extra_params)
             .finish()
@@ -6575,6 +6586,7 @@ impl IntegrationManifest {
             token_endpoint_auth_method: spec.token_endpoint_auth_method,
             read_only_enforcement: spec.read_only_enforcement(),
             token_audiences: spec.token_audiences.clone(),
+            allow_issuer_subdomain_audiences: self.built_in,
             require_granted_scope: spec.require_granted_scope,
             extra_params: spec.extra_params.clone(),
         })
@@ -7439,6 +7451,9 @@ impl IntegrationManifest {
             check_pattern(&format!("{here} pattern"), field.pattern.as_deref(), wrong);
             if let Some(url) = &field.create_url {
                 inputs.check_url(&format!("{here} create_url"), url, false, wrong);
+            }
+            if let Some(permissions) = &field.permissions {
+                self.check_levels(&format!("{here} permissions"), permissions, wrong);
             }
             if field.field_type == FieldType::Url {
                 if let Some(default) = &field.default {

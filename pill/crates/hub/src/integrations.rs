@@ -3075,8 +3075,8 @@ const STOP_WORDS: &[&str] = &[
 ];
 
 /// Words ending in `s` that are no plural: never a stop word's plural, nor
-/// stemmed ("news" is never "new").
-const NO_PLURAL: &[&str] = &["news"];
+/// stemmed ("news" is never "new", nor "canvas" or "canvases" Canva).
+const NO_PLURAL: &[&str] = &["canvas", "news"];
 
 /// Words read as one, before a text is split, longest first: "to-do" is
 /// never "to" and "do", both stop words, nor "on-call" or "on call" a
@@ -3405,8 +3405,8 @@ pub fn stem(word: &str) -> String {
     // real word's.
     for _ in 0..6 {
         match once(&word) {
-            Some(shorter) => word = shorter,
-            None => break,
+            Some(shorter) if !NO_PLURAL.contains(&word.as_str()) => word = shorter,
+            _ => break,
         }
     }
     if word.ends_with("ll") && word.chars().count() >= 5 {

@@ -9,10 +9,14 @@
 //!
 //! 1. [`discover`]: an unauthenticated `initialize` is sent to the server's
 //!    address. Its `401`'s `WWW-Authenticate: Bearer` challenge
-//!    ([`parse_www_authenticate`]) may name `resource_metadata`; that
-//!    address must be a public `https://` one on the **same origin** as the
-//!    server. Else the RFC 9728 well-known addresses are read, path first
-//!    (`/.well-known/oauth-protected-resource<path>`), then the root. The
+//!    ([`parse_www_authenticate`]) may name `resource_metadata`, which is
+//!    read there only where it is a public `https://` address on the
+//!    **same origin** as the server. Where it names none, or a public
+//!    `https://` one on another origin (Zoom's; that address is never
+//!    fetched), the server's own RFC 9728 well-known addresses are read,
+//!    path first (`/.well-known/oauth-protected-resource<path>`), then the
+//!    root ([`discover_protected_resource`]). Any other address named (not
+//!    `https://`, or private) stops the sign-in with nothing sent. The
 //!    document's `resource` must be the server's own address exactly
 //!    ([`canonical_resource`]), or the sign-in stops, with one bounded
 //!    exception ([`read_protected_resource`]): the server's own two
@@ -44,7 +48,8 @@
 //!    or `client_secret_post`; a manifest's declared `none` is a public PKCE
 //!    client, taken with `S256` alone and never sending a secret). A JWT
 //!    access token that names an audience must name this server, or one of
-//!    the manifest's `token_audiences` on the issuer's own origin
+//!    the manifest's `token_audiences` on the issuer's own origin (a
+//!    built-in's may be on a subdomain of the issuer's host)
 //!    ([`verify_token_audience`]). What was granted is the answer's `scope`
 //!    together with a JWT access token's `scope` and `scp` claims (`scp`:
 //!    Entra ID and Okta), which are read whether or not the answer says
@@ -938,9 +943,27 @@ fn is_own_well_known_protected_resource_metadata(metadata_url: &str, mcp_url: &s
 /// The server's RFC 9728 metadata, read at the first candidate that has
 /// it ([`protected_resource_candidates`]). One found that does not match
 /// stops the sign-in: it is never passed over for another.
+///
+/// A challenge may name a `resource_metadata` on another origin (Zoom's
+/// `https://mcp.zoom.us/mcp/meeting/streamable` names one on
+/// `https://zoom.us`). That address is never fetched. Where it is itself a
+/// public `https://` one, the server's own two well-known addresses are
+/// read instead, as for a challenge that names none: whoever answers there
+/// is the server the member chose, and the document is held to every rule
+/// of [`read_protected_resource`]. Where neither has one, the refusal of
+/// the address named is said, and what the server's own two answered with
+/// it: an outage there is never told as the refusal alone. An address that
+/// is not a public `https://` one stops the sign-in with nothing sent.
 pub async fn discover_protected_resource<T: Transport>(transport: &T, mcp_url: &str, challenge: Option<&BearerChallenge>) -> Result<ProtectedResource, String> {
+    let (candidates, refused) = match protected_resource_candidates(mcp_url, challenge) {
+        Ok(candidates) => (candidates, None),
+        Err(why) => match challenge.and_then(|challenge| challenge.resource_metadata.as_deref()) {
+            Some(named) if check_runtime_public_https("resource_metadata", named).is_ok() && !same_origin(named, mcp_url) => (protected_resource_candidates(mcp_url, None)?, Some(why)),
+            _ => return Err(why),
+        },
+    };
     let mut why = Vec::new();
-    for candidate in protected_resource_candidates(mcp_url, challenge)? {
+    for candidate in candidates {
         let at = shown(&candidate);
         match send(transport, HttpRequest::get(&candidate)).await {
             Ok(response) if response.status == 200 => return read_protected_resource(&response.body, &candidate, mcp_url),
@@ -948,7 +971,11 @@ pub async fn discover_protected_resource<T: Transport>(transport: &T, mcp_url: &
             Err(err) => why.push(err),
         }
     }
-    Err(format!("no protected resource metadata was found for {}: {}", shown(mcp_url), why.join("; ")))
+    let why = why.join("; ");
+    Err(match refused {
+        Some(refused) => format!("{refused}, and it has none of its own: {why}"),
+        None => format!("no protected resource metadata was found for {}: {why}", shown(mcp_url)),
+    })
 }
 
 // --------------------------------------- RFC 8414 authorization server
@@ -1371,11 +1398,39 @@ pub fn registration_request(redirect_uri: &str, scopes: &[String]) -> Result<Val
     Ok(body)
 }
 
+/// Why [`register_client`] made no client. Told apart by the answer's
+/// status alone, never by its words, which are the server's to choose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegisterError {
+    /// The server refused this registration: a 4xx answer, but for the two
+    /// that say nothing of it (408, a timeout; 429, too many requests).
+    /// Another redirect may be taken.
+    Refused(String),
+    /// Anything else: a server down, slow, busy or not reached, an answer
+    /// that could not be read, or a registration never sent. Another
+    /// redirect would fare no better.
+    Other(String),
+}
+
+impl std::fmt::Display for RegisterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(why) | Self::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for RegisterError {
+    fn from(why: String) -> Self {
+        Self::Other(why)
+    }
+}
+
 /// Registers a public client at the server's registration endpoint
 /// (RFC 7591), and reads back its id (and a secret, where the server
 /// issued one anyway, with how it is sent).
-pub async fn register_client<T: Transport>(transport: &T, server: &AuthorizationServer, redirect_uri: &str, scopes: &[String]) -> Result<RegisteredClient, String> {
-    let endpoint = server.registration_endpoint.as_deref().ok_or("the authorization server offers no dynamic client registration")?;
+pub async fn register_client<T: Transport>(transport: &T, server: &AuthorizationServer, redirect_uri: &str, scopes: &[String]) -> Result<RegisteredClient, RegisterError> {
+    let endpoint = server.registration_endpoint.as_deref().ok_or_else(|| "the authorization server offers no dynamic client registration".to_owned())?;
     check_runtime_public_https("registration_endpoint", endpoint)?;
     let at = shown(endpoint);
     let body = registration_request(redirect_uri, scopes)?;
@@ -1388,14 +1443,17 @@ pub async fn register_client<T: Transport>(transport: &T, server: &Authorization
     let response = send(transport, request).await?;
     if !(200..300).contains(&response.status) {
         // Only a 4xx is the server refusing this registration; a 5xx is the server at fault, whatever its body says
-        // (`{"error":"Internal Server Error"}`), and is worded as an answer, never as a refusal.
+        // (`{"error":"Internal Server Error"}`), and a 408 or a 429 is it being slow or busy: each is worded as an
+        // answer, never as a refusal.
         let status = response.status;
-        return Err(match (oauth_error_of(&response.body), (400..500).contains(&status)) {
+        let refused = (400..500).contains(&status) && status != 408 && status != 429;
+        let said = match (oauth_error_of(&response.body), refused) {
             (Some((code, why)), true) => format!("{at} refused the registration: {code}{why}"),
             (None, true) => format!("{at} refused the registration ({status})"),
             (Some((code, why)), false) => format!("{at} answered {status}: {code}{why}"),
             (None, false) => format!("{at} answered {status}"),
-        });
+        };
+        return Err(if refused { RegisterError::Refused(said) } else { RegisterError::Other(said) });
     }
     let value: Value = serde_json::from_slice(&response.body).map_err(|_| format!("{at} answered with no JSON"))?;
     // The id is used as given or not at all: never trimmed or changed.
@@ -1411,7 +1469,7 @@ pub async fn register_client<T: Transport>(transport: &T, server: &Authorization
         None => TokenEndpointAuthMethod::None,
     };
     if method.uses_secret() && client_secret.is_none() {
-        return Err(format!("{at} registered a client that sends a secret, and gave none"));
+        return Err(RegisterError::Other(format!("{at} registered a client that sends a secret, and gave none")));
     }
     Ok(RegisteredClient { client_id: client_id.to_owned(), client_secret, method })
 }
@@ -1747,18 +1805,22 @@ pub struct TokenClient {
     pub client_secret: Option<String>,
     pub method: TokenEndpointAuthMethod,
     /// The authorization server's `issuer` (RFC 8414), as discovered: a
-    /// `token_audiences` entry counts only on its origin.
+    /// `token_audiences` entry counts only on its origin, or (below) on a
+    /// subdomain of its host.
     pub issuer: String,
     /// The manifest's `token_audiences` ([`verify_token_audience`]).
     pub token_audiences: Vec<String>,
+    /// Whether one also counts on a subdomain of the issuer's host
+    /// ([`issuer_audiences`]): a built-in's alone.
+    pub allow_issuer_subdomain_audiences: bool,
 }
 
 impl TokenClient {
     /// A client at `server`'s token endpoint: its `token_endpoint` and its
     /// `issuer` are both taken from the one discovered document, so a
     /// token's audience is never checked against another server's issuer.
-    pub fn from_authorization_server(server: &AuthorizationServer, client_id: impl Into<String>, client_secret: Option<String>, method: TokenEndpointAuthMethod, token_audiences: Vec<String>) -> TokenClient {
-        TokenClient { token_endpoint: server.token_endpoint.clone(), client_id: client_id.into(), client_secret, method, issuer: server.issuer.clone(), token_audiences }
+    pub fn from_authorization_server(server: &AuthorizationServer, client_id: impl Into<String>, client_secret: Option<String>, method: TokenEndpointAuthMethod, token_audiences: Vec<String>, allow_issuer_subdomain_audiences: bool) -> TokenClient {
+        TokenClient { token_endpoint: server.token_endpoint.clone(), client_id: client_id.into(), client_secret, method, issuer: server.issuer.clone(), token_audiences, allow_issuer_subdomain_audiences }
     }
 
     /// The token client a [`ClientPlan`] makes at `server`: the member's
@@ -1767,13 +1829,13 @@ impl TokenClient {
     /// public client (`none`, its address the id). A dynamic registration
     /// has no client yet: register it first ([`register_client`]) and make
     /// one from what it gave ([`TokenClient::from_authorization_server`]).
-    pub fn from_plan(server: &AuthorizationServer, plan: &ClientPlan, token_audiences: Vec<String>) -> Result<TokenClient, String> {
+    pub fn from_plan(server: &AuthorizationServer, plan: &ClientPlan, token_audiences: Vec<String>, allow_issuer_subdomain_audiences: bool) -> Result<TokenClient, String> {
         match plan {
             ClientPlan::Byo { client_id, client_secret, method } => {
                 let client_secret = if method.uses_secret() { client_secret.clone() } else { None };
-                Ok(TokenClient::from_authorization_server(server, client_id.clone(), client_secret, *method, token_audiences))
+                Ok(TokenClient::from_authorization_server(server, client_id.clone(), client_secret, *method, token_audiences, allow_issuer_subdomain_audiences))
             }
-            ClientPlan::Cimd { client_id } => Ok(TokenClient::from_authorization_server(server, client_id.clone(), None, TokenEndpointAuthMethod::None, token_audiences)),
+            ClientPlan::Cimd { client_id } => Ok(TokenClient::from_authorization_server(server, client_id.clone(), None, TokenEndpointAuthMethod::None, token_audiences, allow_issuer_subdomain_audiences)),
             ClientPlan::Dcr { .. } => Err("dynamic client registration has no client yet: register one first (register_client), then make its token client from what it gave".into()),
         }
     }
@@ -1788,6 +1850,7 @@ impl std::fmt::Debug for TokenClient {
             .field("method", &self.method)
             .field("issuer", &shown(&self.issuer))
             .field("token_audiences", &self.token_audiences)
+            .field("allow_issuer_subdomain_audiences", &self.allow_issuer_subdomain_audiences)
             .finish()
     }
 }
@@ -1857,7 +1920,7 @@ async fn post_token<T: Transport>(transport: &T, client: &TokenClient, fields: V
             return Err(format!("{at} gave a token that is not a bearer token"));
         }
     }
-    verify_token_audience(access_token, resource, &client.issuer, &client.token_audiences)?;
+    verify_token_audience(access_token, resource, &client.issuer, &client.token_audiences, client.allow_issuer_subdomain_audiences)?;
     Ok(Tokens {
         access_token: access_token.to_owned(),
         refresh_token: value.get("refresh_token").and_then(Value::as_str).filter(|token| !token.is_empty()).map(str::to_owned),
@@ -1893,13 +1956,14 @@ pub async fn refresh_tokens<T: Transport>(transport: &T, client: &TokenClient, r
 /// JSON object of claims) with an `aud` (a string, or a list of strings)
 /// must name `expected_resource` ([`canonical_resource`]) or one of
 /// [`issuer_audiences`]: a manifest's `token_audiences` entry on the
-/// `issuer`'s own origin, exactly. An opaque token, or a JWT without
+/// `issuer`'s own origin (or, with `allow_issuer_subdomains`, on a
+/// subdomain of its host), exactly. An opaque token, or a JWT without
 /// `aud`, is the server's to check.
-pub fn verify_token_audience(access_token: &str, expected_resource: &str, issuer: &str, token_audiences: &[String]) -> Result<(), String> {
+pub fn verify_token_audience(access_token: &str, expected_resource: &str, issuer: &str, token_audiences: &[String], allow_issuer_subdomains: bool) -> Result<(), String> {
     let Some(claims) = jwt_claims(access_token) else { return Ok(()) };
     let Some(audience) = claims.get("aud") else { return Ok(()) };
     let expected = canonical_resource(expected_resource)?;
-    let mut accepted = issuer_audiences(issuer, token_audiences);
+    let mut accepted = issuer_audiences(issuer, token_audiences, allow_issuer_subdomains);
     accepted.push(expected.clone());
     let names = |value: &Value| value.as_str().and_then(|aud| canonical_resource(aud).ok()).is_some_and(|aud| accepted.contains(&aud));
     let ok = match audience {
@@ -1917,16 +1981,43 @@ pub fn verify_token_audience(access_token: &str, expected_resource: &str, issuer
 /// The `token_audiences` a token may name for `issuer`, each canonical
 /// ([`canonical_resource`]): only an entry written out whole
 /// ([`check_token_audience`]: never a wildcard) on the issuer's own origin
-/// (scheme, host and port). Any other is dropped, so an `aud` naming it is
-/// refused. An issuer that does not read as one takes none.
-pub fn issuer_audiences(issuer: &str, token_audiences: &[String]) -> Vec<String> {
+/// (scheme, host and port), or, with `allow_issuer_subdomains`, on a
+/// subdomain of the issuer's host ([`on_issuer_subdomain`]). Any other is
+/// dropped, so an `aud` naming it is refused. An issuer that does not read
+/// as one takes none.
+///
+/// Zoom's issuer is `https://zoom.us`, and its access tokens name
+/// `https://oauth.zoom.us`. Whoever holds a host names its subdomains, so
+/// one is still the issuer's own; only an integration Pill ships, whose
+/// list was read at audit, is let name one.
+pub fn issuer_audiences(issuer: &str, token_audiences: &[String], allow_issuer_subdomains: bool) -> Vec<String> {
     let Ok(issuer) = canonical_issuer(issuer) else { return Vec::new() };
     token_audiences
         .iter()
         .filter(|audience| check_token_audience("token_audiences", audience).is_ok())
         .filter_map(|audience| canonical_resource(audience).ok())
-        .filter(|audience| same_origin(audience, &issuer))
+        .filter(|audience| same_origin(audience, &issuer) || (allow_issuer_subdomains && on_issuer_subdomain(audience, &issuer)))
         .collect()
+}
+
+/// Whether `audience`'s host is a subdomain of `issuer`'s: both `https://`
+/// on the same port, both DNS names of two labels or more (never an IP
+/// address), and the issuer's whole host after a dot at the end of the
+/// audience's. Never its parent, a sibling, or a name that only ends alike
+/// (`notzoom.us`).
+fn on_issuer_subdomain(audience: &str, issuer: &str) -> bool {
+    let (Ok(audience), Ok(issuer)) = (parse_https(audience), parse_https(issuer)) else { return false };
+    let dns_name = |host: &str| {
+        let labels: Vec<&str> = host.split('.').collect();
+        let label = |label: &&str| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        labels.len() >= 2 && labels.iter().all(label) && labels.last().is_some_and(|top| top.bytes().any(|b| b.is_ascii_alphabetic()))
+    };
+    !audience.user
+        && !issuer.user
+        && audience.port.unwrap_or(443) == issuer.port.unwrap_or(443)
+        && dns_name(&audience.host)
+        && dns_name(&issuer.host)
+        && audience.host.strip_suffix(issuer.host.as_str()).is_some_and(|below| below.ends_with('.'))
 }
 
 /// Whether a sign-in was granted no more than `requested`: the answer's
@@ -2384,6 +2475,10 @@ pub struct RemoteMcpTokens {
     pub resource: String,
     #[serde(default)]
     pub token_audiences: Vec<String>,
+    /// [`TokenClient::allow_issuer_subdomain_audiences`], for a refresh. A
+    /// sign-in kept before it was there has none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_issuer_subdomain_audiences: bool,
     /// Where the client was registered (RFC 7591) to send the browser back,
     /// where the hub registered it: a sign-in again at the same server with
     /// the same redirect reuses that client rather than registering another.
@@ -2466,6 +2561,7 @@ impl RemoteMcpTokens {
             method: self.auth_method,
             issuer: self.issuer.clone(),
             token_audiences: self.token_audiences.clone(),
+            allow_issuer_subdomain_audiences: self.allow_issuer_subdomain_audiences,
         }
     }
 
@@ -3296,6 +3392,7 @@ mod tests {
             token_endpoint_auth_method: None,
             read_only_enforcement: ReadOnlyEnforcement::ToolAnnotations,
             token_audiences: vec![],
+            allow_issuer_subdomain_audiences: false,
             require_granted_scope: false,
             extra_params: BTreeMap::new(),
         }
@@ -3502,6 +3599,124 @@ mod tests {
         assert!(quiet.urls().is_empty());
     }
 
+    const ZOOM: &str = "https://mcp.zoom.us/mcp/meeting/streamable";
+    const ZOOM_OWN_META: &str = "https://mcp.zoom.us/.well-known/oauth-protected-resource/mcp/meeting/streamable";
+    const ZOOM_NAMED_META: &str = "https://zoom.us/.well-known/oauth-protected-resource/mcp/meeting/streamable";
+
+    /// `mcp.zoom.us` as probed live (2026-12-23), but for its own metadata:
+    /// its challenge names the document on `zoom.us`, another origin.
+    fn zoom_challenge() -> Mock {
+        Mock::default().on("POST", ZOOM, 401, &[("www-authenticate", format!(r#"Bearer resource_metadata="{ZOOM_NAMED_META}""#).as_str())], "")
+    }
+
+    fn zoom_meta(resource: &str) -> Value {
+        json!({ "resource": resource, "authorization_servers": ["https://zoom.us"], "scopes_supported": ["meeting:read:search", "meeting:write:meeting"], "bearer_methods_supported": ["header"] })
+    }
+
+    /// A challenge naming its metadata on another origin: the server's own
+    /// well-known document is read instead, and the address named is never
+    /// sent anything, though it would have answered.
+    #[test]
+    fn metadata_named_on_another_origin_is_read_at_the_servers_own_and_never_fetched() {
+        let mock = zoom_challenge().json(ZOOM_NAMED_META, zoom_meta(ZOOM)).json(ZOOM_OWN_META, zoom_meta(ZOOM)).json(
+            "https://zoom.us/.well-known/oauth-authorization-server",
+            json!({
+                "issuer": "https://zoom.us",
+                "authorization_endpoint": "https://zoom.us/oauth/authorize",
+                "token_endpoint": "https://zoom.us/oauth/token",
+                "response_types_supported": ["code"],
+                "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+                "code_challenge_methods_supported": ["S256"]
+            }),
+        );
+        let found = block(discover(&mock, ZOOM, None)).unwrap();
+        assert_eq!((found.resource.as_str(), found.protected.metadata_url.as_str()), (ZOOM, ZOOM_OWN_META));
+        assert_eq!(found.server.issuer, "https://zoom.us");
+        assert_eq!(mock.urls(), [ZOOM, ZOOM_OWN_META, "https://zoom.us/.well-known/oauth-authorization-server"], "the document named on zoom.us is never fetched");
+        // The server's root document is its own too, after its path's.
+        let root = "https://mcp.zoom.us/.well-known/oauth-protected-resource";
+        let rooted = zoom_challenge().json(ZOOM_NAMED_META, zoom_meta(ZOOM)).json(root, zoom_meta(ZOOM));
+        let challenge = BearerChallenge { resource_metadata: Some(ZOOM_NAMED_META.into()), ..BearerChallenge::default() };
+        assert_eq!(block(discover_protected_resource(&rooted, ZOOM, Some(&challenge))).unwrap().metadata_url, root);
+        assert_eq!(rooted.urls(), [ZOOM_OWN_META, root]);
+        // The candidates themselves still refuse the other origin.
+        assert!(protected_resource_candidates(ZOOM, Some(&challenge)).unwrap_err().contains("another origin"));
+    }
+
+    /// No document at the server's own addresses (a 404, an outage, a
+    /// redirect): the refusal of the address named is said, and with it
+    /// what the server's own two answered.
+    #[test]
+    fn metadata_named_on_another_origin_with_none_of_its_own_is_still_refused() {
+        let root = "https://mcp.zoom.us/.well-known/oauth-protected-resource";
+        for (status, headers) in [(404, vec![]), (503, vec![]), (302, vec![("location", ZOOM_NAMED_META)])] {
+            let mock = zoom_challenge().json(ZOOM_NAMED_META, zoom_meta(ZOOM)).on("GET", ZOOM_OWN_META, status, &headers, "").on("GET", root, status, &headers, "");
+            let why = block(discover(&mock, ZOOM, None)).unwrap_err();
+            assert!(why.starts_with(&format!("the server named its metadata at `{ZOOM_NAMED_META}`, on another origin than https://mcp.zoom.us: refused, and it has none of its own: ")), "{status}: {why}");
+            for own in [ZOOM_OWN_META, root] {
+                assert!(why.contains(own), "{status}: what {own} answered is said: {why}");
+            }
+            assert_eq!(why.matches(&status.to_string()).count(), 2, "{status}: {why}");
+            assert_eq!(mock.urls(), [ZOOM, ZOOM_OWN_META, root], "{status}: only the server's own addresses are read");
+        }
+    }
+
+    /// Registration is refused by its status alone: a 4xx but 408 and 429,
+    /// whatever any body says.
+    #[test]
+    fn a_registration_is_refused_by_its_status_and_never_by_its_words() {
+        let server = courtlistener_server();
+        let endpoint = server.registration_endpoint.clone().unwrap();
+        let bodies = [String::new(), json!({ "error": "invalid_redirect_uri" }).to_string(), json!({ "error": "server_error", "error_description": "upstream refused the registration" }).to_string()];
+        for body in &bodies {
+            for (status, refused) in [(400, true), (401, true), (403, true), (404, true), (422, true), (499, true), (408, false), (429, false), (500, false), (502, false), (503, false), (504, false)] {
+                let mock = Mock::default().on("POST", &endpoint, status, &[], body);
+                let why = block(register_client(&mock, &server, "http://127.0.0.1:51180/", &[])).unwrap_err();
+                assert_eq!(matches!(why, RegisterError::Refused(_)), refused, "{status} {body}: {why:?}");
+                assert_eq!(why.to_string().starts_with(&format!("{endpoint} answered {status}")), !refused, "{status} {body}: {why}");
+            }
+        }
+        // Never sent, or answered with nothing usable: not a refusal either.
+        let none = AuthorizationServer { registration_endpoint: None, ..server.clone() };
+        assert!(matches!(block(register_client(&Mock::default(), &none, "http://127.0.0.1:51180/", &[])), Err(RegisterError::Other(_))));
+        assert!(matches!(block(register_client(&Mock::default(), &server, "http://evil.example.com/", &[])), Err(RegisterError::Other(_))));
+        let blank = Mock::default().on("POST", &endpoint, 201, &[], "refused the registration");
+        assert!(matches!(block(register_client(&blank, &server, "http://127.0.0.1:51180/", &[])), Err(RegisterError::Other(_))));
+    }
+
+    /// The server's own document is held to every rule: one that does not
+    /// match, or does not read, stops the sign-in, and the next address is
+    /// not tried.
+    #[test]
+    fn a_bad_document_of_the_servers_own_stops_a_sign_in_named_elsewhere() {
+        let root = "https://mcp.zoom.us/.well-known/oauth-protected-resource";
+        for (body, words) in [
+            (zoom_meta("https://mcp.zoom.us/mcp/other").to_string(), "refused"),
+            (zoom_meta("https://zoom.us/mcp/meeting/streamable").to_string(), "refused"),
+            (json!({ "resource": ZOOM }).to_string(), "names no authorization server"),
+            (json!({ "resource": ZOOM, "authorization_servers": ["https://10.0.0.1"] }).to_string(), "authorization_servers"),
+            ("<html>".to_owned(), "is not JSON"),
+        ] {
+            let mock = zoom_challenge().json(ZOOM_NAMED_META, zoom_meta(ZOOM)).on("GET", ZOOM_OWN_META, 200, &[], &body).json(root, zoom_meta(ZOOM));
+            let why = block(discover(&mock, ZOOM, None)).unwrap_err();
+            assert!(why.contains(words) && !why.contains("another origin"), "{body}: {why}");
+            assert_eq!(mock.urls(), [ZOOM, ZOOM_OWN_META], "{body}");
+        }
+    }
+
+    /// An address named that is not a public `https://` one stops the
+    /// sign-in at once, with no request at all.
+    #[test]
+    fn metadata_named_at_an_address_that_is_not_public_https_falls_back_to_nothing() {
+        for named in ["http://zoom.us/meta", "http://mcp.zoom.us/.well-known/oauth-protected-resource", "https://127.0.0.1/meta", "https://10.0.0.1/meta", "https://169.254.169.254/latest/meta-data", "https://localhost/meta", "ftp://zoom.us/meta", "not an address", ""] {
+            let mock = Mock::default().json(ZOOM_OWN_META, zoom_meta(ZOOM));
+            let challenge = BearerChallenge { resource_metadata: Some(named.into()), ..BearerChallenge::default() };
+            let why = block(discover_protected_resource(&mock, ZOOM, Some(&challenge))).unwrap_err();
+            assert!(why.contains("resource_metadata") && !why.contains("another origin"), "{named:?}: {why}");
+            assert!(mock.urls().is_empty(), "{named:?}: {:?}", mock.urls());
+        }
+    }
+
     #[test]
     fn a_client_is_the_members_own_then_cimd_then_dcr() {
         let court = courtlistener_server();
@@ -3596,7 +3811,7 @@ mod tests {
         assert_eq!((kept.method, kept.client_secret.as_deref()), (TokenEndpointAuthMethod::ClientSecretPost, Some("sh")));
         assert!(!format!("{kept:?}").contains("sh\""), "the secret is never shown");
         let refused = zoho().on("POST", "https://mcp.zoho.com/baas/mcp/v1/oauth/abc/zservices/register", 400, &[], r#"{"error":"invalid_redirect_uri"}"#);
-        assert!(block(register_client(&refused, &server, "http://127.0.0.1:1/", &[])).unwrap_err().contains("invalid_redirect_uri"));
+        assert!(block(register_client(&refused, &server, "http://127.0.0.1:1/", &[])).unwrap_err().to_string().contains("invalid_redirect_uri"));
     }
 
     /// Gusto's shape (2026-12-23): Bearer and DPoP challenges in one header,
@@ -3632,7 +3847,7 @@ mod tests {
         let registered = block(register_client(&mock, &found.server, "http://127.0.0.1:51122/", &["companies:read".to_owned()])).unwrap();
         assert_eq!(registered, RegisteredClient { client_id: "dyn-g".into(), client_secret: Some("g-s3cr3t".into()), method: TokenEndpointAuthMethod::ClientSecretPost });
 
-        let token_client = TokenClient::from_authorization_server(&found.server, registered.client_id, registered.client_secret, registered.method, vec![]);
+        let token_client = TokenClient::from_authorization_server(&found.server, registered.client_id, registered.client_secret, registered.method, vec![], false);
         let sent = token_request(&token_client, vec![("grant_type", "refresh_token".into())], &found.resource).unwrap();
         let body = String::from_utf8(sent.body.clone()).unwrap();
         for part in ["client_id=dyn-g", "client_secret=g-s3cr3t", "resource=https%3A%2F%2Fmcp.api.gusto.com%2F"] {
@@ -3898,7 +4113,7 @@ mod tests {
         let endpoint = "https://api.run.cloud/api/auth/oauth2/token";
         let answer = json!({ "access_token": "opaque-token", "refresh_token": "r1", "expires_in": 3600, "token_type": "Bearer", "scope": "simulators.read apps.read" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &answer);
-        let public = TokenClient { token_endpoint: endpoint.into(), client_id: "dyn-1".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![] };
+        let public = TokenClient { token_endpoint: endpoint.into(), client_id: "dyn-1".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false };
         let tokens = block(exchange_code(&mock, &public, "the-code", "the-verifier", "http://127.0.0.1:51122/", resource)).unwrap();
         assert_eq!((tokens.access_token.as_str(), tokens.refresh_token.as_deref(), tokens.expires_in), ("opaque-token", Some("r1"), Some(3600)));
         assert!(!format!("{tokens:?}").contains("opaque-token") && !format!("{tokens:?}").contains("r1\""));
@@ -3941,17 +4156,17 @@ mod tests {
     #[test]
     fn a_jwt_access_token_must_be_for_this_server() {
         let resource = "https://mcp.run.cloud/mcp";
-        assert!(verify_token_audience("opaque", resource, RUN_CLOUD_ISSUER, &[]).is_ok());
-        assert!(verify_token_audience(&jwt(json!({ "sub": "x" })), resource, RUN_CLOUD_ISSUER, &[]).is_ok(), "no aud: the server checks");
-        assert!(verify_token_audience(&jwt(json!({ "aud": "https://MCP.run.cloud:443/mcp" })), resource, RUN_CLOUD_ISSUER, &[]).is_ok());
-        assert!(verify_token_audience(&jwt(json!({ "aud": ["https://other.example.com/", "https://mcp.run.cloud/mcp"] })), resource, RUN_CLOUD_ISSUER, &[]).is_ok());
+        assert!(verify_token_audience("opaque", resource, RUN_CLOUD_ISSUER, &[], false).is_ok());
+        assert!(verify_token_audience(&jwt(json!({ "sub": "x" })), resource, RUN_CLOUD_ISSUER, &[], false).is_ok(), "no aud: the server checks");
+        assert!(verify_token_audience(&jwt(json!({ "aud": "https://MCP.run.cloud:443/mcp" })), resource, RUN_CLOUD_ISSUER, &[], false).is_ok());
+        assert!(verify_token_audience(&jwt(json!({ "aud": ["https://other.example.com/", "https://mcp.run.cloud/mcp"] })), resource, RUN_CLOUD_ISSUER, &[], false).is_ok());
         for aud in [json!("https://other.example.com/mcp"), json!("https://mcp.run.cloud/"), json!("client-id"), json!([]), json!(["https://mcp.run.cloud/mcp", 7]), json!(7), json!({ "a": 1 })] {
-            assert!(verify_token_audience(&jwt(json!({ "aud": aud })), resource, RUN_CLOUD_ISSUER, &[]).is_err(), "{aud}");
+            assert!(verify_token_audience(&jwt(json!({ "aud": aud })), resource, RUN_CLOUD_ISSUER, &[], false).is_err(), "{aud}");
         }
         let endpoint = "https://api.run.cloud/api/auth/oauth2/token";
         let answer = json!({ "access_token": jwt(json!({ "aud": "https://other.example.com/" })), "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &answer);
-        let public = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![] };
+        let public = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false };
         assert!(block(exchange_code(&mock, &public, "c", "v", "http://127.0.0.1:1/", resource)).unwrap_err().contains("audience"));
     }
 
@@ -4067,7 +4282,7 @@ mod tests {
         assert!(!format!("{client:?}").contains("hunter2"));
         let plan = ClientPlan::Byo { client_id: "c".into(), client_secret: Some("hunter2".into()), method: TokenEndpointAuthMethod::ClientSecretBasic };
         assert!(!format!("{plan:?}").contains("hunter2"));
-        let token = TokenClient { token_endpoint: "https://a.example.com/t?k=hunter2".into(), client_id: "c".into(), client_secret: Some("hunter2".into()), method: TokenEndpointAuthMethod::ClientSecretPost, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![] };
+        let token = TokenClient { token_endpoint: "https://a.example.com/t?k=hunter2".into(), client_id: "c".into(), client_secret: Some("hunter2".into()), method: TokenEndpointAuthMethod::ClientSecretPost, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false };
         assert!(!format!("{token:?}").contains("hunter2"));
         assert_eq!(shown("https://user:pw@a.example.com/p?q=1#f"), "https://a.example.com/p");
     }
@@ -4537,7 +4752,7 @@ mod tests {
         let server = block(discover(&zoho(), ZOHO, None)).unwrap().server;
         for padded in [r#"{"client_id":" dyn-1"}"#, r#"{"client_id":"dyn-1 "}"#, r#"{"client_id":"dyn-1\n"}"#, r#"{"client_id":""}"#] {
             let mock = zoho().on("POST", endpoint, 201, &[], padded);
-            assert!(block(register_client(&mock, &server, "http://127.0.0.1:1/", &[])).unwrap_err().contains("client id"), "{padded}");
+            assert!(block(register_client(&mock, &server, "http://127.0.0.1:1/", &[])).unwrap_err().to_string().contains("client id"), "{padded}");
         }
         let mock = zoho().on("POST", endpoint, 201, &[], r#"{"client_id":"dyn-1"}"#);
         assert_eq!(block(register_client(&mock, &server, "http://127.0.0.1:1/", &[])).unwrap().client_id, "dyn-1");
@@ -4567,7 +4782,7 @@ mod tests {
     fn a_refreshed_token_for_another_audience_is_refused() {
         let resource = "https://mcp.run.cloud/mcp";
         let endpoint = "https://api.run.cloud/api/auth/oauth2/token";
-        let client = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![] };
+        let client = TokenClient { token_endpoint: endpoint.into(), client_id: "c".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: RUN_CLOUD_ISSUER.into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false };
         let elsewhere = json!({ "access_token": jwt(json!({ "aud": "https://other.example.com/mcp" })), "refresh_token": "r2", "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", endpoint, 200, &[], &elsewhere);
         let why = block(refresh_tokens(&mock, &client, "r1", resource, &[])).unwrap_err();
@@ -4618,7 +4833,7 @@ mod tests {
     }
 
     fn xero_client() -> TokenClient {
-        TokenClient { token_endpoint: XERO_TOKEN.into(), client_id: "91E5715B1199038080D6D0296EBC1648".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: XERO_ISSUER.into(), token_audiences: vec![XERO_AUDIENCE.into()] }
+        TokenClient { token_endpoint: XERO_TOKEN.into(), client_id: "91E5715B1199038080D6D0296EBC1648".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: XERO_ISSUER.into(), token_audiences: vec![XERO_AUDIENCE.into()], allow_issuer_subdomain_audiences: false }
     }
 
     #[test]
@@ -4673,39 +4888,134 @@ mod tests {
         let audiences = vec![XERO_AUDIENCE.to_owned()];
         let token = |aud: Value| jwt(json!({ "aud": aud }));
         // Xero's own audience, on its issuer's origin: taken.
-        assert!(verify_token_audience(&token(json!(XERO_AUDIENCE)), XERO_MCP, XERO_ISSUER, &audiences).is_ok());
-        assert!(verify_token_audience(&token(json!(["https://IDENTITY.xero.com:443/resources"])), XERO_MCP, XERO_ISSUER, &audiences).is_ok());
-        assert!(verify_token_audience(&token(json!(XERO_MCP)), XERO_MCP, XERO_ISSUER, &audiences).is_ok(), "the server's own, as before");
+        assert!(verify_token_audience(&token(json!(XERO_AUDIENCE)), XERO_MCP, XERO_ISSUER, &audiences, false).is_ok());
+        assert!(verify_token_audience(&token(json!(["https://IDENTITY.xero.com:443/resources"])), XERO_MCP, XERO_ISSUER, &audiences, false).is_ok());
+        assert!(verify_token_audience(&token(json!(XERO_MCP)), XERO_MCP, XERO_ISSUER, &audiences, false).is_ok(), "the server's own, as before");
         // Not configured: refused, as before.
-        assert!(verify_token_audience(&token(json!(XERO_AUDIENCE)), XERO_MCP, XERO_ISSUER, &[]).unwrap_err().contains("audience"));
+        assert!(verify_token_audience(&token(json!(XERO_AUDIENCE)), XERO_MCP, XERO_ISSUER, &[], false).unwrap_err().contains("audience"));
         // Unlisted on the issuer's host.
-        assert!(verify_token_audience(&token(json!("https://identity.xero.com/other")), XERO_MCP, XERO_ISSUER, &audiences).is_err());
-        assert!(verify_token_audience(&token(json!("https://identity.xero.com/")), XERO_MCP, XERO_ISSUER, &audiences).is_err());
+        assert!(verify_token_audience(&token(json!("https://identity.xero.com/other")), XERO_MCP, XERO_ISSUER, &audiences, false).is_err());
+        assert!(verify_token_audience(&token(json!("https://identity.xero.com/")), XERO_MCP, XERO_ISSUER, &audiences, false).is_err());
         // Configured, but off the issuer's origin: another host (even the
         // MCP server's own or one in permissions.network), scheme or port.
         for off in ["https://evil.example.com/resources", "https://api.xero.com/resources", "https://login.xero.com/resources", "https://identity.xero.com:8443/resources", "http://identity.xero.com/resources"] {
             let configured = vec![off.to_owned()];
-            assert!(verify_token_audience(&token(json!(off)), XERO_MCP, XERO_ISSUER, &configured).is_err(), "{off}");
-            assert!(issuer_audiences(XERO_ISSUER, &configured).is_empty(), "{off}");
+            assert!(verify_token_audience(&token(json!(off)), XERO_MCP, XERO_ISSUER, &configured, false).is_err(), "{off}");
+            assert!(issuer_audiences(XERO_ISSUER, &configured, false).is_empty(), "{off}");
         }
         // A pattern is never one: neither matched nor taken as written.
         for pattern in ["https://*.xero.com/resources", "https://identity.xero.com/*", "*"] {
             let configured = vec![pattern.to_owned()];
-            assert!(issuer_audiences(XERO_ISSUER, &configured).is_empty(), "{pattern}");
-            assert!(verify_token_audience(&token(json!(XERO_AUDIENCE)), XERO_MCP, XERO_ISSUER, &configured).is_err(), "{pattern}");
-            assert!(verify_token_audience(&token(json!(pattern)), XERO_MCP, XERO_ISSUER, &configured).is_err(), "{pattern}");
+            assert!(issuer_audiences(XERO_ISSUER, &configured, false).is_empty(), "{pattern}");
+            assert!(verify_token_audience(&token(json!(XERO_AUDIENCE)), XERO_MCP, XERO_ISSUER, &configured, false).is_err(), "{pattern}");
+            assert!(verify_token_audience(&token(json!(pattern)), XERO_MCP, XERO_ISSUER, &configured, false).is_err(), "{pattern}");
         }
         // A user, query or fragment, or an issuer that is not one: none.
         for bad in ["https://u@identity.xero.com/resources", "https://identity.xero.com/resources?x=1", "https://identity.xero.com/resources#f", "", " "] {
-            assert!(issuer_audiences(XERO_ISSUER, &[bad.to_owned()]).is_empty(), "{bad:?}");
+            assert!(issuer_audiences(XERO_ISSUER, &[bad.to_owned()], false).is_empty(), "{bad:?}");
         }
-        assert!(issuer_audiences("http://identity.xero.com", &audiences).is_empty());
-        assert_eq!(issuer_audiences(XERO_ISSUER, &audiences), vec![XERO_AUDIENCE.to_owned()]);
+        assert!(issuer_audiences("http://identity.xero.com", &audiences, false).is_empty());
+        assert_eq!(issuer_audiences(XERO_ISSUER, &audiences, false), vec![XERO_AUDIENCE.to_owned()]);
         // A token for another audience is refused at the exchange too.
         let elsewhere = json!({ "access_token": token(json!("https://evil.example.com/resources")), "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", XERO_TOKEN, 200, &[], &elsewhere);
         let evil = TokenClient { token_audiences: vec!["https://evil.example.com/resources".into()], ..xero_client() };
         assert!(block(exchange_code(&mock, &evil, "c", "v", "http://localhost:51122/", XERO_MCP)).unwrap_err().contains("audience"));
+    }
+
+    const ZOOM_ISSUER: &str = "https://zoom.us";
+    const ZOOM_AUDIENCE: &str = "https://oauth.zoom.us";
+
+    /// A built-in's audience on a subdomain of its issuer's host counts
+    /// (Zoom's tokens name `https://oauth.zoom.us`, its issuer is
+    /// `https://zoom.us`), written out whole and matched exactly; never
+    /// without the leave a built-in alone has.
+    #[test]
+    fn a_built_ins_token_audience_may_be_on_a_subdomain_of_its_issuer() {
+        let audiences = vec![ZOOM_AUDIENCE.to_owned()];
+        let token = |aud: Value| jwt(json!({ "aud": aud, "iss": "zm:cid:abc" }));
+        let verify = |aud: Value, configured: &[String], allowed: bool| verify_token_audience(&token(aud), ZOOM, ZOOM_ISSUER, configured, allowed);
+        assert!(verify(json!(ZOOM_AUDIENCE), &audiences, true).is_ok());
+        assert!(verify(json!("https://OAUTH.zoom.us:443/"), &audiences, true).is_ok(), "compared as an address");
+        assert!(verify(json!(ZOOM), &audiences, true).is_ok(), "the server's own, as before");
+        assert_eq!(issuer_audiences(ZOOM_ISSUER, &audiences, true), vec!["https://oauth.zoom.us/".to_owned()]);
+        assert_eq!(issuer_audiences("https://zoom.us:8443", &["https://oauth.zoom.us:8443".to_owned()], true).len(), 1, "the same port, whichever it is");
+        // A plugin of the owner's: refused, as before.
+        assert!(verify(json!(ZOOM_AUDIENCE), &audiences, false).unwrap_err().contains("audience"));
+        assert!(issuer_audiences(ZOOM_ISSUER, &audiences, false).is_empty());
+        // Not written in the manifest: refused, on whichever subdomain.
+        assert!(verify(json!(ZOOM_AUDIENCE), &[], true).is_err());
+        for other in ["https://api.zoom.us", "https://oauth.zoom.us/other", "https://a.oauth.zoom.us", "https://oauth.zoom.us:8443", "http://oauth.zoom.us", "oauth.zoom.us"] {
+            assert!(verify(json!(other), &audiences, true).is_err(), "{other}");
+        }
+    }
+
+    /// What is no subdomain of the issuer's host is dropped even for a
+    /// built-in: its parent, a sibling, a look-alike, another port or
+    /// scheme, a pattern, an IP address.
+    #[test]
+    fn only_a_true_subdomain_of_the_issuer_ever_counts() {
+        for (issuer, audience) in [
+            (XERO_ISSUER, "https://api.xero.com/resources"),
+            (XERO_ISSUER, "https://xero.com/resources"),
+            (ZOOM_ISSUER, "https://notzoom.us"),
+            (ZOOM_ISSUER, "https://oauth-zoom.us"),
+            (ZOOM_ISSUER, "https://zoom.us.evil.example.com"),
+            (ZOOM_ISSUER, "https://oauth.zoom.us.evil.example.com"),
+            (ZOOM_ISSUER, "https://oauth.zoom.com"),
+            (ZOOM_ISSUER, "https://oauth.zoom.us:8443"),
+            ("https://zoom.us:8443", ZOOM_AUDIENCE),
+            (ZOOM_ISSUER, "http://oauth.zoom.us"),
+            (ZOOM_ISSUER, "https://*.zoom.us"),
+            (ZOOM_ISSUER, "https://.zoom.us"),
+            (ZOOM_ISSUER, "https://a..zoom.us"),
+            (ZOOM_ISSUER, "https://-a.zoom.us"),
+            (ZOOM_ISSUER, "https://oauth.zoom.us."),
+            (ZOOM_ISSUER, "https://u@oauth.zoom.us"),
+            (ZOOM_ISSUER, "https://oauth.zoom.us?x=1"),
+            (ZOOM_ISSUER, "https://oauth.zoom.us#f"),
+            ("http://zoom.us", ZOOM_AUDIENCE),
+            ("https://us", ZOOM_AUDIENCE),
+            ("https://8.8.8", "https://8.8.8.8"),
+            ("https://8.8", "https://8.8.8.8"),
+            ("https://[2606:4700::1111]", "https://a.[2606:4700::1111]"),
+        ] {
+            assert!(issuer_audiences(issuer, &[audience.to_owned()], true).is_empty(), "{audience} under {issuer}");
+        }
+        for (audience, issuer) in [("https://8.8.8.8", "https://8.8.8"), ("https://a.8.8.8.8", "https://8.8.8.8"), ("https://zoom.us", "https://zoom.us"), ("https://a.us", "https://us")] {
+            assert!(!on_issuer_subdomain(audience, issuer), "{audience} under {issuer}");
+        }
+        // Its own origin still counts with the leave or without it.
+        let xero = [XERO_AUDIENCE.to_owned()];
+        assert_eq!(issuer_audiences(XERO_ISSUER, &xero, true), issuer_audiences(XERO_ISSUER, &xero, false));
+    }
+
+    /// Zoom's sign-in at its token endpoint: the member's public client
+    /// sends its id and no secret, its `aud` is taken at the exchange and at
+    /// a refresh from the sign-in as kept, and a sign-in kept without the
+    /// leave (an owner's plugin's, or one from before it was there) is not.
+    #[test]
+    fn zooms_audience_is_taken_at_the_exchange_and_at_every_refresh() {
+        const ZOOM_TOKEN: &str = "https://zoom.us/oauth/token";
+        let access = jwt(json!({ "aud": ZOOM_AUDIENCE, "iss": "zm:cid:abc" }));
+        let answer = json!({ "access_token": access, "refresh_token": "r2", "token_type": "bearer", "expires_in": 3600, "scope": "meeting:read:search" }).to_string();
+        let mock = Mock::default().on("POST", ZOOM_TOKEN, 200, &[], &answer);
+        let client = TokenClient { token_endpoint: ZOOM_TOKEN.into(), client_id: "public-id".into(), client_secret: None, method: TokenEndpointAuthMethod::None, issuer: ZOOM_ISSUER.into(), token_audiences: vec![ZOOM_AUDIENCE.into()], allow_issuer_subdomain_audiences: true };
+        block(exchange_code(&mock, &client, "c", "v", "http://127.0.0.1:51138/callback", ZOOM)).unwrap();
+        let sent = mock.seen().pop().unwrap();
+        let body = String::from_utf8(sent.body.clone()).unwrap();
+        assert!(body.contains("client_id=public-id") && !body.contains("client_secret") && sent.header("authorization").is_none(), "{body}");
+        let kept = RemoteMcpTokens { issuer: ZOOM_ISSUER.into(), token_endpoint: ZOOM_TOKEN.into(), client_id: "public-id".into(), token_audiences: vec![ZOOM_AUDIENCE.into()], allow_issuer_subdomain_audiences: true, ..kept_for(ZOOM) };
+        // As the key store gives it back.
+        let kept: RemoteMcpTokens = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        assert_eq!(kept.client(), client);
+        let renewed = block(refresh_tokens(&mock, &kept.client(), "r1", ZOOM, &[])).unwrap();
+        assert!(kept.renewed(renewed, 0).allow_issuer_subdomain_audiences, "kept for the next refresh");
+        let mut before = serde_json::to_value(&kept).unwrap();
+        before.as_object_mut().unwrap().remove("allow_issuer_subdomain_audiences").unwrap();
+        let before: RemoteMcpTokens = serde_json::from_value(before).unwrap();
+        assert!(block(refresh_tokens(&mock, &before.client(), "r1", ZOOM, &[])).unwrap_err().contains("audience"));
+        assert!(!serde_json::to_string(&before).unwrap().contains("allow_issuer_subdomain_audiences"));
     }
 
     #[test]
@@ -4920,37 +5230,37 @@ mod tests {
     fn a_token_client_is_made_from_one_discovered_server() {
         let server = xero_server();
         let audiences = vec![XERO_AUDIENCE.to_owned()];
-        let made = TokenClient::from_authorization_server(&server, "91E5715B1199038080D6D0296EBC1648", None, TokenEndpointAuthMethod::None, audiences.clone());
+        let made = TokenClient::from_authorization_server(&server, "91E5715B1199038080D6D0296EBC1648", None, TokenEndpointAuthMethod::None, audiences.clone(), false);
         assert_eq!(made, xero_client());
         assert_eq!((made.token_endpoint.as_str(), made.issuer.as_str()), (server.token_endpoint.as_str(), server.issuer.as_str()));
         // The member's own PKCE app, as planned: no secret, even one held.
         let byo = RemoteMcpOauthClient { registration: RemoteMcpClientRegistration::ByoClient, client_id: Some("xero-app".into()), client_secret: Some("s3cr3t".into()), token_endpoint_auth_method: Some(TokenEndpointAuthMethod::None), ..client() };
         let plan = plan_client(&byo, &server).unwrap();
-        let from_plan = TokenClient::from_plan(&server, &plan, audiences.clone()).unwrap();
+        let from_plan = TokenClient::from_plan(&server, &plan, audiences.clone(), false).unwrap();
         assert_eq!(from_plan, TokenClient { client_id: "xero-app".into(), ..xero_client() });
         // A secret client keeps its secret, sent as negotiated.
         let secret = RemoteMcpOauthClient { token_endpoint_auth_method: None, ..byo.clone() };
         let plan = plan_client(&secret, &server).unwrap();
-        let from_plan = TokenClient::from_plan(&server, &plan, vec![]).unwrap();
+        let from_plan = TokenClient::from_plan(&server, &plan, vec![], false).unwrap();
         assert_eq!((from_plan.method, from_plan.client_secret.as_deref()), (TokenEndpointAuthMethod::ClientSecretBasic, Some("s3cr3t")));
         assert!(!format!("{from_plan:?}").contains("s3cr3t"));
         // A plan that says `none` never carries a secret through.
         let odd = ClientPlan::Byo { client_id: "x".into(), client_secret: Some("s3cr3t".into()), method: TokenEndpointAuthMethod::None };
-        assert_eq!(TokenClient::from_plan(&server, &odd, vec![]).unwrap().client_secret, None);
+        assert_eq!(TokenClient::from_plan(&server, &odd, vec![], false).unwrap().client_secret, None);
         // A CIMD client: public, its address the id.
         let cimd = ClientPlan::Cimd { client_id: "https://pill.dev/oauth/client.json".into() };
-        let from_cimd = TokenClient::from_plan(&server, &cimd, audiences.clone()).unwrap();
+        let from_cimd = TokenClient::from_plan(&server, &cimd, audiences.clone(), false).unwrap();
         assert_eq!(from_cimd, TokenClient { client_id: "https://pill.dev/oauth/client.json".into(), ..xero_client() });
         // Dynamic registration: register first.
         let dcr = ClientPlan::Dcr { registration_endpoint: "https://identity.xero.com/connect/register".into() };
-        assert!(TokenClient::from_plan(&server, &dcr, vec![]).unwrap_err().contains("register"));
+        assert!(TokenClient::from_plan(&server, &dcr, vec![], false).unwrap_err().contains("register"));
         // It signs in at the discovered endpoint, its audience checked
         // against the discovered issuer.
         let answer = json!({ "access_token": jwt(json!({ "aud": XERO_AUDIENCE, "scope": "offline_access" })), "token_type": "Bearer" }).to_string();
         let mock = Mock::default().on("POST", XERO_TOKEN, 200, &[], &answer);
         assert!(block(exchange_code(&mock, &made, "c", "v", "http://localhost:51122/", XERO_MCP)).is_ok());
         let elsewhere = AuthorizationServer { issuer: "https://evil.example.com".into(), ..server.clone() };
-        let wrong_issuer = TokenClient::from_authorization_server(&elsewhere, "c", None, TokenEndpointAuthMethod::None, audiences);
+        let wrong_issuer = TokenClient::from_authorization_server(&elsewhere, "c", None, TokenEndpointAuthMethod::None, audiences, false);
         assert!(block(exchange_code(&mock, &wrong_issuer, "c", "v", "http://localhost:51122/", XERO_MCP)).unwrap_err().contains("audience"));
     }
 
@@ -5060,6 +5370,7 @@ mod tests {
             auth_method: TokenEndpointAuthMethod::None,
             resource: resource.into(),
             token_audiences: Vec::new(),
+            allow_issuer_subdomain_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
@@ -5424,6 +5735,7 @@ mod tests {
             token_endpoint_auth_method: Some(TokenEndpointAuthMethod::ClientSecretPost),
             read_only_enforcement: ReadOnlyEnforcement::OauthScopes,
             token_audiences: vec![],
+            allow_issuer_subdomain_audiences: false,
             require_granted_scope: true,
             extra_params: BTreeMap::new(),
         }
@@ -5660,7 +5972,14 @@ mod tests {
             assert!(why.contains("refused"), "{metadata}: {why}");
         }
         for metadata in ["https://accounts-api.brex.com/.well-known/oauth-protected-resource/mcp", "https://api.brex.com:8443/.well-known/oauth-protected-resource/mcp"] {
-            assert!(block(discover(&named(metadata), BREX, None)).unwrap_err().contains("another origin"), "{metadata}");
+            // Named on another origin: never fetched. Brex's own document
+            // is read instead, and without it the address is refused.
+            let mock = named(metadata);
+            assert_eq!(block(discover(&mock, BREX, None)).unwrap().protected.metadata_url, BREX_META, "{metadata}");
+            assert!(!mock.urls().iter().any(|url| url == metadata), "{metadata}: {:?}", mock.urls());
+            let mock = named(metadata).on("GET", BREX_META, 404, &[], "");
+            assert!(block(discover(&mock, BREX, None)).unwrap_err().contains("another origin"), "{metadata}");
+            assert!(!mock.urls().iter().any(|url| url == metadata), "{metadata}: {:?}", mock.urls());
         }
         for resource in ["https://api.brex.com/other", "https://api.brex.com/mcp/", "https://accounts-api.brex.com", "https://api.brex.com:8443", "http://api.brex.com"] {
             let declared = brex().json(BREX_META, json!({ "resource": resource, "authorization_servers": ["https://api.brex.com"], "bearer_methods_supported": ["header"] }));
@@ -5707,7 +6026,7 @@ mod tests {
         })
         .to_string();
         let token_mock = Mock::default().on("POST", SLACK_TOKEN, 200, &[], &answer);
-        let client = TokenClient::from_plan(&found.server, &plan, vec![]).unwrap();
+        let client = TokenClient::from_plan(&found.server, &plan, vec![], false).unwrap();
         let tokens = block(exchange_code(&token_mock, &client, &code, &start.verifier, &start.redirect_uri, &found.resource)).unwrap();
         assert_eq!((tokens.access_token.as_str(), tokens.refresh_token.as_deref(), tokens.expires_in), ("xoxp-1-abc", Some("xoxe-1-r"), Some(43200)));
         assert_eq!(tokens.scope, GrantedScope::Said("canvases:read channels:history channels:read users:read users:read.email".into()));
@@ -5750,7 +6069,7 @@ mod tests {
     /// Slack's Web API refuses with HTTP 200 and `ok: false`.
     #[test]
     fn a_200_answer_saying_ok_false_is_a_refusal() {
-        let client = TokenClient { token_endpoint: SLACK_TOKEN.into(), client_id: "c".into(), client_secret: Some("slack-s3cr3t".into()), method: TokenEndpointAuthMethod::ClientSecretPost, issuer: "https://mcp.slack.com".into(), token_audiences: vec![] };
+        let client = TokenClient { token_endpoint: SLACK_TOKEN.into(), client_id: "c".into(), client_secret: Some("slack-s3cr3t".into()), method: TokenEndpointAuthMethod::ClientSecretPost, issuer: "https://mcp.slack.com".into(), token_audiences: vec![], allow_issuer_subdomain_audiences: false };
         let refused = Mock::default().on("POST", SLACK_TOKEN, 200, &[], r#"{"ok":false,"error":"invalid_code"}"#);
         let why = block(exchange_code(&refused, &client, "the-code", "the-verifier", "http://localhost:51125/callback", SLACK)).unwrap_err();
         assert!(why.contains("refused the code") && why.contains("invalid_code"), "{why}");
@@ -5827,6 +6146,7 @@ mod tests {
             auth_method: TokenEndpointAuthMethod::ClientSecretPost,
             resource: "https://mcp.slack.com/".into(),
             token_audiences: vec![],
+            allow_issuer_subdomain_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),

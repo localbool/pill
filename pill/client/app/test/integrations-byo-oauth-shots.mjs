@@ -6,6 +6,7 @@
 //   8-better-stack   the control: the hub registers itself, so no steps and no redirect address
 //   9-*              the sheets the same drawing reaches: Google Workspace and Slack (their page makes the app ready-made:
 //                    no redirect address), ShipHero, Email's two (no steps: the address stays under the fields)
+//   11-zoom          its scopes for the level picked, under its one field (and -read-only, the level changed; -again)
 //   10-*-again       Xero, Slack and Zoho Cliq, signed in before: no steps and no page to make a second app, and no
 //                    address but Zoho Cliq's, which follows the screen the member is on
 //   10-xero-never-signed-in   a profile added and never signed in: set up as a new one is
@@ -200,6 +201,14 @@ const region = async (app, value, label) => {
   await wait(300);
 };
 
+/** The level picked in "Give it these permissions". */
+const level = async (app, label) => {
+  await app.run(`(() => { [...document.querySelectorAll('.u-sheet [data-k=can] button, .u-sheet [data-k=can] [role=radio]')].find((b) => b.textContent.trim() === ${J(label)}).click(); return true; })()`);
+  await wait(300);
+};
+const ZOOM_READS = ["meeting:read:search", "meeting:read:assets", "cloud_recording:read:list_user_recordings", "cloud_recording:read:content"];
+const ZOOM_WRITES = ["meeting:write:meeting", "meeting:update:meeting", "meeting:delete:meeting", "meeting:update:in_meeting_controls"];
+
 const PASTED = "http://127.0.0.1:51180/";
 
 async function walk(app, tag, mode, finger) {
@@ -241,6 +250,12 @@ async function walk(app, tag, mode, finger) {
   await at("9-email-google", { rows: [PASTED], steps: 0, must: ["Redirect URI", "Continue to Google"] });
   await openSheet(app, "emails", { provider: "outlook_oauth" });
   await at("9-email-outlook", { rows: [zoho], steps: 0, must: ["Redirect URI", "Continue to Outlook"] });
+  await openSheet(app, "zoom");
+  const zoom = { rows: ["http://127.0.0.1:51138/callback"], steps: 4, links: ["https://marketplace.zoom.us/develop/create"], never: ["undefined", "{redirect", "press Connect", "Create a General App in Zoom", "Can do"] };
+  await level(app, "Standard");
+  await at("11-zoom", { ...zoom, must: ["PKCE OAuth Redirect URL:", "Public client ID", "Give it these permissions", ...ZOOM_READS, ...ZOOM_WRITES, "Continue to Zoom"] });
+  await level(app, "Read-only");
+  await at("11-zoom-read-only", { ...zoom, must: ["Give it these permissions", ...ZOOM_READS], never: [...zoom.never, ...ZOOM_WRITES] });
   // Added, and never signed in: set up as a new one is.
   const xero = { client_id: "91E5715B1199038080D6D0296EBC1648" };
   await again(app, "xero", "10-xero-never-signed-in", tag, finger, { signedIn: false, fields: xero }, { rows: ["http://localhost:51122/"], steps: 3, links: ["https://developer.xero.com/app/manage"], must: ["with this redirect URI:", "for this profile alone"], never: ["Your app in"] });
@@ -248,6 +263,7 @@ async function walk(app, tag, mode, finger) {
   const back = { rows: [], steps: 0, never: ["Redirect URI", "Create"] };
   await again(app, "xero", "10-xero-again", tag, finger, { signedIn: true, fields: xero }, { ...back, must: ["Sign in to Xero again", "Your app in Xero", "Client ID"], links: ["https://developer.xero.com/app/manage"] });
   await again(app, "slack", "10-slack-again", tag, finger, { signedIn: true, fields: { client_id: "123456789012.1234567890123" } }, { ...back, must: ["Client ID", "Your app in Slack", "Client secret"], never: [...back.never, "Paste it here"], links: ["https://api.slack.com/apps"] });
+  await again(app, "zoom", "11-zoom-again", tag, finger, { signedIn: true, fields: { client_id: "SHOTSCLIENT0123456789" } }, { ...back, must: ["Public client ID", "Give it these permissions", ...ZOOM_READS], never: ["Your app in", "develop/create", "PKCE OAuth Redirect URL", ...ZOOM_WRITES] });
   // Its address follows the screen: shown each time.
   await again(app, "zoho-cliq", "10-zoho-cliq-again", tag, finger, { signedIn: true, fields: { region: "eu", client_id: "1000.SHOTSCLIENT0123456789ABCD" } }, { rows: [zoho], steps: 0, must: ["Your app in Zoho Cliq", "Redirect URI", "Add it to your app if it is not listed there.", "Client secret"], links: ["https://api-console.zoho.eu/"], never: ["Create a Zoho OAuth client"] });
   await closeSheets(app);

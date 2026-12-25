@@ -1,0 +1,120 @@
+{
+  "spec": 1,
+  "id": "dev.pill.miro",
+  "name": "Miro",
+  "aliases": [
+    "Miro board",
+    "online whiteboard"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Whiteboards, sticky notes, diagrams and comments",
+  "about": "Reads and edits boards and answers comments. Miro allows one AI connection per person: connecting Pill ends any other.",
+  "tags": [
+    "miro",
+    "miro-boards",
+    "sticky-notes",
+    "brainstorming",
+    "mind-maps",
+    "retrospectives",
+    "workshops",
+    "user-story-maps"
+  ],
+  "setup_url": "https://developers.miro.com/docs/miro-mcp",
+  "setup_note": "Sign in to Miro and pick the team whose boards Pill may reach.",
+  "setup_steps": [
+    {
+      "text": "On an Enterprise plan, ask a Miro admin to turn MCP on for your team under Admin settings, Apps and integrations, MCP."
+    },
+    {
+      "text": "Sign in to Miro in the browser and pick the team whose boards agents may reach."
+    },
+    {
+      "text": "If the browser lands on a page that does not load, copy that whole address and paste it into Pill. Pill keeps the tokens for this profile only."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Miro runs this server itself. What an agent reads or changes through it goes to Miro, as it would from Miro's own apps."
+    },
+    {
+      "title": "One team at a time",
+      "text": "Miro keeps one connection per person: signing in for another team, or from another app, ends the one before. To switch teams, sign in again and pick the other team."
+    },
+    {
+      "title": "Daily limits",
+      "text": "Miro counts every tool call: 100 a day on Free, 500 on Starter, 2,000 on Business and 10,000 on Enterprise, reset at 00:00 UTC."
+    },
+    {
+      "title": "Read-only by Miro's own labels",
+      "text": "Miro grants reading and writing together. At Read-only, Pill lists and calls only the tools Miro marks read-only."
+    }
+  ],
+  "category": "web_media_design",
+  "subcategory": "design_3d",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.miro.com/",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Miro (hosted): search and read boards; draw diagrams, tables and sticky notes; comments, spaces and sharing.",
+    "recommend_when": "Use when the team works on Miro boards: find or summarise a board, turn notes into sticky notes, a diagram, table or timeline on one, or answer board comments. Not for diagrams kept as local files (Excalidraw), Figma files or Canva designs.",
+    "capability_tags": [
+      "miro-boards",
+      "sticky-notes",
+      "brainstorming",
+      "mind-maps",
+      "workshops"
+    ],
+    "quick_examples": [
+      "content_search: boards about the Q3 plan",
+      "canvas_search with an overview, then canvas_read_as_svg for the part that matters",
+      "canvas_get_canvas_composer_skill once, then canvas_create_from_svg to add sticky notes"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Miro's servers, as it would from Miro's own apps.",
+      "canvas_update_from_svg makes the board match what is sent, and can delete items left out of it: read the area first, keep every data-miro-id that should stay, and confirm any deletion.",
+      "board_share, space_share and the role updates change who can open a board or space, board_move_to_team moves it to another team, and section_delete removes a section: say who or what, and confirm each first.",
+      "Boards are shared: comments, blog posts and edits are seen by everyone on them. Confirm before posting.",
+      "The connection reaches one Miro team. A board in another team answers with an authorization error: tell the member rather than signing in again, which would end the current connection.",
+      "Every tool call counts toward the plan's daily limit: search first and read only the areas needed."
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.miro.com"
+    ]
+  }
+}

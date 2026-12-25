@@ -8395,7 +8395,7 @@ fn luminance(rgb: [u8; 3]) -> f64 {
 /// The only near-black literals a built-in may draw, each one icon's own: a
 /// dark detail seated on its bright badge, or (Ramp) the dark badge itself
 /// under a bright mark, which carries the icon on a dark page.
-const DARK_ON_BADGE: [(&str, &str); 5] = [("coingecko", "#1E1E1E"), ("duckdb", "#1E1E1E"), ("huggingface", "#3A3B45"), ("ramp", "#1E1E1E"), ("stripe-link", "#011E0F")];
+const DARK_ON_BADGE: [(&str, &str); 6] = [("coingecko", "#1E1E1E"), ("duckdb", "#1E1E1E"), ("huggingface", "#3A3B45"), ("miro", "#050038"), ("ramp", "#1E1E1E"), ("stripe-link", "#011E0F")];
 
 /// A path drawn only with straight segments (`M L H V Z`, either case): its
 /// points' bounding box; `None` when it curves (not measured).

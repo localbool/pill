@@ -900,6 +900,51 @@ test("steps: inputs that share a page are one step, titled by the catalog or 'Cr
   assert.match(FIELDS, /props\.can\("Give it these permissions", \(l\) => p\[l\] \?\? \[\], true\)/, "permissions by level, as code");
 });
 
+test("an app the member makes says what to tick by level, a step of its own right after the app's (Zoom)", async () => {
+  // Solid's own, read once: enough to draw the steps with no page.
+  const once = { createMemo: (fn) => ((v) => () => v)(fn()), createSignal: (v) => [() => v, () => {}] };
+  const I = await loadTsx(`${DIR}/SetupFields`, { ...real, "solid-js": once });
+  const drawn = (way, more = {}) => {
+    const order = [];
+    const was = globalThis.__wbsSeen;
+    globalThis.__wbsSeen = (t) => void (t === "li" && order.push("step"));
+    try {
+      const can = (label, lines, code) => void order.push({ label, code, read_only: lines("read_only"), standard: lines("standard") });
+      I.Inputs({ way, name: "Zoom", who: "Zoom", values: () => ({}), setValue: () => {}, level: () => "read_only", can, ref: () => {}, ...more });
+    } finally {
+      globalThis.__wbsSeen = was;
+    }
+    return order;
+  };
+  const zoom = byId("zoom").setup;
+  assert.deepEqual(zoom.secrets ?? [], [], "a public client has no secret");
+  const [field] = zoom.fields;
+  assert.deepEqual([field.permissions.read_only.length, field.permissions.standard.length], [4, 8]);
+  assert.deepEqual(drawn(zoom), ["step", { label: "Give it these permissions", code: true, ...field.permissions }, "step"], "the app's page and its field, then its scopes as step 2");
+  assert.match(field.create_note, /http:\/\/127\.0\.0\.1:51138\/callback as its redirect URL .* the ones in step 2\.$/, "the address to add, whole, and where the scopes are");
+  // Under the guide, whose first step opens that page: no step of the fields' own, the scopes still listed.
+  // The same where its app is made already, and the guide is not drawn.
+  const bare = { ...zoom, fields: [{ ...field, create_url: undefined }] };
+  const listed = [{ label: "Give it these permissions", code: true, ...field.permissions }];
+  assert.deepEqual(drawn(bare, { guided: true, guide: () => null }), listed);
+  assert.deepEqual(drawn(bare, { guided: true }), listed, "signed in before: no guide, the scopes still");
+  // A way with no guide draws no such list for a key without a page (Proxmox): none of this is its sheet's.
+  assert.deepEqual(drawn(bare), []);
+  const proxmox = byId("proxmox").setup;
+  assert.ok(proxmox.secrets.some((d) => d.permissions && !d.create_url), "Proxmox's secret: permissions, and no page");
+  assert.deepEqual(drawn(proxmox), []);
+  // Without any, no such step.
+  assert.deepEqual(drawn({ ...zoom, fields: [{ ...field, permissions: undefined }] }), ["step"]);
+  assert.deepEqual(drawn({ ...zoom, fields: [{ ...field, permissions: {} }] }), ["step"]);
+  // The level is picked there, so a hosted server's sheet never asks for it twice.
+  const from = KINDS.indexOf("export function RemoteKind");
+  const remote = KINDS.slice(from, KINDS.indexOf("\nfunction ", from));
+  assert.ok(from > 0 && remote.includes("Address you were sent to"), "the hosted server's own kind, whole");
+  assert.match(remote, /<Show when=\{!f\.perms\}>\{x\.Can\(\)\}<\/Show>/);
+  assert.doesNotMatch(remote, /\n\s+\{x\.Can\(\)\}/);
+  assert.match(KINDS, /perms: \[\.\.\.\(opts\.secrets === false \? \[\] : \(x\.way\.secrets \?\? \[\]\)\), \.\.\.\(x\.way\.fields \?\? \[\]\)\]\.some\(/);
+});
+
 test("a page's address is offered only once it is whole and https, through fillUrl, in a new tab", () => {
   assert.match(FIELDS, /fillUrl\(p\.step\.url, props\.values\(\), vars\(\)\)/);
   assert.match(FIELDS, /class="um-int-link" href=\{href\(\)\} target="_blank" rel="noopener noreferrer"/);

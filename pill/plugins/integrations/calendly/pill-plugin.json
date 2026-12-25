@@ -1,0 +1,124 @@
+{
+  "spec": 1,
+  "id": "dev.pill.calendly",
+  "name": "Calendly",
+  "aliases": [
+    "scheduling link",
+    "appointment booking"
+  ],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Meetings, event types, invitees and booking links",
+  "about": "Finds open times, books and cancels meetings, edits event types, and reads contacts and meeting recaps in your Calendly.",
+  "tags": [
+    "calendly",
+    "scheduling-links",
+    "booking-links",
+    "event-types",
+    "meeting-scheduling",
+    "routing-forms",
+    "meeting-recaps"
+  ],
+  "setup_url": "https://developer.calendly.com/docs/mcp/calendly-mcp-server",
+  "setup_note": "Sign in to Calendly; it shows what it will share before you approve.",
+  "setup_steps": [
+    {
+      "text": "Sign in to Calendly in the browser, then approve the access it shows."
+    },
+    {
+      "text": "If the browser lands on a page that does not load, copy that whole address and paste it into Pill."
+    },
+    {
+      "text": "Pill keeps the tokens for this profile only. Team and organization tools follow your role in Calendly."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Calendly runs this server itself. What an agent reads or changes through it goes to Calendly, as it would from Calendly's own apps."
+    },
+    {
+      "title": "Bookings reach people",
+      "text": "Booking and cancelling send Calendly's emails and calendar updates to invitees. There is no reschedule tool: moving a meeting means cancelling it and booking a new one."
+    },
+    {
+      "title": "Some tools need a higher plan",
+      "text": "Routing forms need a Calendly Teams plan or higher. Recaps and transcripts need Notetaker on your plan."
+    },
+    {
+      "title": "Read-only by Calendly's own labels",
+      "text": "Calendly grants reading and writing together. At Read-only, Pill lists and calls only the tools Calendly marks read-only."
+    }
+  ],
+  "category": "everyday_personal",
+  "subcategory": "mail_calendar",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.calendly.com/",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "read_only_enforcement": "tool_annotations"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "Calendly (hosted): meetings, event types, open times, booking links, invitees, contacts, notes and recaps.",
+    "recommend_when": "Use for Calendly: find open times, list, book or cancel meetings, share a one-time booking link, edit event types and availability, or read contacts, routing forms and recaps. Not for Cal.com, syncing calendars (Calendar & Contacts) or timed routines.",
+    "capability_tags": [
+      "scheduling-links",
+      "booking-links",
+      "event-types",
+      "meeting-scheduling"
+    ],
+    "quick_examples": [
+      "users-get_current_user, then meetings-list_events: this week's meetings",
+      "event_types-list_event_type_available_times for a 30-minute call next week",
+      "scheduling_links-create_single_use_scheduling_link for one event type"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through Calendly's servers, as it would from Calendly's own apps.",
+      "meetings-create_invitee and meetings-cancel_event email real invitees: show who, when and any message, and confirm each first.",
+      "There is no reschedule tool. Moving a meeting cancels it and books another, so invitees hear twice: find a new open time and confirm both before cancelling.",
+      "contacts-delete_contact is permanent and also deletes the contacts merged into it: confirm first.",
+      "Inviting people to the organization or revoking an invitation, and changing event types or availability, affect others or what they can book: confirm each first.",
+      "Invitees, contacts, notes, recaps and transcripts hold personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation."
+    ],
+    "exclude_terms": [
+      "cron",
+      "crontab",
+      "cron job"
+    ]
+  },
+  "permissions": {
+    "network": [
+      "mcp.calendly.com",
+      "calendly.com"
+    ]
+  }
+}

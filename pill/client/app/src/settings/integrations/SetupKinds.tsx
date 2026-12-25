@@ -254,7 +254,8 @@ const readyMade = (url: string, redirect: string | undefined): boolean => {
  * or is left out (Google's).
  */
 const madeAlready = (w: RawWay, who: string): RawWay => {
-  const makes = (url: string) => readyMade(url, w.remote_mcp_oauth?.redirect_uri);
+  // Or a page that is only a form for a new one (Zoom's `/develop/create`).
+  const makes = (url: string) => readyMade(url, w.remote_mcp_oauth?.redirect_uri) || /\/create\/?$/.test(url.split(/[?#]/)[0]!);
   const page = pagesOf(w).find((u) => !makes(u));
   const found = <T extends { create_url?: string; create_label?: string }>(d: T): T => {
     if (!d.create_url) return d;
@@ -267,9 +268,8 @@ const madeAlready = (w: RawWay, who: string): RawWay => {
 /** A guided way's inputs under its guide: a page a step opens is not named again over them. */
 const underGuide = (w: RawWay, steps: readonly SetupStepItem[]): RawWay => {
   const opened = new Set(steps.flatMap((s) => (s.url ? [readsAs(s.url)] : [])));
-  // A key with permissions by level keeps its page: the level is chosen in the step under it.
-  const bare = <T extends { create_url?: string; create_label?: string; permissions?: unknown }>(d: T): T =>
-    d.create_url && !d.permissions && opened.has(readsAs(d.create_url)) ? { ...d, create_url: undefined, create_label: undefined } : d;
+  const bare = <T extends { create_url?: string; create_label?: string }>(d: T): T =>
+    d.create_url && opened.has(readsAs(d.create_url)) ? { ...d, create_url: undefined, create_label: undefined } : d;
   return { ...w, fields: w.fields?.map(bare), secrets: w.secrets?.map(bare) };
 };
 
@@ -295,6 +295,7 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
         way={way}
         first={first}
         guide={opts.guide}
+        guided={opts.guided}
         ways={x.ways}
         name={x.entry.name}
         who={x.who}
@@ -313,8 +314,8 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
   return {
     el,
     has,
-    /** The manifest names a key's permissions by level: "Can do" is in the steps. */
-    perms: !!x.way.secrets?.some((d) => d.permissions && Object.keys(d.permissions).length) && opts.secrets !== false,
+    /** The manifest names a key's (or an app's) permissions by level: "Can do" is among the inputs. */
+    perms: [...(opts.secrets === false ? [] : (x.way.secrets ?? [])), ...(x.way.fields ?? [])].some((d) => d.permissions && Object.keys(d.permissions).length),
     check: () => !form || form.check(),
     secrets: () => form?.secrets() ?? {},
     clear: () => form?.clear(),
@@ -1257,7 +1258,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
             <Redirects />
           </Show>
           <div class="um-int-can-wrap">
-            {x.Can()}
+            <Show when={!f.perms}>{x.Can()}</Show>
             {/* A profile signed in again draws no Can do row, so nothing here for the line to qualify. */}
             <Show when={!cli && !x.again && toolAnnotationsReadOnly(x.way) && x.level() === "read_only"}>
               <p class="u-field-h um-int-ro-note">Sign-in may ask for write access. Pill blocks writes.</p>

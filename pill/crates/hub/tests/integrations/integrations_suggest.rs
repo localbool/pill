@@ -540,6 +540,7 @@ fn task_words_drop_stop_words_and_keep_short_domain_terms() {
     }
     assert_eq!(stem("billing"), "bill", "`ll` is never undoubled in a short word");
     assert_eq!(stem("news"), "news", "news is no plural of new");
+    assert_eq!((stem("canvas").as_str(), stem("canvases").as_str(), stem("canva").as_str()), ("canvas", "canvas", "canva"), "a canvas is no plural of Canva");
     assert_eq!(task_words("the latest news").collect::<Vec<_>>(), ["latest", "news"]);
     assert_eq!(task_words("add milk to my to-do list").collect::<Vec<_>>(), ["milk", "todo", "list"]);
     assert_eq!(task_words("my to-dos and e-mail").collect::<Vec<_>>(), ["todos", "email"]);
@@ -1604,6 +1605,53 @@ fn recruiting_and_hr_built_ins_are_offered_for_their_own_tasks_only() {
     let ranked = ids(&catalog, "check the payroll and employee compensation before Friday");
     assert!(ranked.iter().any(|id| id == "gusto"), "{ranked:?}");
     assert!(catalog.words("cal-com").unwrap().identity.iter().all(|known| known.words != ["cal"]), "{:?}", catalog.words("cal-com").unwrap().identity);
+}
+
+/// Canva, Miro, Calendly and Zoom are first for a task that names them or
+/// is theirs alone, and stay off the everyday words around them: a canvas
+/// is not Canva, a cron job is not Calendly's, and a diagram kept as a file
+/// or a meeting recorded elsewhere is its own tool's. Their tags never say
+/// "posters", "flyers" or "invitees", which stem to "post", "fly" and
+/// "invit".
+#[test]
+fn canva_miro_calendly_and_zoom_are_offered_for_their_own_tasks_only() {
+    let catalog = bundled();
+    let mut missed = Vec::new();
+    for (task, first) in [
+        ("export our launch poster from Canva as a PDF", "canva"),
+        ("make a flyer from our brand templates", "canva"),
+        ("summarise the Q3 planning Miro board", "miro"),
+        ("turn these notes into sticky notes for the retrospectives", "miro"),
+        ("cancel my 2 PM Calendly meeting", "calendly"),
+        ("create a one-time Calendly scheduling link", "calendly"),
+        ("get the transcript of yesterday's Zoom call", "zoom"),
+        ("list my Zoom cloud recordings from last week", "zoom"),
+        ("whiteboard flowchart", "excalidraw"),
+        ("find open booking slots on my Cal.com page", "cal-com"),
+        ("find last week's Fathom call summary", "fathom"),
+    ] {
+        let ranked = ids(&catalog, task);
+        if ranked.first().map(String::as_str) != Some(first) {
+            missed.push(format!("{task:?}: want {first} first, ranked {ranked:?}"));
+        }
+    }
+    for (task, never) in [
+        ("draw a circle on an HTML canvas element", "canva"),
+        ("post the grades to our Canvas course", "canva"),
+        ("write a blog post about the launch", "canva"),
+        ("deploy machines on fly.io", "canva"),
+        ("invite a teammate to the GitHub organization", "calendly"),
+        ("set up a cron job to run the backup nightly", "calendly"),
+        ("schedule the report to run every night", "calendly"),
+        ("schedule the report to run every night", "zoom"),
+        ("design a 3D printable bracket with clearance checks", "canva"),
+    ] {
+        let ranked = ids(&catalog, task);
+        if ranked.iter().any(|id| id == never) {
+            missed.push(format!("{task:?} offers {never}: {ranked:?}"));
+        }
+    }
+    assert!(missed.is_empty(), "{} missed:\n{}", missed.len(), missed.join("\n"));
 }
 
 /// AppDrop is offered to a person sharing their own app, never to a

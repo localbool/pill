@@ -277,9 +277,18 @@ impl World {
         }
     }
 
-    /// The studio comes back on its line.
+    /// The studio comes back on its line, and the hub can send to it: it is
+    /// welcomed a moment before its line is put.
     async fn back(&mut self) {
         self.studio = Some(studio_on(&self.hub).await);
+        let id: pill_proto::NodeId = STUDIO.parse().unwrap();
+        tokio::time::timeout(QUICK, async {
+            while !self.hub.nodes.says(&id, INTEGRATION_PROFILES_V2_FEATURE) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the studio is on its line");
     }
 
     /// The owner's command, sent from a line of its own while the studio
@@ -819,6 +828,7 @@ impl World {
             auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
             resource: String::new(),
             token_audiences: Vec::new(),
+            allow_issuer_subdomain_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),

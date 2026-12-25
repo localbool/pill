@@ -271,6 +271,8 @@ export interface InputsProps {
   onEnter?: () => void;
   /** The way's steps at the vendor, drawn before what they give. */
   guide?: () => JSX.Element;
+  /** The way's guide says its steps, drawn here or (its app made already) not: it, never an input, opens the app's page. */
+  guided?: boolean;
   /** The inputs drawn over `guide`, by name: the choices the pages it opens follow. */
   first?: readonly string[];
   ref: (h: InputsHandle) => void;
@@ -293,7 +295,7 @@ export function Inputs(props: InputsProps): JSX.Element {
   const secrets = () => (props.secrets === false ? [] : (props.way.secrets ?? []));
   const lone = createMemo(() => loneKey(fields(), secrets()));
   const steps = createMemo(() => stepsOf(fields(), secrets()));
-  const perms = createMemo(() => secrets().find((d) => d.permissions && Object.keys(d.permissions).length)?.permissions);
+  const perms = createMemo(() => [...secrets(), ...fields()].find((d) => d.permissions && Object.keys(d.permissions).length)?.permissions);
   const order: Checked[] = [];
   const handles = new Map<string, SealedSecretFieldHandle>();
   const touched = new Set<string>();
@@ -671,6 +673,8 @@ export function Inputs(props: InputsProps): JSX.Element {
         <For each={fields().filter(leads)}>{(d) => control(d)}</For>
         {props.guide?.()}
         <For each={plain()}>{(d) => control(d)}</For>
+        {/* A guided way's inputs have given their page up to the guide: its permissions stand under the fields. */}
+        {props.guided && !steps().length ? permsStep() : null}
         <Show when={steps().length}>
           <ol class={list().length === 1 ? "um-int-steps um-int-steps-1" : "um-int-steps"}>{list()}</ol>
         </Show>
