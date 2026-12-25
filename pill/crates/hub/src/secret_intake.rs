@@ -24,8 +24,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pill_proto::vault::{SecretIntake, SecretIntakeKept, SecretIntakeMode, SecretIntakeReply, SecretIntakeSpec, INTAKE_TOKEN_PREFIX, VAULT_UNLOCK_TRIES_MOST};
-use pill_proto::{Actor, Command, Envelope, Member, MemberRole};
+use pill_proto::vault::{SecretIntake, SecretIntakeKept, SecretIntakeMode, SecretIntakeReply, SecretIntakeSpec, INTAKE_TOKEN_PREFIX, SECRET_INTAKE_PICTURE_MOST, VAULT_UNLOCK_TRIES_MOST};
+use pill_proto::{Actor, Command, Envelope, Member, MemberRole, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -142,7 +142,7 @@ impl Intake {
             // Told to unlock in the app alone since it was sent, a link says
             // nothing of the ask it was for.
             SecretIntake::GetSpec { .. } if ticket.mode == SecretIntakeMode::VaultUnlock && self.way.channels_may_unlock().await.is_err() => SecretIntakeReply::refused(IN_THE_APP_ALONE),
-            SecretIntake::GetSpec { .. } => SecretIntakeReply { ok: true, spec: Some(self.spec(&ticket, &digest, expires_at)), kept: None, error: None },
+            SecretIntake::GetSpec { .. } => SecretIntakeReply { ok: true, spec: Some(self.spec(&ticket, &digest, expires_at).await), kept: None, error: None },
             SecretIntake::Submit { payload, deny, use_recovery_key, .. } if ticket.mode != SecretIntakeMode::Intake => {
                 let raw = Zeroizing::new(payload.as_str().unwrap_or_default().to_owned());
                 wipe(payload);
@@ -158,7 +158,7 @@ impl Intake {
                     // here either, as `GetSpec` does not.
                     Err(why) => {
                         let good = ticket.mode == SecretIntakeMode::VaultUnlock && self.way.keys.intake_spec(&digest, self.way.clock.now()).is_some() && self.way.channels_may_unlock().await.is_ok();
-                        let left = good.then(|| self.spec(&ticket, &digest, expires_at));
+                        let left = if good { Some(self.spec(&ticket, &digest, expires_at).await) } else { None };
                         SecretIntakeReply { ok: false, spec: left, kept: None, error: Some(why) }
                     }
                 }
@@ -177,8 +177,18 @@ impl Intake {
         }
     }
 
-    /// What a form is shown.
-    fn spec(&self, ticket: &Ticket, digest: &str, expires_at: pill_proto::Millis) -> SecretIntakeSpec {
+    /// What a form is shown: what is asked for, and the assistant it goes
+    /// to by the name and picture the workspace gives it. A picture not
+    /// kept here, or too large for one message of the line, is left out.
+    async fn spec(&self, ticket: &Ticket, digest: &str, expires_at: pill_proto::Millis) -> SecretIntakeSpec {
+        let workspace = self.way.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.ok().flatten();
+        let assistant_name = workspace.as_ref().map(Workspace::effective_assistant_name).filter(|name| !name.trim().is_empty());
+        let assistant_picture = workspace
+            .as_ref()
+            .and_then(|ws| ws.assistant_picture.as_deref())
+            .and_then(|at| self.way.pictures.get(at))
+            .filter(|picture| picture.bytes.len() <= SECRET_INTAKE_PICTURE_MOST)
+            .map(|picture| format!("data:{};base64,{}", picture.media_type, crate::pictures::base64_encode(&picture.bytes)));
         SecretIntakeSpec {
             title: ticket.title.clone(),
             what: ticket.what.clone(),
@@ -196,6 +206,8 @@ impl Intake {
             currency: ticket.currency.clone(),
             card_label: ticket.card_label.clone(),
             attempts_remaining: (ticket.mode == SecretIntakeMode::VaultUnlock).then(|| VAULT_UNLOCK_TRIES_MOST.saturating_sub(self.way.keys.intake_tries(digest))),
+            assistant_name,
+            assistant_picture,
         }
     }
 

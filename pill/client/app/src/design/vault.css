@@ -1,5 +1,5 @@
 /* vault.css (VC-3): the vault's typed secrets. Three surfaces under two prefixes, tokens only, no colour of its own,
-   no orange, no status dot, nothing animates but the form's skeleton:
+   no orange, no status dot, nothing animates but the form's skeleton, and its check as it is sent:
    - `.vf-` the typed fields (secret-form/TypedSecretFields.tsx), shared by the `pill.link/secret` page, a `secret`
      part in Inbox and a thread, and Settings' Add card and Add secret; and the `/secret` page around them.
    - `.vt-` Settings > Vault, a project's Cards, and the chips a card is shown by (a `spend` part's badge). */
@@ -68,6 +68,10 @@ textarea.vf-in.u-input {
   color: var(--u-text);
   font-weight: 600;
 }
+/* On the `/secret` card a field is the control's own tone: the brand steps off it to the card's. */
+.vf-card .vf-brand.u-chip {
+  background: var(--u-panel);
+}
 .vf-ok.u-ic {
   width: 16px;
   height: 16px;
@@ -124,8 +128,8 @@ textarea.vf-in.u-input {
     padding-inline-end: 52px;
   }
 }
-/* On a phone a pair of halves stays a pair (expiry and CVV fit), each its own column. */
-@media (max-width: 360px) {
+/* On a phone a pair of halves stays a pair (expiry and CVV fit), each its own column, down to 360 wide. */
+@media (max-width: 359px) {
   .vf-f.vf-half {
     grid-column: 1 / -1;
   }
@@ -136,7 +140,7 @@ textarea.vf-in.u-input {
   position: fixed;
   inset: 0;
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: 1fr auto;
   justify-items: center;
   gap: 24px;
   min-height: 100dvh;
@@ -148,61 +152,103 @@ textarea.vf-in.u-input {
   color: var(--u-text);
   font: var(--u-t-ui);
 }
+/* On a tall window the card stands where a card's form (the usual one, 824 with its foot) would be centred, whatever the
+   state is: the hub's band stays put as the form is sent, and a short card is not left against the top edge. The room
+   over it is a row of its own, the first to give way: a longer form takes it before the page scrolls. */
+.vf-page:not(.phn) {
+  grid-template-rows: minmax(0, max(0px, calc((100dvh - 872px) / 2))) 1fr auto;
+  padding-top: var(--u-safe-t, env(safe-area-inset-top, 0px));
+}
+.vf-page:not(.phn) > .vf-main {
+  grid-row: 2;
+}
+.vf-page:not(.phn) > .vf-foot {
+  grid-row: 3;
+}
 .vf-page.phn {
+  display: grid; /* over the boards' `.phn`, a flex column, where the app itself serves the form */
   gap: 16px;
   padding-inline: calc(env(safe-area-inset-left, 0px) + 16px) calc(env(safe-area-inset-right, 0px) + 16px);
   padding-top: calc(var(--u-safe-t, env(safe-area-inset-top, 0px)) + 16px);
 }
-.vf-top {
-  display: flex;
+/* The card's head: whom the secret goes to, in the page's largest words. A tone step across the card's top, so
+   everything the hub wrote under it (title, words, requester) reads as that hub's. A mark and the two lines beside it
+   are of one height; the chips stand under both, on the edge the card's own words keep. */
+.vf-band {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: min(100%, 480px);
-}
-/* The lockup: one drawing for each mode, at the form's own size, wherever the form is served (the app's board sheets
-   size `.wmk` for its shell; the standalone bundle loads none of them). */
-.vf-top .vf-wmk {
-  display: block;
-  flex: none;
-  margin: 0;
-  padding: 0;
-  line-height: 0;
-}
-.vf-top .vf-wmk svg {
-  display: block;
-  width: auto;
-  height: 28px;
-}
-.vf-top .vf-wmk svg:last-child,
-.vf-page[data-mode="paper"] .vf-top .vf-wmk svg:first-child {
-  display: none;
-}
-.vf-page[data-mode="paper"] .vf-top .vf-wmk svg:last-child {
-  display: block;
-}
-.vf-e2e.u-chip {
-  color: var(--u-text);
-}
-/* What the header says of where the secret goes: the hub it is sealed to (its short id), then the seal. Wraps under
-   the lockup on a narrow screen rather than crowding it. */
-.vf-top {
-  flex-wrap: wrap;
-  row-gap: 8px;
-}
-.vf-top-e {
-  display: inline-flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
+  gap: 12px 16px;
   min-width: 0;
+  padding: 20px 28px;
+  border-radius: var(--u-r-window) var(--u-r-window) 0 0;
+  /* Off the panel and off the page in both modes: Light's control tone is the page's own. Its chips take the page's. */
+  background: color-mix(in srgb, var(--u-text) 8%, var(--u-panel));
+  --u-step: var(--u-ground);
 }
-.vf-hub.u-chip {
+.vf-band + .vf-card {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+/* The assistant's picture, a circle it covers, as everywhere in the app (assistant-avatar.css). None set, nothing is
+   drawn: the words take its place. */
+.vf-band-av {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--u-step);
+}
+.vf-band-av > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* A mark's height with one line or two: the band keeps its own as `Send to` it turns to `Sent to` it. */
+.vf-band-b {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  min-width: 0;
+  min-height: 44px;
+}
+.vf-band-b:first-child {
+  grid-column: 1 / -1;
+}
+.vf-band-k {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.vf-band-t {
+  margin: 0;
+  font: var(--u-t-title);
+  font-size: 22px;
+  line-height: 28px;
+  overflow-wrap: anywhere;
+}
+.vf-band-c {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vf-self.u-chip {
   color: var(--u-text);
 }
-.vf-hub code {
-  font: var(--u-t-code);
-  font-size: 12px;
+.vf-hub {
+  white-space: nowrap;
+}
+.vf-hub > code {
+  font-family: var(--u-mono);
+  font-size: 0.94em;
+  line-height: 1; /* the code face stands taller than the words beside it: its line stays theirs */
+  font-variant-ligatures: none;
+}
+/* A phone's band: both chips on one line down to 360 wide. */
+.vf-page.phn .vf-band {
+  column-gap: 12px;
+  padding: 16px;
 }
 .vf-main {
   display: grid;
@@ -215,22 +261,32 @@ textarea.vf-in.u-input {
   gap: 20px;
   min-width: 0;
   padding: 28px;
-  border-radius: var(--u-r-panel);
+  border-radius: var(--u-r-window);
   background: var(--u-panel);
-  box-shadow: 0 1px 0 var(--u-rule) inset, 0 0 0 1px var(--u-rule);
   outline: 0;
 }
 .vf-page.phn .vf-card {
+  gap: 16px;
   padding: 20px 16px;
 }
+/* A card of facts alone (sent): the band over it is its title, so its rows run edge to edge, no rule at either end. */
+.vf-page .vf-card.vf-facts {
+  padding-block: 8px;
+}
+.vf-facts > .vf-kv {
+  border-top: 0;
+}
+.vf-facts > .vf-kv > .vf-r:last-child {
+  border-bottom: 0;
+}
+/* The hub's own title: a step under the hub's name in the band. */
 .vf-t {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 0;
   font: var(--u-t-title);
-  font-size: 22px;
-  line-height: 28px;
+  overflow-wrap: anywhere;
 }
 .vf-t.vf-fault > .u-ic {
   width: 20px;
@@ -238,7 +294,7 @@ textarea.vf-in.u-input {
   color: var(--u-fault);
 }
 .vf-what {
-  margin: -8px 0 0;
+  margin: -12px 0 0;
   color: var(--u-text-2);
   font: var(--u-t-read);
   overflow-wrap: anywhere;
@@ -252,24 +308,45 @@ textarea.vf-in.u-input {
 .vf-r {
   display: grid;
   grid-template-columns: 104px minmax(0, 1fr);
-  align-items: center;
+  /* A name in the code face, a chip and a word all stand on their label's line. */
+  align-content: center;
+  align-items: baseline;
   column-gap: 16px;
+  box-sizing: border-box;
   min-height: 40px;
+  padding-block: 8px;
   border-bottom: 1px solid var(--u-rule);
 }
 .vf-r > dt {
   color: var(--u-text-2);
   white-space: nowrap;
 }
+/* A chip's own line is its icon's, so it stands in the middle of the row's, and takes no more height than its words:
+   what stands before it stays where it is in a row without one. Alone, its label stands in the middle beside it. */
+.vf-r:has(> dd > .u-chip:first-child) {
+  align-items: center;
+}
+.vf-r > dd > .u-chip {
+  align-self: center;
+  margin-block: -2px;
+}
+.vf-page.phn .vf-r {
+  grid-template-columns: 92px minmax(0, 1fr);
+  column-gap: 12px;
+}
 .vf-r > dd {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
 }
 .vf-code {
   font: var(--u-t-code);
+  font-weight: 500;
+  font-variant-ligatures: none; /* a name or an address as it is written, letter for letter */
   overflow-wrap: anywhere;
 }
 .vf-num {
@@ -309,6 +386,18 @@ textarea.vf-in.u-input {
   width: 22px;
   height: 22px;
 }
+/* The check arrives where the picture was, once: the one thing that moves as the secret is sent. */
+@media (prefers-reduced-motion: no-preference) {
+  .vf-band > .vf-done-mk {
+    animation: vf-sent 240ms var(--u-ease);
+  }
+}
+@keyframes vf-sent {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
 .vf-skel {
   display: grid;
   gap: 12px;
@@ -336,16 +425,40 @@ textarea.vf-in.u-input {
 .vf-foot {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
+  align-items: center;
   gap: 8px;
   width: min(100%, 480px);
+  min-height: 24px; /* a chip's, with one or without: the mark never moves */
+}
+/* The lockup, quiet at the foot: whose page this is, never whose request. One drawing for each mode, at the form's own
+   size, wherever the form is served (the app's board sheets size `.wmk` for its shell; the standalone bundle loads
+   none of them). */
+.vf-foot .vf-wmk {
+  display: block;
+  flex: none;
+  margin: 0 auto 0 0;
+  padding: 0;
+  line-height: 0;
+}
+.vf-foot .vf-wmk svg {
+  display: block;
+  width: auto;
+  height: 20px;
+}
+.vf-foot .vf-wmk svg:last-child,
+.vf-page[data-mode="paper"] .vf-foot .vf-wmk svg:first-child {
+  display: none;
+}
+.vf-page[data-mode="paper"] .vf-foot .vf-wmk svg:last-child {
+  display: block;
 }
 @media (pointer: coarse) {
   .vf-acts > .u-btn {
     min-height: 44px;
   }
-  .vf-r {
-    min-height: 44px;
+  /* A code field's placeholder at the size of the others' beside it (unified.css): what is typed stays 16px. */
+  .vf-page .vf-in.mono::placeholder {
+    font: var(--u-t-code);
   }
 }
 

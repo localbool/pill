@@ -213,7 +213,7 @@ const MEASURE = `(() => {
   if (de.scrollWidth > vw + 1) out.push("sideways scroll: " + de.scrollWidth + " > " + vw);
   // What this wave draws: the form, a typed secret part, a card's badge, Settings > Vault and a project's Cards, and
   // the sheet it opens. The ask's page and thread around them are the lab's frame, measured by their own sheets.
-  const SCOPE = ".vf-card, .vf-top, .vf-foot, .um-secret-wrap, .vt-spend, .us-sec, .vt-pj, .u-sheet, .vt-root, .vt-col";
+  const SCOPE = ".vf-band, .vf-card, .vf-foot, .um-secret-wrap, .vt-spend, .us-sec, .vt-pj, .u-sheet, .vt-root, .vt-col";
   const scope = [...document.querySelectorAll(SCOPE)].filter((el) => el.getClientRects().length);
   if (!scope.length) out.push("nothing drawn");
   const phoneWide = vw <= 600;

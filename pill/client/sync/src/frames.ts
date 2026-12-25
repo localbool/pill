@@ -788,6 +788,10 @@ export interface SecretIntakeSpec {
   fields: Json[];
   scope?: string | null;
   expires_at: number;
+  /** The assistant's name, said as where the secret goes; left out by an older hub. */
+  assistant_name?: string | null;
+  /** The assistant's picture (`data:image/...;base64,...`), where one is set and at most 512 KiB. */
+  assistant_picture?: string | null;
 }
 /** Where a submitted secret was kept: its name, kind, label and safe metadata (never the value). */
 export interface SecretIntakeKept { name: string; kind: string; label?: string | null; meta?: Json }

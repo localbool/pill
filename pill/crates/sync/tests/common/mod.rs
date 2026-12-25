@@ -767,6 +767,8 @@ impl Devices for Tokens {
                         currency: None,
                         card_label: None,
                         attempts_remaining: None,
+                        assistant_name: None,
+                        assistant_picture: None,
                     }),
                     kept: None,
                     error: None,

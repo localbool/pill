@@ -55,6 +55,10 @@ pub const VAULT_UNLOCK_TTL_MS: Millis = 4 * 60 * 60 * 1000;
 pub const VAULT_SETTINGS_IDLE_MS: Millis = 15 * 60 * 1000;
 /// What a Settings unlock's token begins with.
 pub const VAULT_SETTINGS_TOKEN_PREFIX: &str = "vsu_";
+/// The assistant's picture on a form at most, in bytes: a larger one is left
+/// out, so its base64 (about 683 KiB) and the rest of the reply stay under
+/// the 1 MiB one message of a form's line may hold.
+pub const SECRET_INTAKE_PICTURE_MOST: usize = 512 * 1024;
 /// The most wrong passwords one unlock link takes before it is spent.
 pub const VAULT_UNLOCK_TRIES_MOST: u32 = 3;
 /// A `vault_unlock` part's `reason` at most, in characters.
@@ -682,6 +686,15 @@ pub struct SecretIntakeSpec {
     /// An unlock's: how many wrong passwords it still takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts_remaining: Option<u32>,
+    /// The workspace assistant's name (`Workspace::effective_assistant_name`),
+    /// said on the form as where the secret goes (`Send to {name}`). None
+    /// from a hub before it: the form names the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_name: Option<String>,
+    /// The assistant's picture, as `data:image/...;base64,...`, where one is
+    /// set and holds at most [`SECRET_INTAKE_PICTURE_MOST`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_picture: Option<String>,
 }
 
 /// What a form's submit kept: never the value.
@@ -2073,6 +2086,24 @@ mod tests {
         // A no carries nothing typed.
         let deny: SecretIntake = serde_json::from_value(serde_json::json!({ "op": "submit", "token": "sit_x", "deny": true })).unwrap();
         assert!(matches!(deny, SecretIntake::Submit { deny: true, use_recovery_key: false, payload: Value::Null, .. }));
+    }
+
+    /// A hub from before the assistant was named on a form says neither, and
+    /// is read and written as it was; a hub that names it says both.
+    #[test]
+    fn a_forms_assistant_is_silent_until_named() {
+        let old = serde_json::json!({ "title": "t", "what": "w", "requester": "r", "name": "n", "secret_kind": "card", "fields": [], "expires_at": 1 });
+        let spec: SecretIntakeSpec = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((&spec.assistant_name, &spec.assistant_picture), (&None, &None));
+        assert_eq!(serde_json::to_value(&spec).unwrap(), old);
+        let mut new = old;
+        new["assistant_name"] = "Atlas".into();
+        new["assistant_picture"] = "data:image/png;base64,iVBORw0KGgo=".into();
+        let spec: SecretIntakeSpec = serde_json::from_value(new.clone()).unwrap();
+        assert_eq!((spec.assistant_name.as_deref(), spec.assistant_picture.as_deref()), (Some("Atlas"), Some("data:image/png;base64,iVBORw0KGgo=")));
+        assert_eq!(serde_json::to_value(&spec).unwrap(), new);
+        // The largest picture leaves room for the rest under a line's 1 MiB.
+        assert!(SECRET_INTAKE_PICTURE_MOST.div_ceil(3) * 4 < 700 * 1024);
     }
 
     #[test]

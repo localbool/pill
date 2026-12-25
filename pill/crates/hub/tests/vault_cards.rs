@@ -305,6 +305,54 @@ async fn an_intake_link_takes_one_secret_once() {
     assert_eq!(on_disk(&h.data, PAN), Vec::<String>::new(), "the number is in plain on disk");
 }
 
+/// The form says whom the secret goes to: the assistant, by the name and
+/// picture the workspace gives it, read as the link is opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_form_names_the_assistant_and_shows_its_picture() {
+    use pill_hub::pictures::{base64_decode, base64_encode, Pictures};
+    use pill_proto::vault::SECRET_INTAKE_PICTURE_MOST;
+    let h = start_hub("vault-intake-assistant").await;
+    let mut member = h.client();
+    let link = h.send("secret.intake_link", json!({ "name": "AN_API_KEY", "secret_kind": "api_key" })).await.expect("a link");
+    let pill_proto::Output::SecretIntakeLink { url, .. } = link.output else { unreachable!() };
+    let token = token_of(&url);
+    let intake = h.intake();
+    let shown = || async {
+        let got = intake.answer(SecretIntake::GetSpec { token: token.clone(), hub_key: None }, None).await;
+        let spec = got.spec.unwrap_or_else(|| panic!("no spec: {:?}", got.error));
+        (spec.assistant_name, spec.assistant_picture)
+    };
+
+    // Named by the member or not, it has a name; no picture until one is set.
+    assert_eq!(shown().await, (Some(pill_proto::settings::DEFAULT_ASSISTANT_NAME.to_owned()), None));
+    member.done("workspace.name_assistant", json!({ "name": "Atlas" }));
+    assert_eq!(shown().await, (Some("Atlas".to_owned()), None));
+
+    // A picture as large as is sent, whole; one byte more is left out.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(SECRET_INTAKE_PICTURE_MOST, 7);
+    let set = |member: &mut Client, bytes: &[u8]| {
+        member.done("picture.upload", json!({ "data": base64_encode(bytes) }));
+        member.done("workspace.set_assistant_picture", json!({ "picture": Pictures::at_of(bytes) }));
+    };
+    set(&mut member, &png);
+    let (name, picture) = shown().await;
+    assert_eq!(name.as_deref(), Some("Atlas"));
+    let picture = picture.expect("a picture");
+    assert!(base64_decode(picture.strip_prefix("data:image/png;base64,").expect("a PNG")).unwrap() == png, "the picture's own bytes");
+    png.push(7);
+    set(&mut member, &png);
+    assert_eq!(shown().await, (Some("Atlas".to_owned()), None), "too large for the line");
+
+    // A small one again, of another type; then gone from the disk.
+    let gif = b"GIF89a a picture";
+    set(&mut member, gif);
+    assert_eq!(shown().await.1, Some(format!("data:image/gif;base64,{}", base64_encode(gif))));
+    std::fs::remove_file(h.data.join("pictures").join(&Pictures::at_of(gif)["sha256:".len()..])).unwrap();
+    assert_eq!(shown().await, (Some("Atlas".to_owned()), None), "not kept any more");
+    h.hub.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_intake_link_answers_its_asks_secret_part() {
     let h = start_hub("vault-intake-ask").await;

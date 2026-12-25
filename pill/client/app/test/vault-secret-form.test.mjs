@@ -17,6 +17,7 @@ const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\
 const L = await load("home/relayLink");
 const W = await load("asks/secretWords");
 const FW = await load("secret-form/words");
+const FA = await load("secret-form/assistant");
 
 const KEY = "A".repeat(42) + "Q";
 const HUB = "abcdefghijklmnopqrstuvwxyz234567";
@@ -71,9 +72,121 @@ test("a secret part's kind, label and fields", () => {
   assert.equal(W.secretQuestion(plain), "Add the secret github-token");
   assert.ok(!W.isTypedSecret(W.secretSpec({ name: "k", secret_kind: "api_key" })), "an API key stays one sealed field");
   assert.equal(W.secretSpec({ name: "x", secret_kind: "nonsense" }).kind, "generic");
-  assert.equal(FW.saveWord("card"), "Save card");
+  assert.equal(FW.saveWord("card"), "Save card", "in the app, the member's own hub saves it");
   assert.equal(FW.expiresWords(Date.now() + 14 * 60_000 + 5_000), "14 min left");
   assert.equal(FW.expiresWords(Date.now() - 1), "Expired");
+});
+
+test("the /secret page says where the secret goes: sent to the assistant its hub names, else to the hub, never saved by pill.dev", () => {
+  const words = { card: "card", password: "password", totp: "key", api_key: "API key", generic: "secret", custom: "secret" };
+  for (const [kind, what] of Object.entries(words)) {
+    assert.equal(FW.sendWord(kind, "Atlas"), `Send ${what} to Atlas`);
+    // An older hub names no assistant; a name too long for a button is in the band alone, and the hub is not said for it.
+    for (const none of [undefined, null, "", "  "]) assert.equal(FW.sendWord(kind, none), `Send ${what} to hub`);
+    assert.equal(FW.sendWord(kind, "A".repeat(29)), `Send ${what}`);
+    assert.equal(FW.sendWord(kind, "A".repeat(28)), `Send ${what} to ${"A".repeat(28)}`);
+  }
+  const form = code("secret-form/SecretForm.tsx");
+  assert.ok(!/\bsaveWord\b|Saved|Hub vault|Claims/.test(form), "nothing is said to be saved, or claimed");
+  assert.match(form, /sendWord\(kind, assistant\(\)\.name\)/);
+  // Named by the hub, the assistant is the band's title; else the hub is. Sent, it is the page's.
+  assert.match(form, /const to = \(\) => \(state\(\)\.at === "form" \|\| state\(\)\.at === "done" \? assistant\(\)\.name : null\);/);
+  assert.match(form, /<span class="vf-band-t">\{to\(\) \?\? <HubName \/>\}<\/span>/);
+  assert.match(form, /<h1 class="vf-band-t" id="vf-h">\s*Sent to \{to\(\) \?\? <HubName \/>\}\s*<\/h1>/, "sent: whom it went to is the page's title");
+  assert.match(form, /state\(\)\.at === "fault" \? "Request from" : "Send to"/);
+  // Under an assistant's name the hub is still named, by the id checked against its key.
+  assert.match(form, /<span class="u-chip vf-self">\s*<Show when=\{to\(\) && hub\(\)\?\.id\} fallback="Self-hosted">\s*<HubName \/>/);
+  assert.match(form, /<span class="vf-hub" title=\{hub\(\)\?\.id \|\| undefined\}>/);
+  // The assistant's picture, or no mark at all: no stand-in for one.
+  assert.match(form, /<Show when=\{to\(\) && assistant\(\)\.picture\}>\s*\{\(src\) => \(\s*<span class="vf-band-av" aria-hidden="true">/);
+  assert.ok(!/vf-band-mk/.test(form + code("design/vault.css")), "nothing stands where a picture would");
+  assert.equal(form.split("<img").length, 2);
+  // Said of the assistant from the hub's spec alone, through the checks in `secret-form/assistant`.
+  assert.ok(!/assistant_(name|picture)/.test(form.replace(/Pick<SecretIntakeSpec, "assistant_name" \| "assistant_picture">/, "")), "never read past its checks");
+  assert.match(form, /<form\s+class="vf-form"\s+novalidate\s+aria-describedby="vf-dest"/);
+  assert.match(form, /<div class="vf-band" id="vf-dest">/);
+  // It heads its own request, whichever form or state is under it: drawn once, by the page, before the card.
+  assert.match(form, /<main class="vf-main">\s*<Band \/>\s*\{body\(\)\}\s*<\/main>/);
+  assert.equal(form.split("<Band />").length, 2);
+  assert.match(form, /const Band = \(\) => \(\s*<Show when=\{hub\(\)\}>/, "in every state: nothing but a link not read yet is without it");
+  // Who asks is the hub's own word, marked as the hub's.
+  assert.match(form, /<Row k="Requested by">\s*<Show when=\{spec\.requester\}>\s*<span>\{spec\.requester\}<\/span>\s*<\/Show>\s*<span class="u-chip">\s*<Ic i="i-server" class="u-ic" \/>\s*Hub\s*<\/span>/);
+  // The hub named is the link's own, set only once its id is checked against its key.
+  assert.ok(form.indexOf("await verifiedSecretLink(") < form.indexOf("setHub({"), "checked before it is shown");
+  // Sealed end to end is said of a hub reached through a relay alone: a direct link has no tunnel (`relaySocket`).
+  assert.match(form, /<Show when=\{hub\(\)\?\.id\}>\s*<span class="u-chip">\s*<Ic i="i-shield" class="u-ic" \/>\s*End-to-end encrypted/);
+  assert.equal(form.split("End-to-end encrypted").length, 2);
+  // pill.dev's mark is the page's foot, never the request's head.
+  assert.ok(form.indexOf("innerHTML={LOCKUP}") > form.indexOf('<footer class="vf-foot">'));
+  assert.equal(form.split("LOCKUP}").length, 2);
+  // The page's title where the hub gives none.
+  assert.equal(FW.addWord("api_key"), "Add an API key");
+  for (const kind of Object.keys(words)) assert.match(FW.addWord(kind), /^Add an? /);
+});
+
+test("the assistant a hub names: a line of plain words, and a picture by its bytes alone", () => {
+  assert.equal(FA.assistantNameOf("  Atlas \n"), "Atlas");
+  assert.equal(FA.assistantNameOf("Zoë 👩‍🚀"), "Zoë 👩‍🚀");
+  assert.equal(FA.assistantNameOf("At\u202elas\u0000\nof  Lisbon"), "Atlas of Lisbon", "one line, that turns nothing around it");
+  for (const none of [undefined, null, 7, {}, "", "   ", "\u200b\u200d", "\u202e"]) assert.equal(FA.assistantNameOf(none), null);
+  assert.equal([...FA.assistantNameOf("é".repeat(500))].length, 80);
+
+  const url = (type, bytes) => `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
+  const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+  const good = { "image/png": PNG, "image/jpeg": [0xff, 0xd8, 0xff, 0xe0, 0, 16], "image/gif": Buffer.from("GIF89a and on"), "image/webp": Buffer.from("RIFF\x01\x02\x03\x04WEBPVP8 ", "latin1") };
+  for (const [type, bytes] of Object.entries(good)) {
+    assert.equal(FA.safeAssistantPicture(url(type, bytes)), url(type, bytes), type);
+    // Its bytes say what it is: said to be another kind, it is not drawn.
+    for (const other of Object.keys(good)) if (other !== type) assert.equal(FA.safeAssistantPicture(url(other, bytes)), null, `${type} said to be ${other}`);
+  }
+  assert.ok(FA.safeAssistantPicture(url("image/gif", Buffer.from("GIF87a and on"))));
+  for (const bad of [
+    undefined, null, 7, "", "https://example.com/me.png", "sha256:" + "ab".repeat(32), "blob:https://example.com/x", "javascript:alert(1)",
+    url("image/svg+xml", Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>")), url("image/png", Buffer.from("<svg onload='alert(1)'/>")), url("text/html", PNG),
+    `${url("image/png", PNG)}"onerror="x`, `${url("image/png", PNG)}\n`, ` ${url("image/png", PNG)}`, "data:image/png;base64,", "data:image/png;base64,iVBO", url("image/png", PNG).replace("data:", "DATA:"), url("image/webp", Buffer.from("RIFF\x01\x02\x03\x04WAVE", "latin1")),
+  ]) assert.equal(FA.safeAssistantPicture(bad), null, String(bad));
+  // As large as a hub sends (512 KiB), and no larger than the page takes.
+  assert.ok(FA.safeAssistantPicture(url("image/png", [...PNG, ...new Uint8Array(512 * 1024 - PNG.length)])));
+  assert.equal(FA.safeAssistantPicture(url("image/png", [...PNG, ...new Uint8Array(600 * 1024)])), null);
+  // An older hub says neither.
+  assert.deepEqual(FA.assistantOf({}), { name: null, picture: null });
+  assert.deepEqual(FA.assistantOf({ assistant_name: "Atlas", assistant_picture: null }), { name: "Atlas", picture: null });
+});
+
+test("an assistant's name hides nothing: what is not seen is taken out, and what shapes a word or an emoji stays", () => {
+  for (const [name, seen] of [
+    ["P\u200bill.dev", "Pill.dev"],
+    ["At\u00adlas", "Atlas"],
+    ["\ufeffAtlas", "Atlas"],
+    ["Atlas\u{E0041}\u{E0042}", "Atlas"],
+    ["At\u200dl\u200cas\u200d", "Atlas"],
+    ["At\ufe0fl\u034fas", "Atlas"],
+    ["At\u3164l\u115f\u1160as\uffa0\u2800", "Atlas"],
+    ["At\ud83dlas", "Atlas"],
+    ["Atlas \u200b of \u2060 Lisbon", "Atlas of Lisbon"],
+    ["\u2066Atlas\u2069\u2028of Lisbon", "Atlas of Lisbon"],
+  ]) assert.equal(FA.assistantNameOf(name), seen, JSON.stringify(name));
+  for (const none of ["\u3164", "\u2800\uffa0", "\u200d\u200c", "\u115f\u1160", "\u{E0041}", "\ufe0f", "\ufeff \u00ad", "\ud83d"]) assert.equal(FA.assistantNameOf(none), null, JSON.stringify(none));
+  // Emoji of several parts, a keycap, and names spelled with joiners (Persian, Sinhala).
+  for (const kept of ["Zoë 👩‍🚀", "👩🏽‍🚀", "👩‍❤️‍👩", "🏳️‍🌈 Atlas", "1️⃣ Atlas", "علی\u200cرضا", "ශ්\u200dරී"]) assert.equal(FA.assistantNameOf(kept), kept);
+  assert.equal(FA.assistantNameOf("👩\u200d\u200d🚀"), "👩🚀", "a joiner that joins nothing is not kept");
+  // Cut inside an emoji of several parts, it ends on no joiner.
+  assert.equal(FA.assistantNameOf(`${"a".repeat(77)}👩‍🚀 and on`), `${"a".repeat(77)}👩…`);
+
+  // However much a hub sends, a name's worth is read.
+  for (const huge of ["\u200b".repeat(15 << 20), "a".repeat(15 << 20), " a".repeat(8 << 20)]) {
+    const t0 = performance.now();
+    FA.assistantNameOf(huge);
+    const took = performance.now() - t0;
+    assert.ok(took < 250, `${took} ms`);
+  }
+});
+
+test("a picture's base64 is whole: no odd length, no padding out of place", () => {
+  const head = "data:image/png;base64,iVBORw0KGgoAAAAA";
+  for (const good of ["", "AAAA", "AAA=", "AA=="]) assert.equal(FA.safeAssistantPicture(head + good), head + good, good);
+  for (const bad of ["A", "A=", "A==", "AA=", "AAA==", "AAAA=", "AAAA==", "AAAAA", "AAAAA==", "AA==AA", "===="]) assert.equal(FA.safeAssistantPicture(head + bad), null, bad);
+  for (const bad of ["data:image/png;base64,iVBORw0KGgoAAAAAA", "data:image/png;base64,iVBORw0KGgoAAAAAA=="]) assert.equal(FA.safeAssistantPicture(bad), null, bad);
 });
 
 test("no value is kept: no storage, no console, no outbox, no value in a signal", () => {

@@ -4,12 +4,18 @@
 // fragment (`#k=&t=`), which `main.tsx` takes out of the address before this is drawn. A relay other than pill.link is
 // shown and confirmed before anything is dialled. The hub says what it asks for (`get_spec`); the member fills the
 // typed fields and sends them once (`submit`), end to end; the fields are emptied as the press is taken, and the page
-// says where it was kept, with the card's brand and last four alone.
+// says where it was sent, with the card's brand and last four alone.
+//
+// The band at its head says where the secret goes: to the assistant, by the name and picture its hub gives (`./assistant`;
+// no picture, no mark), or to the hub by its id where none is named (an older hub, or a hub not asked yet). Anyone can run
+// a hub, and the assistant's name, the title, words and requester are all its own, so what the page itself knows, the
+// hub's id (checked against its key), stands in the band in every state; its requester is marked as the hub's; the page
+// says "sent", never "saved", and pill.dev's own mark keeps to the foot.
 //
 // Nothing is kept on the device: no storage, no outbox, no log. A reload finds no link (it left the address), and says
 // so; the token is good once.
 
-import { For, Show, createSignal, onCleanup, onSettled } from "solid-js";
+import { Show, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { KIND_NAMES, buildPayload, cardLabel, cardMetaOf, expiryText, fieldSpecsOf, kindOf } from "@pill/sync/vault";
 import type { SecretKind, SecretPayload } from "@pill/sync/vault";
@@ -21,7 +27,9 @@ import { shortHub } from "../home/relayLink";
 import type { SecretLinkParts } from "../home/relayLink";
 import { TypedSecretFields } from "./TypedSecretFields";
 import type { TypedSecretHandle } from "./TypedSecretFields";
-import { expiresWords, saveWord } from "./words";
+import { assistantOf } from "./assistant";
+import type { FormAssistant } from "./assistant";
+import { addWord, expiresWords, sendWord } from "./words";
 
 /** How the form reaches the hub: the real line, or a stand-in (the lab). */
 export interface Intake {
@@ -31,10 +39,11 @@ export interface Intake {
 const LIVE: Intake = { spec: (l) => getSecretSpec(l), submit: (l, b) => submitSecret(l, b) };
 
 type State =
-  | { at: "confirm"; relay: string; hub: string }
+  | { at: "confirm"; relay: string }
   | { at: "loading" }
   | { at: "form"; spec: SecretIntakeSpec }
-  | { at: "done"; kept: SecretIntakeKept }
+  /** `to`: the assistant it went to, where the form starts as sent (the lab); else the form's own, kept from its spec. */
+  | { at: "done"; kept: SecretIntakeKept; to?: Pick<SecretIntakeSpec, "assistant_name" | "assistant_picture"> }
   | { at: "fault"; word: string; retry: boolean };
 
 /** The words a fault is said in: short, a title's. */
@@ -70,8 +79,11 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   const [err, setErr] = createSignal("");
   const [filled, setFilled] = createSignal(false);
   const [label, setLabel] = createSignal("");
-  // The hub the secret is sealed to, as the link names it (checked against its key first): always on the page.
-  const [hub, setHub] = createSignal(props.start ? "abcdefgh" : "");
+  // The hub the secret is sealed to, as the link names it (checked against its key first): at the head of every state.
+  // Null until the link is read; no id when the page was served by the hub itself.
+  const [hub, setHub] = createSignal<{ id: string } | null>(props.start ? { id: "abcdefghijklmnopqrstuvwxyz234567" } : null);
+  // The assistant its hub names, from the spec on: kept as the secret is sent, so what it went to is what it was sent to.
+  const [assistant, setAssistant] = createSignal<FormAssistant>(assistantOf(undefined));
   // The time, so "14 min left" moves on and turns to Expired; a minute is enough, every 30 s.
   const [now, setNow] = createSignal(Date.now());
   const tick = setInterval(() => setNow(Date.now()), 30_000);
@@ -91,6 +103,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       const spec = await intake.spec(link);
       if (gone) return;
       setLabel(spec.label ?? "");
+      setAssistant(assistantOf(spec));
       setState({ at: "form", spec });
     } catch (e) {
       if (!gone) setState({ at: "fault", ...faultWord(e) });
@@ -101,6 +114,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
     if (props.start) {
       const s = props.start;
       if (s.at === "form") setLabel(s.spec.label ?? "");
+      setAssistant(assistantOf(s.at === "form" ? s.spec : s.at === "done" ? s.to : undefined));
       setState(s);
       return;
     }
@@ -118,10 +132,10 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
         return;
       }
       if (gone) return;
-      if (link.mode === "relay") setHub(shortHub(link.hubId));
+      setHub({ id: link.mode === "relay" ? link.hubId : "" });
       const ask = secretRelayToConfirm(link);
       if (ask) {
-        setState({ at: "confirm", ...ask });
+        setState({ at: "confirm", relay: ask.relay });
         return;
       }
       void load();
@@ -172,7 +186,75 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
     </div>
   );
 
-  const Head = (p: { title: string }) => <h1 class="vf-t">{p.title}</h1>;
+  /** The hub by name: `Hub abcdefgh`, its whole id on hover. */
+  const HubName = () => (
+    <span class="vf-hub" title={hub()?.id || undefined}>
+      Hub<Show when={hub()?.id}>{(id) => <> <code>{shortHub(id())}</code></>}</Show>
+    </span>
+  );
+
+  /** The assistant by name, where the secret goes to it or went: a link that is no good, or not asked yet, is a hub's. */
+  const to = () => (state().at === "form" || state().at === "done" ? assistant().name : null);
+
+  /**
+   * The card's head: where the secret goes, and the hub it is sealed to. The page's own, over whatever card stands under
+   * it, so no state or form can leave the hub out: its id is the band's title where no assistant is named, else a chip
+   * under the name. As the secret is sent it stays where it is, to the pixel: the picture's place turns to a check, and
+   * its two lines to the page's title, `Sent to` it.
+   */
+  const Band = () => (
+    <Show when={hub()}>
+      <div class="vf-band" id="vf-dest">
+        <Show
+          when={state().at === "done"}
+          fallback={
+            // The assistant's picture where it has one, else nothing at all: the words stand at the band's edge.
+            <Show when={to() && assistant().picture}>
+              {(src) => (
+                <span class="vf-band-av" aria-hidden="true">
+                  <img src={src()} alt="" width="44" height="44" decoding="async" draggable="false" onError={() => setAssistant((a) => ({ ...a, picture: null }))} />
+                </span>
+              )}
+            </Show>
+          }
+        >
+          <span class="vf-done-mk" aria-hidden="true">
+            <Ic i="i-check" class="u-ic" />
+          </span>
+        </Show>
+        <div class="vf-band-b">
+          <Show
+            when={state().at === "done"}
+            fallback={
+              <>
+                {/* A link that is no good sends nothing: whose it was is all there is to say. */}
+                <span class="vf-band-k">{state().at === "fault" ? "Request from" : "Send to"}</span>
+                <span class="vf-band-t">{to() ?? <HubName />}</span>
+              </>
+            }
+          >
+            <h1 class="vf-band-t" id="vf-h">
+              Sent to {to() ?? <HubName />}
+            </h1>
+          </Show>
+        </div>
+        <span class="vf-band-c">
+          <span class="u-chip vf-self">
+            <Show when={to() && hub()?.id} fallback="Self-hosted">
+              <HubName />
+            </Show>
+          </span>
+          {/* Through a relay alone: a hub that served the page itself is dialled straight, with no tunnel to it. */}
+          <Show when={hub()?.id}>
+            <span class="u-chip">
+              <Ic i="i-shield" class="u-ic" />
+              End-to-end encrypted
+            </span>
+          </Show>
+        </span>
+      </div>
+    </Show>
+  );
 
   const body = (): JSX.Element => {
     const s = state();
@@ -186,11 +268,6 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
             <dl class="vf-kv">
               <Row k="Relay">
                 <code class="vf-code">{s.relay}</code>
-              </Row>
-              <Row k="Hub">
-                <code class="vf-code" title={s.hub}>
-                  {shortHub(s.hub)}
-                </code>
               </Row>
             </dl>
             <div class="vf-acts">
@@ -233,30 +310,25 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       case "done": {
         const card = s.kept.kind === "card" ? cardMetaOf(s.kept.meta) : null;
         return (
-          <section class="vf-card u-on-panel" data-state="done" aria-labelledby="vf-h" tabindex="-1" ref={(el) => requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }))}>
-            <div class="vf-done-mk" aria-hidden="true">
-              <Ic i="i-check" class="u-ic" />
-            </div>
-            <h1 class="vf-t" id="vf-h">
-              Saved to vault
-            </h1>
+          <section class="vf-card vf-facts u-on-panel" data-state="done" aria-labelledby="vf-h" tabindex="-1" ref={(el) => requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }))}>
             <dl class="vf-kv">
               <Row k="Name">
                 <code class="vf-code">{s.kept.name}</code>
               </Row>
-              <Row k="Kind">
-                <span class="u-chip">{KIND_NAMES[kindOf(s.kept.kind)]}</span>
-              </Row>
-              <Show when={card}>
+              {/* A card's row says its kind already. */}
+              <Show
+                when={card}
+                fallback={
+                  <Row k="Kind">
+                    <span class="u-chip">{KIND_NAMES[kindOf(s.kept.kind)]}</span>
+                  </Row>
+                }
+              >
                 {(c) => (
                   <>
-                    <Row k="Card">
-                      <span class="vf-num">{cardLabel(c())}</span>
-                    </Row>
+                    <Row k="Card">{cardLabel(c())}</Row>
                     <Show when={expiryText(c())}>
-                      <Row k="Expires">
-                        <span class="vf-num">{expiryText(c())}</span>
-                      </Row>
+                      <Row k="Expires">{expiryText(c())}</Row>
                     </Show>
                   </>
                 )}
@@ -264,12 +336,6 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
               <Show when={s.kept.label}>
                 <Row k="Label">{s.kept.label}</Row>
               </Show>
-              <Row k="Stored">
-                <span class="u-chip">
-                  <Ic i="i-lock" class="u-ic" />
-                  Hub vault
-                </span>
-              </Row>
             </dl>
           </section>
         );
@@ -279,29 +345,37 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
         const kind = kindOf(spec.secret_kind);
         return (
           <section class="vf-card u-on-panel" data-state="form" aria-labelledby="vf-h">
-            <Head title={spec.title || `Add ${KIND_NAMES[kind].toLowerCase()}`} />
+            <h1 class="vf-t" id="vf-h">
+              {spec.title || addWord(kind)}
+            </h1>
             <Show when={spec.what}>
               <p class="vf-what">{spec.what}</p>
             </Show>
             <dl class="vf-kv">
-              <Show when={spec.requester}>
-                <Row k="Asked by">{spec.requester}</Row>
-              </Show>
-              <Row k="Saved as">
+              {/* Its own word for who asks: marked as the hub's, whoever it says it is. */}
+              <Row k="Requested by">
+                <Show when={spec.requester}>
+                  <span>{spec.requester}</span>
+                </Show>
+                <span class="u-chip">
+                  <Ic i="i-server" class="u-ic" />
+                  Hub
+                </span>
+              </Row>
+              <Row k="Name">
                 <code class="vf-code">{spec.name}</code>
               </Row>
-              <Row k="Kind">
-                <span class="u-chip">{KIND_NAMES[kind]}</span>
-              </Row>
-              <Show when={spec.expires_at}>
-                <Row k="Link">
+              <Row k="Link">
+                <Show when={spec.expires_at}>
                   <span class="vf-num">{expiresWords(spec.expires_at, now())}</span>
-                </Row>
-              </Show>
+                </Show>
+                <span class="u-chip">Single use</span>
+              </Row>
             </dl>
             <form
               class="vf-form"
               novalidate
+              aria-describedby="vf-dest"
               autocomplete={kind === "card" ? "on" : "off"}
               onSubmit={(e) => {
                 e.preventDefault();
@@ -325,7 +399,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
               <div class="vf-acts vf-send">
                 <button type="submit" class="u-btn pri wide" aria-disabled={busy() || !filled() ? "true" : undefined} aria-busy={busy() ? "true" : undefined}>
                   <Ic i="i-lock" class="u-ic" />
-                  <span>{busy() ? "Sending" : saveWord(kind)}</span>
+                  <span>{busy() ? "Sending" : sendWord(kind, assistant().name)}</span>
                 </button>
               </div>
             </form>
@@ -337,24 +411,16 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
 
   return (
     <div class={{ "vf-page": true, pd: true, phn: props.phone }} data-mode={props.mode}>
-      <header class="vf-top">
-        <span class="wmk vf-wmk" role="img" aria-label="pill.dev" innerHTML={LOCKUP} />
-        <span class="vf-top-e">
-          <Show when={hub()}>
-            <span class="u-chip vf-hub" title="Hub">
-              <Ic i="i-server" class="u-ic" />
-              <code>{hub()}</code>
-            </span>
-          </Show>
-          <span class="u-chip vf-e2e">
-            <Ic i="i-shield" class="u-ic" />
-            End-to-end encrypted
-          </span>
-        </span>
-      </header>
-      <main class="vf-main">{body()}</main>
+      <main class="vf-main">
+        <Band />
+        {body()}
+      </main>
       <footer class="vf-foot">
-        <For each={["Single use", "Not kept by this page"]}>{(w) => <span class="u-chip">{w}</span>}</For>
+        <span class="wmk vf-wmk" role="img" aria-label="pill.dev" innerHTML={LOCKUP} />
+        {/* Said where something is typed, or was: a page that asks for nothing has nothing to keep. */}
+        <Show when={state().at === "form" || state().at === "done"}>
+          <span class="u-chip">Not kept by this page</span>
+        </Show>
       </footer>
     </div>
   );

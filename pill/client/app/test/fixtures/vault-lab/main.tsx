@@ -504,7 +504,7 @@ function FormSurface() {
     state === "done"
       ? { at: "done", kept: { name: "TRAVEL_CARD", kind: "card", label: "Travel card", meta: { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2028, cardholder: "Alex Member" } } }
       : state === "confirm"
-        ? { at: "confirm", relay: "https://relay.example.org", hub: "abcdefghijklmnopqrstuvwxyz234567" }
+        ? { at: "confirm", relay: "https://relay.example.org" }
         : state === "fault"
           ? { at: "fault", word: "Link expired", retry: false }
           : state === "loading"
