@@ -741,28 +741,56 @@ fn lexical(path: &Path) -> Option<PathBuf> {
 /// and all, and the rest as written. A link to nowhere on the way is
 /// refused: what was made through it would land wherever it leads.
 fn really(path: &Path) -> Result<PathBuf, String> {
-    // Looks again at a name that came between the two looks below.
+    really_by(path, cfg!(windows), |at| std::fs::canonicalize(at))
+}
+
+/// Whether `real` is where NTFS says a file is that was replaced or deleted
+/// while it was open to be looked at: an entry of `$Extend\$Deleted`, a
+/// folder of NTFS's own at the top of each volume. It is no longer what its
+/// name leads to.
+///
+/// Matched at any depth, not at a drive's top alone: a volume mounted in a
+/// folder has its top there. So what really is in a folder of these two
+/// names is taken for gone too: refused, never written elsewhere.
+fn gone_meanwhile(real: &Path) -> bool {
+    let parts: Vec<&OsStr> = real.components().map(|part| part.as_os_str()).collect();
+    parts.windows(3).any(|at| at[0].eq_ignore_ascii_case("$Extend") && at[1].eq_ignore_ascii_case("$Deleted"))
+}
+
+/// [`really`], each name resolved by `resolve` ([`std::fs::canonicalize`]),
+/// whose answer may be [`gone_meanwhile`] on `windows` alone.
+fn really_by(path: &Path, windows: bool, mut resolve: impl FnMut(&Path) -> std::io::Result<PathBuf>) -> Result<PathBuf, String> {
+    // Looks again at a name that came between the two looks below, or whose
+    // file another write replaced during the first.
     const LOOKS: usize = 8;
     let mut missing = Vec::new();
     let mut at = path.to_path_buf();
     let mut looks = 0;
     loop {
-        match std::fs::canonicalize(&at) {
+        match resolve(&at) {
+            Ok(real) if windows && gone_meanwhile(&real) => {
+                if looks == LOOKS {
+                    return Err(format!("{} was replaced each time it was looked at", at.display()));
+                }
+                looks += 1;
+            }
             Ok(mut real) => {
                 for part in missing.iter().rev() {
                     real.push(part);
                 }
                 return Ok(real);
             }
-            Err(_) if at.symlink_metadata().is_ok() => {
+            Err(err) if at.symlink_metadata().is_ok() => {
                 // Not a link: something was put there (another write's
                 // file moved into place, say) after canonicalize missed it.
                 let link = at.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink());
-                if !link && looks < LOOKS {
-                    looks += 1;
-                    continue;
+                if link {
+                    return Err(format!("{} is a link that leads nowhere", at.display()));
                 }
-                return Err(format!("{} is a link that leads nowhere", at.display()));
+                if looks == LOOKS {
+                    return Err(format!("{} could not be looked at: {err}", at.display()));
+                }
+                looks += 1;
             }
             Err(_) => match (at.file_name().map(ToOwned::to_owned), at.parent().map(Path::to_path_buf)) {
                 (Some(name), Some(parent)) => {
@@ -6491,6 +6519,122 @@ mod tests {
         assert_eq!(refused, None, "a file moved in between taken for a link to nowhere");
         std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("dangling.json")).unwrap();
         assert!(really(&dir.join("dangling.json")).unwrap_err().contains("leads nowhere"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where NTFS says a file is that another write replaced while it was
+    /// looked at (`$Extend\$Deleted`) is never taken for where its name
+    /// leads: the same name is looked at again, and refused if it never
+    /// settles.
+    #[test]
+    fn a_file_replaced_while_it_is_looked_at_is_looked_at_again() {
+        let dir = scratch("replaced");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "x").unwrap();
+        let real = std::fs::canonicalize(&path).unwrap();
+        let gone = real.ancestors().last().unwrap().join("$Extend").join("$Deleted").join("000900000012F9A3133B5270");
+        let missed = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        // What is found, and each name looked at: `answer` gives the look's
+        // (from 1), or None for the file system's own.
+        let look = |path: &Path, windows: bool, answer: &dyn Fn(usize) -> Option<std::io::Result<PathBuf>>| {
+            let mut names = Vec::new();
+            let found = really_by(path, windows, |at| {
+                names.push(at.to_path_buf());
+                answer(names.len()).unwrap_or_else(|| std::fs::canonicalize(at))
+            });
+            (found, names)
+        };
+        // Replaced during the first two looks, and during all but the last.
+        for replaced in [2, 8] {
+            let (found, names) = look(&path, true, &|n| (n <= replaced).then(|| Ok(gone.clone())));
+            assert_eq!((found, names), (Ok(real.clone()), vec![path.clone(); replaced + 1]));
+        }
+        // Deleted during the first, and not put back: where it would be.
+        let deleted = dir.join("deleted.json");
+        let (found, names) = look(&deleted, true, &|n| (n == 1).then(|| Ok(gone.clone())));
+        assert_eq!((found, names), (Ok(real.with_file_name("deleted.json")), vec![deleted.clone(), deleted, dir.clone()]));
+        // Never settled: refused, not looked at for ever.
+        let (found, names) = look(&path, true, &|_| Some(Ok(gone.clone())));
+        assert!(found.unwrap_err().contains("replaced each time"));
+        assert_eq!(names, vec![path.clone(); 9]);
+        // One limit for both ways a name can change under a look, and a file
+        // is never called a link.
+        for (odd, said) in [(true, "replaced each time"), (false, "could not be looked at")] {
+            let (found, names) = look(&path, true, &|n| Some(if (n % 2 == 1) == odd { Ok(gone.clone()) } else { missed() }));
+            let refused = found.unwrap_err();
+            assert!(refused.contains(said) && !refused.contains("link"), "{refused}");
+            assert_eq!(names, vec![path.clone(); 9]);
+        }
+        // Put back as a link out of the folder: where that leads, which
+        // `write_whole` and `Paths::inside` then refuse.
+        #[cfg(unix)]
+        {
+            let (data, outside) = (dir.join("data"), dir.join("outside.json"));
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::write(&outside, "theirs").unwrap();
+            let link = data.join("settings.json");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let (found, names) = look(&link, true, &|n| (n == 1).then(|| Ok(gone.clone())));
+            assert_eq!((found, names), (Ok(real.with_file_name("outside.json")), vec![link.clone(); 2]));
+            assert!(write_whole(&data, &link, "ours").is_err());
+            assert_eq!(std::fs::read_to_string(&outside).unwrap(), "theirs");
+        }
+        // Elsewhere than on Windows it is a folder like any other.
+        assert_eq!(look(&path, false, &|_| Some(Ok(gone.clone()))), (Ok(gone.clone()), vec![path.clone()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An entry of `$Extend\$Deleted` is one gone, in any letters, on a
+    /// drive or a volume mounted in a folder; the folder itself, and names
+    /// merely like it, are not.
+    #[test]
+    fn what_ntfs_says_of_a_file_replaced_is_known() {
+        let top = Path::new("/");
+        for gone in ["$Extend/$Deleted/0009", "$EXTEND/$deleted/0009", "mnt/volume/$Extend/$Deleted/0009"] {
+            assert!(gone_meanwhile(&top.join(gone)), "{gone}");
+        }
+        for not in ["$Extend/$Deleted", "$Extend/x/$Deleted/0009", "$Deleted/$Extend/0009", "$Deleted/0009", "a$Extend/$Deleted/0009", "$Extend/$Deleted.x/0009", "settings.json"] {
+            assert!(!gone_meanwhile(&top.join(not)), "{not}");
+        }
+        #[cfg(windows)]
+        for volume in [r"\\?\C:", r"C:", r"\\?\Volume{0a1b2c3d-0000-0000-0000-100000000000}", r"\\?\UNC\server\share", r"\\?\C:\mounted"] {
+            assert!(gone_meanwhile(Path::new(&format!(r"{volume}\$Extend\$Deleted\000900000012F9A3133B5270"))), "{volume}");
+            assert!(!gone_meanwhile(Path::new(&format!(r"{volume}\$Extend\$Deleted"))), "{volume}");
+        }
+    }
+
+    /// The same with the real file system: a file replaced over and over is
+    /// always where it is, never where a replaced one went. NTFS alone ever
+    /// says the latter.
+    #[test]
+    fn a_file_replaced_over_and_over_is_always_where_it_is() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let dir = scratch("over-and-over");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "x").unwrap();
+        let real = std::fs::canonicalize(&path).unwrap();
+        let (stop, replaced) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let other = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    // One that cannot be moved just now is the next one's.
+                    if write_beside(&beside(&path), &path, "x").is_ok() {
+                        replaced.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+            let began = Instant::now();
+            // For half a second, or longer until it was replaced at all.
+            let on = || began.elapsed() < Duration::from_millis(if replaced.load(Ordering::Relaxed) == 0 { 10_000 } else { 500 });
+            let mut other = None;
+            while other.is_none() && on() {
+                other = Some(really(&path)).filter(|found| found.as_ref() != Ok(&real));
+            }
+            stop.store(true, Ordering::Relaxed);
+            other
+        });
+        assert_eq!(other, None, "looked at while it was replaced");
+        assert_ne!(replaced.into_inner(), 0, "never replaced: nothing was tested");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
