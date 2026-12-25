@@ -1121,12 +1121,9 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), HarnessError> {
             .enclosed_name()
             .ok_or_else(|| HarnessError::Install("the archive has an unsafe path".into()))?;
         let output = enclosed(dest, &name)?;
-        if let Some(mode) = entry.unix_mode()
-            && !matches!(mode & 0o170000, 0 | 0o040000 | 0o100000)
-        {
-            return Err(HarnessError::Install(format!("the archive has a link or special file ({})", name.display())));
-        }
-        if entry.is_dir() {
+        let is_dir = crate::archive_install::zip_entry_is_dir(&entry)
+            .map_err(|what| HarnessError::Install(format!("the archive has {what} ({})", name.display())))?;
+        if is_dir {
             std::fs::create_dir_all(&output)?;
             continue;
         }
@@ -1396,6 +1393,35 @@ mod tests {
         assert_eq!(relative_cmd("./goose-package\\goose.exe"), Some(PathBuf::from("goose-package/goose.exe")));
         assert_eq!(relative_cmd("../sh"), None);
         assert_eq!(relative_cmd("C:/x"), None);
+    }
+
+    /// Links, special files and folders that hold bytes are refused whatever
+    /// made the zip says it runs on, and nothing of them is written.
+    #[test]
+    fn a_zips_entry_is_a_plain_file_or_an_empty_folder() {
+        use crate::archive_install::odd_zips;
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, dest) = (dir.path().join("odd.zip"), dir.path().join("into"));
+        for made_by in odd_zips::MADE_BY {
+            for (what, ending, attributes, body, says) in odd_zips::REFUSED {
+                std::fs::write(&archive, odd_zips::zip_of(&format!("odd{ending}"), made_by, attributes, body)).unwrap();
+                let error = extract_zip(&archive, &dest).expect_err(what).to_string();
+                assert!(error.contains(says), "{what}, made by {made_by}: {error}");
+                assert!(!dest.exists(), "{what}, made by {made_by}: something was written");
+            }
+            for attributes in odd_zips::FILES {
+                std::fs::write(&archive, odd_zips::zip_of("agent", made_by, attributes, b"run")).unwrap();
+                extract_zip(&archive, &dest).unwrap();
+                assert_eq!(std::fs::read(dest.join("agent")).unwrap(), b"run", "{attributes:#x}, made by {made_by}");
+                std::fs::remove_dir_all(&dest).unwrap();
+            }
+            for (ending, attributes) in odd_zips::FOLDERS {
+                std::fs::write(&archive, odd_zips::zip_of(&format!("lib{ending}"), made_by, attributes, b"")).unwrap();
+                extract_zip(&archive, &dest).unwrap();
+                assert!(dest.join("lib").is_dir(), "{attributes:#x}, made by {made_by}");
+                std::fs::remove_dir_all(&dest).unwrap();
+            }
+        }
     }
 
     #[tokio::test]

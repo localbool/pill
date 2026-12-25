@@ -16,6 +16,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use sha2::{Digest, Sha512};
 use tokio::io::AsyncWriteExt;
+use zip::HasZipMetadata as _;
 
 use crate::HarnessError;
 use crate::adapter_install::{OK_MARKER, adapters_root, install_lock};
@@ -483,19 +484,51 @@ fn archive_entry_path(
     dest: &Path,
     enclosed_name: Option<&Path>,
     unix_mode: Option<u32>,
+    external_attributes: u32,
 ) -> Result<PathBuf, HarnessError> {
     let name = enclosed_name
         .ok_or_else(|| HarnessError::Install("archive contains an unsafe entry path".into()))?;
-    if let Some(mode) = unix_mode {
-        let kind = mode & 0o170000;
-        if !matches!(kind, 0 | 0o040000 | 0o100000) {
-            return Err(HarnessError::Install(format!(
-                "archive entry {} is a link or special file",
-                name.display()
-            )));
-        }
+    if !zip_types(unix_mode, external_attributes)
+        .iter()
+        .all(|kind| matches!(kind, 0 | 0o040000 | 0o100000))
+    {
+        return Err(HarnessError::Install(format!(
+            "archive entry {} is a link or special file",
+            name.display()
+        )));
     }
     Ok(dest.join(name))
+}
+
+/// a zip entry's unix file type, read twice: from the mode the zip reader
+/// gives, and from the upper half of the external attributes itself, which
+/// some versions of the reader leave out of an entry that says MS-DOS made it.
+fn zip_types(unix_mode: Option<u32>, external_attributes: u32) -> [u32; 2] {
+    [unix_mode.unwrap_or(0), external_attributes >> 16].map(|mode| mode & 0o170000)
+}
+
+/// whether a zip entry is a folder, else a plain file; what it is instead,
+/// where it is neither. whatever its name, its unix file type or its MS-DOS
+/// folder attribute calls a folder is one, and holds no bytes.
+pub(crate) fn zip_entry_is_dir<R: std::io::Read + ?Sized>(
+    entry: &zip::read::ZipFile<'_, R>,
+) -> Result<bool, &'static str> {
+    let external_attributes = entry.get_metadata().external_attributes;
+    let types = zip_types(entry.unix_mode(), external_attributes);
+    if !types
+        .iter()
+        .all(|kind| matches!(kind, 0 | 0o040000 | 0o100000))
+    {
+        return Err("a link or special file");
+    }
+    let dir = entry.is_dir() || external_attributes & 0x10 != 0 || types.contains(&0o040000);
+    if dir && entry.size() != 0 {
+        return Err("a folder that holds bytes");
+    }
+    if !dir && !entry.is_file() {
+        return Err("not a plain file");
+    }
+    Ok(dir)
 }
 
 fn extract_zip_blocking(archive_path: &Path, dest: &Path) -> Result<(), HarnessError> {
@@ -523,13 +556,21 @@ fn extract_zip_blocking(archive_path: &Path, dest: &Path) -> Result<(), HarnessE
             )));
         }
         let enclosed_name = entry.enclosed_name();
-        let output = archive_entry_path(dest, enclosed_name.as_deref(), entry.unix_mode())?;
+        let output = archive_entry_path(
+            dest,
+            enclosed_name.as_deref(),
+            entry.unix_mode(),
+            entry.get_metadata().external_attributes,
+        )?;
         if output == archive_path {
             return Err(HarnessError::Install(
                 "archive attempts to overwrite its download file".into(),
             ));
         }
-        if entry.is_dir() {
+        let is_dir = zip_entry_is_dir(&entry).map_err(|what| {
+            HarnessError::Install(format!("archive entry {} is {what}", entry.name()))
+        })?;
+        if is_dir {
             std::fs::create_dir_all(&output)?;
             continue;
         }
@@ -569,6 +610,146 @@ fn mark_executables(dir: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn mark_executables(_dir: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+/// zips of one entry whose headers say what no zip writer would.
+#[cfg(test)]
+pub(crate) mod odd_zips {
+    use std::io::Write as _;
+
+    /// what made an entry, as its central record says: MS-DOS, Unix, NTFS.
+    pub(crate) const MADE_BY: [u8; 3] = [0, 3, 10];
+
+    /// entries never unpacked: what each is, what its name ends in, its
+    /// external attributes, its bytes, and what the refusal says.
+    pub(crate) const REFUSED: [(&str, &str, u32, &[u8], &str); 15] = [
+        (
+            "a link",
+            "",
+            0o120_777 << 16,
+            b"target",
+            "link or special file",
+        ),
+        ("a FIFO", "", 0o010_644 << 16, b"", "link or special file"),
+        (
+            "a character device",
+            "",
+            0o020_644 << 16,
+            b"",
+            "link or special file",
+        ),
+        (
+            "a block device",
+            "",
+            0o060_644 << 16,
+            b"",
+            "link or special file",
+        ),
+        ("a socket", "", 0o140_755 << 16, b"", "link or special file"),
+        (
+            "an unknown type",
+            "",
+            0o150_644 << 16,
+            b"",
+            "link or special file",
+        ),
+        (
+            "a FIFO marked as a folder",
+            "",
+            (0o010_644 << 16) | 0x10,
+            b"",
+            "link or special file",
+        ),
+        (
+            "a FIFO named like a folder",
+            "/",
+            0o010_644 << 16,
+            b"",
+            "link or special file",
+        ),
+        (
+            "a link marked as a folder",
+            "",
+            (0o120_777 << 16) | 0x10,
+            b"target",
+            "link or special file",
+        ),
+        (
+            "a link named like a folder",
+            "/",
+            0o120_777 << 16,
+            b"target",
+            "link or special file",
+        ),
+        (
+            "a folder by its type, with bytes",
+            "",
+            0o040_755 << 16,
+            b"bytes",
+            "folder that holds bytes",
+        ),
+        (
+            "a folder by its attribute, with bytes",
+            "",
+            0x10,
+            b"bytes",
+            "folder that holds bytes",
+        ),
+        (
+            "a file marked as a folder, with bytes",
+            "",
+            (0o100_644 << 16) | 0x10,
+            b"bytes",
+            "folder that holds bytes",
+        ),
+        (
+            "a file named like a folder, with bytes",
+            "/",
+            0o100_644 << 16,
+            b"bytes",
+            "folder that holds bytes",
+        ),
+        (
+            "no type, named like a folder, with bytes",
+            "/",
+            0,
+            b"bytes",
+            "folder that holds bytes",
+        ),
+    ];
+
+    /// plain files, by their external attributes.
+    pub(crate) const FILES: [u32; 4] = [0o100_644 << 16, 0o644 << 16, 0x20, 0];
+
+    /// empty folders: what the name ends in, and the external attributes.
+    pub(crate) const FOLDERS: [(&str, u32); 5] = [
+        ("/", (0o040_755 << 16) | 0x10),
+        ("/", 0),
+        ("", 0o040_755 << 16),
+        ("", 0x10),
+        ("", (0o100_644 << 16) | 0x10),
+    ];
+
+    /// a zip of `name` alone, made by `made_by` with these external
+    /// attributes.
+    pub(crate) fn zip_of(name: &str, made_by: u8, attributes: u32, body: &[u8]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(
+            name,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        zip.write_all(body).unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+        let central = bytes
+            .windows(4)
+            .rposition(|at| at == b"PK\x01\x02")
+            .unwrap();
+        bytes[central + 5] = made_by;
+        bytes[central + 38..central + 42].copy_from_slice(&attributes.to_le_bytes());
+        bytes
+    }
 }
 
 /// a loopback HTTP server that answers each connection by a script, for
@@ -709,13 +890,57 @@ mod tests {
     #[test]
     fn archive_entries_reject_traversal_links_and_special_files() {
         let dest = Path::new("/safe/root");
-        assert!(archive_entry_path(dest, None, Some(0o100644)).is_err());
-        assert!(archive_entry_path(dest, Some(Path::new("link")), Some(0o120777)).is_err());
-        assert!(archive_entry_path(dest, Some(Path::new("device")), Some(0o020666)).is_err());
+        assert!(archive_entry_path(dest, None, Some(0o100644), 0).is_err());
+        assert!(archive_entry_path(dest, Some(Path::new("link")), Some(0o120777), 0).is_err());
+        assert!(archive_entry_path(dest, Some(Path::new("device")), Some(0o020666), 0).is_err());
         assert_eq!(
-            archive_entry_path(dest, Some(Path::new("bin/server")), Some(0o100755)).unwrap(),
+            archive_entry_path(dest, Some(Path::new("bin/server")), Some(0o100755), 0).unwrap(),
             dest.join("bin/server")
         );
+        // by the attributes alone, where the reader's mode says a plain file.
+        for kind in [0o120777, 0o010644, 0o020666, 0o060644, 0o140755, 0o150644] {
+            let odd = archive_entry_path(dest, Some(Path::new("odd")), Some(0o100664), kind << 16);
+            assert!(odd.is_err(), "{kind:o}");
+        }
+    }
+
+    /// links, special files and folders that hold bytes are refused whatever
+    /// made the zip says it runs on, and nothing of them is written.
+    #[test]
+    fn a_zips_entry_is_a_plain_file_or_an_empty_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, dest) = (dir.path().join("odd.zip"), dir.path().join("into"));
+        for made_by in odd_zips::MADE_BY {
+            for (what, ending, attributes, body, says) in odd_zips::REFUSED {
+                let zip = odd_zips::zip_of(&format!("odd{ending}"), made_by, attributes, body);
+                std::fs::write(&archive, zip).unwrap();
+                let error = extract_zip_blocking(&archive, &dest)
+                    .expect_err(what)
+                    .to_string();
+                assert!(error.contains(says), "{what}, made by {made_by}: {error}");
+                assert!(
+                    !dest.exists(),
+                    "{what}, made by {made_by}: something was written"
+                );
+            }
+            for attributes in odd_zips::FILES {
+                let zip = odd_zips::zip_of("server", made_by, attributes, b"run");
+                std::fs::write(&archive, zip).unwrap();
+                extract_zip_blocking(&archive, &dest).unwrap();
+                assert_eq!(std::fs::read(dest.join("server")).unwrap(), b"run");
+                std::fs::remove_dir_all(&dest).unwrap();
+            }
+            for (ending, attributes) in odd_zips::FOLDERS {
+                let zip = odd_zips::zip_of(&format!("lib{ending}"), made_by, attributes, b"");
+                std::fs::write(&archive, zip).unwrap();
+                extract_zip_blocking(&archive, &dest).unwrap();
+                assert!(
+                    dest.join("lib").is_dir(),
+                    "{attributes:#x}, made by {made_by}"
+                );
+                std::fs::remove_dir_all(&dest).unwrap();
+            }
+        }
     }
 
     /// runs in a child process, since installs resolve through the

@@ -2686,25 +2686,40 @@ enum ZipKind {
     Special(&'static str),
 }
 
-/// A zip entry's kind: by its Unix mode's file type where it has one (zips
-/// made on Unix and macOS), else by its name's trailing `/` and its
-/// MS-DOS folder attribute (zips made on Windows).
+/// A zip entry's kind, by its Unix file type, its name's trailing `/` and
+/// its MS-DOS folder attribute. The file type is read twice: from the mode
+/// the zip reader gives, and from the upper half of the attributes itself,
+/// which the reader leaves out of an entry that says MS-DOS made it. The
+/// stricter reading wins: a special file by either is refused whatever its
+/// name says, a link by either is a link (never a folder too), and what
+/// anything calls a folder is one, so may hold no bytes. Only the reader's
+/// mode makes a file executable.
 fn zip_kind(name: &str, unix_mode: Option<u32>, attributes: u32) -> Result<ZipKind, InstallError> {
+    let formats = [unix_mode.unwrap_or(0) & S_IFMT, (attributes >> 16) & S_IFMT];
+    let special = formats.iter().find_map(|format| match *format {
+        0 | S_IFREG | S_IFDIR | S_IFLNK => None,
+        S_IFIFO => Some("FIFO"),
+        S_IFCHR => Some("character device"),
+        S_IFBLK => Some("block device"),
+        S_IFSOCK => Some("socket"),
+        _ => Some("file of an unknown type"),
+    });
+    if let Some(what) = special {
+        return Ok(ZipKind::Special(what));
+    }
     let folder_name = name.ends_with('/');
-    let format = unix_mode.map_or(0, |mode| mode & S_IFMT);
-    Ok(match format {
-        S_IFLNK if folder_name => return Err(zip_error(format!("{name} is a link named like a folder"))),
-        S_IFLNK => ZipKind::Link,
-        S_IFDIR => ZipKind::Dir,
-        0 if folder_name || attributes & DOS_DIRECTORY != 0 => ZipKind::Dir,
-        S_IFREG if folder_name => ZipKind::Dir,
-        0 | S_IFREG => ZipKind::File { executable: unix_mode.is_some_and(|mode| mode & 0o111 != 0) },
-        S_IFIFO => ZipKind::Special("FIFO"),
-        S_IFCHR => ZipKind::Special("character device"),
-        S_IFBLK => ZipKind::Special("block device"),
-        S_IFSOCK => ZipKind::Special("socket"),
-        _ => ZipKind::Special("file of an unknown type"),
-    })
+    let folder = folder_name || attributes & DOS_DIRECTORY != 0 || formats.contains(&S_IFDIR);
+    if formats.contains(&S_IFLNK) {
+        return match (folder_name, folder) {
+            (true, _) => Err(zip_error(format!("{name} is a link named like a folder"))),
+            (false, true) => Err(zip_error(format!("{name} is a link marked as a folder"))),
+            (false, false) => Ok(ZipKind::Link),
+        };
+    }
+    if folder {
+        return Ok(ZipKind::Dir);
+    }
+    Ok(ZipKind::File { executable: unix_mode.is_some_and(|mode| mode & 0o111 != 0) })
 }
 
 /// The name bytes of the record at `start` in `archive` with this

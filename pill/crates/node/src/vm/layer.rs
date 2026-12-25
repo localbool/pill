@@ -332,11 +332,8 @@ fn unpack(archive: &Path, to: &Path, of: &GuestArchive, left: &mut u64) -> Resul
                 let mut entry = zip.by_index(at).map_err(|err| err.to_string())?;
                 let name = entry.name().to_owned();
                 let Some(place) = of.place(&without_dots(&name)) else { continue };
-                if entry.is_dir() {
+                if crate::node_runtime::zip_entry_is_dir(&entry).map_err(|what| format!("{name} in the archive is no file: {what}"))? {
                     continue;
-                }
-                if !entry.unix_mode().is_none_or(|mode| matches!(mode & 0o170_000, 0 | 0o100_000)) {
-                    return Err(format!("{name} in the archive is no file"));
                 }
                 put(to, &place, &mut entry, left)?;
             }
@@ -820,6 +817,39 @@ mod tests {
         let fresh = at.join("fresh");
         assert!(fetch(&fresh, &twice).await.unwrap_err().contains("tools/rg"));
         assert_eq!(std::fs::read_dir(root(&fresh)).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// A zip's links, special files and folders that hold bytes are refused
+    /// whatever made it says it runs on, and nothing of them is written.
+    #[test]
+    fn a_zips_entry_is_a_plain_file_or_an_empty_folder() {
+        use crate::node_runtime::odd_zips;
+        let at = scratch();
+        let (archive, to) = (at.join("lib.zip"), at.join("to"));
+        std::fs::create_dir_all(&to).unwrap();
+        let of = GuestArchive { url: String::new(), sha256: String::new(), kind: GuestArchiveKind::Zip, take: BTreeMap::from([("lib/".to_owned(), String::new())]), leave: vec![] };
+        let unpacked = |zip: Vec<u8>| {
+            std::fs::write(&archive, zip).unwrap();
+            unpack(&archive, &to, &of, &mut 1024)
+        };
+        let nothing_there = || std::fs::read_dir(&to).unwrap().next().is_none();
+        for made_by in odd_zips::MADE_BY {
+            for (what, ending, attributes, body, says) in odd_zips::REFUSED {
+                let err = unpacked(odd_zips::zip_of(&format!("lib/odd{ending}"), made_by, attributes, body)).expect_err(what);
+                assert!(err.contains(says), "{what}, made by {made_by}: {err}");
+                assert!(nothing_there(), "{what}, made by {made_by}: something was written");
+            }
+            for attributes in odd_zips::FILES {
+                unpacked(odd_zips::zip_of("lib/a.js", made_by, attributes, b"a")).unwrap();
+                assert_eq!(std::fs::read(to.join("a.js")).unwrap(), b"a", "{attributes:#x}, made by {made_by}");
+                std::fs::remove_file(to.join("a.js")).unwrap();
+            }
+            for (ending, attributes) in odd_zips::FOLDERS {
+                unpacked(odd_zips::zip_of(&format!("lib/more{ending}"), made_by, attributes, b"")).unwrap();
+                assert!(nothing_there(), "a folder is only passed over: {attributes:#x}, made by {made_by}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&at);
     }
 

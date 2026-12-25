@@ -458,6 +458,29 @@ fn stays_in(into: &Path, at: &Path, link: &Path) -> bool {
     true
 }
 
+/// Whether a zip entry is a folder, else a plain file; what it is instead,
+/// where it is neither. Its Unix file type is read from the mode the zip
+/// reader gives and from the upper half of its external attributes itself
+/// (some versions of the reader leave it out of an entry that says MS-DOS made
+/// it), and is refused by either. Whatever its name, its type or its MS-DOS
+/// folder attribute calls a folder is one, and holds no bytes.
+pub(crate) fn zip_entry_is_dir<R: std::io::Read + ?Sized>(entry: &zip::read::ZipFile<'_, R>) -> Result<bool, &'static str> {
+    use zip::HasZipMetadata as _;
+    let attributes = entry.get_metadata().external_attributes;
+    let types = [entry.unix_mode().unwrap_or(0), attributes >> 16].map(|mode| mode & 0o170_000);
+    if types.iter().any(|kind| !matches!(kind, 0 | 0o040_000 | 0o100_000)) {
+        return Err("a link or special file");
+    }
+    let dir = entry.is_dir() || attributes & 0x10 != 0 || types.contains(&0o040_000);
+    if dir && entry.size() != 0 {
+        return Err("a folder that holds bytes");
+    }
+    if !dir && !entry.is_file() {
+        return Err("not a plain file");
+    }
+    Ok(dir)
+}
+
 fn unpack_zip(archive: &Path, into: &Path) -> anyhow::Result<()> {
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(archive)?))?;
     let mut tally = Tally::default();
@@ -466,15 +489,62 @@ fn unpack_zip(archive: &Path, into: &Path) -> anyhow::Result<()> {
         tally.add(entry.size())?;
         let name = entry.enclosed_name().ok_or_else(|| anyhow::anyhow!("an unsafe path ({})", entry.name()))?;
         let Some(to) = place(into, &name)? else { continue };
-        if entry.is_dir() {
+        if zip_entry_is_dir(&entry).map_err(|what| anyhow::anyhow!("{what} ({})", name.display()))? {
             std::fs::create_dir_all(&to)?;
             continue;
         }
         let mode = entry.unix_mode();
-        anyhow::ensure!(mode.is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000)), "neither a file nor a folder ({})", name.display());
         write_out(&mut entry, &to, mode)?;
     }
     Ok(())
+}
+
+/// Zips of one entry whose headers say what no zip writer would.
+#[cfg(test)]
+pub(crate) mod odd_zips {
+    use std::io::Write as _;
+
+    /// What made an entry, as its central record says: MS-DOS, Unix, NTFS.
+    pub(crate) const MADE_BY: [u8; 3] = [0, 3, 10];
+
+    /// Entries never unpacked: what each is, what its name ends in, its
+    /// external attributes, its bytes, and what the refusal says.
+    pub(crate) const REFUSED: [(&str, &str, u32, &[u8], &str); 15] = [
+        ("a link", "", 0o120_777 << 16, b"target", "link or special file"),
+        ("a FIFO", "", 0o010_644 << 16, b"", "link or special file"),
+        ("a character device", "", 0o020_644 << 16, b"", "link or special file"),
+        ("a block device", "", 0o060_644 << 16, b"", "link or special file"),
+        ("a socket", "", 0o140_755 << 16, b"", "link or special file"),
+        ("an unknown type", "", 0o150_644 << 16, b"", "link or special file"),
+        ("a FIFO marked as a folder", "", (0o010_644 << 16) | 0x10, b"", "link or special file"),
+        ("a FIFO named like a folder", "/", 0o010_644 << 16, b"", "link or special file"),
+        ("a link marked as a folder", "", (0o120_777 << 16) | 0x10, b"target", "link or special file"),
+        ("a link named like a folder", "/", 0o120_777 << 16, b"target", "link or special file"),
+        ("a folder by its type, with bytes", "", 0o040_755 << 16, b"bytes", "folder that holds bytes"),
+        ("a folder by its attribute, with bytes", "", 0x10, b"bytes", "folder that holds bytes"),
+        ("a file marked as a folder, with bytes", "", (0o100_644 << 16) | 0x10, b"bytes", "folder that holds bytes"),
+        ("a file named like a folder, with bytes", "/", 0o100_644 << 16, b"bytes", "folder that holds bytes"),
+        ("no type, named like a folder, with bytes", "/", 0, b"bytes", "folder that holds bytes"),
+    ];
+
+    /// Plain files, by their external attributes.
+    pub(crate) const FILES: [u32; 4] = [0o100_644 << 16, 0o644 << 16, 0x20, 0];
+
+    /// Empty folders: what the name ends in, and the external attributes.
+    pub(crate) const FOLDERS: [(&str, u32); 5] = [("/", (0o040_755 << 16) | 0x10), ("/", 0), ("", 0o040_755 << 16), ("", 0x10), ("", (0o100_644 << 16) | 0x10)];
+
+    /// A zip of `name` alone, made by `made_by` with these external
+    /// attributes.
+    pub(crate) fn zip_of(name: &str, made_by: u8, attributes: u32, body: &[u8]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        zip.write_all(body).unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+        let central = bytes.windows(4).rposition(|at| at == b"PK\x01\x02").unwrap();
+        bytes[central + 5] = made_by;
+        bytes[central + 38..central + 42].copy_from_slice(&attributes.to_le_bytes());
+        bytes
+    }
 }
 
 #[cfg(test)]
@@ -782,6 +852,34 @@ mod tests {
         assert_eq!(std::fs::read(into.join("node.exe")).unwrap(), b"MZ");
         assert_eq!(std::fs::read(windows_npm_cli(&into)).unwrap(), b"npm");
         assert!(!into.join("share").exists());
+    }
+
+    /// A zip's links, special files and folders that hold bytes are refused
+    /// whatever made it says it runs on, and nothing of them is written.
+    #[test]
+    fn a_zips_entry_is_a_plain_file_or_an_empty_folder() {
+        let root = Scratch::new("odd-zip");
+        let (at, into) = (root.join("node.zip"), root.join("into"));
+        for made_by in odd_zips::MADE_BY {
+            for (what, ending, attributes, body, says) in odd_zips::REFUSED {
+                std::fs::write(&at, odd_zips::zip_of(&format!("node-v1/odd{ending}"), made_by, attributes, body)).unwrap();
+                let err = unpack_zip(&at, &into).expect_err(what).to_string();
+                assert!(err.contains(says), "{what}, made by {made_by}: {err}");
+                assert!(!into.exists(), "{what}, made by {made_by}: something was written");
+            }
+            for attributes in odd_zips::FILES {
+                std::fs::write(&at, odd_zips::zip_of("node-v1/node.exe", made_by, attributes, b"MZ")).unwrap();
+                unpack_zip(&at, &into).unwrap();
+                assert_eq!(std::fs::read(into.join("node.exe")).unwrap(), b"MZ", "{attributes:#x}, made by {made_by}");
+                std::fs::remove_dir_all(&into).unwrap();
+            }
+            for (ending, attributes) in odd_zips::FOLDERS {
+                std::fs::write(&at, odd_zips::zip_of(&format!("node-v1/lib{ending}"), made_by, attributes, b"")).unwrap();
+                unpack_zip(&at, &into).unwrap();
+                assert!(into.join("lib").is_dir(), "{attributes:#x}, made by {made_by}");
+                std::fs::remove_dir_all(&into).unwrap();
+            }
+        }
     }
 
     #[test]

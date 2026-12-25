@@ -157,6 +157,7 @@ const COMPRESSED: [(&str, Compress); 3] = [("gzip", gzip), ("xz", xz), ("zstd", 
 
 const UNIX: u8 = 3;
 const DOS: u8 = 0;
+const NTFS: u8 = 10;
 const STORED: u16 = 0;
 const DEFLATED: u16 = 8;
 
@@ -1025,6 +1026,93 @@ fn special_zip_entries_are_refused_before_anything_is_unpacked() {
     let err = unpack(&root, &archive, ArchiveLimits::default()).unwrap_err();
     assert!(err.to_string().contains("pipe is a FIFO"), "{err}");
     assert!(entries(&version_dir(&root)).is_empty());
+}
+
+/// An entry's Unix file type counts whatever system its record says made it:
+/// the zip reader leaves it out of an MS-DOS entry's mode, so a FIFO, a
+/// device or a link marked so would pass for a plain file.
+#[test]
+fn a_zip_entrys_unix_type_is_read_whatever_system_made_it() {
+    let limits = ArchiveLimits::default();
+    for (made_by, system) in [("MS-DOS", DOS), ("NTFS", NTFS), ("Unix", UNIX)] {
+        let refuse = |what: &str, name: &str, attributes: u32, data: &[u8], says: &str| {
+            let archive = zip(&[zfile("first", 0o644, b"first"), Z::new(name, system, attributes, data).method(STORED)]);
+            refused(&format!("{what}, made by {made_by}"), &archive, limits, says);
+        };
+        // Special files, also where a name or an attribute says a folder.
+        for (what, format, says) in [
+            ("a FIFO", 0o010_644, "is a FIFO"),
+            ("a character device", 0o020_644, "is a character device"),
+            ("a block device", 0o060_644, "is a block device"),
+            ("a socket", 0o140_755, "is a socket"),
+            ("an unknown type", 0o150_644, "unknown type"),
+        ] {
+            refuse(what, "odd", format << 16, b"", says);
+            refuse(&format!("{what} that holds bytes"), "odd", format << 16, b"bytes", says);
+            refuse(&format!("{what} marked as a folder"), "odd", (format << 16) | 0x10, b"", says);
+            refuse(&format!("{what} named like a folder"), "odd/", format << 16, b"", says);
+        }
+        // Links that leave the folder, or that are folders too.
+        refuse("a link up", "l", 0o120_777 << 16, b"../../../victim", "would leave its folder");
+        refuse("an absolute link", "l", 0o120_777 << 16, b"/etc/passwd", "would leave its folder");
+        refuse("an empty link", "l", 0o120_777 << 16, b"", "target is empty");
+        refuse("a link named like a folder", "l/", 0o120_777 << 16, b"first", "named like a folder");
+        refuse("a link marked as a folder", "l", (0o120_777 << 16) | 0x10, b"first", "marked as a folder");
+        // Folders, by any of the three marks, that hold bytes.
+        refuse("a folder by its type", "d", 0o040_755 << 16, b"bytes", "folder that holds bytes");
+        refuse("a folder by its attribute", "d", 0x10, b"bytes", "folder that holds bytes");
+        refuse("a file marked as a folder", "d", (0o100_644 << 16) | 0x10, b"bytes", "folder that holds bytes");
+        refuse("a file named like a folder", "d/", 0o100_644 << 16, b"bytes", "folder that holds bytes");
+    }
+}
+
+/// A link inside the archive is one whatever system made it: kept on Unix,
+/// never written as a file of its target's text; refused on Windows.
+#[test]
+fn a_zip_link_inside_the_archive_is_a_link_whatever_system_made_it() {
+    for system in [DOS, NTFS, UNIX] {
+        let archive = zip(&[zfile("bin/tool", 0o755, b"#!tool"), Z::new("tool", system, 0o120_777 << 16, b"bin/tool").method(STORED)]);
+        #[cfg(unix)]
+        {
+            let tmp = TempDir::new("anylink");
+            let dest = unpack(tmp.path(), &archive, ArchiveLimits::default()).unwrap();
+            assert_eq!(std::fs::read_link(dest.join("tool")).unwrap(), Path::new("bin/tool"), "made by {system}");
+            assert_eq!(std::fs::read(dest.join("tool")).unwrap(), b"#!tool");
+        }
+        #[cfg(not(unix))]
+        refused(&format!("a link made by {system}"), &archive, ArchiveLimits::default(), "is a symbolic link");
+    }
+}
+
+/// Plain files and empty folders unpack whatever system made them. An MS-DOS
+/// entry has no Unix permissions: its upper bits never make it executable.
+#[test]
+fn plain_zip_entries_unpack_whatever_system_made_them() {
+    for (system, executable) in [(DOS, false), (NTFS, true), (UNIX, true)] {
+        let archive = zip(&[
+            Z::new("typed", system, 0o040_755 << 16, b"").method(STORED),
+            Z::new("marked", system, 0x10, b"").method(STORED),
+            Z::new("named/", system, 0o100_644 << 16, b"").method(STORED),
+            Z::new("both", system, (0o100_644 << 16) | 0x10, b"").method(STORED),
+            Z::new("tool", system, 0o100_755 << 16, b"#!tool"),
+            Z::new("read-me", system, 0, b"read me"),
+        ]);
+        let tmp = TempDir::new("anysystem");
+        let dest = unpack(tmp.path(), &archive, ArchiveLimits::default()).unwrap();
+        for folder in ["typed", "marked", "named", "both"] {
+            assert!(dest.join(folder).is_dir(), "{folder}, made by {system}");
+        }
+        assert_eq!(std::fs::read(dest.join("tool")).unwrap(), b"#!tool");
+        assert_eq!(std::fs::read(dest.join("read-me")).unwrap(), b"read me");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dest.join("tool")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111 != 0, executable, "made by {system}: {mode:o}");
+        }
+        #[cfg(not(unix))]
+        let _ = executable;
+    }
 }
 
 /// Real-archive finding (quarto's macOS `.tar.gz`): pax records pill does
