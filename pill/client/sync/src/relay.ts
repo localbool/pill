@@ -223,6 +223,8 @@ class RelaySocket {
   onactivity: (() => void) | null = null;
   private tunnel: PillLinkTunnel | null = null;
   private closedOnce = false;
+  /** The WebSocket the tunnel is being opened on, until it is open: closed with this one. */
+  private outer: WebSocket | null = null;
 
   /**
    * The most data one sealed frame carries, as the hub agreed (`PLK2`): past 16 KiB through a relay only when the
@@ -235,11 +237,28 @@ class RelaySocket {
 
   constructor(
     readonly url: string,
-    connect: (onFragment: () => void) => Promise<PillLinkTunnel>,
+    connect: (options: TunnelOptions) => Promise<PillLinkTunnel>,
+    options: TunnelOptions,
     /** Which way it goes, for a failure said on the console: through a relay, or straight to the hub's `/e2e`. */
     private readonly kind: TunnelKind = "relay",
   ) {
-    void this.run(() => connect(() => this.onactivity?.()));
+    void this.run(() => connect({ ...options, WebSocket: this.outerClass(options.WebSocket), onFragment: both(options.onFragment, () => this.onactivity?.()) }));
+  }
+
+  /**
+   * The WebSocket class the tunnel dials with: `given`, or the global one, each kept so that `close()` ends a handshake
+   * under way, which a tunnel does not do itself. Once this one is closed it makes no more: a hub that refused the
+   * version 2 hello is not dialled again with version 1 for nobody.
+   */
+  private outerClass(given: typeof WebSocket | undefined): typeof WebSocket {
+    const dial = (url: string | URL): WebSocket => {
+      if (this.closedOnce || this.readyState >= 2) throw new TunnelError("the line was closed");
+      return (this.outer = new (given ?? globalThis.WebSocket)(url));
+    };
+    // A constructor that returns an object gives that object: the real socket, not a wrapper.
+    return function (url: string | URL) {
+      return dial(url);
+    } as unknown as typeof WebSocket;
   }
 
   private fire(type: "open" | "message" | "close" | "error", event: object) {
@@ -263,6 +282,8 @@ class RelaySocket {
     try {
       tunnel = await connect();
     } catch (e) {
+      // Closed by its owner while it was being opened: no failure to say, and its `close` is said already.
+      if (this.closedOnce || this.readyState >= 2) return;
       const error = e instanceof TunnelError ? e : new TunnelError(String(e));
       // Whoever answered is not the hub with the key this side holds: said apart from a way that did not answer.
       const code = e instanceof HubKeyMismatchError ? E2E_KEY_MISMATCH : unsealedCode(error.code);
@@ -271,6 +292,8 @@ class RelaySocket {
       this.ended(code, error.message, true);
       return;
     }
+    // The tunnel's to close from here on.
+    this.outer = null;
     // Closed by its owner while it was being opened.
     if (this.readyState !== 0) {
       tunnel.close();
@@ -327,6 +350,12 @@ class RelaySocket {
     if (this.readyState >= 2) return;
     this.readyState = 2;
     this.tunnel?.close(reason);
+    try {
+      this.outer?.close(1000);
+    } catch {
+      // closed already
+    }
+    this.outer = null;
     // As a WebSocket does: the close comes after, not inside, the call.
     setTimeout(() => this.ended(code, reason, false), 0);
   }
@@ -364,7 +393,7 @@ export function relaySocket(target: RelayTarget, options: TunnelOptions = {}): t
   if ((bounded.maxQueued ?? 0) < (bounded.maxMessage ?? 0)) bounded.maxQueued = bounded.maxMessage;
   class Through extends RelaySocket {
     constructor(url: string | URL) {
-      super(String(url), (onFragment) => PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, { ...bounded, onFragment: both(bounded.onFragment, onFragment) }), "relay");
+      super(String(url), (options) => PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, options), bounded, "relay");
     }
   }
   return Through as unknown as typeof WebSocket;
@@ -390,7 +419,7 @@ export function e2eSocket(hubKey: string, options: TunnelOptions = {}): typeof W
   class Straight extends RelaySocket {
     constructor(url: string | URL) {
       const at = String(url);
-      super(at, (onFragment) => PillLinkTunnel.connectUrl(at, hubKey, { ...bounded, onFragment: both(bounded.onFragment, onFragment) }), "e2e");
+      super(at, (options) => PillLinkTunnel.connectUrl(at, hubKey, options), bounded, "e2e");
     }
   }
   return Straight as unknown as typeof WebSocket;

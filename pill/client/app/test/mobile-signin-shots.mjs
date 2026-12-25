@@ -98,12 +98,12 @@ const STATES = [
   { name: "web-unpaired", q: "served=1", ready: `!!document.querySelector('#si-e')`, on: ["phone", "desktop"] },
   { name: "web-unreachable", ready: start, on: ["phone", "desktop"], make: async (a) => (await typeAndSubmit(a, ".gate input", "127.0.0.1:1"), a.until(`!!document.querySelector('#si-e')`)) },
   { name: "web-asking", ready: start, on: ["phone", "desktop"], make: async (a) => (await a.run(`(window.fetch = () => new Promise(() => {}), true)`), await typeAndSubmit(a, ".gate input", TAIL), a.until(`!!document.querySelector('.gate button[aria-busy=true]')`)) },
-  { name: "pairing-connecting", app: true, q: "stall=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("asking"), on: ["phone", "desktop"] },
+  { name: "pairing-connecting", app: true, q: "stall=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("asking"), on: ALL },
   { name: "pairing-waiting", app: true, q: "waitpair=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("waiting"), on: ALL },
   // The longest names a device gives itself, on the capsule.
   { name: "pairing-waiting-android", app: true, ua: ANDROID, q: "waitpair=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("waiting"), on: ["phone"] },
   { name: "pairing-waiting-windows", ua: WINDOWS, q: "waitpair=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("waiting"), on: ["phone", "desktop"] },
-  { name: "pairing-unreachable", app: true, q: "served=1", hash: `#k=${KEY}&t=pd_demo`, ready: `document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, on: ["phone", "landscape"] },
+  { name: "pairing-unreachable", app: true, q: "served=1", hash: `#k=${KEY}&t=pd_demo`, ready: `document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, on: ALL },
   { name: "pairing-relay", app: true, ...relayLink("https://relay.harbour-studio.example"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: [...ALL, "small"] },
   { name: "pairing-relay-long", app: true, ...relayLink("https://pairing-relay.eu-central-1.internal.harbour-studio-infrastructure.example:8443"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: ["phone"] },
 ];

@@ -64,8 +64,8 @@ button.gr:hover{background:var(--u-hover,var(--control-g))}
 .gcp[data-how=flat]>canvas{visibility:hidden}
 .si-w,.si-a{position:relative;z-index:1}
 .si-w{display:grid;justify-items:center;align-content:start;gap:8px;text-wrap:balance}
-/* connecting, then waiting for approval: the same height, so nothing moves as the words come */
-.gpg{min-height:116px}
+/* connecting, waiting for approval, or a hub not reached: the same height, so nothing moves as the words come */
+.si-w.si-k{min-height:116px}
 .si-w h1{font:600 32px/40px var(--u-sans);letter-spacing:-.025em}
 .gate.si .si-w p{margin:0;color:var(--u-text-2);font:var(--u-t-read);text-wrap:balance}
 /* its line ends after the way there, never inside it */
@@ -134,7 +134,7 @@ button.gr:hover{background:var(--u-hover,var(--control-g))}
 .si.phn .gc{justify-content:flex-start;max-width:none;padding:12px 20px 0}
 .si.phn .gcp{--si-down:0px;order:0;max-height:none;margin-bottom:0}
 .si.phn .si-w h1{font:var(--u-t-page);letter-spacing:-.02em}
-.si.phn :is(.si-w,.gpg){min-height:108px}
+.si.phn .si-w{min-height:108px}
 /* a title alone (a fault that says the whole of it at the field): no room kept for words that do not come */
 .si.phn .si-w.si-t{min-height:0}
 .si.phn .si-a{margin-top:0}
@@ -151,10 +151,10 @@ html[data-u-kb] .si .gc{padding-bottom:12px}
   .si .gcp{--si-down:0px;grid-area:cap;max-height:none;margin:0;margin-inline-start:88px}
   /* as tall as what is in them, never less: past the window the page scrolls */
   .si-w{grid-area:words}
-  .si-w .gpg{min-height:108px}
+  /* the sweep stands twice as far from Cancel as from the words it is part of */
+  .si-w.si-k{min-height:124px}
   .si-w h1{font:var(--u-t-page);letter-spacing:-.02em}
   .si-a{grid-area:acts;min-height:auto;margin-top:16px}
-  .si-a:empty{min-height:var(--si-tap)}
   .si-a,.gra{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--si-gap)}
   :is(.si-a,.gra)>:not(.si-b),.si-b:only-of-type{grid-column:1/-1}
   .si-b+.si-b{margin-top:0}

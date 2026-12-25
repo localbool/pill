@@ -110,7 +110,7 @@ import "./design/polish.css";
 import "./design/motion.css";
 // Last: no focus outlines anywhere (it wins by `!important`, so later component sheets cannot bring one back).
 import "./design/no-focus-outline.css";
-import { Show, createSignal } from "solid-js";
+import { Show, createSignal, flush } from "solid-js";
 import { mode as themeMode } from "./theme";
 import { render } from "@solidjs/web";
 import { App } from "./App";
@@ -252,7 +252,7 @@ async function main() {
     // A page served by a host with no hub behind it (app.pill.link): nothing is wrong yet, and its own address is
     // no hub's, so the sign-in page opens empty and says where a pairing link is made. Opened from a pairing link,
     // that is not known yet: this page's own address is asked meanwhile, and stays empty until the answer is in, so
-    // a sign-in page opened before it (a link cancelled at the relay's question) never shows this page's address as
+    // a sign-in page opened before it (a pairing cancelled) never shows this page's address as
     // a hub's. A link the hub refuses lands on the sign-in page only once the answer is in.
     const own = typeof c === "string" ? Promise.resolve(c) : shouldProbeOwnOrigin() ? ask(location.origin) : Promise.resolve<Fault>("missing");
     const [address, setAddress] = createSignal(typeof c === "string" && !appOnly(c) ? location.host : "");
@@ -263,14 +263,24 @@ async function main() {
     // The pairing link this screen pairs with: from the address it was opened at, a newer one opened in this tab
     // (only its fragment changes, so the page does not load again), or one pasted on the sign-in page. Each try is
     // a pairing of its own. The address lost each link as it was read (`openedLink`); a link the hub refused, or one
-    // cancelled at the relay's question, is dropped from memory too, never tried again.
-    const [pairing, setPairing] = createSignal<{ link: Link; at: string; n: number } | null>(
-      typeof c === "string" ? null : { link: c.link, at: location.origin, n: 0 },
+    // cancelled, is dropped from memory too, never tried again. `trying`: it is connecting or waiting for an approval.
+    const [pairing, setPairing] = createSignal<{ link: Link; at: string; n: number; trying: boolean } | null>(
+      typeof c === "string" ? null : { link: c.link, at: location.origin, n: 0, trying: false },
     );
     let tries = 0;
+    // Signed in, once: a second answer, or a link opened after, changes nothing here any more.
+    let finished = false;
     const pairAnew = (link: Link, at = location.origin) => {
+      if (finished) return;
+      // The same link opened again while it is tried: left to it. A new line for it would close the one that waits, and
+      // the hub takes a link once.
+      const cur = pairing();
+      if (cur?.trying && cur.link.k === link.k && cur.link.t === link.t && cur.at === at) return;
       setFault(null);
-      setPairing({ link, at, n: ++tries });
+      setPairing({ link, at, n: ++tries, trying: false });
+      // At once: a signal reads as it was until it is flushed, and until then the pairing this one replaces would still
+      // pass for this screen's. Flushed, its screen is gone and its line closed.
+      flush();
     };
     const opened = () => {
       const link = openedLink();
@@ -287,6 +297,8 @@ async function main() {
     void platform.links.launch().then(pairFrom, () => {});
     const offLinks = platform.links.onOpen(pairFrom);
     const signedIn = (got: Config) => {
+      if (finished) return;
+      finished = true;
       holdHub(got);
       offLinks();
       narrow.removeEventListener("change", turned);
@@ -311,7 +323,19 @@ async function main() {
         <Show
           when={!fault() && pairing()}
           keyed
-          fallback={<SignIn address={address()} fault={fault()} phone={phone()} mode={mode} onSignedIn={signedIn} onLink={(link, at) => pairAnew(link, at)} />}
+          fallback={
+            <SignIn
+              address={address()}
+              fault={fault()}
+              phone={phone()}
+              mode={mode}
+              onSignedIn={(got) => {
+                // Not once a pairing link took over: that pairing alone signs in then.
+                if (!pairing()) signedIn(got);
+              }}
+              onLink={(link, at) => pairAnew(link, at)}
+            />
+          }
         >
           {(p) => (
             <Pairing
@@ -319,9 +343,14 @@ async function main() {
               address={p.at}
               phone={phone()}
               mode={mode}
-              onSignedIn={signedIn}
+              onSignedIn={(got) => {
+                // Only the pairing on screen signs in: never one cancelled, or replaced by a newer link.
+                if (pairing() === p) signedIn(got);
+              }}
               onRefused={(why) => {
                 void settled.then(() => {
+                  // Cancelled, or replaced by a newer link, while this page's own address was asked: nothing to say.
+                  if (finished || pairing() !== p) return;
                   // Refused before anything was asked (a plain tailnet link on this https page): the fault is said under
                   // the address the link named, not this page's own.
                   if (why === "mixedContent") setAddress(hostOf(p.at) ?? address());
@@ -330,10 +359,13 @@ async function main() {
                 });
               }}
               onCancel={() => {
-                // At once, with no wait for this page's own address: the question goes the moment it is answered. Only
+                // At once, with no wait for this page's own address: the screen goes the moment Cancel is pressed. Only
                 // this pairing is dropped: a newer link opened in this tab meanwhile is left to pair.
                 setPairing((cur) => (cur === p ? null : cur));
+                // Flushed, as `pairAnew` is: a refusal said in this same moment finds the pairing gone, and says nothing.
+                flush();
               }}
+              onTrying={(now) => (p.trying = now)}
             />
           )}
         </Show>

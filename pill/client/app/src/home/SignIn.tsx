@@ -8,7 +8,7 @@
 // frame (`Frame`): the words, the capsule, and what is done here at the foot, so
 // from one state to the next only the words and the capsule's cap move.
 
-import { Show, createSignal, flush, onSettled } from "solid-js";
+import { Show, createSignal, flush, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { PairError, PairLinkError, isLoopbackHost, pageIsSecure, pair, pairRelay, parsePairLink, relayLineUrl, withScheme } from "@pill/sync";
 import { Ic, LOCKUP } from "../ui";
@@ -95,9 +95,10 @@ export function appOnly(fault: Fault | null): boolean {
 
 /**
  * What an address gives a device: its hub's line and the device's token, or what is wrong. `bare`: the hub's line
- * alone is enough (a pairing link brings the token), so an answer without a device token is still one.
+ * alone is enough (a pairing link brings the token), so an answer without a device token is still one. `signal` gives
+ * the ask up: it ends as `unreachable` with nothing logged, and whoever gave it up reads no answer from it.
  */
-export async function ask(address: string, bare = false): Promise<Config | Fault> {
+export async function ask(address: string, bare = false, signal?: AbortSignal): Promise<Config | Fault> {
   let base: URL;
   try {
     // Typed without a scheme: plain http for this machine, the local network and a Tailscale address, https otherwise.
@@ -109,28 +110,33 @@ export async function ask(address: string, bare = false): Promise<Config | Fault
   if (mixedContent(base)) return "mixedContent";
   let got: unknown;
   const at = new URL("/pill.json", base);
+  // Nothing is said of an ask given up, however it ended.
+  const warn = (said: string) => {
+    if (!signal?.aborted) console.warn(`pill.dev: ${at.href}${said}`);
+  };
   try {
-    const res = await fetch(at, { cache: "no-store" });
+    const res = await fetch(at, { cache: "no-store", signal });
     if (!res.ok) {
-      console.warn(`pill.dev: ${at.href} answered ${res.status}`);
+      warn(` answered ${res.status}`);
       // A server error (a proxy's 502, the watchdog's 503 while the hub restarts) is a hub not reached, not none.
       return res.status >= 500 ? "unreachable" : "missing";
     }
     // A page where a hub's answer should be (a static host's SPA fallback): no hub, and nothing to parse.
     if (/^text\/html\b/i.test(res.headers.get("content-type") ?? "")) {
-      console.warn(`pill.dev: ${at.href} answered a page, not a hub`);
+      warn(" answered a page, not a hub");
       return "wrong";
     }
     got = await res.json();
   } catch (e) {
-    console.warn(`pill.dev: ${at.href}: ${e instanceof Error ? e.message : String(e)}`);
+    if (signal?.aborted) return "unreachable";
+    warn(`: ${e instanceof Error ? e.message : String(e)}`);
     return e instanceof SyntaxError ? "wrong" : "unreachable";
   }
   const c = got as (Partial<Config> & { restarting?: unknown }) | null;
   // The watchdog's answer while the hub starts again: a hub, not reached yet.
   if (c?.restarting === true) return "unreachable";
   if (!c || typeof c.url !== "string") {
-    console.warn(`pill.dev: ${at.href} gives no hub address`);
+    warn(" gives no hub address");
     return "wrong";
   }
   // The hub itself: its address, and never a token by it. This screen pairs with a link from a signed-in one.
@@ -198,9 +204,17 @@ export async function relayAsk(link: Link, address = location.origin): Promise<R
  * Pairs this screen with a link's token: the hub's line from the address it was opened from, then `pair` there.
  * `onWaiting` is called once the hub took the link and asks a signed-in member to approve this screen. A hub that
  * said no gives why (`refusedPairing`); a hub not reached gives `unreachable`, and the same link may be tried again.
+ * `signal` gives the pairing up: its line closes, which ends the request at the hub, and it gives null whatever the
+ * hub says after. An approval that crossed the cancel is dropped here, never a config.
  */
-export async function pairWith(link: Link, address = location.origin, onWaiting?: () => void): Promise<Config | Fault> {
-  const about = { ...deviceAbout(), onWaiting: () => onWaiting?.() };
+export async function pairWith(link: Link, address = location.origin, onWaiting?: () => void, signal?: AbortSignal): Promise<Config | Fault | null> {
+  // Asked again after every wait: a call each time, so none is taken for the last one's answer.
+  const givenUp = () => signal?.aborted === true;
+  if (givenUp()) return null;
+  const waiting = () => {
+    if (!givenUp()) onWaiting?.();
+  };
+  const about = { ...deviceAbout(), onWaiting: waiting, signal };
   try {
     // A pill.link relay link: read whole (its relay and the hub's id are in its address), paired end to end.
     if (viaRelay(link)) {
@@ -208,11 +222,14 @@ export async function pairWith(link: Link, address = location.origin, onWaiting?
       try {
         parsed = await parsePairLink(linkHref(link, address));
       } catch (e) {
+        if (givenUp()) return null;
         console.warn(`pill.dev: not a pairing link: ${e instanceof Error ? e.message : String(e)}`);
         return e instanceof PairLinkError && /another hub/i.test(e.message) ? "elsewhere" : "badLink";
       }
+      if (givenUp()) return null;
       if (parsed.mode === "relay") {
         const got = await pairRelay(parsed, deviceName(), undefined, about);
+        if (givenUp()) return null;
         if (got.hub_key !== parsed.hubKey) return "elsewhere";
         const c = got.connection;
         return { url: relayLineUrl(c), token: got.token, device: got.device, mode: "relay", relayUrl: c.relayUrl, hubId: c.hubId, hubKey: c.hubKey };
@@ -225,16 +242,21 @@ export async function pairWith(link: Link, address = location.origin, onWaiting?
       try {
         await parsePairLink(linkHref(link, address));
       } catch (e) {
+        if (givenUp()) return null;
         console.warn(`pill.dev: not a pairing link: ${e instanceof Error ? e.message : String(e)}`);
         return "badLink";
       }
+      if (givenUp()) return null;
     }
-    const at = await ask(address, true);
+    const at = await ask(address, true, signal);
+    if (givenUp()) return null;
     if (typeof at === "string") return at;
     const got = await pair(at.url, link.t, deviceName(), link.k, 15_000, about);
+    if (givenUp()) return null;
     if (got.hub_key !== link.k) return "elsewhere";
     return { url: at.url, token: got.token, device: got.device };
   } catch (e) {
+    if (givenUp() || (e instanceof PairError && e.aborted)) return null;
     const why = e instanceof Error ? e.message : String(e);
     if (!(e instanceof PairError && e.refused)) {
       console.warn(`pill.dev: the hub was not reached to pair: ${why}`);
@@ -289,11 +311,38 @@ function Frame(props: { phone: boolean; mode: "ink" | "paper"; children: JSX.Ele
 }
 
 /**
+ * A component's tries at a hub, one at a time: `begin` gives up the one before it, `abandon` the one under way, and the
+ * component going does too. A try given up is aborted, which closes its line and its fetch, and is `over`: what it
+ * still hears is not acted on, even an answer that was already in when it was given up.
+ */
+function oneTry(): { begin: () => { signal: AbortSignal; over: () => boolean }; abandon: () => void } {
+  let attempt = 0;
+  let current: AbortController | null = null;
+  const abandon = () => {
+    attempt++;
+    const was = current;
+    current = null;
+    was?.abort();
+  };
+  onCleanup(abandon);
+  const begin = () => {
+    abandon();
+    const mine = attempt;
+    const { signal } = (current = new AbortController());
+    return { signal, over: () => attempt !== mine || signal.aborted };
+  };
+  return { begin, abandon };
+}
+
+/**
  * Opened from a pairing link: pairs, then waits while a signed-in member approves this screen. A link through a
  * relay other than pill.link asks first, showing the relay and the hub it names: it pairs only once confirmed, and
  * Cancel drops it (`onCancel`). A hub not reached says so with Retry, which tries the same link again (kept in
- * memory: the address lost it as soon as it was read), and with Cancel, as the phone app has no other way back. A hub
- * that said no hands over to the sign-in page (`onRefused`).
+ * memory: the address lost it as soon as it was read). A hub that said no hands over to the sign-in page (`onRefused`).
+ *
+ * Every state has Cancel, and Cancel ends the pairing on both sides: the line closes, so the hub drops the request and
+ * the link, and the try is given up here, so an approval already on its way signs nothing in. So does this screen
+ * going any other way, as when a newer link takes its place.
  */
 export function Pairing(props: {
   link: Link;
@@ -303,35 +352,60 @@ export function Pairing(props: {
   mode: "ink" | "paper";
   onSignedIn: (c: Config) => void;
   onRefused: (fault: Fault) => void;
-  /** Cancel on the relay's question, or on a hub not reached: the link is dropped, and the sign-in page opens. */
+  /** Cancel, in any state: the link is dropped, and the sign-in page opens. */
   onCancel: () => void;
+  /** Whether it is connecting or waiting for an approval now, said as that changes. */
+  onTrying?: (trying: boolean) => void;
 }): JSX.Element {
   const [state, setState] = createSignal<"asking" | "waiting" | "confirm" | Fault>("asking", { ownedWrite: true });
   const [relay, setRelay] = createSignal<RelayAsk | null>(null, { ownedWrite: true });
   let confirmed = false;
+  const { begin, abandon } = oneTry();
+  // When this try began. Continue, Retry and Connect stand where Cancel comes, so the second click of a double one, or
+  // a second tap, in its first `UNREAD_MS` gives nothing up. A key's press (no `detail`) is never one of those.
+  let began = 0;
+  const cancel = (e: MouseEvent) => {
+    if (e.detail > 0 && e.timeStamp - began < UNREAD_MS) return;
+    abandon();
+    props.onCancel();
+  };
+  // It stops trying as it asks about a relay, or says a fault that Retry takes up again.
+  const stop = (at: "confirm" | Fault) => {
+    setState(at);
+    props.onTrying?.(false);
+  };
   const go = async () => {
+    const { signal, over } = begin();
+    began = performance.now();
+    props.onTrying?.(true);
     setState("asking");
     if (!confirmed) {
       let asked: RelayAsk | null;
       try {
         asked = await relayAsk(props.link, props.address ?? location.origin);
       } catch (e) {
+        if (over()) return;
         console.warn(`pill.dev: not a pairing link: ${e instanceof Error ? e.message : String(e)}`);
         props.onRefused("badLink");
         return;
       }
+      if (over()) return;
       if (asked) {
         setRelay(asked);
-        setState("confirm");
+        stop("confirm");
         return;
       }
     }
-    const got = await pairWith(props.link, props.address ?? location.origin, () => setState("waiting"));
+    const waiting = () => {
+      if (!over()) setState("waiting");
+    };
+    const got = await pairWith(props.link, props.address ?? location.origin, waiting, signal);
+    if (got === null || over()) return;
     if (typeof got !== "string") props.onSignedIn(got);
     // Refused by the hub, or by this page before anything was sent (another try here would be refused the same way):
     // the sign-in page, saying why.
     else if (refusedPairing(got) || got === "mixedContent") props.onRefused(got);
-    else setState(got);
+    else stop(got);
   };
   const connect = () => {
     confirmed = true;
@@ -343,7 +417,7 @@ export function Pairing(props: {
   return (
     <Frame phone={props.phone} mode={props.mode}>
       <div class="gc gpr">
-        <div class="si-w">
+        <div class={{ "si-w": true, "si-k": state() !== "confirm" }}>
           <Show
             when={fault()}
             fallback={
@@ -387,11 +461,15 @@ export function Pairing(props: {
             <button type="button" class="btn pri si-b" onClick={() => void go()}>
               Retry
             </button>
-            <button type="button" class="btn si-b" onClick={() => props.onCancel()}>
+          </Show>
+          {/* One button from connecting to a fault, so it keeps its place and the focus a person gave it. Never focused as
+              it comes: a stray Enter or Space gives nothing up. */}
+          <Show when={state() !== "confirm"}>
+            <button type="button" class="btn si-b" onClick={cancel}>
               Cancel
             </button>
           </Show>
-          <Show when={state() === "confirm" && relay()}>{(r) => <RelayConfirm relay={r()} onConnect={connect} onCancel={() => props.onCancel()} />}</Show>
+          <Show when={state() === "confirm" && relay()}>{(r) => <RelayConfirm relay={r()} onConnect={connect} onCancel={cancel} />}</Show>
         </div>
       </div>
     </Frame>
@@ -420,7 +498,7 @@ const UNREAD_MS = 500;
  * capsule (`rc-d`, Pairing's); never to Connect, so a stray Enter cannot confirm. Nor can a stray tap: on a phone
  * Connect stands where the sign-in page's Continue did, so a press in its first `UNREAD_MS` is let go.
  */
-function RelayConfirm(props: { relay: RelayAsk; onConnect: () => void; onCancel: () => void }): JSX.Element {
+function RelayConfirm(props: { relay: RelayAsk; onConnect: () => void; onCancel: (e: MouseEvent) => void }): JSX.Element {
   let box: HTMLDivElement | undefined;
   // When it was first drawn; until then nobody has seen it.
   let shown = Infinity;
@@ -466,7 +544,7 @@ function RelayConfirm(props: { relay: RelayAsk; onConnect: () => void; onCancel:
         <button type="button" class="btn pri si-b" aria-describedby="rc-d rc-r" onClick={connect}>
           Connect via this relay
         </button>
-        <button type="button" class="btn si-b" onClick={() => props.onCancel()}>
+        <button type="button" class="btn si-b" onClick={(e) => props.onCancel(e)}>
           Cancel
         </button>
       </div>
@@ -565,14 +643,21 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
   const hint = () => fault() !== "mixedContent" && (fault() === "notPaired" || !props.address);
   // What was wrong is not said of the try under way: said again after it, it is heard again.
   const said = () => (busy() ? null : fault());
+  // The address being asked, given up once a pairing link takes over or this page goes: its answer signs nothing in.
+  const { begin, abandon } = oneTry();
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
     if (busy()) return;
     // A pairing link, pasted: this screen pairs with it.
     const pasted = linkIn(input?.value.trim() ?? "");
-    if (pasted && props.onLink) return props.onLink(pasted.link, pasted.at);
+    if (pasted && props.onLink) {
+      abandon();
+      return props.onLink(pasted.link, pasted.at);
+    }
+    const { signal, over } = begin();
     setBusy(true);
-    const got = await ask(input?.value.trim() || props.address);
+    const got = await ask(input?.value.trim() || props.address, false, signal);
+    if (over()) return;
     setBusy(false);
     if (typeof got === "string") setFault(got);
     else props.onSignedIn(got);

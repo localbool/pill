@@ -1916,12 +1916,14 @@ export interface PairedDevice {
 /**
  * Why `pair` did not pair. `refused`: the hub said no (the link expired, was used, names another hub, or the member
  * denied it or did not answer in time), with its words in `message`. Otherwise the hub was not reached, or the line
- * broke before it answered: the same link may be tried again.
+ * broke before it answered: the same link may be tried again. `aborted`: this side gave it up (`PairAbout.signal`),
+ * which is neither.
  */
 export class PairError extends Error {
   constructor(
     message: string,
     readonly refused: boolean,
+    readonly aborted = false,
   ) {
     super(message);
     this.name = "PairError";
@@ -1934,6 +1936,11 @@ export interface PairAbout {
   client?: string;
   /** The hub took the link and asks a signed-in member to approve this screen, until `expiresAt` (ms since 1970). */
   onWaiting?: (waiting: { request: string; expiresAt: number }) => void;
+  /**
+   * Gives the pairing up: its line closes at once (the hub then ends the request and its link), and nothing the hub
+   * says after counts, an approval already on its way least of all.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -1942,16 +1949,29 @@ export interface PairAbout {
  * made and that device's token, and closes. Rejected with a {@link PairError}: `refused` with the hub's words when the
  * link expired, was used, names another hub's key (`hubKey`), or was denied; not `refused` when the hub was not reached.
  * `within` bounds the wait for the hub's first answer; once it waits for an approval, until the request expires.
+ * Given up through `about.signal`, it is rejected as `aborted`; given up before it began, no line is opened.
  * `socketClass` is the WebSocket to dial with: the global one, or a line through the relay (`relaySocket`).
  */
 export function pair(url: string, token: string, name: string, hubKey?: string, within = 15_000, about: PairAbout = {}, socketClass?: typeof WebSocket): Promise<PairedDevice> {
   return new Promise((resolve, reject) => {
+    const { signal } = about;
+    const cancelled = () => new PairError("pairing cancelled", false, true);
+    if (signal?.aborted) {
+      reject(cancelled());
+      return;
+    }
     let done = false;
     let socket: WebSocket;
+    let closing: ReturnType<typeof setTimeout> | undefined;
+    // Once, whichever comes first: an answer, a failure or a cancel. From then on nothing of this line is heard: a
+    // frame still being read when it ends finds `done`.
     const end = (fn: () => void) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(closing);
+      signal?.removeEventListener("abort", onAbort);
+      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
       fn();
       try {
         socket.close();
@@ -1959,6 +1979,7 @@ export function pair(url: string, token: string, name: string, hubKey?: string, 
         // closed already
       }
     };
+    const onAbort = () => end(() => reject(cancelled()));
     const unreached = (why: string) => end(() => reject(new PairError(why, false)));
     let timer = setTimeout(() => unreached("no answer from the hub"), within);
     try {
@@ -1968,15 +1989,25 @@ export function pair(url: string, token: string, name: string, hubKey?: string, 
       reject(new PairError(e instanceof Error ? e.message : String(e), false));
       return;
     }
+    // Given up while the line was being made (by a `socketClass` of the caller's): closed, with nothing heard on it.
+    if (signal?.aborted) {
+      end(() => reject(cancelled()));
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
     socket.binaryType = "arraybuffer";
     const ask = { t: "pair" as const, token, name, ...(hubKey ? { hub_key: hubKey } : {}), ...(about.os ? { os: about.os } : {}), ...(about.client ? { client: about.client } : {}) };
-    socket.onopen = () => socket.send(encode(ask));
+    socket.onopen = () => {
+      if (!done) socket.send(encode(ask));
+    };
     socket.onmessage = (event) => {
+      if (done) return;
       void decode(event.data as ArrayBuffer).then(
         ({ frame }) => {
+          if (done) return;
           if (frame.t === "paired") end(() => resolve({ device: frame.device, member: frame.member, token: frame.token, hub_key: frame.hub_key }));
           else if (frame.t === "bye") end(() => reject(new PairError(frame.reason || "not paired", true)));
-          else if (frame.t === "pair_waiting" && !done) {
+          else if (frame.t === "pair_waiting") {
             // Waiting on a member: as long as the request lasts, and a little more for the hub's answer.
             clearTimeout(timer);
             timer = setTimeout(() => unreached("no answer from the hub"), Math.max(within, frame.expires_at - Date.now() + 10_000));
@@ -1987,7 +2018,10 @@ export function pair(url: string, token: string, name: string, hubKey?: string, 
       );
     };
     socket.onerror = () => unreached("no answer from the hub");
-    socket.onclose = () => setTimeout(() => unreached("the hub closed the line before it paired"), 50);
+    // A little later: what the hub said just before it closed may still be being read.
+    socket.onclose = () => {
+      if (!done) closing = setTimeout(() => unreached("the hub closed the line before it paired"), 50);
+    };
   });
 }
 
@@ -2000,7 +2034,9 @@ export interface RelayPairedDevice extends PairedDevice {
  * Pairs this screen through the relay a link names (`parsePairLink`): the same pairing, over an end-to-end stream
  * whose hub proved the key the link names. Resolves with the device and its token, and the connection
  * (`{ mode: "relay", relayUrl, hubId, hubKey }`) to keep beside the token and start with (`StartOptions.relay`).
- * `within` defaults to `RELAY_DIAL_MOST`: the relay answers, then the hub, before the first frame.
+ * `within` defaults to `RELAY_DIAL_MOST`: the relay answers, then the hub, before the first frame. `about.signal`
+ * gives it up as `pair`'s does. While the stream is still being opened, the connection to the relay closes at once and
+ * no other is tried: the hub may have had the handshake's hello by then, never the link's token.
  */
 export async function pairRelay(link: RelayPairLink, name: string, within = RELAY_DIAL_MOST, about: PairAbout = {}, options: TunnelOptions = {}): Promise<RelayPairedDevice> {
   const paired = await pair(relayLineUrl(link), link.token, name, link.hubKey, within, about, relaySocket(link, options));

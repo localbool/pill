@@ -1,14 +1,21 @@
 // The sign-in page's reads of an address and a pairing link (`home/SignIn.tsx`), with no page: plain http to another
 // machine refused before anything is sent on an https page (`mixedContent`, with no fetch and no pairing line), and a
 // direct pairing link to another address held to the rule every other reader of one keeps (`parsePairLink`: plain
-// http only to this machine or the tailnet), so a plain local-network or public link fails closed (`badLink`).
+// http only to this machine or the tailnet), so a plain local-network or public link fails closed (`badLink`). And
+// both given up partway (`AbortSignal`): nothing more is asked, nothing comes of an answer, nothing is logged.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
 const KEY = "hpk_0123456789abcdef0123";
 const TAIL = "100.64.0.10:7420";
+/** A pill.link hub's key and the id it gives, as a relay link names them (the vendored client's own test vectors). */
+const RELAY_HUB = (() => {
+  const v = JSON.parse(readFileSync(new URL("../../../vendor/pill-link/web/test/vectors.json", import.meta.url), "utf8"));
+  return { k: v.hub_key, hub: v.hub_id };
+})();
 
 /** What the page asked for, and every pairing line opened: both stood in. */
 const seen = { fetched: [], paired: [] };
@@ -22,13 +29,14 @@ globalThis.__pair = async (url, token, name, key) => {
 };
 
 const signIn = await load("home/SignIn", {
-  "solid-js": "const Show = null, createSignal = null, onSettled = null;",
+  "solid-js": "const Show = null, createSignal = null, flush = null, onCleanup = null, onSettled = null;",
   "@pill/sync": [
     'import { isLoopbackHost, pageIsSecure, withScheme } from "../../../sync/src/routes";',
     'import { PairLinkError, parsePairLink, relayLineUrl } from "../../../sync/src/relay";',
-    "class PairError extends Error { constructor(m, refused) { super(m); this.refused = refused; } }",
+    "class PairError extends Error { constructor(m, refused, aborted = false) { super(m); this.refused = refused; this.aborted = aborted; } }",
     "const pair = (...a) => globalThis.__pair(...a);",
-    'const pairRelay = async () => { throw new Error("no relay here"); };',
+    "globalThis.__PairError = PairError;",
+    'const pairRelay = async (...a) => { if (globalThis.__pairRelay) return globalThis.__pairRelay(...a); throw new Error("no relay here"); };',
   ].join("\n"),
   "../ui": 'const LOCKUP = "";',
   "../kit/Making": "const Sweep = null;",
@@ -153,4 +161,105 @@ test("pairWith: the tailnet, this machine and https still pair; a link this page
   // Pasted there, the same.
   const pasted = signIn.linkIn(`http://192.168.1.20:7420/#k=${KEY}&t=pd_z`);
   assert.equal((await signIn.pairWith(pasted.link, pasted.at)).url, "ws://192.168.1.20:7420/");
+});
+
+/** What `fn` gave, and every line it said on the console's warnings. */
+async function heard(fn) {
+  const lines = [];
+  const was = console.warn;
+  console.warn = (...a) => lines.push(a.join(" "));
+  try {
+    return { got: await fn(), lines };
+  } finally {
+    console.warn = was;
+  }
+}
+/** `globalThis[name]` stood in while `fn` runs. */
+async function standing(name, value, fn) {
+  const was = globalThis[name];
+  globalThis[name] = value;
+  try {
+    return await fn();
+  } finally {
+    globalThis[name] = was;
+  }
+}
+
+test("ask: given up, its fetch is aborted and nothing is logged; not given up, a failure still is", async () => {
+  pageAt(`http://${TAIL}/`);
+  const never = (_url, o) => new Promise((_, fail) => o?.signal?.addEventListener("abort", () => fail(o.signal.reason), { once: true }));
+  await standing("fetch", never, async () => {
+    const ac = new AbortController();
+    const { got, lines } = await heard(() => {
+      const asked = signIn.ask(TAIL, true, ac.signal);
+      ac.abort();
+      return asked;
+    });
+    assert.equal(got, "unreachable");
+    assert.deepEqual(lines, []);
+  });
+  // An answer that came all the same, whatever it is: not said either.
+  for (const [status, type] of [[503, "application/json"], [200, "text/html"], [200, "application/json"]]) {
+    const ac = new AbortController();
+    const answer = async () => (ac.abort(), new Response("{}", { status, headers: { "content-type": type } }));
+    await standing("fetch", answer, async () => assert.deepEqual((await heard(() => signIn.ask(TAIL, true, ac.signal))).lines, [], `${status} ${type}`));
+  }
+  await standing("fetch", async () => { throw new TypeError("Failed to fetch"); }, async () => {
+    const { got, lines } = await heard(() => signIn.ask(TAIL, true, new AbortController().signal));
+    assert.equal(got, "unreachable");
+    assert.equal(lines.length, 1);
+  });
+});
+
+test("pairWith: given up before it began, nothing is asked and no line is opened", async () => {
+  pageAt(`http://${TAIL}/`);
+  const ac = new AbortController();
+  ac.abort();
+  const { got, lines } = await heard(() => signIn.pairWith({ k: KEY, t: "pd_x" }, `http://${TAIL}`, undefined, ac.signal));
+  assert.equal(got, null);
+  assert.deepEqual([seen.fetched, seen.paired, lines], [[], [], []]);
+});
+
+test("pairWith: given up while the address is asked, no line is opened, even when the answer comes all the same", async () => {
+  pageAt(`http://${TAIL}/`);
+  const ac = new AbortController();
+  const answered = async () => {
+    ac.abort();
+    return new Response(JSON.stringify({ url: "/" }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  await standing("fetch", answered, async () => {
+    const { got, lines } = await heard(() => signIn.pairWith({ k: KEY, t: "pd_x" }, `http://${TAIL}`, undefined, ac.signal));
+    assert.equal(got, null);
+    assert.deepEqual([seen.paired, lines], [[], []]);
+  });
+});
+
+test("pairWith: given up while it waits, an approval, a refusal and a wait said after all come to nothing", async () => {
+  const relay = `https://pill.link/pair/${RELAY_HUB.hub}#k=${RELAY_HUB.k}&t=pd_x`;
+  const ways = [
+    ["__pair", { k: KEY, t: "pd_x" }, `http://${TAIL}`],
+    ["__pairRelay", { k: RELAY_HUB.k, t: "pd_x", raw: relay }, "https://pill.link"],
+  ];
+  for (const [way, link, address] of ways) {
+    for (const end of ["approved", "refused", "aborted"]) {
+      pageAt(`http://${TAIL}/`);
+      const ac = new AbortController();
+      let waits = 0;
+      const line = async (...a) => {
+        const about = a.find((x) => x && typeof x === "object" && "onWaiting" in x);
+        assert.equal(about.signal, ac.signal, `${way}: the line is given the signal`);
+        about.onWaiting();
+        ac.abort();
+        about.onWaiting();
+        if (end === "approved") return { token: "pd_dev", device: "dev_1", hub_key: link.k, connection: { mode: "relay", relayUrl: "https://pill.link", hubId: RELAY_HUB.hub, hubKey: link.k } };
+        throw end === "refused" ? new globalThis.__PairError("this screen was denied", true) : new globalThis.__PairError("pairing cancelled", false, true);
+      };
+      await standing(way, line, async () => {
+        const { got, lines } = await heard(() => signIn.pairWith(link, address, () => waits++, ac.signal));
+        assert.equal(got, null, `${way} ${end}`);
+        assert.equal(waits, 1, `${way} ${end}: told it waits only before it was given up`);
+        assert.deepEqual(lines, [], `${way} ${end}`);
+      });
+    }
+  }
 });
