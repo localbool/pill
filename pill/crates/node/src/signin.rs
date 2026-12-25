@@ -773,7 +773,26 @@ pub const MUSE_CLEAN_SETTINGS: &str = "{\n  \"schema_version\": 1\n}\n";
 const MUSE_CARRIED: &[&str] = &["auth.json", "trust.json"];
 
 /// What a clean config root's name starts with, beside the home's own.
-const CLEAN_PREFIX: &str = ".config-clean-";
+/// Its login is a copy a take-back and a sandbox's sleep look for too
+/// ([`crate::grants`]).
+pub(crate) const CLEAN_PREFIX: &str = ".config-clean-";
+
+/// Left in a clean config root whose login the node took away as a copy
+/// ([`note_swept`]): one gone from it since is no sign-out.
+const SWEPT: &str = ".pill-swept";
+
+/// Says in `root`, where it is a clean config root, that the node takes its
+/// login away: before it does, as [`CleanConfig::carry_back`] may look at
+/// once, in another process (`pill-node sign-in`). Best effort.
+pub(crate) fn note_swept(root: &Path) {
+    if !root.file_name().is_some_and(|name| name.to_string_lossy().starts_with(CLEAN_PREFIX)) {
+        return;
+    }
+    match write_private(&root.join(SWEPT), b"") {
+        Err(why) if why.kind() != std::io::ErrorKind::AlreadyExists => tracing::warn!(root = %root.display(), "a login taken away from Muse Code's clean settings could not be noted there: {why}"),
+        _ => {}
+    }
+}
 
 /// How long a clean config root may be left before it is swept: one a look
 /// or sign-in never ended (the node killed, `pill-node sign-in` stopped with
@@ -788,7 +807,9 @@ pub enum CarryOutcome {
     /// Every change carried back (or none to carry).
     Applied,
     /// These changed in the home's own root meanwhile (a grant, another
-    /// Muse): left as that made them, Muse's change of them dropped.
+    /// Muse), or are the hub's to give (a login while its grant is held, or
+    /// one it took back): left as they are there, Muse's change of them
+    /// dropped.
     SkippedConcurrent(Vec<&'static str>),
 }
 
@@ -903,6 +924,10 @@ impl CleanConfig {
 
     /// Each carried file Muse changed, put in the home's root unless that
     /// changed meanwhile: why each one failed, and those left as the home's.
+    /// Never a login the hub took back, one over a grant of the hub's still
+    /// held, or one that cannot be read; nor is one the node took away from
+    /// the clean root ([`note_swept`]) taken for a sign-out. Under
+    /// [`crate::grants::with_write_lock`].
     fn carry_back(&self) -> (Vec<String>, Vec<&'static str>) {
         let mut failed = Vec::new();
         let mut skipped = Vec::new();
@@ -929,6 +954,18 @@ impl CleanConfig {
             // are pointed at the new one, or go with it.
             let muse = self.real.ancestors().nth(2).unwrap_or(&self.real);
             let paths = Paths::new(muse.ancestors().nth(2).unwrap_or(muse));
+            if *name == "auth.json" {
+                let harness = muse.file_name().and_then(|name| name.to_str()).unwrap_or("muse");
+                let hubs = match &now {
+                    Some(body) => std::str::from_utf8(body).map_or(true, |text| crate::grants::is_taken_back(&paths, harness, text)) || crate::grants::holds_non_renewable_grant(&paths, harness),
+                    None => std::fs::symlink_metadata(self.clean.join(SWEPT)).is_ok(),
+                };
+                if hubs {
+                    tracing::warn!("Muse Code's login in its clean settings is the hub's, or was taken away there: its home's is left as it is");
+                    skipped.push(*name);
+                    continue;
+                }
+            }
             let said = |why: std::io::Error| why.to_string();
             let carried = match now {
                 Some(body) => make_private_dir(&self.real.join("muse")).map_err(said).and_then(|()| crate::settings::replace_shared(&paths, muse, &home, || replace_private(&home, &body).map_err(said))),
@@ -1777,6 +1814,73 @@ mod tests {
         let mut bare = BTreeMap::from([("META_API_KEY".to_owned(), "k".to_owned())]);
         assert!(CleanConfig::for_muse(&mut bare).unwrap().is_none());
         assert!(bare.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A login in a clean root that is the hub's never comes back to the
+    /// home by it: one taken back meanwhile, one while the hub's grant is
+    /// held, or one that cannot be read. One the node took away from the
+    /// clean root is no sign-out: the home's stays.
+    #[test]
+    fn a_login_the_hub_took_back_is_never_carried_back() {
+        use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant};
+        let dir = std::env::temp_dir().join(format!("pill-clean-hubs-{}", uuid::Uuid::new_v4()));
+        let paths = Paths::with_home(&dir.join("node"), dir.join("realhome"));
+        let settings = Settings::default();
+        let home = dir.join("node/homes/muse");
+        let auth = home.join("xdg/config/muse/auth.json");
+        std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+        let key = |key: &str| json!({ "providers": { "meta": { "api_key": key } } }).to_string();
+        let grant = |version: u64, revoked: bool| HarnessGrant {
+            harness: "muse".into(),
+            account: "Muse".into(),
+            version,
+            expires_at: None,
+            files: if revoked { Vec::new() } else { vec![GrantFile { path: "{home}/xdg/config/muse/auth.json".into(), write: GrantWrite::Whole { body: key("mk-hub") } }] },
+            revoked,
+        };
+        let skipped = Ok(CarryOutcome::SkippedConcurrent(vec!["auth.json"]));
+        let open = || CleanConfig::for_muse(&mut env_of(&home)).unwrap().unwrap();
+        let login = |clean: &CleanConfig| clean.path().join("muse/auth.json");
+
+        // Held: Muse's own key is never put over the hub's.
+        crate::grants::apply(&paths, &settings, &grant(1, false)).unwrap();
+        let clean = open();
+        std::fs::write(login(&clean), key("mk-minted")).unwrap();
+        assert_eq!(clean.finish(), skipped);
+        assert_eq!(std::fs::read_to_string(&auth).unwrap(), key("mk-hub"));
+        // Taken back: gone from the clean root with it, and written there
+        // again by Muse, never brought back.
+        let (swept, late) = (open(), open());
+        crate::grants::apply(&paths, &settings, &grant(2, true)).unwrap();
+        assert!(!auth.exists() && !login(&swept).exists() && !login(&late).exists());
+        assert_eq!(swept.finish(), skipped);
+        std::fs::write(login(&late), key("mk-hub")).unwrap();
+        assert_eq!(late.finish(), Ok(CarryOutcome::Applied), "as it was carried in: nothing to carry back");
+        assert!(!auth.exists());
+        for body in [key("mk-hub").into_bytes(), b"\xff\xfe".to_vec()] {
+            let clean = open();
+            std::fs::write(login(&clean), body).unwrap();
+            assert_eq!(clean.finish(), skipped);
+            assert!(!auth.exists(), "never brought back");
+        }
+        // The person's own is.
+        let clean = open();
+        std::fs::write(login(&clean), key("mk-own")).unwrap();
+        assert_eq!(clean.finish(), Ok(CarryOutcome::Applied));
+        assert_eq!(std::fs::read_to_string(&auth).unwrap(), key("mk-own"));
+
+        // A sandbox's sleep takes every copy, theirs too, while a look goes
+        // on: the home's login is no less theirs.
+        let clean = open();
+        assert!(login(&clean).exists());
+        crate::grants::fence_sandbox_sleep(&paths, &settings).outcome.unwrap();
+        crate::grants::begin_session(&paths);
+        assert!(!login(&clean).exists());
+        assert_eq!(clean.finish(), skipped);
+        assert_eq!(std::fs::read_to_string(&auth).unwrap(), key("mk-own"), "no sign-out");
+        let left: Vec<_> = std::fs::read_dir(home.join("xdg")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["config"], "nothing left beside the home's own");
         let _ = std::fs::remove_dir_all(dir);
     }
 

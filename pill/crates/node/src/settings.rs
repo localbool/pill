@@ -1718,7 +1718,9 @@ pub(crate) fn adopt_antigravity_token(paths: &Paths, harness: &str, at: &std::pa
 /// ([`crate::grants::holds_non_renewable_grant`]), nor may a copy of one
 /// taken back be left ([`crate::grants::copies_left`], looked for once more
 /// first), nor is it a copy of the hub's, by its own words or as one taken
-/// back before ([`crate::grants::is_taken_back`]); else let go.
+/// back before ([`crate::grants::is_taken_back`]); else let go. A shared one
+/// a take-back put back is as old as it was before the grant, so one made
+/// since is the newer.
 /// Under the grants' write lock, so no grant lands between the look and the move: taken
 /// after [`write_mode_home`]'s own, never the other way round. Nothing to
 /// do where `at` is not a file, or is in the shared one's own folder. Gives whether
