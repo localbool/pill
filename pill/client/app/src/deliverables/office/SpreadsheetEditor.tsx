@@ -1216,13 +1216,15 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     el.setSelectionRange(end, end);
   };
   const canWatchReveal = () => typeof IntersectionObserver === "function";
+  /** Where the grid's scroller and every element around it are scrolled to. */
+  type Stand = [el: Element, left: number, top: number][];
   /** The cells asked into view in one task, read from the frame drawn next: where each sits in the grid's scroller, and
    *  how much of it shows through every scroller and the window. */
-  type RevealBatch = { wrap: Element; ios: IntersectionObserver[]; items: { el: HTMLElement; how: RevealHow }[]; port: Map<Element, IntersectionObserverEntry>; view: Map<Element, IntersectionObserverEntry>; left: number; epoch: number; scrolled: boolean };
+  type RevealBatch = { wrap: Element; ios: IntersectionObserver[]; items: { el: HTMLElement; how: RevealHow }[]; port: Map<Element, IntersectionObserverEntry>; view: Map<Element, IntersectionObserverEntry>; left: number; epoch: number; scrolled: boolean; unsure: boolean; at: Stand };
   let revealing: RevealBatch | null = null;
   /** Counts the scrolls done for a reveal: a batch read before one of them is stale, and reveals as it always did. */
   let revealEpoch = 0;
-  const revealIos = new Set<IntersectionObserver>();
+  const revealIos = new Set<IntersectionObserver | ResizeObserver>();
   /** Batches asked for and not read yet. */
   const waiting = new Set<RevealBatch>();
   /**
@@ -1231,20 +1233,41 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * against where it went). Scroll events are dispatched with the frame, so one may tell of a scroll begun just before
    * the request (a wheel's smooth scroll, a trackpad's momentum) that the old call would have overridden: that batch
    * is dropped too, an accepted trade-off (the next key, or the cell's editor opening, reveals it). The scroll a reveal
-   * makes is its own, and drops no batch (the frame after it).
+   * makes drops no batch; but one event tells of every scroll of its frame, so while one is due (`ownScroll`) it may be
+   * someone else's as well: the batch is `unsure`, and where the scrollers stand decides (`scrolledSince`).
    */
   let ownScroll = false;
+  /** Where the last scroll of the grid's own left them. */
+  let ownEnd: Stand = [];
   const onAnyScroll = (e: Event) => {
-    if (ownScroll || waiting.size === 0) return;
+    if (waiting.size === 0) return;
     const at = e.target;
-    for (const b of waiting) if (at === document || (at instanceof Node && at.contains(b.wrap))) b.scrolled = true;
+    for (const b of waiting) {
+      if (at !== document && !(at instanceof Node && at.contains(b.wrap))) continue;
+      if (ownScroll) b.unsure = true;
+      else b.scrolled = true;
+    }
   };
+  const standOf = (wrap: Element) => {
+    const at: Stand = [];
+    for (let e: Element | null = wrap; e; e = e.parentElement) at.push([e, e.scrollLeft, e.scrollTop]);
+    return at;
+  };
+  /**
+   * Whether someone else scrolled the grid, or a scroller around it, since `b` was asked for, with no event of its own to
+   * say so: its event came with the grid's own (`unsure`), or is not sent yet (a scroll made after the frame `b` is read
+   * from, while the page is busy). It stands, as one whose event came. Asked only as a cell is about to be scrolled to,
+   * which lays the page out anyway: never for a cell in view, nor in a key's task.
+   */
+  const scrolledSince = (b: RevealBatch) =>
+    (b.unsure || b.epoch !== revealEpoch ? ownEnd : b.at).some(([el, left, top]) => Math.abs(el.scrollLeft - left) >= 1 || Math.abs(el.scrollTop - top) >= 1);
   let scrollWatched = false;
   onCleanup(() => {
     for (const io of revealIos) io.disconnect();
     revealIos.clear();
     waiting.clear();
     revealing = null;
+    ownEnd = [];
     if (scrollWatched) window.removeEventListener("scroll", onAnyScroll, true);
   });
   function watchReveal(el: HTMLElement, how: RevealHow) {
@@ -1252,7 +1275,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (!wrap) return revealNow(el, how);
     let b = revealing;
     if (!b || b.wrap !== wrap) {
-      const batch: RevealBatch = { wrap, ios: [], items: [], port: new Map(), view: new Map(), left: 2, epoch: revealEpoch, scrolled: false };
+      const batch: RevealBatch = { wrap, ios: [], items: [], port: new Map(), view: new Map(), left: 2, epoch: revealEpoch, scrolled: false, unsure: false, at: [] };
       if (!scrollWatched) {
         window.addEventListener("scroll", onAnyScroll, { capture: true, passive: true });
         scrollWatched = true;
@@ -1269,6 +1292,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       // Where it sits in the grid's own scroller (its scroll margins kept clear), and how much of it shows at all.
       batch.ios = [new IntersectionObserver(seen(batch.port), { root: wrap }), new IntersectionObserver(seen(batch.view))];
       for (const io of batch.ios) revealIos.add(io);
+      // Where the scrollers stand in that same frame: told just after its layout, so reading them forces none.
+      if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(() => {
+          ro.disconnect();
+          revealIos.delete(ro);
+          batch.at = standOf(wrap);
+        });
+        revealIos.add(ro);
+        ro.observe(wrap);
+      }
       revealing = b = batch;
     }
     b.items.push({ el, how });
@@ -1280,6 +1313,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // The margins at the zoom drawn, floored at 100% (scrollMargins): too large below it, never too small.
     const z = Math.max(1, untrack(zoom) / 100);
     let moved = b.epoch !== revealEpoch;
+    let asked = false;
     for (const { el, how } of b.items) {
       // Drawn again since (its row redrawn): the cell drawn now is revealed, as the old one would have been. An editor's
       // input gone (closed, or drawn again and focused afresh) has nothing to reveal.
@@ -1288,25 +1322,30 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       const port = b.port.get(el);
       const view = b.view.get(el);
       if (!moved && now === el && port && view && cellInView(port.boundingClientRect, port.rootBounds, scrollMargins(el, z), view.intersectionRatio)) continue;
+      // Once a batch: what moves after its first reveal is its own.
+      if (!asked && scrolledSince(b)) return;
+      asked = true;
       revealNow(now, how);
       moved = true;
     }
   }
-  /** A scroll of the grid's own is about to be made: batches read before it are stale, and none is dropped for it. */
+  /** A scroll of the grid's own was just made: batches read before it are stale, and none is dropped for it. */
   function markOwnScroll() {
     revealEpoch++;
+    const wrap = grid?.parentElement;
+    ownEnd = wrap ? standOf(wrap) : [];
     if (ownScroll) return;
     ownScroll = true;
     requestAnimationFrame(() => requestAnimationFrame(() => (ownScroll = false)));
   }
   /** The scroll the old call made: `scrollIntoView` to the nearest edge, or the browser's own focus scroll. */
   function revealNow(el: HTMLElement, how: RevealHow) {
-    markOwnScroll();
     // A focus's: centered if wholly hidden, else to its nearest edge (Chromium's and WebKit's own call). Where that call
     // is missing (Gecko, whose focus scrolls the least it can), to the nearest edge, as every other reveal.
     const ifNeeded = (el as HTMLElement & { scrollIntoViewIfNeeded?: (center?: boolean) => void }).scrollIntoViewIfNeeded;
-    if (how === "focus" && typeof ifNeeded === "function") return ifNeeded.call(el, true);
-    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (how === "focus" && typeof ifNeeded === "function") ifNeeded.call(el, true);
+    else el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    markOwnScroll();
   }
   /** Selects a stretch made from `anchor`, kept for the next one (as `pick` will hold it: a merge it lands in, whole). */
   const stretchTo = (made: Sel, anchor: { r: number; c: number }) => {
@@ -1332,9 +1371,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (b.top < top - 0.5 || b.top >= oldFoot - 0.5 || b.bottom > oldFoot + 0.5) return;
     const past = b.bottom + scrollMargins(el, Math.max(1, untrack(zoom) / 100)).bottom - newFoot;
     if (past <= 0.5) return;
-    markOwnScroll();
     // A row taller than the view keeps its top in it.
     wrap.scrollTop += Math.min(past, b.top - top);
+    markOwnScroll();
   }
   const onGridKey = (e: KeyboardEvent) => {
     if (cd.open) return;
