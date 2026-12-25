@@ -434,6 +434,17 @@ pub(crate) fn list(cards: &Cards, a: ListArgs, now: Millis, base: Option<&str>) 
 /// is read again after: one revoked or changed meanwhile is never written
 /// over (never revived, never two changes at one version).
 pub(crate) async fn share(cards: &Cards, a: ShareArgs, now: Millis) -> Result<Card, String> {
+    share_inner(cards, a, now, async {}).await
+}
+
+/// [`share`], with `while_hashing` run to its end while the password is
+/// hashed: after the card is first read, before its lock is taken.
+#[cfg(test)]
+pub(crate) async fn share_while_hashing<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<Card, String> {
+    share_inner(cards, a, now, while_hashing).await
+}
+
+async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<Card, String> {
     let id = a.card.clone();
     let before = cards.blocking(move |store| store.get(&id)).await??.ok_or_else(|| format!("{} names no card", a.card))?;
     match before.status(now) {
@@ -448,8 +459,11 @@ pub(crate) async fn share(cards: &Cards, a: ShareArgs, now: Millis) -> Result<Ca
     // The hash first (it takes a while, and one of few slots): never under
     // the card's lock.
     let hash = match a.password {
-        Some(p) => Some(secret::hash_password(p).await?),
-        None => None,
+        Some(p) => Some(tokio::join!(secret::hash_password(p), while_hashing).0?),
+        None => {
+            while_hashing.await;
+            None
+        }
     };
     // Then the card's own lock from its read to its write (as every change
     // of a card holds it), and the write checked against the version read:

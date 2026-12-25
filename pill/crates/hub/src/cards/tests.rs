@@ -1357,22 +1357,22 @@ async fn a_share_never_writes_over_a_card_changed_while_it_hashed() {
     let mut revoked = card(1, stat("Weight"));
     revoked.visibility = CardVisibility::InAppOnly;
     cards.store.put(&revoked, Some(&[])).unwrap();
-    let (shared, _) = tokio::join!(app::share(&cards, args(&revoked), NOW), async {
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let shared = app::share_while_hashing(&cards, args(&revoked), NOW, async {
         cards.revoke(&revoked.id).await.unwrap();
-    });
+    })
+    .await;
     assert!(shared.unwrap_err().contains("revoked while it was being shared"));
     let kept = cards.store.get(&revoked.id).unwrap().unwrap();
     assert!(kept.revoked_at.is_some() && kept.password_hash.is_none() && kept.visibility == CardVisibility::InAppOnly, "never revived");
 
     let bumped = card(2, stat("Steps"));
     cards.store.put(&bumped, Some(&[])).unwrap();
-    let (shared, _) = tokio::join!(app::share(&cards, args(&bumped), NOW), async {
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let shared = app::share_while_hashing(&cards, args(&bumped), NOW, async {
         let mut c = cards.store.get(&bumped.id).unwrap().unwrap();
         c.version += 1;
         cards.store.put(&c, None).unwrap();
-    });
+    })
+    .await;
     assert!(shared.unwrap_err().contains("changed while it was being shared"));
     assert_eq!(cards.store.get(&bumped.id).unwrap().unwrap().version, bumped.version + 1, "only the other change");
     let _ = std::fs::remove_dir_all(dir);
