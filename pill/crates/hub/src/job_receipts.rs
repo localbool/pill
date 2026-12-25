@@ -17,7 +17,11 @@
 //!   Modification times and owners are left out on purpose: two checkouts
 //!   of one commit (two worktrees, a reviewer's and a workhorse's) are
 //!   the same tree.
-//! - `command`: [`pill_proto::sandbox_jobs::normalized_command`].
+//! - `command`: [`pill_proto::sandbox_jobs::normalized_command`], kept as
+//!   [`kept_command`]: one holding a link's key or an address's user part
+//!   is kept with it cut and told apart by a digest of the whole, so no key
+//!   is written here and two commands that differ only in one never share
+//!   a receipt.
 //! - `env`: [`pill_proto::JobSandbox::receipt_env`]: the provider a job
 //!   was pinned to (`auto` otherwise), its base image, the warm base it
 //!   boots from (`from`), and any `size`, `vcpu`, `ram_gb` or `gpu` it
@@ -87,6 +91,52 @@ pub const TIMED_OUT_CODE: i32 = -1;
 /// The most receipts one `job.find_verified` gives.
 pub const FOUND_MOST: usize = 10;
 
+/// What parts a cut command from the digest of the whole in
+/// [`kept_command`]: a character no job's command may hold (`job.start`
+/// refuses it), so no command anyone runs, the cut one copied from an
+/// answer included, is ever kept as another's.
+const DIGEST_MARK: &str = "\0sha256:";
+
+/// `command` as a receipt keeps and finds it: as it is, unless it holds a
+/// link's key or an address's user part
+/// ([`pill_proto::link_tokens::redact`]), then with those cut and the whole
+/// command's SHA-256 after [`DIGEST_MARK`]. One already kept so stays so.
+pub fn kept_command(command: &str) -> String {
+    if command.contains(DIGEST_MARK) {
+        return command.to_owned();
+    }
+    let said = pill_proto::link_tokens::redact(command);
+    if said == command {
+        return said;
+    }
+    format!("{said}{DIGEST_MARK}{}", crate::keys::hex(&Sha256::digest(command.as_bytes())))
+}
+
+/// A run's last output as a receipt keeps it: every link's key and address's
+/// user part cut ([`pill_proto::link_tokens::redact`]), then at most
+/// [`SUMMARY_TAIL_BYTES`].
+fn kept_summary(tail: &str) -> String {
+    pill_proto::tail_on_char(&pill_proto::link_tokens::redact(tail), SUMMARY_TAIL_BYTES).to_owned()
+}
+
+/// Keeps again, as [`kept_command`] and [`kept_summary`] have them, every
+/// command and last output an earlier hub kept whole with a key in it. How
+/// many receipts; none once done.
+pub(crate) fn cut_kept_keys(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    let whole: Vec<(String, String, String)> = conn
+        .prepare("SELECT job_id, command, summary_tail FROM job_receipts")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut cut = 0;
+    for (job, command, summary) in whole {
+        let (kept, said) = (kept_command(&command), kept_summary(&summary));
+        if kept != command || said != summary {
+            cut += conn.execute("UPDATE job_receipts SET command = ?2, summary_tail = ?3 WHERE job_id = ?1", params![job, kept, said])?;
+        }
+    }
+    Ok(cut)
+}
+
 /// What a receipt is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiptKey {
@@ -139,10 +189,10 @@ impl Receipt {
             "finished_at": self.finished_at_ms,
             "output_bytes": self.output_bytes,
             "tree": self.key.tree,
-            "command": self.key.command,
+            "command": self.key.command.split(DIGEST_MARK).next().unwrap_or_default(),
             "env": self.key.env,
             "fresh": reusable,
-            "summary_tail": self.summary_tail,
+            "summary_tail": pill_proto::link_tokens::redact(&self.summary_tail),
         });
         if let Some(of) = &self.reused_of {
             out["reused_job_id"] = json!(of);
@@ -268,12 +318,12 @@ impl JobOutputStore {
                 receipt.job,
                 receipt.key.scope,
                 receipt.key.tree,
-                receipt.key.command,
+                kept_command(&receipt.key.command),
                 receipt.key.env,
                 receipt.exit_code,
                 receipt.finished_at_ms,
                 receipt.output_bytes as i64,
-                pill_proto::tail_on_char(&receipt.summary_tail, SUMMARY_TAIL_BYTES),
+                kept_summary(&receipt.summary_tail),
                 receipt.reused_of,
                 git_head,
                 git_tree,
@@ -328,7 +378,7 @@ impl JobOutputStore {
                     "SELECT {COLUMNS} FROM job_receipts WHERE scope = ?1 AND tree = ?2 AND command = ?3 AND env = ?4 \
                      AND reused_of IS NULL AND finished_at_ms >= ?5 ORDER BY finished_at_ms DESC, job_id DESC LIMIT 1"
                 ),
-                params![key.scope, key.tree, key.command, key.env, since],
+                params![key.scope, key.tree, kept_command(&key.command), key.env, since],
                 Receipt::from_row,
             )
             .optional()
@@ -356,7 +406,7 @@ impl JobOutputStore {
                  ORDER BY finished_at_ms DESC, job_id DESC LIMIT ?4"
             ))
             .map_err(|e| e.to_string())?;
-        let rows = stmt.query_map(params![scope, tree, command, most as i64], Receipt::from_row).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![scope, tree, command.map(kept_command), most as i64], Receipt::from_row).map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
     }
 }
@@ -509,6 +559,74 @@ mod tests {
         assert!(store.find_receipts("prj_b", "t1-x", None, FOUND_MOST).unwrap().is_empty(), "never another project's");
         assert!(store.find_receipts("prj_a", "t1-x", Some("cargo test"), FOUND_MOST).unwrap().is_empty());
         assert_eq!(store.find_receipts("prj_a", "t1-x", None, 2).unwrap().len(), 2);
+    }
+
+    /// A command with a link's key in it: the key is never written, the
+    /// same command finds its receipt, one with another key does not, nor
+    /// does the cut one, as an answer tells it, run again. One an earlier
+    /// hub kept whole is cut as the store opens, and found still.
+    #[test]
+    fn a_command_with_a_links_key_is_kept_without_it_and_never_shared() {
+        let dir = Dir::new("keys");
+        let path = dir.0.join("job-output.db");
+        let store = JobOutputStore::open(&path).unwrap();
+        let now = crate::job_output::now_ms();
+        let with = |command: &str| ReceiptKey { command: command.into(), ..key("prj_a", "t1-x") };
+        let (one, other) = ("curl 'https://h/?_token=first-key-1'", "curl 'https://h/?_token=other-key-2'");
+        store.put_receipt(&receipt("job_one", with(one), 0, now)).unwrap();
+        let green = |store: &JobOutputStore, command: &str| store.green_receipt(&with(command), 0).unwrap().map(|r| r.job);
+        assert_eq!(green(&store, one).as_deref(), Some("job_one"));
+        assert_eq!(green(&store, other), None, "another key is another command");
+        let kept = store.receipt("job_one").unwrap().unwrap();
+        assert!(!kept.key.command.contains("first-key-1"), "{kept:?}");
+        assert!(store.reusable(&kept, now).unwrap());
+        let said = kept.said(true);
+        assert_eq!(said["command"], "curl 'https://h/?_token=[redacted]'");
+        assert_eq!(green(&store, said["command"].as_str().unwrap()), None, "the cut command is no run of the whole one");
+        assert_eq!(store.find_receipts("prj_a", "t1-x", Some(one), FOUND_MOST).unwrap().len(), 1);
+        assert!(store.find_receipts("prj_a", "t1-x", Some(other), FOUND_MOST).unwrap().is_empty());
+        assert_eq!(kept_command(&kept.key.command), kept.key.command, "kept so, it stays so");
+        assert_eq!(kept_command("cargo test --locked"), "cargo test --locked");
+
+        // As an earlier hub kept it.
+        store.writer().execute("UPDATE job_receipts SET command = ?1", [one]).unwrap();
+        drop(store);
+        let again = JobOutputStore::open(&path).unwrap();
+        assert_eq!(again.receipt("job_one").unwrap().unwrap(), kept);
+        assert_eq!(green(&again, one).as_deref(), Some("job_one"));
+        assert_eq!(cut_kept_keys(&again.writer()).unwrap(), 0, "once is enough");
+    }
+
+    /// What a run printed last is kept and told without a link's key: as it
+    /// is written, and, of one an earlier hub kept whole, as the store
+    /// opens. A clean one is not written again.
+    #[test]
+    fn a_receipts_last_output_holds_no_links_key() {
+        let dir = Dir::new("summary-keys");
+        let path = dir.0.join("job-output.db");
+        let store = JobOutputStore::open(&path).unwrap();
+        let now = crate::job_output::now_ms();
+        let whole = "GET https://h/?_token=first-key-1&x=1 200\nclone https://bot:pa55word@git.example/r\ntest result: ok\n";
+        let cut = "GET https://h/?_token=[redacted]&x=1 200\nclone https://***@git.example/r\ntest result: ok\n";
+        let with = |job: &str, tail: &str| Receipt { summary_tail: tail.into(), ..receipt(job, key("prj_a", "t1-x"), 0, now) };
+        // Told cut, whatever the receipt in hand holds.
+        assert_eq!(with("job_held", whole).said(true)["summary_tail"], cut);
+        store.put_receipt(&with("job_new", whole)).unwrap();
+        assert_eq!(store.receipt("job_new").unwrap().unwrap().summary_tail, cut);
+        // Cut first, then kept to its ceiling.
+        store.put_receipt(&with("job_long", &whole.repeat(60))).unwrap();
+        let long = store.receipt("job_long").unwrap().unwrap().summary_tail;
+        assert!(long.len() <= SUMMARY_TAIL_BYTES && long.ends_with(cut) && !long.contains("first-key"), "{long}");
+
+        // As an earlier hub kept it.
+        store.put_receipt(&with("job_old", "ok")).unwrap();
+        store.writer().execute("UPDATE job_receipts SET summary_tail = ?1 WHERE job_id = 'job_old'", [whole]).unwrap();
+        assert_eq!(cut_kept_keys(&store.writer()).unwrap(), 1, "that one alone");
+        store.writer().execute("UPDATE job_receipts SET summary_tail = ?1 WHERE job_id = 'job_old'", [whole]).unwrap();
+        drop(store);
+        let again = JobOutputStore::open(&path).unwrap();
+        assert_eq!(again.receipt("job_old").unwrap().unwrap().summary_tail, cut);
+        assert_eq!(cut_kept_keys(&again.writer()).unwrap(), 0, "once is enough");
     }
 
     /// P1-1: the newest run of a key decides. Green A, then a forced rerun

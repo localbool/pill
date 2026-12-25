@@ -478,6 +478,118 @@ pub(crate) fn scrub_tool_userinfo(ctx: &mut Ctx) -> R<usize> {
     Ok(changed)
 }
 
+/// A job's text fields a key may be in.
+const JOB_TEXTS: [&str; 3] = ["command", "log", "output_tail"];
+
+/// What of `column` (a row's body, an event's detail, as kept) may hold a
+/// link's key or an address's user part: a wide net, each it finds then
+/// decided by the cut itself. `LIKE` takes either case.
+///
+/// A link's `/d/` may have each of its slashes written its own way (`/`,
+/// `%2F`, or `\/`, whose `\` JSON keeps as `\\`): every pair is looked for.
+/// Before the `d` a `\/` ends in `/`, so it needs no pair of its own.
+fn may_hold_a_key(column: &str) -> String {
+    let mut likes = vec![r"%\_token=%".to_owned(), r"%\_token\%3d%".to_owned(), r"%\%5ftoken%".to_owned(), "%://%@%".to_owned()];
+    for before in ["/", r"\%2f"] {
+        for after in ["/", r"\%2f", r"\\"] {
+            likes.push(format!("%{before}d{after}%"));
+        }
+    }
+    likes.iter().map(|like| format!(r"{column} LIKE '{like}' ESCAPE '\'")).collect::<Vec<_>>().join(" OR ")
+}
+
+/// A link's key (a sandbox preview's, a file download's) or an address's
+/// user part an earlier hub kept of a job, cut each time the hub starts
+/// (`hub.connection_found`) as a job's end cuts it now
+/// ([`pill_proto::link_tokens::redact`]):
+///
+/// - An ended job's command, reason and output tail. A queued or running
+///   one keeps its command: it is what runs, and its end cuts it.
+/// - What the history tells of any job (`job.asked`'s command,
+///   `job.ended`'s reason), which an earlier hub wrote with the key whole:
+///   read from the events themselves, for a job let go of
+///   ([`super::job::retire`]) has no command left in its row.
+/// - A removed job's body, as [`scrub_tool_userinfo`] cuts removed rows.
+///
+/// Each row cut is written at a new revision, so a screen holding it is sent
+/// the cut one; the caller tells of them all in one event of the hub's. One
+/// already cut is left as it is, so a later start writes nothing. How many
+/// rows and events changed.
+pub(crate) fn scrub_job_keys(ctx: &mut Ctx) -> R<usize> {
+    let mut changed = 0;
+    for (id, gone, body) in jobs_that_may_hold_a_key(ctx)? {
+        let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&body) else { continue };
+        let ended = matches!(body["state"].as_str(), Some("done" | "failed" | "stopped"));
+        if !(gone || ended) || !cut_texts(&mut body, &JOB_TEXTS) {
+            continue;
+        }
+        // Cut, a tail can be a few bytes longer: kept to its ceiling, as a
+        // job's end keeps it.
+        if let Some(serde_json::Value::String(tail)) = body.get_mut("output_tail") {
+            *tail = tail_on_char(tail, JOB_ENDED_TAIL_BYTES).to_owned();
+        }
+        if gone {
+            write_body(ctx, RowKind::Job, &id, &body)?;
+        } else if let Ok(mut job) = serde_json::from_value::<Job>(body.clone()) {
+            ctx.put(&mut job)?;
+        } else {
+            // One this hub no longer reads as a job: its revision moves as
+            // any write's does, so a screen holding it is sent it too.
+            body["rev"] = json!(ctx.rev);
+            write_body(ctx, RowKind::Job, &id, &body)?;
+            ctx.conn.execute("UPDATE r_job SET rev = ?1 WHERE id = ?2", rusqlite::params![ctx.rev.0 as i64, id])?;
+        }
+        changed += 1;
+    }
+    changed += cut_job_events(ctx)?;
+    Ok(changed)
+}
+
+/// The jobs [`may_hold_a_key`] finds, there or removed (`gone`), in one read
+/// of them all: each by its key, whether it is removed, and its body.
+fn jobs_that_may_hold_a_key(ctx: &Ctx) -> R<Vec<(String, bool, String)>> {
+    let mut stmt = ctx.conn.prepare(&format!("SELECT id, gone, body FROM r_job WHERE {}", may_hold_a_key("body")))?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// The text fields `keys` of `body`, each cut
+/// ([`pill_proto::link_tokens::redact`]). Whether one was.
+fn cut_texts(body: &mut serde_json::Value, keys: &[&str]) -> bool {
+    let mut cut = false;
+    for key in keys {
+        let Some(serde_json::Value::String(text)) = body.get_mut(*key) else { continue };
+        let said = pill_proto::link_tokens::redact(text);
+        if said != *text {
+            *text = said;
+            cut = true;
+        }
+    }
+    cut
+}
+
+/// The command and the reason the jobs' events tell, cut in place: of
+/// `job.asked` and `job.ended`, the only ones that say either (`job.started`
+/// names a thread and a placement; `project.sandbox_job_failed`, a project's,
+/// the job's id alone). How many events changed.
+fn cut_job_events(ctx: &Ctx) -> R<usize> {
+    let sql = format!("SELECT seq, detail FROM events WHERE row_kind = ?1 AND kind IN (?2, ?3) AND ({})", may_hold_a_key("detail"));
+    let events = ctx
+        .conn
+        .prepare(&sql)?
+        .query_map([RowKind::Job.as_str(), EventKind::JobAsked.as_str(), EventKind::JobEnded.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(i64, String)>, _>>()?;
+    let mut changed = 0;
+    for (seq, detail) in events {
+        let Ok(mut detail) = serde_json::from_str::<serde_json::Value>(&detail) else { continue };
+        if cut_texts(&mut detail, &["command", "reason"]) {
+            ctx.conn.prepare_cached("UPDATE events SET detail = ?1 WHERE seq = ?2")?.execute(rusqlite::params![serde_json::to_string(&detail)?, seq])?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
 /// What a start's cut of a row's skills and MCP servers says: what was set,
 /// how many it has, and how many were cut, never what.
 fn scrubbed_tools(skills_cut: usize, servers_cut: usize, skills: usize, mcp_servers: usize) -> serde_json::Value {

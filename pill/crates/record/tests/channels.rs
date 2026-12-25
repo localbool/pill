@@ -5737,6 +5737,29 @@ fn the_assistant_is_told_a_one_time_secret_is_the_owners_to_confirm() {
     assert!(matches!(w.refused(World::agent(&assistant), answering(&asked.id, &asked.parts[0].id, AnswerValue::Yes)), Rejected::NotAllowed { .. }));
 }
 
+/// An ask to run a command quotes it to the assistant with no link's key in
+/// it, nor any part of one where the quote is cut short; the ask itself
+/// keeps it whole, for the member to read and the job to run.
+#[test]
+fn the_assistant_is_told_of_a_command_with_no_links_key() {
+    let mut w = lines();
+    let assistant = workspace(&w).assistant_thread.unwrap();
+    let helper = helper_of(&mut w, &assistant, "Fetch the preview");
+    let key = "Zq7".repeat(15);
+    // Whole in the quote, and across where it is cut short.
+    for lead in [0, 125] {
+        let command = format!("{}curl 'https://h/?_token={key}&x=1'", "x".repeat(lead));
+        let start = JobStart { secrets: Default::default(), id: None, thread: helper.clone(), command: command.clone(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None };
+        let asked = raised_ask(&w.ok(World::agent(&helper), Command::JobStart(start)));
+        assert!(serde_json::to_string(&w.ask(&asked.id)).unwrap().contains(&key), "the ask keeps it whole");
+        let all = told_to(&w, &assistant);
+        let told = all.split("An ask is waiting").filter(|entry| entry.contains(asked.id.as_str())).collect::<Vec<_>>().join("\n");
+        assert!(told.contains("curl 'https://h/"), "told of it: {all}");
+        assert!(!["Zq7", "q7Z", "7Zq"].iter().any(|part| told.contains(part)), "{told}");
+        assert_eq!(told.contains("_token=[redacted]&x=1"), lead == 0, "{told}");
+    }
+}
+
 /// An ask is sealed from the assistant by the work of the thread that
 /// raised it, as a reach reads it: a helper outside projects under a sealed
 /// project's thread is that compartment's, so its ask (in no project) is no

@@ -1333,8 +1333,8 @@ fn a_seen_asker_is_named_in_its_job_asked() {
 /// a thread reading the job is told it (the hub's `scrub_job`): the
 /// command with the user part of every address in it cut, and never the
 /// secrets it is given, not even by name. Its end's words reach
-/// `job.ended` cut the same way. The row keeps both as asked: the hub runs
-/// it from there.
+/// `job.ended` cut the same way. The row keeps the command as asked until
+/// the job ends, for the hub runs it from there; then it is cut there too.
 #[test]
 fn its_job_asked_names_no_secret_nor_an_addresses_user_part() {
     let mut w = World::new();
@@ -1363,7 +1363,9 @@ fn its_job_asked_names_no_secret_nor_an_addresses_user_part() {
     let end = ended.events.iter().find(|e| e.kind == EventKind::JobEnded).expect("its end");
     let reason = end.detail.get("reason").and_then(|r| r.as_str()).expect("its reason");
     assert!(!reason.contains("s3cr3t-tok") && reason.contains("git.example.com/books.git"), "{reason}");
-    assert!(job(&w, &id).log.as_deref().is_some_and(|log| log.contains("s3cr3t-tok")), "the row keeps its words");
+    let row = job(&w, &id);
+    assert_eq!(row.log.as_deref(), Some("fatal: could not read from https://***@git.example.com/books.git"), "its row is cut as it ends");
+    assert_eq!(row.command, "git clone https://***@git.example.com/books.git && cargo test --locked");
 }
 
 // ------------------------------------------------------ who may stop it
@@ -1509,11 +1511,14 @@ fn a_job_ended_message_never_repeats_an_addresss_user_part() {
         assert!(text.contains("reason: Could not fetch https://***@mirror.example.com/pkg"), "{text}");
         assert!(text.contains("fatal: unable to access 'https://***@git.example.com/org/repo.git/'"), "{text}");
         assert!(text.contains("ssh://git@github.com/org/repo.git: denied"), "an SSH user name alone is said: {text}");
-        assert!(text.contains(&format!("failure tail (last {} bytes)", tail.len())), "counted by what it keeps of the output: {text}");
+        let cut = tail.replace("deploy:tail-s3cret@", "***@");
+        assert!(text.contains(&format!("failure tail (last {} bytes)", cut.len())), "counted as its row keeps it: {text}");
     }
-    // The job's own row is the one copy, kept as printed; readers are told
-    // it cut (`scrub_job`).
-    assert!(job(&w, &id).output_tail.unwrap().contains("tail-s3cret"));
+    // The job's own row, the one copy, has it cut once the job ended.
+    let row = serde_json::to_string(&job(&w, &id)).unwrap();
+    for secret in ["cmd-s3cret", "why-s3cret", "tail-s3cret"] {
+        assert!(!row.contains(secret), "the row keeps {secret}: {row}");
+    }
 }
 
 /// N2: a long command is cut before it is capped, so the cap never leaves
@@ -1535,7 +1540,7 @@ fn a_capped_command_never_shows_part_of_a_password() {
 
 /// N2: cutting a tail's user parts can make it a few bytes longer
 /// (`a@` is said `***@`), yet two whole tails always fit a message's
-/// budget: each is counted by what it keeps of the output.
+/// budget: each is kept to its ceiling once cut, its oldest bytes let go.
 #[test]
 fn two_whole_tails_still_fit_when_their_cut_makes_them_longer() {
     let mut w = World::new();
@@ -1549,8 +1554,91 @@ fn two_whole_tails_still_fit_when_their_cut_makes_them_longer() {
     }
     let text = ended_msgs(&w, &worker)[0].text.clone();
     for i in 0..2 {
-        assert!(text.contains(&format!("https://***@h/ tail-of-{i} ")), "{text}");
+        assert!(text.contains(&format!("://***@h/ tail-of-{i} ")), "{text}");
     }
-    assert!(!text.contains("https://a@") && !text.contains("tail omitted"), "{text}");
+    assert!(!text.contains("//a@") && !text.contains("tail omitted"), "{text}");
     assert_eq!(text.matches(&format!("failure tail (last {JOB_ENDED_TAIL_BYTES} bytes)")).count(), 2, "{text}");
+}
+
+// ------------------------------------------------- the keys links carry
+
+const HUB_ID: &str = "abcdefghijklmnopqrstuvwxyz234567";
+const LINK_TOKEN: &str = "Q2FyZHNBcmVQdWJsaWNMaW5rAAAA-_BBBBCCCCDDDDEE";
+const PREVIEW_KEY: &str = "pv-s3cr3t-key-01";
+
+/// A command with a preview's key, a download link's token and an address's
+/// password in it, and how it is told once cut.
+fn keyed_command() -> (String, String) {
+    let command = |key: &str, token: &str, user: &str| {
+        format!("Q=\"_token={key}\"; curl \"https://p.example:7443/f?$Q&x=1\" 'https://p.example/?_token={key}&y=2' && curl -O https://relay.example/d/{HUB_ID}/{token}/app.ipa && git clone https://{user}@git.example/r")
+    };
+    (command(PREVIEW_KEY, LINK_TOKEN, "bot:pa55word"), command("[redacted]", "[redacted]", "***"))
+}
+
+fn holds_a_key(text: &str) -> bool {
+    [PREVIEW_KEY, LINK_TOKEN, "pa55word"].iter().any(|key| text.contains(key))
+}
+
+/// A job's command is whole while it waits and runs (it is what runs), and
+/// cut as it ends, however it ends, with its reason and its output's tail;
+/// what its events and the message its end sends say is cut throughout.
+#[test]
+fn a_links_key_stays_in_a_job_only_while_it_runs() {
+    let mut w = World::new();
+    let (_, worker) = project(&mut w, "web");
+    let (command, cut) = keyed_command();
+    let printed = format!("GET https://p.example/?_token={PREVIEW_KEY}&y=2 404\n");
+    for (state, code) in [(JobState::Done, Some(0)), (JobState::Failed, Some(1)), (JobState::Stopped, None)] {
+        let asked = w.ok(World::agent(&worker), start(&worker, &command, Some(JobSandbox::default()), None));
+        let id: JobId = made(&asked);
+        let said = &events_of(&asked.events, EventKind::JobAsked)[0].detail;
+        assert_eq!(said["command"], serde_json::json!(cut), "{said}");
+        assert_eq!((job(&w, &id).state, job(&w, &id).command), (JobState::Queued, command.clone()), "whole while it waits");
+        // Started again while it waits, it is that job still.
+        let again: JobId = made(&w.ok(World::agent(&worker), start(&worker, &command, Some(JobSandbox::default()), None)));
+        assert_eq!(again, id);
+        runs(&mut w, &id);
+        assert_eq!(job(&w, &id).command, command, "whole while it runs");
+
+        let reason = format!("could not reach https://p.example/?_token={PREVIEW_KEY}");
+        let ended = ends(&mut w, &id, state, code, Some(&reason), 60, Some(&printed));
+        let row = job(&w, &id);
+        assert_eq!((row.state, &row.command), (state, &cut));
+        assert_eq!(row.log.as_deref(), Some("could not reach https://p.example/?_token=[redacted]"));
+        assert_eq!(row.output_tail.is_some(), state == JobState::Failed);
+        assert!(!holds_a_key(&serde_json::to_string(&row).unwrap()), "{row:?}");
+        assert!(!holds_a_key(&serde_json::to_string(&ended.events).unwrap()), "{:?}", ended.events);
+        // Ended, the same command is another run, never the one cut.
+        let next: JobId = made(&w.ok(World::agent(&worker), start(&worker, &command, Some(JobSandbox::default()), None)));
+        assert_ne!(next, id);
+        ends(&mut w, &next, JobState::Failed, Some(1), None, 0, None);
+    }
+    for message in ended_msgs(&w, &worker) {
+        assert!(!holds_a_key(&serde_json::to_string(&message).unwrap()), "{message:?}");
+    }
+    assert!(!ended_msgs(&w, &worker).is_empty(), "its ends were told");
+}
+
+/// One stopped before it started ends there: cut too.
+#[test]
+fn a_job_stopped_before_it_started_keeps_no_links_key() {
+    let mut w = World::new();
+    let (_, worker) = project(&mut w, "web");
+    let (command, cut) = keyed_command();
+    let id: JobId = made(&w.ok(World::agent(&worker), start(&worker, &command, Some(JobSandbox::default()), None)));
+    w.ok(w.member(), Command::JobStop(OnJob { job: id.clone() }));
+    let row = job(&w, &id);
+    assert_eq!((row.state, row.command), (JobState::Stopped, cut));
+}
+
+/// A reason is cut before it is capped: a key across the cap leaves no part.
+#[test]
+fn a_reasons_cap_never_leaves_part_of_a_key() {
+    let mut w = World::new();
+    let (_, worker) = project(&mut w, "web");
+    let id = own_job(&mut w, &worker, None);
+    let reason = format!("{} git.example said no: https://bot:pa55word@git.example/r", "x".repeat(460));
+    ends(&mut w, &id, JobState::Failed, None, Some(&reason), 0, None);
+    let log = job(&w, &id).log.unwrap();
+    assert!(!log.contains("pa55") && log.chars().count() <= 500, "{log}");
 }

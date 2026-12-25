@@ -878,6 +878,10 @@ const ACTIVE_JOB_COMMAND_MOST: usize = 120;
 /// running that the thread did not stop itself, in id order, each command on
 /// one line and kept short; `None` when there is none. A turn cut as its
 /// `job_start` waited never read the job's id, and would start it again.
+/// The row of a job that waits or runs keeps its command whole, for it to
+/// run: the user part of every address and every link's key in it are cut
+/// here ([`pill_proto::link_tokens::redact`]), before it is kept short, so
+/// no part of one is left at its end.
 pub(super) fn active_jobs_said(mut jobs: Vec<Job>) -> Option<String> {
     jobs.retain(|job| matches!(job.state, JobState::Queued | JobState::Running) && !job.self_stopped);
     if jobs.is_empty() {
@@ -888,7 +892,7 @@ pub(super) fn active_jobs_said(mut jobs: Vec<Job>) -> Option<String> {
     let mut said = String::from(ACTIVE_JOBS_HEADER);
     for job in &jobs {
         let state = if job.state == JobState::Queued { "queued" } else { "running" };
-        let command: String = job.command.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        let command: String = pill_proto::link_tokens::redact(&job.command).split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
         let short = match command.char_indices().nth(ACTIVE_JOB_COMMAND_MOST) {
             Some(_) => format!("{}\u{2026}", command.chars().take(ACTIVE_JOB_COMMAND_MOST - 1).collect::<String>().trim_end()),
             None => command,
@@ -7306,6 +7310,30 @@ mod tests {
         assert_eq!(active_jobs_said(over().into_iter().chain([stopping()]).collect()), None);
         let said = active_jobs_said(over().into_iter().chain([stopping(), job(JOB_C, "make docs", JobState::Running)]).collect()).unwrap_or_default();
         assert_eq!(said, format!("{ACTIVE_JOBS_HEADER}\n- `{JOB_C}` (running) \u{2014} make docs"));
+    }
+
+    /// The key of a link in a job's command, and an address's password, are
+    /// never said, waiting or running, nor any part of one where the command
+    /// is cut short.
+    #[test]
+    fn no_key_of_a_link_in_a_jobs_command_is_said() {
+        let hub = "abcdefghijklmnopqrstuvwxyz234567";
+        let key = "Zq7".repeat(15);
+        for (command, told) in [
+            (format!("curl 'https://h/?_token={key}&x=1'"), "curl 'https://h/?_token=[redacted]&x=1'".to_owned()),
+            (format!("curl -O https://r/d/{hub}/{key}/a.zip"), format!("curl -O https://r/d/{hub}/[redacted]/a.zip")),
+            (format!("git clone https://bot:{key}@git.example/r"), "git clone https://***@git.example/r".to_owned()),
+        ] {
+            for state in [JobState::Queued, JobState::Running] {
+                let said = active_jobs_said(vec![job(JOB_A, &command, state)]).unwrap_or_default();
+                assert!(said.ends_with(&format!(" \u{2014} {told}")), "{said}");
+                assert!(is_active_jobs_paragraph(&said), "{said}");
+            }
+            for lead in 0..ACTIVE_JOB_COMMAND_MOST {
+                let said = active_jobs_said(vec![job(JOB_A, &format!("{} {command}", "x".repeat(lead)), JobState::Running)]).unwrap_or_default();
+                assert!(!["Zq7", "q7Z", "7Zq"].iter().any(|part| said.contains(part)), "{lead}: {said}");
+            }
+        }
     }
 
     /// A command is said on one line, its whitespace and control characters

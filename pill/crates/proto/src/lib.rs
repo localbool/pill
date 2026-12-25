@@ -47,6 +47,8 @@
 //! - [`usage`]: canonical token counts and the usage dashboard's shapes.
 //! - [`userinfo`]: a user name, token or password written into an address:
 //!   found, to refuse it, and cut from what quotes it.
+//! - [`link_tokens`]: the keys Pill's own links carry (a sandbox's preview,
+//!   a file's download), cut from what quotes them.
 //! - [`wire`]: the frames between a node and a hub.
 //! - [`link_queue`]: the node's queues for its line to the hub (jobs'
 //!   output, routines' frames, bulk frames), driven with a clock handed in.
@@ -90,6 +92,7 @@ pub mod integrations_exec;
 pub mod integration_sessions;
 pub mod json_line;
 pub mod link_queue;
+pub mod link_tokens;
 pub mod media_render;
 pub mod mention;
 pub mod node_files;

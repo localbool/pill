@@ -139,6 +139,10 @@ async fn receipts_are_found_by_job_and_by_tree_only_within_the_callers_project()
     assert!(read(&mut reviewer_client, json!({ "tree": TREE, "command": "cargo test" })).unwrap()["receipts"].as_array().unwrap().is_empty());
     assert_eq!(read(&mut builder_client, json!({ "tree": TREE })).unwrap()["receipts"].as_array().unwrap().len(), 2);
 
+    // A NUL parts a kept command from its digest: never a caller's to write.
+    let refused = read(&mut reviewer_client, json!({ "tree": TREE, "command": "cargo test --locked\0sha256:00" })).expect_err("a command with a NUL");
+    assert!(refused.to_string().contains("NUL"), "{refused}");
+
     // Never another project's: not by tree, not by naming it, not by job.
     assert!(read(&mut outsider_client, json!({ "tree": TREE })).unwrap()["receipts"].as_array().unwrap().is_empty(), "never across projects");
     assert!(read(&mut outsider_client, json!({ "tree": TREE, "project": web })).is_err(), "a thread finds only its own project's");

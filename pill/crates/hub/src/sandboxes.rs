@@ -2195,8 +2195,11 @@ fn scrub_unseen(items: &mut Vec<Value>, seen: &std::collections::HashSet<pill_pr
 /// inside quotes); a part that only sets up (`set …`, `export …`, `shopt`,
 /// `umask`, `cd …`, a `#` comment) is left out, and `bash -lc '…'` or
 /// `sh -c "…"` is read for what it runs. The parts left are joined as
-/// they were; a command that only sets up is said as its first part.
+/// they were; a command that only sets up is said as its first part. No
+/// user part of an address nor link's key is in it
+/// ([`pill_proto::link_tokens::redact`]): a running job's row has them still.
 pub fn job_name_from_command(cmd: &str) -> String {
+    let cmd = &pill_proto::link_tokens::redact(cmd);
     let mut kept: Vec<(&'static str, String)> = Vec::new();
     let mut first: Option<String> = None;
     job_parts(cmd, 0, &mut kept, &mut first);
@@ -3104,6 +3107,7 @@ mod page_of_tests {
         // Quotes keep their separators; `|` alone is a pipe, not a part.
         assert_eq!(name("echo 'a; b && c' | grep a"), "echo 'a; b && c' | grep a");
         assert_eq!(name("cargo build \\\n  --release"), "cargo build --release", "a line continued");
+        assert_eq!(name("cd /tmp && curl 'https://h/?_token=abc123&x=1'"), "curl 'https://h/?_token=[redacted]&x=1'", "no link's key");
         let long = format!("echo {}", "é".repeat(200));
         let cut = name(&long);
         assert_eq!(cut.chars().count(), JOB_NAME_MOST);

@@ -1094,7 +1094,9 @@ fn part_said(spec: &PartSpec) -> String {
     let joined = |bits: &[&str]| bits.iter().map(|b| b.trim()).filter(|b| !b.is_empty()).collect::<Vec<_>>().join(" \u{2014} ");
     let said = match spec {
         PartSpec::Approve { action, does, .. } => joined(&[does.as_str(), action.as_str()]),
-        PartSpec::Change { before, after, .. } => format!("{} \u{2192} {}", before.trim(), after.trim()),
+        // It may quote a command to run: no link's key nor address's user
+        // part, cut before it is kept short.
+        PartSpec::Change { before, after, .. } => pill_proto::link_tokens::redact(&format!("{} \u{2192} {}", before.trim(), after.trim())),
         PartSpec::Draft { recipient, text, .. } => format!("to {}: {}", recipient.trim(), text.trim()),
         PartSpec::SignOff { what, .. } => what.clone(),
         PartSpec::Spend { vendor, item, amount, currency, how_often, .. } => {
@@ -6371,10 +6373,13 @@ fn replayed_job(ctx: &Ctx, ask: &AskId, part: &str) -> R<Option<JobId>> {
 
 /// A job's command in a line the thread is told: its first line, at most
 /// `COMMAND_LINE` characters, with any mark of code made a plain quote so
-/// it never ends the quoting it is told in. Cut short, it says so.
+/// it never ends the quoting it is told in. Cut short, it says so. The user
+/// part of every address and every link's key in it are cut first
+/// ([`pill_proto::link_tokens::redact`]), so cutting it short never leaves
+/// part of one.
 pub(crate) fn command_line(command: &str) -> String {
     const COMMAND_LINE: usize = 100;
-    let command = command.trim();
+    let command = pill_proto::link_tokens::redact(command.trim());
     let first = command.lines().next().unwrap_or_default().trim_end();
     let mut line: String = first.chars().take(COMMAND_LINE).map(|c| if c == '`' { '\'' } else { c }).collect();
     if first.chars().count() > COMMAND_LINE || command.lines().nth(1).is_some() {
@@ -7423,5 +7428,22 @@ mod role_change_summary_tests {
         assert!(said(Command::RoleUpdate(set)).ends_with("compact when idle over 80000 tokens"));
         let cleared: RoleUpdate = serde_json::from_value(json!({ "role": role, "clear": ["auto_compact_cold_over"] })).unwrap();
         assert!(said(Command::RoleUpdate(cleared)).ends_with("never compact when idle"));
+    }
+}
+
+#[cfg(test)]
+mod command_line_tests {
+    use super::command_line;
+
+    /// A job's command in a line a thread is told: a link's key is cut
+    /// before the line is, so no part of one is left at its end.
+    #[test]
+    fn a_links_key_is_cut_before_the_line_is() {
+        assert_eq!(command_line("curl 'https://h/?_token=abc123&x=1'"), "curl 'https://h/?_token=[redacted]&x=1'");
+        let hub = "abcdefghijklmnopqrstuvwxyz234567";
+        assert_eq!(command_line(&format!("curl https://relay.example/d/{hub}/Q2FyZHNBcmVQdWJsaWNMaW5r/a.ipa\nls")), format!("curl https://relay.example/d/{hub}/[redacted]/a.ipa\u{2026}"));
+        let line = command_line(&format!("{} https://h/?_token=s3cr3ts3cr3ts3cr3t", "x".repeat(75)));
+        assert!(!line.contains("s3c") && line.ends_with('\u{2026}'), "{line}");
+        assert_eq!(command_line("make `all`"), "make 'all'");
     }
 }

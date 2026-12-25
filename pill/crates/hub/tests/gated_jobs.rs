@@ -104,6 +104,53 @@ async fn an_approved_jobs_end_wakes_its_thread_and_reading_it_takes_the_wake_bac
     wait("read once it ended, its wake is taken back", Duration::from_secs(5), || ended_messages(&mut member, &thread).is_empty().then_some(()));
 }
 
+/// A link's key in the command a thread asked to run is the member's to
+/// see in the ask, never told back to a thread: not by `job.output` nor the
+/// ask itself, waiting or answered, to the thread that asked or another, nor
+/// by the Inbox's past, nor in the line that says it did not start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_links_key_in_an_asked_jobs_command_is_never_told_back() {
+    let (_scratch, hub, mut member, t0) = started("gated-jobs-link-key").await;
+    member.harness("a-harness");
+    let thread = member.created("thread.create", json!({ "title": "Build", "harness": "a-harness" }));
+    let mut worker = as_thread(&hub, &thread, t0);
+    let command = "curl 'https://h/?_token=pv-s3cr3t-key-01&x=1'";
+    let (ask, part) = raised(&worker.done("job.start", json!({ "thread": thread, "command": command })));
+    let job = kept_job(&mut member, &ask);
+    let peer = member.created("thread.create", json!({ "title": "Review", "harness": "a-harness" }));
+    let mut peer = as_thread(&hub, &peer, t0);
+    assert!(member.ask_row(&ask).to_string().contains("pv-s3cr3t-key-01"), "the member sees what runs on his yes");
+    let ask_told = |client: &mut Client| {
+        let out = client.ask(json!({ "do": "read", "name": "record.rows", "args": { "collection": "asks", "id": ask, "state": "all", "view": "full" } }));
+        assert_eq!(out["result"]["total"], 1, "the ask is seen: {out}");
+        out["result"]["rows"][0].clone()
+    };
+    // The key itself is what is looked for: found by the member alone.
+    let found_by_key = |client: &mut Client| {
+        let out = client.ask(json!({ "do": "read", "name": "inbox.history", "args": { "query": "pv-s3cr3t-key-01" } }));
+        out["result"]["total"].as_u64().unwrap_or_else(|| panic!("no history: {out}"))
+    };
+    let cut_for_threads = |member: &mut Client, worker: &mut Client, peer: &mut Client| {
+        for client in [worker, peer] {
+            let row = ask_told(client);
+            assert_eq!(row["parts"][0]["spec"]["of"]["command"]["args"]["command"], "curl 'https://h/?_token=[redacted]&x=1'", "{row}");
+            assert!(!row.to_string().contains("pv-s3cr3t-key-01"), "{row}");
+            assert_eq!(found_by_key(client), 0);
+        }
+        assert_eq!(ask_told(member)["parts"][0]["spec"]["of"]["command"]["args"]["command"], command, "the member reads it whole");
+        assert_eq!(found_by_key(member), 1);
+    };
+    cut_for_threads(&mut member, &mut worker, &mut peer);
+    let out = read_job(&mut worker, &job);
+    assert_eq!(out["result"]["command"], "curl 'https://h/?_token=[redacted]&x=1'", "{out}");
+    assert!(!out.to_string().contains("pv-s3cr3t-key-01"), "{out}");
+    answer(&mut member, &ask, &part, "yes").unwrap_or_else(|refused| panic!("{refused}"));
+    wait("its end is told", Duration::from_secs(10), || (!ended_messages(&mut member, &thread).is_empty()).then_some(()));
+    let said = format!("{} {:?}", told(&mut member, &thread), ended_messages(&mut member, &thread));
+    assert!(said.contains("_token=[redacted]") && !said.contains("pv-s3cr3t-key-01"), "{said}");
+    cut_for_threads(&mut member, &mut worker, &mut peer);
+}
+
 /// The line the thread was told that its job did not start.
 fn not_started(words: &str) -> String {
     words.lines().rfind(|l| l.contains("did not start")).unwrap_or_else(|| panic!("not told it did not start: {words}")).to_owned()

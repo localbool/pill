@@ -46,7 +46,7 @@ const JOB_NOT_YET_HINT: &str = "no job row yet: a job asked for and not yet star
 fn job_end_fields(out: &mut Value, job: &pill_proto::Job, stopper_seen: bool) {
     out["state"] = json!(job.state);
     out["exit_code"] = json!(job.exit_code);
-    out["reason"] = json!(job.log);
+    out["reason"] = json!(job.log.as_deref().map(pill_proto::link_tokens::redact));
     if let Some(by) = job.stopped_by.as_ref().filter(|_| stopper_seen) {
         out["stopped_by"] = json!(by);
     }
@@ -1376,6 +1376,12 @@ async fn receipts_found(jobs: &std::sync::Arc<crate::jobs::Jobs>, me: Option<&Th
         (None, Some(project)) => project.to_string(),
         (None, None) => return Err("name the `project` whose receipts to find".into()),
     };
+    // No job's command holds one (`job.start` refuses it): it is what parts
+    // a kept command from its digest ([`crate::job_receipts::kept_command`]),
+    // never a caller's to write.
+    if asked.command.as_deref().is_some_and(|command| command.contains('\0')) {
+        return Err("A command can't hold a NUL character".into());
+    }
     let found = jobs.find_receipts(scope, tree, asked.command.clone()).await?;
     let mut said = Vec::with_capacity(found.len());
     for receipt in &found {
@@ -2247,7 +2253,7 @@ async fn job_output_answer(
     crate::job_output::attach_git(&mut out, let_go_git.as_ref());
     out["job"] = json!(job.id);
     out["thread"] = json!(job.thread);
-    out["command"] = json!(job.command);
+    out["command"] = json!(pill_proto::link_tokens::redact(&job.command));
     job_end_fields(&mut out, &job, stopper_seen);
     // A thread that read a job once it ended has seen its end: what
     // would still wake it for that end is let go. Best effort: the
@@ -2368,7 +2374,7 @@ async fn asked_job(record: &Record, sight: &Sight, asked: &pill_proto::reads::Jo
         let mut out = json!({
             "job": job,
             "thread": start.thread,
-            "command": start.command,
+            "command": pill_proto::link_tokens::redact(&start.command),
             "state": state,
             "ask": ask.id,
             "chunks": [],
@@ -4080,6 +4086,36 @@ fn redact_userinfo(row: &mut Value, key: &str) {
     }
 }
 
+/// `row`'s text field `key` as a job tells it: the user part of every
+/// address and every link's key in it cut
+/// ([`pill_proto::link_tokens::redact`]).
+fn redact_job_text(row: &mut Value, key: &str) {
+    if let Some(Value::String(text)) = row.get_mut(key) {
+        *text = pill_proto::link_tokens::redact(text);
+    }
+}
+
+/// An ask to run a command (`job.start`), as a thread is told it: every text
+/// in it, the command, the words and blocks that quote it and what was said
+/// of it, with the user part of every address and every link's key cut
+/// ([`pill_proto::link_tokens::redact`]), as the job's own row is. What runs
+/// on the yes is the record's own copy, never this one. Any other ask is
+/// left as it is.
+fn redact_job_ask(row: &mut Value) {
+    fn cut(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = pill_proto::link_tokens::redact(text),
+            Value::Array(values) => values.iter_mut().for_each(cut),
+            Value::Object(fields) => fields.values_mut().for_each(cut),
+            _ => {}
+        }
+    }
+    let runs = |part: &Value| part.pointer("/spec/of/command/name").and_then(Value::as_str) == Some("job.start");
+    if row["parts"].as_array().is_some_and(|parts| parts.iter().any(runs)) {
+        cut(row);
+    }
+}
+
 struct Seer<'a> {
     sight: &'a Sight,
     about: &'a About,
@@ -4558,11 +4594,14 @@ impl<'a> Seer<'a> {
             //
             // Its `behind`, as its item's: counted over what the caller
             // sees while it is open; once it is not, the count it kept
-            // from when it was is not told.
+            // from when it was is not told. One to run a command is told with
+            // no link's key in it: the member alone, whose yes runs it, reads
+            // it whole ([`redact_job_ask`]).
             C::Asks => {
                 let seen = self.ask_seen(&row);
                 if seen {
                     own_rev_told(&mut row, true);
+                    redact_job_ask(&mut row);
                 }
                 if seen && behind_raw(&row) > 0 {
                     let counted = ask_counted_item(&row).map(str::to_owned).map_or(0, |item| self.behind_of(&item));
@@ -4688,7 +4727,8 @@ impl<'a> Seer<'a> {
     /// - `jobs`: by its thread, and in `record_rows` only where the caller
     ///   may read its output, as `job.output` decides it ([`may_read_job`]);
     ///   never the names of the secrets it is given, its command, log and
-    ///   output tail said with no user part in an address, and the place,
+    ///   output tail said with no user part in an address and no link's
+    ///   key, and the place,
     ///   routine and threads it names only where the caller sees them
     ///   ([`Seer::scrub_job`]).
     /// - `runs`: by its routine ([`Seer::routine_seen`]), told only the
@@ -4869,7 +4909,8 @@ impl<'a> Seer<'a> {
 
     /// A job as a thread is told it: never the names of the secrets it is
     /// given (`secrets`); its command, log and output tail with the user
-    /// part of any address in them cut ([`pill_proto::userinfo::redact`]);
+    /// part of any address and any link's key in them cut
+    /// ([`pill_proto::link_tokens::redact`]);
     /// who started it, who stopped it, the thread its end wakes, the threads
     /// told of it, its place and its routines (`from_routine`,
     /// `stopped_by_routine`) only where the caller sees them.
@@ -4892,7 +4933,7 @@ impl<'a> Seer<'a> {
             told.retain(|thread| thread.as_str().is_some_and(|thread| self.thread(thread)));
         }
         for key in ["command", "log", "output_tail"] {
-            redact_userinfo(row, key);
+            redact_job_text(row, key);
         }
     }
 
@@ -11755,6 +11796,44 @@ mod tp2_record_rows_walls {
         let me = w.me.clone();
         assert!(w.ids(&me, "jobs").await.contains(&job));
 
+        w.finish();
+    }
+
+    /// A running job keeps the key of a link in its command, for it to run:
+    /// no thread is told it, by the job's row or its output. Ended, the
+    /// record itself has none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_thread_is_told_the_key_of_a_link_in_a_jobs_command() {
+        let mut w = World::start("rows-job-link-key");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let a = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let (as_a, me) = (thread_actor(&a), w.me.clone());
+        let hub = "abcdefghijklmnopqrstuvwxyz234567";
+        let (key, token) = ("pv-s3cr3t-key-01", "Q2FyZHNBcmVQdWJsaWNMaW5rAAAA");
+        let command = format!("curl 'https://h/?_token={key}&x=1' https://r/d/{hub}/{token}/a.zip");
+        let cut = json!(format!("curl 'https://h/?_token=[redacted]&x=1' https://r/d/{hub}/[redacted]/a.zip"));
+        let holds = |said: &Value| said.to_string().contains(key) || said.to_string().contains(token);
+        async fn output(w: &World, actor: &Actor, job: &str) -> Value {
+            let seen = sight(&w.record, actor).await.unwrap();
+            let asked: pill_proto::reads::JobOutputArgs = serde_json::from_value(json!({ "job": job })).unwrap();
+            let query = crate::job_output::OutputQuery::from_args(&asked).unwrap();
+            job_output_read(&w.record, &seen, &asked, query, None).await.unwrap()
+        }
+        let job = w.member("job.start", json!({ "thread": a, "command": command })).await;
+        w.hub("hub.job_state", json!({ "job": job, "state": "running" })).await;
+        let rows = json!({ "collection": "jobs", "id": job, "view": "full" });
+        for ended in [false, true] {
+            if ended {
+                w.hub("hub.job_state", json!({ "job": job, "state": "failed", "exit_code": 22, "reason": format!("no answer from https://h/?_token={key}"), "output_bytes": 9, "output_tail": format!("GET /d/{hub}/{token} 404\n") })).await;
+            }
+            let (row, out) = (w.rows(&as_a, rows.clone()).await, output(&w, &as_a, &job).await);
+            assert_eq!((&row["rows"][0]["command"], &out["command"]), (&cut, &cut), "{row} {out}");
+            assert!(!holds(&row) && !holds(&out), "{row} {out}");
+            // The member's own view is the row as kept: whole while it runs.
+            let mine = w.rows(&me, rows.clone()).await;
+            assert_eq!(holds(&mine), !ended, "{mine}");
+        }
+        assert_eq!(output(&w, &as_a, &job).await["reason"], json!("no answer from https://h/?_token=[redacted]"));
         w.finish();
     }
 

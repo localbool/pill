@@ -3300,8 +3300,8 @@ fn thread_held(ctx: &Ctx, row: &Thread) -> R<bool> {
 }
 
 /// What one job's end tells a thread: its command and why it ended with
-/// the user part of every address in them cut
-/// ([`pill_proto::userinfo::redact`]), as a reader of the job's row is
+/// the user part of every address and every link's key in them cut
+/// ([`pill_proto::link_tokens::redact`]), as a reader of the job's row is
 /// told them (`scrub_job`). The command is cut before it is capped, so a
 /// cap never leaves part of a password past what the cut finds.
 fn job_ended_entry(job: &Job) -> JobEndedEntry {
@@ -3310,8 +3310,8 @@ fn job_ended_entry(job: &Job) -> JobEndedEntry {
         state: job.state,
         exit_code: job.exit_code,
         output_bytes: job.output_bytes,
-        reason: job.log.as_deref().map(pill_proto::userinfo::redact).filter(|r| !r.trim().is_empty()),
-        command: cap_label(&pill_proto::userinfo::redact(&as_data(&job.command)), JOB_COMMAND_SHOWN),
+        reason: job.log.as_deref().map(pill_proto::link_tokens::redact).filter(|r| !r.trim().is_empty()),
+        command: cap_label(&pill_proto::link_tokens::redact(&as_data(&job.command)), JOB_COMMAND_SHOWN),
     }
 }
 
@@ -3565,15 +3565,16 @@ pub(crate) const JOB_ENDED_MESSAGE_TAIL_BUDGET: usize = 12 * 1024;
 /// fence. Each tail is read from its job's row (`Job::output_tail`, its
 /// one copy), the newest failures' first within
 /// [`JOB_ENDED_MESSAGE_TAIL_BUDGET`]; an older one past the budget says
-/// where `job_output` reads it from. The user part of every address in a
-/// tail, a reason or a command is cut ([`pill_proto::userinfo::redact`]),
+/// where `job_output` reads it from. The user part of every address and every
+/// link's key in a tail, a reason or a command is cut
+/// ([`pill_proto::link_tokens::redact`]),
 /// as a reader of the job's row is told them (`scrub_job`), entries
 /// queued before their own were cut included.
 pub(crate) fn job_ended_text(ctx: &Ctx, entries: &[JobEndedEntry]) -> R<String> {
     // Which tails show: the newest failures' first, while they fit. Each
-    // is counted, and said to be the last of the output, by the bytes it
-    // keeps of it: its cut can make it a few bytes longer (`a@` is said
-    // `***@`), never so that two whole tails no longer fit.
+    // is counted by the bytes its row keeps, at most its ceiling once cut,
+    // so two whole tails always fit (one kept whole from before a job's end
+    // cut it is counted before its cut, which can make it a little longer).
     let mut tails: Vec<Option<Result<(usize, String), ()>>> = vec![None; entries.len()];
     let mut left = JOB_ENDED_MESSAGE_TAIL_BUDGET;
     for (at, e) in entries.iter().enumerate().rev() {
@@ -3585,7 +3586,7 @@ pub(crate) fn job_ended_text(ctx: &Ctx, entries: &[JobEndedEntry]) -> R<String> 
         };
         tails[at] = Some(if tail.len() <= left {
             left -= tail.len();
-            Ok((tail.len(), pill_proto::userinfo::redact(&tail)))
+            Ok((tail.len(), pill_proto::link_tokens::redact(&tail)))
         } else {
             Err(())
         });
@@ -3600,9 +3601,9 @@ pub(crate) fn job_ended_text(ctx: &Ctx, entries: &[JobEndedEntry]) -> R<String> 
             e.job,
             e.output_bytes,
             e.output_bytes,
-            pill_proto::userinfo::redact(&e.command),
+            pill_proto::link_tokens::redact(&e.command),
         ));
-        if let Some(reason) = e.reason.as_deref().map(|r| pill_proto::userinfo::redact(&as_data(r))).filter(|r| !r.is_empty()) {
+        if let Some(reason) = e.reason.as_deref().map(|r| pill_proto::link_tokens::redact(&as_data(r))).filter(|r| !r.is_empty()) {
             text.push_str(&format!("\n  reason: {reason}"));
         }
         match tail {

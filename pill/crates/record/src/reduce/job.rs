@@ -1274,11 +1274,12 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
     };
     ctx.put(&mut job)?;
     // What it runs, as a thread reading the job is told it (the hub's
-    // `scrub_job`): the command with the user part of every address in it
-    // cut, and never the secrets it is given, not even by name. The
+    // `scrub_job`): the command with the user part of every address and
+    // every link's key in it cut, and never the secrets it is given, not
+    // even by name. The
     // event's detail reaches the routines it sets off (`on: job.asked`),
     // whose turns are told it word for word.
-    let mut detail = json!({ "thread": thread.id, "command": pill_proto::userinfo::redact(&job.command), "sandbox": job.sandbox });
+    let mut detail = json!({ "thread": thread.id, "command": pill_proto::link_tokens::redact(&job.command), "sandbox": job.sandbox });
     // Who asked for it, only where the job's own thread sees them: the
     // event's detail reaches the routines it sets off (`on: job.asked`),
     // which may stand behind a wall from the asker (a Home thread over a
@@ -1395,6 +1396,7 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &OnJob) -> R<Output> {
         job.stopped_by = Some(ctx.actor.clone());
         job.stopped_by_routine = super::routine::routine_mark(ctx, &ctx.actor)?;
         job.log = Some(stop_reason(ctx, "stopped before it started", &job)?);
+        cut_ended(&mut job);
         ctx.put(&mut job)?;
         let detail = ended_detail(ctx, &job)?;
         ctx.emit(EventKind::JobEnded, ctx::row_ref(&job), detail);
@@ -1504,6 +1506,18 @@ fn generic_stop(reason: Option<&str>) -> bool {
     reason.is_none_or(|r| r.trim().is_empty() || r.trim().eq_ignore_ascii_case("stopped"))
 }
 
+/// Cuts the user part of every address and every link's key
+/// ([`pill_proto::link_tokens::redact`]) from what an ended job's row keeps.
+/// Only once it has ended: what runs is the row's command, word for word, so
+/// a queued or running job keeps it whole.
+fn cut_ended(job: &mut Job) {
+    debug_assert!(job.state.ended());
+    job.command = pill_proto::link_tokens::redact(&job.command);
+    for said in [&mut job.log, &mut job.output_tail].into_iter().flatten() {
+        *said = pill_proto::link_tokens::redact(said);
+    }
+}
+
 /// What a job's `job.ended` event says: how it ended and how much it
 /// printed (`next` reads on from there), and why, whenever that is known.
 fn ended_detail(ctx: &Ctx, job: &Job) -> R<serde_json::Value> {
@@ -1511,9 +1525,9 @@ fn ended_detail(ctx: &Ctx, job: &Job) -> R<serde_json::Value> {
         "thread": job.thread,
         "state": job.state,
         "exit_code": job.exit_code,
-        // Its end's words with no user part in an address, as a thread
-        // reading the job is told them (`scrub_job`'s `log`).
-        "reason": job.log.as_deref().map(pill_proto::userinfo::redact),
+        // Its end's words with no user part in an address nor a link's key,
+        // as a thread reading the job is told them (`scrub_job`'s `log`).
+        "reason": job.log.as_deref().map(pill_proto::link_tokens::redact),
         "output_bytes": job.output_bytes,
         "notify_on_end": job.notify_on_end,
     });
@@ -1593,7 +1607,9 @@ pub(crate) fn state(ctx: &mut Ctx, a: &JobStateSet) -> R<Output> {
             if ended == JobState::Stopped && job.stopped_by.is_some() && generic_stop(a.reason.as_deref()) {
                 job.log = Some(stop_reason(ctx, "Stopped", &job)?);
             } else {
-                job.log = a.reason.as_ref().map(|r| r.chars().take(JOB_LOG_MOST).collect());
+                // Cut before it is capped, so the cap never leaves part of
+                // a key or a password past what the cut finds.
+                job.log = a.reason.as_deref().map(|r| pill_proto::link_tokens::redact(r).chars().take(JOB_LOG_MOST).collect());
             }
             if ended != JobState::Stopped {
                 job.stopped_by = None;
@@ -1608,10 +1624,11 @@ pub(crate) fn state(ctx: &mut Ctx, a: &JobStateSet) -> R<Output> {
                 JobState::Failed => a
                     .output_tail
                     .as_deref()
-                    .map(|tail| pill_proto::tail_on_char(tail, JOB_ENDED_TAIL_BYTES).to_owned())
+                    .map(|tail| pill_proto::tail_on_char(&pill_proto::link_tokens::redact(tail), JOB_ENDED_TAIL_BYTES).to_owned())
                     .filter(|tail| !tail.is_empty()),
                 _ => None,
             };
+            cut_ended(&mut job);
             ctx.put(&mut job)?;
             let detail = ended_detail(ctx, &job)?;
             ctx.emit(EventKind::JobEnded, ctx::row_ref(&job), detail);

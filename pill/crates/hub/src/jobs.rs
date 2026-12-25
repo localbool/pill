@@ -6156,7 +6156,7 @@ impl Jobs {
             }
             Err(_) => return None,
         };
-        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: pill_proto::sandbox_jobs::normalized_command(&row.command), env: asked.receipt_env() };
+        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: crate::job_receipts::kept_command(&pill_proto::sandbox_jobs::normalized_command(&row.command)), env: asked.receipt_env() };
         verified.key = Some(key.clone());
         if !asked.reuses(secrets) || row.from_routine.is_some() {
             return None;
@@ -6184,7 +6184,7 @@ impl Jobs {
             format!("verified: reused {} (exit 0, {ago} ago) for the same tree ({}) and command; nothing ran. `sandbox: {{\"force\": true}}` runs it again.\n", found.job, found.key.tree),
         );
         if !found.summary_tail.is_empty() {
-            let shown = hide(&found.summary_tail);
+            let shown = pill_proto::link_tokens::redact(&hide(&found.summary_tail));
             let tail = if shown.ends_with('\n') { shown.clone() } else { format!("{shown}\n") };
             self.printed(&row.id, JobStream::Stdout, format!("--- the end of {}'s output ---\n{tail}", found.job));
             // The reuse's own receipt keeps the tail as this job showed it,
@@ -17973,6 +17973,38 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!((second.state, second.exit_code), (JobState::Failed, Some(3)), "it ran again: {text}");
         assert!(!text.contains("verified: reused"), "{text}");
         assert_eq!(lines(&plugin.join("made")).len(), 2);
+    }
+
+    #[cfg(unix)]
+    /// A command with a link's key in it runs whole, and is cut in its row
+    /// once it ends. Its receipt stands for that command alone: never for
+    /// one with another key, nor for the cut one run as it is told.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_with_a_links_key_runs_whole_and_shares_no_receipt() {
+        let mut w = World::new("receipt-link-key").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("lib.rs"), "fn a() {}\n").unwrap();
+        let project = w.made("project.create", json!({ "name": "Web" })).await;
+        let builder = w.thread_in(Some(&project)).await;
+        let made = || lines(&plugin.join("made")).len();
+        // Prints how long the link it was given is: whole, not cut.
+        let command = |key: &str| format!("u='https://h/?_token={key}&x=1'; echo \"len ${{#u}}\"");
+        let (first, text) = w.sandbox_run(&jobs, &folder, &builder, &command("first-key-1"), json!({})).await;
+        assert_eq!((first.state, first.exit_code, made()), (JobState::Done, Some(0), 1), "{text}");
+        assert!(text.contains(&format!("len {}", "https://h/?_token=first-key-1&x=1".len())), "it ran whole: {text}");
+        assert_eq!(first.command, command("[redacted]"));
+        let (same, text) = w.sandbox_run(&jobs, &folder, &builder, &command("first-key-1"), json!({})).await;
+        assert!(same.state == JobState::Done && text.contains(&format!("verified: reused {}", first.id)), "{text}");
+        for (n, key) in ["other-key-2", "[redacted]"].into_iter().enumerate() {
+            let (row, text) = w.sandbox_run(&jobs, &folder, &builder, &command(key), json!({})).await;
+            assert_eq!((row.state, made()), (JobState::Done, n + 2), "{key}: {text}");
+            assert!(!text.contains("verified: reused"), "{key}: {text}");
+        }
+        let receipt = receipt_of(&jobs, &first.id).await.unwrap();
+        assert!(!format!("{receipt:?}").contains("first-key-1"), "{receipt:?}");
     }
 
     #[cfg(unix)]

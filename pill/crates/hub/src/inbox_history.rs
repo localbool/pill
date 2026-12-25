@@ -327,6 +327,12 @@ fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, Store
     } else {
         String::new()
     };
+    // An ask to run a command, as a thread is told it (`record.rows` of
+    // asks): no link's key, in what it reads or in what its search finds.
+    let runs = |part: &Part| matches!(&part.spec, PartSpec::Change { of: Some(pill_proto::ChangeOf::Setting { command }), .. } if matches!(**command, pill_proto::Command::JobStart(_)));
+    let cut = sight.thread.is_some() && ask.parts.iter().any(runs);
+    let told = |text: String| if cut { pill_proto::link_tokens::redact(&text) } else { text };
+    let (words, preview) = (told(words), told(preview));
     let entry = InboxHistoryEntry {
         kind: InboxHistoryEntryKind::Ask,
         id: ask.id.to_string(),
@@ -338,7 +344,7 @@ fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, Store
         thread: ask.thread.clone().filter(|t| sight.sees_thread_id(t)),
         thread_title,
         who,
-        title: plain(&ask.title),
+        title: told(plain(&ask.title)),
         preview: short(&preview),
         blocking: ask.blocking,
         parts_count: u32::try_from(ask.parts.len()).unwrap_or(u32::MAX),

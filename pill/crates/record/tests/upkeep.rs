@@ -1453,3 +1453,130 @@ fn a_credentialed_mcp_address_said_with_its_braces_is_cut_at_start() {
     drop(raw);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The keys an earlier hub kept in jobs, cut as the hub starts: in an ended
+/// job's row and in its events, never in what a job yet to run runs; a clean
+/// row is not written, and the next start writes nothing.
+#[test]
+fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
+    use pill_record::RecordStore;
+    let hub_id = "abcdefghijklmnopqrstuvwxyz234567";
+    let (key, token) = ("pv-s3cr3t-key-01", "Q2FyZHNBcmVQdWJsaWNMaW5rAAAA-_BBBBCCCCDDDDEE");
+    let holds = |text: &str| text.contains(key) || text.contains(token) || text.contains("pa55word");
+    let dir = std::env::temp_dir().join(format!("pill-job-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+    let p = w.project("web");
+    w.hive(&p);
+    let worker = w.thread(Some(&p), "worker");
+    w.hub(started()).unwrap();
+    let job = |w: &mut World, n: usize, ends: Option<JobState>| -> JobId {
+        let start = JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: format!("make t{n}"), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: Some(false), node: None, folder: None };
+        let id: JobId = made(&w.ok(World::agent(&worker), Command::JobStart(start)));
+        let state = ends.unwrap_or(JobState::Running);
+        w.hub(Command::HubJobState(JobStateSet { job: id.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
+        id
+    };
+    // Each as an earlier hub kept it: the row and its events, whole.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let kept = [
+        (JobState::Done, format!("curl 'https://h/?_token={key}&x=1'"), "curl 'https://h/?_token=[redacted]&x=1'".to_owned()),
+        (JobState::Failed, format!("open https%3A%2F%2Fh%3F%5Ftoken%3D{key}"), "open https%3A%2F%2Fh%3F%5Ftoken%3D[redacted]".to_owned()),
+        (JobState::Stopped, format!("curl -O https://r/d/{hub_id}/{token}/a.zip"), format!("curl -O https://r/d/{hub_id}/[redacted]/a.zip")),
+        (JobState::Done, format!(r#"echo '{{"u":"https:\/\/r\/d\/{hub_id}\/{token}"}}'"#), format!(r#"echo '{{"u":"https:\/\/r\/d\/{hub_id}\/[redacted]"}}'"#)),
+        (JobState::Done, format!("u=https%3A%2F%2Fr%2Fd%2F{hub_id}%2F{token}"), format!("u=https%3A%2F%2Fr%2Fd%2F{hub_id}%2F[redacted]")),
+        (JobState::Done, "git clone https://bot:pa55word@git.example/r".to_owned(), "git clone https://***@git.example/r".to_owned()),
+    ];
+    // A link's slashes each written their own way.
+    let mixed = [("/", "%2F"), ("%2f", "/"), (r"\/", "%2f"), ("%2F", r"\/"), ("/", r"\/"), (r"\/", "/")]
+        .map(|(before, after)| (JobState::Done, format!("u=r{before}d{after}{hub_id}/{token}"), format!("u=r{before}d{after}{hub_id}/[redacted]")));
+    let kept: Vec<_> = kept.into_iter().chain(mixed).collect();
+    let keep_as = |id: &JobId, command: &str| {
+        raw.execute("UPDATE r_job SET body = json_set(body, '$.command', ?1, '$.log', ?1, '$.output_tail', ?1) WHERE id = ?2", rusqlite::params![command, id.as_str()]).unwrap();
+        raw.execute("UPDATE events SET detail = json_set(detail, '$.command', ?1) WHERE row_id = ?2 AND kind = 'job.asked'", rusqlite::params![command, id.as_str()]).unwrap();
+        raw.execute("UPDATE events SET detail = json_set(detail, '$.reason', ?1) WHERE row_id = ?2 AND kind = 'job.ended'", rusqlite::params![command, id.as_str()]).unwrap();
+    };
+    let mut ended = Vec::new();
+    for (n, (state, whole, cut)) in kept.iter().enumerate() {
+        let id = job(&mut w, n, Some(*state));
+        keep_as(&id, whole);
+        ended.push((id, cut));
+    }
+    let live = job(&mut w, 90, None);
+    keep_as(&live, &kept[0].1);
+    let clean = job(&mut w, 91, Some(JobState::Done));
+    let near = job(&mut w, 92, Some(JobState::Done));
+    keep_as(&near, "ls /d/data https://h/?a@b && echo _token=");
+    let row = |w: &World, id: &JobId| w.store.find::<Job>(id.as_str()).unwrap().unwrap();
+    // One let go of, as `retire` leaves it: only its events say its command.
+    let retired = job(&mut w, 93, Some(JobState::Done));
+    keep_as(&retired, &kept[2].1);
+    raw.execute("UPDATE r_job SET gone = 1, body = json_object('id', id, 'thread', json_extract(body, '$.thread'), 'at', json_extract(body, '$.at'), 'state', 'done') WHERE id = ?1", [retired.as_str()]).unwrap();
+    // One removed with its body whole.
+    let removed = job(&mut w, 94, Some(JobState::Done));
+    keep_as(&removed, &kept[0].1);
+    raw.execute("UPDATE r_job SET gone = 1 WHERE id = ?1", [removed.as_str()]).unwrap();
+    let untouched = (row(&w, &clean), row(&w, &near));
+    let rev_before = w.store.revision();
+
+    let at_start = w.hub(started()).unwrap();
+    for (id, cut) in &ended {
+        let row = row(&w, id);
+        for said in [Some(&row.command), row.log.as_ref(), row.output_tail.as_ref()] {
+            assert_eq!(said, Some(*cut));
+        }
+        assert!(row.rev > rev_before && row.rev <= w.store.revision(), "a screen holding it is sent it");
+    }
+    assert_eq!(row(&w, &live).command, kept[0].1, "a running job's command is what runs");
+    assert_eq!((row(&w, &clean), row(&w, &near)), untouched, "a clean row is not written");
+    let body: String = raw.query_row("SELECT body FROM r_job WHERE id = ?1", [removed.as_str()], |r| r.get(0)).unwrap();
+    assert!(!holds(&body) && body.contains("[redacted]"), "{body}");
+    let mut details = raw.prepare("SELECT detail FROM events").unwrap();
+    for detail in details.query_map([], |r| r.get::<_, String>(0)).unwrap() {
+        let detail = detail.unwrap();
+        assert!(!holds(&detail), "{detail}");
+    }
+    assert!(at_start.events.iter().all(|e| e.row.kind != RowKind::Job), "no routine on a job's events is set off: {:?}", at_start.events);
+
+    // Once is enough: the next start writes nothing and moves nothing.
+    let rev = w.store.revision();
+    assert!(w.hub(started()).unwrap().events.is_empty());
+    assert_eq!(w.store.revision(), rev);
+    // Its end cuts the one that was running.
+    w.hub(Command::HubJobState(JobStateSet { job: live.clone(), state: JobState::Done, exit_code: Some(0), reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
+    assert_eq!(row(&w, &live).command, kept[0].2);
+    drop(details);
+    drop(raw);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An ended job's row this hub no longer reads as a job is cut as it is
+/// kept, its revision moved with it, in its body and beside it.
+#[test]
+fn a_job_row_no_longer_read_is_cut_at_a_new_revision() {
+    use pill_record::RecordStore;
+    let dir = std::env::temp_dir().join(format!("pill-job-keys-unread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    w.hub(started()).unwrap();
+    let before = w.store.revision();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let id = "job_01JD0000000000000000000001";
+    raw.execute(
+        "INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, json_object('id', ?1, 'state', 'done', 'command', 'curl https://h/?_token=pv-s3cr3t-key-01', 'rev', 1))",
+        [id],
+    )
+    .unwrap();
+    w.hub(started()).unwrap();
+    let (rev, said, command): (i64, i64, String) =
+        raw.query_row("SELECT rev, json_extract(body, '$.rev'), json_extract(body, '$.command') FROM r_job WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(command, "curl https://h/?_token=[redacted]");
+    assert!(rev == said && rev as u64 > before.0 && rev as u64 <= w.store.revision().0, "{rev} {said}");
+    drop(raw);
+    let _ = std::fs::remove_dir_all(&dir);
+}

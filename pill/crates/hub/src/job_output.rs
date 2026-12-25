@@ -69,6 +69,10 @@ pub const DISK_FULL_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// as many as it takes, before any job is let go.
 pub const COMPACT_BATCH_MOST: usize = 64;
 
+/// How much before a tail is read with it ([`tail_chunks`]): longer than a
+/// link and the key it carries.
+const TAIL_LEAD_BYTES: usize = 1024;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS job_output_meta (
     job_id TEXT PRIMARY KEY,
@@ -667,18 +671,42 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
 /// (oldest first), stdout and stderr in the order printed, starting on a
 /// character boundary: what a failed job's end wake shows of it. Memory
 /// and disk read through this alone, so both answer alike.
+///
+/// The user part of every address and every link's key in it are cut
+/// ([`pill_proto::link_tokens::redact`]) before it is: [`TAIL_LEAD_BYTES`]
+/// more are read before it, so one that starts just ahead of the tail is
+/// seen whole, not left in part. Read from the middle of the output, what
+/// it starts with may be the end of a key whose mark was not read, which no
+/// cut finds: that is let go of too ([`cut_off_start`]).
 pub fn tail_chunks<'a>(chunks: impl DoubleEndedIterator<Item = &'a str>, most: usize) -> String {
+    let window = most.saturating_add(TAIL_LEAD_BYTES);
     let mut taken: Vec<&str> = Vec::new();
     let mut held = 0usize;
+    let mut whole = true;
     for text in chunks.rev() {
-        if held >= most {
+        if held >= window {
+            whole = false;
             break;
         }
         held += text.len();
         taken.push(text);
     }
     let joined: String = taken.into_iter().rev().collect();
-    pill_proto::tail_on_char(&joined, most).to_owned()
+    let read = pill_proto::tail_on_char(&joined, window);
+    let said = pill_proto::link_tokens::redact(read);
+    let from = if !whole || read.len() < joined.len() { cut_off_start(&said) } else { 0 };
+    pill_proto::tail_on_char(&said[from..], most).to_owned()
+}
+
+/// How much of `said` (read from the middle of an output, then cut) may be
+/// the end of a key or a password that began before it: up to the first
+/// character that ends one, at most [`TAIL_LEAD_BYTES`]. Longer than that it
+/// is none (one long unbroken line), and every key past it had its mark read
+/// and is cut already. A `\`, a `:` and an `@` end none: a link's slashes may
+/// be written `\/`, and a password stands between the other two.
+fn cut_off_start(said: &str) -> usize {
+    let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '&' | ';' | ',' | '|' | '(' | ')' | '[' | ']' | '{' | '}' | '#' | '?');
+    said.char_indices().find(|&(at, c)| ends(c) || at + c.len_utf8() > TAIL_LEAD_BYTES).map_or(said.len(), |(at, _)| at)
 }
 
 fn stream_name(stream: JobStream) -> &'static str {
@@ -720,6 +748,7 @@ impl JobOutputStore {
         conn.execute_batch(SCHEMA).map_err(fail)?;
         conn.execute_batch(crate::job_receipts::SCHEMA).map_err(fail)?;
         add_missing_columns(&conn).map_err(fail)?;
+        crate::job_receipts::cut_kept_keys(&conn).map_err(fail)?;
         conn.set_prepared_statement_cache_capacity(16);
         // Opened once the writer made the store and put it in WAL mode.
         let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(fail)?;
@@ -1091,6 +1120,19 @@ mod tests {
         // "é" is two bytes: a cut inside it moves past it.
         assert_eq!(tail_chunks(["xé", "z"].into_iter(), 2), "z");
         assert_eq!(tail_chunks(["xé", "z"].into_iter(), 3), "éz");
+        // A link's key is cut before the tail is: one across its start, or
+        // brought into it by others cut after it, leaves no part.
+        let key = "k3y".repeat(20);
+        let line = format!("GET https://h/?_token={key}&x=1 200\n");
+        for most in 1..line.len() * 3 {
+            let tail = tail_chunks([line.as_str(), &line, &line].into_iter(), most);
+            assert!(!tail.contains("k3y") && tail.len() <= most, "{most}: {tail}");
+        }
+        let many = line.repeat(60);
+        for most in [40, 400, 4_000] {
+            let tail = tail_chunks([many.as_str()].into_iter(), most);
+            assert!(!tail.contains("k3y") && tail.ends_with("x=1 200\n"), "{most}: {tail}");
+        }
         let dir = Dir::new("tail");
         let store = JobOutputStore::open(&dir.db()).unwrap();
         let c = |seq: u64, at: u64, text: &str| StoredChunk { seq, at, stream: JobStream::Stdout, text: text.to_owned() };
@@ -1098,6 +1140,38 @@ mod tests {
         store.write(&s).unwrap();
         assert_eq!(store.tail("job_t", 5).unwrap(), Some((12, "örld".to_owned())));
         assert_eq!(store.tail("job_none", 5).unwrap(), None);
+    }
+
+    /// One line with no space in it, full of links, keeps no part of a key
+    /// wherever the tail's read starts: in each way a link is written, at
+    /// the sizes a job's row, `op_wait` and a receipt keep.
+    #[test]
+    fn a_tail_of_one_unbroken_line_of_links_holds_no_part_of_a_key() {
+        let hub = "abcdefghijklmnopqrstuvwxyz234567";
+        let key = "Zq7".repeat(21);
+        let parts = ["Zq7", "q7Z", "7Zq"];
+        for (link, joined) in [
+            (format!(r#"{{"u":"https://p.example/?_token={key}&x=1"}},"#), "minified JSON"),
+            (format!(r#"{{"u":"https://p.example/?x=1\u0026_token={key}"}},"#), "JSON, its & escaped"),
+            (format!("https%3A%2F%2Fp.example%2F%3F_token%3D{key}%26x%3D1%2C"), "percent-encoded, nothing plain between"),
+            (format!(r#"{{"u":"https:\/\/r.example\/d\/{hub}\/{key}\/a.zip"}},"#), "a download, its slashes escaped"),
+            (format!("https://r.example/d/{hub}/{key}/a.zip|"), "a download"),
+            (format!("https://bot:{key}@git.example/r,"), "a password"),
+        ] {
+            let line = link.repeat(200);
+            for most in [pill_proto::JOB_ENDED_TAIL_BYTES, 4_096, crate::job_receipts::SUMMARY_TAIL_BYTES] {
+                for past in 0..link.len() + 3 {
+                    // Each start of the read, by how much follows the links.
+                    let output = format!("{line}{}", "-".repeat(past));
+                    let tail = tail_chunks([output.as_str()].into_iter(), most);
+                    assert!(!parts.iter().any(|part| tail.contains(part)), "{joined}, {most}, {past}: {tail}");
+                    assert!(tail.len() <= most && tail.contains("[redacted]") | tail.contains("***"), "{joined}, {most}, {past}: {tail}");
+                }
+            }
+        }
+        // One long run that is no key keeps its tail whole.
+        assert_eq!(tail_chunks(["x".repeat(20_000).as_str()].into_iter(), 4_096), "x".repeat(4_096));
+        assert_eq!(tail_chunks(["é".repeat(9_000).as_str()].into_iter(), 4_096), "é".repeat(2_048));
     }
 
     /// Ended jobs go oldest end first, past what is kept at least and once

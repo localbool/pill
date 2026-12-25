@@ -190,6 +190,17 @@ pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> 
     // back with the address cut: `NodeSkill::from` and `McpServer::target`
     // are always written so.
     let seeded = seeded + super::upkeep::scrub_tool_userinfo(ctx)?;
+    // A sandbox preview's or a download link's key an earlier hub kept in an
+    // ended job, or in what the history says of any, cut. Told as the hub's
+    // own start, never as an event of the jobs' (it would set off the
+    // routines on them again): the record's revision moves on, so a screen
+    // holding one of them is sent it cut.
+    let job_keys_cut = super::upkeep::scrub_job_keys(ctx)?;
+    if job_keys_cut > 0 {
+        let row = workspace(ctx)?;
+        ctx.emit(EventKind::ConnectionSet, ctx::row_ref(&row), json!({ "job_keys_scrubbed": job_keys_cut }));
+    }
+    let seeded = seeded + job_keys_cut;
     // A soft supersession edge an earlier hub wrote onto the Rules page or
     // a pinned page, dropped: whatever Memory's setting, as the index is
     // read either way. Only the index changes, never a row, so it counts

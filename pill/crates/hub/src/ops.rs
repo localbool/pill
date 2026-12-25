@@ -763,11 +763,11 @@ impl HubOps {
     async fn job_ended(&self, job: &JobOp) -> Value {
         let (bytes, tail) = match self.jobs() {
             Some(jobs) => jobs.output_tail(&job.id, JOB_TAIL_MOST).await,
-            None => (job.row.output_bytes, job.row.output_tail.clone()),
+            None => (job.row.output_bytes, None),
         };
         let error = match job.row.state {
             JobState::Done => None,
-            _ => job.row.log.clone(),
+            _ => job.row.log.as_deref().map(pill_proto::link_tokens::redact),
         };
         json!({
             "status": job.row.state,
@@ -777,7 +777,7 @@ impl HubOps {
             "state": job.row.state,
             "exit_code": job.row.exit_code,
             "error": error,
-            "output_tail": tail.or_else(|| job.row.output_tail.clone()),
+            "output_tail": tail.or_else(|| job.row.output_tail.as_deref().map(pill_proto::link_tokens::redact)),
             "output_bytes": bytes.max(job.row.output_bytes),
         })
     }
