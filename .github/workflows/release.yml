@@ -1573,8 +1573,12 @@ jobs:
           # What a seventh of the built-ins install with, for every user.
           bash pill/scripts/ci/setup-uv.sh
           # The runner's node is this user's alone to change: a tool folder
-          # open to all would let what the gate runs replace it.
-          [ ! -d "${RUNNER_TOOL_CACHE:-}" ] || sudo -n chmod -R go-w "$RUNNER_TOOL_CACHE"
+          # open to all, or one in a folder that is (GitHub's images open
+          # /opt), would let what the gate runs replace it.
+          if [ -d "${RUNNER_TOOL_CACHE:-}" ]; then
+            sudo -n chmod go-w "$(dirname "$RUNNER_TOOL_CACHE")"
+            sudo -n chmod -R go-w "$RUNNER_TOOL_CACHE"
+          fi
       - name: The gate, on the release's own programs
         if: steps.scope.outputs.scope != 'skip'
         env:

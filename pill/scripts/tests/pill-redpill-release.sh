@@ -265,6 +265,8 @@ case "$1" in
     esac ;;
   run)
     if [ "$2" = hsb-gate ]; then
+      if [ "${*:3}" = "bash scripts/ci/setup-uv.sh" ]; then exit "${FAKE_UV_RC:-0}"; fi
+      [ "$3 $4 $5" = "bash scripts/release-connect-gate.sh run" ] || { echo "$me stand-in: unexpected on the gate's VM: ${*:3}" >&2; exit 99; }
       shift 5 # run hsb-gate bash scripts/release-connect-gate.sh run
       while [ $# -gt 0 ]; do case "$1" in --tarball) t="$2" ;; --out) o="$2" ;; esac; shift 2; done
       [ "${FAKE_GATE_RC:-0}" = 0 ] || { echo "new: tier2 exa:stuck-disabled" >&2; exit "$FAKE_GATE_RC"; }
@@ -3160,13 +3162,14 @@ cg_build() { # [VAR=value...]: a publish that builds
 exits "connect gate, due: a --build publish runs it" 0 cg_build FAKE_GATE_SCOPE=all
 says "  ... on a VM of its own" "$log" "--name pill-redpill-gate --wait 600"
 says "  ... at the commit built" "$log" "home-rust run hsb-gate bash scripts/release-connect-gate.sh run --tarball ../connect-gate/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz --commit $cg_sha --scope all --track redpill"
+holds "  ... uv put on it first" before_in_log "home-rust run hsb-gate bash scripts/ci/setup-uv.sh" "home-rust run hsb-gate bash scripts/release-connect-gate.sh run"
 holds "  ... once the build is saved warm" before_in_log save-end "home-rust run hsb-gate"
 holds "  ... and its VM gone" before_in_log "home-rust delete hsb-test1" "home-rust run hsb-gate"
 says_not "  ... its own VM never saved" "$log" "home-rust save hsb-gate"
 says "  ... but deleted" "$log" "home-rust delete hsb-gate"
 holds "  ... its gate.json checked, then signed" before_in_log "connect-gate check" "pill-release sign"
 says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
-for how in FAKE_GATE_RC=1 FAKE_GATE_RC=3 FAKE_GATE_NEW_RC=1 FAKE_GATE_OTHER=1; do
+for how in FAKE_GATE_RC=1 FAKE_GATE_RC=3 FAKE_GATE_NEW_RC=1 FAKE_UV_RC=1 FAKE_GATE_OTHER=1; do
   : >"$log"
   exits "connect gate, $how: nothing ships" 1 cg_build FAKE_GATE_SCOPE=all "$how" TMPDIR="$tmp"
   says_not "  ... nothing signed" "$log" "pill-release sign"
@@ -3174,6 +3177,9 @@ for how in FAKE_GATE_RC=1 FAKE_GATE_RC=3 FAKE_GATE_NEW_RC=1 FAKE_GATE_OTHER=1; d
   holds "  ... the release's files kept" test -f "$kept/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
   says "  ... and how to go on from them" "$tmp/err" "ship with --dist $kept --commit $cg_sha --connect-gate <dir>/connect-gate/out/gate.json"
   [ "$how" = FAKE_GATE_NEW_RC=1 ] || says "  ... its VM deleted" "$log" "home-rust delete hsb-gate"
+  [ "$how" = FAKE_UV_RC=1 ] || continue
+  says "  ... uv said" "$tmp/err" "uv could not be put on hsb-gate"
+  says_not "  ... the gate never run without it" "$log" "release-connect-gate.sh run"
 done
 says "  ... a gate.json refused by check, said" "$tmp/err" "its gate.json does not say this release's programs passed"
 says "  ... after check read it" "$log" "connect-gate check"

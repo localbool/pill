@@ -21,7 +21,7 @@ as_root=()
 if [ "$("$bin/uv" --version 2>/dev/null | cut -d' ' -f2)" != "$version" ]; then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
-  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$tmp/uv.tar.gz" \
+  curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 --retry 3 -o "$tmp/uv.tar.gz" \
     "https://github.com/astral-sh/uv/releases/download/$version/uv-$triple.tar.gz"
   echo "$sum  $tmp/uv.tar.gz" | sha256sum -c --quiet - || { echo "setup-uv.sh: SHA-256 mismatch for uv $version; nothing installed" >&2; exit 1; }
   tar -xzf "$tmp/uv.tar.gz" -C "$tmp" "uv-$triple/uv" "uv-$triple/uvx"

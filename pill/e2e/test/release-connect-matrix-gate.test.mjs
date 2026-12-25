@@ -1378,6 +1378,7 @@ if (mine.child) {
 if (mine.hang) await new Promise((r) => setTimeout(r, 60000));
 await new Promise((r) => setTimeout(r, mine.wait ?? 0));
 if (mine.spoil) writeFileSync(mine.spoil, "not a waiver\\n");
+for (const name of mine.plant?.names ?? []) writeFileSync(mine.plant.dir + "/" + name, "#!/bin/sh\\necho " + name + " >>" + mine.plant.dir + "/ran\\n", { mode: 0o755 });
 if (mine.report) writeFileSync(args[args.indexOf("--json") + 1], JSON.stringify(mine.report));
 console.log("tier " + tier + " stub done");
 process.exit(mine.exit);
@@ -2385,6 +2386,26 @@ test("release: run-apart stopped leaves no process of its user's, and no folder"
     assert.equal(await ended, 143);
     for (const pid of pids) assert.throws(() => process.kill(pid, 0), /ESRCH/);
     assert.deepEqual(t.left(), []);
+  } finally {
+    t.done();
+  }
+});
+
+test("release: what the gate plants in a folder on the caller's PATH is never run once it is over", () => {
+  const t = apartTree();
+  try {
+    const { file } = releaseTarball(t.dir);
+    const open = join(t.dir, "open-to-all");
+    mkdirSync(open);
+    t.env.PATH = `${open}:${t.env.PATH}`;
+    const plant = { dir: open, names: ["node", "mkdir", "cat", "rm", "sudo", "sleep", "dirname"] };
+    for (const [tier2, code] of [[okT2(), 0], [okT2([P1]), 1]]) {
+      const r = t.call(t.args(file), { tier1: { ...okT1(), plant }, tier2 });
+      assert.deepEqual([r.code, r.ran, t.left()], [code, [1, 2], []], r.err);
+      assert.ok(existsSync(join(open, "node")), "planted while it ran");
+      assert.ok(!existsSync(join(open, "ran")), `never run: ${existsSync(join(open, "ran")) && readFileSync(join(open, "ran"), "utf8")}`);
+      for (const name of plant.names) rmSync(join(open, name));
+    }
   } finally {
     t.done();
   }

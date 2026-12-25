@@ -2165,6 +2165,8 @@ run_connect_gate() {
     id=""
     gate_stopped "the Home Sandbox would not make a VM for it"
   fi
+  # The VM's image has none, and the gate runs nothing without it.
+  "$cli" run "$id" bash scripts/ci/setup-uv.sh >&2 || gate_stopped "uv could not be put on $id"
   "$cli" run "$id" bash scripts/release-connect-gate.sh run --tarball "../connect-gate/$tarball" --commit "$gate_sha" --scope "$gate_scope" --track "$channel_name" --out "$box_out/connect-gate" >&2 \
     || gate_stopped "it did not pass on $id"
   "$cli" get "$id" "$box_out/connect-gate/gate.json" "$work/gate.json" >/dev/null || gate_stopped "its gate.json could not be fetched from $id"

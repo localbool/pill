@@ -302,8 +302,8 @@ assert call == '--user connect-gate --tarball "$RUNNER_TEMP/dist/pill-v$VERSION-
 assert re.findall(r"^        if: (.*)$", gate.text, re.M) == [due] * 3
 # What built-ins install with, and the runner's tools closed to the gate's
 # user, before it runs: without uv the matrix passes them untried.
-tools = gate.text.index("bash pill/scripts/ci/setup-uv.sh\n"), gate.text.index('sudo -n chmod -R go-w "$RUNNER_TOOL_CACHE"\n')
-assert tools[0] < tools[1] < gate.text.index("release-connect-gate.sh run-apart ")
+tools = gate.text.index("bash pill/scripts/ci/setup-uv.sh\n"), gate.text.index('sudo -n chmod go-w "$(dirname "$RUNNER_TOOL_CACHE")"\n'), gate.text.index('sudo -n chmod -R go-w "$RUNNER_TOOL_CACHE"\n')
+assert tools[0] < tools[1] < tools[2] < gate.text.index("release-connect-gate.sh run-apart ")
 # A channel that hangs is one that does not answer.
 assert "--max-time 30 " in gate.text
 # The builds neither know of it nor wait for it.

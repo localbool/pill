@@ -225,9 +225,13 @@ if [ "$cmd" = run-apart ]; then
     done
   done
   box=""
+  # From here on the caller runs the system's programs and the node looked at
+  # above: its own PATH may hold a folder the gate's user could write.
   # pkill answers 1 once it finds none.
   apart_over() {
     local i
+    # (Cut here, not by dirname: that would still be looked for on the old one.)
+    PATH="${node_at%/*}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
       sudo -n pkill -KILL -u "$as" >/dev/null 2>&1 || break
       sleep 0.2
