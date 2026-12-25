@@ -5477,7 +5477,7 @@ impl Jobs {
                     // job kept for a bounded time is held to what is left of
                     // it again now, as the record held it when it started,
                     // so the provider never ends it under the job.
-                    if let Some(why) = self.kept_outlived(&provider.id, sandbox, asked).await {
+                    if let Some(why) = self.kept_outlived(row, &provider.id, sandbox, asked).await {
                         printed(JobStream::Stderr, format!("{why}\n"));
                         grant.discard_unstarted();
                         break JobEnd::failed(why);
@@ -5842,32 +5842,26 @@ impl Jobs {
         Ok(PullTurn { _permit: permit, _gate: gate })
     }
 
-    /// Why a job asking `asked` would outlive the sandbox `sandbox` jobs
-    /// kept on `provider`, read from the record now, if it would: the most
-    /// any keeper not destroyed has left of its time to live, against what
-    /// the job needs ([`JobSandbox::kept_reuse_refusal`]). None when no job
-    /// keeps it there, or one keeps it with no time to live.
-    async fn kept_outlived(&self, provider: &pill_proto::SandboxProviderId, sandbox: &str, asked: &JobSandbox) -> Option<String> {
+    /// Why the job `row`, asking `asked`, would outlive the sandbox `sandbox`
+    /// jobs kept on `provider`, read from the record now, if it would: the
+    /// most any keeper not destroyed has left of its time to live, against
+    /// what the job needs ([`JobSandbox::kept_reuse_refusal`]). Only the
+    /// keepers its caller may see count, by the record's own rule
+    /// (`SqliteStore::kept_sandbox_time_left`), since the refusal says the
+    /// time left and is printed where the caller reads it. The caller is
+    /// always a thread: the one that started the job; else, on a member's
+    /// yes, the one that asked (its end wakes it); else the job's own. None
+    /// when no job it sees keeps the sandbox there, or one keeps it with no
+    /// time to live.
+    async fn kept_outlived(&self, row: &Job, provider: &pill_proto::SandboxProviderId, sandbox: &str, asked: &JobSandbox) -> Option<String> {
+        let caller = match (&row.by, &row.notify_thread) {
+            (Some(pill_proto::Actor::Thread { thread }), _) => thread,
+            (_, Some(thread)) => thread,
+            _ => &row.thread,
+        };
         let now = self.record.now();
-        let (provider, id) = (provider.clone(), sandbox.to_owned());
-        let left = self
-            .record
-            .read(move |store| {
-                let mut left: Option<pill_proto::Millis> = None;
-                for job in store.kept_sandbox_jobs(&id)? {
-                    if !job.keeps_sandbox(&provider, &id) {
-                        continue;
-                    }
-                    match job.sandbox_remaining_ms(now) {
-                        None => return Ok(None),
-                        Some(ms) => left = Some(left.map_or(ms, |l| l.max(ms))),
-                    }
-                }
-                Ok(left)
-            })
-            .await
-            .ok()
-            .flatten()?;
+        let (caller, provider, id) = (caller.clone(), provider.clone(), sandbox.to_owned());
+        let left = self.record.read(move |store| store.kept_sandbox_time_left(&caller, &provider, &id, now)).await.ok().flatten()?;
         asked.kept_reuse_refusal(sandbox, left)
     }
 
@@ -9887,15 +9881,18 @@ esac
         let (jobs, plugin, _) = w.sandboxed().await;
         // A provider that sets its sandboxes a time to live (`create --ttl`).
         std::fs::write(plugin.join("describe"), r#"{"api":1,"name":"Mock","fields":{},"create":["ttl"]}"#).unwrap();
-        let keeper = w.sandbox_job("true", json!({ "upload": false, "keep": true, "ttl_s": 7200 })).await;
+        // All of one thread: a job is told only of a sandbox its caller sees
+        // kept (`kept_outlived`), and the member's word is its own thread's.
+        let thread = w.thread_on_the_node().await;
+        let keeper = w.sandbox_job_of(&thread, "true", json!({ "upload": false, "keep": true, "ttl_s": 7200 })).await;
         jobs.start(keeper.clone()).await;
         let row = w.ended(&keeper).await;
         let kept = row.sandbox_id.clone().unwrap_or_else(|| panic!("the sandbox it kept: {row:?} {}", all_text(&jobs, &keeper)));
         let boxed = plugin.join("boxes").join(&kept);
         // All three admitted now, with 600 s asked of about 7200 left.
-        let soon = w.sandbox_job("echo soon > soon.txt", json!({ "sandbox": kept, "upload": false, "timeout_s": 600 })).await;
-        let late = w.sandbox_job("echo late > late.txt", json!({ "sandbox": kept, "upload": false, "timeout_s": 600 })).await;
-        let gone = w.sandbox_job("echo gone > gone.txt", json!({ "sandbox": kept, "upload": false, "timeout_s": 600 })).await;
+        let soon = w.sandbox_job_of(&thread, "echo soon > soon.txt", json!({ "sandbox": kept, "upload": false, "timeout_s": 600 })).await;
+        let late = w.sandbox_job_of(&thread, "echo late > late.txt", json!({ "sandbox": kept, "upload": false, "timeout_s": 600 })).await;
+        let gone = w.sandbox_job_of(&thread, "echo gone > gone.txt", json!({ "sandbox": kept, "upload": false, "timeout_s": 600 })).await;
         jobs.start(soon.clone()).await;
         let row = w.ended(&soon).await;
         assert_eq!(row.state, JobState::Done, "{row:?}");
@@ -9916,6 +9913,93 @@ esac
         assert_eq!(row.state, JobState::Failed, "{row:?}");
         assert!(why.contains("reached the time to live") && why.contains("ended it"), "{why}");
         assert!(!boxed.join("gone.txt").exists(), "nothing ran in it");
+    }
+
+    /// `kept_outlived` tells a job's caller what is left of a kept sandbox
+    /// only where it may see who kept it: its own, or, as its project's
+    /// Hive, a worker's. One kept across a sealed wall says nothing, short
+    /// of time or past it, whoever's word started the job: the caller is a
+    /// thread always (the one that started it, the one its end wakes, else
+    /// its own), never the member who sees every keeper.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kept_outlived_tells_a_job_only_of_the_sandboxes_its_caller_sees() {
+        use pill_proto::sandbox_jobs::{JobPlacement, PlacementReason};
+        let mut w = World::new("sandbox-kept-outlived-walls").await;
+        let (jobs, _, _) = w.sandboxed().await;
+        let provider = w.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().sandbox_providers.remove(0).id)).await.unwrap();
+        // An open project and a sealed one, each with its Hive; a worker of
+        // the open one's, and a thread of it under the sealed one's Hive.
+        let web = w.made("project.create", json!({ "name": "Web" })).await;
+        let client = w.made("project.create", json!({ "name": "Client A" })).await;
+        let hive: ThreadId = w.made("thread.create", json!({ "project": web, "title": "Hive" })).await.parse().unwrap();
+        let client_hive: ThreadId = w.made("thread.create", json!({ "project": client, "title": "Hive" })).await.parse().unwrap();
+        let of = web.clone();
+        let role = w
+            .record
+            .read(move |store| Ok(store.all::<pill_proto::Role>()?.into_iter().find(|r| r.project_role == Some(pill_proto::ProjectRole::Workhorse) && r.scope == pill_proto::Scope::Project { project: of.parse().unwrap() })))
+            .await
+            .unwrap()
+            .expect("a project has its workhorse role")
+            .id;
+        let create: Command = serde_json::from_value(json!({ "name": "thread.create", "args": { "project": web, "title": "Worker", "role": role } })).unwrap();
+        let worker: ThreadId = match w.as_thread(&hive, create).await {
+            pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let walled: ThreadId = w.made("thread.create", json!({ "project": web, "title": "Across", "parent": { "thread": client_hive, "as": "helper" } })).await.parse().unwrap();
+        let wall = w.made("compartment.create", json!({ "name": "Clients", "sealed": true })).await;
+        w.set("project.set_compartment", json!({ "project": client, "compartment": wall })).await;
+
+        for (keeper, sandbox) in [(&hive, "sb-hive"), (&worker, "sb-worker"), (&walled, "sb-walled")] {
+            let kept = w.sandbox_job_of(keeper, "make", json!({ "upload": false, "keep": true, "ttl_s": 7200 })).await;
+            for state in [JobState::Running, JobState::Done] {
+                let placement = Some(JobPlacement { provider: provider.clone(), reason: PlacementReason::Primary });
+                let said = Command::HubJobState(JobStateSet { job: kept.clone(), state, exit_code: None, reason: None, placement, output_bytes: 0, output_tail: None, sandbox_id: Some(sandbox.into()), sandbox_destroyed: false });
+                w.record.apply(Envelope::new(format!("kept-{sandbox}-{state:?}"), pill_proto::Actor::Hub, said)).await.unwrap();
+            }
+        }
+        // As the record keeps a job on the member's word (or his yes: with
+        // whom its end wakes), and one a thread started itself.
+        let asked = |sandbox: &str| json!({ "sandbox": sandbox, "upload": false, "timeout_s": 600 });
+        let told_as = |row: &Job, thread: &ThreadId, by: Option<&ThreadId>, wakes: Option<&ThreadId>| Job {
+            thread: thread.clone(),
+            by: by.map(|by| pill_proto::Actor::Thread { thread: by.clone() }).or_else(|| row.by.clone()),
+            notify_thread: wakes.cloned(),
+            ..row.clone()
+        };
+        let mut rows = Vec::new();
+        for sandbox in ["sb-hive", "sb-worker", "sb-walled"] {
+            let job = w.sandbox_job_of(&hive, "true", asked(sandbox)).await;
+            let row = w.row(&job).await;
+            assert!(matches!(row.by, Some(pill_proto::Actor::Member { .. })) && row.notify_thread.is_none(), "the member's word, waking nobody: {row:?}");
+            rows.push((sandbox, row));
+        }
+        let gone: ThreadId = IdGen::new().id(9);
+        // Time enough, then short of it, then past it.
+        for (advance, why) in [(0, None), (6_700_000, Some("of its time to live left")), (600_000, Some("reached the time to live"))] {
+            w.clock.advance(advance);
+            for (sandbox, row) in &rows {
+                let asks = row.sandbox.clone().unwrap();
+                for (thread, sees) in [(&hive, ["sb-hive", "sb-worker"].as_slice()), (&worker, &["sb-worker"]), (&walled, &["sb-walled"]), (&client_hive, &[]), (&gone, &[])] {
+                    let other = if thread == &walled { &hive } else { &walled };
+                    let callers = [
+                        ("the job's own", told_as(row, thread, None, None)),
+                        ("the one its end wakes", told_as(row, other, None, Some(thread))),
+                        ("the one that started it", told_as(row, other, Some(thread), Some(other))),
+                    ];
+                    for (which, row) in callers {
+                        let said = jobs.kept_outlived(&row, &provider, sandbox, &asks).await;
+                        let expected = why.filter(|_| sees.contains(sandbox));
+                        match (&said, expected) {
+                            (None, None) => {}
+                            (Some(said), Some(why)) if said.contains(why) => {}
+                            _ => panic!("{sandbox} to {thread} ({which}), {advance}: {said:?}, not {expected:?}"),
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[cfg(unix)]

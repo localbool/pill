@@ -2511,6 +2511,23 @@ impl SqliteStore {
         Ok(ctx::list::<pill_proto::Job>(&self.conn, crate::reduce::job::KEPT_SANDBOX, &[Sql::Text(sandbox.to_owned())])?)
     }
 
+    /// The milliseconds left, at `now`, of the sandbox `sandbox` jobs kept
+    /// on `provider` for a bounded time, as the thread `caller` may be told
+    /// it: by the keepers `job.start` weighs for it alone
+    /// (`reduce::job::kept_time_left`: its own, or, as its project's Hive,
+    /// those of the threads in its project it sees), never another's across
+    /// a sealed wall. None when it sees no such keeper, or one with no time
+    /// to live; and for a contact's conversation, or a thread that is gone.
+    pub fn kept_sandbox_time_left(&self, caller: &ThreadId, provider: &pill_proto::SandboxProviderId, sandbox: &str, now: Millis) -> Result<Option<Millis>, StoreError> {
+        self.reading(now, |ctx| {
+            let Some(me) = ctx.get::<Thread>(caller.as_str())? else {
+                return Ok(None);
+            };
+            let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+            reduce::job::kept_time_left(ctx, &providers, Some(&me), Some(provider), sandbox)
+        })
+    }
+
     /// The jobs queued or running now in the sandbox `sandbox` on
     /// `provider`, oldest first: one run again in it (`sandbox: <id>`), or
     /// the one making and keeping it whose end is not recorded yet. What

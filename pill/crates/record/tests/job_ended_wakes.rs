@@ -1046,29 +1046,37 @@ fn stopped_by_on_row(dir: &std::path::Path, job: &JobId, by: &Actor) {
 
 fn sealed_project(w: &mut World, name: &str) -> ProjectId {
     let p = w.project(name);
-    let wall: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: format!("{name}'s"), sealed: true })));
-    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: p.clone(), compartment: Some(wall) }));
+    seal(w, &p, name);
     p
 }
 
+/// Puts the project `p` in a sealed compartment of its own.
+fn seal(w: &mut World, p: &ProjectId, name: &str) {
+    let wall: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: format!("{name}'s"), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: p.clone(), compartment: Some(wall) }));
+}
+
 /// P2-1: a thread over the job's own thread that the job's thread does not
-/// see (an open Home thread over a sealed compartment's worker) is never
-/// named in the job's `log`, its end's wake or its `job.ended` event: "a
-/// thread over it". The row still keeps who it was, for the member and the
-/// hub.
+/// see (an open Home thread over a worker whose project was sealed after
+/// the stop was asked) is never named in the job's `log`, its end's wake or
+/// its `job.ended` event: "a thread over it". The row still keeps who it
+/// was, for the member and the hub. Once the wall is up that thread stops
+/// none of the worker's jobs, queued or running: each is no job to it.
 #[test]
 fn an_unseen_thread_over_it_is_not_named_in_its_log_or_wake() {
     let mut w = World::new();
-    let books = sealed_project(&mut w, "Books");
+    let books = w.project("Books");
     let home = w.thread(None, "Errands");
     let mut create = new_thread(Some(&books), "Ledger");
     create.parent = Some(ThreadParent { thread: home.clone(), parent_as: ParentAs::Handoff });
     let worker: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
 
-    // The member's job on its machine, its end waking the worker.
+    // The member's job on its machine, its end waking the worker: its stop
+    // asked with no wall yet, its end in once there is one.
     let running = members_job(&mut w, &worker, Some(true));
     runs(&mut w, &running);
     w.ok(World::agent(&home), Command::JobStop(OnJob { job: running.clone() }));
+    seal(&mut w, &books, "Books");
     let applied = ends(&mut w, &running, JobState::Stopped, None, Some("Stopped"), 0, None);
     let row = job(&w, &running);
     assert_eq!(row.stopped_by, Some(World::agent(&home)), "the row keeps who stopped it");
@@ -1082,12 +1090,72 @@ fn an_unseen_thread_over_it_is_not_named_in_its_log_or_wake() {
     assert!(text.contains("reason: Stopped by a thread over it"), "{text}");
     assert!(!text.contains(home.as_str()), "the Home thread is never named to the worker: {text}");
 
-    // Queued, alike.
+    // Across the wall it stops none, and is told of none.
+    for started in [false, true] {
+        let walled = members_job(&mut w, &worker, Some(true));
+        if started {
+            runs(&mut w, &walled);
+        }
+        let was = job(&w, &walled);
+        let refused = w.refused(World::agent(&home), Command::JobStop(OnJob { job: walled.clone() }));
+        assert_eq!(refused, Rejected::NotFound { row: RowRef::new(RowKind::Job, walled.as_str()) }, "started: {started}");
+        assert_eq!(job(&w, &walled), was, "left as it was, started: {started}");
+    }
+}
+
+/// The same with no wall between: the owner's assistant sees the project's
+/// worker under it and stops its jobs, while the worker does not see it (his
+/// conversation is held from work). A job stopped before it started ends at
+/// once, said to be stopped by "a thread over it"; so is a running one.
+#[test]
+fn the_owners_assistant_over_a_worker_stops_its_jobs_and_is_not_named_to_it() {
+    let mut w = World::new();
+    let owner = owners_assistant(&mut w);
+    let launch = w.project("Launch");
+    let mut create = new_thread(Some(&launch), "Print run");
+    create.parent = Some(ThreadParent { thread: owner.clone(), parent_as: ParentAs::Handoff });
+    let worker: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+
     let queued = members_job(&mut w, &worker, Some(true));
-    let applied = w.ok(World::agent(&home), Command::JobStop(OnJob { job: queued.clone() }));
-    assert_eq!(job(&w, &queued).log.as_deref(), Some("stopped before it started by a thread over it"));
-    assert_eq!(job(&w, &queued).stopped_by, Some(World::agent(&home)));
+    let applied = w.ok(World::agent(&owner), Command::JobStop(OnJob { job: queued.clone() }));
+    let row = job(&w, &queued);
+    assert_eq!((row.state, row.stopped_by), (JobState::Stopped, Some(World::agent(&owner))), "the row keeps who stopped it");
+    assert_eq!(row.log.as_deref(), Some("stopped before it started by a thread over it"));
     assert_eq!(ended_stopped_by(&applied, &queued), None, "an unseen stopper is left out of the event");
+
+    let running = members_job(&mut w, &worker, Some(true));
+    runs(&mut w, &running);
+    w.ok(World::agent(&owner), Command::JobStop(OnJob { job: running.clone() }));
+    let applied = ends(&mut w, &running, JobState::Stopped, None, Some("Stopped"), 0, None);
+    assert_eq!(job(&w, &running).log.as_deref(), Some("Stopped by a thread over it"));
+    assert_eq!(ended_stopped_by(&applied, &running), None, "an unseen stopper is left out of the event");
+
+    assert_eq!(told_jobs(&w, &worker), [queued, running], "told of both ends");
+    for message in ended_msgs(&w, &worker) {
+        assert!(!message.text.contains(owner.as_str()), "never named to the worker: {}", message.text);
+    }
+}
+
+/// The owner's own conversation with his assistant, begun by his message.
+fn owners_assistant(w: &mut World) -> ThreadId {
+    let plugin = "dev.pill.sendblue";
+    w.hub(Command::HubPluginBuiltIn(PluginInstall {
+        id: plugin.into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:1".into(),
+        source: PluginSource::BuiltIn,
+        package: format!("/hub/plugins/{plugin}"),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { addresses: vec!["phone".into()], ..PluginOffers::default() },
+    }))
+    .unwrap();
+    let owner = ChannelAddress { kind: "phone".into(), address: "+15550100".into() };
+    w.ok(w.member(), Command::ChannelAdd(ChannelAdd { name: "imessage".into(), plugin: Some(plugin.into()), assistant: true, member_address: Some(owner.clone()), ..ChannelAdd::default() }));
+    w.ok(Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", owner, "what's on today?", 1)));
+    let threads = w.store.all::<Thread>().unwrap();
+    threads.into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_tier == Tier::Owner)).expect("the owner's conversation").id
 }
 
 /// M1: a job whose end wakes another thread than its own (Hive started it

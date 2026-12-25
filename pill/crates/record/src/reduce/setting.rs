@@ -6580,6 +6580,13 @@ fn asked_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     if let Command::NodeRemoteCommandsConfigure(a) = command {
         super::remote::configure_seen(ctx, row, a)?;
     }
+    // A job in a sandbox already running, kept across a sealed wall from
+    // the thread that asked: refused as he says yes, never as the thread
+    // asks, which would tell it the sandbox is there
+    // (`job::approved_kept_seen`, made again as the job starts).
+    if let Command::JobStart(a) = command {
+        super::job::approved_kept_seen(ctx, row, a)?;
+    }
     // A job that touches a machine, weighed again as the thread that asked
     // (`job::checked`, as `by_thread` weighed it before it asked): the
     // hub starts it as the member, whose start weighs no caller, so a

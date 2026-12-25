@@ -11858,18 +11858,17 @@ mod tp2_record_rows_walls {
         w.finish();
     }
 
-    /// Who stopped a job is told only where its reader sees them. A thread
-    /// of a sealed compartment's project whose open Home parent stops its
-    /// job: a peer in that project reads the job (`record_rows` of `jobs`
-    /// and `job.output`) with no `stopped_by` and only "a thread over it"
-    /// in its `log`/`reason`; the member reads `stopped_by`. A stopper in
-    /// the same project is named in full, to the peer too.
+    /// Who stopped a job is told only where its reader sees them. A thread's
+    /// open Home parent stops its job, and their project is put in a sealed
+    /// compartment before the job's end is in: a peer in that project reads
+    /// the job (`record_rows` of `jobs` and `job.output`) with no
+    /// `stopped_by` and only "a thread over it" in its `log`/`reason`; the
+    /// member reads `stopped_by`. A stopper in the same project is named in
+    /// full, to the peer too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_jobs_stopper_is_told_only_where_its_reader_sees_it() {
         let mut w = World::start("tp2-rows-job-stopper");
         let books = w.member("project.create", json!({ "name": "Client books" })).await;
-        let wall = w.member("compartment.create", json!({ "name": "Clients", "sealed": true })).await;
-        w.member("project.set_compartment", json!({ "project": books, "compartment": wall })).await;
         let home = w.member("thread.create", json!({ "title": "Errands" })).await;
         let worker = w.member("thread.create", json!({ "project": books, "title": "Ledger", "parent": { "thread": home, "as": "handoff" } })).await;
         let peer = w.member("thread.create", json!({ "project": books, "title": "Audit" })).await;
@@ -11877,19 +11876,16 @@ mod tp2_record_rows_walls {
         let under_lead = w.member("thread.create", json!({ "project": books, "title": "Close detail", "parent": { "thread": lead, "as": "handoff" } })).await;
         let (as_peer, me) = (thread_actor(&peer), w.me.clone());
 
-        // The premise: the peer sees the worker and not its Home parent.
-        let peer_sight = sight(&w.record, &as_peer).await.unwrap();
-        assert!(peer_sight.sees_thread_id(&ThreadId::parse(&worker).unwrap()), "the peer sees the worker");
-        assert!(!peer_sight.sees_thread_id(&ThreadId::parse(&home).unwrap()), "the peer does not see the open Home thread");
-
         // Each job runs, is stopped by the thread over it, and ends `Stopped`.
-        async fn stopped(w: &mut World, thread: &str, by: &str) -> String {
+        async fn stop_asked(w: &mut World, thread: &str, by: &str) -> String {
             let job = w.member("job.start", json!({ "thread": thread, "command": "./reconcile.sh" })).await;
             assert!(job.starts_with("job_"), "a job was made: {job}");
             w.hub("hub.job_state", json!({ "job": job, "state": "running" })).await;
             w.as_actor(thread_actor(by), "job.stop", json!({ "job": job })).await;
-            w.hub("hub.job_state", json!({ "job": job, "state": "stopped", "reason": "Stopped" })).await;
             job
+        }
+        async fn ends_stopped(w: &mut World, job: &str) {
+            w.hub("hub.job_state", json!({ "job": job, "state": "stopped", "reason": "Stopped" })).await;
         }
         async fn row_of(w: &World, actor: &Actor, job: &str) -> Value {
             let answer = w.rows(actor, json!({ "collection": "jobs", "id": job, "view": "full" })).await;
@@ -11902,8 +11898,21 @@ mod tp2_record_rows_walls {
             let query = crate::job_output::OutputQuery::from_args_for(&asked, seen.thread.is_some()).unwrap();
             job_output_read(&w.record, &seen, &asked, query, None).await.unwrap_or_else(|why| panic!("job.output refused: {why}"))
         }
-        let unseen = stopped(&mut w, &worker, &home).await;
-        let seen = stopped(&mut w, &under_lead, &lead).await;
+        // Its Home parent's stop is asked while nothing is sealed (once the
+        // wall is up, the worker's jobs are not there for it to stop), and
+        // its end, whose words name the stopper or not, comes in after.
+        let unseen = stop_asked(&mut w, &worker, &home).await;
+        let wall = w.member("compartment.create", json!({ "name": "Clients", "sealed": true })).await;
+        w.member("project.set_compartment", json!({ "project": books, "compartment": wall })).await;
+
+        // The premise: the peer sees the worker and not its Home parent.
+        let peer_sight = sight(&w.record, &as_peer).await.unwrap();
+        assert!(peer_sight.sees_thread_id(&ThreadId::parse(&worker).unwrap()), "the peer sees the worker");
+        assert!(!peer_sight.sees_thread_id(&ThreadId::parse(&home).unwrap()), "the peer does not see the open Home thread");
+
+        ends_stopped(&mut w, &unseen).await;
+        let seen = stop_asked(&mut w, &under_lead, &lead).await;
+        ends_stopped(&mut w, &seen).await;
 
         // The peer: no stopper, and neutral words, both ways.
         let row = row_of(&w, &as_peer, &unseen).await;

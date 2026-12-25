@@ -14,8 +14,8 @@
 //! for a thread under it so too. A thread under a Hive that may asks Hive
 //! instead of the member for such a job (`setting::asks_member`).
 //! `job.stop` is the member's, the thread's it runs for, or a thread's over
-//! that one. `hub.job_state` is the hub's word of what the node or the
-//! sandbox did.
+//! that one that sees it (across no sealed wall). `hub.job_state` is the
+//! hub's word of what the node or the sandbox did.
 
 use pill_proto::command::{JobObserved, JobStart, JobStateSet, OnJob, SandboxDestroying};
 use pill_proto::*;
@@ -245,6 +245,12 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
         // a provider whose reach leaves its work out is refused now, never
         // asked of the member first nor failed later at the hub.
         let reaching = super::reach::reaching(ctx, &thread)?;
+        // Where a job on the member's yes would run in a sandbox already
+        // running: what that yes is weighed on, below.
+        let yes_runs_on = match approved {
+            Some(_) => kept_runs_on(&providers, sandbox, &kept, &reaching),
+            None => Vec::new(),
+        };
         match kept {
             KeptProvider::Found(provider) => {
                 if !pill_proto::targets::provider_covers(Some(&reaching), &provider) {
@@ -263,6 +269,21 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
                 if let Err(why) = pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, Some(&reaching)) {
                     return conflict(why);
                 }
+            }
+        }
+        // The member's yes never puts a job in a sandbox kept across a
+        // sealed wall from the thread that asked, or from the one it runs
+        // for: his ask could not say so (its words go back to the asker),
+        // so the yes is refused, before anything else of that sandbox is
+        // read ([`kept_across`]). With no asker to weigh it as, in no kept
+        // sandbox at all (fail closed).
+        if let (Some(id), Some(_)) = (&sandbox.sandbox, approved) {
+            let asker = match kept_caller(ctx, approved)? {
+                KeptCaller::Thread(me) => Some(me),
+                KeptCaller::Any | KeptCaller::Nobody => None,
+            };
+            if kept_across(ctx, asker.as_deref(), &thread, &yes_runs_on, id)? {
+                return conflict(kept_across_refusal(id));
             }
         }
         // A job in a sandbox a job kept for a bounded time never outlives
@@ -285,12 +306,21 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
             // provider asked or about to be): never started in, so no job's
             // command is cut off by a destroy already under way
             // ([`kept_destroying`]). A job on the member's yes weighs every
-            // keeper (the member saw what it runs in); a thread's own word
-            // only the keepers it may see, so another project's thread is
-            // told nothing of the sandbox and is asked as before. With no
-            // caller to weigh it as, every keeper counts (fail closed).
+            // keeper on the provider it runs on (the member saw what it runs
+            // in, and none there is across a wall from who asked, above),
+            // never one on another provider, which the job never touches and
+            // the asker may not see. A thread's own word weighs only the
+            // keepers it may see, so another project's thread is told
+            // nothing of the sandbox and is asked as before. With no caller
+            // to weigh it as, every keeper counts (fail closed).
             let destroying = match approved {
-                Some(_) => kept_destroying(ctx, &providers, None, on.as_ref(), id)?,
+                Some(_) => {
+                    let mut destroying = false;
+                    for on in &yes_runs_on {
+                        destroying |= kept_destroying(ctx, &providers, None, Some(on), id)?;
+                    }
+                    destroying
+                }
                 None => match kept_caller(ctx, None)? {
                     KeptCaller::Thread(me) => kept_destroying(ctx, &providers, Some(me.as_ref()), on.as_ref(), id)?,
                     KeptCaller::Any | KeptCaller::Nobody => kept_destroying(ctx, &providers, None, on.as_ref(), id)?,
@@ -461,6 +491,93 @@ fn kept_destroying(ctx: &Ctx, providers: &[SandboxProvider], caller: Option<&Thr
         }
     }
     Ok(false)
+}
+
+/// The providers a job in the sandbox `sandbox.sandbox` names could run it
+/// on: the one it names; else the one that sandbox resolved to as its caller
+/// sees it (`kept`); else those it goes to by itself
+/// (`sandbox_jobs::job_providers_for`, `reaching` its thread's work). None
+/// where no provider takes it: it is refused for that.
+fn kept_runs_on(providers: &[SandboxProvider], sandbox: &JobSandbox, kept: &KeptProvider, reaching: &Reaching) -> Vec<SandboxProviderId> {
+    match (&sandbox.provider, kept) {
+        (Some(named), _) => vec![named.clone()],
+        (None, KeptProvider::Found(provider)) => vec![provider.id.clone()],
+        (None, _) => pill_proto::sandbox_jobs::job_providers_for(providers, sandbox, Some(reaching))
+            .map(|found| found.into_iter().map(|p| p.id.clone()).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// Whether a job kept the sandbox `id` on one of `on`, not destroyed, for a
+/// thread that `asker` or `target` (the thread the job runs for) may not
+/// share it with ([`keeper_shared_with`]). With no asker, any such job does
+/// (fail closed).
+fn kept_across(ctx: &Ctx, asker: Option<&Thread>, target: &Thread, on: &[SandboxProviderId], id: &str) -> R<bool> {
+    for job in ctx.list::<Job>(KEPT_SANDBOX, &[Sql::Text(id.to_owned())])? {
+        if !on.iter().any(|at| job.keeps_sandbox(at, id)) {
+            continue;
+        }
+        let Some(asker) = asker else {
+            return Ok(true);
+        };
+        if !keeper_shared_with(ctx, asker, &job)? || (target.id != asker.id && !keeper_shared_with(ctx, target, &job)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the member's yes may put `viewer`'s job in the sandbox `job`
+/// kept: its own, or one of a thread it sees ([`Viewer::sees_other`]), its
+/// project's or another's. Wider than [`keeper_visible`], which is what a
+/// thread may do or be told with no yes. Never one a contact's conversation
+/// kept, nor another thread's for a contact's conversation, nor one whose
+/// thread is gone.
+///
+/// [`Viewer::sees_other`]: super::sight::Viewer::sees_other
+fn keeper_shared_with(ctx: &Ctx, viewer: &Thread, job: &Job) -> R<bool> {
+    if job.thread == viewer.id {
+        return Ok(true);
+    }
+    if viewer.contact_conversation() {
+        return Ok(false);
+    }
+    match ctx.get::<Thread>(job.thread.as_str())? {
+        Some(keeper) if !keeper.contact_conversation() => super::sight::Viewer::thread(ctx, viewer)?.sees_other(ctx, &keeper),
+        _ => Ok(false),
+    }
+}
+
+/// Why a yes to a job in the sandbox `id` is refused ([`kept_across`]): the
+/// thread that asked reads it, so it names nothing but the id it gave, and
+/// says nothing of whose the sandbox is, or where.
+fn kept_across_refusal(id: &str) -> String {
+    format!("the sandbox `{id}` cannot be used by this thread")
+}
+
+/// The member's yes to `asker`'s job, weighed as he says it
+/// (`setting::asked_rows_seen`): refused in a sandbox kept across a sealed
+/// wall, as [`check_as`] refuses it again when the job starts, so the ask
+/// closes with nothing started. Never weighed as the thread asks: a refusal
+/// then would tell it the sandbox is there ([`sandbox_words`] says nothing
+/// of it either).
+pub(crate) fn approved_kept_seen(ctx: &Ctx, asker: &Thread, a: &JobStart) -> R<()> {
+    let Some((sandbox, id)) = a.sandbox.as_ref().and_then(|s| s.sandbox.as_ref().map(|id| (s, id))) else {
+        return Ok(());
+    };
+    let Some(target) = ctx.get::<Thread>(a.thread.as_str())? else {
+        return ctx::no(Rejected::NotFound { row: RowRef::new(RowKind::Thread, a.thread.as_str()) });
+    };
+    let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+    let kept = match &sandbox.provider {
+        Some(_) => KeptProvider::None,
+        None => resolve_kept_provider(ctx, Some(asker), &providers, id)?,
+    };
+    let on = kept_runs_on(&providers, sandbox, &kept, &super::reach::reaching(ctx, &target)?);
+    if kept_across(ctx, Some(asker), &target, &on, id)? {
+        return conflict(kept_across_refusal(id));
+    }
+    Ok(())
 }
 
 /// Why a job naming a place no machine of its thread's holds is refused:
@@ -1353,17 +1470,19 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &OnJob) -> R<Output> {
     }
     let mut job: Job = ctx.need(a.job.as_str())?;
     // A thread stops its own jobs, those of a thread under it, or as its
-    // project's Hive its project's. Any other, there or not, in a sealed
-    // compartment or not, is no job at all: the answer says nothing of it.
+    // project's Hive its project's; another's only where it sees that
+    // thread (across no sealed wall either way, nor one the assistant holds
+    // from it), which answering for it does not say. Any other, there or
+    // not, ended or not, is no job at all: the answer says nothing of it.
     match &ctx.actor {
         Actor::Member { .. } | Actor::Hub => {}
-        Actor::Thread { .. } => {
-            let thread: Option<Thread> = ctx.get(job.thread.as_str())?;
-            let answers = match &thread {
-                Some(thread) => super::registry::answers_for(ctx, thread)?,
-                None => false,
+        Actor::Thread { thread: caller } => {
+            let (me, target) = (ctx.get::<Thread>(caller.as_str())?, ctx.get::<Thread>(job.thread.as_str())?);
+            let stops = match (&me, &target) {
+                (Some(me), Some(target)) => super::sight::Viewer::thread(ctx, me)?.sees_other(ctx, target)? && super::registry::answers_for(ctx, target)?,
+                _ => false,
             };
-            if !answers {
+            if !stops {
                 return ctx::no(Rejected::NotFound { row: RowRef::new(RowKind::Job, a.job.as_str()) });
             }
         }
@@ -2307,6 +2426,139 @@ mod tests {
                 })
                 .unwrap()
         }
+
+        /// As [`SqliteStore::in_test_ctx`], and kept: what no command of a
+        /// test's sets (a thread's tag, its parent across a wall).
+        fn keep<T>(&mut self, f: impl FnOnce(&mut Ctx) -> T) -> T {
+            self.store
+                .in_test_ctx(Actor::Hub, |ctx| {
+                    let out = f(ctx);
+                    ctx.conn.execute_batch("COMMIT; BEGIN IMMEDIATE").unwrap();
+                    Ok(out)
+                })
+                .unwrap()
+        }
+
+        /// Another Hive of `web`, straddling the wall: its parent is a
+        /// thread of `client`'s.
+        fn straddler(&mut self) -> ThreadId {
+            let (of, parent) = (self.web_hive.clone(), self.client_worker.clone());
+            let member = self.member.clone();
+            let project = self.store.find::<Thread>(of.as_str()).unwrap().unwrap().project;
+            let Output::Created { row } = self.apply(&member, "thread.create", serde_json::json!({ "project": project, "title": "Hive across" })) else { panic!("no thread") };
+            let id: ThreadId = row.id.parse().unwrap();
+            self.keep(|ctx| {
+                let mut row: Thread = ctx.need(id.as_str()).unwrap();
+                row.parent = Some(ThreadParent { thread: parent, parent_as: ParentAs::Helper });
+                ctx.put(&mut row).unwrap();
+                assert!(super::is_hive(ctx, &row).unwrap());
+                assert!(super::super::setting::straddles(&super::super::reach::reaching(ctx, &row).unwrap()));
+            });
+            id
+        }
+
+        /// A job of `of` in a new sandbox, brought to `state`.
+        fn job(&mut self, of: &ThreadId, state: JobState) -> JobId {
+            let member = self.member.clone();
+            let Output::Created { row } = self.apply(&member, "job.start", serde_json::json!({ "thread": of, "command": "make", "sandbox": { "upload": false } })) else { panic!("no job") };
+            if state != JobState::Queued {
+                let placement = serde_json::json!({ "provider": self.lab, "reason": "primary" });
+                self.apply(&Actor::Hub, "hub.job_state", serde_json::json!({ "job": row.id, "state": "running", "placement": placement }));
+            }
+            if state.ended() {
+                self.apply(&Actor::Hub, "hub.job_state", serde_json::json!({ "job": row.id, "state": state, "exit_code": 0 }));
+            }
+            row.id.parse().unwrap()
+        }
+
+        fn stop(&mut self, by: &ThreadId, job: &JobId) -> Result<Output, Rejected> {
+            self.tried(&Actor::Thread { thread: by.clone() }, "job.stop", serde_json::json!({ "job": job }))
+        }
+
+        /// `by` answers for `of`, its project's Hive or over it, yet stops
+        /// no job of its, queued, running or ended: each refused word for
+        /// word as a job that is not there, and left as it was.
+        fn stops_none(&mut self, by: &ThreadId, of: &ThreadId) {
+            self.store
+                .in_test_ctx(Actor::Hub, |ctx| {
+                    let row: Thread = ctx.need(of.as_str())?;
+                    assert!(super::super::registry::thread_answers_for(ctx.conn, by, &row)?, "the premise: only the wall keeps it from it");
+                    Ok(())
+                })
+                .unwrap();
+            let missing: JobId = "job_01JD0000000000000000000009".parse().unwrap();
+            let not_there = self.stop(by, &missing).unwrap_err();
+            assert_eq!(not_there, Rejected::NotFound { row: RowRef::new(RowKind::Job, missing.as_str()) });
+            for state in [JobState::Queued, JobState::Running, JobState::Done, JobState::Failed] {
+                let job = self.job(of, state);
+                let was = self.store.find::<Job>(job.as_str()).unwrap().unwrap();
+                assert_eq!(was.state, state);
+                let refused = self.stop(by, &job).unwrap_err();
+                assert_eq!(refused, Rejected::NotFound { row: RowRef::new(RowKind::Job, job.as_str()) }, "{state:?}");
+                assert_eq!(refused.to_string().replace(job.as_str(), missing.as_str()), not_there.to_string(), "{state:?}");
+                assert_eq!(self.store.find::<Job>(job.as_str()).unwrap().unwrap(), was, "{state:?}: left as it was");
+            }
+        }
+
+        /// `by` stops a queued and a running job of `of`'s.
+        fn stops(&mut self, by: &Actor, of: &ThreadId) {
+            for state in [JobState::Queued, JobState::Running] {
+                let job = self.job(of, state);
+                assert_eq!(self.tried(by, "job.stop", serde_json::json!({ "job": job })), Ok(Output::Done), "{by:?} {state:?}");
+                let row = self.store.find::<Job>(job.as_str()).unwrap().unwrap();
+                assert_eq!(row.stopped_by.as_ref(), Some(by), "{state:?}");
+                assert_eq!(row.state, if state == JobState::Queued { JobState::Stopped } else { JobState::Running });
+            }
+        }
+
+        /// What `by` asks the member of a job in `sandbox`, bringing files
+        /// back where it may not write when `pull` (so it is asked even of
+        /// a sandbox `by` owns).
+        fn asks(&mut self, by: &ThreadId, sandbox: &str, on: Option<&SandboxProviderId>, pull: bool) -> Ask {
+            let mut asked = serde_json::json!({ "sandbox": sandbox, "upload": false });
+            if let Some(on) = on {
+                asked["provider"] = serde_json::json!(on);
+            }
+            if pull {
+                asked["pull"] = serde_json::json!({ "paths": ["out"], "to": "/srv/out" });
+            }
+            match self.apply(&Actor::Thread { thread: by.clone() }, "job.start", serde_json::json!({ "thread": by, "command": "make test", "sandbox": asked })) {
+                Output::Raised { ask } => *ask,
+                other => panic!("not asked: {other:?}"),
+            }
+        }
+
+        fn says_yes(&mut self, ask: &Ask) {
+            let member = self.member.clone();
+            self.apply(&member, "ask.answer", serde_json::json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" }, "through": "the app" }));
+        }
+
+        /// The job of `ask` as the hub starts it on the member's yes.
+        fn on_the_yes(&mut self, ask: &Ask) -> Result<Job, Rejected> {
+            let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &ask.parts[0].spec else { panic!("no job asked") };
+            let yes = Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), self.member.clone(), (**command).clone());
+            let Output::Created { row } = self.store.apply(&yes, 1_000)?.output else { panic!("no job") };
+            Ok(self.store.find::<Job>(&row.id).unwrap().unwrap())
+        }
+
+        /// The member's yes to `ask` starts nothing: the ask closes as he
+        /// answers it, its asker told no more than that it cannot use the
+        /// sandbox; and the job sent on that yes all the same is refused in
+        /// the same words.
+        fn yes_is_refused(&mut self, by: &ThreadId, sandbox: &str, ask: &Ask) {
+            let jobs = self.store.all::<Job>().unwrap().len();
+            self.says_yes(ask);
+            let row = self.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap();
+            assert!(row.state != AskState::Open && row.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "closed, its yes spent: {row:?}");
+            let neutral = format!("the sandbox `{sandbox}` cannot be used by this thread");
+            let told = self.store.find::<Thread>(by.as_str()).unwrap().unwrap().queued.last().unwrap().text.clone();
+            assert!(told.contains("did not start") && told.contains(&neutral), "{told}");
+            for leak in ["destroy", "Lab", "Rack", "Client", "Web", "time to live", "compartment"] {
+                assert!(!told.contains(leak), "{leak}: {told}");
+            }
+            assert_eq!(self.on_the_yes(ask), Err(Rejected::Conflict { reason: neutral }));
+            assert_eq!(self.store.all::<Job>().unwrap().len(), jobs, "nothing started");
+        }
     }
 
     /// A sandbox kept by a thread of a Hive's own project across a sealed
@@ -2461,5 +2713,295 @@ mod tests {
         let done = w.store.apply(&Envelope::new(format!("setting-approved:{}:{part}", ask.id), member, (**command).clone()), 1_000).unwrap();
         let Output::Created { row } = done.output else { panic!("{:?}", done.output) };
         assert_eq!(w.store.find::<Job>(&row.id).unwrap().unwrap().sandbox.and_then(|s| s.provider), None, "never pinned across the wall");
+    }
+
+    /// A thread stops no job across a sealed wall, though it answers for the
+    /// job's thread: its project's Hive, or a thread over it, either way
+    /// round. To it that job is not there.
+    #[test]
+    fn no_thread_stops_a_job_across_a_sealed_wall() {
+        let mut w = Walls::new();
+        let (web, client) = (w.web_hive.clone(), w.client_hive.clone());
+        let (web_walled, client_walled) = (w.web_walled.clone(), w.client_walled.clone());
+        // Its project's Hive.
+        w.stops_none(&web, &web_walled);
+        w.stops_none(&client, &client_walled);
+        // The thread over it, of the other project.
+        w.stops_none(&web, &client_walled);
+        w.stops_none(&client, &web_walled);
+        // The member and the hub stop any.
+        for walled in [&web_walled, &client_walled] {
+            let member = w.member.clone();
+            w.stops(&member, walled);
+            w.stops(&Actor::Hub, walled);
+        }
+    }
+
+    /// On its own side of the wall every stop goes as before: a Hive its
+    /// workers' jobs, in an open project and inside a sealed one, a thread
+    /// its own and its helper's.
+    #[test]
+    fn a_thread_still_stops_the_jobs_on_its_own_side_of_the_wall() {
+        let mut w = Walls::new();
+        let member = w.member.clone();
+        let sides = [(w.web_hive.clone(), w.web_worker.clone(), w.web_walled.clone()), (w.client_hive.clone(), w.client_worker.clone(), w.client_walled.clone())];
+        for (hive, worker, walled) in sides {
+            let project = w.store.find::<Thread>(worker.as_str()).unwrap().unwrap().project;
+            let Output::Created { row } = w.apply(&member, "thread.create", serde_json::json!({ "project": project, "title": "Helper", "parent": { "thread": worker, "as": "helper" } })) else { panic!("no thread") };
+            let helper: ThreadId = row.id.parse().unwrap();
+            for (by, of) in [(&hive, &worker), (&hive, &hive), (&worker, &worker), (&worker, &helper), (&hive, &helper), (&walled, &walled)] {
+                w.stops(&Actor::Thread { thread: by.clone() }, of);
+            }
+            let ended = w.job(&worker, JobState::Done);
+            assert_eq!(w.stop(&hive, &ended), Ok(Output::Skipped { reason: "the job has ended".into() }));
+            // Nor one it neither started nor leads, as before.
+            let hives = w.job(&hive, JobState::Queued);
+            assert!(matches!(w.stop(&worker, &hives), Err(Rejected::NotFound { .. })));
+        }
+    }
+
+    /// A Hive that straddles the wall stops its own jobs alone, none of the
+    /// threads' of its project; nor does a Hive stop one of a thread of its
+    /// project the assistant holds from it, which stops its own.
+    #[test]
+    fn a_straddling_hive_and_a_thread_the_assistant_holds_stop_their_own_jobs_alone() {
+        let mut w = Walls::new();
+        let (hive, worker, walled) = (w.web_hive.clone(), w.web_worker.clone(), w.web_walled.clone());
+        let across = w.straddler();
+        w.stops_none(&across, &worker);
+        w.stops_none(&across, &walled);
+        w.stops_none(&hive, &across);
+        w.stops(&Actor::Thread { thread: across.clone() }, &across);
+
+        w.stops(&Actor::Thread { thread: hive.clone() }, &worker);
+        w.keep(|ctx| assert!(!retag(ctx, &worker, Some(Tier::Owner)).contact_conversation()));
+        w.stops_none(&hive, &worker);
+        w.stops(&Actor::Thread { thread: worker.clone() }, &worker);
+    }
+
+    /// A stop the record took before the wall went up is answered as it was
+    /// when it is sent again, its job untouched; one sent anew finds no job.
+    #[test]
+    fn a_stop_taken_before_the_wall_is_answered_as_it_was_and_a_new_one_finds_no_job() {
+        for state in [JobState::Queued, JobState::Running] {
+            let mut w = Walls::unsealed();
+            let (hive, walled) = (w.web_hive.clone(), w.web_walled.clone());
+            let (job, other) = (w.job(&walled, state), w.job(&walled, state));
+            let stop: Command = serde_json::from_value(serde_json::json!({ "name": "job.stop", "args": { "job": job } })).unwrap();
+            let stop = Envelope::new(String::from("before"), Actor::Thread { thread: hive.clone() }, stop);
+            let first = w.store.apply(&stop, 1_000).unwrap();
+            assert_eq!((first.replayed, &first.output), (false, &Output::Done), "stopped with no wall");
+            let was = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+
+            w.seal();
+            let again = w.store.apply(&stop, 1_000).unwrap();
+            assert!(again.replayed);
+            assert_eq!((again.revision, &again.output), (first.revision, &first.output));
+            assert_eq!(w.store.find::<Job>(job.as_str()).unwrap().unwrap(), was, "its job as it was");
+            for job in [&job, &other] {
+                assert_eq!(w.stop(&hive, job), Err(Rejected::NotFound { row: RowRef::new(RowKind::Job, job.as_str()) }));
+            }
+        }
+    }
+
+    /// The member's yes puts no job in a sandbox kept across a sealed wall
+    /// from the thread that asked, on the provider jobs go to by themselves,
+    /// that one named, or another named; marked as being destroyed or not.
+    /// The ask says nothing of it (its asker reads it): it is word for word
+    /// the ask of a sandbox no job kept.
+    #[test]
+    fn a_yes_runs_no_job_in_a_sandbox_kept_across_a_sealed_wall() {
+        let mut w = Walls::new();
+        let (lab, rack) = (w.lab.clone(), w.rack.clone());
+        let sides = [(w.web_hive.clone(), w.web_walled.clone(), "web"), (w.client_hive.clone(), w.client_walled.clone(), "client")];
+        for (hive, walled, side) in sides {
+            for (n, (at, on)) in [(&lab, None), (&lab, Some(&lab)), (&rack, Some(&rack))].into_iter().enumerate() {
+                for (pull, destroying) in [(false, false), (true, false), (false, true)] {
+                    let sandbox = format!("sb-{side}-{n}-{pull}-{destroying}");
+                    let kept = w.kept(&walled, at, &sandbox, 7_200);
+                    if destroying {
+                        w.apply(&Actor::Hub, "hub.sandbox_destroying", serde_json::json!({ "job": kept, "destroying": true }));
+                    }
+                    let ask = w.asks(&hive, &sandbox, on, pull);
+                    let nobodys = w.asks(&hive, "sb-none", on, pull);
+                    let words = |ask: &Ask| serde_json::to_string(&(&ask.title, &ask.parts[0].spec, &ask.together)).unwrap();
+                    let id_of = |ask: &Ask| match &ask.parts[0].spec {
+                        PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => match &**command {
+                            Command::JobStart(job) => job.id.clone().map(|id| id.to_string()).unwrap_or_default(),
+                            other => panic!("{other:?}"),
+                        },
+                        other => panic!("{other:?}"),
+                    };
+                    let mut as_nobodys = words(&nobodys).replace("sb-none", &sandbox);
+                    if !id_of(&nobodys).is_empty() {
+                        as_nobodys = as_nobodys.replace(&id_of(&nobodys), &id_of(&ask));
+                    }
+                    assert_eq!(words(&ask), as_nobodys, "{sandbox}");
+                    w.yes_is_refused(&hive, &sandbox, &ask);
+                    // One no job kept still runs on the yes.
+                    w.says_yes(&nobodys);
+                    assert_eq!(w.on_the_yes(&nobodys).unwrap().sandbox.unwrap().provider.as_ref(), on, "{sandbox}");
+                }
+            }
+        }
+    }
+
+    /// A yes said before the wall went up starts nothing across it after:
+    /// the record weighs the job again as the hub starts it, and refuses it
+    /// before it would say the sandbox is being destroyed, or is too short
+    /// of time.
+    #[test]
+    fn a_yes_said_before_the_wall_starts_nothing_across_it() {
+        for destroying in [false, true] {
+            let mut w = Walls::unsealed();
+            let lab = w.lab.clone();
+            let sides = [(w.web_hive.clone(), w.web_walled.clone(), "sb-web"), (w.client_hive.clone(), w.client_walled.clone(), "sb-client")];
+            let mut asked = Vec::new();
+            for (hive, walled, sandbox) in &sides {
+                let kept = w.kept(walled, &lab, sandbox, 7_200);
+                for on in [None, Some(&lab)] {
+                    let ask = w.asks(hive, sandbox, on, true);
+                    w.says_yes(&ask);
+                    assert!(w.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap().parts[0].answer.as_ref().unwrap().used.is_none(), "the premise: said yes to, not started");
+                    asked.push((*sandbox, ask));
+                }
+                if destroying {
+                    w.apply(&Actor::Hub, "hub.sandbox_destroying", serde_json::json!({ "job": kept, "destroying": true }));
+                }
+            }
+            w.seal();
+            for (sandbox, ask) in &asked {
+                assert_eq!(w.on_the_yes(ask), Err(Rejected::Conflict { reason: format!("the sandbox `{sandbox}` cannot be used by this thread") }));
+            }
+        }
+    }
+
+    /// A sandbox across the wall on a provider the job does not run on is
+    /// nothing to it: the yes runs as asked, and never says that sandbox is
+    /// being destroyed.
+    #[test]
+    fn a_yes_is_told_nothing_of_a_walled_sandbox_on_a_provider_it_does_not_run_on() {
+        let mut w = Walls::new();
+        let (hive, walled, rack) = (w.web_hive.clone(), w.web_walled.clone(), w.rack.clone());
+        let kept = w.kept(&walled, &rack, "sb-1", 7_200);
+        w.apply(&Actor::Hub, "hub.sandbox_destroying", serde_json::json!({ "job": kept, "destroying": true }));
+        let ask = w.asks(&hive, "sb-1", None, false);
+        w.says_yes(&ask);
+        assert_eq!(w.on_the_yes(&ask).unwrap().sandbox.unwrap().provider, None);
+    }
+
+    /// One id kept on both sides of the wall: the yes runs on the asker's
+    /// own side's provider, and is refused on the other's, named.
+    #[test]
+    fn a_yes_runs_in_the_askers_own_sides_sandbox_and_never_the_others() {
+        let mut w = Walls::new();
+        let (hive, worker, walled) = (w.web_hive.clone(), w.web_worker.clone(), w.web_walled.clone());
+        let (lab, rack) = (w.lab.clone(), w.rack.clone());
+        w.kept(&worker, &lab, "sb-both", 7_200);
+        w.kept(&walled, &rack, "sb-both", 7_200);
+        for on in [None, Some(&lab)] {
+            let ask = w.asks(&hive, "sb-both", on, true);
+            w.says_yes(&ask);
+            assert_eq!(w.on_the_yes(&ask).unwrap().sandbox.unwrap().provider, Some(lab.clone()), "{on:?}");
+        }
+        let ask = w.asks(&hive, "sb-both", Some(&rack), true);
+        w.yes_is_refused(&hive, "sb-both", &ask);
+    }
+
+    /// Whom the member's yes may share a kept sandbox with, both the thread
+    /// that asked and the one the job runs for: never a contact's
+    /// conversation, whichever of them it is, nor a keeper that is gone;
+    /// and with no thread that asked, no kept sandbox at all.
+    #[test]
+    fn a_yes_shares_no_kept_sandbox_with_a_contact_a_thread_gone_or_no_asker() {
+        let mut w = Walls::new();
+        let (hive, worker, lab, rack) = (w.web_hive.clone(), w.web_worker.clone(), w.lab.clone(), w.rack.clone());
+        let member = w.member.clone();
+        let of_hive = w.kept(&hive, &lab, "sb-hive", 7_200);
+        w.kept(&worker, &lab, "sb-worker", 7_200);
+        let on = vec![lab.clone()];
+        w.store
+            .in_test_ctx(member, |ctx| {
+                let (me, other): (Thread, Thread) = (ctx.need(hive.as_str())?, ctx.need(worker.as_str())?);
+                let across = |ctx: &Ctx, asker: &Thread, target: &Thread, id: &str| super::kept_across(ctx, Some(asker), target, &on, id).unwrap();
+                for id in ["sb-hive", "sb-worker", "sb-none"] {
+                    assert!(!across(ctx, &me, &me, id) && !across(ctx, &other, &other, id) && !across(ctx, &me, &other, id), "{id}");
+                    // No asker: any kept there, and only there.
+                    assert_eq!(super::kept_across(ctx, None, &me, &on, id)?, id != "sb-none");
+                    assert!(!super::kept_across(ctx, None, &me, std::slice::from_ref(&rack), id)?);
+                    let gone: AskId = "ask_01JD0000000000000000000009".parse().unwrap();
+                    let start: Command = serde_json::from_value(serde_json::json!({ "name": "job.start", "args": { "thread": hive, "command": "make", "sandbox": { "sandbox": id, "upload": false } } })).unwrap();
+                    let Command::JobStart(start) = start else { unreachable!() };
+                    match super::check_as(ctx, &start, Some(&gone)) {
+                        Ok(_) => assert_eq!(id, "sb-none"),
+                        Err(Stop::No(Rejected::Conflict { reason })) => assert_eq!((id != "sb-none", reason), (true, format!("the sandbox `{id}` cannot be used by this thread"))),
+                        Err(other) => panic!("{other:?}"),
+                    }
+                }
+                let contact = retag(ctx, &worker, Some(Tier::Trusted));
+                assert!(contact.contact_conversation());
+                assert!(across(ctx, &contact, &contact, "sb-hive"), "a contact's asks");
+                assert!(across(ctx, &me, &contact, "sb-hive"), "it runs for a contact's");
+                assert!(across(ctx, &me, &me, "sb-worker"), "a contact's kept it");
+                assert!(!across(ctx, &contact, &contact, "sb-worker"), "its own");
+                let mut job: Job = ctx.need(of_hive.as_str())?;
+                job.thread = "thr_01JD0000000000000000000009".parse().unwrap();
+                ctx.put(&mut job)?;
+                assert!(across(ctx, &me, &me, "sb-hive"), "its thread is gone");
+                // Destroyed: no sandbox to share.
+                job.sandbox_destroyed = true;
+                ctx.put(&mut job)?;
+                assert!(!across(ctx, &me, &me, "sb-hive"));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// What sight keeps from a Hive with no wall between: a kept sandbox of
+    /// a thread of its project the assistant holds from it; and from one
+    /// that straddles the wall, those of its project's threads on either
+    /// side. Each is, to every read, a sandbox no job kept, and no yes runs
+    /// a job in it; each still runs in its own.
+    #[test]
+    fn a_hive_runs_in_no_sandbox_of_a_thread_held_from_it_nor_across_a_wall_it_straddles() {
+        let mut w = Walls::new();
+        let (hive, worker, walled, lab) = (w.web_hive.clone(), w.web_worker.clone(), w.web_walled.clone(), w.lab.clone());
+        let across = w.straddler();
+        let kept = w.kept(&worker, &lab, "sb-worker", 7_200);
+        let walled_kept = w.kept(&walled, &lab, "sb-walled", 7_200);
+        assert_eq!(w.told(Some(&hive), "sb-worker", None), (Some(true), Ok(Some(lab.clone())), Some(7_200_000)), "the premise: its worker's");
+        w.keep(|ctx| assert!(!retag(ctx, &worker, Some(Tier::Owner)).contact_conversation()));
+        for (by, keeper, sandbox, kept) in [(&hive, &worker, "sb-worker", &kept), (&across, &worker, "sb-worker", &kept), (&across, &walled, "sb-walled", &walled_kept)] {
+            assert_eq!(w.store.find::<Thread>(by.as_str()).unwrap().unwrap().project, w.store.find::<Thread>(keeper.as_str()).unwrap().unwrap().project, "the premise: of one project");
+            w.apply(&Actor::Hub, "hub.sandbox_destroying", serde_json::json!({ "job": kept, "destroying": true }));
+            w.store
+                .in_test_ctx(Actor::Hub, |ctx| {
+                    let providers = ctx.need::<Workspace>(WORKSPACE_KEY)?.sandbox_providers;
+                    let (me, keeper): (Thread, Thread) = (ctx.need(by.as_str())?, ctx.need(keeper.as_str())?);
+                    assert!(super::is_hive(ctx, &me)?);
+                    for on in [None, Some(&lab)] {
+                        assert!(!super::kept_destroying(ctx, &providers, Some(&me), on, sandbox)?);
+                        assert!(super::kept_destroying(ctx, &providers, Some(&keeper), on, sandbox)?);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            for on in [None, Some(&lab)] {
+                assert_eq!(w.told(Some(by), sandbox, on), (Some(false), Ok(None), None), "{sandbox} {on:?}");
+                for timeout_s in [None, Some(10_800)] {
+                    let said = w.runs(by, sandbox, on, timeout_s);
+                    assert!(said.starts_with("asked: "), "{said}");
+                    assert_eq!(said, w.runs(by, "sb-none", on, timeout_s).replace("sb-none", sandbox));
+                }
+                let ask = w.asks(by, sandbox, on, false);
+                w.yes_is_refused(by, sandbox, &ask);
+            }
+            w.apply(&Actor::Hub, "hub.sandbox_destroying", serde_json::json!({ "job": kept, "destroying": false }));
+        }
+        for (by, sandbox) in [(&across, "sb-across"), (&worker, "sb-held")] {
+            w.kept(by, &lab, sandbox, 7_200);
+            assert_eq!(w.told(Some(by), sandbox, None), (Some(true), Ok(Some(lab.clone())), Some(7_200_000)));
+            assert_eq!(w.runs(by, sandbox, None, None), format!("ran on {lab}"));
+        }
     }
 }
