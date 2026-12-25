@@ -138,8 +138,13 @@
    It keeps its word, so the tools beside it never move. */
 .vhv .vta>.vpk{display:inline-flex;flex:none}
 .vhv .vta .lk{box-sizing:border-box;min-height:var(--u-tap,32px);padding:0 12px;border:solid transparent;border-width:var(--vt-pad) 0;border-radius:var(--u-r-pill,999px);background-color:var(--vt-track);background-clip:padding-box;color:var(--text-2);cursor:pointer}
-@media (hover:hover){.vhv .vta .lk:hover{color:var(--text)}}
+@media (hover:hover){.vhv .vta .lk:hover:not(:disabled){color:var(--text)}}
 .vhv .vta .lk.on{background-color:color-mix(in srgb,var(--text) 18%,transparent);color:var(--text)}
+/* Held (the host's own note box is open: PageReview `busy`), Note is faded whole to the kit's dim, as every button of
+   the kit held is and as the same Note is in an ask's own header (asks-pages.css `.pgr-a .btn:disabled`): its pill steps
+   back with its ink, so it never stands as live as Done beside it, under a finger too, where no pointer says so. Its ink
+   is held at rest over any host's own hover (an ask's `.scr .lk:hover`). */
+.vhv .vta .lk:disabled{opacity:var(--u-dim,.45);color:var(--text-2);cursor:default}
 .viz.vhv:has(>.vh)>.vpw{border-radius:calc(var(--vw-r) - var(--vw-mat));overflow:clip;background:var(--ground)}
 .viz.vhv:has(>.vh)>.vpw:not([data-staged]) :is(.vfr,.vps.sc){border-radius:0}
 .viz.vhv:has(>.vh)>:is(.cmb,.ask-err,.vev,.vgo){margin:10px 0 0}
@@ -225,6 +230,9 @@
      end there: its name 16px in, and Done's face and Note's ending 16px in. */
   .viz.vhv.vfull{--vw-mat:0px;--vw-r:0px;inset:0;border:0;border-radius:0;box-shadow:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) var(--u-safe-b,0px) env(safe-area-inset-left,0px)}
   .viz.vhv.vfull>.vh{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t x" "b b";padding:calc(6px - var(--vt-pad)) var(--u-gutter,16px)}
+  /* Its two lines stand apart by the bar's own mat (6px between what is painted, less any room the targets keep round
+     it), so Done and the Note under it are two pills, never one shape. */
+  .vhv.vfull>.vh>.vtb{margin-block-start:max(0px,calc(6px - var(--vt-pad) * 2))}
   .vhv.vfull>.vh>.vtb>.vta{margin-inline-start:auto}
 }
 /* A view with no bar: its Comment at its foot. */

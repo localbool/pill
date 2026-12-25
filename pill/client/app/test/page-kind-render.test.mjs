@@ -564,6 +564,11 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   assert.match(canvas, /\.vhv \.vta>\.ib\{[^}]*border-radius:var\(--u-r-pill,999px\);background-color:var\(--vt-track\);background-clip:padding-box;/);
   assert.match(canvas, /\.vhv \.vta \.lk\{[^}]*border-radius:var\(--u-r-pill,999px\);background-color:var\(--vt-track\);background-clip:padding-box;/);
   assert.match(canvas, /\.vhv \.vta \.lk\.on\{background-color:color-mix\(in srgb,var\(--text\) 18%,transparent\);color:var\(--text\)\}/);
+  // Held while the host's own note box is open (PageReview `busy`), Note is faded whole to the kit's dim, as the same
+  // Note is in an ask's header, with no pointer and no hover's lift: never a press that looks live and does nothing (#49944).
+  assert.match(canvas, /@media \(hover:hover\)\{\.vhv \.vta \.lk:hover:not\(:disabled\)\{color:var\(--text\)\}\}/);
+  assert.doesNotMatch(canvas, /\.vta \.lk:hover\{/, "a held Note never lifts under the pointer");
+  assert.match(canvas, /\.vhv \.vta \.lk:disabled\{opacity:var\(--u-dim,\.45\);color:var\(--text-2\);cursor:default\}/);
   // Full screen's face ends the bar on the sheet's edge under a finger too: its wider target keeps its room at the
   // face's other side, inside the bar (never a margin that pulls it past the bar's end).
   assert.match(canvas, /\.vhv:not\(\.vfull\)>\.vh \.vta>\.ib:last-child\{border-inline-end-width:0;border-inline-start-width:calc\(var\(--vt-pad\) \* 2\)\}/);
@@ -584,6 +589,9 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   assert.match(phoneFull, /\.viz\.vhv\.vfull\{--vw-mat:0px;--vw-r:0px;inset:0;border:0;border-radius:0;box-shadow:none;padding:env\(safe-area-inset-top,0px\) env\(safe-area-inset-right,0px\) var\(--u-safe-b,0px\) env\(safe-area-inset-left,0px\)\}/);
   assert.doesNotMatch(canvas, /(^|[},\s])\.vhv\.vfull\{/, "full screen's own box is never said at less than the window's weight");
   assert.match(phoneFull, /\.viz\.vhv\.vfull>\.vh\{grid-template-columns:minmax\(0,1fr\) auto;grid-template-areas:"t x" "b b";padding:calc\(6px - var\(--vt-pad\)\) var\(--u-gutter,16px\)\}/);
+  // Its two lines never touch: Done and the Note under it are two pills (the gap is the tools' own, so a bar with none
+  // keeps no empty strip).
+  assert.match(phoneFull, /\.vhv\.vfull>\.vh>\.vtb\{margin-block-start:max\(0px,calc\(6px - var\(--vt-pad\) \* 2\)\)\}/);
   assert.ok(canvas.lastIndexOf(".viz.vhv.vfull{") > canvas.indexOf(".viz.vhv:has(>.vh){"), "after the window's own padding");
   // Its stage is the page's window: it never scrolls and keeps no gutter (the page scrolls in its own frame, drawn
   // smaller or not), so the page reaches both of its edges.
