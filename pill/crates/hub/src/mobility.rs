@@ -89,13 +89,6 @@ const SKIPPED_DIRS: &[&str] = &[crate::local::LOCAL_NODE_DIR, "run", "homes", "r
 /// it now: removed as the hub starts ([`remove_retired`]).
 const RETIRED_DIR: &str = "craft";
 
-/// Whether a path in a snapshot is inside [`RETIRED_DIR`]. A plain file by
-/// that name at the top is someone else's: carried, as [`copy_tree`] copies
-/// it and [`remove_retired`] leaves it.
-fn in_retired(rel: &Path) -> bool {
-    first_part(rel) == Some(RETIRED_DIR) && rel.components().nth(1).is_some()
-}
-
 /// Removes what an older hub left in `data` that no hub reads any more
 /// ([`RETIRED_DIR`]); answers whether there was any. Only a folder of the
 /// hub's own: a link or a file by that name is someone else's, and stays.
@@ -124,6 +117,25 @@ const BYTE_FOR_BYTE_DIRS: &[&str] = &["skill_blobs", "uploads", "quarantine", "w
 /// Uploads and held files are named for their senders instead, and are
 /// written elsewhere first (`.staging`, `.incoming`).
 const HUB_WRITTEN_DIRS: &[&str] = &["skill_blobs", "wiki_assets", "pictures", "pages"];
+
+/// Whether this system holds two names that differ by case alone for one
+/// file, as Windows does (`NODE.KEY` opens `node.key`): the names a snapshot
+/// leaves out are then matched in any case.
+const ANY_CASE: bool = cfg!(windows);
+
+/// A path as the lists here are matched against it: in lower case where the
+/// system takes names in `any_case` (every name in the lists is in lower
+/// case), else as it is. Only ever matched: a file is read, copied and named
+/// in the manifest by its own spelling. For names this system holds alone:
+/// joined again on Windows, a part such as `a:b` would replace those before
+/// it, as a drive does ([`left_behind`] joins none).
+fn as_matched(rel: &Path, any_case: bool) -> PathBuf {
+    if any_case {
+        rel.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect()
+    } else {
+        rel.to_path_buf()
+    }
+}
 
 /// The first part of a path, when it is a plain name.
 fn first_part(rel: &Path) -> Option<&str> {
@@ -177,20 +189,79 @@ fn skipped(name: &str) -> bool {
         || name == crate::relay::LEGACY_IDENTITY_FILE
 }
 
-/// Whether a path in a snapshot is one a snapshot never carries: as
+/// Whether a file's path in a snapshot is one a snapshot never carries: as
 /// [`copy_tree`] leaves out, so what it copies is always taken. Under a
-/// content folder that is the hub's half-written files alone.
+/// content folder that is the hub's half-written files alone. The folders
+/// it names ([`SKIPPED_DIRS`], `homes`) are folders here too: a plain file
+/// so named is carried (Git keeps a branch `homes` as one).
 fn never_carried(rel: &Path) -> bool {
     if byte_for_byte(rel) {
         let under = rel.parent().unwrap_or(rel);
         return rel.file_name().and_then(|n| n.to_str()).is_some_and(|name| content_partial(under, name));
     }
-    let mut parts = rel.components().filter_map(|c| match c {
-        std::path::Component::Normal(name) => name.to_str(),
-        _ => None,
-    });
-    let first = parts.next();
-    first.is_some_and(|f| SKIPPED_DIRS.contains(&f) && (f != RETIRED_DIR || in_retired(rel))) || rel.components().any(|c| c.as_os_str() == "homes") || rel.file_name().and_then(|n| n.to_str()).is_some_and(skipped)
+    let under = rel.parent().unwrap_or(Path::new(""));
+    first_part(under).is_some_and(|first| SKIPPED_DIRS.contains(&first)) || under.components().any(|c| c.as_os_str() == "homes") || rel.file_name().and_then(|n| n.to_str()).is_some_and(skipped)
+}
+
+/// Whether [`copy_tree`] leaves out the folder (`dir`) or file at `rel` in
+/// the hub's folder, its names matched in `any_case` or as they are
+/// ([`as_matched`]). What it does not leave out is never one
+/// [`never_carried`] refuses where the names are read the same way.
+fn left_out(rel: &Path, dir: bool, any_case: bool) -> bool {
+    let at = as_matched(rel, any_case);
+    let under = at.parent().unwrap_or(Path::new(""));
+    let Some(name) = at.file_name().and_then(|name| name.to_str()) else { return false };
+    if !dir {
+        return if byte_for_byte(under) { content_partial(under, name) } else { skipped(name) };
+    }
+    // Uploads still being put together (`uploads/.staging`) or
+    // stored (`uploads/.incoming`, `quarantine/.incoming`) are not
+    // made again from a snapshot: left out when one is made. One
+    // that carries them (made before) is still taken.
+    let transient = (under == Path::new("uploads") && (name == crate::attachments::STAGING || name == ".incoming")) || (under == Path::new("quarantine") && name == ".incoming");
+    // The runners the hub installed for dictation are this
+    // machine's programs: the hub there installs its own platform's
+    // as it starts (`Dictation::follow`).
+    // Recordings still coming in, or being written down, are never
+    // carried: speech, and nothing the hub there could go on with.
+    let dictation = under == Path::new("dictation") && (name == "runners" || name == "streams");
+    // A folder a sender named `homes` is theirs: only the hub's own
+    // harness homes stay.
+    let homes = name == "homes" && !byte_for_byte(under);
+    (under.as_os_str().is_empty() && SKIPPED_DIRS.contains(&name)) || homes || transient || dictation
+}
+
+/// Whether a path an older hub's manifest names is left behind, neither
+/// checked nor taken: what is in its sandbox seeding and seed cache
+/// (0.1.1-redpill.38), both made again from their forges, and in
+/// [`RETIRED_DIR`], which no hub reads any more. A plain file by one of
+/// those names is someone else's, and carried. Asked before the path is held
+/// to this system's names: nothing is opened by it, so one it could not hold
+/// (`seeding/repo/a:b`) never stops the move. Its parts are looked at where
+/// they are, never joined again ([`as_matched`]).
+fn left_behind(rel: &Path, any_case: bool) -> bool {
+    let Some(first) = first_part(rel) else { return false };
+    let first = if any_case { first.to_lowercase() } else { first.to_owned() };
+    rel.components().nth(1).is_some() && ["seeding", "seeding-cache", RETIRED_DIR].contains(&first.as_str())
+}
+
+/// A path a snapshot's manifest names, as this system tells names apart
+/// ([`as_named_here`]); none when it is left behind ([`left_behind`]).
+/// Refused when it is outside the snapshot, no name here, or never carried.
+/// Asked of every file as a snapshot is taken ([`verify`]) and, before the
+/// hub that makes it is demoted, as it is made ([`manifest_of`]).
+fn named_in_snapshot(rel: &Path) -> Result<Option<PathBuf>, String> {
+    if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(format!("{} is outside the snapshot", rel.display()));
+    }
+    if left_behind(rel, ANY_CASE) {
+        return Ok(None);
+    }
+    let named = as_named_here(rel)?;
+    if never_carried(&named) {
+        return Err(format!("{} is never part of a hub's snapshot: a node's identity and keys stay on its machine", rel.display()));
+    }
+    Ok(Some(named))
 }
 
 /// Whether `path` is an SQLite database, by its first 16 bytes.
@@ -443,6 +514,7 @@ impl Unsynced {
 fn copy_tree(from: &Path, to: &Path, under: &Path, out: &mut Vec<(String, String, u64)>, unsynced: &mut Unsynced) -> Result<(), String> {
     private_dir(to)?;
     unsynced.dirs.push(to.to_path_buf());
+    let as_sent = byte_for_byte(&as_matched(under, ANY_CASE));
     let entries = std::fs::read_dir(from).map_err(|err| format!("{}: {err}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|err| format!("{}: {err}", from.display()))?;
@@ -453,32 +525,18 @@ fn copy_tree(from: &Path, to: &Path, under: &Path, out: &mut Vec<(String, String
             continue;
         }
         let target = to.join(&name);
+        let rel = under.join(&name);
         if kind.is_dir() {
-            // Uploads still being put together (`uploads/.staging`) or
-            // stored (`uploads/.incoming`, `quarantine/.incoming`) are not
-            // made again from a snapshot: left out when one is made. One
-            // that carries them (made before) is still taken.
-            let transient = (under == Path::new("uploads") && (name == crate::attachments::STAGING || name == ".incoming")) || (under == Path::new("quarantine") && name == ".incoming");
-            // The runners the hub installed for dictation are this
-            // machine's programs: the hub there installs its own platform's
-            // as it starts (`Dictation::follow`).
-            // Recordings still coming in, or being written down, are never
-            // carried: speech, and nothing the hub there could go on with.
-            let runners = under == Path::new("dictation") && (name == "runners" || name == "streams");
-            // A folder a sender named `homes` is theirs: only the hub's own
-            // harness homes stay.
-            let homes = name == "homes" && !byte_for_byte(under);
-            if (under.as_os_str().is_empty() && SKIPPED_DIRS.contains(&name.as_str())) || homes || transient || runners {
+            if left_out(&rel, true, ANY_CASE) {
                 continue;
             }
-            copy_tree(&path, &target, &under.join(&name), out, unsynced)?;
+            copy_tree(&path, &target, &rel, out, unsynced)?;
             continue;
         }
-        let left_out = if byte_for_byte(under) { content_partial(under, &name) } else { skipped(&name) };
-        if !kind.is_file() || left_out {
+        if !kind.is_file() || left_out(&rel, false, ANY_CASE) {
             continue;
         }
-        if !byte_for_byte(under) && is_sqlite(&path)? {
+        if !as_sent && is_sqlite(&path)? {
             let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
                 .map_err(|err| format!("{}: {err}", path.display()))?;
             conn.busy_timeout(Duration::from_secs(10)).map_err(|err| err.to_string())?;
@@ -489,7 +547,7 @@ fn copy_tree(from: &Path, to: &Path, under: &Path, out: &mut Vec<(String, String
         set_mode(&target, 0o600)?;
         unsynced.files.push(target.clone());
         let size = std::fs::metadata(&target).map(|m| m.len()).map_err(|err| format!("{}: {err}", target.display()))?;
-        out.push((manifest_path(&under.join(&name)), sum_of(&target)?, size));
+        out.push((manifest_path(&rel), sum_of(&target)?, size));
     }
     Ok(())
 }
@@ -556,6 +614,22 @@ async fn paused_for_test(var: &str) {
     }
 }
 
+/// The manifest of the files copied, each its path, sum and size. Refused
+/// when it would name one [`verify`] refuses by its name: found here, the
+/// hub is still the hub.
+fn manifest_of(files: &[(String, String, u64)], dest: &str, export_id: &str) -> Result<Value, String> {
+    for (path, _, _) in files {
+        named_in_snapshot(Path::new(path))?;
+    }
+    Ok(json!({
+        "pill_snapshot": 1,
+        "export_id": export_id,
+        "made_at": crate::now_ms(),
+        "to": dest,
+        "files": files.iter().map(|(path, sum, size)| json!({ "path": path, "sha256": sum, "bytes": size })).collect::<Vec<_>>(),
+    }))
+}
+
 /// The snapshot, made whole in `staging`: every file, then the manifest.
 /// `to`, where it will go, is left untouched, and must still be free for it
 /// ([`free_for_snapshot`]). Answers how many files and bytes it holds.
@@ -564,13 +638,7 @@ fn stage_snapshot(data: &Path, staging: &Path, to: &Path, dest: &str, export_id:
     let mut unsynced = Unsynced::default();
     copy_tree(data, staging, Path::new(""), &mut files, &mut unsynced)?;
     let bytes: u64 = files.iter().map(|f| f.2).sum();
-    let manifest = json!({
-        "pill_snapshot": 1,
-        "export_id": export_id,
-        "made_at": crate::now_ms(),
-        "to": dest,
-        "files": files.iter().map(|(path, sum, size)| json!({ "path": path, "sha256": sum, "bytes": size })).collect::<Vec<_>>(),
-    });
+    let manifest = manifest_of(&files, dest, export_id)?;
     write_private(&staging.join(MANIFEST), &serde_json::to_vec_pretty(&manifest).map_err(|err| err.to_string())?)?;
     // Every file and folder copied, forced to disk in one pass, so the copy
     // is whole on disk before the hub is demoted.
@@ -1052,32 +1120,21 @@ pub fn verify(from: &Path) -> Result<Vec<PathBuf>, String> {
     if manifest["pill_snapshot"].as_u64() != Some(1) {
         return Err("this is not a snapshot of a pill hub".into());
     }
-    let mut files = Vec::new();
+    let (mut files, mut record) = (Vec::new(), false);
     for file in manifest["files"].as_array().ok_or("the manifest names no files")? {
         let rel = file["path"].as_str().ok_or("a file with no path")?;
         let rel = Path::new(rel);
-        if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-            return Err(format!("{} is outside the snapshot", rel.display()));
-        }
-        // An older hub (0.1.1-redpill.38) put its sandbox seeding and seed
-        // cache in its snapshot: both are made again from their forges, so
-        // they are left behind, neither checked nor taken. So is what
-        // no hub reads any more, which an older hub still carried.
-        let named = as_named_here(rel)?;
-        if matches!(first_part(&named), Some("seeding" | "seeding-cache")) || in_retired(&named) {
-            continue;
-        }
-        if never_carried(&named) {
-            return Err(format!("{} is never part of a hub's snapshot: a node's identity and keys stay on its machine", rel.display()));
-        }
+        let Some(named) = named_in_snapshot(rel)? else { continue };
         let want = file["sha256"].as_str().ok_or("a file with no sum")?;
         let got = sum_of(&from.join(rel))?;
         if got != want {
             return Err(format!("{} changed since it was copied: its checksum does not match", rel.display()));
         }
+        // As this system opens it: `RECORD.DB` is the record on Windows.
+        record |= named == Path::new("record.db");
         files.push(rel.to_path_buf());
     }
-    if !files.iter().any(|f| f == Path::new("record.db")) {
+    if !record {
         return Err("the snapshot holds no record".into());
     }
     Ok(files)
@@ -1927,6 +1984,197 @@ mod tests {
             }
             assert_eq!(taken("Record.db").unwrap(), [PathBuf::from("record.db"), PathBuf::from("Record.db")], "its own spelling is kept");
             assert_eq!(taken("Craft/sheets/x").unwrap(), [PathBuf::from("record.db")], "what no hub reads any more is left behind under any spelling");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names a snapshot leaves out are matched in lower case where a
+    /// system takes them in any case, so every one is written so.
+    #[test]
+    fn every_name_a_snapshot_is_matched_against_is_in_lower_case() {
+        use crate::gateway::{LOG_FILE, PROGRAM_FILE, SETUP_FILE, SPOOL_FILE};
+        let files = [LOG_FILE, SPOOL_FILE, SETUP_FILE, PROGRAM_FILE, MOVE_FILE, PENDING_EXPORT_FILE, MANIFEST, STANDALONE_FILE, EXISTING_NODE_FILE, crate::keys::kek::MASTER_FILE, crate::relay::LEGACY_IDENTITY_FILE];
+        for name in SKIPPED_DIRS.iter().chain(BYTE_FOR_BYTE_DIRS).chain(HUB_WRITTEN_DIRS).chain(&files).chain(&[RETIRED_DIR, crate::attachments::STAGING]) {
+            assert_eq!(*name, name.to_lowercase());
+        }
+        assert!(files.iter().all(|name| skipped(name)));
+    }
+
+    /// Whether [`copy_tree`] would carry the file at `rel`: neither it nor a
+    /// folder above it is left out.
+    fn carried(rel: &str, any_case: bool) -> bool {
+        let rel = Path::new(rel);
+        let mut above = rel.ancestors().skip(1).filter(|dir| !dir.as_os_str().is_empty());
+        !above.any(|dir| left_out(dir, true, any_case)) && !left_out(rel, false, any_case)
+    }
+
+    /// Never the hub's to carry, spelled as Windows also opens them.
+    const LEFT_IN_ANY_CASE: &[&str] = &[
+        "Local-Node/x", "RUN/x", "Homes/claude/x", "Releases/x", "BACKUPS/x", "Upgrade/x", "Seeding/x", "SEEDING-CACHE/x", "Craft/sheets/x", "sub/Homes/x", "Uploads/.STAGING/x", "UPLOADS/.Incoming/x", "Quarantine/.INCOMING/x", "Dictation/Runners/x", "DICTATION/STREAMS/x", "NODE.KEY",
+        "sub/Node.Key", "foo.LOCK", "hub.PID", "hub.Addr", "hub.SOCK", "record.db-WAL", "record.db-Shm", "record.db-JOURNAL", "MOVE.JSON", "Pending-Export.json", "MANIFEST.json", "Standalone", "Existing-Node", "MASTER.KEY", "Relay-Identity.KEY", "Gateway.LOG", "GATEWAY.json", "model.PARTIAL",
+        "PAGES/.x.PARTIAL", "Skill_Blobs/.x.Partial",
+    ];
+
+    /// Carried whatever their case: a sender's names, and the hub's state.
+    const CARRIED_IN_ANY_CASE: &[&str] = &["RECORD.DB", "Fleet.json", "PAGES/a.md", "UPLOADS/foo.LOCK", "Uploads/ab/Homes/note.txt", "UPLOADS/ab/MANIFEST.JSON", "Uploads/ab/.x.PARTIAL", "QUARANTINE/cd/NODE.KEY", "Pages/Craft/a.md", "Dictation/Models/m/model.json", "CRAFT"];
+
+    /// Plain files by the names of folders left out: never those folders, so
+    /// carried, in any case. The first is a branch in the hub's Git cache.
+    const FILES_NAMED_AS_FOLDERS: &[&str] = &["git-handoffs/cache/refs/heads/Homes", "HOMES", "Run", "Releases", "BACKUPS", "Upgrade", "Local-Node", "Seeding", "SEEDING-CACHE", "Craft"];
+
+    /// Where a name opens the same file in any case, a snapshot leaves out
+    /// just what the machine it goes to would refuse, so an export always
+    /// verifies; elsewhere a name of another case is another file's, carried.
+    #[test]
+    fn what_an_export_leaves_out_is_matched_as_the_system_tells_names_apart() {
+        for rel in LEFT_IN_ANY_CASE {
+            assert!(!carried(rel, true), "{rel} is left out in any case");
+            assert!(!carried(&rel.to_lowercase(), true) && !carried(&rel.to_lowercase(), false), "{rel} in lower case is always left out");
+            assert!(carried(rel, false), "{rel} is its own name where case tells");
+        }
+        for rel in CARRIED_IN_ANY_CASE.iter().chain(FILES_NAMED_AS_FOLDERS) {
+            assert!(carried(rel, true) && carried(rel, false) && carried(&rel.to_lowercase(), true), "{rel}");
+        }
+        for rel in LEFT_IN_ANY_CASE.iter().chain(CARRIED_IN_ANY_CASE).chain(FILES_NAMED_AS_FOLDERS) {
+            for (rel, any_case) in [((*rel).to_owned(), true), ((*rel).to_owned(), false), (rel.to_lowercase(), true), (rel.to_lowercase(), false)] {
+                if carried(&rel, any_case) {
+                    let rel = Path::new(&rel);
+                    assert!(!never_carried(&as_matched(rel, any_case)), "{rel:?} would be carried, then refused");
+                    assert!(!left_behind(rel, any_case), "{rel:?} would be carried, then dropped");
+                }
+            }
+        }
+        for name in SKIPPED_DIRS {
+            assert!(!never_carried(Path::new(name)) && (never_carried(&Path::new(name).join("x")) && !carried(&format!("{name}/x"), false)), "{name}, the folder alone");
+        }
+        assert!(byte_for_byte(&as_matched(Path::new("UPLOADS/ab"), true)) && !byte_for_byte(&as_matched(Path::new("UPLOADS/ab"), false)));
+    }
+
+    /// Every path of up to three parts over the names matched here: what an
+    /// export carries is always taken where it goes, never refused there nor
+    /// dropped, in any case or as spelled.
+    #[test]
+    fn whatever_an_export_carries_is_taken_where_it_goes() {
+        let names: Vec<String> = SKIPPED_DIRS.iter().chain(BYTE_FOR_BYTE_DIRS).copied().chain(["dictation", "runners", "streams", ".staging", ".incoming", "node.key", "manifest.json", "x.lock", ".x.partial", "refs", "a"]).flat_map(|name| [name.to_owned(), name.to_uppercase()]).collect();
+        let (mut paths, mut last) = (Vec::new(), vec![String::new()]);
+        for _ in 0..3 {
+            last = last.iter().flat_map(|under| names.iter().map(move |name| if under.is_empty() { name.clone() } else { format!("{under}/{name}") })).collect();
+            paths.extend(last.iter().cloned());
+        }
+        let mut kept = 0;
+        for (path, any_case) in paths.iter().flat_map(|path| [(path, true), (path, false)]) {
+            if carried(path, any_case) {
+                kept += 1;
+                let rel = Path::new(path);
+                assert!(!never_carried(&as_matched(rel, any_case)) && !left_behind(rel, any_case), "{path} (any case: {any_case})");
+            }
+        }
+        assert!(kept > 1000, "{kept} of {} carried", paths.len());
+    }
+
+    /// A plain file by the name of a folder left out goes through a whole
+    /// move: a branch `homes` in the hub's Git cache never strands it.
+    #[test]
+    fn files_named_as_folders_left_out_move_with_the_hub() {
+        let dir = scratch("files-as-folders");
+        let (from, to, data) = (dir.join("from"), dir.join("to"), dir.join("data"));
+        for path in FILES_NAMED_AS_FOLDERS.iter().map(|path| path.to_lowercase()).chain(["record.db".to_owned()]) {
+            std::fs::create_dir_all(from.join(&path).parent().unwrap()).unwrap();
+            std::fs::write(from.join(&path), &path).unwrap();
+        }
+        let (files, _) = make_snapshot(&from, &dir.join(".staging"), &to, "a new machine", "e1").unwrap();
+        assert_eq!(files, FILES_NAMED_AS_FOLDERS.len() + 1);
+        assert_eq!(verify(&to).unwrap().len(), files);
+        import(&to, &data, "hm_files", Mode::Standalone).unwrap();
+        for path in FILES_NAMED_AS_FOLDERS.iter().map(|path| path.to_lowercase()) {
+            assert_eq!(std::fs::read_to_string(data.join(&path)).unwrap(), path);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A name the new machine would refuse is refused as the manifest is
+    /// made, before the hub is demoted.
+    #[test]
+    fn a_manifest_is_never_made_with_a_name_that_would_be_refused() {
+        let file = |path: &str| (path.to_owned(), "0".repeat(64), 1);
+        let made = manifest_of(&[file("record.db"), file("homes")], "a new machine", "e1").unwrap();
+        assert_eq!(made["files"].as_array().unwrap().len(), 2);
+        for path in ["node.key", "homes/claude/x", "run/x", "sub/homes/x"] {
+            assert!(manifest_of(&[file("record.db"), file(path)], "a new machine", "e1").unwrap_err().contains("never part of"), "{path}");
+        }
+        assert!(manifest_of(&[file("../record.db")], "a new machine", "e1").unwrap_err().contains("outside the snapshot"));
+        #[cfg(windows)]
+        assert!(manifest_of(&[file("pages/nul.md")], "a new machine", "e1").unwrap_err().contains("cannot be taken here"));
+    }
+
+    /// The same through a whole export on Windows: only what verifies is
+    /// carried, under its own spelling, and a sender's database as sent.
+    #[cfg(windows)]
+    #[test]
+    fn an_export_on_windows_leaves_out_every_spelling_and_verifies() {
+        let dir = scratch("any-case");
+        // One folder each: names here differ by case alone in some.
+        for (n, left) in LEFT_IN_ANY_CASE.iter().enumerate() {
+            let (from, to) = (dir.join(format!("from-{n}")), dir.join(format!("to-{n}")));
+            std::fs::create_dir_all(from.join(left).parent().unwrap()).unwrap();
+            std::fs::write(from.join(left), b"left").unwrap();
+            std::fs::write(from.join("RECORD.DB"), b"r").unwrap();
+            make_snapshot(&from, &dir.join(format!(".staging-{n}")), &to, "a new machine", "e1").unwrap();
+            assert_eq!(verify(&to).unwrap(), [PathBuf::from("RECORD.DB")], "{left}");
+        }
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        for path in CARRIED_IN_ANY_CASE {
+            std::fs::create_dir_all(from.join(path).parent().unwrap()).unwrap();
+            std::fs::write(from.join(path), path).unwrap();
+        }
+        std::fs::write(from.join("Uploads/ab/fake.sqlite"), b"SQLite format 3\0not-a-db").unwrap();
+        let (files, _) = make_snapshot(&from, &dir.join(".staging"), &to, "a new machine", "e1").unwrap();
+        assert_eq!(files, CARRIED_IN_ANY_CASE.len() + 1);
+        assert_eq!(verify(&to).unwrap().len(), files);
+        assert_eq!(std::fs::read(to.join("uploads/ab/fake.sqlite")).unwrap(), b"SQLite format 3\0not-a-db");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What an older hub's snapshot carried and no hub takes is left behind
+    /// before its names are held to this system's: one Windows could not
+    /// hold never stops the move there.
+    #[test]
+    fn what_is_left_behind_need_not_be_a_name_this_system_holds() {
+        // `a:b` reads as a drive's on Windows, where joining it again would
+        // drop the folders before it.
+        let older = ["seeding/repo/a:b", "seeding/a:b/record.db", "seeding/repo/ab:c", "seeding/CON", "seeding-cache/foo.", "seeding-cache/a:b", "craft/sheets/a:b"];
+        for path in older {
+            assert!(left_behind(Path::new(path), true) && left_behind(Path::new(path), false), "{path}");
+        }
+        for path in ["Seeding/CON", "SEEDING/repo/a:b", "SEEDING-CACHE/foo.", "Craft/sheets/a:b"] {
+            assert!(left_behind(Path::new(path), true) && !left_behind(Path::new(path), false), "{path}");
+        }
+        for path in ["craft", "Craft", "seeding", "Seeding", "seeding-cache", "seeding.json", "pages/seeding/a:b", "pages/craft/a.md", "record.db", "node.key", "homes/x"] {
+            assert!(!left_behind(Path::new(path), true) && !left_behind(Path::new(path), false), "{path}");
+        }
+
+        let dir = scratch("older-names");
+        std::fs::write(dir.join("record.db"), b"r").unwrap();
+        let sum = sum_of(&dir.join("record.db")).unwrap();
+        let taken = |paths: &[&str]| {
+            let files: Vec<Value> = paths.iter().map(|path| json!({ "path": path, "sha256": sum })).collect();
+            std::fs::write(dir.join(MANIFEST), json!({ "pill_snapshot": 1, "files": files }).to_string()).unwrap();
+            verify(&dir)
+        };
+        let mut paths = vec!["record.db"];
+        paths.extend(older);
+        assert_eq!(taken(&paths).unwrap(), [PathBuf::from("record.db")], "none of them is there, and none is asked for");
+        assert!(taken(&older).unwrap_err().contains("holds no record"));
+        #[cfg(windows)]
+        {
+            assert_eq!(taken(&["record.db", "Seeding/CON", "SEEDING/repo/a:b", r"SEEDING-CACHE\foo.", "Craft/sheets/a:b"]).unwrap(), [PathBuf::from("record.db")]);
+            assert_eq!(taken(&["RECORD.DB"]).unwrap(), [PathBuf::from("RECORD.DB")], "the record, as this system opens it");
+            assert!(taken(&["record.db", "pages/a:b"]).unwrap_err().contains("cannot be taken here"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::write(dir.join("RECORD.DB"), b"r").unwrap();
+            assert!(taken(&["RECORD.DB"]).unwrap_err().contains("holds no record"), "another file, where case tells names apart");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

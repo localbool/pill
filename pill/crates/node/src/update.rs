@@ -836,7 +836,13 @@ impl Placed {
     }
 }
 
+/// A folder's entries (a file made, renamed or removed in it) forced to
+/// disk, where its file system offers it. No folder opens on Windows as a
+/// file does: its buffers are flushed through a handle that may write it.
 fn sync_dir(dir: &Path) {
+    #[cfg(windows)]
+    let _ = pill_platform::sealed_root::sync_dir(dir);
+    #[cfg(not(windows))]
     if let Ok(folder) = std::fs::File::open(dir) {
         let _ = folder.sync_all();
     }
@@ -1822,6 +1828,28 @@ fn swap_plan(dir: &Path, names: &[String]) -> Result<Vec<(String, bool)>, Failur
     Ok(plan)
 }
 
+/// `from` copied to `to`, its bytes forced to disk. Unix syncs whatever
+/// descriptor it is given; Windows flushes only a handle that may write
+/// (`FlushFileBuffers` answers access denied to any other), and its copy
+/// takes the original's read-only attribute, taken off here first.
+#[cfg_attr(windows, allow(clippy::permissions_set_readonly_false))] // not Unix: opens it to no one else
+fn copy_and_sync(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    #[cfg(windows)]
+    {
+        let mut permissions = std::fs::metadata(to)?.permissions();
+        if permissions.readonly() {
+            permissions.set_readonly(false);
+            std::fs::set_permissions(to, permissions)?;
+        }
+        std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(to)?.sync_all()
+    }
+}
+
 /// Bring the staged file `from` beside `target` as its incoming file
 /// ([`incoming_of`]), with `mode`, its folder made first: a rename, or a
 /// copy when it is on another file system. What the file is then, it is
@@ -1832,8 +1860,7 @@ fn bring_in(from: &Path, target: &Path, mode: u32) -> std::io::Result<Placed> {
     let incoming = incoming_of(target);
     remove_any(&incoming)?;
     if std::fs::rename(from, &incoming).is_err() {
-        std::fs::copy(from, &incoming)?;
-        std::fs::File::open(&incoming)?.sync_all()?;
+        copy_and_sync(from, &incoming)?;
     }
     #[cfg(unix)]
     {
@@ -3506,6 +3533,34 @@ mod tests {
         assert!(!artifact_url("wss://hub.example", "https://releases.pill.dev/a").unwrap().1);
         assert_eq!(artifact_url("unix:/run/pill/hub.sock", "/a").unwrap_err().code, "unreachable_relay");
         assert_eq!(artifact_url("ws://h:1", "relative").unwrap_err().code, "malformed");
+    }
+
+    /// A staged file on another file system is copied and forced to disk,
+    /// a read-only one too: Windows copies the attribute, and flushes no
+    /// handle that cannot write. One already there is written over.
+    #[test]
+    fn a_staged_file_is_copied_and_forced_to_disk_even_when_read_only() {
+        let dir = std::env::temp_dir().join(format!("pill-node-copy-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for read_only in [false, true] {
+            let (from, to) = (dir.join(format!("from-{read_only}")), dir.join(format!("to-{read_only}")));
+            std::fs::write(&from, b"the new node").unwrap();
+            std::fs::write(&to, b"an older and longer node").unwrap();
+            let mut permissions = std::fs::metadata(&from).unwrap().permissions();
+            permissions.set_readonly(read_only);
+            std::fs::set_permissions(&from, permissions).unwrap();
+            copy_and_sync(&from, &to).unwrap();
+            assert_eq!(std::fs::read(&to).unwrap(), b"the new node", "read-only: {read_only}");
+            assert_eq!(std::fs::metadata(&from).unwrap().permissions().readonly(), read_only, "the staged file is left as it was");
+            #[cfg(windows)]
+            assert!(!std::fs::metadata(&to).unwrap().permissions().readonly(), "the copy may be written, renamed over and removed");
+        }
+        assert!(copy_and_sync(&dir.join("gone"), &dir.join("nothing")).is_err());
+        // A folder's sync never fails the swap, whether it is there or not.
+        sync_dir(&dir);
+        sync_dir(&dir.join("gone"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

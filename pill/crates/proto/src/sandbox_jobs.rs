@@ -645,8 +645,40 @@ pub fn pull_dest_refused(to: &str, paths: &[String]) -> Option<String> {
     None
 }
 
+/// The DOS device names Windows keeps in every folder, beside `COM` and
+/// `LPT` with a digit: a file of this name, with any extension, is the
+/// device there, never a file.
+const DOS_DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+
+/// Why one part of a pulled path is not the name it reads as on Windows, if
+/// it is not: a drive or a file's hidden stream (`:`), a character Windows
+/// reserves, a trailing dot or space (which it drops, so `.git.` is `.git`),
+/// or a DOS device. The rule of pill-platform's `check_windows_name`, which
+/// this crate does not depend on; the hub's tests hold the two to the same
+/// answers.
+fn not_a_windows_name(part: &str) -> Option<&'static str> {
+    if part.contains(':') {
+        return Some("a `:` names a drive or a file's hidden stream on Windows");
+    }
+    if part.contains(['\\', '*', '?', '"', '<', '>', '|']) {
+        return Some("it holds a character no Windows file name does");
+    }
+    if part.ends_with(['.', ' ']) {
+        return Some("a part of it ends with a dot or a space, which Windows drops");
+    }
+    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ').to_uppercase();
+    let numbered = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|rest| {
+        let mut rest = rest.chars();
+        matches!((rest.next(), rest.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+    });
+    (numbered || DOS_DEVICES.contains(&stem.as_str())).then_some("a part of it is the name of a device on Windows")
+}
+
 /// Whether `path` is one a pull may name: relative to the sandbox's work
-/// folder and inside it as written.
+/// folder and inside it as written, each part a name every system reads the
+/// same ([`not_a_windows_name`]). Held to that on every system: a hub on
+/// Linux hands files on to a machine that may run Windows. A leading or
+/// lone `.` and a trailing `/` are fine.
 pub fn pull_path_ok(path: &str) -> Result<(), String> {
     let said = path.escape_debug();
     if path.trim().is_empty() {
@@ -666,6 +698,12 @@ pub fn pull_path_ok(path: &str) -> Result<(), String> {
     }
     if path.split(['/', '\\']).any(|part| part == "..") {
         return Err(format!("`{said}` leaves the sandbox's work folder: a pulled path never holds `..`"));
+    }
+    if path.contains('\\') {
+        return Err(format!("`{said}` holds a backslash: a pulled path parts its folders with `/`"));
+    }
+    if let Some(why) = path.split('/').filter(|part| !part.is_empty() && *part != ".").find_map(not_a_windows_name) {
+        return Err(format!("`{said}` is not a name every machine can hold: {why}"));
     }
     Ok(())
 }
@@ -4635,6 +4673,47 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         // m2: `.` lands files in the folder itself, held to the same.
         assert!(pull_dest_refused("/opt/homebrew/bin", &[".".into()]).is_some());
         assert!(pull_dest_refused("/srv/work/goapp", &[".".into(), "bin".into()]).is_none());
+    }
+
+    /// A pulled path is one Windows reads as written, whatever system this
+    /// runs on: the machine it lands on may run Windows.
+    #[test]
+    fn a_pulled_path_is_a_name_every_system_reads_the_same() {
+        for ok in [
+            ".", "./", "./out", "dist/", "target/release/app", "a..b/c", ".hidden", "ok/a.txt", "run.sh", "a//b", "a/./b", "...a", "a b", "名前/x", "console", "conx.txt", "COM", "COM10", "COMx", "LPT", "nul-ish", "aux_", "file~1.txt", ".git-kept", "x.con",
+        ] {
+            assert_eq!(pull_path_ok(ok), Ok(()), "{ok:?}");
+        }
+        let refused = |path: &str, why: &str| {
+            let said = pull_path_ok(path).expect_err(path);
+            assert!(said.contains(why), "{path:?}: {said}");
+        };
+        for bad in ["C:/x", "C:x", "C:", "a:b", "file.txt:stream", "file.txt::$DATA", "ok/x:$I30:$INDEX_ALLOCATION", ":/x"] {
+            refused(bad, "a `:` names a drive");
+        }
+        for reserved in ['*', '?', '"', '<', '>', '|'] {
+            for bad in [format!("a{reserved}b"), format!("{reserved}"), format!("ok/{reserved}/x")] {
+                refused(&bad, "no Windows file name");
+            }
+        }
+        for bad in ["a\\b", "ok/a\\b", "C:\\x", "a\\"] {
+            refused(bad, "holds a backslash");
+        }
+        for bad in [".git./hooks/pre-commit", ".git /hooks/pre-commit", ".bashrc.", ".bashrc ", "dir./a.txt", "dir /a.txt", "file.", "file ", "...", ".. ", ". ", "a/.../b", "a. .", "dist./"] {
+            refused(bad, "ends with a dot or a space");
+        }
+        let mut devices: Vec<String> = ["CON", "con", "Con.txt", "PRN", "prn .doc", "AUX", "sub/aux.rs", "aux/x", "NUL", "NUL.txt", "nul.tar.gz", "CONIN$", "conin$.x", "CONOUT$", "CONOUT$.bin", "./nul"].map(String::from).to_vec();
+        for head in ["COM", "com", "LPT", "lpt"] {
+            for digit in ('0'..='9').chain(['¹', '²', '³']) {
+                devices.extend([format!("{head}{digit}"), format!("{head}{digit}.txt"), format!("sub/{head}{digit} .log/x")]);
+            }
+        }
+        for bad in &devices {
+            refused(bad, "a device on Windows");
+        }
+        // As a job's `pull.paths` says it, before anything runs.
+        let job = JobSandbox { pull: Some(JobPull { paths: vec!["ok".into(), "file.txt:stream".into()], to: None }), ..JobSandbox::default() };
+        assert!(job.check().unwrap_err().contains("a `:` names a drive"));
     }
 
     /// A thread's own folder in Pill's state is a folder a pull may land in

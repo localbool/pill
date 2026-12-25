@@ -164,6 +164,9 @@ serde_json.workspace = true
 [dev-dependencies]
 pill-workspace-hack = { path = "../workspace-hack" }
 pill-git-confine = { path = "../git-confine", features = ["testing"] }
+# On every system for the tests alone (a dependency of the hub's on Windows,
+# above): the names a pull takes, held to `check_windows_name`'s.
+pill-platform = { path = "../platform" }
 # The TLS stand-in of tests/decisions.rs speaks rustls, as the hub's client does.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # The test keys' fixture root (`keys::test::seed_trust`), for the release and

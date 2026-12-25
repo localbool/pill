@@ -6709,7 +6709,7 @@ fn remake_pulled_within(from: &Path, to: &Path, dest: Option<&str>, most: u64, f
         if !kind.is_file() {
             return Err(format!("`{shown}` is not a file (only files come back)"));
         }
-        let name = pulled_name(&raw).ok_or_else(|| format!("`{shown}` is not a name a file brought back may have"))?;
+        let name = pulled_name(&raw).map_err(|why| format!("`{shown}` is not a name a file brought back may have: {why}"))?;
         if let Some(why) = pill_proto::wire::write_path_refused(&name) {
             return Err(format!("`{shown}` is never written on a thread's machine: {why}"));
         }
@@ -6781,33 +6781,40 @@ fn pax_records(body: &[u8]) -> Result<Vec<PaxRecord>, String> {
 }
 
 /// A name in a pulled archive as it is written on the thread's machine:
-/// its parts joined by `/`, a leading `./` dropped; none when it is not
-/// relative and inside as written, or a part is empty, holds a control
-/// character or a backslash, or is not UTF-8.
-fn pulled_name(path: &Path) -> Option<String> {
+/// its parts joined by `/`, a leading `./` dropped; or why it is refused:
+/// it is not relative and inside as written, or a part is empty, holds a
+/// control character or a backslash, or is not UTF-8. Refused too, on every
+/// system, when a part is not the name it reads as on Windows, where that machine
+/// may be ([`pill_proto::sandbox_jobs::pull_path_ok`]): a drive or a hidden
+/// stream (`:`), a character Windows reserves, a trailing dot or space
+/// (`.git./hooks` is `.git/hooks` there), or a device (`NUL.txt`).
+fn pulled_name(path: &Path) -> Result<String, String> {
     use std::path::Component;
     // Looked for in the whole name first: Windows parts a path at a
     // backslash, so none of its parts would hold it, and `a\b` would be
     // taken for `a/b`.
-    if path.to_str()?.contains('\\') {
-        return None;
+    if path.to_str().ok_or("it is not UTF-8")?.contains('\\') {
+        return Err("it holds a backslash".into());
     }
     let mut parts: Vec<&str> = Vec::new();
     for part in path.components() {
         match part {
             Component::CurDir if parts.is_empty() => {}
             Component::Normal(name) => {
-                let name = name.to_str()?;
-                if name.is_empty() || name.chars().any(|c| c.is_control() || c == '\\') {
-                    return None;
+                let name = name.to_str().ok_or("it is not UTF-8")?;
+                if name.chars().any(char::is_control) {
+                    return Err("it holds a control character".into());
                 }
                 parts.push(name);
             }
-            _ => return None,
+            _ => return Err("it is not inside the folder it was packed in".into()),
         }
     }
     let name = parts.join("/");
-    pill_proto::sandbox_jobs::pull_path_ok(&name).ok().map(|_| name)
+    // Its reason starts with the name, which the caller says already.
+    let itself = format!("`{}` ", name.escape_debug());
+    pill_proto::sandbox_jobs::pull_path_ok(&name).map_err(|why| why.strip_prefix(&itself).map_or_else(|| why.clone(), |rest| format!("it {rest}")))?;
+    Ok(name)
 }
 
 /// What a job says of the sandbox it kept: where its provider takes no
@@ -12018,10 +12025,18 @@ esac
             ("C:\\x", E::Regular, "is not a name"),
             ("repo\\.git\\config", E::Regular, "is not a name"),
             ("//host/share/x", E::Regular, "is not a name"),
-            #[cfg(windows)]
             ("C:/x", E::Regular, "is not a name"),
-            #[cfg(windows)]
             ("C:x", E::Regular, "is not a name"),
+            ("file.txt:stream", E::Regular, "is not a name"),
+            ("file.txt::$DATA", E::Regular, "is not a name"),
+            ("ok/what?.txt", E::Regular, "is not a name"),
+            (".git./hooks/pre-commit", E::Regular, "is not a name"),
+            (".git /hooks/pre-commit", E::Regular, "is not a name"),
+            (".bashrc.", E::Regular, "is not a name"),
+            ("dir./a.txt", E::Regular, "is not a name"),
+            ("file ", E::Regular, "is not a name"),
+            ("NUL.txt", E::Regular, "is not a name"),
+            ("sub/aux.rs", E::Regular, "is not a name"),
             (".git/hooks/pre-commit", E::Regular, "never written"),
             ("repo/.git/config", E::Regular, "never written"),
             (".ssh/authorized_keys", E::Regular, "never written"),
@@ -12032,10 +12047,63 @@ esac
             let why = remake_pulled(&from, &to, None, || false).unwrap_err();
             assert!(why.contains(said), "{name:?}: {why}");
         }
+        crafted(&from, &[("./logs/10:30.log", E::Regular, b"x")]);
+        assert_eq!(
+            remake_pulled(&from, &to, None, || false).unwrap_err(),
+            "`./logs/10:30.log` is not a name a file brought back may have: it is not a name every machine can hold: a `:` names a drive or a file's hidden stream on Windows"
+        );
         crafted(&from, &[("a.txt", E::Regular, b"a"), ("./a.txt", E::Regular, b"b")]);
         assert!(remake_pulled(&from, &to, None, || false).unwrap_err().contains("twice"));
         std::fs::write(&from, b"not gzip at all").unwrap();
         assert!(remake_pulled(&from, &to, None, || false).is_err());
+    }
+
+    /// A name in a pulled archive is one Windows reads as written, on a hub
+    /// of any system; what is fine everywhere is kept as it was.
+    #[test]
+    fn a_pulled_name_is_one_every_system_reads_the_same() {
+        for (name, kept) in [("./ok/a.txt", "ok/a.txt"), ("ok/a.txt", "ok/a.txt"), ("run.sh", "run.sh"), ("dist/", "dist"), ("a..b/c", "a..b/c"), (".hidden", ".hidden"), ("COM10/console.txt", "COM10/console.txt")] {
+            assert_eq!(pulled_name(Path::new(name)).as_deref(), Ok(kept), "{name:?}");
+        }
+        for name in [
+            "a:b", "C:/x", "C:x", "file.txt:stream", "file.txt::$DATA", "a*", "a?", "a\"b", "a<b", "a>b", "a|b", "a\\b", ".git./hooks/pre-commit", ".bashrc.", "dir./a.txt", "dir /a.txt", "file.", "file ", "...", ". ", "CON", "con", "NUL.txt", "sub/aux.rs", "COM0", "LPT9.log",
+            "COM¹.txt", "CONIN$", "CONOUT$.bin", "prn .doc", "./nul",
+        ] {
+            assert!(pulled_name(Path::new(name)).is_err(), "{name:?}");
+        }
+        // Why, once, for a name a command may well give a file.
+        for (name, why) in [
+            ("logs/10:30.log", "it is not a name every machine can hold: a `:` names a drive or a file's hidden stream on Windows"),
+            ("src/aux.rs", "it is not a name every machine can hold: a part of it is the name of a device on Windows"),
+            ("-rf", "it starts with `-`: a pulled path is never read as an option"),
+            ("a\\b", "it holds a backslash"),
+            ("a\nb", "it holds a control character"),
+            ("../x", "it is not inside the folder it was packed in"),
+        ] {
+            assert_eq!(pulled_name(Path::new(name)).unwrap_err(), why, "{name:?}");
+        }
+    }
+
+    /// The names a pull takes are the ones the node's own walk takes on
+    /// Windows (`check_windows_name`): pill-proto does not depend on
+    /// pill-platform, so it says the rule itself, and the two are held
+    /// together here.
+    #[test]
+    fn a_pulled_part_is_refused_just_where_windows_names_are() {
+        use pill_platform::sealed_root::check_windows_name;
+        let mut stems: Vec<String> = ["a", ".hidden", ".git", "a b", "名前", "CON", "con", "PRN", "Aux", "nul", "CONIN$", "conout$", "CONIN", "console", "xcon", "COM", "LPT", "COM10", "COMx", "COM⁴", "nul-ish", "aux_"].map(String::from).to_vec();
+        for head in ["COM", "com", "LPT", "Lpt"] {
+            stems.extend(('0'..='9').chain(['¹', '²', '³']).map(|digit| format!("{head}{digit}")));
+        }
+        let tails = ["", ".", " ", "..", ". ", " .", ".txt", " .txt", ".tar.gz", ".txt.", "  .x", ":", ":stream", "::$DATA", "*", "?", "\"", "<", ">", "|", "\\", "\\b", "..b", "-", "~1"];
+        let (mut taken, mut refused) = (0, 0);
+        for part in stems.iter().flat_map(|stem| tails.iter().map(move |tail| format!("{stem}{tail}"))).chain(["...", ".. ", ". ", " ", ":", "...a", " a"].map(String::from)) {
+            let ours = pill_proto::sandbox_jobs::pull_path_ok(&format!("sub/{part}/x"));
+            let windows = check_windows_name(std::ffi::OsStr::new(&part));
+            assert_eq!(ours.is_ok(), windows.is_ok(), "{part:?}: {ours:?}, {windows:?}");
+            if ours.is_ok() { taken += 1 } else { refused += 1 }
+        }
+        assert!(taken > 50 && refused > 500, "both answers are asked for: {taken} taken, {refused} refused");
     }
 
     /// A gzipped tar of raw entries: each a header as given (its size
