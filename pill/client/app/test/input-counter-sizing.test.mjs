@@ -171,9 +171,9 @@ test("Warm bases' and the Active list's search: no wider than Settings' own, 36 
 });
 
 test("the kit's search and one-line fields: 36 in 44 under a finger, placeholders in 13px, a text area untouched", () => {
-  // Settings' searches only: Files' filter and Move to's find sit beside their own 44px pills and keep theirs (P2-3).
-  const S = String.raw`\.u-search:not\(\.fx-find, \.mvt-find\)`;
-  const c = coarseWith(unified, ".u-search:not(.fx-find, .mvt-find) > .u-search-in {\n    height: 44px;");
+  // Settings' searches only: Files' filter, Move to's find and the Deliverables search sit beside their own 44px pills and keep theirs (P2-3).
+  const S = String.raw`\.u-search:not\(\.fx-find, \.mvt-find, \.dlx-q\)`;
+  const c = coarseWith(unified, ".u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-in {\n    height: 44px;");
   assert.match(c, new RegExp(`${S} \\{\\s*box-sizing: border-box;\\s*height: 44px;\\s*border-block: 4px solid transparent;\\s*border-radius: 18px\\/22px;\\s*background-clip: padding-box;`));
   assert.match(c, new RegExp(`${S} > \\.u-search-in \\{\\s*height: 44px;\\s*margin-block: -4px;`));
   assert.match(unified, new RegExp(`html\\[data-u-at="phone"\\] ${S} \\{\\s*box-sizing: border-box;\\s*height: 44px;\\s*border-block: 4px solid transparent;`));

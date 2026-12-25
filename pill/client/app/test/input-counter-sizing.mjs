@@ -181,8 +181,8 @@ export const MEASURE = (scope = ".us-page, .u-sheet, .rlp, .np-sh") => `(() => {
     };
   });
   // The kit's search wherever it is drawn (Settings' sidebar too); an older pill's in the pages read.
-  // Files' filter and Move to's find (.fx-find, .mvt-find) keep their own (#26945 P2-3): read apart, never as Settings'.
-  const searches = [...new Set([...document.querySelectorAll('.u-search:not(.fx-find, .mvt-find)'), ...all('.fld.srch')])].filter(shown).map((s) => {
+  // Files' filter and Move to's find (.fx-find, .mvt-find) and the Deliverables search (.dlx-q) keep their own (#26945 P2-3): read apart, never as Settings'.
+  const searches = [...new Set([...document.querySelectorAll('.u-search:not(.fx-find, .mvt-find, .dlx-q)'), ...all('.fld.srch')])].filter(shown).map((s) => {
     const i = s.querySelector('input');
     const ib = i ? r(i) : null;
     return { kind: s.matches('.u-search') ? 'u-search' : 'fld.srch', where: s.closest('.u-sheet-b') ? 'sheet-sticky' : s.closest('.sbxf') ? 'sbxf' : s.closest('.um-int-top') ? 'integrations' : s.closest('.us-page') ? 'page' : 'side', ...box(s), inputH: ib ? +ib.height.toFixed(1) : 0, inputFont: i ? px(cs(i).fontSize) : 0, placeholder: i ? px(cs(i, '::placeholder').fontSize) : 0, after: s.closest('.u-sheet-b') ? { h: px(cs(s, '::after').height), radius: cs(s, '::after').borderTopLeftRadius, own: cs(s).backgroundColor } : null, colW: s.parentElement ? Math.round(r(s.parentElement).width) : 0 };

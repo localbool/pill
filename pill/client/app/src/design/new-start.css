@@ -19,7 +19,21 @@
 /* With no strip over the box it keeps its height; with one (attached chips, tags), the strip gives up height first
    (app.css), so a short window never pushes the title out of the pane. */
 .bd .app.r27:not(.phn)>.th.fresh[data-calm]>.cmp:not(:has(>:is(.qs,.acs,.mns))){flex:none}
+/* Offline: this screen has no header, so its bar is the pane's own top row (on the reading rail, as in every thread),
+   hung from the edge with its foot's corners round, and the corners' controls under it: never between the title and the
+   box, and a toast that stays, put under the bar's foot (unified.css), is clear of the box too. As much room again gives
+   way under the box (the bar's height less the pane's 18px at the top, which the bar takes), so the composition stays
+   where it stood as the line comes and goes; that room goes first in a pane with none to spare. */
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]:has(>.sy-off:not([hidden])){--nt-off:44px;justify-content:flex-start;padding-block-start:0}
+@media (pointer:coarse){.bd .app.r27:not(.phn)>.th.fresh[data-calm]:has(>.sy-off:not([hidden])){--nt-off:53px}}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.sy-off:not([hidden]){order:-1;height:var(--nt-off);margin-block-end:auto;padding-inline:16px 8px;border-block-end:0;border-end-start-radius:var(--u-r-window);border-end-end-radius:var(--u-r-window)}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]:has(>.sy-off:not([hidden]))>.thh>.ib.bk,
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]:has(>.sy-off:not([hidden]))>.thh>.scp-at>.scp{inset-block-start:calc(12px + var(--nt-off))}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]:has(>.sy-off:not([hidden]))>.cmp{margin-block-end:auto}
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]:has(>.sy-off:not([hidden]))::after{content:"";flex:0 1 calc(var(--nt-off) - 18px);min-height:0}
 /* A short window: no room to centre in. The composer goes back to the pane's foot. */
 @media (max-height:520px){
   .bd .app.r27:not(.phn)>.th.fresh[data-calm]{justify-content:flex-end;padding-block-end:var(--u-gutter,16px)}
+  .bd .app.r27:not(.phn)>.th.fresh[data-calm]:has(>.sy-off:not([hidden]))>.cmp{margin-block-end:0}
+  .bd .app.r27:not(.phn)>.th.fresh[data-calm]:has(>.sy-off:not([hidden]))::after{content:none}
 }

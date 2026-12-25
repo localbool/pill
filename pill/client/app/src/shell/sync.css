@@ -58,7 +58,8 @@ html[data-u-at="phone"] .u-bar-tools>.sy-st:last-child{margin-inline-end:var(--u
    (pushing it down, never over its first row); fixed under the header only on a screen that has no slot for it. */
 .sy-off{display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;box-sizing:border-box;min-width:0;min-height:44px;padding:4px var(--phx,var(--u-gutter,16px));background:var(--u-panel,var(--panel));border-bottom:1px solid var(--u-rule,var(--line));color:var(--text);font:var(--t-ui)}
 .sy-offw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sy-off>.sy-offb{flex:none;height:32px;padding:0 12px}
+/* A step over the bar it sits on: with the bar's own fill it read as words. */
+.sy-off>.sy-offb{flex:none;height:32px;padding:0 12px;background:var(--u-control,var(--control))}
 .phn .sy-off>.sy-offb{height:44px}
 .phn .sy-off{min-height:52px}
 @media (pointer:coarse){.sy-off>.sy-offb{height:44px}.sy-off{min-height:52px}}

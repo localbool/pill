@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
 const L = await load("deliverables/library");
@@ -25,6 +26,43 @@ test("a file is what its name says first, then its type", () => {
   assert.equal(L.ofRecord(rec({ name: "Floor plan", media_type: "image/vnd.dwg" })).kind, "file");
   assert.equal(L.kindOf("Floor plan", "image/vnd.adobe.photoshop"), "media", "another vendor's picture is still one");
   for (const k of L.KINDS) assert.match(L.iconFor(k.kind), /^i-/);
+});
+
+test("a file's kind is what the hub says it is: one table for both (`DeliveredKind::of`)", () => {
+  const table = JSON.parse(readFileSync(new URL("./fixtures/delivered-kinds.json", import.meta.url), "utf8"));
+  assert.ok(table.length > 15);
+  for (const row of table) assert.equal(L.kindOf(row.name, row.media_type), row.kind, `${row.name} (${row.media_type})`);
+  assert.deepEqual([" HTML ", "markdown", ""].map((kind) => L.ofPage({ id: "pag_1", title: "x", kind, updated_at: 1 }).kind), ["page", "document", "document"]);
+});
+
+const item = (id, at) => ({ ...L.ofRecord(rec({ id, name: id })), at });
+const listing = (cursor, ...items) => ({ items: items.map(([id, at]) => item(id, at)), cursor });
+const said = (l) => [l.items.map((d) => d.id).join(" "), l.cursor];
+
+test("an answer's deliverables and pages stand in the hub's one order: newest first, then by id", () => {
+  const got = L.listingOf({ deliverables: [rec({ id: "del_2", updated_at: 5 }), rec({ id: "del_1", updated_at: 5 })], pages: [{ id: "pag_1", title: "Brief", updated_at: 5 }, { id: "pag_2", title: "New", version: 3, updated_at: 9 }], next_cursor: "5:del_1" });
+  assert.deepEqual(said(got), ["pag_2 pag_1 del_2 del_1", "5:del_1"]);
+  assert.deepEqual([got.items[0].page, got.items[0].revs, got.items[2].page], [true, 3, undefined]);
+  assert.equal(L.listingOf({ deliverables: [] }).cursor, null, "no cursor: whole");
+});
+
+test("an older page goes under what is held, and what moved up since is not held twice", () => {
+  const had = listing("7:c", ["a", 9], ["d", 8], ["c", 7]);
+  assert.deepEqual(said(L.joinOlder(had, listing("3:e", ["d", 6], ["e", 3]))), ["a d c e", "3:e"]);
+  assert.deepEqual(said(L.joinOlder(had, listing(null, ["e", 3]))), ["a d c e", null]);
+});
+
+test("the top read again keeps the depth loaded, takes what is new, and drops what is gone from it", () => {
+  const had = listing("2:f", ["a", 9], ["b", 8], ["c", 7], ["e", 3], ["f", 2]);
+  assert.deepEqual(said(L.refreshTop(had, listing("7:c", ["n", 10], ["a", 9], ["c", 7]))), ["n a c e f", "2:f"], "b was archived; e and f stay");
+  assert.deepEqual(said(L.refreshTop(had, listing("8:b", ["f", 11], ["a", 9], ["b", 8]))), ["f a b c e", "2:f"], "one that moved up stands once");
+  assert.deepEqual(said(L.refreshTop(had, listing(null, ["a", 9]))), ["a", null], "a whole answer is the list");
+});
+
+test("more new than one read holds: the list starts again from the top, never over a gap", () => {
+  const had = listing("7:c", ["a", 9], ["c", 7]);
+  assert.deepEqual(said(L.refreshTop(had, listing("11:y", ["x", 12], ["y", 11]))), ["x y", "11:y"]);
+  assert.deepEqual(said(L.refreshTop(had, listing("9:a", ["x", 12], ["a", 9]))), ["x a c", "7:c"], "just reaching is no gap");
 });
 
 test("a deliverable keeps the thread it came from: its own, else the one that made it", () => {
@@ -61,6 +99,7 @@ test("newest first, under Today, This week and Earlier, none drawn empty; search
   const said = (g) => g.map((s) => [s.name, s.items.map((d) => d.name)]);
   assert.deepEqual(said(L.spans(all, NOW)), [["Today", ["now.md", "morning.csv"]], ["This week", ["sunday.md"]], ["Earlier", ["old.md"]]]);
   assert.deepEqual(said(L.spans(all, NOW, "NOW")), [["Today", ["now.md"]]]);
+  assert.deepEqual(said(L.spans(all, NOW, " MD sun ")), [["This week", ["sunday.md"]]], "each word, in any order, as the hub reads it");
   assert.deepEqual(said(L.spans(all, NOW, "", "data")), [["Today", ["morning.csv"]]]);
   assert.deepEqual(L.spans([], NOW), []);
 });

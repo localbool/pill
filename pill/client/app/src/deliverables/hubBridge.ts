@@ -15,6 +15,7 @@ import { droppedHere } from "../thread/pending";
 import { readKept, readWholeBlob } from "../files/threadFile";
 import { DeliverableSaveConflict, type DeliverableSaveInfo, type DeliverableSaveSink } from "./hostContext";
 import { holdState, readNotesThreadAware, repliesState, sendHoldAware, sendRepliesAware, sendTextAware, sendVoiceAware, textState, threadingState, voiceState, type HoldState, type RepliesState, type TextState, type ThreadingState, type VoiceState } from "./holdCompat";
+import type { DeliveredPage, Kind } from "./library";
 import { commandDeliverable, notifyDeliverableChanged } from "./deliverableBus";
 export { deliverableSeen, notifyDeliverableChanged, onDeliverableChanged } from "./deliverableBus";
 import { sha256OfBlob } from "./sha256Stream";
@@ -49,8 +50,20 @@ export interface DeliverableList {
   deliverables: DeliverableRecord[];
   count: number;
   more: boolean;
+  /** Where the next page starts, when there is one, on a hub that pages the list (`deliverablesPaged`). */
+  next_cursor?: string;
+  /** With `include_pages`: the pages agents wrote that this page of the list holds. */
+  pages?: DeliveredPage[];
   /** By thread only: what that thread wrote of each file listed, by the file's id (none for one it never wrote). */
   thread_revisions?: Record<string, ThreadDeliverableRevision>;
+}
+
+/** What only a hub that said `deliverables_paged` reads of a list (`deliverablesPaged`): any other passes over them. */
+export interface DeliverablePaging {
+  query?: string;
+  kind?: Kind;
+  include_pages?: boolean;
+  cursor?: string;
 }
 
 /**
@@ -70,7 +83,7 @@ export async function listDeliverables(args: {
   parent_deliverable?: DeliverableId;
   node?: string;
   path?: string;
-}): Promise<DeliverableList> {
+} & DeliverablePaging): Promise<DeliverableList> {
   const res = await read<DeliverableList>("deliverables.list", args as Record<string, unknown>);
   const by = res?.thread_revisions;
   if (!by || !Array.isArray(res.deliverables)) return res;

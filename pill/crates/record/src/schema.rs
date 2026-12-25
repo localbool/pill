@@ -371,6 +371,20 @@ pub(crate) const DELIVERABLE_REVISION_ACTOR_THREAD: &str = "json_extract(body, '
 /// new version.
 pub(crate) const DELIVERABLE_REVISION_DELIVERABLE_SEQ_THREAD: &str = "deliverable, gone, seq, state, json_extract(body, '$.actor.thread')";
 
+/// When a page last changed, its newest version's time: every page newest
+/// first (`reduce::deliverable::list` with `include_pages`). A query writes
+/// it exactly so. Made on an existing record as it is opened: no new
+/// version.
+pub(crate) const PAGE_CHANGED_AT: &str = "json_extract(body, '$.versions[#-1].at')";
+
+/// Those after a cursor, its time bound twice and then its id. The first
+/// term is what the index is sought by: SQLite seeks no pair that starts
+/// with an expression, so the pair alone reads every newer page again.
+pub(crate) const PAGE_CHANGED_BEFORE: &str = "json_extract(body, '$.versions[#-1].at') <= ? AND (json_extract(body, '$.versions[#-1].at'), id) < (?, ?)";
+
+/// One project's pages newest first, as [`PAGE_CHANGED_AT`].
+pub(crate) const PAGE_PROJECT_CHANGED_AT: &str = "json_extract(body, '$.project'), json_extract(body, '$.versions[#-1].at')";
+
 /// The hub's own seven-day-old notices still held (`hub::AGE_NOTICES`, on
 /// every tick): whether past, who from, whether for the member, then when.
 /// The old notices of agents, members and routines, and the hub's own for
@@ -408,6 +422,7 @@ fn json_indexes(kind: RowKind) -> &'static [&'static str] {
         RowKind::Job => &[JOB_THREAD_AT, JOB_SANDBOX_ID, JOB_ACTIVE],
         RowKind::Notice => &[NOTICE_HUB_AGE],
         RowKind::Note => &[NOTE_PAGE],
+        RowKind::Page => &[PAGE_CHANGED_AT, PAGE_PROJECT_CHANGED_AT],
         RowKind::Ask => &[ASK_PROJECT_STATE_REV],
         RowKind::Contact => &[CONTACT_OWNER],
         RowKind::DeliverableRevision => &[DELIVERABLE_REVISION_ACTOR_THREAD, DELIVERABLE_REVISION_DELIVERABLE_SEQ_THREAD],
@@ -508,8 +523,11 @@ fn indexes(kind: RowKind) -> &'static [&'static str] {
         RowKind::IntegrationSession => &["state", "thread_id, state"],
         // A project's (or the workspace's) live deliverables, newest change
         // first; one by its source within its project; a thread's and an
-        // outcome's.
-        RowKind::Deliverable => &["project, archived, updated_at", "project, source_key", "thread", "outcome"],
+        // outcome's; every project's, newest change first. Never `archived`
+        // before that last one: with no statistics (as every live record is)
+        // SQLite takes it over `thread`, `outcome` and the id alike, and
+        // each of those reads walks every live deliverable.
+        RowKind::Deliverable => &["project, archived, updated_at", "project, source_key", "thread", "outcome", "updated_at"],
         // A deliverable's lineage in order, and its revisions in one state
         // (its waiting proposals). `seq` is unique per deliverable
         // (`DELIVERABLES`).
@@ -3579,5 +3597,110 @@ mod tests {
         verify(&conn).unwrap();
         assert_eq!(crate::migrate::user_version(&conn).unwrap(), crate::migrate::CURRENT_SCHEMA_VERSION);
         check(&conn, "reopened");
+    }
+
+    /// 2,000 deliverables and 2,000 pages of seven projects, the
+    /// deliverables of 90 threads and 40 outcomes, one in 50 archived and
+    /// one in four a working asset.
+    fn delivered_seeded() -> Connection {
+        let (d, p) = (table(RowKind::Deliverable), table(RowKind::Page));
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        let mut ddl = String::from("BEGIN;\n");
+        for n in 0..2_000 {
+            let project = n % 7;
+            ddl.push_str(&format!(
+                "INSERT INTO {d} (id, rev, created_rev, body, project, thread, outcome, source_key, archived, updated_at) \
+                 VALUES ('del_{n:05}', {n}, {n}, '{body}', 'prj_{project}', 'thr_{t}', 'out_{o}', 'key_{n}', {gone}, {at});\n",
+                body = if n % 4 == 1 { r#"{"role":"working_asset"}"# } else { "{}" },
+                t = n % 90,
+                o = n % 40,
+                gone = i32::from(n % 50 == 0),
+                at = n / 3
+            ));
+            ddl.push_str(&format!("INSERT INTO {p} (id, rev, created_rev, body) VALUES ('pag_{n:05}', {n}, {n}, json_object('project', 'prj_{project}', 'versions', json_array(json_object('at', 1), json_object('at', {at}))));\n", at = n / 3));
+        }
+        ddl.push_str("COMMIT;");
+        conn.execute_batch(&ddl).unwrap();
+        conn
+    }
+
+    /// The Deliverables screen's list, a page at a time: a project's and
+    /// every project's, deliverables and pages alike, walked newest first
+    /// along the index that orders it, never sorted; after a cursor, sought
+    /// to where it stands, never walked from the top. With the working
+    /// assets left out, as by default, and with them.
+    #[test]
+    fn a_page_of_the_deliverables_list_is_walked_along_its_index_and_sought_after_a_cursor() {
+        let (d, p) = (table(RowKind::Deliverable), table(RowKind::Page));
+        let filled = delivered_seeded();
+        let empty = Connection::open_in_memory().unwrap();
+        create(&empty).unwrap();
+        let (live, whole) = ("archived = 0", format!("{PAGE_CHANGED_AT} IS NOT NULL"));
+        let (one, ones) = ("project = ?", "json_extract(body, '$.project') = ?");
+        let sought = "(updated_at, id) < (?, ?)";
+        let finals = crate::reduce::deliverable::FINALS_ONLY;
+        // What is read, its order, and the index with what it is sought by.
+        let mut reads = vec![
+            (p, whole.clone(), PAGE_CHANGED_AT, format!("{p} USING INDEX {p}_j0")),
+            (p, format!("{whole} AND {PAGE_CHANGED_BEFORE}"), PAGE_CHANGED_AT, format!("SEARCH {p} USING INDEX {p}_j0 (<expr><?)")),
+            (p, format!("{whole} AND {ones}"), PAGE_CHANGED_AT, format!("SEARCH {p} USING INDEX {p}_j1 (<expr>=?")),
+            (p, format!("{whole} AND {ones} AND {PAGE_CHANGED_BEFORE}"), PAGE_CHANGED_AT, format!("SEARCH {p} USING INDEX {p}_j1 (<expr>=? AND <expr><?)")),
+        ];
+        for live in [live.to_owned(), format!("{live} AND {finals}")] {
+            reads.extend([
+                (d, format!("1 = 1 AND {live}"), "updated_at", format!("SCAN {d} USING INDEX {d}_i4")),
+                (d, format!("1 = 1 AND {live} AND {sought}"), "updated_at", format!("SEARCH {d} USING INDEX {d}_i4 ((updated_at,id)<(?,?))")),
+                (d, format!("1 = 1 AND {one} AND {live}"), "updated_at", format!("SEARCH {d} USING INDEX {d}_i0 (project=? AND archived=?)")),
+                (d, format!("1 = 1 AND {one} AND {live} AND {sought}"), "updated_at", format!("SEARCH {d} USING INDEX {d}_i0 (project=? AND archived=? AND (updated_at,id)<(?,?))")),
+            ]);
+        }
+        let check = |conn: &Connection, when: &str| {
+            for (table, cond, at, wanted) in &reads {
+                let sql = format!("SELECT body FROM {table} WHERE gone = 0 AND ({cond}) ORDER BY {at} DESC, id DESC LIMIT ?");
+                let read = plan(conn, &sql);
+                assert!(read.contains(wanted.as_str()) && !read.contains("TEMP B-TREE"), "{when}: {sql}: {read}");
+            }
+        };
+        check(&empty, "empty");
+        check(&filled, "without statistics");
+        filled.execute_batch("ANALYZE").unwrap();
+        check(&filled, "analyzed");
+    }
+
+    /// The reads of deliverables that name no project keep the index of what
+    /// they do name, beside the one that orders every project's: a thread's
+    /// (`deliverables.list`, its cards), a thread's settlement
+    /// (`reduce::run::settlement_of`) and an outcome's. Each with its values
+    /// unknown and with ones the record holds, since with statistics SQLite
+    /// weighs the value too. The two lists with the working assets left out,
+    /// as by default, and with them; a settlement asks for no role.
+    #[test]
+    fn the_every_project_index_takes_no_read_of_a_thread_or_an_outcome() {
+        let d = table(RowKind::Deliverable);
+        let mut reads = vec![(format!("SELECT body FROM {d} WHERE gone = 0 AND (thread = ? AND archived = 0)"), "'thr_7'", format!("SEARCH {d} USING INDEX {d}_i2 (thread=?)"))];
+        for live in ["archived = 0".to_owned(), format!("archived = 0 AND {}", crate::reduce::deliverable::FINALS_ONLY)] {
+            let page = |cond: &str| format!("SELECT body FROM {d} WHERE gone = 0 AND (1 = 1 AND {cond} AND {live}) ORDER BY updated_at DESC, id DESC LIMIT ?");
+            reads.extend([
+                (page(crate::reduce::deliverable::THREADS_DELIVERABLES), "'thr_7'", format!("SEARCH {d} USING PRIMARY KEY (id=?)")),
+                (page("outcome = ?"), "'out_7'", format!("SEARCH {d} USING INDEX {d}_i3 (outcome=?)")),
+            ]);
+        }
+        let check = |conn: &Connection, when: &str| {
+            for (sql, value, wanted) in &reads {
+                for sql in [sql.clone(), sql.replace("LIMIT ?", "LIMIT 51").replace('?', value)] {
+                    let read = plan(conn, &sql);
+                    assert!(read.contains(wanted.as_str()), "{when}: {sql}: {read}");
+                    assert!(!read.contains(&format!("{d}_i4")) && full_scans(conn, &sql).is_empty(), "{when}: {sql}: {read}");
+                }
+            }
+        };
+        let empty = Connection::open_in_memory().unwrap();
+        create(&empty).unwrap();
+        check(&empty, "empty");
+        let filled = delivered_seeded();
+        check(&filled, "without statistics");
+        filled.execute_batch("ANALYZE").unwrap();
+        check(&filled, "analyzed");
     }
 }

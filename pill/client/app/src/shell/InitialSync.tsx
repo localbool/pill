@@ -175,8 +175,12 @@ const HEADS = HEAD.split(", ")
   .map((h) => `.scr.app ${h}`)
   .join(", ");
 
-/** The header a slot belongs to: the one it is in (the words), else the one just before it (the offline bar). */
-const anchorOf = (el: HTMLElement): Element | null => el.closest(HEAD) ?? el.previousElementSibling;
+/**
+ * The header a slot belongs to: the one it is in (the words), else the one just before it (the offline bar). A new
+ * discussion's bar is its pane's own top row (new-start.css), so its anchor is the pane: its title stands in the middle,
+ * or at the foot of a short window, and is no header to find it by.
+ */
+const anchorOf = (el: HTMLElement): Element | null => el.closest(HEAD) ?? el.closest(".th.fresh[data-calm]") ?? el.previousElementSibling;
 
 /**
  * Where `el` is drawn, when it is: on screen and in the window's upper half (a header, not a footer). A modal over it
@@ -253,7 +257,9 @@ function Fill(props: { pct: number | null }): JSX.Element {
  * Where the offline bar on screen ends, in the window, on the page's root (`--u-sy-off-foot`), or taken off with none:
  * a toast that stays stands under the bar's foot rather than over "Offline" and "Try again" (unified.css). Read from
  * what is drawn now, whatever header (one row or two) the bar sits under, and wherever it is (in a page's flow, the
- * drawer's last row, or fixed under a header).
+ * drawer's last row, or fixed under a header). A new discussion's live sessions' pill stands under its bar
+ * (new-start.css), in the corner such a toast comes to: the foot is the pill's then. In any other thread the pill is in
+ * the header, over the bar, and moves nothing.
  */
 function markOffFoot(on: boolean): void {
   if (typeof document === "undefined") return;
@@ -263,6 +269,8 @@ function markOffFoot(on: boolean): void {
       if (!inTop(e)) continue;
       const r = drawn(e);
       if (r) foot = Math.max(foot ?? 0, Math.ceil(r.bottom));
+      const pill = drawn(e.parentElement?.querySelector(":scope>.thh>.scp-at>.scp") ?? null);
+      if (r && pill) foot = Math.max(foot ?? 0, Math.ceil(pill.bottom));
     }
   const root = document.documentElement;
   const next = foot === null ? "" : `${foot}px`;

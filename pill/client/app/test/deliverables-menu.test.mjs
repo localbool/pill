@@ -81,7 +81,7 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
   });
 }
 
-test("the list: a row opens, search and kind narrow it, a cut list says so, and a failed refresh says so until one lands", { timeout: 300_000 }, async (t) => {
+test("the list of a hub from before pages of it: a row opens, search and kind narrow it, a cut list says so, and a failed refresh says so until one lands", { timeout: 300_000 }, async (t) => {
   const app = await openApp({ bare: true, width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     cmd(app.hub, "harness.add", { name: "claude-code", version: "1" });
@@ -89,6 +89,15 @@ test("the list: a row opens, search and kind narrow it, a cut list says so, and 
     const sheet = seedDeliverables(app.hub);
     const text = seedTextDeliverable(app.hub, { name: "launch-plan.md", mime: "text/markdown", text: "# Launch plan\n" });
     await app.until(`__pill.the().status.caughtUp`, 30_000);
+    // The hub as one from before `deliverables_paged`: its status never says it.
+    await app.run(`(() => {
+      const c = __pill.the(), told = [...c.statusListeners];
+      const before = (s) => ({ ...s, features: (s.features ?? []).filter((f) => f !== "deliverables_paged") });
+      c.statusListeners.clear();
+      for (const fn of told) c.statusListeners.add((s) => fn(before(s)));
+      for (const fn of [...c.statusListeners]) fn(c.status);
+      return true;
+    })()`);
     // The hub's own answers, but: `more`, topped up to the limit asked for with older files; `fail`, refused.
     await app.run(`(() => {
       const c = __pill.the(), read = c.read.bind(c);
@@ -122,6 +131,7 @@ test("the list: a row opens, search and kind narrow it, a cut list says so, and 
     await open(2);
     assert.deepEqual(await app.run(notes), [], "a whole list says nothing of itself");
     assert.equal(await app.run(`window.__limits.at(-1)`), 500, "the most the hub gives");
+    assert.equal(await app.run(`!!document.querySelector('.dlx .dlx-more')`), false, "no Load more it could not answer");
 
     await search("PLAN");
     await app.until(`JSON.stringify(${names}) === ${J(J(["launch-plan.md"]))}`, 5_000);

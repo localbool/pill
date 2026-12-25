@@ -18,7 +18,7 @@ export { currentVersion, lineage, shows, switchers, versionsOf } from "./version
 export type { Switcher, Version } from "./versions.js";
 export type { ListSpec } from "./lists.js";
 export type { Answer, BoardAsk, FilesAsk, ItemsPageQuery, NoticesPageQuery, PageAuthAsk, PageAuthChange, PageResult, ThreadsPageQuery, Picks, SidebarPageStoreChange, Status, ViewContractChange, SyncPhase, SyncProgress, Window } from "./protocol.js";
-export { messageSender, startOf, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, THREADS_PAGE_FILTERS, THREADS_PAGE_QUERY_MAX, THREADS_PAGE_SCOPES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE } from "./frames.js";
+export { messageSender, startOf, DELIVERABLES_PAGED, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, THREADS_PAGE_FILTERS, THREADS_PAGE_QUERY_MAX, THREADS_PAGE_SCOPES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE } from "./frames.js";
 export type { PageAuthBundle, PageAuthClientAction, PageAuthKind, PageAuthScope, PageAuthStatus } from "./frames.js";
 export { INTEGRATION_PR_CARD, TERMINAL_PTY } from "./frames.js";
 export type { TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";

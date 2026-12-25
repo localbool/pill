@@ -1,6 +1,7 @@
 // What the Deliverables screen lists (`DeliverablesIndex.tsx`), worked out of the hub's `deliverables.list`. Pure (no
 // page), so the unit tests read it as it is.
 
+import { pageKindOf } from "../asks/pageKind";
 import { isCadImage } from "./adapters/routing";
 import type { DeliverableRecord } from "./types";
 
@@ -15,13 +16,15 @@ export interface Delivered {
   /** How many versions it has had. */
   revs: number;
   at: number;
+  /** A page an agent wrote (`page_create`), opened as the document it is. */
+  page?: boolean;
 }
 
 export type Kind = "document" | "page" | "data" | "media" | "code" | "file";
 /** The kinds in the order the filter offers them, each with its name and the sprite's icon a row leads with. */
 export const KINDS: ReadonlyArray<{ kind: Kind; name: string; icon: string }> = [
   { kind: "document", name: "Documents", icon: "i-doc" },
-  { kind: "page", name: "Pages", icon: "i-globe" },
+  { kind: "page", name: "Web", icon: "i-globe" },
   { kind: "data", name: "Data", icon: "i-tbl" },
   { kind: "media", name: "Media", icon: "i-img" },
   { kind: "code", name: "Code", icon: "i-code" },
@@ -38,7 +41,10 @@ const EXT: Record<string, Kind> = {
   step: "file", stp: "file", iges: "file", igs: "file", dxf: "file", dwg: "file",
 };
 
-/** What a file is, by its name first (an agent's `.diff` is often sent as text), then its type. */
+/**
+ * What a file is, by its name first (an agent's `.diff` is often sent as text), then its type. The hub narrows a list by
+ * the same rule (`DeliveredKind::of`): both are held to `test/fixtures/delivered-kinds.json`.
+ */
 export function kindOf(name: string, type = ""): Kind {
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? "";
   if (EXT[ext]) return EXT[ext];
@@ -62,6 +68,62 @@ export const ofRecord = (d: DeliverableRecord): Delivered => ({
   revs: d.revision_count,
   at: Number(d.updated_at) || 0,
 });
+
+/** A page as `deliverables.list { include_pages }` says it. */
+export interface DeliveredPage {
+  id: string;
+  title: string;
+  kind?: string;
+  project?: string | null;
+  thread?: string | null;
+  version?: number | null;
+  updated_at: number;
+}
+
+export const ofPage = (p: DeliveredPage): Delivered => ({
+  key: `p:${p.id}`,
+  id: p.id,
+  name: p.title,
+  kind: pageKindOf(p.kind) === "html" ? "page" : "document",
+  project: p.project ?? null,
+  thread: p.thread ?? null,
+  revs: p.version ?? 1,
+  at: Number(p.updated_at) || 0,
+  page: true,
+});
+
+/** What is read of a list so far, newest first, and where to read on from (null: it is whole). */
+export interface Listing {
+  items: Delivered[];
+  cursor: string | null;
+}
+
+/** The list's one order, as the hub reads it: newest first, then by id. */
+const byNewest = (a: Delivered, b: Delivered): number => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+/** One answer of a hub that pages the list: its deliverables and pages, in the one order. */
+export function listingOf(res: { deliverables: readonly DeliverableRecord[]; pages?: readonly DeliveredPage[]; next_cursor?: string | null }): Listing {
+  return { items: [...res.deliverables.map(ofRecord), ...(res.pages ?? []).map(ofPage)].sort(byNewest), cursor: res.next_cursor ?? null };
+}
+
+/** The next page under what is held. One that moved up since it was held stays where it stands now. */
+export function joinOlder(had: Listing, older: Listing): Listing {
+  const held = new Set(had.items.map((d) => d.key));
+  return { items: [...had.items, ...older.items.filter((d) => !held.has(d.key))].sort(byNewest), cursor: older.cursor };
+}
+
+/**
+ * The top read again over what is held, as deep as it is loaded: what the new top spans is as it says (one gone from it
+ * is gone), what is older stays. So much new that the top no longer reaches what is held leaves a gap between the two:
+ * the list starts again from the top, never skipping what lies in it.
+ */
+export function refreshTop(had: Listing, top: Listing): Listing {
+  const last = top.items.at(-1);
+  const newest = had.items[0];
+  if (!top.cursor || !last || !newest || byNewest(last, newest) < 0) return top;
+  const now = new Set(top.items.map((d) => d.key));
+  return { items: [...top.items, ...had.items.filter((d) => !now.has(d.key) && byNewest(d, last) > 0)], cursor: had.cursor };
+}
 
 /**
  * What a list cut at the newest `most` says of itself, so an older delivery is never taken for one that is not there.
@@ -94,10 +156,11 @@ export interface Span {
 
 const DAY = 86_400_000;
 
-/** Newest first, under Today, This week and Earlier (none drawn empty); `q` and `kind` narrow it. */
+/** Newest first, under Today, This week and Earlier (none drawn empty); `q` (each of its words, as the hub reads it) and `kind` narrow it. */
 export function spans(all: readonly Delivered[], now: number, q = "", kind: Kind | "all" = "all"): Span[] {
-  const want = q.trim().toLowerCase();
-  const shown = all.filter((d) => (kind === "all" || d.kind === kind) && (!want || d.name.toLowerCase().includes(want))).sort((a, b) => b.at - a.at);
+  const want = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const holds = (name: string) => want.every((w) => name.includes(w));
+  const shown = all.filter((d) => (kind === "all" || d.kind === kind) && (!want.length || holds(d.name.toLowerCase()))).sort(byNewest);
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   const today = start.getTime();

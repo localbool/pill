@@ -137,3 +137,90 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
     }
   });
 }
+
+// Offline, the bar is the pane's top row and a toast that stays stands under it: neither ever between the title and the
+// box, nor on them; and the composition stays where it stood.
+for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["laptop", 1280, 720, false], ["short", 1000, 480, false], ["iPad", 1194, 834, true], ["iPad upright", 834, 1194, true]]) {
+  test(`${name}: offline, New discussion keeps its title over its box, the bar at the pane's top, a toast that stays clear of both`, { timeout: 180_000 }, async () => {
+    const app = await openApp({ width, height, hover: !finger });
+    try {
+      if (finger) {
+        await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "any-hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }] });
+      }
+      await app.until(`__pill.the().status.caughtUp`, 30_000);
+      const thread = rows(app.hub, "thread").find((t) => t.project === app.world.projects[0] && t.state !== "archived").id;
+      await app.run(`__pill.go({ project: ${J(app.world.projects[0])}, screen: { kind: "new" } })`);
+      await app.until(`${NEW} && ${CALM}`, 15_000);
+      const at = () => app.run(`${frames}.then(() => {
+        const box = (e) => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
+        const th = document.querySelector('.app>.th.fresh');
+        const again = th.querySelector('.sy-off:not([hidden]) .sy-offb');
+        const r = again?.getBoundingClientRect();
+        const hit = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+        return { pane: box(th), title: box(th.querySelector('.nt-who')), comp: box(th.querySelector('.cmp .comp')), pill: box(th.querySelector('.thh .scp')), back: box(th.querySelector('.thh>.ib.bk')), bar: box(th.querySelector('.sy-off:not([hidden])')), toast: box(document.querySelector('.u-toast-item')), pressed: !!hit && again.contains(hit), look: again ? (() => { const bar = getComputedStyle(th.querySelector('.sy-off:not([hidden])')), b = getComputedStyle(again), words = th.querySelector('.sy-off:not([hidden]) .sy-offw').getBoundingClientRect(); return { round: [bar.borderBottomLeftRadius, bar.borderBottomRightRadius, bar.borderTopLeftRadius], rule: bar.borderBottomWidth, words: words.left - th.querySelector('.sy-off:not([hidden])').getBoundingClientRect().left, again: th.querySelector('.sy-off:not([hidden])').getBoundingClientRect().right - r.right, fills: [bar.backgroundColor, b.backgroundColor] }; })() : null };
+      })`);
+      const apart = (a, b) => !a || !b || a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+      // The sidebar beside it; then folded, the sessions' pill in the pane's corner and the pane as wide as the window.
+      // A short window's title stands at its foot, where the pill takes no header (`activeHeader`).
+      const pill = height > 520;
+      for (const folded of [false, true]) {
+        if (folded) {
+          await foldSidebar(app);
+          await app.run(`__pill.sessions.fixture("ios", { thread: ${J(thread)}, other: ${J(thread)}, frames: 4 }).then(() => true)`);
+          if (pill) await app.until(`!!document.querySelector('.th.fresh>.thh .scp')`, 10_000);
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        const on = await at();
+        await app.run(`__pill.showSync({ phase: "offline", initial: false }).then(() => (__pill.showUpdate("9.9.9"), true))`);
+        await app.until(`!!document.querySelector('.th.fresh>.sy-off:not([hidden])') && !!document.querySelector('.u-toast-stack[data-persistent="1"] .u-toast-item')`, 10_000);
+        await new Promise((r) => setTimeout(r, 700));
+        const m = await at();
+        if (SHOTS) await app.shot(join(SHOTS, `${name.replace(" ", "-")}-offline${folded ? "-folded" : ""}.png`));
+        const say = `${name}${folded ? ", folded" : ""} ${J({ on, m })}`;
+        assert.ok(Math.abs(m.bar.top - m.pane.top) <= 0.5 && Math.abs(m.bar.left - m.comp.left) <= 1.5 && Math.abs(m.bar.right - m.comp.right) <= 1.5, `the bar at the pane's top, on the reading rail ${say}`);
+        assert.ok(m.pressed, `Try again under the pointer ${say}`);
+        assert.deepEqual([m.look.round, m.look.rule], [["16px", "16px", "0px"], "0px"], `the bar hangs from the edge, its foot round and no rule under it ${say}`);
+        assert.ok(Math.abs(m.look.words - 16) <= 0.5 && Math.abs(m.look.again - 8) <= 0.5, `its words and its button in from its ends ${say}`);
+        assert.notEqual(m.look.fills[0], m.look.fills[1], `Try again reads as a button ${say}`);
+        assert.ok(m.title.bottom <= m.comp.top + 0.5 && m.comp.top - m.title.bottom <= 40, `the title right over the box ${say}`);
+        assert.ok(m.title.top >= m.bar.bottom - 0.5 && m.comp.bottom <= m.pane.bottom + 0.5, `the composition under the bar, in the pane ${say}`);
+        for (const k of ["title", "comp"]) assert.ok(Math.abs(m[k].top - on[k].top) <= 1.5, `the ${k} where it stood ${say}`);
+        for (const k of ["pill", "back"]) assert.ok(apart(m[k], m.bar) && apart(m[k], m.title), `the ${k} clear ${say}`);
+        for (const k of ["bar", "title", "comp", "pill"]) assert.ok(apart(m.toast, m[k]), `the toast clear of the ${k} ${say}`);
+        if (m.pill) {
+          // The session over while offline: the toast goes up under the bar. Another begun: down again, clear of its pill.
+          await app.run(`__pill.sessions.clear().then(() => true)`);
+          await app.until(`!document.querySelector('.th.fresh>.thh .scp')`, 5_000);
+          await new Promise((r) => setTimeout(r, 700));
+          const none = await at();
+          assert.ok(none.toast.top < m.toast.top - 1 && apart(none.toast, none.bar), `no pill, the toast under the bar ${J({ m, none })}`);
+          await app.run(`__pill.sessions.fixture("ios", { thread: ${J(thread)}, other: ${J(thread)}, frames: 4 }).then(() => true)`);
+          await app.until(`!!document.querySelector('.th.fresh>.thh .scp')`, 10_000);
+          await new Promise((r) => setTimeout(r, 700));
+          const again = await at();
+          assert.ok(apart(again.toast, again.pill) && Math.abs(again.toast.top - m.toast.top) <= 1.5, `a pill come while offline, the toast clear of it ${J({ m, again })}`);
+        }
+        await app.run(`__pill.showSync(null).then(() => true)`);
+        await app.until(`!document.querySelector('.th.fresh>.sy-off:not([hidden])')`, 5_000);
+        const back = await at();
+        assert.equal(!!m.pill, folded && pill, say);
+        for (const k of ["title", "comp", ...(m.pill ? ["pill"] : [])]) assert.ok(Math.abs(back[k].top - on[k].top) <= 1.5, `the ${k} back where it was ${J({ on, back })}`);
+        assert.ok(apart(back.toast, back.comp) && apart(back.toast, back.title) && apart(back.toast, back.pill), `online too, the toast clear of the composition and the pill ${name} ${J(back)}`);
+        await app.run(`(__pill.showUpdate(null), __pill.toasts.dismissAll().then(() => true))`);
+        await app.until(`!document.querySelector('.u-toasts .u-toast-item')`, 5_000);
+      }
+      // An ordinary thread's pill is in its header, over the bar: the toast stays right under the bar.
+      await app.run(`__pill.go({ project: ${J(app.world.projects[0])}, screen: { kind: "thread", id: ${J(thread)} } })`);
+      await app.until(`!!document.querySelector('.app>.th:not(.fresh) .cmp .comp')`, 20_000);
+      await app.run(`__pill.showSync({ phase: "offline", initial: false }).then(() => true)`);
+      await app.until(`!!document.querySelector('.app>.th:not(.fresh) .sy-off:not([hidden])')`, 10_000);
+      await new Promise((r) => setTimeout(r, 1000));
+      const [foot, bar] = await app.run(`[document.documentElement.style.getPropertyValue('--u-sy-off-foot'), Math.ceil(document.querySelector('.app>.th:not(.fresh) .sy-off:not([hidden])').getBoundingClientRect().bottom)]`);
+      assert.equal(foot, `${bar}px`, `${name}: a thread's foot is its bar's`);
+      await app.run(`__pill.showSync(null).then(() => true)`);
+    } finally {
+      await app.close();
+    }
+  });
+}

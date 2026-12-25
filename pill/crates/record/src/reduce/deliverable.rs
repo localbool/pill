@@ -1873,8 +1873,12 @@ fn visible_sql(ctx: &Ctx, who: &Who) -> R<Option<(String, Vec<Sql>)>> {
 }
 
 /// `deliverables.list`: newest change first, a page at a time (`more`:
-/// there are others).
+/// there are others, after `next_cursor`); with `include_pages`, the pages
+/// the caller sees too, in the same order.
 pub(crate) fn list(ctx: &Ctx, args: &DeliverablesListArgs) -> R<Value> {
+    if args.query.as_deref().is_some_and(|query| query.trim().chars().count() > DELIVERABLES_QUERY_MAX) {
+        return invalid(format!("`query` is {DELIVERABLES_QUERY_MAX} characters at most"));
+    }
     let who = who(ctx.conn, &ctx.actor)?;
     if let Some(project) = &args.project {
         // Another project than its own reads as none to a project's thread;
@@ -1888,6 +1892,9 @@ pub(crate) fn list(ctx: &Ctx, args: &DeliverablesListArgs) -> R<Value> {
         let mut empty = json!({ "deliverables": [], "count": 0, "more": false });
         if args.thread.is_some() {
             empty["thread_revisions"] = json!({});
+        }
+        if args.include_pages {
+            empty["pages"] = json!([]);
         }
         return Ok(empty);
     };
@@ -1934,32 +1941,163 @@ pub(crate) fn list(ctx: &Ctx, args: &DeliverablesListArgs) -> R<Value> {
         conds.push("COALESCE(json_extract(body, '$.role'), 'final_deliverable') = ?".into());
         params.push(Sql::Text(role.as_str().to_owned()));
     } else if args.finals_only() {
-        conds.push("COALESCE(json_extract(body, '$.role'), 'final_deliverable') = 'final_deliverable'".into());
+        conds.push(FINALS_ONLY.into());
     }
     if let Some(parent) = &args.parent_deliverable {
         conds.push("json_extract(body, '$.parent_deliverable') = ?".into());
         params.push(Sql::Text(parent.to_string()));
     }
-    let most = limit_of(args.limit, DELIVERABLE_LIST_MOST);
-    params.push(Sql::Integer(most + 1));
-    let mut found = rows::<Deliverable>(ctx.conn, &conds.join(" AND "), "ORDER BY updated_at DESC, id DESC LIMIT ?", &params)?;
-    if let Some((node, path)) = &file {
-        // Exactly that machine's file, never a key that merely ends alike;
-        // before `more` is said, so it counts only what was asked for.
-        found.retain(|d| matches!(&d.source, DeliverableSource::Node { node: n, path: p, .. } if n == node && path.as_deref().is_none_or(|want| p.trim() == want)));
-    }
-    let more = found.len() as i64 > most;
-    found.truncate(most as usize);
-    let Some(thread) = &args.thread else {
-        return Ok(json!({ "deliverables": found, "count": found.len(), "more": more }));
+    let after = match args.cursor.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(cursor) => match parse_deliverables_cursor(cursor) {
+            Some(after) => Some(after),
+            None => return invalid(format!("`{cursor}` is not a cursor `deliverables.list` gave")),
+        },
+        None => None,
     };
-    let mut by_thread = serde_json::Map::new();
-    for d in &found {
-        if let Some(entry) = thread_revision(ctx.conn, &d.id, thread)? {
-            by_thread.insert(d.id.to_string(), entry);
+    if let Some((at, id)) = &after {
+        conds.push("(updated_at, id) < (?, ?)".into());
+        params.push(Sql::Integer(*at));
+        params.push(Sql::Text(id.clone()));
+    }
+    let words = words_of(args.query.as_deref());
+    let most = limit_of(args.limit, DELIVERABLE_LIST_MOST) as usize;
+    // One past the page of each, so `more` counts only what was asked for.
+    // Where SQL holds every filter it holds the page too, so a list no index
+    // orders is never sorted whole.
+    let cut = file.is_none() && args.kind.is_none() && words.is_empty();
+    let mut found: Vec<Deliverable> = newest(ctx.conn, &conds.join(" AND "), "updated_at", params, most + 1, cut, |d: &Deliverable| {
+        // Exactly that machine's file, never a key that merely ends alike.
+        let of_file = file.as_ref().is_none_or(|(node, path)| matches!(&d.source, DeliverableSource::Node { node: n, path: p, .. } if n == node && path.as_deref().is_none_or(|want| p.trim() == want)));
+        Ok(of_file && args.kind.is_none_or(|kind| DeliveredKind::of(&d.name, &d.media_type) == kind) && holds_words(&d.name, &words))
+    })?;
+    // A page is of a project or a thread: never of an outcome or a machine,
+    // no working asset, and under no other deliverable.
+    let paged = args.include_pages && args.outcome.is_none() && file.is_none() && args.parent_deliverable.is_none() && args.role.is_none_or(|role| role.is_final());
+    let mut pages = if paged { newest_pages(ctx, &who, args, after.as_ref(), &words, most + 1)? } else { Vec::new() };
+    // One order for both, cut at the page: what is past it is the next's.
+    let mut order: Vec<(Millis, String)> = found.iter().map(|d| (d.updated_at, d.id.to_string())).chain(pages.iter().map(|p| (page_at(p), p.id.to_string()))).collect();
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    let more = order.len() > most;
+    order.truncate(most);
+    if let (true, Some(last)) = (more, order.last()) {
+        found.retain(|d| (d.updated_at, d.id.as_str()) >= (last.0, last.1.as_str()));
+        pages.retain(|p| (page_at(p), p.id.as_str()) >= (last.0, last.1.as_str()));
+    }
+    let mut answer = json!({ "deliverables": found, "count": found.len(), "more": more });
+    if let (true, Some((at, id))) = (more, order.last()) {
+        answer["next_cursor"] = json!(deliverables_cursor(*at, id));
+    }
+    if args.include_pages {
+        answer["pages"] = pages.iter().map(page_view).collect();
+    }
+    if let Some(thread) = &args.thread {
+        let mut by_thread = serde_json::Map::new();
+        for d in &found {
+            if let Some(entry) = thread_revision(ctx.conn, &d.id, thread)? {
+                by_thread.insert(d.id.to_string(), entry);
+            }
+        }
+        answer["thread_revisions"] = by_thread.into();
+    }
+    Ok(answer)
+}
+
+/// Final deliverables alone, as SQL over `r_deliverable`: what a list holds
+/// unless it asks for working assets. A final one's body names no role.
+pub(crate) const FINALS_ONLY: &str = "COALESCE(json_extract(body, '$.role'), 'final_deliverable') = 'final_deliverable'";
+
+/// The words a search asks for, lower case: a name must hold each.
+fn words_of(query: Option<&str>) -> Vec<String> {
+    query.unwrap_or_default().split_whitespace().map(str::to_lowercase).take(SEARCH_WORDS_MOST).collect()
+}
+
+/// The most words one search is held to.
+const SEARCH_WORDS_MOST: usize = 16;
+
+fn holds_words(name: &str, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let name = name.to_lowercase();
+    words.iter().all(|word| name.contains(word.as_str()))
+}
+
+/// The newest `most` live rows of a kind that `cond` and `keep` hold, by
+/// `at` (a column or an indexed expression) then id: read one at a time
+/// along the index and no further than the last one kept. `cut`: `cond`
+/// alone decides, so SQL stops at `most` itself.
+fn newest<T: Stored>(conn: &Connection, cond: &str, at: &str, mut params: Vec<Sql>, most: usize, cut: bool, mut keep: impl FnMut(&T) -> R<bool>) -> R<Vec<T>> {
+    let sql = format!("SELECT body FROM {} WHERE gone = 0 AND ({cond}) ORDER BY {at} DESC, id DESC LIMIT ?", crate::schema::table(T::KIND));
+    params.push(Sql::Integer(if cut { most as i64 } else { -1 }));
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut read = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+    let mut out = Vec::new();
+    while out.len() < most {
+        let Some(row) = read.next()? else { break };
+        let row: T = serde_json::from_str(row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?)?;
+        if keep(&row)? {
+            out.push(row);
         }
     }
-    Ok(json!({ "deliverables": found, "count": found.len(), "more": more, "thread_revisions": by_thread }))
+    Ok(out)
+}
+
+/// When a page last changed: its newest version's time.
+fn page_at(page: &Page) -> Millis {
+    page.versions.last().map_or(0, |v| v.at)
+}
+
+/// The newest `most` pages the caller sees (`page::sees_page`, as
+/// `page.read` decides) that the list's filters hold.
+fn newest_pages(ctx: &Ctx, who: &Who, args: &DeliverablesListArgs, after: Option<&(Millis, String)>, words: &[String], most: usize) -> R<Vec<Page>> {
+    let changed = crate::schema::PAGE_CHANGED_AT;
+    // A page with no version has nothing to read, and no time to stand at.
+    let mut conds = vec![format!("{changed} IS NOT NULL")];
+    let mut params = Vec::new();
+    // A project's thread lists its own project's alone, as its deliverables:
+    // the one it names, if any, is its own (`list` refused any other).
+    let own = if let Who::Project { own, .. } = who { Some(own) } else { None };
+    if let Some(project) = own.or(args.project.as_ref()) {
+        conds.push("json_extract(body, '$.project') = ?".into());
+        params.push(Sql::Text(project.to_string()));
+    }
+    if let Some(thread) = &args.thread {
+        conds.push("json_extract(body, '$.thread') = ?".into());
+        params.push(Sql::Text(thread.to_string()));
+    }
+    if let Some((at, id)) = after {
+        conds.push(crate::schema::PAGE_CHANGED_BEFORE.into());
+        params.push(Sql::Integer(*at));
+        params.push(Sql::Integer(*at));
+        params.push(Sql::Text(id.clone()));
+    }
+    // Pages of one thread and project are seen alike: each pair asked once.
+    let mut seen: HashMap<(Option<ThreadId>, Option<ProjectId>), bool> = HashMap::new();
+    newest(ctx.conn, &conds.join(" AND "), changed, params, most, false, |page: &Page| {
+        if args.kind.is_some_and(|kind| DeliveredKind::of_page(&page.kind) != kind) || !holds_words(&page.title, words) {
+            return Ok(false);
+        }
+        let place = (page.thread.clone(), page.project.clone());
+        if let Some(sees) = seen.get(&place) {
+            return Ok(*sees);
+        }
+        let sees = super::page::sees_page(ctx, page)?;
+        seen.insert(place, sees);
+        Ok(sees)
+    })
+}
+
+/// A page as the list says it: what a row draws, never its versions.
+fn page_view(page: &Page) -> Value {
+    json!({
+        "id": page.id,
+        "title": page.title,
+        "kind": page.kind,
+        "project": page.project,
+        "thread": page.thread,
+        "version": page.versions.last().map(|v| v.number),
+        "updated_at": page_at(page),
+    })
 }
 
 /// A thread's deliverables, as a filter of `r_deliverable` (two parameters,

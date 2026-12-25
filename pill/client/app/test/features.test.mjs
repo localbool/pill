@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the pull request card, the composer's superpowers, a machine's disk cleanup and the rebuilt setup guide are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, the pull request card, the composer's superpowers, a machine's disk cleanup and the rebuilt setup guide are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -41,6 +41,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "sent_folder_machines", stage: "Stable" },
     { id: "macos_native_permissions", stage: "Stable" },
     { id: "folder_access_policy", stage: "Redpill" },
+    { id: "deliverables_full_list", stage: "Redpill" },
     { id: "vault_lease", stage: "Redpill" },
     { id: "disk_retention_ui", stage: "Redpill" },
     { id: "git_forges_pr_card", stage: "Redpill" },
@@ -190,4 +191,11 @@ test("A project's Folders section, where a folder is bound to a machine, waits f
   const page = source("settings/ProjectParts.tsx");
   assert.equal((page.match(/<ProjectFolders\b/g) ?? []).length, 1, "drawn in one place");
   assert.match(page, /<Show when=\{hasFeature\("sent_folder_machines"\)\}>\s*<ProjectFolders project=\{props\.project\} \/>\s*<\/Show>/);
+});
+
+test("Deliverables: pages, search and Load more over the whole list wait for the hub's word, and for its reading the list so", () => {
+  const screen = source("deliverables/DeliverablesIndex.tsx");
+  assert.match(screen, /const paged = createMemo\(\(\) => hasFeature\("deliverables_full_list"\) && deliverablesPaged\(\)\);/);
+  assert.equal((screen.match(/deliverablesPaged\(\)/g) ?? []).length, 1, "asked in that one place");
+  assert.match(source("sync.ts"), /return status\(\)\?\.features\?\.includes\("deliverables_paged"\) === true;/);
 });

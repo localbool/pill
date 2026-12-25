@@ -1443,6 +1443,99 @@ pub struct DeliverablesListArgs {
     /// Only a machine's file at this path (with `node`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Words in the name, any order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DeliveredKind>,
+    /// Pages too, as `pages`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_pages: bool,
+    /// The last answer's `next_cursor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// The longest `query` of [`DeliverablesListArgs`], in characters, once
+/// trimmed: a longer one is refused.
+pub const DELIVERABLES_QUERY_MAX: usize = crate::client::THREADS_PAGE_QUERY_MAX;
+
+// What a deliverable is to a person looking for it, by its name's ending
+// first (an agent's `.diff` is often sent as text), then its type. The
+// Deliverables screen says the same of each row it draws
+// (`client/app/src/deliverables/library.ts` `kindOf`): both are held to
+// `client/app/test/fixtures/delivered-kinds.json`. Never a doc comment: it
+// would go out in every list of tools that offers `deliverables_list`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveredKind {
+    Document,
+    Page,
+    Data,
+    Media,
+    Code,
+    File,
+}
+
+impl DeliveredKind {
+    /// The kind of a file of this name and media type.
+    pub fn of(name: &str, media_type: &str) -> DeliveredKind {
+        let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).unwrap_or_default();
+        match ending.as_str() {
+            "md" | "txt" | "pdf" | "docx" | "doc" | "pptx" | "ppt" | "rtf" => return DeliveredKind::Document,
+            "html" | "htm" => return DeliveredKind::Page,
+            "csv" | "tsv" | "xlsx" | "xls" | "json" | "parquet" => return DeliveredKind::Data,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "heic" | "mp4" | "mov" | "webm" | "mp3" | "wav" | "m4a" => return DeliveredKind::Media,
+            "diff" | "patch" | "js" | "ts" | "tsx" | "py" | "rs" | "go" | "swift" | "kt" | "sh" | "sql" | "yaml" | "yml" => return DeliveredKind::Code,
+            // Drawings and models no browser draws, however they are typed.
+            "step" | "stp" | "iges" | "igs" | "dxf" | "dwg" => return DeliveredKind::File,
+            _ => {}
+        }
+        let holds = |parts: &[&str]| parts.iter().any(|part| media_type.contains(part));
+        if media_type.starts_with("text/html") {
+            DeliveredKind::Page
+        } else if cad_image(media_type) {
+            DeliveredKind::File
+        } else if ["image/", "video/", "audio/"].iter().any(|kind| media_type.starts_with(kind)) {
+            DeliveredKind::Media
+        } else if holds(&["csv", "json", "spreadsheet"]) {
+            DeliveredKind::Data
+        } else if media_type.starts_with("text/") || holds(&["pdf", "word", "presentation"]) {
+            DeliveredKind::Document
+        } else {
+            DeliveredKind::File
+        }
+    }
+
+    /// The kind of a page (`page_create`) of this `kind`: a web page, else a
+    /// document.
+    pub fn of_page(kind: &str) -> DeliveredKind {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "html" | "htm" | "text/html" => DeliveredKind::Page,
+            _ => DeliveredKind::Document,
+        }
+    }
+}
+
+/// Whether a type is a DXF's or a DWG's said as a picture's
+/// (`image/vnd.dxf`), which the app shows as a file (`isCadImage`).
+fn cad_image(media_type: &str) -> bool {
+    let essence = media_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let Some(sub) = essence.strip_prefix("image/") else { return false };
+    let sub = sub.strip_prefix("vnd.").or_else(|| sub.strip_prefix("x-")).unwrap_or(sub);
+    matches!(sub, "dxf" | "dwg")
+}
+
+/// The cursor that reads a list on after a row: `<when it changed>:<id>`.
+pub fn deliverables_cursor(at: Millis, id: &str) -> String {
+    format!("{at}:{id}")
+}
+
+/// A cursor read back: its `(at, id)`, or none when it is not one.
+pub fn parse_deliverables_cursor(cursor: &str) -> Option<(Millis, String)> {
+    let (at, id) = cursor.trim().split_once(':')?;
+    let ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    ok.then(|| at.parse().ok().map(|at| (at, id.to_owned()))).flatten()
 }
 
 impl DeliverablesListArgs {
@@ -1867,5 +1960,32 @@ mod tests {
         assert!(block.revision.is_none() && block.check().is_ok());
         let archive: DeliverableArchive = serde_json::from_value(serde_json::json!({ "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1" })).unwrap();
         assert!(archive.archived, "archiving is what it does when not told");
+    }
+
+    /// The one table the app's own `kindOf` is held to too
+    /// (`client/app/test/deliverables-library.test.mjs`), so a kind chosen
+    /// there and read here lists the same files.
+    #[test]
+    fn a_files_kind_is_what_the_app_says_it_is() {
+        #[derive(Deserialize)]
+        struct Row {
+            name: String,
+            media_type: String,
+            kind: DeliveredKind,
+        }
+        let table: Vec<Row> = serde_json::from_str(include_str!("../../../client/app/test/fixtures/delivered-kinds.json")).unwrap();
+        assert!(table.len() > 15);
+        for row in table {
+            assert_eq!(DeliveredKind::of(&row.name, &row.media_type), row.kind, "{} ({})", row.name, row.media_type);
+        }
+        assert_eq!((DeliveredKind::of_page(" HTML "), DeliveredKind::of_page("markdown"), DeliveredKind::of_page("")), (DeliveredKind::Page, DeliveredKind::Document, DeliveredKind::Document));
+    }
+
+    #[test]
+    fn a_cursor_reads_back_and_anything_else_is_none() {
+        assert_eq!(parse_deliverables_cursor(&deliverables_cursor(1_797_000_000_000, "pag_01")), Some((1_797_000_000_000, "pag_01".to_owned())));
+        for bad in ["", "17", "17:", ":pag_01", "x:pag_01", "17:pag 01", "17:a:b", "17:' OR 1"] {
+            assert_eq!(parse_deliverables_cursor(bad), None, "{bad}");
+        }
     }
 }

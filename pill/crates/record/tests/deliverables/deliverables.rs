@@ -838,6 +838,176 @@ fn a_sealed_projects_deliverables_stay_behind_its_wall() {
     assert!(not_found(&named), "a sealed project reads as none: {named:?}");
 }
 
+// ------------------------------------------------------- the list, paged
+
+fn page_of(w: &mut World, project: Option<&ProjectId>, thread: Option<&ThreadId>, title: &str, kind: &str) -> String {
+    let member = w.member();
+    let page: PageId = made(&w.ok(
+        member,
+        Command::PageCreate(PageCreate {
+            retention_sources: Default::default(),
+            id: None,
+            project: project.cloned(),
+            thread: thread.cloned(),
+            title: title.into(),
+            kind: kind.into(),
+            content: None,
+            blob: format!("sha256:{}", sha(7)),
+            inline: false,
+        }),
+    ));
+    page.to_string()
+}
+
+/// Every id a list gives, read on a page at a time to its end, both kinds
+/// in the one order; no page is over `limit`, and none is empty.
+fn read_through(w: &World, actor: &Actor, args: Value, limit: usize) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..200 {
+        let mut asked = args.clone();
+        asked["limit"] = json!(limit);
+        if let Some(cursor) = &cursor {
+            asked["cursor"] = json!(cursor);
+        }
+        let got = read(w, actor, "deliverables.list", asked);
+        let mut rows: Vec<(i64, String)> = Vec::new();
+        for list in ["deliverables", "pages"] {
+            for row in got[list].as_array().into_iter().flatten() {
+                rows.push((row["updated_at"].as_i64().unwrap(), row["id"].as_str().unwrap().to_owned()));
+            }
+        }
+        rows.sort_by(|a, b| b.cmp(a));
+        assert!(!rows.is_empty() && rows.len() <= limit, "{got}");
+        all.extend(rows.into_iter().map(|(_, id)| id));
+        assert_eq!(got["more"] == json!(true), got["next_cursor"].is_string(), "{got}");
+        cursor = got["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            return all;
+        }
+    }
+    panic!("the list never ends");
+}
+
+#[test]
+fn the_list_reads_on_to_its_end_with_pages_in_one_order() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let q = w.project("Legal");
+    let human = w.member();
+    let mut made_in_p: Vec<String> = Vec::new();
+    // Three of each at one moment: ties are told apart by id alone.
+    for n in 0..5 {
+        for _ in 0..3 {
+            made_in_p.push(register(&mut w, Some(&p), &format!("Forecast {n}.xlsx")).to_string());
+            made_in_p.push(page_of(&mut w, Some(&p), None, &format!("Brief {n}"), "markdown"));
+        }
+        w.pass(MINUTE);
+    }
+    let elsewhere = page_of(&mut w, Some(&q), None, "Other brief", "markdown");
+    let whole = read(&w, &human, "deliverables.list", json!({ "project": p, "include_pages": true, "limit": 500 }));
+    assert_eq!((whole["more"].clone(), whole.get("next_cursor").is_none()), (json!(false), true));
+    assert_eq!((whole["deliverables"].as_array().unwrap().len(), whole["pages"].as_array().unwrap().len()), (15, 15));
+    let in_one = read_through(&w, &human, json!({ "project": p, "include_pages": true }), 500);
+    for limit in [1, 4, 7, 29, 30] {
+        assert_eq!(read_through(&w, &human, json!({ "project": p, "include_pages": true }), limit), in_one, "by {limit}");
+    }
+    let mut sorted = (in_one.clone(), made_in_p.clone());
+    sorted.0.sort();
+    sorted.1.sort();
+    assert_eq!(sorted.0, sorted.1, "each once");
+    // Every project's: the newest is the other project's.
+    assert_eq!(read_through(&w, &human, json!({ "include_pages": true }), 4)[0], elsewhere);
+
+    // As it was for a caller that asks for none of it: deliverables alone.
+    let plain = read(&w, &human, "deliverables.list", json!({ "project": p }));
+    assert_eq!((plain["count"].clone(), plain.get("pages")), (json!(15), None));
+
+    // A new version moves a page to the top; what was read below stays put.
+    let first = read(&w, &human, "deliverables.list", json!({ "project": p, "include_pages": true, "limit": 4 }));
+    let (last, moved) = (in_one.last().unwrap().clone(), in_one.iter().rev().find(|id| id.starts_with("pag_")).unwrap().clone());
+    w.ok(human.clone(), Command::PageAddVersion(PageAddVersion { retention_sources: Default::default(), page: moved.parse().unwrap(), content: None, blob: format!("sha256:{}", sha(8)) }));
+    let top = read(&w, &human, "deliverables.list", json!({ "project": p, "include_pages": true, "limit": 1 }));
+    assert_eq!((top["pages"][0]["id"].clone(), top["pages"][0]["version"].clone()), (json!(moved), json!(2)));
+    let next = read(&w, &human, "deliverables.list", json!({ "project": p, "include_pages": true, "limit": 500, "cursor": first["next_cursor"] }));
+    assert_eq!(next["deliverables"].as_array().unwrap().len() + next["pages"].as_array().unwrap().len(), 25, "26 less the one that moved up");
+    assert!(last == moved || ids(&next, "deliverables").contains(&last));
+
+    let refused = w.store.deliverables_read(&human, "deliverables.list", json!({ "cursor": "nonsense" })).unwrap_err();
+    assert!(refused.to_string().contains("is not a cursor"), "{refused}");
+}
+
+#[test]
+fn a_search_and_a_kind_reach_past_the_newest() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let human = w.member();
+    let old = register(&mut w, Some(&p), "Über Launch PLAN.md").to_string();
+    let old_page = page_of(&mut w, Some(&p), None, "Launch plan, first cut", "markdown");
+    let web = page_of(&mut w, Some(&p), None, "Launch board", "html");
+    w.pass(MINUTE);
+    for n in 0..40 {
+        register(&mut w, Some(&p), &format!("filler {n}.csv"));
+    }
+    let look = |args: Value| {
+        let got = read(&w, &human, "deliverables.list", args);
+        let mut found = ids(&got, "deliverables");
+        found.extend(ids(&got, "pages"));
+        found.sort();
+        found
+    };
+    let mut both = vec![old.clone(), old_page.clone()];
+    both.sort();
+    assert_eq!(look(json!({ "include_pages": true, "query": "  plan LAUNCH ", "limit": 5 })), both, "each word, in any order, case aside");
+    assert_eq!(look(json!({ "include_pages": true, "query": "über" })), std::slice::from_ref(&old));
+    assert!(look(json!({ "include_pages": true, "query": "nothing like it" })).is_empty());
+    assert_eq!(look(json!({ "include_pages": true, "query": "  ", "limit": 500 })).len(), 43, "no words, no search");
+    assert_eq!(look(json!({ "include_pages": true, "kind": "document" })), both);
+    assert_eq!(look(json!({ "include_pages": true, "kind": "page" })), [web], "a web page, as a web file is");
+    assert_eq!(look(json!({ "include_pages": true, "kind": "data", "limit": 500 })).len(), 40);
+    assert!(look(json!({ "include_pages": true, "kind": "media" })).is_empty());
+    // As long as a query may be, trimmed and counted in characters, never bytes; one more is refused.
+    let longest = "ü".repeat(DELIVERABLES_QUERY_MAX);
+    assert!(look(json!({ "include_pages": true, "query": format!("  {longest}\n") })).is_empty());
+    let refused = w.store.deliverables_read(&human, "deliverables.list", json!({ "query": format!("{longest}ü") })).unwrap_err();
+    assert!(refused.to_string().contains("500 characters at most"), "{refused}");
+    // A page is on no machine and of no outcome.
+    let of_outcome = read(&w, &human, "deliverables.list", json!({ "include_pages": true, "outcome": OutcomeId::from_ulid(ulid::Ulid::new()) }));
+    assert_eq!((of_outcome["deliverables"].clone(), of_outcome["pages"].clone()), (json!([]), json!([])));
+}
+
+#[test]
+fn the_list_gives_a_thread_only_the_pages_it_may_read() {
+    let mut w = World::new();
+    let open = w.project("Open");
+    let other = w.project("Other");
+    let shut = w.project("Vault");
+    let vault: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: shut.clone(), compartment: Some(vault) }));
+    let worker = w.thread(Some(&open), "Worker");
+    let outside = World::agent(&w.thread(None, "Home"));
+    let mine = page_of(&mut w, Some(&open), Some(&worker), "Mine", "markdown");
+    let ours = page_of(&mut w, Some(&open), None, "Ours", "markdown");
+    let theirs = page_of(&mut w, Some(&other), None, "Theirs", "markdown");
+    let sealed = page_of(&mut w, Some(&shut), None, "Sealed", "markdown");
+    let pages = |actor: &Actor, args: Value| {
+        let mut found = ids(&read(&w, actor, "deliverables.list", args), "pages");
+        found.sort();
+        found
+    };
+    let sorted = |mut all: Vec<String>| {
+        all.sort();
+        all
+    };
+    let every = json!({ "include_pages": true });
+    assert_eq!(pages(&w.member(), every.clone()), sorted(vec![mine.clone(), ours.clone(), theirs, sealed.clone()]));
+    assert_eq!(pages(&World::agent(&worker), every.clone()), sorted(vec![mine.clone(), ours]), "its own project's alone");
+    assert_eq!(pages(&World::agent(&worker), json!({ "include_pages": true, "thread": worker })), [mine]);
+    // Outside projects: never past the sealed wall, searched for or not.
+    assert!(!pages(&outside, every).contains(&sealed));
+    assert!(pages(&outside, json!({ "include_pages": true, "query": "sealed" })).is_empty());
+}
+
 // ----------------------------------------------------- notices and asks pin
 
 fn raise(w: &mut World, thread: &ThreadId) -> AskId {
@@ -3428,6 +3598,97 @@ fn register_role(w: &mut World, actor: Actor, project: Option<&ProjectId>, name:
             ..Default::default()
         }),
     )
+}
+
+/// Working assets between the finals take no room on a page and move no
+/// cursor: each page but the last is full, `more` and `next_cursor` say
+/// what is left of what is listed, and nothing is skipped or read twice.
+#[test]
+fn a_paged_list_hides_the_working_assets_between_its_finals() {
+    let mut w = World::new();
+    let p = w.project("Film");
+    let human = w.member();
+    let film = register(&mut w, Some(&p), "Launch film.mp4");
+    let (mut finals, mut assets) = (vec![film.to_string()], Vec::new());
+    for n in 0..9 {
+        // Runs of none to four of them, some at one moment with a final.
+        for stem in 0..n % 5 {
+            assets.push(deliverable_of(&register_role(&mut w, human.clone(), Some(&p), &format!("Stem {n}.{stem}.wav"), Some(DeliverableRole::WorkingAsset), Some(&film), None).unwrap()).0.to_string());
+        }
+        if n % 2 == 0 {
+            w.pass(MINUTE);
+        }
+        finals.push(register(&mut w, Some(&p), &format!("Cut {n}.mp4")).to_string());
+        finals.push(page_of(&mut w, Some(&p), None, &format!("Notes on cut {n}"), "markdown"));
+        w.pass(MINUTE);
+    }
+    // The newest and so the first read are working assets.
+    for stem in 0..3 {
+        assets.push(deliverable_of(&register_role(&mut w, human.clone(), Some(&p), &format!("Last stem {stem}.wav"), Some(DeliverableRole::WorkingAsset), Some(&film), None).unwrap()).0.to_string());
+    }
+    let sorted = |mut all: Vec<String>| {
+        all.sort();
+        all
+    };
+    let every: Vec<String> = finals.iter().chain(&assets).cloned().collect();
+    for scope in [json!({ "project": p }), json!({})] {
+        for (extra, wanted) in [(json!({}), &finals), (json!({ "role": "final_deliverable" }), &finals), (json!({ "include_working_assets": true }), &every)] {
+            let mut args = scope.clone();
+            args["include_pages"] = json!(true);
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let whole = read_through(&w, &human, args.clone(), 500);
+            assert_eq!(sorted(whole.clone()), sorted(wanted.clone()), "{args}");
+            for limit in [1, 2, 3, 5, 18, 19, 20] {
+                assert_eq!(read_through(&w, &human, args.clone(), limit), whole, "{args} by {limit}");
+                let mut asked = args.clone();
+                asked["limit"] = json!(limit);
+                let mut left = whole.len();
+                loop {
+                    let got = read(&w, &human, "deliverables.list", asked.clone());
+                    let held = got["deliverables"].as_array().unwrap().len() + got["pages"].as_array().unwrap().len();
+                    assert_eq!(held, left.min(limit), "{asked}: a full page while there are more");
+                    left -= held;
+                    assert_eq!((got["more"].clone(), got["next_cursor"].is_string()), (json!(left > 0), left > 0), "{asked}");
+                    if left == 0 {
+                        break;
+                    }
+                    asked["cursor"] = got["next_cursor"].clone();
+                }
+            }
+        }
+    }
+}
+
+/// Pages are listed beside final deliverables, whether the role is asked
+/// for or only the default, and never as working assets or under another
+/// deliverable, which no page is.
+#[test]
+fn pages_are_listed_with_finals_and_never_as_working_assets() {
+    let mut w = World::new();
+    let p = w.project("Film");
+    let human = w.member();
+    let film = register(&mut w, Some(&p), "Launch film.mp4");
+    let stem = deliverable_of(&register_role(&mut w, human.clone(), Some(&p), "Whoosh stem.wav", Some(DeliverableRole::WorkingAsset), Some(&film), None).unwrap()).0;
+    let notes = page_of(&mut w, Some(&p), None, "Film notes", "markdown");
+    let look = |extra: Value| {
+        let mut args = json!({ "project": p, "include_pages": true });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let got = read(&w, &human, "deliverables.list", args);
+        assert_eq!((got["more"].clone(), got.get("next_cursor")), (json!(false), None), "{got}");
+        (ids(&got, "deliverables"), ids(&got, "pages"))
+    };
+    let (film, stem) = (film.to_string(), stem.to_string());
+    let both = (vec![film.clone()], vec![notes.clone()]);
+    assert_eq!(look(json!({})), both);
+    assert_eq!(look(json!({ "role": "final_deliverable" })), both, "the default, said");
+    assert_eq!(look(json!({ "role": "working_asset" })), (vec![stem.clone()], vec![]));
+    assert_eq!(look(json!({ "parent_deliverable": film })), (vec![stem.clone()], vec![]));
+    assert_eq!(look(json!({ "parent_deliverable": film, "role": "final_deliverable" })), (vec![], vec![]), "none under it is final");
+    let (mut all, pages) = look(json!({ "include_working_assets": true }));
+    all.sort();
+    let mut wanted = vec![film, stem];
+    wanted.sort();
+    assert_eq!((all, pages), (wanted, vec![notes]));
 }
 
 fn promote(deliverable: &DeliverableId, name: Option<&str>) -> Command {

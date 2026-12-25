@@ -132,6 +132,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // hold wherever they are set; a hub from before them has none, so the
     // app draws and sends them only where this is said.
     redpill("folder_access_policy", "Workspace, machine, and project folder access policy"),
+    // Drawn only where the hub also says `deliverables_paged`
+    // (`client::DELIVERABLES_PAGED_FEATURE`), which every hub that reads the
+    // list so says, on either track.
+    redpill("deliverables_full_list", "Deliverables: agents' Pages in the list, and search, kinds and Load more over all of it"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),

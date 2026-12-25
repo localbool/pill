@@ -154,6 +154,16 @@ export function lineTakesFileBytes(): boolean {
 }
 
 /**
+ * Whether the hub searches the deliverables list, pages it to its end and lists agents' pages in it (its welcome said
+ * `deliverables_paged`). Tracked: a hub updated under an open screen is asked for the rest. One from before passes over
+ * what it does not know and answers its newest again, so nothing of it is asked there. The screen shows it only where the
+ * hub also offers it (`hasFeature("deliverables_full_list")`).
+ */
+export function deliverablesPaged(): boolean {
+  return status()?.features?.includes("deliverables_paged") === true;
+}
+
+/**
  * The kept config, read afresh: `ours` while it names this screen's device; `gone` when nothing is kept (another tab
  * signed out); `other` when it names another device (another tab signed in again); `unreadable` when the page may not
  * touch its storage (private modes, blocked site data).
