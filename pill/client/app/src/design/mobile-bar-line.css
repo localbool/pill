@@ -1,10 +1,6 @@
 /* A phone's section bars (Proposal 8c), and only a phone's: a desktop's and an iPad's names stand on their own line in
    title-line.css, loaded right after this one. */
 
-/* The pane itself, edge to edge either way: Queue's keeps 20px at its start (screens.css), which the phone takes back on
-   the left alone (app.css), so right to left the whole pane, its bar too, stood 20px in. */
-.bd .app.r27.phn>.main.s10h{margin-right:0}
-
 /* A phone: a section pushed from a list (Queue, Roles) has the bar Routines, Views, Agent Activity and Settings have, its
    name in the middle in the bar's voice. A thing opened (a thread, an outcome, a task, an ask) keeps its name at the
    start, where a long one has the room. The bar's own 6px is on its right whichever way the page reads (app.css

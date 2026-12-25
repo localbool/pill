@@ -463,7 +463,8 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
 /* Unified phone side gutter and back-chevron inset across screens.css and board9c.css */
 .bd .app.r27.phn{--phx:16px;--pgx:var(--phx)}
 .bd .app.r27.phn:not(.side){padding:0}
-.bd .app.r27.phn>.main{margin-left:0;padding:0 var(--phx) 16px}
+/* `margin-inline`: a board pane's 20px start margin (screens.css) taken back on the side it is on, either way it reads. */
+.bd .app.r27.phn>.main{margin-inline:0;padding:0 var(--phx) 16px}
 /* With the keyboard up a pane ended by a pinned bar (a flow's actions) keeps no padding of its own under the bar: the
    bar ends its own 10px above the keys, not 16px more. (An ask's answer bar ends the ask on the phone and takes the
    pane's 16px back itself, asks-focus.css `.phn .akv .akb`.) */
@@ -475,7 +476,7 @@ html[data-u-kb] .bd .app.r27.phn>.main:has(.u-phone-foot){padding-bottom:0}
 .bd .app.r27.phn>.main>.pgh>.ib:first-child>svg,.bd .app.r27.phn>.th>.thh>.ib.bk:first-child>svg,.bd .app.r27.phn .srp .pgh>.ib:first-child>svg{width:18px;height:18px}
 /* The thread fills the frame's box, not the window: the frame's notch and dock padding stay inside --app-h, so the
    composer ends at the screen's foot rather than a notch's height below it. */
-.bd .app.r27.phn>.th{display:flex;flex-direction:column;height:100%;min-height:0;margin-left:0;padding:0}
+.bd .app.r27.phn>.th{display:flex;flex-direction:column;height:100%;min-height:0;margin-inline:0;padding:0}
 /* The Desk stands over the composer (its pal's feet 8px on the composer's top edge), and stays over it while both
    slide with the keyboard: a slide makes each a stacking context, where the pal's own z-index would no longer reach. */
 .bd .app.r27>.th>.desk{z-index:1}

@@ -67,7 +67,7 @@ test("sidebar-ux.css: the pane starts on the sidebar's end, s10h pages keep the 
   // The phone's composer foot and pane are app.css's, untouched.
   const app = source("design/app.css");
   assert.match(app, /\.bd \.app\.r27\.phn>\.th>\.cmp\{flex:none;padding:8px var\(--phx\) calc\(12px \+ var\(--u-safe-b\)\);background:var\(--ground\)\}/);
-  assert.match(app, /\.bd \.app\.r27\.phn>\.main\{margin-left:0;padding:0 var\(--phx\) 16px\}/);
+  assert.match(app, /\.bd \.app\.r27\.phn>\.main\{margin-inline:0;padding:0 var\(--phx\) 16px\}/);
 });
 
 /** Every `.tsx` under src, by its path from there. */

@@ -342,7 +342,7 @@ function Readout(props: { load: RoleLoad }): JSX.Element {
   );
 }
 
-/** The meter under it, filled to its limit; with no limit, a hairline track of the same rhythm and no meter at all. */
+/** The meter under it, filled to its limit; with no limit there is no meter and nothing drawn, only its place kept (roles.css). */
 function Bar(props: { load: RoleLoad; label: string }): JSX.Element {
   return (
     <Show when={fill(props.load) !== null} fallback={<span class="rl-tr rl-open" aria-hidden="true" />}>
@@ -359,19 +359,37 @@ function Bar(props: { load: RoleLoad; label: string }): JSX.Element {
  * Where a role's threads run, chosen in place: a place of its own, or what it inherits (the project's, else the
  * workspace's). Inheriting, its row says the word alone (`Project default`), quietly: the strip at the top says where
  * that is. The choice shows at once and holds while the hub takes it; refused, it goes back and says why.
+ *
+ * `data-ptr`: a pointer pressed it last, so its focus is not the keyboard's and roles.css draws none. A `<select>` matches
+ * `:focus-visible` after a click too (Chromium and WebKit), so CSS alone cannot tell. The next key pressed anywhere takes
+ * it off, never the focus leaving: a window left and come back to focuses the select again with no key pressed, and a
+ * swipe begun on it presses it with no focus to leave, then Tab may come to it.
  */
 function RunsAt(props: { role: Row; label: string; where: Where }): JSX.Element {
   const cur = () => str(props.role.target) || null;
   const [shown, setShown] = createSignal<string | null>(cur(), { ownedWrite: true });
   createEffect(cur, (c) => void setShown(c));
   const { why, act } = useAct("Not changed");
+  const [pressed, setPressed] = createSignal(false, { ownedWrite: true });
+  const unpress = () => window.removeEventListener("keydown", onKey, true);
+  const onKey = (e: KeyboardEvent) => {
+    // A shortcut, or a modifier alone, is no move to the keyboard; Tab is with any (Safari's Option Tab).
+    if (e.key !== "Tab" && (e.metaKey || e.ctrlKey || e.altKey || e.key === "Shift")) return;
+    setPressed(false);
+    unpress();
+  };
+  const onPress = () => {
+    setPressed(true);
+    window.addEventListener("keydown", onKey, true);
+  };
+  onCleanup(unpress);
   const change = async (next: string | null) => {
     if (next === shown()) return;
     setShown(next);
     if (!(await act("role.update", whereArgs(str(props.role.id), next)))) setShown(cur());
   };
   return (
-    <span class="rl-at" data-inherit={shown() ? undefined : ""}>
+    <span class="rl-at" data-inherit={shown() ? undefined : ""} data-ptr={pressed() ? "" : undefined} onPointerDown={onPress}>
       <PlaceTargetPicker value={shown()} none={props.where.inherited().word} short={props.where.tight()} label={`Where ${props.label} runs`} targets={props.where.targets()} onChange={(t) => void change(t)} />
       <Show when={why()}>
         <span class="q rl-atn" role="status">

@@ -291,11 +291,12 @@ test("Roles against a real hub: the sidebar row and its starved mark, the old ad
     assert.ok(openRow.h <= openRow.content + 1, `the open row stretched: ${J(openRow)}`);
     cmd(app.hub, "role.update", hiveText ? { role: hive.id, text: hiveText } : { role: hive.id, clear: ["text"] });
 
-    step("no limit reads as no limit: the empty field's words, a hairline and no meter, its count in words");
+    step("no limit reads as no limit: the empty field's words, no meter and no hairline, its count in words");
     cmd(app.hub, "role.update", { role: hive.id, clear: ["at_once"] });
     await app.until(`${card(hiveName)}?.querySelector('.rl-ao input')?.value === '' && !${card(hiveName)}.querySelector('[data-slot=meter]')`);
     assert.equal(await app.run(`${card(hiveName)}.querySelector('.rl-ao input').placeholder`), "No limit");
-    assert.equal(await app.run(`!!${card(hiveName)}.querySelector('.rl-tr.rl-open')`), true, "the hairline of no limit");
+    assert.equal(await app.run(`!!${card(hiveName)}.querySelector('.rl-tr.rl-open')`), true, "the meter's place, kept with nothing in it");
+    assert.equal(await app.run(`getComputedStyle(${card(hiveName)}.querySelector('.rl-tr.rl-open')).backgroundColor`), "rgba(0, 0, 0, 0)", "no hairline under the figures");
     assert.match(await app.run(`${card(hiveName)}.querySelector('.rl-ld > span').textContent.trim()`), /^\d+ active$/);
 
     step("starved: at once 1, one turn running and one waiting for the role's room");
@@ -1250,11 +1251,11 @@ const stackedEdges = (finger) => `(() => {
 
 /** In the page, a row's craft at any shape, either way it reads: the pal's capsule (what it shows until it is drawn, or
  *  with no WebGL) on the name's line, not low in its box (with capsules on, `html[data-capsule]`, no pal drawn); the figures and the strip's counts in their own order right to
- *  left (`0 / 4`, `2 active`, `7 roles`, never flipped); a model known by its id whole; every line of when to use it on its start edge; the stepper
+ *  left (`0 / 4`, `2 active`, `7 roles`, never flipped); a model's name whole; every line of when to use it on its start edge; the stepper
  *  inside its column. Stacked, a row with no words on when to use it leaves no empty row over its controls. From 601 up
  *  the Runs on column holds `Workspace default` whole. In two bands (601 to 979) every row shares one set of edges: the
  *  place's and the figures' on the first row's, the stepper one width to the row's end; who it is runs right up to its
- *  actions; from 829 the pills, the figures and the stepper stand on one line, 20 or more between the pills and the figures;
+ *  actions; from 829 (781 with capsules on, no pal beside them) the pills, the figures and the stepper stand on one line, 20 or more between the pills and the figures;
  *  and nothing hangs under it but the row's own foot. `[]` when all hold. */
 const rowCraft = `(() => {
   const bad = [];
@@ -1304,7 +1305,7 @@ const rowCraft = `(() => {
     if (st.left < col.left - 0.5 || st.right > col.right + 0.5) bad.push(n + ': its stepper ' + px(st.width) + ' wide in a column of ' + px(col.width));
     if (c.scrollWidth > c.clientWidth + 1) bad.push(n + ' scrolls sideways ' + c.scrollWidth + '>' + c.clientWidth);
   }
-  const list = document.querySelector('.rlp>.rlp-sec').getBoundingClientRect().width;
+  const list = document.querySelector('.rlp>.rlp-sec').getBoundingClientRect().width, one = document.documentElement.hasAttribute('data-capsule') ? 781 : 829;
   if (!wide && !stacked) {
     const all = [...document.querySelectorAll('.rlp .rlg>.rlc')], page = getComputedStyle(all[0]).direction === 'rtl';
     // From the row's start edge, and from its end edge, whichever way it reads.
@@ -1321,7 +1322,7 @@ const rowCraft = `(() => {
       if (Math.abs(hole - 12) > 0.5) bad.push(n + ': ' + px(hole) + 'px between who it is and its actions');
       if (Math.abs(mid(q('.rl-ld').getBoundingClientRect()) - mid(st.getBoundingClientRect())) > 1) bad.push(n + ': its figures and its stepper on two lines');
       if (q('.rl-ld').scrollWidth > q('.rl-ld').clientWidth + 1) bad.push(n + ': its figures ' + q('.rl-ld').scrollWidth + ' wide in ' + q('.rl-ld').clientWidth);
-      if (list >= 829) {
+      if (list >= one) {
         for (const [k, e] of [['place', q('.rl-at select')], ['stepper', st]]) if (Math.abs(mid(e.getBoundingClientRect()) - mid(chip.getBoundingClientRect())) > 1) bad.push(n + ': its ' + k + ' off the line of its model');
         const under = c.getBoundingClientRect().bottom - chip.getBoundingClientRect().bottom + parseFloat(getComputedStyle(chip).borderBottomWidth);
         const apart = from(c, q('.rl-ld')) - from(c, q('.rl-at select')) - q('.rl-at select').getBoundingClientRect().width;
@@ -1337,7 +1338,7 @@ const rowCraft = `(() => {
     w.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap';
     for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing']) w.style[k] = getComputedStyle(v)[k];
     document.body.append(w);
-    const need = w.getBoundingClientRect().width + 12 + 32, row = document.querySelector('.rlp .rlg>.rlc'), rtl = getComputedStyle(row).direction === 'rtl', o = row.getBoundingClientRect(), a = row.querySelector('.rl-at').getBoundingClientRect(), k = row.querySelector('.rl-cap').getBoundingClientRect(), beside = wide || list >= 829;
+    const need = w.getBoundingClientRect().width + 12 + 32, row = document.querySelector('.rlp .rlg>.rlc'), rtl = getComputedStyle(row).direction === 'rtl', o = row.getBoundingClientRect(), a = row.querySelector('.rl-at').getBoundingClientRect(), k = row.querySelector('.rl-cap').getBoundingClientRect(), beside = wide || list >= one;
     // What the place may take: from its start to the figures' column (less the gap), or to the row's end with none beside it.
     const has = (beside ? (rtl ? a.right - k.right : k.left - a.left) - parseFloat(getComputedStyle(row).columnGap) : rtl ? a.right - o.left : o.right - a.left);
     w.remove();
@@ -1663,15 +1664,62 @@ const listAt = async (app, w, more = "") => {
   await new Promise((r) => setTimeout(r, 200));
 };
 
+/** In the page: each row's figures said as `used` and `waiting` for a moment (the row's own put back), and what goes
+ *  wrong: a figure broken or cut, over the stepper, or with the meter through it. `lines`: how many lines they took. */
+const figuresAt = (used, waiting) => `(() => {
+  const bad = [], lines = [];
+  for (const c of document.querySelectorAll('.rlp .rlg>.rlc')) {
+    const n = c.querySelector('.rlh>b').textContent, ld = c.querySelector('.rl-ld'), own = [...ld.childNodes];
+    const span = (words, cls) => Object.assign(document.createElement('span'), { textContent: words, className: cls });
+    const said = [span(${J(used)}, ''), span(${J(waiting)}, 'rl-wait')];
+    said[0].dir = 'ltr';
+    ld.replaceChildren(...said);
+    const box = ld.getBoundingClientRect(), st = c.querySelector('.rl-ao.nst').getBoundingClientRect(), bar = c.querySelector('.rl-bar')?.getBoundingClientRect();
+    const rs = said.map((e) => e.getBoundingClientRect());
+    lines.push(new Set(rs.map((r) => Math.round(r.top / 4))).size);
+    rs.forEach((r, i) => {
+      const what = n + ': ' + said[i].textContent;
+      if (r.height > 21) bad.push(what + ' broken over lines');
+      if (r.left < box.left - 0.5 || r.right > box.right + 0.5) bad.push(what + ' past its room');
+      if (r.right > st.left + 0.5 && r.left < st.right - 0.5 && r.bottom > st.top + 0.5 && r.top < st.bottom - 0.5) bad.push(what + ' under the stepper');
+      if (bar && bar.top < r.bottom - 0.5) bad.push(what + ' with the meter through it');
+    });
+    if (rs[0].right > rs[1].left - 7.5 && rs[1].right > rs[0].left - 7.5 && Math.abs(rs[0].top - rs[1].top) < 4) bad.push(n + ': the two figures touch');
+    ld.replaceChildren(...own);
+  }
+  return { bad, lines: [...new Set(lines)] };
+})()`;
+/** In the page: a role with no limit draws nothing under its figures, at any shape; and wide, its stepper stands as far
+ *  under them as a role's with a meter. Both kinds must be there. */
+const noLimit = `(() => {
+  const bad = [], rows = [...document.querySelectorAll('.rlp .rlg>.rlc')], open = rows.filter((c) => c.querySelector('.rl-tr.rl-open'));
+  if (!open.length || open.length === rows.length) return [open.length + ' of ' + rows.length + ' rows with no limit'];
+  for (const c of open) { const e = c.querySelector('.rl-tr.rl-open'), cs = getComputedStyle(e); if (e.getClientRects().length && cs.backgroundColor !== 'rgba(0, 0, 0, 0)') bad.push(c.querySelector('.rlh>b').textContent + ': a line under its figures'); }
+  if (getComputedStyle(document.querySelector('.rlp .rl-hd')).display !== 'none') {
+    const down = [...new Set(rows.map((c) => Math.round((c.querySelector('.rl-ao.nst').getBoundingClientRect().top - c.querySelector('.rl-ld').getBoundingClientRect().top) * 2) / 2))];
+    if (down.length > 1) bad.push('steppers ' + down.join(' and ') + 'px under their figures');
+  }
+  return bad;
+})()`;
+
 for (const on of [true, false]) test(`Roles with capsules ${on ? "on: no pal and no gutter where it stood" : "off: the pal keeps its track"}, at every width, either way it reads`, async (t) => {
   const app = await rolesOn(t, on);
+  // Where capacity comes up beside the pills: the pal's 36 and its 12 are not there with capsules on.
+  const one = on ? 781 : 829;
   try {
+    // One role with no limit (Hive) and one with (Tester), so both are on the page; and the model's name the two
+    // bands are sized by.
+    const own = rows(app.hub, "role").filter((r) => r.scope?.project === app.world.projects[0]);
+    cmd(app.hub, "role.update", { role: own.find((r) => r.project_role === "hive").id, clear: ["at_once"] });
+    cmd(app.hub, "role.update", { role: own.find((r) => r.name === "Tester").id, at_once: 4, model: "claude-opus-5-5", harness: "claude-code", effort: "xhigh" });
+    await app.until(`[...document.querySelectorAll('.rlp .rlm .u-mp-chip')].some((c) => /Opus 5\\.5\\s*Extra high/.test(c.textContent))`, 10_000);
+    await app.until(`(${noLimit}).every((b) => !/ rows with no limit$/.test(b))`, 10_000);
     for (const finger of [false, true]) {
       await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
       await app.send("Emulation.setEmulatedMedia", { features: finger ? [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] : [] });
       await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1032, deviceScaleFactor: 0, mobile: false });
       await app.until(`matchMedia('(pointer: coarse)').matches === ${finger}`, 5_000);
-      for (const w of [600, 601, 667, 828, 829, 900, 979, 980]) {
+      for (const w of [600, 601, 667, one - 1, one, one + 49, 900, 979, 980]) {
         await listAt(app, w);
         // The page draws the pal anew for the list's width (Roles.tsx's PAL, PAL_NARROW), a moment after the row takes its shape.
         if (!on) await app.until(`[...document.querySelectorAll('.rlp .rlc>.rls>:is(.pps,.ab-av)')].every((e) => Math.round(e.getBoundingClientRect().height) === ${w > 600 ? 54 : 44})`, 10_000);
@@ -1689,13 +1737,179 @@ for (const on of [true, false]) test(`Roles with capsules ${on ? "on: no pal and
           assert.equal(!!off.pal, !on, `${at}: the pal ${J(off)}`);
           // Under who it is, but where wide gives it a column of its own; the figures too, till they stand beside it.
           if (w < 980) assert.deepEqual(off.model, [medium ? name : 0], `${at}: the model ${J(off)}`);
-          if (w < 829) assert.deepEqual(off.figures, [medium ? name : 0], `${at}: the figures ${J(off)}`);
-          if (on) assert.deepEqual(off.why, [0], `${at}: why a removal was refused ${J(off)}`);
+          if (w < one) assert.deepEqual(off.figures, [medium ? name : 0], `${at}: the figures ${J(off)}`);
+          // Under the name, wherever it stands: the row's edge stacked, or with no pal.
+          assert.deepEqual(off.why, [w <= 600 ? 0 : name], `${at}: why a removal was refused ${J(off)}`);
           // And the rest of the row holds: one set of edges, who it is up to its actions, nothing cut or sideways.
           assert.deepEqual(await app.run(rowCraft), [], `${at}: its craft`);
+          assert.deepEqual(await app.run(noLimit), [], `${at}: no limit`);
+          // A big role, full and starved, on one line; past any real count, on two at most, each whole.
+          assert.deepEqual(await app.run(figuresAt("100 / 100", "12 waiting")), { bad: [], lines: [1] }, `${at}: three digits`);
+          const most = await app.run(figuresAt("999 / 999", "99 waiting"));
+          assert.deepEqual(most.bad, [], `${at}: the longest figures`);
+          assert.ok(most.lines.every((n) => n <= 2), `${at}: the longest figures ${J(most)}`);
         }
       }
       await app.run(RTL.attr[1]);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+/** In the page: how far the header's two actions stand from the title bar's end edge (`end`) and the list's start edge
+ *  (`start`), whichever way the page reads. `bar`: under the title, in a bar of their own. */
+const headActs = `(() => {
+  const a = document.querySelector('.rlp .rlp-acts'), r = a.getBoundingClientRect(), rtl = getComputedStyle(a).direction === 'rtl';
+  const head = a.closest('.mh'), l = document.querySelector('.rlp>.rlp-sec').getBoundingClientRect(), px = (n) => Math.round(n * 10) / 10;
+  const h = head?.getBoundingClientRect();
+  return { bar: !head, start: px(rtl ? l.right - r.right : r.left - l.left), end: h ? px(rtl ? r.left - h.left : h.right - r.right) : null };
+})()`;
+test("Roles' two actions: at the title's end with room, on the list's start edge under it without, either way it reads", async (t) => {
+  const app = await rolesOn(t, true);
+  try {
+    // Turned by the attribute, and by the page's CSS alone.
+    for (const [w, bar] of [[1000, false], [360, true]]) {
+      await listAt(app, w);
+      await app.until(`!!document.querySelector('.rlp>.rlp-bar') === ${bar}`, 5_000);
+      const ltr = await app.run(headActs);
+      assert.equal(ltr.bar, bar, `a list of ${w}`);
+      if (bar) assert.equal(ltr.start, 0, `a list of ${w}: ${J(ltr)}`);
+      for (const [way, [turn, back]] of Object.entries(RTL)) {
+        await app.run(turn);
+        const rtl = await app.run(headActs);
+        await app.run(back);
+        // The bar's own physical padding (4 at its left) aside.
+        if (bar) assert.equal(rtl.start, 0, `a list of ${w}, right to left by ${way}: ${J(rtl)}`);
+        else assert.ok(rtl.end <= 4 && ltr.end <= 4, `a list of ${w}, right to left by ${way}: ${J({ ltr, rtl })}`);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a phone's panes stand edge to edge either way they read: Roles, Queue, a thread; Roles' actions on its gutter", async (t) => {
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    const project = app.world.projects[0];
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+    await app.until(`!!document.querySelector('.app.r27.phn')`, 10_000);
+    const thread = rows(app.hub, "thread").find((r) => r.project === project && r.state !== "archived").id;
+    const PANE = `[...document.querySelectorAll('.app.r27.phn>:is(.main,.th)')].find((e) => e.getClientRects().length)`;
+    for (const [screen, there] of [[{ kind: "roles" }, ".main.rlp .rlp-acts"], [{ kind: "queue" }, ".main .pgh"], [{ kind: "thread", id: thread }, ".th .thh"]]) {
+      await app.run(`__pill.go(${J({ project: screen.kind === "queue" ? null : project, screen })})`);
+      await app.until(`!!document.querySelector(${J(`.app.r27.phn>${there}`)})`, 20_000);
+      for (const [way, turn, back] of [["left to right", "true", "true"], ...Object.entries(RTL).map(([k, v]) => [`right to left by ${k}`, ...v])]) {
+        await app.run(turn);
+        await new Promise((r) => setTimeout(r, 150));
+        const pane = await app.run(`(() => { const e = ${PANE}, r = e.getBoundingClientRect(), cs = getComputedStyle(e); return { left: r.left, right: innerWidth - r.right, margins: [cs.marginLeft, cs.marginRight] }; })()`);
+        const acts = screen.kind === "roles" ? await app.run(headActs) : null;
+        const sec = screen.kind === "roles" ? await app.run(`(() => { const r = document.querySelector('.rlp>.rlp-sec').getBoundingClientRect(); return [r.left, innerWidth - r.right]; })()`) : null;
+        await app.run(back);
+        assert.deepEqual(pane, { left: 0, right: 0, margins: ["0px", "0px"] }, `${screen.kind}, ${way}`);
+        if (acts) assert.deepEqual([acts.bar, acts.start, sec], [true, 0, [16, 16]], `Roles' actions and list, ${way}`);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("Roles' place pill: a step up under a pointer, two in keyboard focus, none left by a click; a place of its own always firmer", async (t) => {
+  const app = await rolesOn(t, true);
+  try {
+    const project = app.world.projects[0];
+    const card = (name) => `[...document.querySelectorAll('.rlp .rlc')].find((li) => li.querySelector('.rlh > b')?.textContent === ${J(name)})`;
+    const tester = rows(app.hub, "role").find((r) => r.name === "Tester" && r.scope?.project === project);
+    const targets = await app.run(`__pill.the().read('places.targets', { project: ${J(project)} })`);
+    const machine = (targets?.groups ?? []).flatMap((g) => g.targets).find((x) => x.available && x.kind === "node");
+    const other = await app.run(`[...document.querySelectorAll('.rlp .rlh>b')].map((b) => b.textContent).find((n) => n !== 'Tester')`);
+    cmd(app.hub, "role.update", { role: tester.id, target: machine.target });
+    await app.until(`!${card("Tester")}.querySelector('.rl-at').hasAttribute('data-inherit') && ${card(other)}.querySelector('.rl-at').hasAttribute('data-inherit')`, 10_000);
+    const sel = (name) => `${card(name)}.querySelector('.rl-at select')`;
+    /** The pill's fill as how much of the text's colour it is, in hundredths. */
+    const tone = async (name) => {
+      await new Promise((r) => setTimeout(r, 250));
+      const c = await app.run(`getComputedStyle(${sel(name)}).backgroundColor`);
+      const m = c.match(/(?:\/ |rgba\(\d+, \d+, \d+, )([\d.]+)\)$/);
+      assert.ok(m, `a thinned fill: ${c}`);
+      return Math.round(Number(m[1]) * 100);
+    };
+    const mouse = async (type, name, more = {}) => {
+      const at = name ? await app.run(`(() => { const e = ${sel(name)}; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`) : { x: 0, y: 0 };
+      await app.send("Input.dispatchMouseEvent", { type, ...at, ...more });
+    };
+    const key = async (k, code = k, vk = 0) => { for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: k, code, windowsVirtualKeyCode: vk }); };
+    // A person's own click: it opens the select's list, and a second closes it. Nothing here says how it is focused.
+    const click = async (name) => {
+      for (let i = 0; i < 2; i++) {
+        await mouse("mousePressed", name, { button: "left", buttons: 1, clickCount: 1 });
+        await mouse("mouseReleased", name, { button: "left", clickCount: 1 });
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    };
+    const focused = (name) => app.run(`document.activeElement === ${sel(name)} && ${sel(name)}.matches(':focus-visible')`);
+    /** Tab onto it from the control before it. */
+    const tabTo = async (name) => {
+      await app.run(`${card(name)}.querySelector('.rlm .u-mp-chip').focus()`);
+      await key("Tab", "Tab", 9);
+      assert.equal(await focused(name), true, `${name}: tabbed to`);
+    };
+    const got = {};
+    for (const name of ["Tester", other]) {
+      const value = await app.run(`${sel(name)}.value`);
+      await mouse("mouseMoved", null);
+      const rest = await tone(name);
+      await mouse("mouseMoved", name);
+      const hover = await tone(name);
+      await click(name);
+      const over = await tone(name);
+      await mouse("mouseMoved", null);
+      // The browser calls a clicked select's focus visible: were it not to, this would hold with no mark at all.
+      assert.equal(await focused(name), true, `${name}: clicked, and :focus-visible all the same`);
+      const clicked = await tone(name);
+      // The window left and come back to: focused again, with no key pressed.
+      await app.run(`(() => { const s = ${sel(name)}; s.blur(); s.focus(); return true; })()`);
+      assert.equal(await focused(name), true, `${name}: focused again`);
+      const back = await tone(name);
+      // A modifier alone is no move to the keyboard; any other key is.
+      await key("Shift", "ShiftLeft", 16);
+      const shift = await tone(name);
+      await key("F9", "F9", 120);
+      const thenKey = await tone(name);
+      await app.run(`document.activeElement.blur()`);
+      await tabTo(name);
+      const keyed = await tone(name);
+      // A swipe begun on it: pressed, never focused. Tab onto it after that is the keyboard's still.
+      await app.run(`(() => { const s = ${sel(name)}; s.blur(); s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })); s.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerType: 'touch' })); return true; })()`);
+      await tabTo(name);
+      const swiped = await tone(name);
+      await app.run(`document.activeElement.blur()`);
+      assert.equal(await app.run(`${sel(name)}.value`), value, `${name}: its place as it was`);
+      got[name] = { rest, hover, over, clicked, back, shift, thenKey, keyed, swiped };
+    }
+    assert.deepEqual(got, {
+      Tester: { rest: 10, hover: 14, over: 14, clicked: 10, back: 10, shift: 10, thenKey: 18, keyed: 18, swiped: 18 },
+      [other]: { rest: 6, hover: 10, over: 10, clicked: 6, back: 6, shift: 6, thenKey: 14, keyed: 14, swiped: 14 },
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+test("Roles' Edit and More keep one line from 601 up, however wide Edit is: no gap opens over the model", async (t) => {
+  const app = await rolesOn(t, true);
+  try {
+    // Each row: whether More stands beside Edit, and how far the model is under the name.
+    const READ = `[...document.querySelectorAll('.rlp .rlg>.rlc')].map((c) => { const q = (s) => c.querySelector(s).getBoundingClientRect(), mid = (r) => (r.top + r.bottom) / 2; return { beside: Math.abs(mid(q('.rl-edit')) - mid(q('.rla>.ib'))) < 1, gap: Math.round(q('.rlm').top - q('.rlb').bottom) }; })`;
+    for (const w of [601, 780, 781, 979, 980]) {
+      await listAt(app, w);
+      const was = await app.run(READ);
+      assert.ok(was.length >= 3 && was.every((r) => r.beside), `a list of ${w}: ${J(was)}`);
+      // Edit in longer words than its track was sized for.
+      await listAt(app, w, ".rlp .rla>.btn.rl-edit.rl-edit{min-width:88px!important}");
+      assert.deepEqual(await app.run(READ), was, `a list of ${w}, a wider Edit`);
     }
   } finally {
     await app.close();
