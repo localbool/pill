@@ -18,6 +18,33 @@ import type { CardView } from "./cards";
 /** Whether a refusal means the card is not to be drawn here at all (past the wall, or no longer kept), not a hiccup. */
 const refused = (why: string) => why === "Not a card of this thread" || why === "This card is no longer kept";
 
+/** A card's place while it is read, or until the hub's first welcome says whether it draws cards at all: its title and
+ *  what it holds as quiet bars, laid as `InAppCard` lays them while its content comes in, so nothing under it moves then. */
+function Shapes(): JSX.Element {
+  return (
+    <div class="iac-card" aria-busy="true">
+      <div class="iac-card-hd" aria-hidden="true">
+        <i class="iac-card-pt" />
+      </div>
+      <div class="iac-card-ph" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </div>
+    </div>
+  );
+}
+
+/** Where words name a card and no welcome has come yet (`cardsFeatureState`): its place, held as it is while a card is
+ *  read, so nothing jumps as it comes. It reads nothing. */
+export function CardWaiting(props: { id: string }): JSX.Element {
+  return (
+    <div class="tcard" data-card-waiting={props.id}>
+      <Shapes />
+    </div>
+  );
+}
+
 /** `messageable`: whether the thread takes messages (`canMessageThread`); a press goes to it only then, else to the card's own. */
 export function ThreadCard(props: { id: string; thread: string; messageable?: boolean; onLoad?: () => void }): JSX.Element {
   const row = useRow("thread", () => props.thread);
@@ -104,13 +131,7 @@ export function ThreadCard(props: { id: string; thread: string; messageable?: bo
           )}
         </Match>
         <Match when={true}>
-          <div class="iac-card" aria-busy="true">
-            <div class="iac-card-ph" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </div>
-          </div>
+          <Shapes />
         </Match>
       </Switch>
     </div>

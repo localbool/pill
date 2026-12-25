@@ -52,7 +52,7 @@ pub(crate) trait Offers {
     fn names(&self) -> &HashSet<String>;
     /// How a caller is listed them.
     fn surface_for(&self, caller: &AssistantCaller) -> ToolSurface;
-    /// Whether the hub has cards on (`crate::cards::enabled`), so its
+    /// Whether the hub has cards on (`WayIn::cards_enabled`), so its
     /// threads are told of them: off unless it says so.
     fn cards_enabled(&self) -> bool {
         false
@@ -120,10 +120,10 @@ impl<T: Offers> Offers for Arc<T> {
 /// digest), not for every turn.
 pub(crate) fn offered_by(tools: &Tools, thread: &ThreadId) -> Arc<Offered> {
     static KEPT: Mutex<Option<(String, Arc<Offered>)>> = Mutex::new(None);
-    let vault_password = tools.vault_password();
+    let (cards_enabled, vault_password) = (tools.way().cards_enabled(), tools.vault_password());
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((digest, offered)) = kept.as_ref() {
-        if digest == tools.digest() && offered.surfaces == tools.surfaces() && offered.vault_password == vault_password {
+        if digest == tools.digest() && offered.surfaces == tools.surfaces() && offered.cards_enabled == cards_enabled && offered.vault_password == vault_password {
             return offered.clone();
         }
     }
@@ -132,7 +132,7 @@ pub(crate) fn offered_by(tools: &Tools, thread: &ThreadId) -> Arc<Offered> {
         HubFrame::Tools(order) => order.tools.into_iter().map(|tool| tool.name).collect(),
         _ => HashSet::new(),
     };
-    let offered = Arc::new(Offered { names, surfaces: tools.surfaces(), cards_enabled: crate::cards::enabled(), vault_password });
+    let offered = Arc::new(Offered { names, surfaces: tools.surfaces(), cards_enabled, vault_password });
     *kept = Some((tools.digest().to_owned(), offered.clone()));
     offered
 }
@@ -1163,7 +1163,7 @@ pub const REPLY_FORMATS_RULE: &str = "Show, don't describe; keep replies brief: 
 
 /// What every thread of the owner's that makes cards is told (PC-4, the
 /// owner's directive to promote native cards to every agent), on a hub with
-/// cards on (`crate::cards::enabled`): structured results go as a native
+/// cards on (`WayIn::cards_enabled`): structured results go as a native
 /// card embedded in the reply, kept in Pill unless a public link is asked
 /// for or allowed. One sentence naming `card_create`, so a thread that may
 /// not make one (a reader) is told none of it. A contact's conversation is
@@ -2227,7 +2227,7 @@ fn owner_asks_text(channel: &str) -> String {
 /// ceiling was raised.
 ///
 /// PC-4 (itm_01MA9G4RQ1W34W8ENRKA03M27V): native cards are told only on a
-/// hub with cards on (`crate::cards::enabled`), which pays for them over
+/// hub with cards on (`WayIn::cards_enabled`), which pays for them over
 /// these ceilings ([`cards_room`]). Every other hub's prompts are what they
 /// were, so no ceiling moves.
 ///
@@ -2301,7 +2301,7 @@ pub(crate) const SANDBOX_REACH_ROOM: usize = SANDBOX_REACH_CHARS + 2;
 pub(crate) const SANDBOX_GIT_ROOM: usize = SANDBOX_GIT_FETCH_RULE.len() + 1 + SANDBOX_GIT_PUSH_RULE.len() + 2;
 
 /// What a seat's thread may pay over its [`BUDGETS`] ceiling on a hub with
-/// cards on (`crate::cards::enabled`; PC-4, the owner's directive
+/// cards on (`WayIn::cards_enabled`; PC-4, the owner's directive
 /// `ask_01MAD4C949X1N0S9TCS7KFC2QH` to promote native cards to every
 /// agent): [`CARDS_RULE`] and the blank line before it, for every seat of
 /// the owner's that makes cards, and for a thread answering on a line its

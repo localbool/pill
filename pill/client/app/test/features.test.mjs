@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FEATURES_RS, hubTable } from "./product-features.mjs";
+import { FEATURES_RS, hubTable, saidAt } from "./product-features.mjs";
 import { loadMany } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, the pull request card, the composer's superpowers, a machine's disk cleanup and the rebuilt setup guide are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the pull request card, the composer's superpowers, a machine's disk cleanup and the rebuilt setup guide are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -42,6 +42,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "macos_native_permissions", stage: "Stable" },
     { id: "folder_access_policy", stage: "Redpill" },
     { id: "deliverables_full_list", stage: "Redpill" },
+    { id: "pill_link_cards", stage: "Redpill" },
     { id: "vault_lease", stage: "Redpill" },
     { id: "disk_retention_ui", stage: "Redpill" },
     { id: "git_forges_pr_card", stage: "Redpill" },
@@ -51,6 +52,9 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "composer_superpowers", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Redpill" },
   ]);
+  // What a hub of each track says of cards, and how the app reads it.
+  assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
+  assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable")] }, "pill_link_cards"), false, "a Stable hub");
   for (const id of ["terminal", "web_deploy_release", "answered_ask_parts"]) assert.ok(table.some((f) => f.id === id), id);
 });
 

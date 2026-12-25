@@ -349,6 +349,15 @@ fn the_approval_ask_offers_its_choices_and_states_the_share() {
     let over = |by| approval_ask(&caller, &Terms { target: "crd_x", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: by, replaces_yours: true, og: CardOgMode::Rich, already_public: false }, None, 0)["context"].as_str().unwrap().to_owned();
     assert!(over(None).contains("off, the one you set is taken off") && over(Some(store::PasswordBy::Agent)).contains("on, in place of the one you set"));
     assert_eq!(raise.parts[0].id.as_deref(), Some(APPROVAL_PART));
+    // A link that is out already: said, and what each no leaves of it.
+    let live = approval_ask(&caller, &Terms { target: "crd_x", already_public: true, ..terms }, None, 0);
+    assert_eq!(live["title"], "Change the public link of \"Q3 report\"?");
+    assert!(live["context"].as_str().unwrap().contains("already public") && !live["context"].as_str().unwrap().contains("as a public pill.link"), "{live}");
+    let says = |ask: &Value, id: &str| ask["parts"][0]["options"].as_array().unwrap().iter().find(|o| o["id"] == id).unwrap()["consequence"].as_str().unwrap().to_owned();
+    assert!(says(&live, DECLINE).contains("stays public") && says(&live, DECLINE).contains("takes the link down") && says(&live, IN_APP_ONLY).contains("taken down"), "{live}");
+    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false };
+    let new = approval_ask(&caller, &terms, None, 0);
+    assert_eq!((says(&new, DECLINE).as_str(), new["title"].as_str()), ("Nothing is made.", Some("Share \"Q3 report\" as a public link?")));
     // A Home work thread (no project, not the owner's Assistant) is never
     // offered blanket approval.
     let home = Caller { owners_assistant: false, ..caller };
@@ -801,18 +810,6 @@ async fn an_action_past_the_rate_is_refused_before_it_is_checked() {
     clock.set(NOW + 61_000);
     assert_eq!(cards.serve(post(&c.token, "/action", "application/json", br#"{"action":"vote","choice":"yes"}"#)).await.status, 202);
     let _ = std::fs::remove_dir_all(dir);
-}
-
-/// The dark-merge gate: cards are on for a hub only where its
-/// `PILL_FEATURES` names them (or everything), the last word winning.
-#[test]
-fn cards_are_off_unless_the_hubs_features_name_them() {
-    for on in ["pill_link_cards", "feat:pill_link_cards", "all", "*", " Pill_Link_Cards ", "inbox_history,pill_link_cards", "none,pill_link_cards", "pill_link_cards,redpill"] {
-        assert!(enabled_by(Some(on)), "{on:?}");
-    }
-    for off in [None, Some(""), Some(","), Some("redpill"), Some("stable"), Some("none"), Some("inbox_history"), Some("pill_link"), Some("all,-pill_link_cards"), Some("pill_link_cards,none"), Some("pill_link_cards,stable")] {
-        assert!(!enabled_by(off), "{off:?}");
-    }
 }
 
 /// A made or changed card's answer says how to place it only with cards on:

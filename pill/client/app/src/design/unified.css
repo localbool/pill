@@ -1582,7 +1582,7 @@ html[data-u-at="phone"] input.u-input:not(.mono, .np-name, .lnnum > .u-input)::p
   width: 16px;
   height: 16px;
 }
-.u-reveal > .u-reveal-b[aria-pressed="true"] {
+.u-reveal > .u-reveal-b[data-on] {
   color: var(--u-text);
 }
 @media (hover: hover) {

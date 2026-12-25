@@ -15,6 +15,9 @@ const source = (p) => readFileSync(resolve(here, "../src", p), "utf8");
 const ID = "crd_01JDPC3B000000000000000001";
 const ID2 = "crd_01JDPC3B000000000000000002";
 
+/** One stand-in for the sync module, under both names it is imported by (`features.ts` reads the line too). */
+const sameSync = (code) => ({ "../sync": code, "./sync": code });
+
 test("a reply is cut where it names a card, in its place between the words; never inside code, never half-arrived", async () => {
   const { split, cardsIn, namesCard } = await load("md/split");
   const reply = `ENBD is up.\n\n[[pill:card:${ID}]]\n\nAnd the weight trend:\n  [[pill:card:${ID2}]]  \nDown 1.2%.`;
@@ -46,7 +49,7 @@ test("a reply is cut where it names a card, in its place between the words; neve
 });
 
 test("a thread's card is read with its thread: only one that thread may show, said why in a line when not", async () => {
-  const D = await load("chat/cardsData", { "../sync": "const read = () => { throw new Error('no hub'); }; const lineDown = (e) => /offline/i.test(String(e?.message ?? e)); const status = () => null;" });
+  const D = await load("chat/cardsData", sameSync("const read = () => { throw new Error('no hub'); }; const lineDown = (e) => /offline/i.test(String(e?.message ?? e)); const status = () => null;"));
   const view = (id, more = {}) => ({ id, url: null, version: 2, project: "prj_01JDPC3B000000000000000001", thread: "thr_01JDPC3B000000000000000001", kind: "structured", subkind: "stat", title: "Weight", visibility: "in_app_only", og_mode: "rich", password: false, status: "active", created_at: 1, updated_at: 1, expires_at: null, revoked_at: null, ...more });
   D.standInCards({ cards: [{ card: view(ID), content: { kind: "structured", template: "stat", title: "Weight", data: {} } }, { card: view(ID2), content: null }], shownIn: { [ID2]: ["thr_01JDPC3B000000000000000009"] } });
   const got = await D.readCardIn(ID, "thr_01JDPC3B000000000000000001");
@@ -90,13 +93,16 @@ test("a thread's card is read with its thread: only one that thread may show, sa
 test("wired: a reply and the member's message draw a card as the In-app chat does, read again once the turn settles", () => {
   const reply = source("md/Reply.tsx");
   assert.match(reply, /\|\| namesCard\(text\)/, "a reply naming a card is cut");
-  assert.match(reply, /<Match when=\{p\(\)\.kind === "card" && cardsOnHub\(\)\}>\s*<ThreadCard id=\{\(p\(\) as Extract<Piece, \{ kind: "card" \}>\)\.id\} thread=\{props\.thread\} messageable=\{props\.messageable !== false\} \/>/);
+  assert.match(reply, /<Match when=\{p\(\)\.kind === "card" && cardsFeatureState\(\) === "on"\}>\s*<ThreadCard id=\{\(p\(\) as Extract<Piece, \{ kind: "card" \}>\)\.id\} thread=\{props\.thread\} messageable=\{props\.messageable !== false\} \/>/);
+  // No welcome yet: the card's place, held between the two, which reads nothing.
+  assert.match(reply, /<Match when=\{p\(\)\.kind === "card" && cardsFeatureState\(\) === "unknown"\}>\s*<CardWaiting id=/);
   // Cards off on the hub: the token stays the words it was written as (after the card's Match, so a later welcome draws
   // the card in the same slot); `special` never asks the hub, so the reply is cut the same either way.
   assert.match(reply, /<\/Match>\s*\{\/\*[^*]*\*\/\}\s*<Match when=\{p\(\)\.kind === "card"\}>\s*<Words text=\{\(p\(\) as Extract<Piece, \{ kind: "card" \}>\)\.raw\}/);
   assert.equal((reply.match(/<ThreadCard /g) ?? []).length, 1);
   const sent = source("attach/Sent.tsx");
-  assert.match(sent, /const cards = createMemo\(\(\) => !!props\.cards && !!props\.thread && namesCard\(props\.text\) && cardsOnHub\(\)\);/, "the member's own message too, in a thread, with cards on");
+  assert.match(sent, /const cards = createMemo\(\(\) => !!props\.cards && !!props\.thread && namesCard\(props\.text\) && cardsFeatureState\(\) !== "off"\);/, "the member's own message too, in a thread, unless cards are off");
+  assert.match(sent, /<Show when=\{cardsFeatureState\(\) === "on"\} fallback=\{<CardWaiting id=\{c\(\)\.id\} \/>\}>\s*<ThreadCard /);
   assert.match(sent, /b\.t === "text" && cards\(\) && namesCard\(b\.s\)/);
   assert.equal((sent.match(/<ThreadCard /g) ?? []).length, 1);
   // R1 Minor-2: only a message that may carry blocks: never an outside sender's (a channel's, a contact's) words.
@@ -105,6 +111,7 @@ test("wired: a reply and the member's message draw a card as the In-app chat doe
   assert.equal((thread.match(/cards=\{/g) ?? []).length, 2, "the member's words alone (and Paragraphs passing it on)");
   assert.match(sent, /<ThreadCard id=\{c\(\)\.id\} thread=\{props\.thread!\} messageable=\{props\.messageable !== false\} \/>/);
   const card = source("chat/ThreadCard.tsx");
+  assert.doesNotMatch(/export function CardWaiting[\s\S]*?\n\}/.exec(card)[0], /readCardIn|useRow|createEffect/, "a place held reads nothing");
   assert.match(card, /readCardIn\(id, thread, \{ project: p \?\? "" \}\)/, "read once its row (its project) is here");
   assert.match(card, /r\.state === "running" \? "running"/, "never a read on each streamed word");
   // R1 P2-1: read again only when a turn ends (running, then not), never as the row first arrives nor on an idle bump.

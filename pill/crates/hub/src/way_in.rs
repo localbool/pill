@@ -422,6 +422,16 @@ impl WayIn {
         self.advertised_features.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(id))
     }
 
+    /// Whether this hub has `pill.link` cards on ([`crate::cards::FEATURE`],
+    /// as its welcome tells the app). Everything of the hub's that hangs on
+    /// it asks here: the card tools its agents are offered, what their
+    /// prompts and other tools say of cards, whether a contact's
+    /// conversation makes any, whether a send on a line takes them, and
+    /// whether the relay is given them to serve.
+    pub(crate) fn cards_enabled(&self) -> bool {
+        self.offers_feature(crate::cards::FEATURE)
+    }
+
     /// Views' typed data: the hub's own tests hold synthetic providers here.
     pub fn view_contracts(&self) -> &Arc<crate::view_contracts::ViewContracts> {
         &self.view_contracts
@@ -5641,7 +5651,7 @@ impl WayIn {
             // cards on; with them off a card is refused there, as a file it
             // is not (`deliver_with_files`). The In-app chat draws them by
             // their ids.
-            let on_a_line = !in_app && crate::cards::card_among(&files).is_some() && self.cards_on();
+            let on_a_line = !in_app && crate::cards::card_among(&files).is_some() && self.cards_enabled();
             let (cards, files) = if on_a_line { crate::cards::channel::split_cards(&files) } else { (Vec::new(), files) };
             let sent = if in_app {
                 built_on_heap(|| self.deliver_in_app(id, actor, channel, messages, &files, &mut previews)).await
@@ -6950,7 +6960,8 @@ impl WayIn {
         // chat alone: on any other line it goes as its public link, in the
         // words. With them on, none comes here (`send_beside`).
         if let Some(card) = crate::cards::card_among(files) {
-            return Err(none(format!("{card} is a card: {channel} shows no cards yet, so send its pill.link (`card_update` with `visibility: public_link` gives one) in the words")));
+            let how = if self.cards_enabled() { "send its pill.link (`card_update` with `visibility: public_link` gives one) in the words" } else { "say what it shows in the words" };
+            return Err(none(format!("{card} is a card: {channel} shows no cards yet, so {how}")));
         }
         let Some(host) = self.channels.get() else { return Err(none("this hub runs no channels".into())) };
         let Some(stores) = self.stores.get() else { return Err(none("this hub keeps no files".into())) };

@@ -32,6 +32,9 @@ const VIEW = {
   expires_at: 1_000 + 6 * 86_400_000 + 5,
 };
 
+/** One stand-in for the sync module, under both names it is imported by (`features.ts` reads the line too). */
+const sameSync = (code) => ({ "../sync": code, "./sync": code });
+
 test("a card's view is read as the hub says it, never more: an id that is no card's is nothing", async () => {
   const { readView } = await load("chat/cards");
   const v = readView(VIEW);
@@ -318,7 +321,7 @@ test("wired: the chat draws a card message; Project settings and the Assistant's
 });
 
 test("the ledger's counts are the hub's, whatever its list's limit cut; an older hub's list is counted as it came (R1 P2-3)", async () => {
-  const { readListed } = await load("chat/cardsData", { "../sync": "const read = () => { throw new Error('no hub'); }; const lineDown = () => false; const status = () => null;" });
+  const { readListed } = await load("chat/cardsData", sameSync("const read = () => { throw new Error('no hub'); }; const lineDown = () => false; const status = () => null;"));
   const live = { ...VIEW, id: "crd_01JD0000000000000000000002", expires_at: Date.now() + 86_400_000 };
   const out = readListed({ cards: [live], counts: { open: 1, ended: 205 }, relay: true });
   assert.deepEqual([out.cards.length, out.counts, out.relay], [1, { open: 1, ended: 205 }, true]);
@@ -339,17 +342,23 @@ const CARDS = "feat:pill_link_cards";
 async function onLine(features) {
   const line = (globalThis.__cardsLine = { status: features && { features }, reads: [] });
   const sync = "const read = async (name, args) => { globalThis.__cardsLine.reads.push(name); return globalThis.__cardsLine.answer?.(name, args) ?? {}; }; const lineDown = () => false; const status = () => globalThis.__cardsLine.status;";
-  return { D: await load("chat/cardsData", { "../sync": sync }), line };
+  return { D: await load("chat/cardsData", sameSync(sync)), line };
 }
 
 test("cards are on only where the hub's welcome names them: never before it, nor on a hub that names other features alone", async () => {
-  const { D } = await onLine(null);
-  assert.equal(D.PILL_LINK_CARDS_FEATURE, CARDS);
-  for (const s of [null, undefined, {}, { features: undefined }, { features: [] }, { features: ["binary_bytes", "binary_files", "catch_up_parts", "notifications_v1"] }, { features: ["pill_link_cards", "feat:pill_link_cards_v2", "feat:inbox_history"] }]) {
-    assert.equal(D.hasPillLinkCardsFeatureIn(s), false, JSON.stringify(s));
+  const { D, line } = await onLine(null);
+  const at = (status) => ((line.status = status), [D.cardsFeatureState(), D.cardsOnHub()]);
+  // No welcome yet (a cold start, or offline from the kept copy): not known, which is neither on nor off.
+  for (const s of [null, undefined, {}, { features: undefined }]) assert.deepEqual(at(s), ["unknown", false], JSON.stringify(s));
+  for (const s of [{ features: [] }, { features: ["binary_bytes", "binary_files", "catch_up_parts", "notifications_v1"] }, { features: ["pill_link_cards", "feat:pill_link_cards_v2", "feat:inbox_history"] }]) {
+    assert.deepEqual(at(s), ["off", false], JSON.stringify(s));
   }
-  assert.equal(D.hasPillLinkCardsFeatureIn({ features: [CARDS] }), true);
-  assert.equal(D.hasPillLinkCardsFeatureIn({ features: ["binary_bytes", CARDS] }), true);
+  for (const s of [{ features: [CARDS] }, { features: ["binary_bytes", CARDS] }]) assert.deepEqual(at(s), ["on", true], JSON.stringify(s));
+  // A stand-in is on before any welcome.
+  D.standInCards({ cards: [] });
+  assert.deepEqual(at(null), ["on", true]);
+  D.standInCards(null);
+  assert.deepEqual(line.reads, [], "asked nothing to know it");
 });
 
 test("a hub with cards off is never sent a cards read: not to ask whether it has them, nor by any helper", async () => {
@@ -419,7 +428,8 @@ test("with cards off, a card's message in the chat is its title in words: no emp
 
 test("wired: every screen of cards stands behind the hub's welcome, and only cardsData sends a cards read", () => {
   const data = source("chat/cardsData.ts");
-  assert.match(data, /return standIn \? true : hasPillLinkCardsFeatureIn\(status\(\)\);/);
+  assert.match(data, /if \(standIn \|\| hasFeatureIn\(s, "pill_link_cards"\)\) return "on";/, "the app's one reading of a welcome (`features.ts`)");
+  assert.doesNotMatch(data, /feat:pill_link_cards|PILL_LINK_CARDS_FEATURE/, "no second copy of its name");
   assert.doesNotMatch(data, /limit: 1 \}|is not one of the reads/, "no read to find out whether the hub has cards");
   assert.equal((data.match(/if \(cardsOff\(\)\) return refused\(\);/g) ?? []).length, 8, "each helper that reads, a share's terms and its approval among them");
   assert.match(source("settings/ProjectParts.tsx"), /<Show when=\{cardsOnHub\(\)\}>\s*<Part id="pj-sh" title="Sharing">/);

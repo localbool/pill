@@ -1600,9 +1600,14 @@ impl Hub {
             // Its card requests are answered by the hub's cards, opened
             // here; only on the hub itself, with its relay key.
             if runs_here && places.relay_identity().is_some() {
-                match way.cards() {
-                    Ok(cards) => relaying.set_cards(cards),
-                    Err(why) => eprintln!("pill-hub: no pill.link cards: {why}"),
+                // With cards off (back on Stable, say) none is served: no
+                // list or tool is left to take a link down by, so those
+                // that are out answer nobody until cards are on again.
+                if way.cards_enabled() {
+                    match way.cards() {
+                        Ok(cards) => relaying.set_cards(cards),
+                        Err(why) => eprintln!("pill-hub: no pill.link cards: {why}"),
+                    }
                 }
                 // Its download links too (`files.download_link`), held in
                 // memory alone.

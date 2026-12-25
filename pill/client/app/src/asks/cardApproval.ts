@@ -38,6 +38,8 @@ export interface ShareTerms {
   /** The password the member set is taken off, or the agent's put in its place. */
   replacesYours: boolean;
   hidden: boolean;
+  /** The link is out and live already: the ask changes it, and a no leaves it out. */
+  alreadyPublic: boolean;
 }
 
 /** A card's kind as its approval says it (a template's or a preview's name, or `interactive_html`), in the app's words. */
@@ -58,6 +60,7 @@ export function readTerms(raw: unknown): ShareTerms | null {
     by: t.password === "member" || t.password === "agent" ? t.password : null,
     replacesYours: t.replaces_yours === true,
     hidden: t.preview_hidden === true,
+    alreadyPublic: t.already_public === true,
   };
 }
 
@@ -76,6 +79,7 @@ function passwordWord(t: ShareTerms, password: string): string {
  */
 export function termRows(t: ShareTerms, password: string, titled = false): Array<{ label: string; value: string }> {
   return [
+    ...(t.alreadyPublic ? [{ label: "Status", value: "Already public" }] : []),
     ...(titled ? [] : [{ label: "Card", value: t.title }]),
     { label: "Type", value: t.kind },
     { label: "Expires", value: t.days === null ? "Never" : t.days === 1 ? "In 1 day" : `In ${t.days} days` },
@@ -87,10 +91,35 @@ export function termRows(t: ShareTerms, password: string, titled = false): Array
 /** The same rows while the terms are read, their values blank: nothing under them moves as they come. */
 export const waitingRows = (titled = false): Array<{ label: string; value: string }> => (titled ? [] : ["Card"]).concat("Type", "Expires", "Password", "Link preview").map((label) => ({ label, value: "\u00a0" }));
 
-/** What the ask's answer reads as once given, in a few words. */
-export function shareDone(choice: ShareChoice, password: boolean): string {
-  if (choice === "decline") return "Declined";
-  if (choice === "in_app_only") return "Kept in-app only";
+/** The share's question over its terms, as the hub's own title says it. */
+export const shareHeading = (t: ShareTerms): string => (t.alreadyPublic ? `Change the public link of "${t.title}"?` : `Share "${t.title}" as a public link?`);
+
+/** What *Always* covers, as its button names it: the ask's project, or the Assistant. */
+export const alwaysLabel = (project: boolean): string => (project ? "Always in project" : "Always in Assistant");
+
+/**
+ * What an answer does where its button cannot say it: *Always* reaches past this card, and on a link that is out already
+ * *Decline* leaves it out while *Keep in-app* has the agent take it down. Each by its button's words, which name the
+ * reach of *Always*: never said twice. The hub takes the link down as the agent takes the answer up, not at the press
+ * (itm_01MAHR5J4E5RNY3PMC26AX3VFD): the words say who does it, and never that it is done.
+ */
+export function answerNotes(t: ShareTerms | null, always: boolean, project: boolean): Array<{ choice: ShareChoice; label: string; value: string }> {
+  return [
+    ...(always ? [{ choice: "always" as const, label: alwaysLabel(project), value: "Approves future public cards" }] : []),
+    ...(t?.alreadyPublic
+      ? [
+          { choice: "in_app_only" as const, label: "Keep in-app", value: "Agent takes the link down" },
+          { choice: "decline" as const, label: "Decline", value: "Link stays public" },
+        ]
+      : []),
+  ];
+}
+
+/** What the ask's answer reads as once given, in a few words. A live link comes down as the agent takes the answer up,
+ *  not as it is given: said as on its way. */
+export function shareDone(choice: ShareChoice, password: boolean, alreadyPublic = false): string {
+  if (choice === "decline") return alreadyPublic ? "Declined \u00b7 link still public" : "Declined";
+  if (choice === "in_app_only") return alreadyPublic ? "Kept in-app \u00b7 link coming down" : "Kept in-app only";
   if (choice === "always") return password ? "Always allowed · this card has your password" : "Always allowed";
   return password ? "Allowed once · with your password" : "Allowed once";
 }

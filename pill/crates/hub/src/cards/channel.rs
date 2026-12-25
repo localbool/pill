@@ -379,7 +379,7 @@ async fn push_live_now(way: &WayIn, id: &CardId) -> Result<Option<std::time::Dur
     }
     let Some(host) = way.channels.get().cloned() else { return Ok(None) };
     let mut again: Option<std::time::Duration> = None;
-    let base = way.card_base(&cards).await.filter(|_| cards.is_on());
+    let base = way.card_base(&cards).await.filter(|_| way.cards_enabled());
     let address = way.card_address(&cards).await.ok_or("this hub has no address at pill.link")?;
     let now = cards.now();
     let Some(shown) = shown_now(&card, base.as_deref(), &address, now) else { return Ok(None) };

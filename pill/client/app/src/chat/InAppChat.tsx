@@ -218,7 +218,8 @@ export function InAppChat(): JSX.Element {
   let scroller: HTMLDivElement | undefined;
   let stuck = true;
   const toFoot = (smooth = false): void => void requestAnimationFrame(() => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: smooth ? glide() : "auto" }));
-  /** A picture came in: kept at the foot if the transcript was there (its height arrives after the bubble). */
+  /** A picture, a card or a share's terms came in: kept at the foot if the transcript was there (its height arrives after
+   *  the bubble). */
   const settled = () => {
     if (stuck) toFoot();
   };
@@ -816,7 +817,7 @@ export function InAppChat(): JSX.Element {
                     <Match when={l().kind === "share" && (l() as Extract<ChatLine, { kind: "share" }>).share}>
                       {(x) => (
                         <Show when={waiting().get(x().id)} fallback={<p class="iac-stamp">{x().word}</p>}>
-                          {(ask) => <ChatApproval ask={ask()} onAnswer={(word) => answeredAs({ ...x(), word: "" }, word)} />}
+                          {(ask) => <ChatApproval ask={ask()} onLoad={settled} onAnswer={(word) => answeredAs({ ...x(), word: "" }, word)} />}
                         </Show>
                       )}
                     </Match>

@@ -15,8 +15,8 @@ import type { Attached, ResolvedRef, SentFile, SentNodeFile } from "./format";
 import { blocksOf, piecesOf } from "./userText";
 import type { Block, Piece } from "./userText";
 import { cardsIn, namesCard } from "../md/split";
-import { ThreadCard } from "../chat/ThreadCard";
-import { cardsOnHub } from "../chat/cardsData";
+import { CardWaiting, ThreadCard } from "../chat/ThreadCard";
+import { cardsFeatureState } from "../chat/cardsData";
 import { ChipLead, EntityChip, FileChip } from "./EntityChip";
 import { VaultChip } from "./VaultChip";
 import { entityOf, openEntity, remoteOf, resolveIds, rowLeft } from "./entities";
@@ -355,8 +355,9 @@ function SentPiece(props: { p: Piece; mentions?: Row[]; thread?: string; message
 export function SentText(props: { text: string; mentions?: Row[]; thread?: string; messageable?: boolean; allowTokens?: boolean; cards?: boolean; tag: (m: Row) => JSX.Element }): JSX.Element {
   // In a thread or a discussion, a card the message names (`[[pill:card:crd_…]]`, outside code) is drawn in its place
   // between the words, as an agent's reply draws one (PC-3b); never inside a paragraph. On a hub with cards off, its
-  // words stay whole (a memo of its own: the line's status moves often, and the blocks are drawn anew when cut anew).
-  const cards = createMemo(() => !!props.cards && !!props.thread && namesCard(props.text) && cardsOnHub());
+  // words stay whole; before its first welcome the card's place is held (a memo of its own: the line's status moves often,
+  // and the blocks are drawn anew when cut anew, never as the card comes into the place held for it).
+  const cards = createMemo(() => !!props.cards && !!props.thread && namesCard(props.text) && cardsFeatureState() !== "off");
   const blocks = createMemo((): Drawn[] =>
     blocksOf(props.text).flatMap((b): Drawn[] =>
       b.t === "text" && cards() && namesCard(b.s)
@@ -371,7 +372,12 @@ export function SentText(props: { text: string; mentions?: Row[]; thread?: strin
       {(b) => (
         <Switch>
           <Match when={b.t === "code" && (b as Extract<Block, { t: "code" }>)}>{(c) => <Words class="utc" text={fenced(c().lang, c().s)} />}</Match>
-          <Match when={b.t === "card" && !!props.thread && (b as Extract<Drawn, { t: "card" }>)}>{(c) => <ThreadCard id={c().id} thread={props.thread!} messageable={props.messageable !== false} />}</Match>
+          <Match when={b.t === "card" && !!props.thread && (b as Extract<Drawn, { t: "card" }>)}>{(c) => (
+              <Show when={cardsFeatureState() === "on"} fallback={<CardWaiting id={c().id} />}>
+                <ThreadCard id={c().id} thread={props.thread!} messageable={props.messageable !== false} />
+              </Show>
+            )}
+          </Match>
           <Match when={b.t === "text" && (b as Extract<Block, { t: "text" }>)}>
             {(t) => (
               <p class="utx">

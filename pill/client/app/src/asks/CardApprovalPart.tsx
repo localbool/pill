@@ -5,7 +5,7 @@
 // The password lives in this component alone while it is typed: never held (`held.ts`), never kept on the device, never
 // in an `ask.answer`. With one, Allow goes by `cards.approve`; without, every button is a plain answer.
 
-import { Show, createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { approveShare, shareTerms } from "../chat/cardsData";
@@ -16,7 +16,7 @@ import { str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import type { BeforeSend } from "./AskCard";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
-import { TERMS_AGAIN, guarded, maybeYet, noTerms, offersAlways, shareDone, termRows, waitingRows } from "./cardApproval";
+import { TERMS_AGAIN, alwaysLabel, answerNotes, guarded, maybeYet, noTerms, offersAlways, shareDone, shareHeading, termRows, waitingRows } from "./cardApproval";
 import type { ShareChoice, ShareTerms } from "./cardApproval";
 import { expectRev } from "./expect";
 import { refusedAsRewritten } from "./held";
@@ -39,6 +39,8 @@ export function CardApprovalPart(props: {
   onAnswer?: (word: string) => void;
   /** Whether the link's terms are said here, from the hub, or on their way: the ask's own words for them can be left out. */
   onTerms?: (told: boolean) => void;
+  /** The link's terms were read, or not: its height may have changed (a link already public has more to say). */
+  onLoad?: () => void;
 }): JSX.Element {
   const askId = () => str(props.ask.id);
   const pid = () => str(props.part.id);
@@ -104,6 +106,9 @@ export function CardApprovalPart(props: {
       props.onTerms?.(told);
     },
   );
+  createEffect(state, (now) => {
+    if (now !== "loading") props.onLoad?.();
+  });
   const trouble = () => passwordTrouble(password());
   /** Whether a yes can go now: the terms read (or none to read), and no password too short. */
   const canAllow = () => busy() === "" && (state() === "ready" || state() === "none") && !trouble();
@@ -118,7 +123,7 @@ export function CardApprovalPart(props: {
     if (yes && !canAllow()) return;
     const given = yes && state() === "ready" ? password() : "";
     const told = props.onAnswer;
-    told?.(shareDone(choice, !!given));
+    told?.(shareDone(choice, !!given, terms()?.alreadyPublic));
     setBusy(choice);
     setWhy("");
     let refused = "";
@@ -139,10 +144,14 @@ export function CardApprovalPart(props: {
     told?.("");
     if (gone) toast(refused);
   };
+  const inProject = () => !!str(props.ask.project);
+  /** What an answer does past its button's words. None for an ask that is only shaped as a share's: its own words say. */
+  const notes = () => (state() === "none" ? [] : answerNotes(terms(), offersAlways(props.part), inProject()));
   const Act = (p: { choice: ShareChoice; pri?: boolean; children: JSX.Element }) => (
     <Btn
       kind={p.pri ? "pri" : undefined}
       aria-busy={busy() === p.choice ? "true" : undefined}
+      aria-describedby={notes().some((n) => n.choice === p.choice) ? `${id}-${p.choice}` : undefined}
       disabled={p.choice === "allow_once" || p.choice === "always" ? !canAllow() : busy() !== ""}
       onClick={(e) => void act(p.choice, e)}
     >
@@ -150,11 +159,12 @@ export function CardApprovalPart(props: {
     </Btn>
   );
 
-  // The hub's own title over it; until it is read, the question, never the ask's title, which its asker can rewrite.
+  // The hub's own title over it; until it is read, a question true of a new link and of one out already, never the ask's
+  // title, which its asker can rewrite.
   const heading = () => {
     const t = terms();
-    if (t?.title) return `Share "${t.title}" as a public link?`;
-    return state() === "loading" || state() === "failed" ? "Share this card publicly?" : str(props.ask.title);
+    if (t?.title) return shareHeading(t);
+    return state() === "loading" || state() === "failed" ? "Approve a public link?" : str(props.ask.title);
   };
   const rows = () => {
     const t = terms();
@@ -206,12 +216,24 @@ export function CardApprovalPart(props: {
           </span>
         </p>
       </Show>
+      <Show when={notes().length}>
+        <dl class="capr-does" aria-label="What each answer does">
+          <For each={notes()} keyed={(n) => n.choice}>
+            {(n) => (
+              <div>
+                <dt>{n().label}</dt>
+                <dd id={`${id}-${n().choice}`}>{n().value}</dd>
+              </div>
+            )}
+          </For>
+        </dl>
+      </Show>
       <div class="nip-acts" data-n={offersAlways(props.part) ? 4 : 3}>
         <Act choice="allow_once" pri>
           Allow once
         </Act>
         <Show when={offersAlways(props.part)}>
-          <Act choice="always">{str(props.ask.project) ? "Always in project" : "Always in Assistant"}</Act>
+          <Act choice="always">{alwaysLabel(inProject())}</Act>
         </Show>
         <Act choice="in_app_only">Keep in-app</Act>
         <Act choice="decline">Decline</Act>

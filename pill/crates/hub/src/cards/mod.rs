@@ -96,6 +96,17 @@ pub const UPDATE: &str = "card_update";
 pub const REVOKE: &str = "card_revoke";
 pub const LIST: &str = "card_list";
 pub const TOOLS: [&str; 4] = [CREATE, UPDATE, REVOKE, LIST];
+/// The tool that turns a scope's blanket approval on or off: a command of the
+/// record's (`card.set_public_links`), the owner's Assistant's and Home's.
+pub const SET_PUBLIC_LINKS: &str = "card_set_public_links";
+/// The tool that sets how cards reach a contact on a line: a command of the
+/// record's (`contact_channel.cards_set`), which the member's app sends
+/// whether or not agents are offered it.
+pub const SET_FOR_CONTACT: &str = "contact_channel_cards_set";
+/// The product feature cards are (`pill_proto::features`): what the app
+/// draws them by, and what the agents' tools for them stand behind
+/// ([`WayIn::cards_enabled`]).
+pub const FEATURE: &str = "pill_link_cards";
 
 /// The id of the approval ask's one part.
 pub const APPROVAL_PART: &str = "share";
@@ -110,6 +121,13 @@ const ACTIONS_WAITING_MOST: usize = 256;
 
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name)
+}
+
+/// Whether an agent's tool is about cards at all: one of [`TOOLS`],
+/// [`SET_PUBLIC_LINKS`] or [`SET_FOR_CONTACT`]. A hub with cards off offers
+/// none of them.
+pub fn is_agent_tool(name: &str) -> bool {
+    is_tool(name) || name == SET_PUBLIC_LINKS || name == SET_FOR_CONTACT
 }
 
 /// The tools' inputs, said small: every field the proto types take
@@ -221,39 +239,6 @@ const ACTIONS_TAIL_ROOM: usize = 240;
 /// The most bytes one card's files may take together.
 pub const CARD_FILES_MOST: u64 = 128 << 20;
 
-/// Whether this hub has `pill_link_cards` on. Only then are agents told of
-/// cards (their prompts, their tools' words, and how to place one in
-/// [`made_answer`]), does a contact's conversation make any, and does a
-/// send on a line take them: with it off, all of that is as before PC-4. Off
-/// unless its `PILL_FEATURES` names it, read once: a hub's features are what
-/// it started with.
-// Swap for #53572's resolved features (`pill_link_cards`) once it lands.
-pub(crate) fn enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| enabled_by(std::env::var("PILL_FEATURES").ok().as_deref()))
-}
-
-/// [`enabled`], from what `PILL_FEATURES` says: names between commas, in
-/// order, the last word on it winning. `pill_link_cards` (or
-/// `feat:pill_link_cards`), `all` and `*` turn it on; `-pill_link_cards`,
-/// `none` and `stable` off (it is hidden, so in no channel's own set).
-fn enabled_by(features: Option<&str>) -> bool {
-    features.unwrap_or_default().split(',').map(|name| name.trim().to_ascii_lowercase()).fold(false, |on, name| match name.as_str() {
-        "all" | "*" | "pill_link_cards" | "feat:pill_link_cards" => true,
-        "none" | "stable" | "-pill_link_cards" | "-feat:pill_link_cards" => false,
-        _ => on,
-    })
-}
-
-/// Turns a running hub's cards on or off, for a test: its process's
-/// environment, which [`enabled`] reads once, is every other test's too.
-/// What its tool list and prompts say stays as it started.
-#[doc(hidden)]
-pub fn turn(way: &WayIn, on: bool) -> Result<(), String> {
-    way.cards()?.on.store(on, std::sync::atomic::Ordering::Relaxed);
-    Ok(())
-}
-
 /// The hub's cards.
 pub struct Cards {
     store: Arc<Store>,
@@ -285,8 +270,6 @@ pub struct Cards {
     /// One live run a card at a time, so a newer version never goes
     /// before an older one lands.
     live_locks: Mutex<HashMap<CardId, Arc<tokio::sync::Mutex<()>>>>,
-    /// Whether this hub has cards on ([`enabled`]).
-    on: std::sync::atomic::AtomicBool,
 }
 
 impl Cards {
@@ -313,7 +296,6 @@ impl Cards {
             live_pending: Mutex::default(),
             live_again: Mutex::default(),
             live_locks: Mutex::default(),
-            on: false.into(),
         })
     }
 
@@ -327,16 +309,6 @@ impl Cards {
     /// (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN`), where no cards origin is set.
     pub fn with_cards_on_relay(mut self, on: bool) -> Cards {
         self.cards_on_relay = on;
-        self
-    }
-
-    /// Whether this hub has cards on ([`enabled`]); as opened, off.
-    pub fn is_on(&self) -> bool {
-        self.on.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn turned(self, on: bool) -> Cards {
-        self.on.store(on, std::sync::atomic::Ordering::Relaxed);
         self
     }
 
@@ -657,7 +629,7 @@ impl WayIn {
         let origin = std::env::var("PILL_LINK_CARDS_ORIGIN").ok().filter(|o| !o.trim().is_empty());
         let on_relay = cards_on_relay_of(std::env::var("PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN").ok().as_deref());
         let blobs_most = blobs_most_of(std::env::var("PILL_CARDS_BLOBS_MIB").ok().as_deref());
-        let cards = Arc::new(Cards::open(&self.data.join("cards"), Some(&*seed), Some(hub_id), self.clock.clone())?.with_cards_origin(origin).with_cards_on_relay(on_relay).with_blobs_most(blobs_most).turned(enabled()));
+        let cards = Arc::new(Cards::open(&self.data.join("cards"), Some(&*seed), Some(hub_id), self.clock.clone())?.with_cards_origin(origin).with_cards_on_relay(on_relay).with_blobs_most(blobs_most));
         let kept = self.cards.get_or_init(|| cards).clone();
         if let (Some(actions), Some(me), Ok(runtime)) = (kept.take_actions(), self.me.get().cloned(), tokio::runtime::Handle::try_current()) {
             runtime.spawn(deliver_actions(actions, move |thread, text| {
@@ -681,11 +653,6 @@ impl WayIn {
             return None;
         }
         self.cards().map_err(|why| eprintln!("pill-hub: cards: not opened: {why}")).ok()
-    }
-
-    /// Whether this hub has cards on ([`enabled`]).
-    pub(crate) fn cards_on(&self) -> bool {
-        self.cards().is_ok_and(|cards| cards.is_on())
     }
 
     /// The base of a public card's link, `{origin}/c/{hub_id}`: only while
@@ -896,7 +863,7 @@ async fn caller_of(way: &WayIn, thread: &ThreadId) -> Result<Caller, String> {
     let (row, project, owners, open, ws, owner, person) = found;
     let row = row.ok_or("this thread is not in the record")?;
     let contact = is_contacts(&row);
-    makes_cards(contact, open, way.cards_on())?;
+    makes_cards(contact, open, way.cards_enabled())?;
     let owners_assistant = row.project.is_none() && owners && !contact;
     let blanket = if contact {
         // Their own permission, never the scope's (and none without tools).
@@ -922,7 +889,7 @@ fn is_contacts(row: &Thread) -> bool {
 /// Whether a thread makes cards at all: never one sealed in (`open`:
 /// [`pill_record`]'s `assistant_caller_open`), a contact's conversation
 /// included, whose wall a card would cross. A contact's conversation that
-/// is not sealed does (PC-4) on a hub with cards `on` ([`enabled`]), and on
+/// is not sealed does (PC-4) on a hub with cards `on` ([`WayIn::cards_enabled`]), and on
 /// no other: held to its own cards ([`reaches`]) and its
 /// own files, and to its contact's own permission for a public link
 /// ([`contact_cards`]: on by default, none without tools, never a
@@ -1466,8 +1433,10 @@ enum Gate {
     /// Go ahead on this answered approval ask (spent with the write).
     /// `always`: the member also turned blanket approval on; `in_app`:
     /// he chose to keep the card in Pill; `password_hash`: of the password
-    /// the member set for the link while approving; `at`: when he answered.
-    Approved { ask: AskId, always: bool, in_app: bool, password_hash: Option<String>, at: Millis },
+    /// the member set for the link while approving; `at`: when he answered;
+    /// `over`: his other asks for the same share still waiting, withdrawn as
+    /// this one decided it.
+    Approved { ask: AskId, always: bool, in_app: bool, password_hash: Option<String>, at: Millis, over: Vec<AskId> },
     /// Asked: the answer is awaited.
     Asked(AskId),
 }
@@ -1511,17 +1480,25 @@ fn approval_ask(caller: &Caller, terms: &Terms<'_>, expires: Option<Millis>, now
         None => "never expires".to_owned(),
     };
     let scope = if caller.project.is_some() { "in this project" } else { "from your Assistant" };
+    let out = terms.already_public;
     let option = |id: &str, label: &str, consequence: &str| ChoiceOption { id: id.into(), label: label.into(), consequence: consequence.into(), blocks: Vec::new() };
-    let mut options = vec![option(ALLOW_ONCE, "Allow once", "This card gets a public pill.link anyone with the link can open.")];
+    let mut options = vec![option(ALLOW_ONCE, "Allow once", if out { "The card's public link changes as asked." } else { "This card gets a public pill.link anyone with the link can open." })];
     if caller.may_always() {
         options.push(option(ALWAYS, &format!("Always allow public pill.link shares {scope}"), "Turns on blanket approval: its agents share public links without asking."));
     }
-    options.push(option(IN_APP_ONLY, "Keep in-app only", "The card shows in Pill alone, with no link."));
-    options.push(option(DECLINE, "Decline", if terms.already_public { "Nothing changes: its link stays public as it is." } else { "Nothing is made." }));
+    options.push(option(IN_APP_ONLY, "Keep in-app only", if out { "Its public link is taken down: the card shows in Pill alone." } else { "The card shows in Pill alone, with no link." }));
+    options.push(option(DECLINE, "Decline", if out { "Nothing changes: its link stays public as it is. Undoing a change already made takes the link down." } else { "Nothing is made." }));
     let always = if caller.may_always() { format!("; Always to stop being asked {scope}") } else { String::new() };
-    let what = if terms.target == "new" { "share" } else { "change the public link of" };
+    // A card kept in Pill, put out: a share, whatever card it is.
+    let what = if out { "change the public link of" } else { "share" };
+    let (title, question, now_is, no) = if out {
+        ("Change the public link of", "Change this card's public link?", " It is already public.", "Keep in-app only to take its link down; Decline to leave its link public as it is. Once a change is made, undoing it takes the link down.")
+    } else {
+        ("Share", "Share this card publicly?", "", "Keep in-app only to show it in Pill alone.")
+    };
+    let as_link = if out { "" } else { " as a public pill.link" };
     let context = format!(
-        "An agent wants to {what} \"{}\" ({}) as a public pill.link. Link: {expiry} \u{b7} password: {} \u{b7} preview: {}. Anyone with the link can open it, and it is not end-to-end encrypted. Allow once to go ahead with this card alone{always}; Keep in-app only to show it in Pill alone.",
+        "An agent wants to {what} \"{}\" ({}){as_link}.{now_is} Link: {expiry} \u{b7} password: {} \u{b7} preview: {}. Anyone with the link can open it, and it is not end-to-end encrypted. Allow once to go ahead with this card alone{always}; {no}",
         terms.title,
         terms.kind,
         match (terms.password_by.is_some(), terms.replaces_yours) {
@@ -1533,9 +1510,9 @@ fn approval_ask(caller: &Caller, terms: &Terms<'_>, expires: Option<Millis>, now
         if terms.og == CardOgMode::Minimal || terms.password_by.is_some() { "hidden" } else { "shown" },
     );
     json!({
-        "title": format!("Share \"{}\" as a public link?", terms.title.chars().take(120).collect::<String>()),
+        "title": format!("{title} \"{}\"{}?", terms.title.chars().take(120).collect::<String>(), if out { "" } else { " as a public link" }),
         "to": caller.owner,
-        "parts": [{ "id": APPROVAL_PART, "kind": "choice", "question": "Share this card publicly?", "options": options, "recommended": ALLOW_ONCE }],
+        "parts": [{ "id": APPROVAL_PART, "kind": "choice", "question": question, "options": options, "recommended": ALLOW_ONCE }],
         "context": context,
     })
 }
@@ -1558,6 +1535,11 @@ fn answered(row: &Ask, ask: &AskId) -> Result<(Answered, pill_proto::MemberId), 
     share_answer(row, ask)
 }
 
+/// What an agent is told of a *Decline*: on a share, and on a change to a
+/// link that is out, which the no leaves as it was.
+const DECLINED: &str = "the member declined: nothing was made or changed";
+const DECLINED_LIVE: &str = "the member declined this change: nothing was changed, and the card's public link stays public as it was";
+
 /// [`answered`], of the share's own part alone: an ask given another part
 /// stays open after it, and the share is answered all the same.
 fn share_answer(row: &Ask, ask: &AskId) -> Result<(Answered, pill_proto::MemberId), String> {
@@ -1575,7 +1557,7 @@ fn share_answer(row: &Ask, ask: &AskId) -> Result<(Answered, pill_proto::MemberI
         ALLOW_ONCE => Answered::AllowOnce,
         ALWAYS => Answered::Always,
         IN_APP_ONLY => Answered::InAppOnly,
-        _ => return Err("the member declined: nothing was made or changed, and a public link already out stays as it was".into()),
+        _ => return Err(DECLINED.into()),
     };
     Ok((how, by))
 }
@@ -1612,6 +1594,9 @@ enum Honour {
     /// It holds a password no answer it has now goes with: forgotten, and
     /// the member asked again.
     AskAgain,
+    /// Not named, and not answered yet: waited for, unless another approval
+    /// of the same share decides.
+    Waits(String),
     /// It says nothing here: as if it were not.
     Pass,
 }
@@ -1619,8 +1604,9 @@ enum Honour {
 /// Reads an approval, held under `Cards::approving`. `named`: the call
 /// named it; else it was found for the password it holds. `at_once`: the
 /// link would open without it, which a password of the member's, or an
-/// answer already given, never lets pass over.
-async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Approval, named: bool, at_once: bool) -> Result<Honour, String> {
+/// answer already given, never lets pass over. `out`: the card's link is
+/// public now.
+async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Approval, named: bool, at_once: bool, out: bool) -> Result<Honour, String> {
     let ask = &kept.ask;
     let id = ask.clone();
     let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|err| err.to_string())?.ok_or_else(|| format!("{ask} names no ask"))?;
@@ -1641,11 +1627,12 @@ async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Appro
         if row.state == AskState::Withdrawn {
             return Err(format!("{ask} was withdrawn: call without `approval` to ask again"));
         }
-        return Err(format!("{ask} is not answered yet: wait for the member's answer"));
+        let why = format!("{ask} is not answered yet: wait for the member's answer");
+        return if named { Err(why) } else { Ok(Honour::Waits(why)) };
     }
     let how = match answered(&row, ask) {
         Ok((how, _)) if named || how != Answered::InAppOnly => how,
-        Err(why) if named => return Err(why),
+        Err(why) if named => return Err(if out && why == DECLINED { DECLINED_LIVE.into() } else { why }),
         // A no, or kept in Pill, on an approval the call did not name.
         _ => {
             forget().await?;
@@ -1664,7 +1651,7 @@ async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Appro
         }
         _ => None,
     };
-    Ok(Honour::Gate(Gate::Approved { ask: ask.clone(), always: how == Answered::Always && caller.may_always(), in_app, password_hash, at: answered_at(&row) }))
+    Ok(Honour::Gate(Gate::Approved { ask: ask.clone(), always: how == Answered::Always && caller.may_always(), in_app, password_hash, at: answered_at(&row), over: Vec::new() }))
 }
 
 /// The asks for this very share that still wait as its link opens without
@@ -1673,6 +1660,8 @@ async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Appro
 /// `Cards::approving`, so none is being given a password meanwhile; a plain
 /// answer that came first is refused here, and the call made again with it.
 /// Answers what to spend with the card.
+///
+/// [`withdraw_others`] does so for an approval that decided the share.
 async fn withdraw_waiting(way: &WayIn, cards: &Cards, caller: &Caller, digest: &str) -> Result<Vec<AskId>, String> {
     let (thread, terms) = (caller.thread.clone(), digest.to_owned());
     let mut over = Vec::new();
@@ -1694,6 +1683,33 @@ async fn withdraw_waiting(way: &WayIn, cards: &Cards, caller: &Caller, digest: &
         }
     }
     Ok(over)
+}
+
+/// The decided share's `gate`, with every other ask of this thread for the
+/// same share that still waits withdrawn: an older yes decided it, and the
+/// member is asked about it no more. One with a password kept from an answer
+/// taken back waits too. Best effort: one just answered, or not withdrawn,
+/// is left, for the share is decided whatever comes of it.
+async fn withdraw_others(way: &WayIn, cards: &Cards, caller: &Caller, digest: &str, gate: Gate) -> Result<Gate, String> {
+    let Gate::Approved { ask, always, in_app, password_hash, at, .. } = gate else { return Ok(gate) };
+    let (thread, terms, but) = (caller.thread.clone(), digest.to_owned(), ask.clone());
+    let mut over = Vec::new();
+    for other in cards.blocking(move |store| store.others_waiting(&thread, &terms, &but)).await?? {
+        let id = other.clone();
+        let Some(row) = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|err| err.to_string())? else { continue };
+        let given = row.parts.iter().any(|p| p.id == APPROVAL_PART && p.answer.is_some());
+        if row.state == AskState::Open && !given {
+            let withdraw = json!({ "ask": other, "note": "Another ask for this same share was answered." });
+            if let Err(why) = way.send(Actor::Thread { thread: caller.thread.clone() }, None, "ask.withdraw", withdraw, Vec::new()).await {
+                eprintln!("pill-hub: cards: {other}, for a share {ask} decided, was not withdrawn: {why}");
+                continue;
+            }
+        } else if row.state != AskState::Withdrawn {
+            continue;
+        }
+        over.push(other);
+    }
+    Ok(Gate::Approved { ask, always, in_app, password_hash, at, over })
 }
 
 /// Holds a public link (or a change that loosens one) to the gate. An
@@ -1738,21 +1754,28 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
             if kept.terms != digest {
                 return Err(format!("{ask} approved other terms (title, kind, expiry, password or preview changed): call without `approval` to ask again"));
             }
-            match honour(way, cards, caller, &kept, true, at_once).await? {
-                Honour::Gate(gate) => return Ok(gate),
+            match honour(way, cards, caller, &kept, true, at_once, terms.already_public).await? {
+                Honour::Gate(gate) => return Box::pin(withdraw_others(way, cards, caller, &digest, gate)).await,
                 Honour::AskAgain => at_once = false,
+                Honour::Waits(why) => return Err(why),
                 Honour::Pass => {}
             }
         }
-        // One the call did not name, whichever it named: a password of the
-        // member's on it is never passed over.
+        // Those the call did not name, whichever it named: a password of the
+        // member's on one is never passed over. Newest first, each until one
+        // decides: one withdrawn or declined since never hides an older yes.
         let (thread, same) = (caller.thread.clone(), digest.clone());
-        if let Some(kept) = cards.blocking(move |store| store.guarded_approval(&thread, &same)).await?? {
-            match honour(way, cards, caller, &kept, false, at_once).await? {
-                Honour::Gate(gate) => return Ok(gate),
+        let mut waits = None;
+        for kept in cards.blocking(move |store| store.guarded_approvals(&thread, &same)).await?? {
+            match honour(way, cards, caller, &kept, false, at_once, terms.already_public).await? {
+                Honour::Gate(gate) => return Box::pin(withdraw_others(way, cards, caller, &digest, gate)).await,
                 Honour::AskAgain => at_once = false,
+                Honour::Waits(why) => waits = waits.or(Some(why)),
                 Honour::Pass => {}
             }
+        }
+        if let Some(why) = waits {
+            return Err(why);
         }
         if at_once {
             return Ok(Gate::Open { over: withdraw_waiting(way, cards, caller, &digest).await?, yes_at });
@@ -1768,6 +1791,7 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
         password: terms.password_by,
         replaces_yours: terms.replaces_yours,
         preview_hidden: terms.og == CardOgMode::Minimal || terms.password_by.is_some(),
+        already_public: terms.already_public,
     };
     let about = CardId::parse(terms.target).ok();
     cards.blocking(move |store| store.record_approval(&id, &thread, &digest, &asked, about.as_ref(), now)).await??;
@@ -1985,18 +2009,36 @@ async fn already_kept(way: &WayIn, cards: &Cards, caller: &Caller, card: &Card, 
 }
 
 /// What the id of the command that turns blanket approval on for an
-/// *Always* starts with, its ask after it: it tells that ask's own doing
-/// from the member's in Settings ([`always_back`]).
+/// *Always* starts with, and of the one that turns it off once none stands
+/// ([`always_back`]), the ask after it: they tell the hub's own doing from
+/// the member's in Settings.
 const ALWAYS_COMMAND: &str = "card-always:";
+const ALWAYS_BACK_COMMAND: &str = "card-always-back:";
 
-/// The last change of a scope's blanket approval: a project's, or with none
-/// the Assistant's.
-fn last_set(store: &SqliteStore, project: Option<&ProjectId>) -> Result<Option<Event>, StoreError> {
+/// The changes of a scope's blanket approval, oldest first: a project's, or
+/// with none the Assistant's. Never let go of (`HISTORY_KEPT`).
+fn sets_of(store: &SqliteStore, project: Option<&ProjectId>) -> Result<Vec<Event>, StoreError> {
     let row = match project {
         Some(project) => RowRef::new(RowKind::Project, project.as_str()),
         None => RowRef::new(RowKind::Workspace, WORKSPACE_KEY),
     };
-    Ok(store.events_of_kinds(&row, &[EventKind::CardPublicLinksSet])?.pop())
+    store.events_of_kinds(&row, &[EventKind::CardPublicLinksSet])
+}
+
+/// When, in the record's history, the member last set the scope himself.
+fn last_own_set(sets: &[Event]) -> Option<u64> {
+    let ours = |set: &Event| matches!(&set.cause, Cause::Command { id } if id.starts_with(ALWAYS_COMMAND) || id.starts_with(ALWAYS_BACK_COMMAND));
+    sets.iter().rev().find(|set| !ours(set)).map(|set| set.seq)
+}
+
+/// Who answered an ask *Always*, where that is his answer still and given
+/// since he last set the scope himself (`own`: [`last_own_set`]).
+fn stands(store: &SqliteStore, ask: &AskId, own: Option<u64>) -> Result<Option<pill_proto::MemberId>, StoreError> {
+    let Some(row) = store.find::<Ask>(ask.as_str())? else { return Ok(None) };
+    let Ok((Answered::Always, by)) = share_answer(&row, ask) else { return Ok(None) };
+    let given = store.events_of_kinds(&RowRef::new(RowKind::Ask, ask.as_str()), &[EventKind::AskPartAnswered])?;
+    let given = given.into_iter().rev().find(|event| event.detail["part"] == json!(APPROVAL_PART)).map(|event| event.seq);
+    Ok((own <= given).then_some(by))
 }
 
 /// Turns the scope's blanket approval on, as the member who answered: while
@@ -2006,12 +2048,8 @@ async fn keep_always(way: &WayIn, project: Option<&ProjectId>, ask: &AskId) {
     let by = way
         .record
         .read(move |store| {
-            let Some(row) = store.find::<Ask>(id.as_str())? else { return Ok(None) };
-            let Ok((Answered::Always, by)) = answered(&row, &id) else { return Ok(None) };
-            let given = store.events_of_kinds(&RowRef::new(RowKind::Ask, id.as_str()), &[EventKind::AskPartAnswered])?;
-            let given = given.into_iter().rev().find(|event| event.detail["part"] == json!(APPROVAL_PART)).map(|event| event.seq);
-            let set = last_set(store, scope.as_ref())?.map(|event| event.seq);
-            Ok((set <= given).then_some(by))
+            let sets = sets_of(store, scope.as_ref())?;
+            stands(store, &id, last_own_set(&sets))
         })
         .await;
     let by = match by {
@@ -2028,27 +2066,47 @@ async fn keep_always(way: &WayIn, project: Option<&ProjectId>, ask: &AskId) {
 }
 
 /// Turns a scope's blanket approval off again where an *Always* turned it
-/// on that is the member's answer no more: taken back, or changed. One he
-/// set himself since stays as he set it.
+/// on that is the member's answer no more (taken back, or changed), and no
+/// other he gave there and used stands. One he set himself since stays as
+/// he set it.
 async fn always_back(way: &WayIn, project: Option<&ProjectId>) {
+    // Its card's approval was spent before it turned anything on.
+    let used = match way.cards_kept() {
+        Some(cards) => {
+            let scope = project.cloned();
+            match cards.blocking(move |store| store.spent_in(scope.as_ref())).await.and_then(|used| used) {
+                Ok(used) => used,
+                Err(why) => return eprintln!("pill-hub: cards: the approvals a blanket approval stands on were not read: {why}"),
+            }
+        }
+        None => return,
+    };
     let scope = project.cloned();
     let over = way
         .record
         .read(move |store| {
-            let Some(set) = last_set(store, scope.as_ref())?.filter(|set| set.detail["allow"] == json!(true)) else { return Ok(None) };
+            let mut sets = sets_of(store, scope.as_ref())?;
+            let own = last_own_set(&sets);
+            let Some(set) = sets.pop().filter(|set| set.detail["allow"] == json!(true)) else { return Ok(None) };
             let Cause::Command { id } = &set.cause else { return Ok(None) };
             let Some(ask) = id.strip_prefix(ALWAYS_COMMAND).and_then(|ask| AskId::parse(ask).ok()) else { return Ok(None) };
-            let Some(row) = store.find::<Ask>(ask.as_str())? else { return Ok(None) };
-            let stands = matches!(share_answer(&row, &ask), Ok((Answered::Always, _)));
-            Ok((!stands).then_some(set.actor))
+            if store.find::<Ask>(ask.as_str())?.is_none() {
+                return Ok(None);
+            }
+            for one in [&ask].into_iter().chain(&used) {
+                if stands(store, one, own)?.is_some() {
+                    return Ok(None);
+                }
+            }
+            Ok(Some((set.actor, ask)))
         })
         .await;
-    let by = match over {
-        Ok(Some(by)) => by,
+    let (by, ask) = match over {
+        Ok(Some(over)) => over,
         Ok(None) => return,
         Err(why) => return eprintln!("pill-hub: cards: whether a blanket approval was taken back was not read: {why}"),
     };
-    if let Err(why) = way.send(by, None, "card.set_public_links", json!({ "project": project, "allow": false }), Vec::new()).await {
+    if let Err(why) = way.send(by, Some(format!("{ALWAYS_BACK_COMMAND}{ask}")), "card.set_public_links", json!({ "project": project, "allow": false }), Vec::new()).await {
         eprintln!("pill-hub: cards: a blanket approval taken back was not turned off: {why}");
     }
 }
@@ -2086,6 +2144,10 @@ const TAKEN_BACK_NOTE: &str = "The member took that yes back as the card was mad
 /// Said beside a card whose link opened while an ask for it still waited.
 const WITHDRAWN_NOTE: &str = "The ask still waiting for this same share was withdrawn: its link is out without it. Ask anything else it asked again.";
 
+/// Said beside a card whose share an older ask's answer decided, with a
+/// newer one for the same share still waiting.
+const DECIDED_NOTE: &str = "The other ask still waiting for this same share was withdrawn: the member had answered this one.";
+
 /// How an agent places a card it made, by its id: in a reply (drawn in the
 /// thread) or in a message on a channel.
 fn show_hint(id: &CardId) -> String {
@@ -2094,7 +2156,7 @@ fn show_hint(id: &CardId) -> String {
 
 /// What a tool answers about a card: its view, the reference screens and
 /// sends name it by, and its bubble's words; and, only with cards on
-/// (`cards_enabled`, [`enabled`]), how to place it (`show`): with them off
+/// (`cards_enabled`, [`WayIn::cards_enabled`]), how to place it (`show`): with them off
 /// nothing draws one, so the token would stay in the words as it is.
 fn made_answer(card: &Card, base: Option<&str>, now: Millis, drawn: Option<&Drawn>, note: Option<&str>, cards_enabled: bool) -> String {
     let view = card.view(now, base);
@@ -2194,10 +2256,12 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
                 note = (!withdrawn.is_empty()).then_some(WITHDRAWN_NOTE);
                 over = withdrawn;
             }
-            Gate::Approved { ask, always: on, in_app, password_hash, at } => {
+            Gate::Approved { ask, always: on, in_app, password_hash, at, over: withdrawn } => {
                 yes_at = Some(at);
                 approval = Some(ask);
                 always = on;
+                note = (!withdrawn.is_empty()).then_some(DECIDED_NOTE);
+                over = withdrawn;
                 if password_hash.is_some() {
                     members_password = password_hash;
                     note = Some(MEMBERS_PASSWORD_NOTE);
@@ -2265,7 +2329,7 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
     if let (true, Some(ask)) = (always, &approval) {
         Box::pin(keep_always(way, caller.project.as_ref(), ask)).await;
     }
-    Ok(made_answer(&kept, base, now, Some(&drawn), note, cards.is_on()))
+    Ok(made_answer(&kept, base, now, Some(&drawn), note, way.cards_enabled()))
 }
 
 /// Whether an update loosens a public card: its password taken off, its
@@ -2453,10 +2517,12 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
                     note = (!withdrawn.is_empty()).then_some(WITHDRAWN_NOTE);
                     over = withdrawn;
                 }
-                Gate::Approved { ask, always: on, in_app, password_hash, at } => {
+                Gate::Approved { ask, always: on, in_app, password_hash, at, over: withdrawn } => {
                     yes_at = Some(at);
                     approval = Some(ask);
                     always = on;
+                    note = (!withdrawn.is_empty()).then_some(DECIDED_NOTE);
+                    over = withdrawn;
                     stay_in_app = in_app;
                     if password_hash.is_some() {
                         members_password = password_hash;
@@ -2538,7 +2604,7 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
     }
     // Wherever it went out as a native app card, it changes in place.
     channel::push_live(way, &kept.id);
-    Ok(made_answer(&kept, base, now, Some(&drawn), note, cards.is_on()))
+    Ok(made_answer(&kept, base, now, Some(&drawn), note, way.cards_enabled()))
 }
 
 /// Whether a preview's kind takes a source: inline data only for data and

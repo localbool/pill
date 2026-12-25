@@ -124,6 +124,15 @@ html[data-mode="paper"] {
 .iac-card-ph i:last-child {
   width: 70%;
 }
+/* A card not read yet (`ThreadCard.tsx`'s `Shapes`): its title's place too, a bar in the middle of the title's own line, so
+   the place is as tall as the card is while its content comes in. */
+.iac-card-hd > .iac-card-pt {
+  height: 12px;
+  width: 38%;
+  margin: 4px 0;
+  border-radius: var(--u-r-pill, 999px);
+  background: var(--iac-well);
+}
 .iac-card-bd {
   min-width: 0;
 }
@@ -1034,13 +1043,16 @@ html[data-u-at="desk"] .pjp .shl-r {
 .capr > .u-field {
   max-width: 360px;
 }
-/* The terms: one column of labels as wide as the longest, the values close beside it, no rules between them. Never
-   subgrid (as `.nip-kv`): each pair gives its two cells to the one grid. */
-.capr > .nip-kv {
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 6px 18px;
+/* The terms, and under them what an answer does past its button's words: two lists on one column of labels, so their
+   values keep one edge down the part. It holds the longest of either (Always in Assistant) and leaves the chat's bubble on
+   a phone room for each value on one line. No rules between the rows. Never subgrid (as `.nip-kv`): each pair gives its
+   two cells to its list's grid. */
+.capr > :is(.nip-kv, .capr-does) {
+  display: grid;
+  grid-template-columns: minmax(110px, max-content) minmax(0, 1fr);
+  gap: 6px 12px;
 }
-.capr > .nip-kv > div {
+.capr > :is(.nip-kv, .capr-does) > div {
   display: contents;
 }
 .capr > .nip-kv :is(dt, dd) {
@@ -1065,6 +1077,22 @@ html[data-u-at="desk"] .pjp .shl-r {
   display: inline-block;
   width: 12px;
   text-align: center;
+}
+/* What an answer does, right over the buttons: a label and its value as the terms have them, one step smaller. Where a
+   value must wrap its lines are evened, so no word is left alone on the second. */
+.capr > .capr-does {
+  row-gap: 4px;
+  margin: 0;
+  font: var(--u-t-small);
+}
+.capr-does dt {
+  color: var(--u-text-2);
+}
+.capr-does dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--u-text);
+  text-wrap: balance;
 }
 /* Where the answers would wrap (a phone, the chat's bubble) they are whole rows of one width: four as two and two, three
    in one. What ends a card's row (Discuss, Dismiss) stands under them, on the text's edge. */

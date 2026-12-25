@@ -11,7 +11,7 @@ import { str } from "../ui";
 import { shareAskPart } from "./approvals";
 import { drawsCardApproval } from "./cardsData";
 
-export function ChatApproval(props: { ask: Row; onAnswer: (word: string) => void }): JSX.Element {
+export function ChatApproval(props: { ask: Row; onAnswer: (word: string) => void; onLoad?: () => void }): JSX.Element {
   // Its part while it waits; the last one kept as the ask closes and the bubble goes.
   const part = createMemo<Row>((was) => shareAskPart(props.ask, drawsCardApproval) ?? was ?? {});
   return (
@@ -20,7 +20,7 @@ export function ChatApproval(props: { ask: Row; onAnswer: (word: string) => void
         <div class="iac-bw">
           <div class="iac-card iac-appr">
             <RewriteWatch ask={str(props.ask.id)} part={part()} />
-            <CardApprovalPart ask={props.ask} part={part()} inline headed onAnswer={props.onAnswer} />
+            <CardApprovalPart ask={props.ask} part={part()} inline headed onAnswer={props.onAnswer} onLoad={props.onLoad} />
           </div>
         </div>
       </div>

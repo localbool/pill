@@ -222,7 +222,7 @@ pub struct Relay {
     /// record said last: `/pill.json` names the relay key only then.
     on: Arc<AtomicBool>,
     /// The hub's cards, which answer card requests ([`Relay::set_cards`]).
-    /// Unset, every card request is turned away.
+    /// Unset (as on a hub with cards off), every card request is turned away.
     cards: OnceLock<Arc<Cards>>,
     /// The hub's download links, which answer download requests
     /// ([`Relay::set_downloads`]). Unset, every one is turned away.

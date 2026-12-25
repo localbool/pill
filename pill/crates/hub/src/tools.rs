@@ -1643,26 +1643,21 @@ fn named(only: &[String], command: &str) -> bool {
     })
 }
 
-/// The commands that set how cards reach someone (PC-4), offered to agents
-/// only by a hub with cards on ([`Catalog::build`]). The member's app sends
-/// them as before.
-const CARD_SETTING_COMMANDS: &[&str] = &["contact_channel.cards_set"];
-
 /// What `channel_send` says of its `attachments` on a hub with cards off:
 /// what it said before a send on a line took cards.
 const CHANNEL_SEND_FILES_SAY: &str = "Files: attachment ids (`att_...`) or paths on the thread's machine it may read. Its line refuses a type it cannot carry; at most ten, within the line's size.";
 
-/// Takes out of a command's shown input what PC-4 says there of cards, for
-/// a hub with cards off: `channel_send`'s card ids and `contact_update`'s
+/// Takes out of a tool's shown input what PC-4 says there of cards, for a
+/// hub with cards off: `channel_send`'s card ids and `contact_update`'s
 /// `cards_public_links`. Display only: what is read is unchanged.
-fn without_cards_said(input: &mut Value, command: &str) {
-    match command {
-        "channel.send" => {
+fn without_cards_said(input: &mut Value, tool: &str) {
+    match tool {
+        "channel_send" => {
             if let Some(files) = input.pointer_mut("/properties/attachments").and_then(Value::as_object_mut) {
                 files.insert("description".into(), json!(CHANNEL_SEND_FILES_SAY));
             }
         }
-        "contact.update" => without_properties(input, &["cards_public_links"]),
+        "contact_update" => without_properties(input, &["cards_public_links"]),
         _ => {}
     }
 }
@@ -1671,7 +1666,7 @@ fn without_cards_said(input: &mut Value, command: &str) {
 /// send, or of those only the ones named. Each with the command it is.
 /// Whatever the hub has turned on: what one offers is its [`Catalog`].
 pub fn offered(only: Option<&[String]>) -> Vec<(ToolSpec, &'static str)> {
-    offered_from(&registry(), only, true)
+    offered_from(&registry(), only)
 }
 
 /// `each` of `items` in order, its `None`s left out, made in chunks on
@@ -1692,9 +1687,7 @@ fn par_filter_map<T: Sync, U: Send>(items: &[T], each: impl Fn(&T) -> Option<U> 
 
 /// [`offered`], from the record's list of commands made once
 /// ([`Catalog::build`]): the same tools, in the same order.
-/// `cards_enabled` false: said as a hub with cards off says them
-/// ([`without_cards_said`]).
-fn offered_from(registry: &[CommandSpec], only: Option<&[String]>, cards_enabled: bool) -> Vec<(ToolSpec, &'static str)> {
+fn offered_from(registry: &[CommandSpec], only: Option<&[String]>) -> Vec<(ToolSpec, &'static str)> {
     par_filter_map(registry, |spec| {
         // Every command a thread may send, and every setting: the record
         // decides whether a member's setting applies or is asked of him.
@@ -1707,9 +1700,6 @@ fn offered_from(registry: &[CommandSpec], only: Option<&[String]>, cards_enabled
             crate::integrations::vault_lease::with_job_leases(&mut input, &tool_name(spec.name));
             let mut input = without_own_description(for_threads(spec.name, compact_schema(input)));
             say_how_integrations_are_listed(&mut input);
-            if !cards_enabled {
-                without_cards_said(&mut input, spec.name);
-            }
             let tool = ToolSpec {
                 name: tool_name(spec.name),
                 description: description_of(spec),
@@ -2084,7 +2074,8 @@ pub fn member_board_tools() -> Vec<(ToolSpec, &'static str)> {
 /// own assistant (or a conversation with a contact of the owner's tier), a
 /// contact's conversation with their access, or a thread of work: a
 /// project's Hive, a project's other threads (its workers and readers), or
-/// a thread outside every project.
+/// a thread outside every project. Whether its hub has cards on is not the
+/// record's to say ([`AssistantCaller::on_hub`]).
 pub fn caller_in(store: &pill_record::SqliteStore, thread: &ThreadId) -> Result<AssistantCaller, pill_record::StoreError> {
     match store.find::<pill_proto::Thread>(thread.as_str())? {
         Some(row) => caller_for_row(store, &row),
@@ -2253,6 +2244,17 @@ pub enum AssistantCaller {
     Contact(ContactCaller),
 }
 
+impl AssistantCaller {
+    /// The caller on a hub with cards on or off: what a contact's
+    /// conversation may do beyond what the record says of it.
+    fn on_hub(self, cards: bool) -> AssistantCaller {
+        match self {
+            AssistantCaller::Contact(contact) => AssistantCaller::Contact(ContactCaller { cards, ..contact }),
+            other => other,
+        }
+    }
+}
+
 /// A contact's conversation, as its tools are held: its capabilities (their
 /// `wiki` its contact-wiki mode as it reads now, `off` when it says none),
 /// its contact's tier as it reads now, and whether it is a group's.
@@ -2276,8 +2278,9 @@ pub struct ContactCaller {
     /// conversation (none it replies on, none its turn answers) answers its
     /// parent instead, which replies to them.
     pub writes_channel: bool,
-    /// Whether its hub has cards on (`crate::cards::enabled`): it makes
-    /// none on any other.
+    /// Whether its hub has cards on (`WayIn::cards_enabled`): it makes none
+    /// on any other. The record does not say: off as read from it, until
+    /// what holds it to its hub's tools does ([`AssistantCaller::on_hub`]).
     pub cards: bool,
 }
 
@@ -2314,7 +2317,6 @@ impl ContactCaller {
         caller.helper = row.parent.as_ref().is_some_and(|parent| parent.parent_as == pill_proto::ParentAs::Helper);
         caller.in_project = row.project.is_some();
         caller.writes_channel = !(caller.helper && row.reply_on.is_none() && row.turn_reply_on.is_none());
-        caller.cards = crate::cards::enabled();
         caller
     }
 
@@ -6187,25 +6189,17 @@ impl Catalog {
     /// cores ([`par_filter_map`]): the same tools, in the same order, as
     /// those make.
     ///
-    /// On a hub with cards off (`crate::cards::enabled`), without the tools
-    /// that set cards up ([`CARD_SETTING_COMMANDS`]) nor what other tools
-    /// say of them ([`without_cards_said`]).
+    /// Everything there is to offer: a hub takes out what it does not
+    /// ([`Catalog::without_cards`], [`Catalog::without_vault_password`]).
     pub fn build(only: Option<&[String]>) -> Catalog {
-        Self::build_with(only, crate::cards::enabled())
-    }
-
-    fn build_with(only: Option<&[String]>, cards_enabled: bool) -> Catalog {
-        let (mut registry, all_reads, hub_tools) = std::thread::scope(|scope| {
+        let (registry, all_reads, hub_tools) = std::thread::scope(|scope| {
             let registry = scope.spawn(registry);
             let reads = scope.spawn(pill_proto::reads);
             let hub = hub_tools(only);
             (registry.join().expect("the commands are described"), reads.join().expect("the reads are described"), hub)
         });
-        // Out of the list, the schemas and the calls alike: neither seen,
-        // found with `tool_find`, nor run.
-        registry.retain(|spec| cards_enabled || !CARD_SETTING_COMMANDS.contains(&spec.name));
         let (offered, read_tools, sandbox_tools) = std::thread::scope(|scope| {
-            let offered = scope.spawn(|| offered_from(&registry, only, cards_enabled));
+            let offered = scope.spawn(|| offered_from(&registry, only));
             let sandbox = scope.spawn(|| sandbox_read_tools_from(&all_reads));
             let read_tools = read_tools_from(&all_reads, only);
             (offered.join().expect("the commands are offered"), read_tools, sandbox.join().expect("the sandbox reads are offered"))
@@ -6279,6 +6273,21 @@ impl Catalog {
                     properties.remove(field);
                 }
             }
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The catalog of a hub that does not offer pill.link cards
+    /// ([`WayIn::cards_enabled`]): no card tool ([`crate::cards::is_agent_tool`])
+    /// is in it, so none is listed, found or known by name, and no other
+    /// tool says anything of cards ([`without_cards_said`]).
+    pub fn without_cards(mut self) -> Catalog {
+        self.list.retain(|tool| !crate::cards::is_agent_tool(&tool.name));
+        self.commands.retain(|tool, _| !crate::cards::is_agent_tool(tool));
+        self.schemas.retain(|tool, _| !crate::cards::is_agent_tool(tool));
+        for tool in &mut self.list {
+            without_cards_said(&mut tool.input, &tool.name);
         }
         self.digest = digest_of(&self.list);
         self
@@ -6408,6 +6417,7 @@ impl Tools {
         catalog: Catalog,
         surfaces: crate::config::ToolSurfaces,
     ) -> Arc<Tools> {
+        let catalog = if way.cards_enabled() { catalog } else { catalog.without_cards() };
         let Catalog { list, commands, reads, schemas, sandbox_list, digest, integration_reads, makes } = catalog;
         let consults: Arc<crate::consult::Consults> = Arc::default();
         let peer_waits: Arc<crate::peer_waits::PeerWaits> = Arc::default();
@@ -6614,6 +6624,7 @@ impl Tools {
         // waits behind the long reads of the shared queue.
         let id = thread.clone();
         let facts = self.way.record.read_fast(move |store| Ok(list_facts(store, &id))).await.unwrap_or_else(|_| ListFacts::unread());
+        let facts = ListFacts { caller: facts.caller.on_hub(self.way.cards_enabled()), ..facts };
         let mut held = self.held_to_caller(&facts.caller, facts.flags, facts.actions);
         if facts.reads_only {
             held.retain(|tool| !held_from_reader(&tool.name));
@@ -6785,7 +6796,7 @@ impl Tools {
     async fn caller_of(&self, thread: &ThreadId) -> AssistantCaller {
         let id = thread.clone();
         // Unread: the narrowest list, never the widest.
-        self.way.record.read_fast(move |store| caller_in(store, &id)).await.unwrap_or_else(|_| AssistantCaller::Contact(ContactCaller::default()))
+        self.way.record.read_fast(move |store| caller_in(store, &id)).await.unwrap_or_else(|_| AssistantCaller::Contact(ContactCaller::default())).on_hub(self.way.cards_enabled())
     }
 
     /// What the hub does with the asks about integrations once it is up:
@@ -7396,6 +7407,9 @@ impl Tools {
                 return (String::new(), Some(MAY_CALL_UNREAD.into()));
             }
         };
+        // As its list is made ([`Tools::list_for`]): what it is listed, it
+        // may call.
+        let caller = caller.on_hub(self.way.cards_enabled());
         let tiered = self.surface_of(&caller) == crate::config::ToolSurface::Tiered && tier_of(&caller).is_some();
         // The two tools of the tiered surface, where the thread is listed
         // them: never another tool's name through `tool_run`'s.
@@ -7532,6 +7546,9 @@ impl Tools {
         // its tier; every other tool the caller's.
         let offered = match frame.tool.as_str() {
             SANDBOX_PREVIEW | SANDBOX_PREVIEW_REVOKE | SANDBOX_DESTROY => offers_sandbox_reads(caller),
+            // Refused before anything is said of who may use one: a hub with
+            // cards off has no such tool.
+            tool if !self.way.cards_enabled() && crate::cards::is_agent_tool(tool) => false,
             tool => allowed(tool, caller),
         };
         if !offered {
@@ -8764,28 +8781,30 @@ mod tests {
         }
     }
 
-    /// The dark-merge gate (rul_01MAFX9ZXVFWGQM53Z7D8MF2EC): a hub with
-    /// cards off (the default) has no tool that sets cards up, listed, found
-    /// or run; with them on it has, and nothing agents read of it names a
-    /// card app (ask_01MAFG7M4GMRZ05E1PCHYHAKVS). Nothing else differs.
+    /// The feature gate (rul_01MAFX9ZXVFWGQM53Z7D8MF2EC): a hub with cards
+    /// off has no card tool, listed, found or run; with them on it has each,
+    /// and nothing agents read of the one that sets how cards reach a contact
+    /// names a card app (ask_01MAFG7M4GMRZ05E1PCHYHAKVS). Nothing else differs.
     #[test]
-    fn the_tools_that_set_cards_up_are_offered_only_with_cards_on() {
-        let (off, on) = (Catalog::build(None), Catalog::build_with(None, true));
-        for command in CARD_SETTING_COMMANDS {
-            let tool = tool_name(command);
-            assert!(!off.list.iter().any(|spec| spec.name == tool), "{tool} is listed with cards off");
-            assert!(!off.commands.contains_key(&tool) && !off.schemas.contains_key(&tool), "{tool} runs with cards off");
-            let spec = on.list.iter().find(|spec| spec.name == tool).expect("offered with cards on");
-            assert!(on.commands.contains_key(&tool) && on.schemas.contains_key(&tool), "{tool}");
-            let said = serde_json::to_string(spec).unwrap().to_lowercase();
-            for never in ["imessage", "card app", "app card", "app_installed", "spectrum", "appdrop"] {
-                assert!(!said.contains(never), "{tool} names {never:?}: {said}");
-            }
-            assert!(said.contains("cards_mode") && said.contains("plain_link"), "{said}");
+    fn the_card_tools_are_in_the_catalog_only_with_cards_on() {
+        let (off, on) = (Catalog::build(None).without_cards(), Catalog::build(None));
+        assert_eq!(tool_name("contact_channel.cards_set"), crate::cards::SET_FOR_CONTACT);
+        assert_eq!(tool_name("card.set_public_links"), crate::cards::SET_PUBLIC_LINKS);
+        let tools: Vec<&str> = crate::cards::TOOLS.into_iter().chain([crate::cards::SET_PUBLIC_LINKS, crate::cards::SET_FOR_CONTACT]).collect();
+        for tool in &tools {
+            assert!(!off.list.iter().any(|spec| spec.name == *tool), "{tool} is listed with cards off");
+            assert!(!off.commands.contains_key(*tool) && !off.schemas.contains_key(*tool), "{tool} runs with cards off");
+            assert!(on.list.iter().any(|spec| spec.name == *tool) && on.schemas.contains_key(*tool), "{tool}");
         }
-        let rest = on.list.iter().filter(|spec| !CARD_SETTING_COMMANDS.iter().any(|command| spec.name == tool_name(command)));
+        let spec = on.list.iter().find(|spec| spec.name == crate::cards::SET_FOR_CONTACT).unwrap();
+        let said = serde_json::to_string(spec).unwrap().to_lowercase();
+        for never in ["imessage", "card app", "app card", "app_installed", "spectrum", "appdrop"] {
+            assert!(!said.contains(never), "it names {never:?}: {said}");
+        }
+        assert!(said.contains("cards_mode") && said.contains("plain_link"), "{said}");
+        let rest = on.list.iter().filter(|spec| !tools.contains(&spec.name.as_str()));
         let differ: Vec<&str> = off.list.iter().zip(rest).filter(|(off, on)| off != on).map(|(off, _)| off.name.as_str()).collect();
-        assert_eq!(off.list.len() + CARD_SETTING_COMMANDS.len(), on.list.len());
+        assert_eq!(off.list.len() + tools.len(), on.list.len());
         assert_eq!(differ, ["channel_send", "contact_update"], "nothing else differs");
         // Off: neither names cards. On: both do.
         let said = |catalog: &Catalog, tool: &str| serde_json::to_string(catalog.list.iter().find(|spec| spec.name == tool).unwrap()).unwrap();
@@ -8808,8 +8827,7 @@ mod tests {
     fn the_catalog_made_once_is_what_each_list_makes_apart() {
         for only in [None, Some(vec!["item.file".to_owned(), "board.read".to_owned(), "consult.model".to_owned(), "sandbox.preview".to_owned()])] {
             let only = only.as_deref();
-            // With cards on: everything there is to offer.
-            let catalog = Catalog::build_with(only, true);
+            let catalog = Catalog::build(only);
             let offered = offered(only);
             let reads = read_tools(only);
             let hub = hub_tools(only);

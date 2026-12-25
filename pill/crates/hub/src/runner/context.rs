@@ -390,7 +390,7 @@ pub(super) fn caller_of_row(store: &SqliteStore, row: &Thread) -> Result<crate::
 ///
 /// `plugins`: the catalog the thread's agents see (the built-ins and the
 /// owner's approved plugins), for which of them bound what Pill keeps.
-/// `cards_enabled`: whether this hub has cards on (`crate::cards::enabled`);
+/// `cards_enabled`: whether this hub has cards on (`WayIn::cards_enabled`);
 /// off, nothing is said of them.
 pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role>, now: Millis, tools: &Exposed, plugins: &crate::integrations::Catalog, cards_enabled: bool) -> Result<Opening, StoreError> {
     let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;

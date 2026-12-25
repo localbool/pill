@@ -12,6 +12,7 @@
 
 import { createSignal, untrack } from "solid-js";
 import { lineDown, read, status } from "../sync";
+import { hasFeatureIn } from "../features";
 import { isCardApprovalPart, readTerms } from "../asks/cardApproval";
 import type { ShareTerms } from "../asks/cardApproval";
 import { live, readContent, readView } from "./cards";
@@ -60,22 +61,24 @@ export const standInActions = (): Array<{ card: string; payload: Record<string, 
 
 // ------------------------------------------------------------------ whether this hub has cards
 
-/** The welcome's word for pill.link cards: what the hub lists in `Welcome.features` once they are on there. */
-export const PILL_LINK_CARDS_FEATURE = "feat:pill_link_cards";
-
-/** Whether a line's status says its hub has pill.link cards on: never before its welcome, nor for a hub that names none. */
-export function hasPillLinkCardsFeatureIn(s: { features?: readonly string[] } | null | undefined): boolean {
-  return s?.features?.includes(PILL_LINK_CARDS_FEATURE) === true;
+/**
+ * What this screen's hub said of its cards: `unknown` until its first welcome (opened from its kept copy, or offline),
+ * then `on` or `off`. Never asked by a read. Words that name a card are held as a quiet placeholder while it is
+ * `unknown` (`CardWaiting`): neither the card, which no read may fetch yet, nor its bare token.
+ */
+export type CardsState = "unknown" | "on" | "off";
+export function cardsFeatureState(): CardsState {
+  standIns();
+  const s = status();
+  if (standIn || hasFeatureIn(s, "pill_link_cards")) return "on";
+  return s?.features === undefined ? "unknown" : "off";
 }
 
 /**
- * Whether cards are drawn here: what its hub's welcome said, never asked by a read. Followed by the screens that show
- * them, so they come in as a welcome that names cards arrives, and go as one that names none does.
+ * Whether cards are drawn here: what its hub's welcome said. Followed by the screens that show them, so they come in as
+ * a welcome that names cards arrives, and go as one that names none does.
  */
-export function cardsOnHub(): boolean {
-  standIns();
-  return standIn ? true : hasPillLinkCardsFeatureIn(status());
-}
+export const cardsOnHub = (): boolean => cardsFeatureState() === "on";
 
 /** Cards are off on this hub: no read of them may be sent, whoever asks. */
 const cardsOff = (): boolean => !standIn && !untrack(cardsOnHub);

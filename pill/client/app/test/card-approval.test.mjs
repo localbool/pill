@@ -56,6 +56,24 @@ test("its terms are the hub's, as rows; typing a password hides the link's previ
   for (const titled of [false, true]) assert.deepEqual(waitingRows(titled).map((r) => r.label), termRows(readTerms(approvalTerms()), "", titled).map((r) => r.label));
 });
 
+test("a change to a link that is out already says so, and what each answer does that its button does not", async () => {
+  const { readTerms, termRows, shareHeading, answerNotes, shareDone } = await load("asks/cardApproval");
+  const [live, fresh] = [readTerms(approvalTerms({ live: true })), readTerms(approvalTerms())];
+  assert.deepEqual([live.alreadyPublic, fresh.alreadyPublic, readTerms({ title: "Kept before it was said" }).alreadyPublic], [true, false, false]);
+  assert.deepEqual(termRows(live, "")[0], { label: "Status", value: "Already public" });
+  assert.deepEqual(termRows(live, "", true)[0], { label: "Status", value: "Already public" }, "in the chat's bubble too");
+  assert.ok(!termRows(fresh, "").some((r) => r.label === "Status"));
+  assert.deepEqual([shareHeading(live), shareHeading(fresh)], [approvalAsk({ live: true }).title, approvalAsk().title], "as the hub titles each");
+  const notes = (...a) => answerNotes(...a).map((n) => `${n.label}: ${n.value}`);
+  assert.deepEqual(notes(fresh, true, true), ["Always in project: Approves future public cards"]);
+  assert.deepEqual(notes(null, true, false), ["Always in Assistant: Approves future public cards"], "while the terms are read too");
+  assert.deepEqual(notes(fresh, false, false), [], "never offered Always: nothing to say");
+  assert.deepEqual(notes(live, false, false), ["Keep in-app: Agent takes the link down", "Decline: Link stays public"]);
+  // The hub takes the link down as the agent takes the answer up: nothing here says it is down already.
+  assert.doesNotMatch(`${notes(live, false, false)[0]} ${shareDone("in_app_only", false, true)}`, /\b(is|now) (off|down)\b|taken down|turned off/i);
+  assert.deepEqual([shareDone("decline", false, true), shareDone("in_app_only", false, true), shareDone("allow_once", false, true)], ["Declined \u00b7 link still public", "Kept in-app \u00b7 link coming down", "Allowed once"]);
+});
+
 test("a share is never answered from a row, a sweep or a key: only on its ask", async () => {
   const Q = await load("asks/quick");
   const { rowAnswer, SHARE_ROW } = await load("asks/rowAnswer");
@@ -190,19 +208,20 @@ test("in the live app: a share's own terms and password in Inbox, sent by Enter 
     assert.deepEqual((await facts(".main.akv")).slice(3), ["Password Set by you", "Link preview Hidden"]);
     assert.equal(await note(), "Anyone with the link and password can open it \u00b7 not end-to-end encrypted");
     // Show, then Hide: the words stay as typed, and the caret stays in the field.
-    const eye = () => app.run(`(() => { const b = document.querySelector('.main.akv .capr .u-reveal-b'), i = document.querySelector('.main.akv .capr input'); return [b.getAttribute('aria-label'), b.getAttribute('aria-pressed'), i.type, i.value]; })()`);
+    // Its name says what a press does; never a pressed state beside it, which would read as the other way round.
+    const eye = () => app.run(`(() => { const b = document.querySelector('.main.akv .capr .u-reveal-b'), i = document.querySelector('.main.akv .capr input'); return [b.getAttribute('aria-label'), b.hasAttribute('aria-pressed'), i.type, i.value]; })()`);
     const press = async () => {
       const at = await app.run(`(() => { const r = document.querySelector('.main.akv .capr .u-reveal-b').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
       for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
     };
-    assert.deepEqual(await eye(), ["Show password", "false", "password", "open sesame"]);
+    assert.deepEqual(await eye(), ["Show password", false, "password", "open sesame"]);
     await press();
     await app.until(`document.querySelector('.main.akv .capr input').type === 'text'`, 5_000);
-    assert.deepEqual(await eye(), ["Hide password", "true", "text", "open sesame"]);
+    assert.deepEqual(await eye(), ["Hide password", false, "text", "open sesame"]);
     assert.equal(await app.run(`document.activeElement === document.querySelector('.main.akv .capr input')`), true);
     await press();
     await app.until(`document.querySelector('.main.akv .capr input').type === 'password'`, 5_000);
-    assert.deepEqual(await eye(), ["Show password", "false", "password", "open sesame"]);
+    assert.deepEqual(await eye(), ["Show password", false, "password", "open sesame"]);
     await enter();
     for (let i = 0; i < 50 && state().state === "open"; i++) await new Promise((r) => setTimeout(r, 200));
     const taken = state();
@@ -227,9 +246,71 @@ test("in the live app: a share's own terms and password in Inbox, sent by Enter 
     assert.deepEqual(await facts(".iac-appr"), ["Type Stat", "Expires In 7 days", "Password None", "Link preview Shown"]);
     await app.run(`(${button(".iac-appr", "Allow once")}.click(), true)`);
     await app.until(`!document.querySelector('.iac-appr') && [...document.querySelectorAll('.iac-stamp')].some((p) => p.textContent === 'Allowed once')`, 15_000);
-    const answered = rows(app).find((a) => a.id === next);
+    // The line is drawn as it is pressed, before the hub has the answer.
+    const inChat = () => rows(app).find((a) => a.id === next);
+    for (let i = 0; i < 50 && inChat().state === "open"; i++) await new Promise((r) => setTimeout(r, 200));
+    const answered = inChat();
     assert.deepEqual([answered.state, answered.parts[0].answer.value], ["answered", { kind: "chosen", options: ["allow_once"] }]);
     assert.equal(kept(app, next).password_hash, null);
+  } finally {
+    await app.close();
+  }
+});
+
+test("in the live app: a change to a link that is out says so in Inbox, in its thread and in the chat, and Decline says it stays out", { timeout: 180_000 }, async () => {
+  const app = await openApp({ width: 1440, height: 900 });
+  try {
+    const member = await app.run(`__pill.the().status.member`);
+    const made = await app.run(`__pill.the().send("thread.create", { title: "Assistant", harness: "claude-code" }).answer`);
+    const thread = made.output.row.id;
+    await app.run(`__pill.inApp.cards({ cards: [] })`);
+    // Any read of cards has the hub open its own store of them, which `own` writes into.
+    await app.run(`__pill.the().read("cards.list", { assistant: true }).then(() => true)`);
+    const ask = raise(app, thread, member, { project: false, live: true });
+    own(app, ask, thread, approvalTerms({ live: true }));
+    const drawn = (root) =>
+      app.run(`(() => {
+        const el = document.querySelector(${J(root)} + ' .capr'), pairs = (sel) => [...el.querySelectorAll(sel + ' > div')].map((d) => [...d.children].map((c) => c.textContent.trim()).join(' '));
+        const said = [...el.querySelectorAll('.nip-acts .u-btn')].map((b) => [b.textContent.trim(), document.getElementById(b.getAttribute('aria-describedby') ?? '')?.textContent ?? '']);
+        return { status: pairs('.nip-kv')[0], does: pairs('.capr-does'), said };
+      })()`);
+    const want = {
+      status: "Status Already public",
+      does: ["Always in Assistant Approves future public cards", "Keep in-app Agent takes the link down", "Decline Link stays public"],
+      said: [["Allow once", ""], ["Always in Assistant", "Approves future public cards"], ["Keep in-app", "Agent takes the link down"], ["Decline", "Link stays public"]],
+    };
+    const title = 'Change the public link of "December payroll"?';
+    await app.run(`__pill.go({ project: null, screen: { kind: "needs", ask: ${J(ask)} } })`);
+    await app.until(`!!document.querySelector('.main.akv .capr[data-terms="ready"]')`, 30_000);
+    assert.deepEqual(await drawn(".main.akv"), want);
+    assert.ok(await app.run(`document.querySelector('.main.akv').innerText.includes(${J(title)})`), "the page is titled as a change");
+    await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(thread)} } })`);
+    await app.until(`!!document.querySelector('.th article.ask .capr[data-terms="ready"]')`, 30_000);
+    assert.deepEqual(await drawn(".th article.ask"), want);
+    assert.ok(await app.run(`document.querySelector('.th article.ask h3').innerText.includes(${J(title)})`));
+    const now = Date.now();
+    await app.run(`__pill.inApp.standIn(${J({ feed: { rev: 1, thread, typing: false, reactions: {}, messages: [{ message_id: "m1", side: "out", text: "Make the link last longer", at: now - 120_000, read_at: now - 110_000 }] } })})`);
+    await app.run(`__pill.go({ project: null, screen: { kind: "in-app" } })`);
+    await app.until(`!!document.querySelector('.iac-appr .capr[data-terms="ready"]')`, 20_000);
+    assert.deepEqual(await drawn(".iac-appr"), want);
+    assert.equal(await app.run(`document.querySelector('.iac-appr .iac-card-t').textContent.trim()`), title);
+    // On phones, a narrow one too: every value on one edge, and a note that wraps leaves no word alone on its last line.
+    for (const width of [390, 360, 320]) {
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 2, mobile: true });
+      // The window has its new width before the app hears of it: until it has the phone's frame, the desk's is what is measured.
+      await app.until(`innerWidth === ${width} && !!document.querySelector('.app.phn .iac-appr .capr[data-terms="ready"]')`, 10_000);
+      const set = await app.run(`(() => {
+        const el = document.querySelector('.iac-appr .capr'), dds = [...el.querySelectorAll('.nip-kv dd, .capr-does dd')];
+        const lines = (dd) => { const t = dd.firstChild, tops = []; for (const m of t.data.matchAll(/\\S+/g)) { const r = document.createRange(); r.setStart(t, m.index); r.setEnd(t, m.index + m[0].length); const top = Math.round(r.getBoundingClientRect().top); tops.at(-1)?.top === top ? tops.at(-1).words.push(m[0]) : tops.push({ top, words: [m[0]] }); } return tops.map((l) => l.words.join(' ')); };
+        const wide = el.getBoundingClientRect().right;
+        return { edges: new Set(dds.map((d) => Math.round(d.getBoundingClientRect().left))).size, notes: [...el.querySelectorAll('.capr-does dd')].map(lines), past: dds.filter((d) => d.getBoundingClientRect().right > wide + 1).length };
+      })()`);
+      assert.deepEqual([set.edges, set.past], [1, 0], `${width}: ${J(set)}`);
+      for (const note of set.notes) assert.ok(note.length === 1 || note.at(-1).includes(" "), `${width}: ${J(note)}`);
+      if (width === 390) assert.ok(set.notes.every((n) => n.length === 1), `${width}: each on one line ${J(set.notes)}`);
+    }
+    await app.run(`([...document.querySelectorAll('.iac-appr .u-btn')].find((b) => b.textContent.trim() === 'Decline').click(), true)`);
+    await app.until(`!document.querySelector('.iac-appr') && [...document.querySelectorAll('.iac-stamp')].some((p) => p.textContent === 'Declined \u00b7 link still public')`, 15_000);
   } finally {
     await app.close();
   }

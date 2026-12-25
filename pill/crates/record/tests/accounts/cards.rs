@@ -10,6 +10,7 @@ use crate::common;
 
 use common::*;
 use pill_proto::*;
+use pill_record::RecordStore;
 use serde_json::json;
 
 fn command(name: &str, args: serde_json::Value) -> Command {
@@ -41,6 +42,35 @@ fn the_member_turns_a_projects_and_the_assistants_blanket_approval_on_and_off() 
     w.ok(w.member(), command("card.set_public_links", json!({ "project": project, "allow": false })));
     assert!(!row(&w).settings.allow_public_pill_links);
     assert!(workspace(&w).assistant.allow_public_pill_links, "the Assistant's stays");
+}
+
+/// #62783 Minor 1: when the member set it is what tells an old *Always* from
+/// one that still counts, so a scope's changes are never let go of, however
+/// old and however much has happened to its row since; the rest is.
+#[test]
+fn what_the_member_set_is_never_let_go_of() {
+    let mut w = World::new();
+    let project = w.project("Atlas");
+    for allow in [true, false] {
+        w.ok(w.member(), command("card.set_public_links", json!({ "project": project, "allow": allow })));
+        w.ok(w.member(), command("card.set_public_links", json!({ "allow": allow })));
+    }
+    for n in 0..100 {
+        w.ok(w.member(), command("project.rename", json!({ "project": project, "name": format!("Atlas {n}") })));
+    }
+    w.pass(60 * DAY);
+    let of = |w: &World, row: RowRef, kind: EventKind| w.store.events_of(&row, kind).unwrap();
+    let atlas = || RowRef::new(RowKind::Project, project.as_str());
+    let renamed = of(&w, atlas(), EventKind::ProjectRenamed).len();
+    // The commands' results first, then the events they kept.
+    for _ in 0..5 {
+        w.store.prune(&pill_record::Retention::default(), w.now).unwrap();
+    }
+    assert!(of(&w, atlas(), EventKind::ProjectRenamed).len() < renamed, "the premise: its history is compacted");
+    for row in [atlas(), RowRef::new(RowKind::Workspace, WORKSPACE_KEY)] {
+        let set: Vec<_> = of(&w, row.clone(), EventKind::CardPublicLinksSet).into_iter().map(|set| set.detail["allow"].clone()).collect();
+        assert_eq!(set, [json!(true), json!(false)], "{row:?}");
+    }
 }
 
 #[test]

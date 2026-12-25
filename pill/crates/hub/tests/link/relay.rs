@@ -43,6 +43,8 @@ async fn relay() -> RunningRelay {
         rate_hub_takeover: Rate::UNLIMITED,
         rate_status: Rate::UNLIMITED,
         rate_stream_open: Rate::UNLIMITED,
+        // Off by default: a relay serves no cards until it is told where.
+        cards_allow_relay_origin: true,
         ..Config::default()
     };
     RunningRelay::start(config).await.expect("the relay starts")
@@ -285,6 +287,67 @@ async fn hub_on(scratch: &Scratch, relay: &RunningRelay, more: &[(&str, &str)]) 
     let ws = client.get("row", json!({ "kind": "workspace", "id": WORKSPACE_KEY }))["row"].clone();
     let key = HubKey::parse(ws["connection"]["relay"]["hub_key"].as_str().expect("the hub's key")).unwrap();
     (hub, client, key)
+}
+
+/// What the relay answers a browser that opens `path`: its status and page.
+async fn opened(relay: &RunningRelay, path: &str) -> (u16, String) {
+    let mut socket = tokio::net::TcpStream::connect(relay.addr()).await.expect("the relay's port");
+    socket.write_all(format!("GET {path} HTTP/1.1\r\nHost: relay\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    socket.read_to_end(&mut answer).await.unwrap();
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    let status = answer.split_whitespace().nth(1).and_then(|status| status.parse().ok()).unwrap_or_else(|| panic!("not HTTP: {answer}"));
+    (status, answer)
+}
+
+/// #59442 P2-1: a public card made on Redpill is served by nobody once the
+/// hub is back on Stable, where nothing is left to list it or take it down;
+/// on Redpill again, its link opens as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_public_card_is_served_only_while_the_hub_has_cards_on() {
+    use pill_proto::cards::{Card, CardOgMode, CardPayload, CardTemplate, CardVisibility};
+    let scratch = Scratch::new("relay-cards-gate");
+    let relay = relay().await;
+    let (mut hub, mut client, _) = hub_on(&scratch, &relay, &[("PILL_HUB_REDPILL", "1")]).await;
+    let hub_id = relay_status(&mut client)["hub_id"].as_str().expect("the hub's id at the relay").to_owned();
+    let thread = pill_proto::ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+    let card = Card {
+        id: pill_proto::CardId::parse("crd_01JD0000000000000000000001").unwrap(),
+        token: pill_hub::cards::secret::new_token().unwrap(),
+        version: 1,
+        project: None,
+        thread: Some(thread.clone()),
+        created_by: pill_proto::Actor::Thread { thread },
+        created_at: 1,
+        updated_at: 1,
+        payload: CardPayload::Structured { title: "Weight".into(), subtitle: None, summary: None, template: CardTemplate::Stat, data: json!({ "value": 81.4 }), accent: None },
+        visibility: CardVisibility::PublicLink,
+        og_mode: CardOgMode::Rich,
+        password_hash: None,
+        password_by_member: false,
+        password_epoch: 0,
+        expires_at: None,
+        revoked_at: None,
+    };
+    let kept = pill_hub::cards::store::Store::open(&hub.data.join("cards")).unwrap();
+    kept.put(&card, Some(&[])).unwrap();
+    drop(kept);
+    let path = format!("/c/{hub_id}/{}", card.token);
+    let (status, page) = opened(&relay, &path).await;
+    assert!(status == 200 && page.contains("81.4"), "Redpill: {status} {page}");
+
+    for (redpill, served) in [("0", false), ("1", true)] {
+        drop(client);
+        hub.stop();
+        hubs_become(&relay, 0, "the hub to leave").await;
+        hub.set_env("PILL_HUB_REDPILL", redpill);
+        hub.start_again();
+        client = hub.client();
+        until("the hub to connect again", || Some(relay_status(&mut client)).filter(|s| s["state"] == "connected")).await;
+        let (status, page) = opened(&relay, &path).await;
+        assert_eq!(status == 200 && page.contains("81.4"), served, "PILL_HUB_REDPILL={redpill}: {status} {page}");
+        assert!(served || !page.contains("Weight"), "nothing of the card is said: {page}");
+    }
 }
 
 /// A device paired as the owner's, and its token.

@@ -97,6 +97,10 @@ pub struct AskedTerms {
     #[serde(default)]
     pub replaces_yours: bool,
     pub preview_hidden: bool,
+    /// The card's link was out, and live, as this was asked: a no leaves it
+    /// out as it is, and only keeping the card in Pill takes it down.
+    #[serde(default)]
+    pub already_public: bool,
 }
 
 /// Who set a link's password.
@@ -663,14 +667,16 @@ impl Store {
 
     const APPROVAL: &'static str = "SELECT ask, thread, terms_sha256, used_by, created_at, password_hash, password_command, asked, retired, opened_at FROM card_approval";
 
-    fn approval_where(&self, cond: &str, params: impl rusqlite::Params) -> Result<Option<Approval>, String> {
+    fn approvals_where(&self, cond: &str, params: impl rusqlite::Params) -> Result<Vec<Approval>, String> {
         type Raw = (String, String, String, Option<String>, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>);
-        let raw: Option<Raw> = self
-            .conn()
-            .query_row(&format!("{} WHERE {cond}", Self::APPROVAL), params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?)))
-            .optional()
+        let conn = self.conn();
+        let mut found = conn.prepare(&format!("{} WHERE {cond}", Self::APPROVAL)).map_err(sql)?;
+        let raw: Vec<Raw> = found
+            .query_map(params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?)))
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
             .map_err(sql)?;
-        Ok(raw.and_then(|(ask, thread, terms, used_by, created_at, hash, command, asked, retired, opened_at)| {
+        let read = |(ask, thread, terms, used_by, created_at, hash, command, asked, retired, opened_at): Raw| {
             Some(Approval {
                 ask: AskId::parse(&ask).ok()?,
                 thread: ThreadId::parse(&thread).ok()?,
@@ -683,26 +689,44 @@ impl Store {
                 password: hash.map(|hash| ApprovedPassword { hash, command: command.unwrap_or_default() }),
                 asked: asked.and_then(|a| serde_json::from_str(&a).ok()),
             })
-        }))
+        };
+        Ok(raw.into_iter().filter_map(read).collect())
     }
 
     /// An approval ask the gate raised, by its id.
     pub fn approval(&self, ask: &AskId) -> Result<Option<Approval>, String> {
-        self.approval_where("ask = ?1", [ask.as_str()])
+        Ok(self.approvals_where("ask = ?1", [ask.as_str()])?.pop())
     }
 
-    /// The newest of a thread's approvals for these terms, not spent, that
-    /// holds a password of the member's.
-    pub fn guarded_approval(&self, thread: &ThreadId, terms: &str) -> Result<Option<Approval>, String> {
-        self.approval_where("thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND password_hash IS NOT NULL ORDER BY created_at DESC, ask DESC LIMIT 1", [thread.as_str(), terms])
+    /// A thread's approvals for these terms, not spent, that hold a password
+    /// of the member's, newest first.
+    pub fn guarded_approvals(&self, thread: &ThreadId, terms: &str) -> Result<Vec<Approval>, String> {
+        self.approvals_where("thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND password_hash IS NOT NULL ORDER BY created_at DESC, ask DESC", [thread.as_str(), terms])
     }
 
     /// A thread's approvals for these terms, not spent, that hold no
     /// password, oldest first.
     pub fn bare_approvals(&self, thread: &ThreadId, terms: &str) -> Result<Vec<AskId>, String> {
+        self.asks_where("SELECT ask FROM card_approval WHERE thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND password_hash IS NULL ORDER BY created_at, ask", [thread.as_str(), terms])
+    }
+
+    /// A thread's other approvals for these terms than `but`, not spent,
+    /// with a password on them or not, oldest first.
+    pub fn others_waiting(&self, thread: &ThreadId, terms: &str, but: &AskId) -> Result<Vec<AskId>, String> {
+        self.asks_where("SELECT ask FROM card_approval WHERE thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND ask <> ?3 ORDER BY created_at, ask", params![thread.as_str(), terms, but.as_str()])
+    }
+
+    /// The approvals spent on the cards of `project` (none: of no project),
+    /// but those retired, which opened nothing: whose *Always* may be why
+    /// the scope's blanket approval is on.
+    pub fn spent_in(&self, project: Option<&ProjectId>) -> Result<Vec<AskId>, String> {
+        self.asks_where("SELECT a.ask FROM card_approval a JOIN card c ON c.id = a.used_by WHERE c.project IS ?1 AND a.retired IS NULL ORDER BY a.created_at, a.ask", params![project.map(ProjectId::as_str)])
+    }
+
+    fn asks_where(&self, query: &str, params: impl rusqlite::Params) -> Result<Vec<AskId>, String> {
         let conn = self.conn();
-        let mut found = conn.prepare("SELECT ask FROM card_approval WHERE thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND password_hash IS NULL ORDER BY created_at, ask").map_err(sql)?;
-        let asks = found.query_map([thread.as_str(), terms], |row| row.get::<_, String>(0)).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
+        let mut found = conn.prepare(query).map_err(sql)?;
+        let asks = found.query_map(params, |row| row.get::<_, String>(0)).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
         Ok(asks.iter().filter_map(|ask| AskId::parse(ask).ok()).collect())
     }
 
@@ -1128,13 +1152,13 @@ mod tests {
         assert_eq!(store.approval(&ask).unwrap().unwrap().password, Some(with("$argon2id$one", "c1")), "only its own is let go");
         store.drop_approval_password(&ask, "c1").unwrap();
         assert_eq!(store.approval(&ask).unwrap().unwrap().password, None);
-        assert_eq!(store.guarded_approval(&thread, "digest").unwrap(), None, "none holds a password");
+        assert_eq!(store.guarded_approvals(&thread, "digest").unwrap(), [], "none holds a password");
         assert!(store.set_approval_password(&ask, &with("$argon2id$two", "c2")).unwrap());
         drop(store);
         // Opened again: kept, and the columns are not added twice.
         let store = Store::open(&dir).unwrap();
-        assert_eq!(store.guarded_approval(&thread, "digest").unwrap().unwrap().password, Some(with("$argon2id$two", "c2")));
-        assert_eq!(store.guarded_approval(&thread, "other").unwrap(), None, "other terms");
+        assert_eq!(store.guarded_approvals(&thread, "digest").unwrap().into_iter().map(|a| a.password).collect::<Vec<_>>(), [Some(with("$argon2id$two", "c2"))]);
+        assert_eq!(store.guarded_approvals(&thread, "other").unwrap(), [], "other terms");
         let c = card(1, None, 5);
         store.put_checked(&c, None, Some(&[]), Some(&ask)).unwrap();
         let spent = store.approval(&ask).unwrap().unwrap();
@@ -1177,7 +1201,7 @@ mod tests {
         assert_eq!(store.approval(&ask(1)).unwrap().unwrap().password, Some(ApprovedPassword { hash: "h".into(), command: "c".into() }));
         assert_eq!((store.asks_about(&ask(1)).unwrap(), store.asked_about_cards().unwrap()), (None, Vec::new()), "it names no card");
         // One kept since does, till it is spent.
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
         let c = card(1, None, 5);
         store.record_approval(&ask(2), &thread, "digest", &asked, Some(&c.id), 6).unwrap();
         assert_eq!((store.asks_about(&ask(2)).unwrap(), store.asked_about_cards().unwrap()), (Some(c.id.clone()), vec![ask(2)]));
@@ -1199,7 +1223,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
         let (out, other) = (card(1, None, 10), card(2, None, 10));
         for (n, about) in [(1, &out), (2, &out), (3, &other)] {
             store.put(about, Some(&[])).unwrap();
@@ -1254,7 +1278,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let ask = AskId::parse("ask_01JD0000000000000000000001").unwrap();
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: Some(PasswordBy::Agent), replaces_yours: false, preview_hidden: true };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: Some(PasswordBy::Agent), replaces_yours: false, preview_hidden: true, already_public: false };
         store.record_approval(&ask, &thread, "digest", &asked, None, 5).unwrap();
         assert_eq!(store.approval(&ask).unwrap().unwrap().asked, Some(asked));
         assert_eq!(store.approval(&ask).unwrap().unwrap().used_by, None);
@@ -1273,16 +1297,29 @@ mod tests {
         // Those a link opened over: the thread's own for these terms that
         // hold no password, spent with the card, one spent already no fault.
         let more: Vec<AskId> = (2..=4).map(|n| AskId::parse(&format!("ask_01JD000000000000000000000{n}")).unwrap()).collect();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
         for (ask, terms, at) in [(&more[0], "digest", 7), (&more[1], "digest", 6), (&more[2], "other", 5)] {
             store.record_approval(ask, &thread, terms, &asked, None, at).unwrap();
         }
         assert_eq!(store.bare_approvals(&thread, "digest").unwrap(), [more[1].clone(), more[0].clone()], "oldest first, none spent");
         assert!(store.set_approval_password(&more[0], &ApprovedPassword { hash: "$argon2id$one".into(), command: "c1".into() }).unwrap());
         assert_eq!(store.bare_approvals(&thread, "digest").unwrap(), [more[1].clone()], "one with a password is honoured, never passed over");
+        assert_eq!(store.others_waiting(&thread, "digest", &ask).unwrap(), [more[1].clone(), more[0].clone()], "with a password or not, for these terms alone");
+        assert_eq!(store.others_waiting(&thread, "digest", &more[1]).unwrap(), [more[0].clone()]);
         store.put_over(&other, None, Some(&[]), Word { over: &[more[1].clone(), ask.clone()], ..Word::default() }).unwrap();
         assert_eq!(store.approval(&more[1]).unwrap().unwrap().used_by, Some(other.id.clone()));
         assert_eq!(store.approval(&ask).unwrap().unwrap().used_by, Some(c.id), "spent once");
+        // Those spent in a scope: on its cards alone, and none retired.
+        let atlas = ProjectId::parse("prj_01JD0000000000000000000001").unwrap();
+        assert_eq!(store.spent_in(None).unwrap(), [ask.clone(), more[1].clone()]);
+        assert_eq!(store.spent_in(Some(&atlas)).unwrap(), Vec::<AskId>::new());
+        store.put(&Card { project: Some(atlas.clone()), ..other.clone() }, None).unwrap();
+        assert_eq!((store.spent_in(None).unwrap(), store.spent_in(Some(&atlas)).unwrap()), (vec![ask.clone()], vec![more[1].clone()]));
+        store.record_approval(&more[2], &thread, "again", &asked, Some(&other.id), 9).unwrap();
+        let over = AskId::parse("ask_01JD0000000000000000000008").unwrap();
+        store.record_approval(&over, &thread, "over", &asked, Some(&other.id), 9).unwrap();
+        store.retire_approval(&over).unwrap();
+        assert_eq!(store.spent_in(Some(&atlas)).unwrap(), [more[1].clone()], "neither one not spent nor one retired");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

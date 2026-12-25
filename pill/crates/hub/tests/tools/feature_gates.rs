@@ -67,6 +67,7 @@ async fn a_stable_hub_offers_only_what_is_stable_even_to_a_client_that_names_mor
     assert_eq!(offered(&welcome), at(&[FeatureStage::Stable]));
     // The one way in of Google Cloud and Firebase, on every hub.
     assert!(offered(&welcome).contains(&"feat:integration_code_sign_in".to_owned()), "{:?}", welcome.features);
+    assert!(!welcome.features.iter().any(|f| f == "feat:pill_link_cards"), "cards are Redpill's alone");
     assert!(CLIENT_FEATURES.iter().all(|wire| welcome.features.iter().any(|f| f == wire)), "what both have is still said: {:?}", welcome.features);
     assert!(!log.contains("PILL_FEATURES"), "{log}");
     for graduated in GRADUATED {
@@ -104,6 +105,7 @@ async fn a_redpill_hub_offers_what_is_soaking_and_never_what_is_unfinished() {
     ] {
         let (welcome, _) = welcomed(name, &env, &[]).await;
         assert_eq!(offered(&welcome), redpill, "{name}");
+        assert!(welcome.features.iter().any(|f| f == "feat:pill_link_cards"), "{name}: cards are lived with on Redpill");
         for unfinished in at(&[FeatureStage::Hidden]) {
             assert!(!welcome.features.contains(&unfinished), "{name} offers {unfinished}");
         }

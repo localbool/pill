@@ -12,10 +12,11 @@
 //! are answered as any other. What is gated is what the app shows, and so
 //! what it asks for. An agent's tools that would make what no screen shows
 //! may ask the same list (`WayIn::offers_feature` in the hub), as
-//! `media_renders`' do; a pull request card's are not offered at all
-//! (`pill_hub::Config::withheld_tools`); and a feature the hub acts on by
-//! itself asks it in its own code: `web_deploy_release` keeps no deploy and
-//! refuses its commands where it is not offered (`integrations::web_deploy`).
+//! `media_renders`' and `pill_link_cards`' do; a pull request card's are not
+//! offered at all (`pill_hub::Config::withheld_tools`); and a feature the hub
+//! acts on by itself asks it in its own code: `web_deploy_release` keeps no
+//! deploy and refuses its commands where it is not offered
+//! (`integrations::web_deploy`).
 //!
 //! The app's copy of the ids is `client/app/src/features.ts`; its tests hold
 //! the two alike.
@@ -136,10 +137,12 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // (`client::DELIVERABLES_PAGED_FEATURE`), which every hub that reads the
     // list so says, on either track.
     redpill("deliverables_full_list", "Deliverables: agents' Pages in the list, and search, kinds and Load more over all of it"),
+    // Also what a hub's agents are offered: with it unsaid, no card tool
+    // (`pill-hub`'s `WayIn::cards_enabled`).
+    redpill("pill_link_cards", "Interactive pill.link cards"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),
-    hidden("pill_link_cards", "Interactive pill.link cards"),
     hidden("vault_sync_ui", "Password manager sync in Settings, Vault"),
     // Its agents' tools wait for it too: a hub that does not say it names no
     // lease in `job_start` or `integration_exec`, and takes none.
@@ -372,6 +375,15 @@ mod tests {
             let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
             assert!(!says(None) && !says(Some("redpill")) && says(Some("oauth_loopback_capture")), "{channel:?}");
         }
+    }
+
+    #[test]
+    fn pill_link_cards_are_said_on_redpill_and_never_on_stable_unless_told() {
+        let cards = |channel, told| resolve_features(channel, told).tokens.iter().any(|token| token == "feat:pill_link_cards");
+        assert!(cards(Redpill, None));
+        assert!(!cards(Stable, None));
+        assert!(cards(Stable, Some("pill_link_cards")));
+        assert!(!cards(Redpill, Some("-pill_link_cards")));
     }
 
     #[test]

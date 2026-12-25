@@ -15,8 +15,8 @@ import { Table } from "../viz/Table";
 import { HtmlView } from "../viz/HtmlView";
 import { Ic } from "../ui";
 import { Play } from "../jobs/Play";
-import { ThreadCard } from "../chat/ThreadCard";
-import { cardsOnHub } from "../chat/cardsData";
+import { CardWaiting, ThreadCard } from "../chat/ThreadCard";
+import { cardsFeatureState } from "../chat/cardsData";
 import { directives, kindOf, nameOf, openThreadFile, readText, threadNode } from "../files/threadFile";
 import { openBeside } from "../thread/besideStore";
 import type { Directive } from "../files/threadFile";
@@ -90,8 +90,12 @@ function InSlot(props: { p: Accessor<Slot>; live: Accessor<boolean>; id?: string
         <Play thread={props.thread} body={(p() as Run).body} commands={(p() as Run).commands} lang={(p() as Run).lang} />
       </Match>
       {/* A pill.link card the reply names (`[[pill:card:crd_…]]`): drawn natively, as the In-app chat draws one (PC-3b). */}
-      <Match when={p().kind === "card" && cardsOnHub()}>
+      <Match when={p().kind === "card" && cardsFeatureState() === "on"}>
         <ThreadCard id={(p() as Extract<Piece, { kind: "card" }>).id} thread={props.thread} messageable={props.messageable !== false} />
+      </Match>
+      {/* Before the hub's first welcome (a cold start, or offline): its place, quiet, and nothing read. */}
+      <Match when={p().kind === "card" && cardsFeatureState() === "unknown"}>
+        <CardWaiting id={(p() as Extract<Piece, { kind: "card" }>).id} />
       </Match>
       {/* On a hub with cards off: the words it was written as, until a welcome says they are on. */}
       <Match when={p().kind === "card"}>

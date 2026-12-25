@@ -17,7 +17,7 @@
 //!   from `events`, so a client that boots cold or comes back after a month
 //!   is brought up to exactly the record's rows. History a screen reads in
 //!   full ([`HISTORY_KEPT`]: messages sent on a line, banked resets spent,
-//!   dictation models asked for) is never compacted.
+//!   dictation models asked for, a blanket approval set) is never compacted.
 //! - **Old jobs and runs** (`r_job`, `r_run`), appended at every
 //!   `job.start` and every routine's run. Each thread keeps its newest
 //!   `reduce::job::JOBS_RETAINED` jobs and each routine its newest
@@ -85,6 +85,11 @@ pub const HISTORY_KEPT: &[EventKind] = &[
     EventKind::NodePaired,
     EventKind::NodeJoined,
     EventKind::NodeRemoteCommandsSet,
+    // A scope's blanket approval for public card links, turned on or off:
+    // rare, and what tells an *Always* given before the member set it
+    // himself from one that still counts (the hub's `cards::keep_always`).
+    // His "off" let go of, a very old *Always* would turn it on again.
+    EventKind::CardPublicLinksSet,
 ];
 
 /// Where compaction's walk over the rows' histories goes on from: the row
