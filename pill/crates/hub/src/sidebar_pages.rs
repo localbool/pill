@@ -827,6 +827,7 @@ A View is a small tool the member's agents build on demand and pin to a project'
 
 ## When to make one
 - Make one when the member asks for it, or when they say yes to your suggestion.
+- Asked for one outright, build and publish it right away, from the project data at hand, `pill.store` or a clean `.u-empty` state, even while no record matches or an outside integration is not connected yet: connecting the live source is an optional follow-up to mention, never a reason to wait.
 - Suggest one only for a durable, project-core tool: it replaces an external server or tool, gets used daily or weekly, or is a live or scheduled operational view. Never for a one-off review, a test, a preview or a diff. Suggest at most once per artifact and remember a no. To suggest, publish with `status: "draft"`: it stays off the sidebar until the member pins it.
 - A project's View by default, for that project's work.
 - Home Views (`home: true`) are first-class: the member's personal mini-apps (calorie, workout, habit and finance trackers) and personal or work dashboards that span projects. Keep their personal data in `pill.store` with `{ scope: "member" }` (synced across the member's devices) and non-secret UI state in `window.localStorage`.

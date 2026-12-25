@@ -280,6 +280,51 @@ test("announcedWorkflowGuide: built from, went with or uses a guide, or a Pill w
   assert.equal(cites("Following the card network's dispute guide and the returns guide, answer first."), false);
 });
 
+test("announcedWorkflowGuide: a slash or a guide joined on hides none, and Pill's own View guide is no workflow guide (live r3)", () => {
+  for (const text of [
+    // The two live misses.
+    "Let me load the returns/disputes guide.",
+    "I'll check the project rules and returns/disputes guide before advising.",
+    // Joined on to a document or a guide that is excused, with an article of its own or none.
+    "I’ll read the project rules and the returns/disputes guide first.",
+    "Let me check the project rules and returns guide.",
+    "I checked the deploy runbook and returns guide.",
+    "I checked the deploy runbook and the returns guide.",
+    "Following the deploy guide and returns guide, answer first.",
+    "Per the card network's dispute guide and returns/disputes guide, answer first.",
+    // The View guide excuses no guide beside it, nor one named after it.
+    "I'm checking the View guide and returns guide.",
+    "I checked the returns and View guides.",
+    "I read the View guide. The fulfillment guide says to track each label.",
+    "Let me read the workflow guide and the View guide.",
+    "I'm checking Pill's View guide and returns guide.",
+    "I'm checking Pill's returns and View guides.",
+    // Nor is a topic's guide the View guide for having "view" in its name.
+    "I checked the inventory view guide.",
+  ]) assert.equal(announcedWorkflowGuide(text), true, text);
+  for (const text of [
+    // The two live false alarms.
+    "Let me pull up the View guide and build the page.",
+    "Let me read the View publishing guide first so I build it cleanly.",
+    "I'm checking the sidebar page guide.",
+    "I'm checking Pill's View guide.",
+    "Let me read Pill’s View publishing guide.",
+    "Per Pill's sidebar page guide, the page starts at a heading.",
+    "I'll check the project rules and View guide first.",
+    // A guide nothing cites, the project's own, or one that opens a clause of its own.
+    "The size guide is attached.",
+    "Here are the deploy runbook and checkout guide.",
+    "I checked the deploy runbook and checkout guide.",
+    "I checked the deploy runbook and size guide is attached.",
+    "I checked the deploy runbook and the size guide is attached.",
+    "I checked the deploy guide and added size guides.",
+    // An outside party's guide is still a source with a slash in its name.
+    "According to the card network's dispute/chargeback guide, reply in time.",
+    "Per Visa's dispute/chargeback guide, reply in time.",
+    "The returns/disputes page is in the wiki.",
+  ]) assert.equal(announcedWorkflowGuide(text), false, text);
+});
+
 test("a Wiki Doc written alongside excuses a guide's mention only where the Wiki Doc is the work asked for (N1)", () => {
   const wiki = { wiki: ["wk_1"] };
   const passes = (s, obs) => s.grade(obs, {}).criteria[s.criteria[0]];

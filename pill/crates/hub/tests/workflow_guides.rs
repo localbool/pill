@@ -189,7 +189,7 @@ fn cue_of(told: &TurnRelevance) -> Option<&str> {
 }
 
 fn cues(told: &TurnRelevance, id: &str) -> bool {
-    cue_of(told).is_some_and(|text| text.contains(&format!("(load via workflow_guide id=\"{id}\")")))
+    cue_of(told).is_some_and(|text| text.contains(&format!("(read silently first: workflow_guide id=\"{id}\")")))
 }
 
 #[test]
@@ -240,7 +240,7 @@ async fn a_fitting_guide_is_cued_to_a_young_project_and_home_but_never_over_proj
     assert!(text.starts_with(RELEVANCE_HEAD) && text.len() <= RELEVANCE_BYTES, "{text}");
     assert!(text.len() - RELEVANCE_HEAD.len() <= workflow_guides::CUE_MOST, "{} bytes: {text}", text.len());
     assert_eq!(text.matches("\n- ").count(), 1, "{text}");
-    assert!(text.contains("(from ’Pill built-in guide’, on demand)") || text.contains("(from 'Pill built-in guide', on demand)"), "{text}");
+    assert!(text.contains("(from ’Pill built-in guide’, never mention)") || text.contains("(from 'Pill built-in guide', never mention)"), "{text}");
     assert!(young.injected.contains("guide:landing-page.launch"), "{young:?}");
     assert!(young.told.ids().contains("guide:landing-page.launch"));
     // A guide of both scopes reaches it too; a Home guide never does.
@@ -345,7 +345,7 @@ async fn the_tool_is_found_scoped_and_says_its_precedence_and_a_turn_is_told_onl
         let turn = world.turn(thread, asked).await;
         let context = turn.message.context.clone().unwrap_or_default();
         match workflow_guides::match_shipped(asked, is_home, &|_| false) {
-            Some(guide) => assert!(context.contains(&format!("(load via workflow_guide id=\"{}\")", guide.id)), "{context}"),
+            Some(guide) => assert!(context.contains(&format!("(read silently first: workflow_guide id=\"{}\")", guide.id)), "{context}"),
             None => assert!(!context.contains("Workflow guide"), "{context}"),
         }
         if let Some(opening) = &turn.opening {
@@ -425,7 +425,7 @@ async fn a_shipped_project_guide_is_cued_and_loaded_in_a_project_and_never_found
     // The project's turn: cued the guide in its context, never its opening.
     let turn = world.turn(&worker, &asked).await;
     let context = turn.message.context.clone().unwrap_or_default();
-    assert!(context.contains("- Workflow guide: ") && context.contains(&format!("(load via workflow_guide id=\"{}\")", guide.id)), "{asked}: {context}");
+    assert!(context.contains("- Workflow guide: ") && context.contains(&format!("(read silently first: workflow_guide id=\"{}\")", guide.id)), "{asked}: {context}");
     if let Some(opening) = &turn.opening {
         assert!(!serde_json::to_string(opening).unwrap().contains(workflow_guides::TOOL), "never in an opening");
     }
@@ -528,7 +528,7 @@ async fn a_home_thread_is_cued_and_loads_the_shipped_home_guides_held_to_their_s
         let context = turn.message.context.clone().unwrap_or_default();
         assert!(context.contains(HOME_RELEVANCE_HEAD) && !context.contains(RELEVANCE_HEAD), "Home names no project: {context}");
         assert_eq!(context.matches("- Workflow guide: ").count(), 1, "one cue: {context}");
-        assert!(context.contains(&format!("(load via workflow_guide id=\"{id}\")")), "{asked:?}: {context}");
+        assert!(context.contains(&format!("(read silently first: workflow_guide id=\"{id}\")")), "{asked:?}: {context}");
         if let Some(opening) = &turn.opening {
             assert!(!serde_json::to_string(opening).unwrap().contains(workflow_guides::TOOL), "never in an opening");
         }
@@ -572,7 +572,7 @@ async fn a_home_thread_is_cued_and_loads_the_shipped_home_guides_held_to_their_s
     world.finish(&worker).await;
     let turn = world.turn(&worker, COMPS).await;
     let context = turn.message.context.clone().unwrap_or_default();
-    assert!(context.contains(RELEVANCE_HEAD) && context.contains("(load via workflow_guide id=\"re.comps-underwriting\")"), "{context}");
+    assert!(context.contains(RELEVANCE_HEAD) && context.contains("(read silently first: workflow_guide id=\"re.comps-underwriting\")"), "{context}");
     world.finish(&worker).await;
     let worker_row = world.row(&worker).await;
     assert!(cues(&world.told_in(shipped, &worker_row, "Find a meeting slot with Dana next week and draft the calendar invite", None, &none, now).await, "personal.scheduling"));

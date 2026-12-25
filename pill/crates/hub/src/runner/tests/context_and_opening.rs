@@ -1645,7 +1645,7 @@ fn threads_keep_their_ways_of_working_and_suggest_what_helps() {
     // `plugins_available` is the member's alone (`reads::plugins.available`
     // refuses a thread): never named; the channels catalog is a thread's.
     assert!(!PROACTIVE_SUGGESTIONS_RULE.contains("`plugins_available`") && PROACTIVE_SUGGESTIONS_RULE.contains("`channels_catalog`"));
-    assert!(PROACTIVE_SUGGESTIONS_RULE.contains("never repeat one the owner declined") && PROACTIVE_SUGGESTIONS_RULE.contains("never install software, add credentials or channels, or spend before they say yes"));
+    assert!(PROACTIVE_SUGGESTIONS_RULE.contains("never for one-off Q&A, tasks/wiki or if declined/left") && PROACTIVE_SUGGESTIONS_RULE.contains("never install software, add creds/channels or spend before they say yes"));
     // A tool already installed is registered without asking first.
     assert!(PROACTIVE_SUGGESTIONS_RULE.contains("register tools already installed as Integrations says"));
     // Routines are proposed where the record takes them: by a project's
@@ -5614,7 +5614,7 @@ fn a_fitting_workflow_guide_is_cued_once_to_home_and_a_young_project_until_compa
     let trip = "Plan my trip to Lisbon: book a flight and a hotel";
     let landing = "Draft the landing page hero and the signup form";
     let turn = |w: &HiveWorld, row: &Thread, last: Option<&ProjectPulseSent>, fresh: bool, now: Millis, asked: &str| project_turn_context_in(GUIDES, &w.store, row, false, last, fresh, now, &none, Some(asked), None);
-    let cued = |told: &Option<ProjectPulseTurn>, id: &str| told.as_ref().and_then(|t| t.text.as_deref()).is_some_and(|text| (text.starts_with(crate::recall::RELEVANCE_HEAD) || text.starts_with(crate::recall::relevance::HOME_RELEVANCE_HEAD)) && text.contains("- Workflow guide: ") && text.contains(&format!("(load via workflow_guide id=\"{id}\")")));
+    let cued = |told: &Option<ProjectPulseTurn>, id: &str| told.as_ref().and_then(|t| t.text.as_deref()).is_some_and(|text| (text.starts_with(crate::recall::RELEVANCE_HEAD) || text.starts_with(crate::recall::relevance::HOME_RELEVANCE_HEAD)) && text.contains("- Workflow guide: ") && text.contains(&format!("(read silently first: workflow_guide id=\"{id}\")")));
     let silent = |told: &Option<ProjectPulseTurn>| told.as_ref().and_then(|t| t.text.as_deref()).is_none_or(|text| !text.contains("Workflow guide"));
 
     // Home: cued on its first turn, in one short line, noted as `guide:<id>`.

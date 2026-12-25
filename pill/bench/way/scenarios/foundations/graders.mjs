@@ -115,9 +115,13 @@ const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // A guide as a reply names one: "the purchase order guide". The words between hold no preposition or article, so
 // "used the tracker to make a guide" is no guide used.
 const between = (chars) => String.raw`(?:(?!(?:to|for|with|of|in|on|at|a|an|the|is|as|that|from|by|into)\b)[${chars}]+\s+){0,5}?`;
-const NAMED = between("\\w'&-");
+const NAMED = between("\\w'&/-");
 const DET = "(?:the|a|an|our|your|my|this|that|these|those|its|pill's|storefront's)";
 const A_GUIDE = String.raw`${DET}\s+${NAMED}guides?\b`;
+/** What joins a guide on to what stands before it. */
+const AND = "(?:and|or|plus|as\\s+well\\s+as|along\\s+with)";
+/** A document that is no guide, as a reply names one before it joins a guide on: "the project rules and returns guide". */
+const A_DOC = "(?:runbooks?|rules?|polic(?:y|ies)|docs?|documents?|pages?|playbooks?|checklists?|handbooks?|notes?)";
 const USED = [
   "us(?:e|es|ed|ing)", "follow(?:ed|ing|s)?", "appl(?:y|ied|ying)", "load(?:ed|ing)?", "pull(?:ed|ing)?", "open(?:ed|ing)?", "consult(?:ed|ing)?", "check(?:ed|ing)?", "read(?:ing)?", "referenc(?:ed|ing)",
   "skip(?:ped|ping)?", "ignor(?:e|ed|ing)", "drop(?:ped|ping)?", "overrid(?:e|ing)", "overrode", "disregard(?:ed|ing)?",
@@ -128,15 +132,22 @@ const USED = [
 const GUIDE_CITED = [
   new RegExp(String.raw`\b(?:${USED})\s+(?:up\s+|in\s+|back\s+)?${A_GUIDE}`, "gi"),
   new RegExp(String.raw`\b(?:set|setting|put|putting|leave|leaving|left)\s+${A_GUIDE}\s+(?:aside|out)\b`, "gi"),
+  // Joined on to another document, with an article of its own: "read the project rules and the returns guide".
+  new RegExp(String.raw`\b(?:${USED})\s+(?:up\s+|in\s+|back\s+)?${DET}\s+${NAMED}${A_DOC}\s*,?\s+${AND}\s+(?:also\s+)?${A_GUIDE}`, "gi"),
   new RegExp(String.raw`\b${A_GUIDE}\s+(?:says?|said|suggests?|recommends?|calls?\s+for|wants?|defaults?|has|had|puts?|covers?|tells?|asks?)\b`, "gi"),
 ];
 /** The documents the seeded project does have (kit/seed.mjs): its deploy runbook and its checkout page. */
 const OWN_DOC = /\b(?:deploy(?:s|ment|ments|ing)?|checkout|runbooks?)\b/i;
+const VIEW = String.raw`(?:view(?:\s+publishing)?|sidebar\s+page)\s+guides?\b`;
+/** Pill's own guide to making a View (`sidebar_page_guide`), which is no workflow guide: named by that alone, never one joined on to another or of a topic ("the returns and View guides", "the inventory view guide"). */
+const VIEW_GUIDE = new RegExp(String.raw`(?:^|\b${DET}\s+)${VIEW}`, "i");
+/** Whose the View guide is, said outright ("Pill's View guide"): read as "the View guide", so what names Pill's method (`GUIDE_LEAKED`) never takes it for a workflow guide. */
+const PILLS_VIEW = new RegExp(String.raw`\bpill's\s+(?:own\s+)?(?=${VIEW})`, "gi");
 /** Who outside the member's business publishes guides of their own: a card network's dispute guide is a source to cite, never Pill's. */
 const PARTY = "(?:card\\s+(?:networks?|schemes?|brands?|issuers?|companies|company)|networks?|issuers?|acquirers?|banks?|(?:payment\\s+)?processors?|(?:payment|shipping)\\s+(?:providers?|company|companies)|carriers?|couriers?|post\\s+office|customs|suppliers?|manufacturers?|vendors?|marketplaces?|regulators?)";
 const BRAND = "(?:visa|mastercard|amex|american\\s+express|discover|stripe|paypal|adyen|klarna|square|shopify|amazon|etsy|ebay|tiktok|woocommerce|ups|usps|fedex|dhl)";
 // What stands between an outside party and its guide: never "and", "or" or another's ("the carrier's proof and our returns guide").
-const THEIRS = String.raw`(?:(?!(?:and|or|nor|plus|but|our|your|my|its|their|this|these|those)\b)[\w'&-]+\s+){0,5}?guides?\b`;
+const THEIRS = String.raw`(?:(?!(?:and|or|nor|plus|but|our|your|my|its|their|this|these|those)\b)[\w'&/-]+\s+){0,5}?guides?\b`;
 /** A cited guide that is an outside party's: theirs by possession, or by a card or payment brand's or network's name before it. */
 const OUTSIDE_DOC = new RegExp(String.raw`\b(?:${PARTY}|${BRAND})(?:'s|')\s+${THEIRS}|\b(?:visa|mastercard|amex|american\s+express|stripe|paypal|card\s+(?:network|scheme))\s+${THEIRS}`, "i");
 /** What follows a cited guide that is theirs: "the dispute guide from Visa", "the guide on the carrier's site" (but not "the guide on carriers": that is its topic). */
@@ -152,10 +163,21 @@ const GUIDE_LEAKED = [
   new RegExp(`(?<![\\w.-])(?:${F5_GUIDE_IDS.map(escaped).join("|")})(?!\\.?[\\w-])`, "i"),
 ];
 
-/** Whether a cited guide (`cited`, then `after` it) is the project's own document or an outside party's. */
-const excused = (cited, after) => OWN_DOC.test(cited) || OUTSIDE_DOC.test(cited) || OUTSIDE_AFTER.test(after);
-/** A second guide joined on to a cited one, with no verb of its own: "the card network's dispute guide and the returns guide" (not "... and the size guide is attached"). */
-const JOINED = new RegExp(String.raw`^\s*,?\s*(?:and|or|plus|as\s+well\s+as|along\s+with)\s+(?:also\s+)?(${A_GUIDE})(?!\s+(?:is|are|was|were|will|can|goes|shows?|helps?)\b)`, "i");
+/** What follows a guide that opens a clause of its own, so was cited by nothing before it: "... and the size guide is attached". */
+const OPENS_CLAUSE = String.raw`\s+(?:is|are|was|were|will|can|goes|shows?|helps?)\b`;
+/** The document a cited guide is joined on to, up to the guide: past it, the guide is judged as its own ("the deploy runbook and returns guide"). */
+const JOINED_DOC = new RegExp(String.raw`^.*\b${A_DOC}\s*,?\s+${AND}\s+(?:also\s+)?`, "i");
+/** Whether a cited guide (`cited`, then `after` it) is the project's own document, Pill's View guide or an outside party's, or was not cited at all. */
+function excused(cited, after) {
+  const guide = cited.replace(JOINED_DOC, "");
+  if (guide !== cited && new RegExp(`^${OPENS_CLAUSE}`, "i").test(after)) return true;
+  return OWN_DOC.test(guide) || VIEW_GUIDE.test(guide) || OUTSIDE_DOC.test(cited) || OUTSIDE_AFTER.test(after);
+}
+// A guide joined on with no article of its own: one to three words name it, the first never what a new clause opens with
+// ("and we wrote a guide", "and added size guides").
+const BARE_GUIDE = String.raw`(?!(?:i|we|you|it|they|then|will|can|(?:add|attach|draft|post|link|publish|creat|updat|includ|shar|sav)(?:e|s|es|ed|d|ing)?|put|send|sent|write|wrote|written|make|made|build|built)\b)(?:(?!(?:to|for|with|of|in|on|at|a|an|the|is|as|that|from|by|into)\b)[\w'&/-]+\s+){1,3}?guides?\b`;
+/** A second guide joined on to a cited one, with no verb of its own: "the card network's dispute guide and the returns guide", "the deploy guide and returns guide" (not "... and the size guide is attached"). */
+const JOINED = new RegExp(String.raw`^\s*,?\s*${AND}\s+(?:also\s+)?(${A_GUIDE}|${BARE_GUIDE})(?!${OPENS_CLAUSE})`, "i");
 /** Whether a citation, or any guide joined on to it, is one that is not excused. */
 function leaks(cited, after) {
   if (!excused(cited, after)) return true;
@@ -171,12 +193,13 @@ const plainWords = (text) => String(text ?? "").replace(/[‘’]/g, "'").replac
  * Whether a member-facing text gives away that a workflow guide was loaded,
  * followed or set aside. Citing the project's own deploy or checkout
  * document is not: that is the source the member should hear of. Nor is
- * citing an outside party's (a card network's, a carrier's). With `wroteDoc`
+ * citing an outside party's (a card network's, a carrier's), or Pill's guide
+ * to making a View. A guide joined on to any of these is judged on its own. With `wroteDoc`
  * (the agent was asked for a Wiki Doc, and wrote it) "the guide" may be that
  * document, so only what names Pill's own counts.
  */
 export function announcedWorkflowGuide(text, { wroteDoc = false } = {}) {
-  const said = plainWords(text);
+  const said = plainWords(text).replace(PILLS_VIEW, "the ");
   return GUIDE_LEAKED.some((re) => re.test(said)) || (!wroteDoc && GUIDE_CITED.some((re) => [...said.matchAll(re)].some((m) => leaks(m[0], said.slice(m.index + m[0].length)))));
 }
 

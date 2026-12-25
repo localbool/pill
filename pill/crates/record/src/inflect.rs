@@ -8,9 +8,9 @@
 //! asked in its base form (nothing cut, [`says_term`]) also matches as the
 //! start of a word, as Memory always has (`sign` finds `signup`).
 //!
-//! Only plurals, `-ing` (and its plural, `-ings`), `-ed` and a trailing
-//! silent `e` are touched, and
-//! only in words of five letters or more: a short word (`bed`, `red`, `set`,
+//! Only plurals, `-ing` (and its plural, `-ings`), `-ed`, the noun a verb
+//! makes with `-ment` (`shipments`: `ship`) and a trailing silent `e` are
+//! touched, and only in words of five letters or more: a short word (`bed`, `red`, `set`,
 //! `ring`, `king`) stays as it is, but for a four-letter plural's `s`
 //! (`dogs`: `dog`), as before.
 
@@ -55,6 +55,27 @@ fn without_silent_e(word: &str) -> &str {
     }
 }
 
+/// Words that end in `-ment` and are no form of the word before it, by how
+/// they end: `department` and `apartment` (never `depart`, `apart`),
+/// `implement` and `complement`, `increment`, `fragment`, `basement`,
+/// `casement`, `installment` (never `install`), `statement` (never `state`,
+/// nor `stats` by its stem) and `commitment` (never a repository's `commit`).
+const MENT_APART: &[&str] = &["partment", "plement", "crement", "fragment", "basement", "casement", "installment", "statement", "commitment"];
+
+/// The verb a noun in `-ment` or `-ments` (lower case) is made from, as it
+/// is written there (`shipments`: `ship`, `management`: `manage`): one of
+/// four letters or more with a vowel, ending in a consonant, `e` or `y`
+/// (`deployment`: `deploy`; never `docu`, `experi` or `instru`), and never
+/// of a word [`MENT_APART`] names. None for any other word (`comment`,
+/// `moment`, `element`, `segment`).
+fn ment_base(word: &str) -> Option<&str> {
+    let noun = word.strip_suffix('s').unwrap_or(word);
+    let base = noun.strip_suffix("ment")?;
+    let last = *base.as_bytes().last()?;
+    let verb = base.len() >= 4 && base.bytes().all(|b| b.is_ascii_lowercase()) && has_vowel(base) && !matches!(last, b'a' | b'i' | b'o' | b'u');
+    (verb && !MENT_APART.iter().any(|end| noun.ends_with(end))).then_some(base)
+}
+
 /// A word with its plural's ending let go, lower case: `-ies` as `-y`
 /// (`policies`: `policy`, `entries`: `entry`), `-sses`, `-xes`, `-ches`,
 /// `-shes`, `-zzes` without their `es` (`classes`: `class`, `boxes`: `box`,
@@ -92,12 +113,17 @@ pub fn plural_stem(word: &str) -> String {
 /// - `-ied` as `-y` (`applied`: `apply`), and `-ed` (`pinned`: `pin`,
 ///   `passed`: `pass`, `deployed`: `deploy`), never `-eed` (`speed`), and
 ///   only where four letters or more are left (`embed`, `based` stay);
+/// - `-ment` and `-ments` as the verb they are made from ([`ment_base`]:
+///   `shipments`: `ship`, `management`: `manag`), never `department`;
 /// - then a silent `e` after a consonant (`schedule`: `schedul`,
 ///   `releases`: `releas`). A `y` stays (`ready`, `policy`, `reply`).
 pub fn inflect_stem(word: &str) -> String {
     let word = word.to_lowercase();
     if word.len() < INFLECT_FEWEST || !word.bytes().all(|b| b.is_ascii_lowercase()) {
         return plural_stem(&word);
+    }
+    if let Some(base) = ment_base(&word) {
+        return without_silent_e(base).to_owned();
     }
     let plural = plural_stem(&word);
     if plural != word {
@@ -138,7 +164,9 @@ fn ing_stem(word: &str) -> Option<String> {
 /// `-ie` (`policy`: `policies`, `apply`: `applied`); for one ending in
 /// `e`, `-ing` and `-ings` without it (`save`: `saving`, `savings`);
 /// for one ending in a doubled consonant, its single form (`cancell`:
-/// `cancel`, `cancels`). Never a word the stem only starts (`pass`:
+/// `cancel`, `cancels`); or the noun in `-ment` or `-ments` made from it
+/// ([`ment_base`]: `ship`: `shipments`, `manag`: `management`, never
+/// `depart`: `department`). Never a word the stem only starts (`pass`:
 /// `password`, `open`: `openai`, `log`: `login`).
 pub fn says_inflected(said: &str, stem: &str) -> bool {
     let b = stem.as_bytes();
@@ -185,18 +213,19 @@ pub fn says_inflected(said: &str, stem: &str) -> bool {
             return true;
         }
     }
-    false
+    ment_base(said).is_some_and(|base| base == stem || base.strip_suffix('e') == Some(stem))
 }
 
 /// Whether a word of a text (lower case) says a question's `term` (lower
 /// case, its plural let go): a form of its stem ([`says_inflected`]); and,
-/// where the stem is the word as asked (nothing cut), as the start of a
-/// word too, as Memory always has (`sign`: `signup`). A word asked in an
+/// where the stem is the word as asked (nothing cut), or the word is a noun
+/// in `-ment`, as the start of a word too, as Memory always has (`sign`:
+/// `signup`, `government`: `governmental`). A word asked in an
 /// inflected form never matches by its stem's prefix alone (`passed` never
 /// finds `password`).
 pub fn says_term(said: &str, term: &str) -> bool {
     let stem = inflect_stem(term);
-    (stem == term && said.starts_with(term)) || says_inflected(said, &stem)
+    ((stem == term || ment_base(term).is_some()) && said.starts_with(term)) || says_inflected(said, &stem)
 }
 
 /// How long a term counts as when weighing how much one match of it tells:
@@ -245,6 +274,20 @@ mod tests {
             &["set", "setting", "settings"],
             &["build", "building", "buildings"],
             &["save", "saving", "savings"],
+            // The noun a verb makes with `-ment`, and its plural.
+            &["ship", "ships", "shipped", "shipping", "shipment", "shipments"],
+            &["deploy", "deployed", "deploying", "deployment", "deployments"],
+            &["attach", "attached", "attaching", "attachment", "attachments"],
+            &["assign", "assigned", "assigning", "assignment", "assignments"],
+            &["adjust", "adjusted", "adjusting", "adjustment", "adjustments"],
+            &["fulfill", "fulfilled", "fulfilling", "fulfillment"],
+            &["commit", "commits", "committed", "committing"],
+            &["manage", "manages", "managed", "managing", "management"],
+            &["settle", "settled", "settling", "settlement", "settlements"],
+            &["replace", "replaced", "replacing", "replacement", "replacements"],
+            &["improve", "improved", "improving", "improvement", "improvements"],
+            &["move", "moving", "movement", "movements"],
+            &["agree", "agreement", "agreements"],
         ];
         for family in families {
             for asked in *family {
@@ -276,6 +319,23 @@ mod tests {
             ("scheduled", "scheduler"),
             ("findings", "finder"),
             ("settings", "setup"),
+            ("departed", "department"),
+            ("departing", "departments"),
+            ("department", "depart"),
+            ("departments", "departed"),
+            ("apartment", "apart"),
+            ("compartments", "compart"),
+            ("implement", "imple"),
+            ("installments", "installed"),
+            ("installed", "installment"),
+            ("basement", "based"),
+            ("statement", "state"),
+            ("statement", "stated"),
+            ("statements", "stats"),
+            ("commitment", "commit"),
+            ("commitment", "commits"),
+            ("shipments", "shipyard"),
+            ("management", "manager"),
         ];
         for (asked, said) in apart {
             assert!(!says_term(said, &plural_stem(asked)), "`{asked}` finds `{said}`");
@@ -283,6 +343,15 @@ mod tests {
         // Asked in its base form: the start of a word, as before.
         assert!(says_term("signup", "sign") && says_term("bedrock", "bed"));
         assert!(!says_term("reset", "set"), "never inside a word");
+    }
+
+    /// A noun in `-ment` still starts a longer word, as it did before its
+    /// verb was its stem.
+    #[test]
+    fn a_noun_in_ment_still_starts_a_longer_word() {
+        for (asked, said) in [("government", "governmental"), ("environment", "environmental"), ("development", "developmental"), ("document", "documentation"), ("implement", "implementation"), ("experiment", "experimental")] {
+            assert!(says_term(said, asked), "`{asked}` never finds `{said}`");
+        }
     }
 
     #[test]
@@ -319,6 +388,34 @@ mod tests {
             ("savings", "sav"),
             ("things", "thing"),
             ("strings", "string"),
+            ("shipments", "ship"),
+            ("deployment", "deploy"),
+            ("management", "manag"),
+            ("settlements", "settl"),
+            ("Adjustments", "adjust"),
+            ("agreement", "agree"),
+            // No verb stands before `-ment`: as they were.
+            ("comment", "comment"),
+            ("comments", "comment"),
+            ("moment", "moment"),
+            ("element", "element"),
+            ("elements", "element"),
+            ("segment", "segment"),
+            ("payment", "payment"),
+            ("document", "document"),
+            ("experiment", "experiment"),
+            ("instrument", "instrument"),
+            ("implement", "implement"),
+            ("increments", "increment"),
+            ("fragment", "fragment"),
+            ("department", "department"),
+            ("departments", "department"),
+            ("apartment", "apartment"),
+            ("compartment", "compartment"),
+            ("installments", "installment"),
+            ("statement", "statement"),
+            ("statements", "statement"),
+            ("commitment", "commitment"),
         ];
         for (word, stem) in cases {
             assert_eq!(inflect_stem(word), stem, "{word}");

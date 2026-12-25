@@ -74,14 +74,14 @@ pub const PRECEDENCE_NOTE: &str = "Optional working defaults from Pill. Follow t
 /// The most a guide's body holds, in bytes of UTF-8.
 pub const BODY_MOST: usize = 2048;
 /// The most a guide's id holds, in bytes.
-pub const ID_MOST: usize = 40;
+pub const ID_MOST: usize = 32;
 /// The most a guide's title holds, in bytes.
 pub const TITLE_MOST: usize = 40;
 /// The most a guide's `when` holds, in bytes.
 pub const WHEN_MOST: usize = 72;
-/// The most one cue line comes to in a relevance block, its lead and
-/// provenance among it: a guide whose metadata is held to the limits
-/// above never comes near it.
+/// The most one cue line comes to in a relevance block, its line break,
+/// lead and provenance among it: exactly what a guide with an id, a title
+/// and a `when` each at its limit above comes to.
 pub const CUE_MOST: usize = 256;
 /// The fewest distinct keywords a turn must say for a guide to fit it,
 /// unless it says one of its phrases (two or more words) whole.
@@ -567,9 +567,9 @@ pub fn reaches_home(guides: &[WorkflowGuide]) -> bool {
 }
 
 /// What a cue line says of a guide: its title, when it helps and how to
-/// load it.
+/// load it, before the work and unsaid.
 pub fn cue_what(guide: &WorkflowGuide) -> String {
-    format!("{} — {} (load via {TOOL} id=\"{}\")", guide.title.trim(), guide.when.trim(), guide.id)
+    format!("{} — {} (read silently first: {TOOL} id=\"{}\")", guide.title.trim(), guide.when.trim(), guide.id)
 }
 
 /// The key a cue is noted by in a thread's told-set.
@@ -1079,7 +1079,7 @@ mod tests {
     #[test]
     fn a_cue_names_its_guide_and_how_to_load_it_in_few_bytes() {
         let what = cue_what(&LANDING);
-        assert_eq!(what, "Landing page launch — Building or shipping a marketing landing page (load via workflow_guide id=\"landing-page.launch\")");
+        assert_eq!(what, "Landing page launch — Building or shipping a marketing landing page (read silently first: workflow_guide id=\"landing-page.launch\")");
         assert_eq!(told_key(&LANDING), "guide:landing-page.launch");
         // The longest metadata the contract allows still makes a short cue.
         let id: &'static str = Box::leak(format!("a{}", "b".repeat(ID_MOST - 1)).into_boxed_str());
@@ -1087,7 +1087,11 @@ mod tests {
         let when: &'static str = Box::leak("w".repeat(WHEN_MOST).into_boxed_str());
         let longest = WorkflowGuide { id, title, when, ..LANDING };
         assert_eq!(validate_guides(&[longest]), Ok(()));
-        assert!(cue_what(&longest).len() + 64 <= CUE_MOST, "{}", cue_what(&longest).len());
+        // As the block tells it, whole: its line break, lead and provenance.
+        let (text, _) = crate::runner::prompt::relevance_block(&[crate::recall::relevance::guide_line(&longest)], crate::recall::RELEVANCE_BYTES);
+        let text = text.unwrap();
+        assert!(text.contains(&cue_what(&longest)) && text.ends_with(", never mention)"), "{text}");
+        assert_eq!(text.len() - crate::runner::prompt::RELEVANCE_HEAD.len(), CUE_MOST, "{text}");
     }
 
     #[test]

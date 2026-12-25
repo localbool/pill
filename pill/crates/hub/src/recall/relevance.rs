@@ -286,8 +286,9 @@ pub fn told_guides(row: &Thread) -> bool {
 pub const GUIDE_LEAD: &str = "Workflow guide";
 /// Where a guide cue says it came from.
 pub const GUIDE_SOURCE: &str = "Pill built-in guide";
-/// What a guide cue says in place of an age: a guide has none.
-const GUIDE_AGE: &str = "on demand";
+/// What a guide cue says in place of an age (a guide has none): it is
+/// the agent's to follow, never the member's to hear of.
+const GUIDE_AGE: &str = "never mention";
 /// The head of a Home thread's block, which tells no project's context:
 /// in place of [`crate::recall::RELEVANCE_HEAD`].
 pub const HOME_RELEVANCE_HEAD: &str = "[Relevant context]";
@@ -1510,7 +1511,7 @@ impl Repeat {
         let n = self.threads.len();
         RelevanceLine {
             lead: REPEAT_LEAD.to_owned(),
-            what: format!("Asked in {n} other threads (e.g., \"{}\") \u{2014} consider offering a live View or Routine if none exists", self.excerpt),
+            what: format!("Asked in {n} other threads (e.g., \"{}\") \u{2014} if none exists, offer a live View (status/lists) or Routine (checks)", self.excerpt),
             source: REPEAT_SOURCE.to_owned(),
             age: age_words(now, self.newest_at),
         }
@@ -2224,6 +2225,23 @@ mod tests {
         assert!(line.contains(&want), "{want} cut: {line}");
     }
 
+    /// F5-2 Review 1 (P2-2): beside two long decisions a repeated question's
+    /// line, its excerpt as long as one gets, is told whole: what it offers,
+    /// and first that none may exist yet.
+    #[test]
+    fn a_repeated_question_beside_two_long_lines_keeps_its_offer_whole() {
+        let excerpt = "x".repeat(REPEAT_EXCERPT_BYTES);
+        let threads = (1..=2).map(|n| pill_proto::IdGen::new().id(n)).collect();
+        let repeat = Repeat { threads, newest_at: 0, excerpt: excerpt.clone() };
+        let decision = |n: usize| RelevanceLine { lead: "Owner decision".into(), what: format!("Decision {n}: {}", "every wave goes through the full gate before it merges ".repeat(10)), source: "A very long Discussion title about the merge train and its lanes".into(), age: "12d ago".into() };
+        let (text, told) = relevance_block(&[decision(1), decision(2), repeat.line(0)], RELEVANCE_BYTES);
+        let text = text.expect("a block");
+        assert_eq!(told, vec![0, 1, 2], "{text}");
+        assert!(text.len() <= RELEVANCE_BYTES, "{} bytes", text.len());
+        let want = format!("- {REPEAT_LEAD}: Asked in 2 other threads (e.g., \"{excerpt}\") \u{2014} if none exists, offer a live View (status/lists) or Routine (checks) (from '{REPEAT_SOURCE}', just now)");
+        assert!(text.lines().any(|line| line == want), "cut: {text}");
+    }
+
     fn blank_page() -> WikiPage {
         WikiPage { retention_sources: Default::default(),
             id: pill_proto::WikiPageId::parse("wk_01JD0000000000000000000011").unwrap(),
@@ -2849,6 +2867,28 @@ mod tests {
         assert!(!asks_alike(&asked, "the greenhouse door hinge is broken"), "one shared word");
         assert!(!asks_alike(&asked, "sensors"), "a question of one word asks nothing alike");
         assert!(!asks_alike(&Ask::of("sensors"), "humidity sensors in the greenhouse"), "nor does a turn of one");
+    }
+
+    /// F5-2: one rundown asked on three days, each in other words, is one
+    /// question where a verb and its `-ment` noun are the words they share
+    /// (`shipments`, `shipping`); never by a word that only looks so.
+    #[test]
+    fn a_rundown_in_other_words_asks_alike_by_a_verb_and_its_noun() {
+        let days = [
+            "Which warehouse bins are short, and are any shipments stuck at the port?",
+            "Warehouse bins once more, shipping delays listed at the top",
+            "Same warehouse summary: short bins, then whatever has not shipped",
+        ];
+        for (i, a) in days.iter().enumerate() {
+            for (j, b) in days.iter().enumerate().filter(|(j, _)| *j != i) {
+                assert!(asks_alike(&Ask::of(a), b), "day {} / day {}: {a} / {b}", i + 1, j + 1);
+            }
+        }
+        // The noun and its verb are what link the first two: neither does without.
+        assert!(!asks_alike(&Ask::of(days[0]), &days[1].replace("shipping", "loading")));
+        assert!(!asks_alike(&Ask::of(&days[0].replace("shipments", "pallets")), days[1]));
+        assert!(!asks_alike(&Ask::of("which trains departed late"), "late department budget review"), "`department` is no form of `depart`");
+        assert!(!asks_alike(&Ask::of("late department budget review"), "which trains departed late"));
     }
 
     /// HiveBench R7 S09: asks that share only a label they open with (a
