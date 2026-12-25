@@ -716,9 +716,17 @@ pub(crate) const SPEND_FILLS_MOST: u32 = 10;
 /// The most intake links a thread (or the member) may have open at once.
 pub(crate) const INTAKE_OPEN_MOST: usize = 20;
 
-/// Each approved spend's fills, by its ask and part: when the first was, and
-/// how many.
-type SpendFills = std::collections::HashMap<(String, String), (i64, u32)>;
+/// The checkout an approved spend became with its first fill.
+struct SpendCheckout {
+    first: i64,
+    count: u32,
+    /// The one tab every fill of it goes to, once one was let through to a
+    /// machine ([`spend_pinned`]).
+    place: Option<Place>,
+}
+
+/// Each approved spend's checkout, by its ask and part.
+type SpendFills = std::collections::HashMap<(String, String), SpendCheckout>;
 
 /// The fills each approved spend part has allowed. In the hub's memory alone
 /// (a restart forgets them, so a spend's own 30-minute lapse still bounds
@@ -729,17 +737,51 @@ fn spend_fills() -> &'static std::sync::Mutex<SpendFills> {
 }
 
 /// Counts one fill against an approved spend part: refused past its own
-/// checkout window or fill count, whatever the ask's other parts have left.
-fn spend_fill_counted(ask: &AskId, part: &str, now: i64) -> Result<(), String> {
+/// checkout window or fill count, whatever the ask's other parts have left,
+/// and in another tab than the one it is pinned to. It pins none itself: the
+/// machine may yet turn out to fill nothing. One that names no `place` is
+/// refused further on: it is not counted, and begins nothing.
+fn spend_fill_counted(ask: &AskId, part: &str, place: Option<&Place>, now: i64) -> Result<(), String> {
     let mut fills = spend_fills().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // A spend's fills are never wanted past its own lapse.
-    fills.retain(|_, (first, _)| now.saturating_sub(*first) <= SPEND_FILL_WINDOW_MS);
-    let (first, count) = fills.entry((ask.to_string(), part.to_owned())).or_insert((now, 0));
-    if now.saturating_sub(*first) > SPEND_CHECKOUT_MS || *count >= SPEND_FILLS_MOST {
-        return Err(format!("this spend's card was filled already: its fields are filled within {} minutes of the first, at most {} times; raise a new spend", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST));
+    fills.retain(|_, checkout| now.saturating_sub(checkout.first) <= SPEND_FILL_WINDOW_MS);
+    let key = (ask.to_string(), part.to_owned());
+    let Some(checkout) = fills.get_mut(&key) else {
+        if place.is_some() {
+            fills.insert(key, SpendCheckout { first: now, count: 1, place: None });
+        }
+        return Ok(());
+    };
+    if now.saturating_sub(checkout.first) > SPEND_CHECKOUT_MS || checkout.count >= SPEND_FILLS_MOST {
+        return Err(spend_filled_already());
     }
-    *count += 1;
+    let Some(place) = place else { return Ok(()) };
+    if checkout.place.as_ref().is_some_and(|pinned| pinned != place) {
+        return Err(SPEND_ELSEWHERE.into());
+    }
+    checkout.count += 1;
     Ok(())
+}
+
+/// Pins an approved spend part, counted already ([`spend_fill_counted`]), to
+/// the tab it is about to fill, so one yes pays for one checkout whichever
+/// threads fill it: refused where another tab was first, in one step, so of
+/// two at once one has it. Called last, when all else a fill needs is there.
+fn spend_pinned(ask: &AskId, part: &str, place: &Place) -> Result<(), String> {
+    let mut fills = spend_fills().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Let go since it was counted: past its lapse.
+    let checkout = fills.get_mut(&(ask.to_string(), part.to_owned())).ok_or_else(spend_filled_already)?;
+    if checkout.place.get_or_insert_with(|| place.clone()) != place {
+        return Err(SPEND_ELSEWHERE.into());
+    }
+    Ok(())
+}
+
+/// Why a spend's fill in another tab than its first is refused.
+const SPEND_ELSEWHERE: &str = "this spend's card is pinned to the one tab it was first filled in; another checkout needs a spend of its own";
+
+fn spend_filled_already() -> String {
+    format!("this spend's card was filled already: its fields are filled within {} minutes of the first, at most {} times; raise a new spend", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST)
 }
 
 /// Whether two currency codes are the same, case aside.
@@ -814,17 +856,64 @@ fn spend_part_for<'a>(approved: &'a [(&'a str, SpendApproval)], fill: &v::Secret
     }
 }
 
-/// The parts of `row` a fill's `part` names: every one where it names none.
-/// An ask keeps its part ids as raised, spaces around them too: the very id
-/// named is that part alone, never one that differs by its spaces; only
-/// when none is, spaces are set aside.
+/// Whether every thread of the project `row` is in may pay with its spends,
+/// by naming it: it was raised by a thread of that very project, archived
+/// since or not, or outside any thread. An ask about an item is in the
+/// item's project, and moves with it while it is open: in another project
+/// than its asker's, its spends are its asker's alone.
+pub(crate) fn spends_shared(store: &pill_record::SqliteStore, row: &pill_proto::Ask) -> Result<bool, pill_record::StoreError> {
+    if row.project.is_none() {
+        return Ok(false);
+    }
+    Ok(match &row.thread {
+        Some(asker) => store.find::<Thread>(asker.as_str())?.is_some_and(|asker| asker.project == row.project),
+        None => true,
+    })
+}
+
+/// Whether the owner's yes to `part` was given for `project`'s threads, and
+/// its ask `row` is in that project still: where the ask and its asker were
+/// as he said it, wherever either went since. A yes that does not say (one
+/// from before that was kept) is its asker's alone: where they are now tells
+/// nothing of where they were.
+fn spend_approved_for(row: &pill_proto::Ask, part: &pill_proto::Part, project: Option<&ProjectId>) -> bool {
+    let approved = part.answer.as_ref().and_then(|answer| answer.approved_for.as_ref()).and_then(pill_proto::KeptFor::project);
+    approved.is_some_and(|approved| Some(approved) == project && Some(approved) == row.project.as_ref())
+}
+
+/// What the ask a fill names is to the thread that names it.
+enum NamedAsk {
+    /// One whose spends it may pay with: its own, or its project's.
+    Ours(Box<pill_proto::Ask>),
+    /// One it sees, of another thread, both outside projects.
+    AnotherHomes,
+    /// None it is told of: not there, withdrawn, another project's, or not
+    /// seen by it.
+    Unknown,
+}
+
+/// Whether `thread` may use what a `vault_unlock` part of `row` opened: its
+/// asker alone, or, raised outside a thread, any thread of its project.
+fn unlock_is_for(row: &pill_proto::Ask, thread: &Thread) -> bool {
+    match &row.thread {
+        Some(asker) => *asker == thread.id,
+        None => row.project.is_some() && row.project == thread.project,
+    }
+}
+
+/// The parts of `row` asked now that a fill's `part` names: every one where
+/// it names none. An ask keeps its part ids as raised, spaces around them
+/// too: the very id named is that part alone, asked now or not, never one
+/// that differs by its spaces; only when none is, spaces are set aside. A
+/// part no longer asked (what it hung on was answered another way) is never
+/// one, whatever answer it holds.
 fn parts_named<'a>(row: &'a pill_proto::Ask, named: Option<&str>) -> Result<Vec<&'a pill_proto::Part>, Rejected> {
     if named.is_some_and(|named| named.trim().is_empty()) {
         return Err(Rejected::invalid("`part` must name a part id of `ask`"));
     }
     let exact = named.is_some_and(|named| row.parts.iter().any(|part| part.id == named));
     let is_named = |id: &str| named.is_none_or(|named| if exact { id == named } else { id.trim() == named.trim() });
-    Ok(row.parts.iter().filter(|part| is_named(&part.id)).collect())
+    Ok(row.active_parts().into_iter().filter(|part| is_named(&part.id)).collect())
 }
 
 /// Whether `part` is a spend naming `card` the owner said yes to with the
@@ -1285,8 +1374,11 @@ impl WayIn {
     /// - a blanket grant to it (the assistant's, or its project's), within
     ///   its cap: a capped grant fills only for `amount_minor` and
     ///   `currency` given, in its currency, at or under the cap;
-    /// - an approved `spend` naming the card that its own thread raised (or,
-    ///   raised outside a thread, its project): open or answered, never
+    /// - an approved `spend` naming the card, in an ask it names that its own
+    ///   thread raised, or that it sees and its project shares
+    ///   ([`spends_shared`]) and shared as he said yes
+    ///   ([`spend_approved_for`]), every thread's fills counted together and
+    ///   in one tab (`place`): open or answered, never
     ///   withdrawn, its answer not lapsed, approved by the owner in the app
     ///   or, through his assistant, only while the card lets his channels
     ///   approve; within its lapse (30 minutes of its yes by default), its
@@ -1297,7 +1389,7 @@ impl WayIn {
     ///   answered.
     ///
     /// The id of the spend part it was counted against, when it was one.
-    async fn vault_may_fill(&self, caller: &VaultCaller, card: &str, fill: &v::SecretCardFill) -> Result<Option<String>, Rejected> {
+    async fn vault_may_fill(&self, caller: &VaultCaller, card: &str, fill: &v::SecretCardFill, place: Option<&Place>) -> Result<Option<String>, Rejected> {
         let Some(thread) = &caller.thread else { return Ok(None) };
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == card)).cloned();
@@ -1332,16 +1424,15 @@ impl WayIn {
             })
         };
         let Some(ask) = fill.ask.as_ref() else { return Err(refused()) };
-        let id = ask.clone();
-        let row = self.record.read_fast(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-        let Some(row) = row.filter(|row| row.state != pill_proto::AskState::Withdrawn) else { return Err(refused()) };
-        let own = match &row.thread {
-            Some(asker) => *asker == thread.id,
-            None => row.project.is_some() && row.project == thread.project,
+        let row = match self.vault_ask_named(thread, ask).await? {
+            NamedAsk::Ours(row) => row,
+            NamedAsk::AnotherHomes => {
+                return Err(Rejected::not_allowed(format!(
+                    "ask `{ask}` belongs to another conversation outside a project: raise a `spend` (`ask_raise`, kind `spend`, `card: \"{card}\"`) from this thread and pass its id as `ask`"
+                )));
+            }
+            NamedAsk::Unknown => return Err(refused()),
         };
-        if !own {
-            return Err(refused());
-        }
         // Parts that go together: a yes to one pays nothing while another
         // may still be refused (as the record has it, `answer_used`).
         if row.together && !row.all_required_answered() {
@@ -1351,6 +1442,9 @@ impl WayIn {
         let channels_may = policy.as_ref().is_some_and(|p| p.channels_may_approve);
         let mut approved = Vec::new();
         for part in parts_named(&row, fill.part.as_deref())? {
+            if row.thread.as_ref() != Some(&thread.id) && !spend_approved_for(&row, part, thread.project.as_ref()) {
+                continue;
+            }
             let Some(approval) = spend_approval(part, card, now, channels_may) else { continue };
             // Who said yes is the owner, unrevoked (defense in depth: the
             // record lets only a member answer a spend).
@@ -1364,8 +1458,32 @@ impl WayIn {
             return Err(refused());
         }
         let part = spend_part_for(&approved, fill)?;
-        spend_fill_counted(ask, part, now).map_err(Rejected::not_allowed)?;
+        spend_fill_counted(ask, part, place, now).map_err(Rejected::not_allowed)?;
         Ok(Some(part.to_owned()))
+    }
+
+    /// The ask `thread` names for a fill, as far as it may know of it. One it
+    /// did not raise it must see as it sees any ask (`reads::ask_seen`:
+    /// never across a sealed wall, its own project's included when it
+    /// straddles one, nor one of a conversation held from it), all read at
+    /// once.
+    async fn vault_ask_named(&self, thread: &Thread, ask: &AskId) -> Result<NamedAsk, Rejected> {
+        let (thread, id) = (thread.clone(), ask.clone());
+        self.record
+            .read(move |store| {
+                let Some(row) = store.find::<pill_proto::Ask>(id.as_str())?.filter(|row| row.state != pill_proto::AskState::Withdrawn) else { return Ok(NamedAsk::Unknown) };
+                if row.thread.as_ref() == Some(&thread.id) {
+                    return Ok(NamedAsk::Ours(Box::new(row)));
+                }
+                let ours = row.project == thread.project && spends_shared(store, &row)?;
+                let homes = row.thread.is_some() && row.project.is_none() && thread.project.is_none();
+                if !(ours || homes) || !crate::reads::ask_seen(store, &crate::reads::sight_of(store, thread)?, &row)? {
+                    return Ok(NamedAsk::Unknown);
+                }
+                Ok(if ours { NamedAsk::Ours(Box::new(row)) } else { NamedAsk::AnotherHomes })
+            })
+            .await
+            .map_err(|err| Rejected::Failed { error: err.to_string() })
     }
 
     /// The unlock a card's fill is on while a Vault password is on; none
@@ -1373,7 +1491,7 @@ impl WayIn {
     /// approved with no password (`spend_part_for`), from what the owner
     /// said yes to and never from which unlocks are left: a spent part, or
     /// one begun in another tab, never spills into another's. With no ask
-    /// named, that of the thread's oldest unlock of the card.
+    /// named, that of the thread's own oldest unlock of the card.
     async fn vault_card_unlocked(&self, caller: &VaultCaller, card: &str, fill: &v::SecretCardFill, place: Option<&Place>) -> Result<Option<LeaseId>, Rejected> {
         let action = v::VaultUnlockAction::CardFill;
         let ask = match &fill.ask {
@@ -1388,18 +1506,15 @@ impl WayIn {
         }
         let locked = || Rejected::not_allowed(vault_locked_err(card));
         let thread = caller.thread.as_ref().ok_or_else(locked)?;
-        let id = ask.clone();
-        let row = self.record.read_fast(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-        // Another's ask is told of as none: never what it approved.
-        let own = |row: &pill_proto::Ask| match &row.thread {
-            Some(asker) => *asker == thread.id,
-            None => row.project.is_some() && row.project == thread.project,
-        };
-        let row = row.filter(own).ok_or_else(locked)?;
+        // Another's ask is told of as none: never what it approved, nor
+        // which parts it has.
+        let NamedAsk::Ours(row) = self.vault_ask_named(thread, &ask).await? else { return Err(locked()) };
         let now = self.clock.now();
         let parts = parts_named(&row, fill.part.as_deref())?;
         // The card's own unlock, in an ask of its own, names no amount.
         let part = match parts.iter().find(|part| matches!(&part.spec, pill_proto::PartSpec::VaultUnlock { secret, .. } if secret.trim() == card)) {
+            // Its asker's alone, unlike a spend, which its project shares.
+            Some(_) if !unlock_is_for(&row, thread) => return Err(locked()),
             Some(part) => part.id.clone(),
             None => {
                 let approved: Vec<_> = parts.iter().filter_map(|part| Some((part.id.as_str(), spend_unlocked(part, card, now)?))).collect();
@@ -1445,7 +1560,7 @@ impl WayIn {
         let place = fill_place(&caller, fill.node.as_ref(), fill.target.as_deref());
         let may = match self.vault_card_unlocked(&caller, &card, &fill, place.as_ref()).await {
             Ok(Some(unlock)) => Ok((Some(unlock), None)),
-            Ok(None) => self.vault_may_fill(&caller, &card, &fill).await.map(|spent| (None, spent)),
+            Ok(None) => self.vault_may_fill(&caller, &card, &fill, place.as_ref()).await.map(|spent| (None, spent)),
             Err(refused) => Err(refused),
         };
         let (unlock, spent) = match may {
@@ -1485,7 +1600,15 @@ impl WayIn {
                     Material::Value(value) => value,
                     Material::Jit => return Err(not_kept()),
                 },
-                None => Zeroizing::new(self.keys.try_secret_raw(&card).ok().flatten().ok_or_else(not_kept)?.0),
+                None => {
+                    if let (Some(ask), Some(part)) = (&fill.ask, &spent) {
+                        let pinned = place.as_ref().ok_or_else(|| SPEND_ELSEWHERE.to_owned()).and_then(|place| spend_pinned(ask, part, place));
+                        if let Err(why) = pinned {
+                            return Err(if hidden { not_kept() } else { Rejected::not_allowed(why) });
+                        }
+                    }
+                    Zeroizing::new(self.keys.try_secret_raw(&card).ok().flatten().ok_or_else(not_kept)?.0)
+                }
             };
             card_field(&sealed, fill.field).map_err(Rejected::invalid)?
         };
@@ -1512,7 +1635,9 @@ impl WayIn {
             (None, Some(ask), Some(part)) => format!(" for ask {ask} part {part:?}"),
             _ => String::new(),
         };
-        eprintln!("pill-hub: filled `{}` of card `{card}` on {node}{on}", fill.field.as_str());
+        // Who filled it: no longer always the ask's own thread.
+        let by = caller.thread.as_ref().map(|thread| format!(" by thread {}", thread.id)).unwrap_or_default();
+        eprintln!("pill-hub: filled `{}` of card `{card}` on {node}{by}{on}", fill.field.as_str());
         Ok(self.vault_done(Output::CardFilled { ok: true, card, field: fill.field, last4 }))
     }
 
@@ -2224,6 +2349,99 @@ mod tests {
         assert!(spend_approval(&part(yes(json!({ "through": "assistant" }))), "CARD", 2_000, false).is_none(), "the assistant's yes, channels not allowed");
         assert!(spend_approval(&part(yes(json!({ "through": "assistant" }))), "CARD", 2_000, true).is_some(), "the assistant's yes, channels allowed");
         assert!(spend_approval(&part(json!({ "value": { "kind": "no" }, "by": owner, "at": 1_000, "through": "the app" })), "CARD", 2_000, false).is_none(), "a no");
+    }
+
+    /// Another thread's yes is a project's threads' only as it was given:
+    /// for that project, with the ask in it still. One that does not say is
+    /// nobody's but its asker's.
+    #[test]
+    fn a_yes_is_for_the_project_it_was_given_in() {
+        let id = |n: u8| format!("prj_01JD00000000000000000000{n:02}");
+        let ours = |approved: Value, ask_in: u8, by: Option<u8>| {
+            let row: pill_proto::Ask = serde_json::from_value(json!({
+                "id": "ask_01JD0000000000000000000001",
+                "title": "Pay for the flight",
+                "state": "open",
+                "project": id(ask_in),
+                "parts": [{
+                    "id": "pay",
+                    "spec": { "kind": "spend", "vendor": "An airline", "item": "A flight", "amount": 25000, "currency": "EUR", "how_often": "once", "card": "CARD" },
+                    "answer": { "value": { "kind": "yes" }, "at": 1_000, "through": "the app", "approved_for": approved },
+                }],
+                "raised": { "by": { "kind": "hub" }, "at": 1 },
+                "rev": 1,
+                "created_rev": 1,
+            }))
+            .unwrap();
+            let by = by.map(|n| ProjectId::parse(&id(n)).unwrap());
+            spend_approved_for(&row, &row.parts[0], by.as_ref())
+        };
+        let of = |n: u8| json!({ "kind": "project", "project": id(n) });
+        assert!(ours(of(1), 1, Some(1)));
+        assert!(!ours(of(1), 2, Some(2)) && !ours(of(1), 2, Some(1)) && !ours(of(1), 1, Some(2)) && !ours(of(1), 1, None));
+        assert!(!ours(json!({ "kind": "workspace" }), 1, Some(1)) && !ours(json!({ "kind": "workspace" }), 1, None));
+        assert!(!ours(Value::Null, 1, Some(1)) && !ours(Value::Null, 1, Some(2)) && !ours(Value::Null, 1, None));
+    }
+
+    /// Fills counted before either was let through to a machine: the first
+    /// that is has the spend, and one counted for another tab is refused.
+    /// One that never gets there pins nothing.
+    #[test]
+    fn a_spend_is_pinned_by_the_first_fill_let_through() {
+        const NOW: i64 = 1_900_000_000_000;
+        let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
+        let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
+        assert!(spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("filled already"), "never counted");
+        for target in ["T1", "T2", "T3"] {
+            spend_fill_counted(&ask, "pay", Some(&tab(target)), NOW).expect("none pinned yet");
+        }
+        spend_pinned(&ask, "pay", &tab("T2")).expect("the first let through");
+        assert!(spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("the one tab"));
+        spend_pinned(&ask, "pay", &tab("T2")).expect("its next field");
+        assert!(spend_fill_counted(&ask, "pay", Some(&tab("T1")), NOW).unwrap_err().contains("the one tab"));
+        // Three counted before, and none for the refused.
+        assert_eq!((0..10).filter(|_| spend_fill_counted(&ask, "pay", Some(&tab("T2")), NOW).is_ok()).count(), 7);
+    }
+
+    /// A part no longer asked is never a fill's, though it holds a yes: not
+    /// by its id, not with none named, and never stood in for by one whose
+    /// id differs by its spaces.
+    #[test]
+    fn a_part_no_longer_asked_is_never_named() {
+        let spend = |id: &str, option: &str| {
+            json!({
+                "id": id,
+                "spec": { "kind": "spend", "vendor": "An airline", "item": "A flight", "amount": 25000, "currency": "EUR", "how_often": "once", "card": "CARD" },
+                "answer": { "value": { "kind": "yes" }, "by": "mem_01JD0000000000000000000003", "at": 1_000, "through": "the app" },
+                "when": { "selected": { "part": "plan", "option": option } },
+            })
+        };
+        let row = |chosen: &str| -> pill_proto::Ask {
+            serde_json::from_value(json!({
+                "id": "ask_01JD0000000000000000000001",
+                "title": "Pay for the flight",
+                "state": "answered",
+                "parts": [
+                    {
+                        "id": "plan",
+                        "spec": { "kind": "choice", "question": "Which fare?", "options": [{ "id": "saver", "label": "Saver", "consequence": "No changes." }, { "id": "flex", "label": "Flex", "consequence": "Free changes." }] },
+                        "answer": { "value": { "kind": "chosen", "options": [chosen] }, "by": "mem_01JD0000000000000000000003", "at": 1_000, "through": "the app" },
+                    },
+                    spend("pay", "saver"),
+                    spend(" pay", "flex"),
+                ],
+                "raised": { "by": { "kind": "hub" }, "at": 1 },
+                "rev": 1,
+                "created_rev": 1,
+            }))
+            .unwrap()
+        };
+        let named = |chosen: &str, part: Option<&str>| -> Vec<String> { parts_named(&row(chosen), part).unwrap().iter().map(|part| part.id.clone()).collect() };
+        assert_eq!(named("saver", None), ["plan", "pay"]);
+        assert_eq!(named("flex", None), ["plan", " pay"]);
+        assert_eq!(named("saver", Some("pay")), ["pay"]);
+        assert!(named("flex", Some("pay")).is_empty() && named("saver", Some(" pay")).is_empty(), "the very id named is not asked now");
+        assert_eq!(named("flex", Some("pay ")), [" pay"], "neither's very id: the one asked now");
     }
 
     /// A spend approved with no amount holds a fill to its currency, and

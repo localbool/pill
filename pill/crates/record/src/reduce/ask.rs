@@ -3402,6 +3402,10 @@ fn answer_part(
         }
         None => None,
     };
+    let approved_for = match (&slot.spec, value) {
+        (PartSpec::Spend { .. }, AnswerValue::Yes) => Some(spend_approved_for(ctx, ask.thread.as_ref(), ask.project.as_ref())?),
+        _ => None,
+    };
     slot.answer = Some(PartAnswer {
         value: value.clone(),
         by: member.clone(),
@@ -3421,6 +3425,7 @@ fn answer_part(
         note_files: noted.files.to_vec(),
         note_stored,
         note_refs,
+        approved_for,
     });
     slot.asked_again = None;
     let always = match (&slot.spec, value) {
@@ -3486,6 +3491,20 @@ fn answer_part(
         mark_surfaced(ask, ctx.now, ctx.rev);
     }
     Ok(false)
+}
+
+/// Whose threads a yes to a spend lets pay with it (`PartAnswer::approved_for`):
+/// the project its ask is in (`project`), where a thread of that very project
+/// asked, archived since or not, or none did. The workspace else, which
+/// shares it with nobody: asked outside projects, or by a thread of another
+/// one about this one's item.
+fn spend_approved_for(ctx: &Ctx, asker: Option<&ThreadId>, project: Option<&ProjectId>) -> R<KeptFor> {
+    let of_project = match (project, asker) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(_), Some(asker)) => ctx.get::<Thread>(asker.as_str())?.is_some_and(|row| row.project.as_ref() == project),
+    };
+    Ok(KeptFor::of(project.filter(|_| of_project).cloned()))
 }
 
 /// Refused for a yes that needs the Vault password and came without it.
@@ -4341,6 +4360,7 @@ pub(crate) fn spend_status(ctx: &mut Ctx, a: &AskSpendStatus) -> R<Output> {
             note_files: Vec::new(),
             note_stored: Vec::new(),
             note_refs: Vec::new(),
+            approved_for: None,
         });
         slot.asked_again = None;
         cleared = clear_unasked(&mut ask)?;
@@ -4513,6 +4533,7 @@ fn answered_by_machine(before: &Ask, ready: &dyn Fn(&PartSpec) -> bool, given_as
             note_files: Vec::new(),
             note_stored: Vec::new(),
             note_refs: Vec::new(),
+            approved_for: None,
         });
         slot.asked_again = None;
         let cleared = clear_unasked(&mut ask).ok()?;

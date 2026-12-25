@@ -765,8 +765,13 @@ back under the master key alone.
 type the password in Inbox or on a link. A plain yes is refused. The hub opens that one item, wipes
 the vault's secret key, and keeps the value in memory as an unlock:
 - It belongs to one ask, one item and one kind of use, and ends unused after four hours. Only the
-  thread that asked can use it. A purchase a project asked for outside any thread is the exception:
-  any thread of that project can use it by naming that ask.
+  thread that asked can use it, with one exception: a card purchase you approve for a project. Any
+  thread of that project that can see the ask can pay with it by naming the ask, so the thread that
+  asked can hand the purchase on. They share one checkout, in one browser tab, with the limits below.
+  This holds only when a thread of that same project asked, or the project asked outside any thread,
+  and it ends if the ask moves to another project. A purchase asked for outside a project, and every
+  unlock that is not a purchase (a login, a code, a job's variable, a card on its own), stays with
+  the thread that asked.
 - A one-time code or a job's variable uses it up at once. A card or login fill turns it into one
   checkout or sign-in: the browser tab it was first used in, at most 10 fields, within five minutes.
 - It ends if you take the yes back, the item changes, the password changes or is turned off, or the

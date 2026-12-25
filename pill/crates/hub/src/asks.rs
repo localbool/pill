@@ -288,6 +288,7 @@ mod tests {
                     note_files: Vec::new(),
                     note_stored: Vec::new(),
                     note_refs: Vec::new(),
+                    approved_for: None,
                     value,
                     by: Some(member.clone()),
                     hive: None,

@@ -11,13 +11,14 @@
 //! - A **lease** holds one item's value and nothing that opens another:
 //!   the vault's key is wiped as soon as that one item is opened. It is
 //!   bound to the ask and part the owner said yes to, the thread that
-//!   asked, the item and the use, and ends unused after four hours. A code
-//!   and a job's variable take it whole, once; a card's or a login's fill
-//!   makes it one checkout or sign-in with its first field: the same tab of
-//!   the same machine, at most [`crate::vault::SPEND_FILLS_MOST`] fields
-//!   within [`crate::vault::SPEND_CHECKOUT_MS`]. Its ask is read again at
-//!   each use: withdrawn, or its yes taken back, it is gone; so it is once
-//!   its item is kept anew or let go.
+//!   asked (a spend's: any thread of its project that names the ask), the
+//!   item and the use, and ends unused after four hours. A code and a job's
+//!   variable take it whole, once; a card's or a login's fill makes it one
+//!   checkout or sign-in with its first field: the same tab of the same
+//!   machine, at most [`crate::vault::SPEND_FILLS_MOST`] fields within
+//!   [`crate::vault::SPEND_CHECKOUT_MS`]. Its ask is read again at each
+//!   use: withdrawn, or its yes taken back, it is gone; so it is once its
+//!   item is kept anew or let go.
 //! - A **Settings session** holds the vault's key for the owner's own
 //!   screen, by a token only that screen has, until 15 minutes pass unused.
 //!   It shows and changes what is kept; no thread's use reads it.
@@ -115,7 +116,8 @@ struct Checkout {
     until: Millis,
 }
 
-/// One item unlocked for one use by one thread.
+/// One item unlocked for one use by one thread, or, a spend's, by the
+/// threads of its project.
 pub(crate) struct Lease {
     /// Its own number: a part's next unlock is never taken for it.
     instance: u64,
@@ -125,6 +127,10 @@ pub(crate) struct Lease {
     /// a thread, which any thread of that project uses by naming the ask.
     pub thread: Option<ThreadId>,
     pub project: Option<ProjectId>,
+    /// Whether another thread of `project` uses it too, by naming the ask:
+    /// an approved `spend`'s, raised by a thread of that project
+    /// ([`crate::vault::spends_shared`]). Never a `vault_unlock` part's.
+    pub shared: bool,
     pub secret: String,
     /// The version it was opened at: kept anew since, it is another secret.
     pub version: u64,
@@ -144,7 +150,8 @@ impl Lease {
     }
 
     fn id(&self) -> LeaseId {
-        LeaseId { instance: self.instance, ask: self.ask.clone(), part: self.part.clone() }
+        let shared_in = if self.shared || self.thread.is_none() { self.project.clone() } else { None };
+        LeaseId { instance: self.instance, ask: self.ask.clone(), part: self.part.clone(), shared_in }
     }
 
     /// Its four hours are to begin it in: a checkout begun in them has its
@@ -155,10 +162,12 @@ impl Lease {
 
     /// Whether it is for this use, wherever a fill already took it.
     fn serves(&self, wanted: &Use<'_>, now: Millis) -> bool {
+        // Its project's, by its ask alone: another purchase's is never taken
+        // for this one.
+        let of_project = || wanted.ask.is_some() && self.project.is_some() && self.project.as_ref() == wanted.project;
         let own = match &self.thread {
-            Some(asker) => asker == wanted.thread,
-            // The project's: another purchase's is never taken for this one.
-            None => wanted.ask.is_some() && self.project.is_some() && self.project.as_ref() == wanted.project,
+            Some(asker) => asker == wanted.thread || (self.shared && of_project()),
+            None => of_project(),
         };
         own && self.secret == wanted.secret && self.action == wanted.action && wanted.ask.is_none_or(|ask| self.ask == *ask) && wanted.part.is_none_or(|part| self.part == part) && !self.lapsed(now)
     }
@@ -227,6 +236,9 @@ pub(crate) struct LeaseId {
     instance: u64,
     pub ask: AskId,
     pub part: String,
+    /// The project whose threads share it, as its ask was in it when it was
+    /// unlocked. None: its asker's alone.
+    shared_in: Option<ProjectId>,
 }
 
 /// Why an unlock was not used.
@@ -665,15 +677,21 @@ enum Stands {
     Yes,
     /// Its yes is on its way to the record: not yet.
     Waits,
-    /// Withdrawn, said no to, taken back, or lapsed.
+    /// Withdrawn, said no to, taken back, lapsed, or moved out of the
+    /// project that shares it.
     Gone,
 }
 
 async fn stands(record: &Record, id: &LeaseId, now: Millis) -> Result<Stands, String> {
-    let (ask, part) = (id.ask.clone(), id.part.clone());
+    let (ask, part, shared_in) = (id.ask.clone(), id.part.clone(), id.shared_in.clone());
     record
         .read_fast(move |store| {
             let Some(row) = store.find::<Ask>(ask.as_str())?.filter(|row| row.state != AskState::Withdrawn) else { return Ok(Stands::Gone) };
+            // Shared with one project's threads, it never goes with its ask
+            // to another's.
+            if shared_in.is_some() && row.project != shared_in {
+                return Ok(Stands::Gone);
+            }
             // A part no longer asked (what it hung on was answered another
             // way) stands for nothing.
             let Some(found) = row.part(&part).filter(|_| row.part_is_active(&part)) else { return Ok(Stands::Gone) };
@@ -845,6 +863,9 @@ pub(crate) struct UnlockTarget {
     pub part_rev: pill_proto::Revision,
     pub thread: Option<ThreadId>,
     pub project: Option<ProjectId>,
+    /// A `spend` its project's other threads may pay with too
+    /// ([`Lease::shared`]).
+    pub shared: bool,
     pub secret: String,
     pub action: VaultUnlockAction,
     /// What it is used on, as the asker said it.
@@ -1207,8 +1228,12 @@ impl WayIn {
             return Err(Rejected::invalid(format!("{NOT_ON}: answer the ask itself")));
         }
         let id = ask.clone();
-        let row = self.record.read_fast(move |store| store.find::<Ask>(id.as_str())).await.map_err(failed)?;
-        let row = row.filter(|row| matches!(row.state, AskState::Open | AskState::Answered)).ok_or_else(|| Rejected::invalid("no open ask by that id"))?;
+        let read = self.record.read_fast(move |store| {
+            let Some(row) = store.find::<Ask>(id.as_str())? else { return Ok(None) };
+            let shared = crate::vault::spends_shared(store, &row)?;
+            Ok(Some((row, shared)))
+        });
+        let (row, shared) = read.await.map_err(failed)?.filter(|(row, _)| matches!(row.state, AskState::Open | AskState::Answered)).ok_or_else(|| Rejected::invalid("no open ask by that id"))?;
         let found = row.part(part).filter(|found| found.answer.is_none() && row.part_is_active(part)).ok_or_else(|| Rejected::invalid("no open part by that id"))?;
         if rewritten_since(found, seen) {
             return Err(Rejected::conflict("this ask was changed since: read it again"));
@@ -1219,6 +1244,7 @@ impl WayIn {
             part_rev: found.changed_rev(),
             thread: row.thread.clone(),
             project: row.project.clone(),
+            shared: false,
             secret: String::new(),
             action: VaultUnlockAction::Use,
             target: None,
@@ -1234,6 +1260,7 @@ impl WayIn {
                 target.target = on.clone();
             }
             PartSpec::Spend { card: Some(card), vendor, item, amount, currency, .. } => {
+                target.shared = shared;
                 target.secret = card.trim().to_owned();
                 target.action = VaultUnlockAction::CardFill;
                 target.reason = item.trim().to_owned();
@@ -1342,6 +1369,7 @@ impl WayIn {
             part: target.part.clone(),
             thread: target.thread.clone(),
             project: target.project.clone(),
+            shared: target.shared,
             secret: target.secret.clone(),
             version,
             action: target.action,
@@ -1402,6 +1430,7 @@ impl Keys {
             part: part.to_owned(),
             thread: Some(thread.clone()),
             project: None,
+            shared: false,
             secret: secret.to_owned(),
             version,
             action: VaultUnlockAction::SecretEnv,
@@ -1445,6 +1474,7 @@ mod tests {
             part: "p1".into(),
             thread: Some(thread(1)),
             project: None,
+            shared: false,
             secret: "ITEM".into(),
             version: 3,
             action,
@@ -1495,6 +1525,42 @@ mod tests {
         assert!(served(Some(1), Some(1)));
         assert!(!served(Some(1), None), "its ask is not named");
         assert!(!served(Some(1), Some(2)) && !served(Some(2), Some(1)) && !served(None, Some(1)));
+    }
+
+    /// A shared unlock (a spend's) is its asker's, ask named or not, and its
+    /// project's other threads' by its ask alone; any other is never another
+    /// thread's, whatever it names.
+    #[test]
+    fn only_a_shared_unlock_is_its_projects() {
+        let project = |n: u8| ProjectId::parse(&format!("prj_01JD00000000000000000000{n:02}")).unwrap();
+        let served = |shared: bool, action, of: Option<u8>, by: u8, from: Option<u8>, on: Option<u8>| {
+            let unlocks = Unlocks::default();
+            unlocks.grant(Lease { shared, project: of.map(project), ..lease(1, action) }, NOW);
+            let (thread, project, ask) = (thread(by), from.map(project), on.map(ask));
+            !unlocks.serving(&Use { thread: &thread, project: project.as_ref(), secret: "ITEM", action, ask: ask.as_ref(), part: None, place: None }, NOW).unwrap().is_empty()
+        };
+        let card = VaultUnlockAction::CardFill;
+        for shared in [true, false] {
+            for of in [Some(1), None] {
+                assert!(served(shared, card, of, 1, of, None) && served(shared, card, of, 1, of, Some(1)), "its asker's: {shared} {of:?}");
+                assert!(!served(shared, card, of, 1, of, Some(2)), "another ask's: {shared} {of:?}");
+            }
+        }
+        assert!(served(true, card, Some(1), 2, Some(1), Some(1)), "its project's, naming it");
+        assert!(!served(true, card, Some(1), 2, Some(1), None), "its ask is not named");
+        assert!(!served(true, card, Some(1), 2, Some(1), Some(2)), "another ask is named");
+        assert!(!served(true, card, Some(1), 2, Some(2), Some(1)), "another project's");
+        assert!(!served(true, card, Some(1), 2, None, Some(1)), "a project's, from outside one");
+        assert!(!served(true, card, None, 2, None, Some(1)), "outside projects, its asker's alone");
+        assert!(!served(true, card, None, 2, Some(1), Some(1)), "one outside projects, from a project");
+        for action in [card, VaultUnlockAction::LoginFill, VaultUnlockAction::Totp, VaultUnlockAction::SecretEnv] {
+            for on in [None, Some(1)] {
+                assert!(!served(false, action, Some(1), 2, Some(1), on), "{action:?} {on:?}");
+            }
+        }
+        // Which project it ends outside of: none for its asker's own.
+        let tied = |shared: bool, by: Option<ThreadId>| Lease { shared, thread: by, project: Some(project(1)), ..lease(1, card) }.id().shared_in;
+        assert_eq!((tied(true, Some(thread(1))), tied(false, None), tied(false, Some(thread(1)))), (Some(project(1)), Some(project(1)), None));
     }
 
     #[test]

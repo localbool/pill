@@ -2855,6 +2855,15 @@ pub struct PartAnswer {
     /// them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub note_refs: Vec<crate::attach::Resolved>,
+    /// Whose threads a yes to a `spend` lets pay with it, beside the one
+    /// that asked: the project the ask and its asker were both in as it was
+    /// given, or, as the workspace, none. Filled by the record alone, so
+    /// moving a still-open ask's item or thread later never hands the yes to
+    /// another project's. A yes from before it was written has none, and is
+    /// its asker's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub approved_for: Option<KeptFor>,
 }
 
 impl PartAnswer {

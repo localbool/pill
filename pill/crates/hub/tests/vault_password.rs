@@ -1802,3 +1802,258 @@ async fn each_unlocked_spend_of_an_ask_fills_on_its_own_terms() {
     node.close().await;
     h.hub.stop().await;
 }
+
+// ---------------------------------- a spend its project's threads may use
+
+/// An unlocked spend is its project's: another of its threads pays with it
+/// by naming the ask, never without, in the one tab it began in and within
+/// the one count; no other project's thread does, nor learns anything of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlocked_spend_is_paid_by_its_projects_threads_naming_it() {
+    let h = start_hub("vp-shared-spend").await;
+    let (project, asker) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let mut member = h.client();
+    let buyer = member.created("thread.create", json!({ "project": project, "title": "Make the purchase" }));
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let outsider = member.created("thread.create", json!({ "project": elsewhere, "title": "Another project's" }));
+    let mut node = machine(&h).await;
+    let fill = "secret.card_fill";
+    let with = |ask: &str, extra: Value| {
+        let mut args = card_fill("card_number", Some(ask));
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args
+    };
+
+    // Asked with the choice it hangs on, the two going together.
+    let mut pay = spend(25000);
+    pay["when"] = json!({ "selected": { "part": "plan", "option": "buy" } });
+    let choice = json!({ "id": "plan", "kind": "choice", "question": "Which plan do we take?", "options": [{ "id": "buy", "label": "Buy it", "consequence": "Paid now, once." }, { "id": "skip", "label": "Skip it", "consequence": "Nothing is paid." }] });
+    let raised = h
+        .thread(&asker)
+        .cmd("ask.raise", json!({ "title": "Pay for the plan", "context": "The plan is needed for the launch and is paid once.", "parts": [choice, pay], "together": true }))
+        .expect("raised");
+    let ask = raised["output"]["ask"]["id"].as_str().unwrap().to_owned();
+    h.send("ask.answer", json!({ "ask": ask, "part": "plan", "value": { "kind": "chosen", "options": ["buy"] }, "through": "web" })).await.expect("chosen");
+    assert!(filled(&h, &mut node, &buyer, fill, with(&ask, json!({}))).await.unwrap_err().contains(LOCKED), "not said yes to yet");
+    h.unlock(&ask, "pay").await;
+
+    for extra in [json!({}), json!({ "part": "pay" }), json!({ "part": " " }), json!({ "amount_minor": 99999, "currency": "EUR" })] {
+        let said = filled(&h, &mut node, &outsider, fill, with(&ask, extra.clone())).await.unwrap_err();
+        assert!(said.contains(LOCKED) && !said.contains("25000"), "another project's {extra}: {said}");
+    }
+    assert!(filled(&h, &mut node, &buyer, fill, card_fill("card_number", None)).await.unwrap_err().contains(LOCKED), "its ask not named");
+    let over = filled(&h, &mut node, &buyer, fill, with(&ask, json!({ "amount_minor": 30000, "currency": "EUR" }))).await.unwrap_err();
+    assert!(over.contains("approved 25000 EUR"), "{over}");
+
+    // The buyer begins it: its tab is the one tab, for the asker too.
+    assert_eq!(filled(&h, &mut node, &buyer, fill, with(&ask, json!({}))).await.as_deref(), Ok(PAN));
+    for thread in [&buyer, &asker] {
+        assert!(filled(&h, &mut node, thread, fill, with(&ask, json!({ "target": "T2" }))).await.unwrap_err().contains("the one tab"));
+    }
+    for n in 0..9 {
+        let (thread, args) = if n % 2 == 0 { (&asker, card_fill("card_number", None)) } else { (&buyer, with(&ask, json!({ "part": "pay" }))) };
+        assert_eq!(filled(&h, &mut node, thread, fill, args).await.as_deref(), Ok(PAN), "fill {n}");
+    }
+    for thread in [&buyer, &asker] {
+        assert!(filled(&h, &mut node, thread, fill, with(&ask, json!({}))).await.unwrap_err().contains(LOCKED), "the eleventh");
+    }
+
+    // Withdrawn, it is nobody's.
+    let raised = h
+        .thread(&asker)
+        .cmd("ask.raise", json!({ "title": "Pay for the flight", "context": "The flight is held until tonight and needs paying for.", "parts": [spend(25000), { "id": "q", "kind": "text", "question": "Which seat?" }] }))
+        .expect("raised");
+    let ask = raised["output"]["ask"]["id"].as_str().unwrap().to_owned();
+    h.unlock(&ask, "pay").await;
+    h.send("ask.withdraw", json!({ "ask": ask })).await.expect("withdrawn");
+    assert!(filled(&h, &mut node, &buyer, fill, with(&ask, json!({ "amount_minor": 99999, "currency": "EUR" }))).await.unwrap_err().contains(LOCKED));
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// Raised outside projects, an unlocked spend is its own thread's alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlocked_spend_outside_projects_is_its_askers_alone() {
+    let h = start_hub("vp-home-spend").await;
+    let (project, inside) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let mut member = h.client();
+    member.harness("a-harness");
+    let home = member.created("thread.create", json!({ "title": "Plan the week", "harness": "a-harness" }));
+    let other = member.created("thread.create", json!({ "title": "Plan the month", "harness": "a-harness" }));
+    let mut node = machine(&h).await;
+    let ask = raise(&mut h.thread(&home), spend(25000)).unwrap();
+    assert!(h.client().ask_row(&ask).get("project").is_none_or(Value::is_null), "the premise");
+    h.unlock(&ask, "pay").await;
+    for thread in [&other, &inside] {
+        for named in [None, Some(ask.as_str())] {
+            assert!(filled(&h, &mut node, thread, "secret.card_fill", card_fill("card_number", named)).await.unwrap_err().contains(LOCKED), "{named:?}");
+        }
+    }
+    assert_eq!(filled(&h, &mut node, &home, "secret.card_fill", card_fill("card_number", Some(&ask))).await.as_deref(), Ok(PAN));
+    // Nor is a project's anyone's outside it.
+    let ask = raise(&mut h.thread(&inside), spend(25000)).unwrap();
+    h.unlock(&ask, "pay").await;
+    assert!(filled(&h, &mut node, &other, "secret.card_fill", card_fill("card_number", Some(&ask))).await.unwrap_err().contains(LOCKED));
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// A `vault_unlock` part's use, whichever it is, stays the asking thread's:
+/// another thread of its project has none of it, its ask named or not, and
+/// takes nothing from it by trying.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_that_is_no_spend_is_never_its_projects() {
+    let h = start_hub("vp-unlock-own").await;
+    let mut node = machine(&h).await;
+    let mut member = h.client();
+    member.harness("a-harness");
+    let (project, _) = member.project_with("Trips", json!({ "harness": "a-harness" }));
+    h.stocked(&project).await;
+    let asker = worker(&mut member, &mut node, &project).await.to_string();
+    let sibling = worker(&mut member, &mut node, &project).await.to_string();
+    h.enable().await;
+    let mut agent = h.thread(&asker);
+
+    for (secret, action, name, value) in [("TRAVEL_CARD", "card_fill", "secret.card_fill", PAN), ("GH_LOGIN", "login_fill", "secret.login_fill", "hunter2-correct")] {
+        let ask = raise(&mut agent, unlock_part(secret, action)).unwrap();
+        h.unlock(&ask, "u").await;
+        let args = |named: Option<&str>| if action == "card_fill" { card_fill("card_number", named) } else { login_fill("password", named) };
+        for named in [None, Some(ask.as_str())] {
+            assert!(filled(&h, &mut node, &sibling, name, args(named)).await.unwrap_err().contains(LOCKED), "{action} {named:?}");
+        }
+        assert_eq!(filled(&h, &mut node, &asker, name, args(Some(&ask))).await.as_deref(), Ok(value), "{action}");
+    }
+
+    let ask = raise(&mut agent, unlock_part("OPS_TOTP", "totp")).unwrap();
+    h.unlock(&ask, "u").await;
+    for args in [json!({ "name": "OPS_TOTP" }), json!({ "name": "OPS_TOTP", "ask": ask })] {
+        assert!(said(h.thread(&sibling).cmd("secret.totp_code", args)).contains(LOCKED));
+    }
+    assert!(agent.cmd("secret.totp_code", json!({ "name": "OPS_TOTP", "ask": ask })).is_ok());
+
+    let ask = raise(&mut agent, unlock_part("DEPLOY_KEY", "secret_env")).unwrap();
+    h.unlock(&ask, "u").await;
+    let start = |thread: &str| json!({ "thread": thread, "command": "deploy", "secrets": { "KEY": "DEPLOY_KEY" } });
+    let job = member.created("job.start", start(&sibling));
+    let row = wait("the job's end", SOON, || Some(member.ask(json!({ "do": "read", "name": "job.output", "args": { "job": job } }))["result"].clone()).filter(|o| o["state"] == "failed"));
+    assert!(row["reason"].as_str().unwrap_or_default().contains(LOCKED), "{row}");
+    let job = member.created("job.start", start(&asker));
+    let env = node.until("the job", |frame| if let HubFrame::RunJob(run) = frame { (run.job.as_str() == job).then(|| run.env.clone()) } else { None }).await;
+    assert_eq!(env.get("KEY").map(String::as_str), Some(API_KEY), "still whole");
+
+    // Of one ask with both, the spend alone is shared, by its own part.
+    let raised = agent
+        .cmd("ask.raise", json!({ "title": "The vault", "context": "The booking needs an item the owner keeps locked in the vault.", "parts": [unlock_part("TRAVEL_CARD", "card_fill"), spend(25000)] }))
+        .expect("raised");
+    let ask = raised["output"]["ask"]["id"].as_str().unwrap().to_owned();
+    h.unlock(&ask, "u").await;
+    h.unlock(&ask, "pay").await;
+    let on = |part: Option<&str>| {
+        let mut args = card_fill("card_number", Some(&ask));
+        if let Some(part) = part {
+            args["part"] = json!(part);
+        }
+        args
+    };
+    for part in [None, Some("u")] {
+        assert!(filled(&h, &mut node, &sibling, "secret.card_fill", on(part)).await.unwrap_err().contains(LOCKED), "{part:?}");
+    }
+    assert_eq!(filled(&h, &mut node, &sibling, "secret.card_fill", on(Some("pay"))).await.as_deref(), Ok(PAN));
+    assert_eq!(filled(&h, &mut node, &asker, "secret.card_fill", on(Some("u"))).await.as_deref(), Ok(PAN));
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// `args` with `extra`'s fields over them.
+fn over(mut args: Value, extra: Value) -> Value {
+    args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    args
+}
+
+/// An unlocked spend is shared by the project it was asked in, its asker
+/// archived since or not, and never goes with its item to another: moved,
+/// the unlock is over. Asked from elsewhere about a project's item, it is
+/// its asker's alone. An unlock only its asker has is not touched by a move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlocked_spend_never_follows_its_item_to_another_project() {
+    let h = start_hub("vp-spend-item").await;
+    let (p, asker) = h.project_and_thread();
+    h.stocked(&p).await;
+    h.enable().await;
+    let mut member = h.client();
+    let q = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let sibling = member.created("thread.create", json!({ "project": p, "title": "Make the purchase" }));
+    let other = member.created("thread.create", json!({ "project": q, "title": "Another project's" }));
+    let mut node = machine(&h).await;
+    let fill = "secret.card_fill";
+    let mut raised = |thread: &str, part: Value| {
+        let item = member.done("item.file", json!({ "project": p, "title": "Buy the plan" }))["output"]["item"].as_str().unwrap().to_owned();
+        let args = json!({ "title": "Pay for the plan", "context": "The plan is needed for the launch and is paid once.", "item": item, "parts": [part, { "id": "why", "kind": "text", "question": "Which seat?" }] });
+        let raised = h.thread(thread).cmd("ask.raise", args).expect("raised");
+        let ask = raised["output"]["ask"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(member.ask_row(&ask)["project"], p.as_str(), "the premise: in its item's project");
+        (ask, item)
+    };
+
+    let (ask, item) = raised(&asker, spend(25000));
+    h.unlock(&ask, "pay").await;
+    let (code, code_item) = raised(&asker, unlock_part("OPS_TOTP", "totp"));
+    h.unlock(&code, "u").await;
+    assert_eq!(filled(&h, &mut node, &sibling, fill, card_fill("card_number", Some(&ask))).await.as_deref(), Ok(PAN));
+    for (ask, item) in [(&ask, item), (&code, code_item)] {
+        h.client().done("item.move", json!({ "item": item, "project": q }));
+        assert_eq!(h.client().ask_row(ask)["project"], q.as_str(), "the premise: moved with it");
+    }
+    for thread in [&other, &sibling, &asker] {
+        assert!(filled(&h, &mut node, thread, fill, card_fill("card_number", Some(&ask))).await.unwrap_err().contains(LOCKED));
+    }
+    assert!(h.thread(&asker).cmd("secret.totp_code", json!({ "name": "OPS_TOTP", "ask": code })).is_ok(), "its asker's alone, wherever its ask is");
+
+    // Asked from another project about this one's item.
+    let (ask, _) = raised(&other, spend(25000));
+    h.unlock(&ask, "pay").await;
+    for thread in [&sibling, &asker] {
+        assert!(filled(&h, &mut node, thread, fill, card_fill("card_number", Some(&ask))).await.unwrap_err().contains(LOCKED));
+    }
+    assert_eq!(filled(&h, &mut node, &other, fill, card_fill("card_number", Some(&ask))).await.as_deref(), Ok(PAN));
+
+    // Its asker archived, it is its project's still.
+    let ask = raise(&mut h.thread(&asker), spend(25000)).unwrap();
+    h.unlock(&ask, "pay").await;
+    h.client().done("thread.archive", json!({ "thread": asker }));
+    assert_eq!(filled(&h, &mut node, &sibling, fill, card_fill("card_number", Some(&ask))).await.as_deref(), Ok(PAN));
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// A thread of a sealed project that straddles its wall sees none of its
+/// asks, and so pays with none, though it reaches the project's own card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlocked_spend_is_not_a_straddlers() {
+    let h = start_hub("vp-spend-straddle").await;
+    let (_, outside) = h.project_and_thread();
+    let mut member = h.client();
+    let project = member.created("project.create", json!({ "name": "A case" }));
+    let sealed = member.created("compartment.create", json!({ "name": "Legal", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": project, "compartment": sealed }));
+    let asker = member.created("thread.create", json!({ "project": project, "title": "Raise the purchase" }));
+    let sibling = member.created("thread.create", json!({ "project": project, "title": "Make the purchase" }));
+    let straddler = member.created("thread.create", json!({ "project": project, "title": "Straddles", "parent": { "thread": outside, "as": "helper" } }));
+    h.send("secret.save", json!({ "name": "OWN_CARD", "kind": "card", "value": CARD, "owner": format!("project:{project}") })).await.expect("kept");
+    h.enable().await;
+    let mut node = machine(&h).await;
+    let ask = raise(&mut h.thread(&asker), over(spend(25000), json!({ "card": "OWN_CARD" }))).unwrap();
+    h.unlock(&ask, "pay").await;
+    for extra in [json!({}), json!({ "part": "pay" }), json!({ "part": " " })] {
+        let args = over(card_fill("card_number", Some(&ask)), over(json!({ "card": "OWN_CARD" }), extra));
+        assert!(filled(&h, &mut node, &straddler, "secret.card_fill", args).await.unwrap_err().contains(LOCKED));
+    }
+    let args = over(card_fill("card_number", Some(&ask)), json!({ "card": "OWN_CARD" }));
+    assert_eq!(filled(&h, &mut node, &sibling, "secret.card_fill", args).await.as_deref(), Ok(PAN));
+    node.close().await;
+    h.hub.stop().await;
+}
