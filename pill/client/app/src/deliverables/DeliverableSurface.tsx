@@ -158,6 +158,17 @@ export type DeliverableSaveCheck = (() => string | null) & {
   savedVersion?: () => string | null | undefined;
 };
 
+/**
+ * What waits to be sent on a file, for a host that asks before it is left (Notice Focus's Dismiss). `waiting`: whether
+ * the tray holds anything, live (reactive where it is read), so the host never says otherwise than the tray. `settled`:
+ * resolves true once nothing sent, edited or discarded here is still on its way, `waiting` then saying what came of it;
+ * false when that takes longer than `SETTLE_SAVES_MS`. It never rejects.
+ */
+export interface DeliverablePending {
+  waiting: () => boolean;
+  settled: () => Promise<boolean>;
+}
+
 /** How Start thread goes: `withEdits: false` while a save is not done (`#22245` n3), so the held edits stay in the tray. */
 export interface StartThreadOptions {
   withEdits?: boolean;
@@ -234,6 +245,8 @@ export interface DeliverableSurfaceProps {
    * not (unsaved, in conflict, still saving). Null once the surface is gone.
    */
   saveCheck?: (check: DeliverableSaveCheck | null) => void;
+  /** Hands the host what waits to be sent here, live (`DeliverablePending`). Null once the surface is gone. */
+  pendingCheck?: (pending: DeliverablePending | null) => void;
   saveSink?: DeliverableSaveSink | null;
   /** Asks before unsaved edits are dropped (a revision switch, Discard edits); the browser's confirm otherwise. */
   confirmDiscard?: ConfirmDiscard;
@@ -1475,6 +1488,29 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   props.saveCheck?.(Object.assign(unsavedNow, { settle: settleSaves, savedVersion }));
   onCleanup(() => props.saveCheck?.(null));
   /**
+   * `DeliverablePending.settled`: every send under way or queued, and every edit and discard on its way (one refused
+   * brings its draft back). Apart from the close steps, which a send runs itself (Start thread): those waiting for the
+   * send would wait for each other, and Back and Escape would wait on the line.
+   */
+  const sendSettled = async (): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((done) => (timer = setTimeout(() => done(false), SETTLE_SAVES_MS)));
+    const landed = async () => {
+      for (let seen: Promise<unknown> | null = null; seen !== sending || writing.size > 0; ) {
+        seen = sending;
+        await Promise.allSettled([seen, ...writing]);
+      }
+      return true;
+    };
+    try {
+      return await Promise.race([landed(), late]);
+    } finally {
+      clearTimeout(timer);
+      // What a refusal took back is in `waiting` for whoever reads it next.
+      flush();
+    }
+  };
+  /**
    * Dismiss: the member edited for themselves; the run offered now is marked seen on this device. Until a newer save, a
    * send from this file never carries it; a newer save that extends the same run offers it whole again, the dismissed
    * part too (`heldEditsSummary`), and the next send carries all of it. A commit by someone else in between ends the
@@ -1492,6 +1528,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     const e = props.edits;
     return e && e.toRevision !== sentEditsTo() ? e : null;
   };
+  props.pendingCheck?.({ waiting: () => !!summary(), settled: sendSettled });
+  onCleanup(() => props.pendingCheck?.(null));
   /** More's "Upload revised file": the file picked is committed as the member's next revision, Saving meanwhile. */
   let uploadInput: HTMLInputElement | undefined;
   const offersUpload = () => !!props.onUploadRevision && !release() && !readOnly() && props.placement !== "inline" && props.placement !== "compare" && !props.deliverable.archived;

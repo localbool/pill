@@ -11,6 +11,8 @@
 // On a phone (390x844, touch): with a draft waiting, the file's one Send stands in the page's foot at first paint, goes
 // to the thread that posted the notice (not the file's own thread), and Dismiss asks before leaving it unsent. On a
 // phone on its side (844x390, touch) the same one Send is in view at first paint.
+// Through a send, Dismiss follows the tray (desktop, tablet, phone): with the read after the send held back it goes at
+// once; pressed while the send is out it waits for the hub's answer, and asks when that is a refusal.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -362,6 +364,125 @@ test("a notice from another project's thread sends to the file's thread, named; 
     await app.close();
   }
 });
+
+// Dismiss follows the file's tray, never the hub's next read (itm_01MAN066YJGYM09FG551K2GBWM). The page's own messages
+// to the sync worker are held on the way: the notes' reads, so a send is confirmed while the read after it is still out;
+// and the send itself, so Dismiss is pressed while it is on the wire, then let go as it was or refused by the hub.
+const HOLD = `(() => {
+  const real = Worker.prototype.postMessage;
+  const held = [];
+  const holding = new Set();
+  window.__hold = {
+    on: (word) => void holding.add(word),
+    count: (word) => held.filter((h) => h.word === word).length,
+    // Lets what was held go, each message through \`change\` first.
+    off: (word, change = (j) => j) => {
+      holding.delete(word);
+      for (const h of held.splice(0)) h.word === word ? real.call(h.to, JSON.parse(change(JSON.stringify(h.m))), ...h.rest) : held.push(h);
+    },
+  };
+  Worker.prototype.postMessage = function (m, ...rest) {
+    let j = "";
+    try { j = JSON.stringify(m) ?? ""; } catch {}
+    const word = [...holding].find((w) => j.includes('"' + w + '"'));
+    if (word) return void held.push({ word, to: this, m, rest });
+    return real.call(this, m, ...rest);
+  };
+  return true;
+})()`;
+const DISMISS_DEVICES = [
+  { name: "desktop", width: 1440, height: 900, touch: false },
+  { name: "tablet", width: 834, height: 1194, touch: true },
+  { name: "phone", width: 390, height: 844, touch: true },
+];
+for (const d of DISMISS_DEVICES) {
+  test(`${d.name}: Dismiss follows the tray through a send: at once when sent, asked about when refused`, { skip: canDrive ? false : "needs CHROME and a built pill-hub" }, async (t) => {
+    const { openApp } = await import("./browser.mjs");
+    const { cmd, rows, hubRead, seedDeliverables } = await import("./deliverables-seed.mjs");
+    const app = await openApp({ width: d.width, height: d.height, listen: true, signal: t.signal });
+    try {
+      if (d.touch) {
+        await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }] });
+        await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: true });
+      }
+      const world = seedDeliverables(app.hub);
+      const project = world.project;
+      const NOTES = "deliverables.notes";
+      const BATCH = "deliverable.note_send_batch";
+      const TRAY = `document.querySelector('.akn-focus .dlv-tray-foot')`;
+      const SEND = `document.querySelector('.akn-focus button[aria-label="Send updates to thread"]')`;
+      const DISMISS = `[...document.querySelectorAll('.akn-foot .akn-actions button')].find((b) => b.textContent.trim() === 'Dismiss')`;
+      const CONFIRM = `document.querySelector('.u-confirm')`;
+      const primary = () => app.run(`${DISMISS}.classList.contains('pri')`);
+      const past = (id) => !rows(app.hub, "notice").some((n) => n.id === id && !n.past);
+      const batchState = (body) => hubRead(app.hub, "deliverables.notes", { deliverable: world.deliverable }).notes.find((n) => n.body === body)?.batch_state;
+      /** A notice of its own with one draft waiting on its file, opened, its tray drawn. */
+      const opened = async (what) => {
+        const key = `dsr-${what}-${Date.now().toString(36)}`;
+        const text = `The budget is ready (${key})`;
+        cmd(app.hub, "notice.post", { text, key, ...(project ? { project } : {}), thread: world.thread }, world.thread);
+        const id = rows(app.hub, "notice").find((n) => n.text === text)?.id;
+        assert.ok(id, "the notice posted");
+        cmd(app.hub, "deliverable.pin", { notice: id, deliverables: [{ deliverable: world.deliverable, revision: world.head }] });
+        const body = `Draft for ${key}`;
+        cmd(app.hub, "deliverable.note_add", { deliverable: world.deliverable, revision: world.head, selector: { kind: "whole" }, body, send: false });
+        await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "needs", notice: ${J(id)} } }), true)`);
+        await app.until(`!!document.querySelector('.akn-focus[data-notice=${J(id)}]') && !!${SEND} && !!${DISMISS}`, 30_000);
+        assert.equal(await primary(), false, `${what}: beside the tray's Send, Dismiss steps back`);
+        return { id, body };
+      };
+      await app.run(HOLD);
+
+      // 1. Sent and confirmed, the read after it still out: Dismiss is the primary, and goes with no question.
+      const sent = await opened("sent");
+      await app.run(`__hold.on(${J(NOTES)})`);
+      await app.run(`${SEND}.click()`);
+      await app.until(`document.body.textContent.includes('Sent to thread') && !${TRAY}`, 15_000);
+      await app.until(`__hold.count(${J(NOTES)}) > 0`, 5_000);
+      assert.equal(await primary(), true, "nothing waits: Dismiss is the primary before the notes are read again");
+      await app.run(`${DISMISS}.click()`);
+      await app.until(`!!${CONFIRM} || !document.querySelector('.akn-focus[data-notice=${J(sent.id)}]')`, 10_000);
+      assert.equal(await app.run(`!!${CONFIRM}`), false, "no question about what was sent");
+      assert.ok((await app.run(`__hold.count(${J(NOTES)})`)) > 0, "the read was still out");
+      await app.run(`__hold.off(${J(NOTES)})`);
+
+      // 2. Pressed while the send is on the wire, which the hub then refuses: Dismiss waits, then asks. Nothing is lost.
+      const refused = await opened("refused");
+      await app.run(`__hold.on(${J(BATCH)})`);
+      await app.run(`${SEND}.click()`);
+      await app.until(`!${TRAY} && __hold.count(${J(BATCH)}) > 0`, 10_000);
+      assert.equal(await primary(), true, "drawn as sent: Dismiss follows the tray");
+      await app.run(`${DISMISS}.click()`);
+      await new Promise((r) => setTimeout(r, 500));
+      assert.deepEqual(await app.run(`({ here: !!document.querySelector('.akn-focus[data-notice=${J(refused.id)}]'), asked: !!${CONFIRM} })`), { here: true, asked: false }, "neither gone nor asked while the send is out");
+      await app.run(`__hold.off(${J(BATCH)}, (j) => j.replace(/dnt_[0-9A-HJKMNP-TV-Z]{26}/g, 'dnt_00000000000000000000000000'))`);
+      await app.until(`${CONFIRM}?.textContent.includes('Dismiss without sending?')`, 15_000);
+      assert.equal(past(refused.id), false, "not dismissed");
+      assert.equal(batchState(refused.body), "draft", "the refused note is still a draft");
+      await app.run(`[...${CONFIRM}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Keep').click()`);
+      await app.until(`!${CONFIRM} && !!${TRAY}`, 10_000);
+      assert.equal(await primary(), false, "the draft is back in the tray: Dismiss steps back again");
+
+      // 3. Pressed with Send, the tray still there (Send reads Sending), and the hub takes it: Dismiss goes once it has,
+      // with no question.
+      await app.run(`__hold.on(${J(BATCH)})`);
+      await app.until(`!!${SEND}`, 10_000);
+      assert.equal(await app.run(`(${SEND}.click(), ${DISMISS}.click(), !!${TRAY})`), true, "the tray had not gone yet");
+      await app.until(`!${TRAY} && __hold.count(${J(BATCH)}) > 0`, 10_000);
+      assert.equal(await app.run(`!!${CONFIRM}`), false, "not asked while the send is out");
+      await app.run(`__hold.off(${J(BATCH)})`);
+      await app.until(`!!${CONFIRM} || !document.querySelector('.akn-focus[data-notice=${J(refused.id)}]')`, 15_000);
+      assert.equal(await app.run(`!!${CONFIRM}`), false, "no question once it was sent");
+      assert.equal(batchState(refused.body), "sent", "sent before the notice went");
+
+      const errors = app.said.filter((s) => (s.level === "error" && !s.text.startsWith("[network]")) || /PRIMITIVE_IN_EFFECT_CALLBACK|CLEANUP_IN_FORBIDDEN_SCOPE/.test(s.text));
+      assert.deepEqual(errors, [], "no errors on the console");
+    } finally {
+      await app.close();
+    }
+  });
+}
 
 // Another notice arriving while a comment is typed on the open one (itm_01MAFC1M08XW22YTQH21RJPXGB): the notices list
 // syncs, the open notice's row is read again, and its sheet must keep the field open with the words as typed. The

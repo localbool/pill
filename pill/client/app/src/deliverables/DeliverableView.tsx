@@ -144,6 +144,7 @@ export interface DeliverableViewProps
     | "notesOpen"
     | "closeCheck"
     | "saveCheck"
+    | "pendingCheck"
   > {
   target: DeliverableTarget;
   placement: DeliverablePlacement;
@@ -1285,6 +1286,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         onSidebarAction={props.onSidebarAction}
         closeCheck={props.closeCheck}
         saveCheck={props.saveCheck}
+        pendingCheck={props.pendingCheck}
         adapter={live() ? providerAdapter : undefined}
         providerBadge={provBadge()}
         providerBar={

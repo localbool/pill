@@ -106,7 +106,8 @@ describe("Notice Focus", () => {
     // Start's own count is its brief's: a reply that stays back is in neither. Dismiss still asks about every one.
     assert.match(view, /const startTakes = \(id: string\) => \(loadedOf\(id\)\?\.drafts \?\? 0\) \+ repliesToSend\(id, loadedOf\(id\)\?\.draftIds \?\? \[\]\);/);
     assert.match(view, /noticePinModel\(\{[^}]*drafts: startTakes\(p\.deliverable\)/);
-    assert.match(view, /const sendsBackOf = \(id: string\) => !!sendBackThread\(id\) && \(waitingHere\(id\) > 0/);
+    // As the file's own tray says it, live; as last read for a file not drawn.
+    assert.match(view, /const sendsBackOf = \(id: string\) => !!sendBackThread\(id\) && \(pending\(\)\.get\(id\)\?\.waiting\(\) \?\? \(waitingHere\(id\) > 0 \|\| !!loadedOf\(id\)\?\.edits\)\);/);
     assert.match(view, /const waitingHere = \(id: string\) => \(loadedOf\(id\)\?\.drafts \?\? 0\) \+ queuedReplies\(id\)\.size;/);
     // A file's own Start thread (`DeliverableView`) says the same of its brief.
     assert.match(code(read("deliverables/DeliverableView.tsx")), /draftIds,\s*queuedReplies: t\.kind === "deliverable" \? repliesToSend\(r\.id, draftIds\) : 0,/);

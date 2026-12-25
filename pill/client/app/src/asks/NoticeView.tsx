@@ -48,7 +48,7 @@ import { providerNameOf } from "../deliverables/providerUrl";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
 import type { DeliverablePinRecord, DeliverableRevisionRecord } from "../deliverables/types";
-import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
+import type { DeliverablePending, DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { useViews } from "../views/data";
 import { deliverablePinState, pinOf } from "../views/model";
 import { toggleDeliverablePin, unpinRow } from "../views/pins";
@@ -329,6 +329,18 @@ export function NoticeView(props: { id: string }): JSX.Element {
     return canMessageThread(t, r && str(r.id) === str(t?.role) ? r : undefined) ? str(t?.id) || null : null;
   };
   const seqOf = (id: string, rev: string | undefined) => (rev ? loadedOf(id)?.revisions.find((r) => r.id === rev)?.seq : undefined);
+  /**
+   * What waits on each mounted file as its own tray says it, live (`pendingCheck`): a send, a draft or a refusal shows
+   * at once, where `loaded` follows only the hub's next read. A file not drawn (yet) has none, and `loaded` answers.
+   */
+  const [pending, setPending] = createSignal<ReadonlyMap<string, DeliverablePending>>(new Map(), { ownedWrite: true });
+  const onPending = (id: string, p: DeliverablePending | null) =>
+    void setPending((m) => {
+      const next = new Map(m);
+      if (p) next.set(id, p);
+      else next.delete(id);
+      return next;
+    });
   /** What waits on a file here: the member's drafts and the replies queued. */
   const waitingHere = (id: string) => (loadedOf(id)?.drafts ?? 0) + queuedReplies(id).size;
   /** What Start thread takes of it, as its brief counts it: a reply on one of those drafts stays (`repliesToSend`). */
@@ -337,7 +349,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
    * What waits goes back to the thread the notice came from: each file's tray sends it there ("Send updates to thread",
    * the one primary while anything waits), and Dismiss steps back beside it while any file holds something.
    */
-  const sendsBackOf = (id: string) => !!sendBackThread(id) && (waitingHere(id) > 0 || !!loadedOf(id)?.edits);
+  const sendsBackOf = (id: string) => !!sendBackThread(id) && (pending().get(id)?.waiting() ?? (waitingHere(id) > 0 || !!loadedOf(id)?.edits));
   const sendsBack = () => (pins() ?? []).some((p) => sendsBackOf(p.deliverable));
   const modelOf = (p: DeliverablePinRecord) => {
     const l = live(p);
@@ -474,19 +486,26 @@ export function NoticeView(props: { id: string }): JSX.Element {
    * send): those stay on the file, unsent, and nothing would say so once the notice is gone. Every file's own close
    * steps run before (as Back and Escape run them): edits staged in an Office file and not yet saved are saved first,
    * or, kept back by the person, nothing is dismissed. Saved, they wait for the thread like any other, so Dismiss asks
-   * about them too. Keep (or Escape) gives the focus back to the Dismiss that asked: the confirm's own (kit `useOpener`).
+   * about them too. A send still on its way is waited for (`settled`): one refused is asked about, never left behind,
+   * and so is one with no answer in time. Keep (or Escape) gives the focus back to the Dismiss that asked: the confirm's
+   * own (kit `useOpener`).
    */
   const [dismissing, setDismissing] = createSignal(false, { ownedWrite: true });
   let closing = false;
   const dismiss = async () => {
     if (closing) return;
     closing = true;
+    const at = props.id;
+    let landed = true;
     try {
       if (!(await closeAll())) return;
+      landed = (await Promise.all([...untrack(pending).values()].map((p) => p.settled()))).every(Boolean);
     } finally {
       closing = false;
     }
-    if (!alive) return;
+    // Another notice opened here meanwhile is never the one dismissed.
+    if (!alive || props.id !== at) return;
+    if (!landed) return void setDismissing(true);
     if (!sendsBack()) return dismissNow();
     setDismissing(true);
   };
@@ -802,6 +821,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                             onLoaded={(l) => onLoaded(id, l)}
                             closeCheck={(c) => void (c ? checks.set(id, c) : checks.delete(id))}
                             saveCheck={(c) => void (c ? saves.set(id, c) : saves.delete(id))}
+                            pendingCheck={(p) => onPending(id, p)}
                           />
                         )}
                       </Show>
@@ -870,6 +890,8 @@ function NoticeFile(props: {
   closeCheck: (c: (() => Promise<boolean>) | null) => void;
   /** Hands Notice Focus this file's save state; null once no surface of it is mounted. */
   saveCheck: (c: DeliverableSaveCheck | null) => void;
+  /** Hands Notice Focus what waits on this file, live; null once no surface of it is mounted. */
+  pendingCheck: (p: DeliverablePending | null) => void;
 }): JSX.Element {
   /** Back from Expanded or Compare to the column: the file is mounted again. */
   const [mount, setMount] = createSignal(0, { ownedWrite: true });
@@ -918,6 +940,7 @@ function NoticeFile(props: {
     save = c;
     props.saveCheck(c);
   });
+  const pendingOf = newest<DeliverablePending>((p) => props.pendingCheck(p));
   const sendBackRow = useRow("thread", () => props.sendBack);
   /** What a send says: the thread by name when it is not the one this page names. */
   const sentWords = () => {
@@ -966,6 +989,7 @@ function NoticeFile(props: {
             {(_key) => {
               const close = closeOf();
               const saveHere = saveOf();
+              const pendingHere = pendingOf();
               return (
                 <DeliverableView
                   target={{ kind: "deliverable", id: props.pin.deliverable, compare: props.placement === "compare" ? (props.pin.revision ?? null) : null }}
@@ -989,6 +1013,7 @@ function NoticeFile(props: {
                   onClose={props.placement !== "panel" ? back : undefined}
                   closeCheck={close}
                   saveCheck={saveHere}
+                  pendingCheck={pendingHere}
                   backLabel="Back to the notice"
                   onOpenThread={props.onOpenThread}
                   onOpenInFiles={props.onOpenInFiles}
