@@ -45,9 +45,10 @@ pub const SUBCOMMAND: &str = "dictation-worker";
 /// The only `SherpaOnnxGetVersionStr()` the structures here match.
 pub const ABI_VERSION: &str = "2.0.3";
 
-/// The most samples one recording may hold: ten minutes at 16 kHz
-/// ([`crate::dictation::WAV_SECONDS`]).
-pub const SAMPLES_MOST: u64 = crate::dictation::WAV_SECONDS as u64 * 16_000;
+/// The most samples one recording may hold: ten minutes at 16 kHz. The hub
+/// hands a longer one over in segments of about five
+/// ([`crate::dictation::SEGMENT_SECS`]), so the worker never holds hours.
+pub const SAMPLES_MOST: u64 = 600 * 16_000;
 
 /// The rates a recording may come at.
 pub const RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;

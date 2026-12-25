@@ -6,6 +6,7 @@
 // them, and ignores the rest. A frame whose `t` it does not know is read as
 // `{ t: "unknown" }` and ignored.
 
+import { DICTATION_CHUNKED_AUDIO } from "./dictation.js";
 import type { ThreadSearchKind } from "./uiPrefs.js";
 
 export const VERSION = 1;
@@ -83,7 +84,7 @@ export const REMOTE_COMMANDS_THREADS = "remote_commands_threads";
  * `integration.pr_action`). A hub that did not say it knows neither: the card is drawn read-only there.
  */
 export const INTEGRATION_PR_CARD = "integration_pr_card";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD];
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -406,9 +407,11 @@ export type Get =
    * A recording streamed while the member speaks begins on this line: 16-bit mono PCM at `rate` (16000 alone) follows
    * in `dictation_chunk`s, `seq` from 0 with no gap, and `dictation_end` has it written down (answered as
    * `dictation_transcribe` is). Kept by this line alone. Offered by a hub whose `dictation_status` says `streaming_pcm`.
+   * With `mime_type`, the pieces are the recording's own bytes as the browser recorded it (`rate` is not read, and
+   * `filename` names it): only to a hub that said `DICTATION_CHUNKED_AUDIO`.
    * `dictation_begin`, `dictation_chunk` and `dictation_abort` are answered by an empty `got`.
    */
-  | { t: "get"; req: number; what: "dictation_begin"; id: string; rate: number; project?: string; thread?: string; skip_cleanup?: boolean }
+  | { t: "get"; req: number; what: "dictation_begin"; id: string; rate: number; project?: string; thread?: string; skip_cleanup?: boolean; mime_type?: string; filename?: string }
   | { t: "get"; req: number; what: "dictation_chunk"; id: string; seq: number; pcm_b64: string }
   | { t: "get"; req: number; what: "dictation_end"; id: string }
   | { t: "get"; req: number; what: "dictation_abort"; id: string }

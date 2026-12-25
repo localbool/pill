@@ -5,17 +5,23 @@
 // recording of minutes goes through a pill.link relay, and no converter is
 // needed on the hub's machine.
 //
-// Every sample is kept here until the hub has written the recording down:
-// if a piece is refused or the line drops, nothing more is streamed, the
-// hub is told to forget what it has, and the whole recording goes in one
-// message when the member stops, as a recording always did. No words lost.
+// Every sample is kept here until the hub has written the recording down
+// (of one past half an hour, those the hub has not taken yet and the last
+// half hour): if a piece is refused or the line drops, the hub is told to
+// forget what it has, and what it said it had taken counts for nothing: all
+// of it stays here. While the member still speaks it is streamed again from
+// its start once the line is back; once they stop, what is not streaming
+// goes from its start, in pieces as large as a relay takes well
+// (`sendInPieces`). Never in one message, unless the hub takes no other: a
+// relay holds 18 seconds of it. Only a stream that fails once its start was
+// let go cannot be saved, and it says so at once (`ended`).
 //
 // Pure, importing only the numbers the hub holds to (`@pill/sync`'s
 // `dictation.ts`, which imports nothing): the audio worklet
 // (`pcm-worklet.ts`) bundles the resampler, and tests drive the upload with
 // a hub of their own.
 
-import { DICTATION_CHUNK_MOST, DICTATION_PCM_RATE } from "../../../sync/src/dictation.js";
+import { DICTATION_CHUNK_MOST, DICTATION_PCM_RATE, DICTATION_STREAM_SECONDS } from "../../../sync/src/dictation.js";
 
 /** The rate speech models take, and the one a streamed recording is in. */
 export const PCM_RATE = DICTATION_PCM_RATE;
@@ -23,10 +29,25 @@ export const PCM_RATE = DICTATION_PCM_RATE;
 export const PIECE_BYTES = PCM_RATE; // 8,000 samples, 2 bytes each
 /** The most one piece carries, as the hub says (`DICTATION_CHUNK_MOST`): pieces that waited go together, up to this. */
 export const PIECE_MOST = DICTATION_CHUNK_MOST;
-/** The longest a recording is, as the hub reads any WAV (`WAV_SECONDS`). */
-export const PCM_SECONDS = 600;
-/** The most PCM kept of one recording: what is heard past it is dropped, as the hub would. */
-export const PCM_MOST = PCM_SECONDS * PCM_RATE * 2;
+/** The most PCM one recording streams: four hours, as the hub takes (`PCM_STREAM_SECONDS`). */
+export const PCM_MOST = DICTATION_STREAM_SECONDS * PCM_RATE * 2;
+/**
+ * How much of a recording stays here once the hub has taken it: half an hour (57.6 MB). Past it, the oldest the hub has
+ * is let go, so a phone's page never holds hours, and such a recording cannot be sent again from here.
+ */
+export const RETRY_MOST = 1_800 * PCM_RATE * 2;
+/** How long after streaming failed it begins again, doubled at each try in a row up to `RESTART_MOST_MS`. */
+export const RESTART_MS = 2_000;
+export const RESTART_MOST_MS = 30_000;
+/** How many tries in a row it is given: after them, the recording waits here for the member to stop. */
+export const RESTARTS_MOST = 8;
+/** How much is streamed past where a try began before the next failure is a first one again: a minute. */
+const RESTART_GOOD = 60 * PCM_RATE * 2;
+
+/** What is said when no hub is there to take a recording: it is kept, and goes on a retry (`plainError`). */
+export const NOT_CONNECTED = "not connected to the hub";
+/** What is said of a recording that cannot be sent again, its start let go (`plainError`). */
+export const START_GONE = "the connection was lost during a long recording: its start is no longer kept here, so it cannot be sent again";
 
 /**
  * `x` at `from` Hz, a block at a time, at `to` Hz: each new sample the mean of the old ones it stands for when there
@@ -168,70 +189,251 @@ export interface Heard {
   cleanup_warning?: string | null;
 }
 
-/** The hub, as a streamed recording needs it. */
-export interface StreamHub {
-  begin(id: string): Promise<void>;
+/** What a recording that goes as the browser recorded it is: its type and name (left out: 16 kHz PCM). */
+export interface Recorded {
+  mime: string;
+  filename: string;
+}
+
+/** The hub, as a recording sent in pieces needs it. */
+export interface PieceHub {
+  begin(id: string, recorded?: Recorded): Promise<void>;
   /** One piece; the next is sent only once this one is answered. */
-  chunk(id: string, seq: number, pcmBase64: string): Promise<void>;
+  chunk(id: string, seq: number, base64: string): Promise<void>;
   end(id: string): Promise<Heard>;
   /** Fire and forget: it never throws. */
   abort(id: string): void;
-  /** The whole recording in one message, as a recording always went: the streaming failed. */
+}
+
+/** The hub, as a streamed recording needs it. */
+export interface StreamHub extends PieceHub {
+  /**
+   * Whether the hub on the line takes PCM in pieces, asked before a recording goes again; null where none has said (no
+   * line, no welcome yet, no answer): never taken for a hub that takes none.
+   */
+  takesPieces(): Promise<boolean | null>;
+  /** The whole recording in one message: only for a hub that takes no pieces. */
   whole(pcm: Uint8Array): Promise<Heard>;
 }
+
+/** Lets `most` in at once, the rest in the order they came. */
+class Gate {
+  private inside = 0;
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(private readonly most: number) {}
+
+  /** In, once there is room: the call that lets it out again, which counts once. */
+  async enter(): Promise<() => void> {
+    if (this.inside < this.most) this.inside++;
+    else await new Promise<void>((go) => this.waiting.push(go));
+    let left = false;
+    return () => {
+      if (left) return;
+      left = true;
+      const next = this.waiting.shift();
+      // Its place is handed on, never free in between.
+      if (next) next();
+      else this.inside--;
+    };
+  }
+}
+
+/**
+ * The hub holds two recordings coming in from one screen (`STREAMS_PER_LINE`). One is left for what the mic hears now:
+ * recordings sent in pieces go up one at a time, and at most two are sent and not yet written down, so voice messages
+ * sent one after another wait their turn here and never meet that bound.
+ */
+const goingUp = new Gate(1);
+const notWritten = new Gate(2);
+
+/** How long a hub with no room for one more recording just now is asked again, and how often. */
+const FULL_WAIT_MS = 60_000;
+const FULL_AGAIN_MS = 2_000;
+
+/** Whether a hub refused a recording only for how many it holds now. */
+export function hubFull(err: unknown): boolean {
+  const said = err instanceof Error ? err.message : String(err);
+  return said.includes("at once from one screen") || said.includes("as many streamed recordings");
+}
+
+const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export interface PieceOptions {
+  /** What it is, where it goes as the browser recorded it. */
+  recorded?: Recorded;
+  /** Whether it was called off: asked before anything more goes. */
+  stopped?: () => boolean;
+  /** Called off once aborted: as `stopped`, and a hub writing it down already is told to stop. */
+  signal?: AbortSignal;
+  /** Waits (`setTimeout`). */
+  pause?: (ms: number) => Promise<void>;
+}
+
+/**
+ * `size` bytes of audio, read a piece at a time by `read`, sent as recording `id` in pieces of at most `PIECE_MOST`,
+ * each once the last is taken, and written down. A piece that fails calls the recording off on the hub and throws. Once
+ * it is called off, nothing more goes and nothing is heard. In turn with the others sent so (`goingUp`).
+ */
+export async function sendInPieces(hub: PieceHub, id: string, size: number, read: (from: number, to: number) => Uint8Array | Promise<Uint8Array>, opts: PieceOptions = {}): Promise<Heard> {
+  const none: Heard = { ok: true, text: "" };
+  const stopped = () => opts.signal?.aborted === true || opts.stopped?.() === true;
+  const written = await notWritten.enter();
+  try {
+    const up = await goingUp.enter();
+    try {
+      if (stopped()) return none;
+      if (!(await beginOnce(hub, id, opts, stopped))) return none;
+      try {
+        for (let seq = 0, at = 0; at < size; seq++, at += PIECE_MOST) {
+          // Before it is read, as what is read may be gone; and after, as reading takes a while.
+          if (stopped()) break;
+          const piece = await read(at, Math.min(size, at + PIECE_MOST));
+          if (stopped()) break;
+          await hub.chunk(id, seq, toBase64(piece));
+        }
+      } catch (err) {
+        hub.abort(id);
+        throw err;
+      }
+      if (stopped()) {
+        hub.abort(id);
+        return none;
+      }
+    } finally {
+      up();
+    }
+    return await endUnlessOff(hub, id, opts.signal);
+  } finally {
+    written();
+  }
+}
+
+/** `id` begun, a hub with no room just now asked again for a while; false where it was called off as it waited. */
+async function beginOnce(hub: PieceHub, id: string, opts: PieceOptions, stopped: () => boolean): Promise<boolean> {
+  for (let waited = 0; ; waited += FULL_AGAIN_MS) {
+    try {
+      await hub.begin(id, opts.recorded);
+      return true;
+    } catch (err) {
+      if (!hubFull(err) || waited >= FULL_WAIT_MS) throw err;
+    }
+    await (opts.pause ?? pause)(FULL_AGAIN_MS);
+    if (stopped()) return false;
+  }
+}
+
+/** `id` ended and written down. Called off meanwhile, the hub is told at once, so it asks no more of a model. */
+async function endUnlessOff(hub: PieceHub, id: string, signal: AbortSignal | undefined): Promise<Heard> {
+  const heard = hub.end(id);
+  if (!signal) return heard;
+  let off = () => {};
+  const called = new Promise<Heard>((none) => {
+    off = () => {
+      hub.abort(id);
+      none({ ok: true, text: "" });
+    };
+    signal.addEventListener("abort", off, { once: true });
+  });
+  try {
+    return await Promise.race([heard, called]);
+  } finally {
+    signal.removeEventListener("abort", off);
+  }
+}
+
+/** Why a recording ends though nobody stopped it: it is as long as the hub takes, or it can no longer be saved. */
+export type EndedBy = "full" | "lost";
 
 export interface UploadOptions {
   /** How much PCM waits before a piece goes (`PIECE_BYTES`). */
   pieceBytes?: number;
   /** The most one piece carries (`PIECE_MOST`). */
   pieceMost?: number;
-  /** The most PCM kept (`PCM_MOST`). */
-  keepMost?: number;
+  /** The most PCM one recording streams (`PCM_MOST`; less for an older hub): once it is heard, `ended` is told. */
+  most?: number;
+  /** How much stays here once the hub has taken it (`RETRY_MOST`). */
+  retryMost?: number;
+  /**
+   * Told once that nothing more is taken: `full`, all that fits was heard (`finish` has it written down); `lost`, the
+   * stream failed once the start was let go, so none of it can be written down.
+   */
+  ended?: (by: EndedBy) => void;
+  /** `fn` run once, `ms` from now, unless what it answers is called first (`setTimeout`). */
+  after?: (ms: number, fn: () => void) => () => void;
 }
 
-/** How a recording went up: streamed, sent whole when streaming failed, or nothing. */
-export type Went = "streamed" | "whole" | "nothing";
+/** How a recording went up: streamed, again from its start in pieces or whole when streaming failed, or nothing. */
+export type Went = "streamed" | "again" | "whole" | "nothing";
+
+/** PCM is kept in blocks of this size: a long recording grows by one more, and is never copied to make room. */
+const BLOCK = PIECE_MOST;
 
 /**
  * One recording streamed as it is heard: `push` what the mic gave, `finish` when the member stops. One piece is in
  * flight at a time, so they reach the hub in turn; what waited meanwhile goes in the next, up to `pieceMost`. Every
- * sample is kept until the hub has written it down: a begin or a piece that fails stops the streaming (the hub is told
- * to forget it), and `finish` sends the recording whole instead. So does an end the hub never answers.
+ * sample is kept until the hub has written it down (`retryMost`: of a long one, what the hub has taken is let go,
+ * oldest first). A begin or a piece that fails ends that stream (the hub is told to forget it, and nothing is let go on
+ * its word): a new one begins from the recording's start a while later, and `finish` sends what is not streaming then
+ * from its start. So does an end the hub never answers.
  */
 export class PcmUpload {
-  private buf: Uint8Array = new Uint8Array(0);
+  /** The samples kept, from `base` on. */
+  private blocks: Uint8Array[] = [];
+  /** How much was let go from the start: whole blocks. */
+  private base = 0;
+  /** How much was heard. */
   private len = 0;
-  /** How much the hub has taken. */
+  /** How much the hub has taken of the stream now. */
   private sent = 0;
   private seq = 0;
+  private tries = 0;
+  /** What the stream now is called on the hub: `id`, then one of its own at each try. */
+  private stream: string;
+  /** Tries to stream again, in a row; and how much was heard as the last began. */
+  private restarts = 0;
+  private restartedAt = 0;
+  /** The next try, waited for: called, it never comes. */
+  private unwait: (() => void) | null = null;
+  private told = false;
+  /** Aborted once cancelled: a recording being sent again is called off with it. */
+  private readonly off = new AbortController();
   private ready = false;
   private failed = false;
   private cancelled = false;
   private ending = false;
   private settled = false;
   private inflight: Promise<void> | null = null;
-  private readonly begun: Promise<void>;
+  private begun: Promise<void>;
   private readonly pieceBytes: number;
   private readonly pieceMost: number;
-  private readonly keepMost: number;
+  private readonly most: number;
+  private readonly retryMost: number;
   /** How it went, once `finish` is done. */
   went: Went | null = null;
 
   constructor(
     private readonly hub: StreamHub,
     readonly id: string,
-    opts: UploadOptions = {},
+    private readonly opts: UploadOptions = {},
   ) {
     this.pieceBytes = even(Math.max(2, opts.pieceBytes ?? PIECE_BYTES));
     this.pieceMost = even(Math.max(this.pieceBytes, opts.pieceMost ?? PIECE_MOST));
-    this.keepMost = even(opts.keepMost ?? PCM_MOST);
+    this.most = even(opts.most ?? PCM_MOST);
+    this.retryMost = opts.retryMost ?? RETRY_MOST;
+    this.stream = id;
+    this.begun = this.open();
+  }
+
+  /** The stream begun on the hub; never rejects. */
+  private open(): Promise<void> {
     let begun: Promise<void>;
     try {
-      begun = hub.begin(id);
+      begun = this.hub.begin(this.stream);
     } catch (err) {
       begun = Promise.reject(err);
     }
-    this.begun = begun.then(
+    return begun.then(
       () => {
         this.ready = true;
         this.pump();
@@ -247,26 +449,62 @@ export class PcmUpload {
 
   /** How much PCM is kept now. */
   get kept(): number {
-    return this.len;
+    return this.len - this.base;
   }
 
-  /** What the mic gave, little-endian 16-bit: kept, and streamed as pieces fill. Past `keepMost`, dropped. */
+  /** What the mic gave, little-endian 16-bit: kept, and streamed as pieces fill. */
   push(pcm: Uint8Array) {
-    if (this.cancelled || this.settled || !pcm.length) return;
-    const room = this.keepMost - this.len;
-    const n = even(Math.min(room, pcm.length));
+    if (this.cancelled || this.settled || this.lost || !pcm.length) return;
+    const n = even(Math.min(this.most - this.len, pcm.length));
     if (n <= 0) return;
-    this.grow(this.len + n);
-    this.buf.set(pcm.subarray(0, n), this.len);
-    this.len += n;
+    for (let at = 0; at < n; ) {
+      const into = this.len % BLOCK;
+      if (into === 0) this.blocks.push(new Uint8Array(BLOCK));
+      const part = pcm.subarray(at, Math.min(n, at + BLOCK - into));
+      this.blocks[this.blocks.length - 1]!.set(part, into);
+      this.len += part.length;
+      at += part.length;
+    }
+    this.letGo();
     this.pump();
+    if (this.len >= this.most) this.tell("full");
   }
 
-  private grow(need: number) {
-    if (need <= this.buf.length) return;
-    const next = new Uint8Array(Math.min(Math.max(need, this.buf.length * 2, 64 * 1024), Math.max(need, this.keepMost)));
-    next.set(this.buf.subarray(0, this.len));
-    this.buf = next;
+  /** Whether it can no longer be saved: its stream failed with its start let go. */
+  private get lost(): boolean {
+    return this.failed && this.base > 0;
+  }
+
+  private tell(by: EndedBy) {
+    if (this.told || this.ending || this.cancelled) return;
+    this.told = true;
+    this.opts.ended?.(by);
+  }
+
+  /** The samples from `from` to `to`, both still kept: a copy. */
+  private read(from: number, to: number): Uint8Array {
+    const out = new Uint8Array(to - from);
+    for (let at = from; at < to; ) {
+      const into = at % BLOCK;
+      const part = this.blocks[(at - into - this.base) / BLOCK]!.subarray(into, Math.min(BLOCK, into + to - at));
+      out.set(part, at - from);
+      at += part.length;
+    }
+    return out;
+  }
+
+  /**
+   * Past `retryMost`, the oldest blocks the hub has taken whole go. What it has not is always kept, and so is all of it
+   * once its stream failed: the hub dropped what it had taken. A stream begun again lets go of nothing until it has
+   * caught up with where it began, on a line that has just come back; nor does any once the member stopped, when what
+   * is kept grows no more and is what a retry sends.
+   */
+  private letGo() {
+    if (this.ending || this.sent < this.restartedAt) return;
+    while (!this.failed && this.len - this.base > this.retryMost && this.base + BLOCK <= this.sent) {
+      this.blocks.shift();
+      this.base += BLOCK;
+    }
   }
 
   /** Sends the next piece, if one is due and none is in flight. */
@@ -275,17 +513,20 @@ export class PcmUpload {
     const n = even(Math.min(this.len - this.sent, this.pieceMost));
     if (n <= 0 || (n < this.pieceBytes && !this.ending)) return;
     const seq = this.seq++;
-    // A copy: the buffer may grow while it goes.
-    const piece = toBase64(this.buf.slice(this.sent, this.sent + n));
+    const piece = toBase64(this.read(this.sent, this.sent + n));
     let going: Promise<void>;
     try {
-      going = this.hub.chunk(this.id, seq, piece);
+      going = this.hub.chunk(this.stream, seq, piece);
     } catch (err) {
       going = Promise.reject(err);
     }
     this.inflight = going.then(
       () => {
+        // Cancelled or let go meanwhile: nothing is kept to count.
+        if (!this.len) return;
         this.sent += n;
+        if (this.sent >= this.restartedAt + RESTART_GOOD) this.restarts = 0;
+        this.letGo();
       },
       () => this.fail(),
     );
@@ -295,16 +536,54 @@ export class PcmUpload {
     });
   }
 
-  /** Streaming stopped: the hub forgets what it has; every sample is still kept here. */
+  /** The stream failed: the hub forgets what it has, so nothing it took counts. What is kept here stays. */
   private fail() {
     if (this.failed) return;
     this.failed = true;
-    if (!this.cancelled) this.hub.abort(this.id);
+    if (this.cancelled) return;
+    this.hub.abort(this.stream);
+    this.sent = 0;
+    if (this.lost) this.tell("lost");
+    else this.streamAgainLater();
   }
 
-  /** The member stopped: the rest goes, and the hub writes it down; sent whole if streaming failed. */
+  /** Streaming begins again in a while, longer at each try in a row; after the last, it waits for `finish`. */
+  private streamAgainLater() {
+    if (this.ending || this.settled || this.restarts >= RESTARTS_MOST) return;
+    const after = this.opts.after ?? later;
+    this.unwait = after(Math.min(RESTART_MS * 2 ** this.restarts, RESTART_MOST_MS), () => {
+      this.unwait = null;
+      void this.streamAgain();
+    });
+  }
+
+  /** A stream of its own from the recording's start, while the member still speaks. */
+  private async streamAgain() {
+    const takes = await this.hub.takesPieces().catch(() => null);
+    if (this.ending || this.cancelled || this.settled) return;
+    // No line yet: nothing was tried.
+    if (takes === null) return this.streamAgainLater();
+    // It moved to a hub that takes none: it goes whole once they stop.
+    if (!takes) return;
+    this.restarts++;
+    this.restartedAt = this.len;
+    this.stream = this.nextId();
+    this.seq = 0;
+    this.ready = false;
+    this.failed = false;
+    this.begun = this.open();
+  }
+
+  /** An id for this recording sent once more. */
+  private nextId(): string {
+    return `${this.id.slice(0, 56)}-${++this.tries}`;
+  }
+
+  /** The member stopped: the rest goes, and the hub writes it down; sent again from its start if streaming failed. */
   async finish(): Promise<Heard> {
     this.ending = true;
+    this.unwait?.();
+    this.unwait = null;
     await this.begun;
     while (this.streaming && (this.inflight || this.sent < this.len)) {
       this.pump();
@@ -315,49 +594,62 @@ export class PcmUpload {
     }
     if (this.cancelled) return this.done("nothing", { ok: true, text: "" });
     if (!this.len) {
-      if (!this.failed) this.hub.abort(this.id);
+      if (!this.failed) this.hub.abort(this.stream);
       return this.done("nothing", { ok: true, text: "" });
     }
     if (!this.failed && this.sent === this.len) {
       try {
-        const heard = await this.hub.end(this.id);
+        const heard = await this.hub.end(this.stream);
         if (this.cancelled) return this.done("nothing", { ok: true, text: "" });
         return this.done("streamed", heard);
       } catch {
-        // No answer (the line dropped, the hub forgot it): sent whole.
+        // No answer (the line dropped, the hub forgot it): sent again.
         this.failed = true;
       }
     }
     if (this.cancelled) return this.done("nothing", { ok: true, text: "" });
-    return this.sendWhole();
+    return this.sendAgain();
   }
 
   /**
-   * The recording sent whole again, from what is still kept (`retryWhole`): a finish that failed (the provider busy, a
+   * The recording sent again from its start, from what is still kept: a finish that failed (the provider busy, a
    * timeout, the line dropped) keeps every sample here until it is written down, cancelled, or `release`d.
    */
   async retryWhole(): Promise<Heard> {
     if (this.cancelled || !this.len) return this.done("nothing", { ok: true, text: "" });
-    return this.sendWhole();
+    return this.sendAgain();
   }
 
-  /** Whether samples are still kept for `retryWhole`. */
+  /** Whether the whole recording is still kept for `retryWhole`: never of one whose start was let go. */
   get retained(): boolean {
-    return !this.cancelled && this.len > 0;
+    return !this.cancelled && this.len > 0 && this.base === 0;
   }
 
-  private async sendWhole(): Promise<Heard> {
-    const pcm = this.buf.subarray(0, this.len);
+  /**
+   * In pieces, as a recording of its own; in one message only to a hub that said it takes no pieces. Never in part, and
+   * with no hub there to say, it stays here for a retry.
+   */
+  private async sendAgain(): Promise<Heard> {
+    let went: Went = "again";
     let heard: Heard;
     try {
-      heard = await this.hub.whole(pcm);
+      if (!this.retained) throw new Error(START_GONE);
+      const pieces = await this.hub.takesPieces().catch(() => null);
+      if (this.cancelled) return this.done("nothing", { ok: true, text: "" });
+      if (pieces === null) throw new Error(NOT_CONNECTED);
+      if (pieces) {
+        heard = await sendInPieces(this.hub, this.nextId(), this.len, (from, to) => this.read(from, to), { stopped: () => !this.retained, signal: this.off.signal });
+      } else {
+        went = "whole";
+        heard = await this.hub.whole(this.read(0, this.len));
+      }
     } catch (err) {
       // Kept for a retry: nothing written down yet.
-      this.went = "whole";
+      this.went = went;
       this.settled = true;
       throw err;
     }
-    return this.done("whole", heard);
+    return this.done(this.cancelled ? "nothing" : went, heard);
   }
 
   /**
@@ -380,22 +672,31 @@ export class PcmUpload {
     if (this.cancelled) return;
     const told = this.failed || this.settled;
     this.cancelled = true;
+    this.unwait?.();
+    this.unwait = null;
     this.release();
+    this.off.abort();
     if (told) return;
-    if (this.ready) return this.hub.abort(this.id);
+    if (this.ready) return this.hub.abort(this.stream);
     // `begun` never rejects; a begin refused holds nothing on the hub, so nothing to call off.
     void this.begun.then(() => {
-      if (!this.failed) this.hub.abort(this.id);
+      if (!this.failed) this.hub.abort(this.stream);
     });
   }
 
   /** What is kept let go: no retry from here on. */
   release() {
-    this.buf = new Uint8Array(0);
+    this.blocks = [];
+    this.base = 0;
     this.len = 0;
     this.sent = 0;
   }
 }
+
+const later = (ms: number, fn: () => void) => {
+  const t = setTimeout(fn, ms);
+  return () => clearTimeout(t);
+};
 
 function even(n: number): number {
   return n - (n % 2);

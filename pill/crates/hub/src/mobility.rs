@@ -435,7 +435,9 @@ fn copy_tree(from: &Path, to: &Path, under: &Path, out: &mut Vec<(String, String
             // The runners the hub installed for dictation are this
             // machine's programs: the hub there installs its own platform's
             // as it starts (`Dictation::follow`).
-            let runners = under == Path::new("dictation") && name == "runners";
+            // Recordings still coming in, or being written down, are never
+            // carried: speech, and nothing the hub there could go on with.
+            let runners = under == Path::new("dictation") && (name == "runners" || name == "streams");
             // A folder a sender named `homes` is theirs: only the hub's own
             // harness homes stay.
             let homes = name == "homes" && !byte_for_byte(under);
@@ -1370,7 +1372,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pill-snap-runners-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (from, to) = (dir.join("hub"), dir.join("snap"));
-        for (path, body) in [("dictation/models/m/model.json", "{}"), ("dictation/runners/parakeet_onnx/bin/sherpa-onnx-offline", "#!"), ("dictation/runners/parakeet_onnx/runner.json", "{}")] {
+        for (path, body) in [("dictation/models/m/model.json", "{}"), ("dictation/runners/parakeet_onnx/bin/sherpa-onnx-offline", "#!"), ("dictation/runners/parakeet_onnx/runner.json", "{}"), ("dictation/streams/ab12/speech.wav", "RIFF")] {
             std::fs::create_dir_all(from.join(path).parent().unwrap()).unwrap();
             std::fs::write(from.join(path), body).unwrap();
         }
@@ -1378,6 +1380,7 @@ mod tests {
         assert_eq!(files, 1);
         assert!(to.join("dictation/models/m/model.json").exists());
         assert!(!to.join("dictation/runners").exists());
+        assert!(!to.join("dictation/streams").exists(), "speech still being taken is never carried");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

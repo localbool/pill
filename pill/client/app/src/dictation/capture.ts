@@ -10,9 +10,9 @@
 
 import { meterOn } from "./meter";
 import type { AnalyserLike, Meter } from "./meter";
-import { PcmUpload, leBytes, streamId } from "./pcm";
-import type { StreamHub } from "./pcm";
-import type { Capture, StreamLike } from "./session";
+import { PCM_MOST, PCM_RATE, PcmUpload, leBytes, streamId } from "./pcm";
+import type { EndedBy, StreamHub } from "./pcm";
+import type { Capture, CaptureEnd, StreamLike } from "./session";
 
 /** The processor's name, as `pcm-worklet.ts` registers it. */
 export const WORKLET = "pill-pcm16";
@@ -58,6 +58,8 @@ export interface CaptureDeps {
   hub(): StreamHub;
   /** The recording's id. */
   id?(): string;
+  /** The most PCM the hub takes of one recording (`PCM_MOST`). */
+  most?: number;
   waits?: { addModule?: number; resume?: number; flush?: number };
 }
 
@@ -84,6 +86,13 @@ export async function startCapture(stream: StreamLike, deps: CaptureDeps): Promi
   let source: AudioNodeLike | null = null;
   let node: WorkletNodeLike | null = null;
   let upload: PcmUpload;
+  // Why it ended by itself, and who is told: whichever comes last says so.
+  let end: CaptureEnd | null = null;
+  let watcher: ((end: CaptureEnd) => void) | null = null;
+  const ended = (by: EndedBy) => {
+    end = by === "full" ? { why: "full", seconds: Math.round((deps.most ?? PCM_MOST) / (PCM_RATE * 2)) } : { why: "lost" };
+    watcher?.(end);
+  };
   try {
     const loaded = await within(
       audio.audioWorklet.addModule(deps.worklet).then(() => true),
@@ -99,7 +108,7 @@ export async function startCapture(stream: StreamLike, deps: CaptureDeps): Promi
     if (audio.state !== "running") await within(audio.resume(), waits.resume, undefined);
     if (audio.state !== "running") throw new Error("the audio context did not start");
     // Last: nothing is begun on the hub for a capture that did not start.
-    upload = new PcmUpload(deps.hub(), (deps.id ?? streamId)());
+    upload = new PcmUpload(deps.hub(), (deps.id ?? streamId)(), { ended, ...(deps.most ? { most: deps.most } : {}) });
   } catch {
     try {
       source?.disconnect();
@@ -135,6 +144,10 @@ export async function startCapture(stream: StreamLike, deps: CaptureDeps): Promi
   };
   return {
     ...(meter ? { meter } : {}),
+    watch: (fn) => {
+      watcher = fn;
+      if (end) fn(end);
+    },
     finish: async (release) => {
       try {
         // What the worklet still holds comes first, the microphone still open: the last tenth of a second.
@@ -145,8 +158,9 @@ export async function startCapture(stream: StreamLike, deps: CaptureDeps): Promi
       }
       return upload.finish();
     },
-    // A finish the hub refused (or never answered) sent whole again from the samples still kept here.
+    // A finish the hub refused (or never answered) sent again from the samples still kept here.
     retry: () => upload.retryWhole(),
+    canRetry: () => upload.retained,
     release: () => upload.release(),
     cancel: () => {
       teardown();

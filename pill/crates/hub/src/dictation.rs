@@ -51,6 +51,14 @@
 //!   kept for dictation (`dictation:`). Chat audio is sent as one of the
 //!   formats those models take: WAV or MP3 as it is, anything else made a
 //!   WAV first.
+//! - **Recordings of any length**: one that comes in pieces goes on on disk
+//!   past its first MiB ([`PcmStreams`]). One longer than a model takes in
+//!   one call ([`SEGMENT_SECS`], [`CHAT_SEGMENT_SECS`]) is cut where it is
+//!   quietest near each mark and written down a segment at a time
+//!   ([`crate::dictation_segments`]), its words joined and cleaned up
+//!   together. A segment whose model is busy is asked again a few times.
+//!   What recordings take of the disk is bounded across the hub, from
+//!   their first byte there until they are written down.
 //! - At most [`TRANSCRIBING_MOST`] recordings are written down at once by a
 //!   cloud model, and [`LOCAL_TRANSCRIBING_MOST`] by a local one (each loads
 //!   its model and runs [`local_stt_threads`] threads).
@@ -62,7 +70,7 @@
 //!   Chat Completions, Gemini and Cloud Code). The transcript goes fenced
 //!   as quoted data ([`fenced_transcript`]), at the model's lowest effort
 //!   unless the member set one. It is given [`CLEANUP_WITHIN`]; failing, or
-//!   answering with nothing or far more than was said ([`cleanup_diverged`]),
+//!   answering with nothing, far more or far less than was said ([`cleanup_diverged`]),
 //!   the raw words are kept and a warning says so.
 //! - Each dictation says how long each part took on one line (never what
 //!   was said): reading the record, waiting its turn, making the WAV,
@@ -70,7 +78,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -88,6 +96,7 @@ use sha2::{Digest, Sha256};
 use crate::decisions::Https;
 use crate::dictation_resident::{self as resident, Input, Launch, ResidentKey, ResidentPool, ResidentSpec};
 use crate::dictation_runners as runners;
+use crate::dictation_segments::{self as long, KeptDir, KeptFile, PcmFile, Room, Share, WavLayout, STREAM_DISK_BUDGET, STREAM_MEMORY_MOST, WAV_ROOM};
 use crate::keys::Keys;
 use crate::record::Record;
 
@@ -108,6 +117,43 @@ pub const FFMPEG_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 const CLOUD_WITHIN: Duration = Duration::from_secs(60);
 /// How long a local runner may take.
 const LOCAL_WITHIN: Duration = Duration::from_secs(120);
+/// How long a segment is that a local model or a cloud transcription is
+/// given, in seconds: well under what a provider takes in one call (OpenAI:
+/// 25 MB and 1,400 s; 5 minutes are 9.6 MB). One this long or shorter goes
+/// whole.
+pub const SEGMENT_SECS: u64 = 300;
+/// The same for chat audio, whose WAV goes as base64 in JSON: 4 minutes are
+/// about 10 MB of it.
+pub const CHAT_SEGMENT_SECS: u64 = 240;
+/// The most a cloud transcription is sent in one call: past it, segments.
+const CLOUD_ONCE_MOST: u64 = 15 << 20;
+/// The most of a recording a local model is given whole though its length
+/// is not known without converting it: five minutes of speech are more in
+/// any format (4 kb/s would be this).
+const UNSIZED_ONCE_MOST: u64 = 150_000;
+/// The largest MP3 chat audio is sent whole: four minutes at 128 kb/s.
+const CHAT_MP3_ONCE_MOST: u64 = CHAT_SEGMENT_SECS * 16_000;
+/// How much of what was written down a segment's model is told came before
+/// it, in characters.
+const BEFORE_MOST: usize = 200;
+/// How long after a segment's cloud model was busy, or gave no answer, it is
+/// asked again, each time in turn: an hour is not lost to a busy moment. A
+/// local runner that failed is run once more, after the first of them.
+const AGAIN_AFTER: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(8)];
+/// The longest a provider's own `Retry-After` is waited for.
+const RETRY_AFTER_MOST: Duration = Duration::from_secs(30);
+/// The most bytes of a transcription's `prompt`: Groq turns down one over
+/// 896 bytes, whatever its script.
+const PROMPT_BYTES_MOST: usize = 880;
+/// A compressed recording from this size on has its length read before it
+/// goes to a cloud transcription whole: a model may stop writing part-way
+/// through one it takes (OpenAI's stop at 2,000 tokens, some ten minutes of
+/// speech) and say nothing of it.
+const PROBE_FROM: u64 = 1 << 20;
+/// How long `ffprobe` may take to say a recording's length, and the most of
+/// what it says that is read.
+const PROBE_WITHIN: Duration = Duration::from_secs(3);
+const PROBE_READ_MOST: u64 = 4 << 20;
 /// How long cleanup may take before the raw words are kept: the harness's
 /// own time ([`crate::asker::CLEANUP_WITHIN`], a cold start included) and a
 /// little over, so the harness's own error is the one said.
@@ -280,6 +326,11 @@ pub trait LocalSttBackend: Send + Sync + 'static {
     fn machine_ffmpeg(&self) -> bool {
         self.makes_wav()
     }
+    /// The `ffprobe` that reads how long a recording is; none where the
+    /// machine has none, and then it is not known before it is made a WAV.
+    fn ffprobe(&self) -> Option<PathBuf> {
+        None
+    }
     /// Whether a local model's recording must be made a WAV before it is
     /// written down. One that takes it as it came (`PILL_LOCAL_STT_CMD`,
     /// given the WAV beside it only where one could be made) never waits
@@ -342,6 +393,141 @@ pub struct LocalJob<'a> {
     /// Where the backend says what wrote the words down: `resident_warm`,
     /// `resident_cold`, `subprocess`, `fallback` or `command`.
     pub stt_backend: &'a OnceLock<&'static str>,
+}
+
+/// A recording to write down: as it came in a message, or on disk.
+#[derive(Clone, Copy)]
+enum Sound<'a> {
+    Bytes(&'a [u8]),
+    /// In a folder of its own, where what is made of it goes too.
+    File { path: &'a Path, len: u64 },
+}
+
+/// What a recording's own bytes say of it.
+struct Shape {
+    /// Its first bytes.
+    head: Vec<u8>,
+    /// How long it is, where it is a WAV that says so.
+    seconds: Option<f64>,
+}
+
+impl<'a> Sound<'a> {
+    fn len(&self) -> u64 {
+        match self {
+            Sound::Bytes(audio) => audio.len() as u64,
+            Sound::File { len, .. } => *len,
+        }
+    }
+
+    /// Its first bytes, enough to know a WAV by.
+    async fn head(&self) -> Result<Vec<u8>, String> {
+        use tokio::io::AsyncReadExt as _;
+        match self {
+            Sound::Bytes(audio) => Ok(audio[..audio.len().min(64)].to_vec()),
+            Sound::File { path, .. } => {
+                let mut head = Vec::new();
+                tokio::fs::File::open(path).await.map_err(|err| err.to_string())?.take(64).read_to_end(&mut head).await.map_err(|err| err.to_string())?;
+                Ok(head)
+            }
+        }
+    }
+
+    async fn shape(&self) -> Result<Shape, String> {
+        let head = self.head().await?;
+        if !is_wav(&head) {
+            return Ok(Shape { head, seconds: None });
+        }
+        let layout = match self {
+            Sound::Bytes(audio) => WavLayout::read(&mut std::io::BufReader::new(std::io::Cursor::new(audio)), audio.len() as u64),
+            Sound::File { path, len } => {
+                let (path, len) = (path.to_path_buf(), *len);
+                tokio::task::spawn_blocking(move || WavLayout::read(&mut std::io::BufReader::new(std::fs::File::open(path).map_err(|err| err.to_string())?), len)).await.map_err(|err| err.to_string())?
+            }
+        };
+        Ok(Shape { head, seconds: layout.ok().and_then(|layout| layout.seconds()) })
+    }
+
+    /// All of it. One on disk is read so only where it goes whole, so is
+    /// small enough ([`goes_whole`]).
+    async fn bytes(&self) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+        Ok(match self {
+            Sound::Bytes(audio) => std::borrow::Cow::Borrowed(audio),
+            Sound::File { path, .. } => std::borrow::Cow::Owned(tokio::fs::read(path).await.map_err(|err| err.to_string())?),
+        })
+    }
+}
+
+/// A recording made a WAV on disk ([`Dictation::as_pcm_file`]).
+struct MadeWav {
+    wav: PathBuf,
+    /// Its samples, where it is the WAV every runner takes.
+    pcm: Option<PcmFile>,
+    /// The WAV itself, gone with this; none where the recording was one.
+    _made: Option<KeptFile>,
+    /// The recording it was made of, where it came in a message.
+    _dir: Option<KeptDir>,
+}
+
+/// How long a segment of a longer recording is for this model, in seconds.
+fn segment_secs(t: &DictationTranscription) -> u64 {
+    if t.mode == DictationMode::Api && t.wire_format == SttWireFormat::ChatInputAudio {
+        CHAT_SEGMENT_SECS
+    } else {
+        SEGMENT_SECS
+    }
+}
+
+/// Whether a recording of `len` bytes goes to its model in one call, as it
+/// came: known to be short enough, or likely so. Else it is made a WAV first
+/// (as chat audio takes no other format but MP3 anyway) and its length read
+/// off that.
+fn goes_whole(t: &DictationTranscription, shape: &Shape, mime: &str, len: u64) -> bool {
+    let chat = t.wire_format == SttWireFormat::ChatInputAudio;
+    if len > DICTATION_AUDIO_MOST as u64 {
+        return false;
+    }
+    if is_wav(&shape.head) {
+        // A WAV the hub makes nothing of is left to its model, and `ffmpeg`.
+        let fits = shape.seconds.is_none_or(|seconds| seconds <= segment_secs(t) as f64);
+        return match t.mode {
+            DictationMode::Local => fits,
+            // Another rate or more channels: many times the size of the same
+            // speech as models take it.
+            DictationMode::Api if chat => fits && chat_takes(mime) && len <= CHAT_SEGMENT_SECS * u64::from(WAV_RATE * 2) + 64 * 1024,
+            DictationMode::Api | DictationMode::Off => fits && len <= CLOUD_ONCE_MOST,
+        };
+    }
+    match t.mode {
+        DictationMode::Local => len <= UNSIZED_ONCE_MOST,
+        DictationMode::Api if chat => chat_takes(mime) && len <= CHAT_MP3_ONCE_MOST,
+        DictationMode::Api | DictationMode::Off => len <= CLOUD_ONCE_MOST,
+    }
+}
+
+/// Whether a compressed recording's length is worth reading before it goes
+/// whole ([`PROBE_FROM`]).
+fn worth_probing(t: &DictationTranscription, shape: &Shape, len: u64) -> bool {
+    t.mode == DictationMode::Api && t.wire_format == SttWireFormat::AudioTranscriptions && !is_wav(&shape.head) && len >= PROBE_FROM
+}
+
+/// A transcription model's hint for a segment: the vocabulary, then the end
+/// of what was said before it (last: a model reads the end of a long hint).
+/// At most [`PROMPT_BYTES_MOST`]: what came before is kept, and the
+/// vocabulary cut on a whole term where there is no room for all of it.
+fn prompt_of(hint: &str, before: &str) -> String {
+    let before = &before[before.ceil_char_boundary(before.len().saturating_sub(PROMPT_BYTES_MOST))..];
+    let room = PROMPT_BYTES_MOST - if before.is_empty() { 0 } else { (before.len() + 2).min(PROMPT_BYTES_MOST) };
+    let hint = if hint.len() <= room {
+        hint
+    } else {
+        let cut = &hint[..hint.floor_char_boundary(room)];
+        cut.rfind(", ").map_or(cut, |at| &cut[..at])
+    };
+    match (hint.is_empty(), before.is_empty()) {
+        (_, true) => hint.to_owned(),
+        (true, false) => before.to_owned(),
+        (false, false) => format!("{hint}. {before}"),
+    }
 }
 
 /// The dictation service.
@@ -572,6 +758,8 @@ impl Dictation {
         // socket, a `whisper-server` still running) is cleared, so nothing
         // this hub makes is ever swept.
         runners::sweep(&data);
+        long::sweep(&data);
+        let data_dir = data.clone();
         Arc::new_cyclic(|me| Dictation {
             data,
             keys,
@@ -592,7 +780,7 @@ impl Dictation {
             warmed_at: Mutex::new(HashMap::new()),
             warming: Arc::new(tokio::sync::Semaphore::new(WARMS_AT_ONCE)),
             last_warm: Mutex::new(None),
-            streams: PcmStreams::default(),
+            streams: PcmStreams::new(long::streams_dir(&data_dir)),
             me: me.clone(),
             resident_pins,
             resident_installs: Mutex::new(ResidentInstalls::default()),
@@ -608,22 +796,43 @@ impl Dictation {
         &self.streams
     }
 
-    /// A recording streamed in pieces, ended: its 16 kHz 16-bit mono WAV,
-    /// the header written before the samples where they were kept, read by
-    /// the hub itself, never through `ffmpeg`, exactly as a WAV sent whole
-    /// would be. Nothing streamed is nothing heard. Its latency line says it
-    /// was streamed, in how many pieces.
+    /// A recording that came in pieces, ended. PCM is its 16 kHz 16-bit mono
+    /// WAV, the header written before the samples where they were kept, read
+    /// by the hub itself, never through `ffmpeg`; one that came as it was
+    /// recorded is written down as if it had been sent whole. Nothing
+    /// streamed is nothing heard. Its latency line says it was streamed, in
+    /// how many pieces. What was kept of it on disk goes as this ends. Called
+    /// off meanwhile ([`PcmStreams::abort`]), it ends there: no model is
+    /// asked for more of it.
     pub async fn transcribe_streamed(&self, streamed: StreamedRecording) -> DictationResult {
-        let pcm_bytes = streamed.pcm_bytes();
-        let StreamedRecording { ctx, skip_cleanup, wav, chunks } = streamed;
-        if pcm_bytes == 0 {
+        if streamed.audio_bytes == 0 {
             return DictationResult { ok: true, ..Default::default() };
         }
         let started = Instant::now();
-        let mut timing = Timing { stream: Some((chunks, pcm_bytes)), ..Timing::default() };
-        let result = self.transcribe_timed(&wav, "audio/wav", Some("speech.wav"), skip_cleanup, &ctx, &mut timing).await;
-        timing.say(&result, wav.len(), timing.total(started.elapsed()));
+        let mut timing = Timing { stream: Some((streamed.chunks, streamed.audio_bytes)), ..Timing::default() };
+        let sound = match &streamed.audio {
+            StreamedAudio::Memory(bytes) => Sound::Bytes(bytes),
+            StreamedAudio::File { path, len, .. } => Sound::File { path, len: *len },
+        };
+        let result = tokio::select! {
+            biased;
+            () = streamed.off.called() => DictationResult::failed("the recording was called off"),
+            result = self.transcribe_timed(sound, &streamed.mime, streamed.filename.as_deref(), streamed.skip_cleanup, &streamed.ctx, &mut timing) => result,
+        };
+        timing.say(&result, sound.len(), timing.total(started.elapsed()));
         result
+    }
+
+    /// The recording `id` streamed on `line` is over: written down, once
+    /// fewer than [`ENDED_PER_LINE`] of that line's are. Until then it stays
+    /// held as one coming in, so a line never has more than those and
+    /// [`STREAMS_PER_LINE`] on the hub.
+    pub async fn end_streamed(self: &Arc<Self>, line: u64, id: &str) -> Result<DictationResult, String> {
+        let (ending, turn) = self.streams.turn_to_end(line, id).await?;
+        // Off the async workers: its header is written to disk, behind any piece still being written.
+        let me = self.clone();
+        let streamed = tokio::task::spawn_blocking(move || me.streams.end_with(ending, Instant::now(), turn)).await.map_err(|_| "the hub is stopping".to_owned())??;
+        Ok(self.transcribe_streamed(streamed).await)
     }
 
     /// Asks cleanups of the harness the member chose for it, on a connected
@@ -1671,12 +1880,12 @@ impl Dictation {
     pub async fn transcribe_in_with_decode_ms(&self, audio: &[u8], mime: &str, filename: Option<&str>, skip_cleanup: bool, ctx: &DictationContext, base64_decode_ms: Option<u64>) -> DictationResult {
         let started = Instant::now();
         let mut timing = Timing { base64_decode_ms, ..Timing::default() };
-        let result = self.transcribe_timed(audio, mime, filename, skip_cleanup, ctx, &mut timing).await;
-        timing.say(&result, audio.len(), timing.total(started.elapsed()));
+        let result = self.transcribe_timed(Sound::Bytes(audio), mime, filename, skip_cleanup, ctx, &mut timing).await;
+        timing.say(&result, audio.len() as u64, timing.total(started.elapsed()));
         result
     }
 
-    async fn transcribe_timed(&self, audio: &[u8], mime: &str, filename: Option<&str>, skip_cleanup: bool, ctx: &DictationContext, timing: &mut Timing) -> DictationResult {
+    async fn transcribe_timed(&self, sound: Sound<'_>, mime: &str, filename: Option<&str>, skip_cleanup: bool, ctx: &DictationContext, timing: &mut Timing) -> DictationResult {
         let started = Instant::now();
         // One read for all of it, the cleanup's routing included.
         let (row, vocab, mine, cleanup_read) = match self.read_for(ctx, !skip_cleanup).await {
@@ -1690,10 +1899,12 @@ impl Dictation {
         if !t.configured() {
             return DictationResult::needs_setup();
         }
-        if audio.is_empty() {
+        if sound.len() == 0 {
             return DictationResult::failed("no audio came");
         }
-        if audio.len() > DICTATION_AUDIO_MOST {
+        // What one message carries. One that came in pieces was held to
+        // what it may be as it came ([`PcmStreams`]).
+        if matches!(sound, Sound::Bytes(audio) if audio.len() > DICTATION_AUDIO_MOST) {
             return DictationResult::failed(format!("a recording is at most {} MB", DICTATION_AUDIO_MOST >> 20));
         }
         if !audio_type_ok(mime) && mime != UNNAMED_AUDIO {
@@ -1707,11 +1918,37 @@ impl Dictation {
             }),
             DictationMode::Off => None,
         };
+        let shape = match sound.shape().await {
+            Ok(shape) => shape,
+            Err(why) => return DictationResult::failed(why),
+        };
+        let mut whole = goes_whole(t, &shape, mime, sound.len());
+        // One small enough to go whole though it lasts longer than its model
+        // writes down at once: cut, where the hub can tell.
+        let mut sound = sound;
+        let mut on_disk = None;
+        if whole && worth_probing(t, &shape, sound.len()) {
+            if let Some(ffprobe) = self.local.ffprobe() {
+                if let Sound::Bytes(audio) = sound {
+                    on_disk = self.on_disk(audio, mime).await.ok();
+                }
+                if let Some((_, path)) = &on_disk {
+                    sound = Sound::File { path, len: sound.len() };
+                }
+                if let Sound::File { path, .. } = sound {
+                    whole = probe_seconds(&ffprobe, path, mime).await.is_none_or(|seconds| seconds <= segment_secs(t) as f64);
+                }
+            }
+        }
         // A recording only `ffmpeg` reads, on a hub with none, that would
         // otherwise be written down: the hub's own installed first (or the
         // install running waited on), before the recording takes its turn,
         // so a download never holds up a WAV nor eats into a model's time.
-        if needs_ffmpeg(t, audio, mime, self.local.makes_wav()) && self.could_write_down(t) {
+        // One too long for one call needs it too, to be cut; where its model
+        // may take it whole all the same, it goes so without.
+        let needs = needs_ffmpeg(t, &shape.head, mime, self.local.makes_wav());
+        let could_use = !needs && !whole && !is_wav(&shape.head) && !self.local.makes_wav();
+        if (needs || could_use) && self.could_write_down(t) {
             if t.mode == DictationMode::Local && !self.local.needs_wav() {
                 // A backend that takes the recording as it came (its WAV,
                 // where one can be made, beside it): nothing to wait on.
@@ -1721,24 +1958,25 @@ impl Dictation {
                 let ready = self.ensure_ffmpeg_ready().await;
                 timing.ffmpeg_wait_ms = Some(ms(waiting.elapsed()));
                 if let Err(why) = ready {
-                    return DictationResult::failed(why);
+                    if needs || sound.len() > DICTATION_AUDIO_MOST as u64 {
+                        return DictationResult::failed(why);
+                    }
                 }
             }
         }
-        let queued = Instant::now();
-        let Ok(turn) = self.turns_of(t.mode).acquire().await else {
-            return DictationResult::failed("the hub is stopping");
-        };
-        timing.stt_queue_wait_ms = Some(ms(queued.elapsed()));
         let writing = Instant::now();
-        let (raw, provider, model) = match t.mode {
+        let (provider, model) = match t.mode {
             DictationMode::Off => return DictationResult::needs_setup(),
-            DictationMode::Local => (self.local_stt(&row, &vocab, audio, mime, &timing.wav_prep_ms, &timing.stt_backend).await, "local".to_owned(), t.local_model.clone()),
-            DictationMode::Api => (self.cloud_stt(&row, &vocab, audio, mime, filename, &timing.wav_prep_ms).await, t.provider.clone(), t.model.clone()),
+            DictationMode::Local => ("local".to_owned(), t.local_model.clone()),
+            DictationMode::Api => (t.provider.clone(), t.model.clone()),
         };
-        // The runner's (or provider's) own time: what making the WAV took is apart.
-        timing.stt_run_ms = Some(ms(writing.elapsed()).saturating_sub(timing.wav_prep_ms.load(Ordering::Relaxed)));
-        drop(turn);
+        // On the heap: a long recording's future holds a segment's too.
+        let raw = Box::pin(self.write_down_sound(&row, &vocab, sound, whole, &shape, mime, filename, timing)).await;
+        drop(on_disk);
+        // The runner's (or provider's) own time: waiting its turns, and what making the WAV took, are apart.
+        let waited = timing.turns_wait_ms.load(Ordering::Relaxed);
+        timing.stt_queue_wait_ms = Some(waited);
+        timing.stt_run_ms = Some(ms(writing.elapsed()).saturating_sub(timing.wav_prep_ms.load(Ordering::Relaxed) + waited));
         let raw = match raw {
             Ok(raw) => raw.trim().to_owned(),
             Err(why) => return DictationResult { provider, model, duration_ms: ms(started.elapsed()), ..DictationResult::failed(why) },
@@ -1771,6 +2009,7 @@ impl Dictation {
                     }
                     Some(Diverged::Empty) => ("empty", Some("cleanup gave nothing back; kept as spoken".to_owned())),
                     Some(Diverged::Runaway) => ("diverged", Some("cleanup answered with far more than was said; kept as spoken".to_owned())),
+                    Some(Diverged::Cut) => ("diverged", Some("cleanup left out most of what was said; kept as spoken".to_owned())),
                 },
                 Ok(Err(why)) => ("failed", Some(format!("cleanup failed; kept as spoken ({})", short(&why)))),
                 Err(_) => ("timed_out", Some(format!("cleanup took over {} s; kept as spoken", CLEANUP_WITHIN.as_secs()))),
@@ -1793,27 +2032,226 @@ impl Dictation {
         }
     }
 
-    async fn local_stt(&self, row: &pill_proto::Dictation, vocab: &[VocabEntry], audio: &[u8], mime: &str, wav_prep_ms: &AtomicU64, stt_backend: &OnceLock<&'static str>) -> Result<String, String> {
-        let id = &row.transcription.local_model;
+    /// A turn to write a recording of `mode` down, how long it was waited
+    /// for told in `timing`.
+    async fn turn(&self, mode: DictationMode, timing: &Timing) -> Result<tokio::sync::SemaphorePermit<'_>, String> {
+        let queued = Instant::now();
+        let turn = self.turns_of(mode).acquire().await.map_err(|_| "the hub is stopping".to_owned());
+        timing.turns_wait_ms.fetch_add(ms(queued.elapsed()), Ordering::Relaxed);
+        turn
+    }
+
+    /// The words of a recording: whole, in one call, where its model takes
+    /// it so; else made a 16 kHz mono WAV on disk, cut where it is quietest
+    /// near each mark, and written down a segment at a time, each given a
+    /// model's whole time and told the end of what came before it.
+    ///
+    /// One sent whole that its cloud model turns down for its length, or does
+    /// not get through in time (half an hour of a small M4A), is cut too. A
+    /// turn is held for a model's call alone: never while `ffmpeg` is fetched
+    /// or runs, nor between segments, so an hour's recording never holds up
+    /// a sentence.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_down_sound(&self, row: &pill_proto::Dictation, vocab: &[VocabEntry], sound: Sound<'_>, whole: bool, shape: &Shape, mime: &str, filename: Option<&str>, timing: &Timing) -> Result<String, String> {
+        let t = &row.transcription;
+        let hint = vocab_hint(vocab);
+        let once = || async {
+            let _turn = self.turn(t.mode, timing).await?;
+            self.write_down_once(row, &hint, "", sound, mime, filename, timing).await
+        };
+        // What is missing is said before the recording is read or made
+        // anything: no model, no runner, no key.
+        match t.mode {
+            DictationMode::Local => {
+                let installed = self.local_model_ready(t)?;
+                if !whole && !self.local.has_runner(installed.runtime) {
+                    return once().await.map_err(|refused| refused.why);
+                }
+            }
+            DictationMode::Api | DictationMode::Off => drop(self.provider_key(t)?),
+        }
+        let mut turned_down = None;
+        if whole {
+            match once().await {
+                Err(refused) if refused.may_be_too_long(is_wav(&shape.head)) => {
+                    // Cut only once it is a WAV: a hub that never needed
+                    // `ffmpeg` for this model gets it now. Never for one too
+                    // small to be long, whose model just did not answer.
+                    let may_be_long = refused.kind == RefusedKind::TooLong || sound.len() > UNSIZED_ONCE_MOST;
+                    if may_be_long && !is_wav(&shape.head) && !self.local.makes_wav() {
+                        let waiting = Instant::now();
+                        let _ = self.ensure_ffmpeg_ready().await;
+                        timing.wav_prep_ms.fetch_add(ms(waiting.elapsed()), Ordering::Relaxed);
+                    }
+                    turned_down = Some(refused.why);
+                }
+                said => return said.map_err(|refused| refused.why),
+            }
+        }
+        let as_it_came = t.mode == DictationMode::Local && !self.local.needs_wav();
+        let takes = as_it_came || (t.mode == DictationMode::Api && (t.wire_format == SttWireFormat::AudioTranscriptions || chat_takes(mime)) && sound.len() <= DICTATION_AUDIO_MOST as u64);
+        let preparing = Instant::now();
+        let made = self.as_pcm_file(sound, mime).await;
+        timing.wav_prep_ms.fetch_add(ms(preparing.elapsed()), Ordering::Relaxed);
+        let made = match (made, &turned_down) {
+            (Ok(made), _) => made,
+            (Err(_), Some(why)) => return Err(why.clone()),
+            // It could not be made a WAV, and its model may take it as it is.
+            (Err(_), None) if takes => return once().await.map_err(|refused| refused.why),
+            (Err(why), None) if t.mode == DictationMode::Local => return Err(why),
+            (Err(why), None) => return Err(format!("this recording could not be made ready for {}: {why}", label_of(&t.provider))),
+        };
+        let Some(pcm) = made.pcm.clone() else {
+            // A WAV of a kind only its own maker reads: whole, as it was made.
+            if let Some(why) = turned_down {
+                return Err(why);
+            }
+            if t.mode == DictationMode::Local || takes {
+                return once().await.map_err(|refused| refused.why);
+            }
+            let wav = read_wav(&made.wav).await.map_err(|why| format!("this recording could not be made ready for {}: {why}", label_of(&t.provider)))?;
+            let _turn = self.turn(t.mode, timing).await?;
+            return self.write_down_once(row, &hint, "", Sound::Bytes(&wav), "audio/wav", Some("speech.wav"), timing).await.map_err(|refused| refused.why);
+        };
+        let (target, cutting) = (segment_secs(t), pcm.clone());
+        let cuts = tokio::task::spawn_blocking(move || cutting.segments(target)).await.map_err(|err| err.to_string())?.map_err(|err| err.to_string())?;
+        if cuts.len() < 2 {
+            // Its length was not why it was turned down.
+            if let Some(why) = turned_down {
+                return Err(why);
+            }
+        }
+        // One short after all goes as one segment: the WAV made of it, at the
+        // rate models take, never what it was made of again.
+        let mut words = String::new();
+        for cut in cuts {
+            let said = self.write_down_segment(row, &hint, long::tail_of(&words, BEFORE_MOST), &pcm, cut, timing).await?;
+            let said = said.trim();
+            if !said.is_empty() {
+                if !words.is_empty() {
+                    words.push(' ');
+                }
+                words.push_str(said);
+            }
+        }
+        Ok(words)
+    }
+
+    /// The words of one segment of `pcm`. Its model busy, or giving no
+    /// answer, it is asked again a while later ([`AGAIN_AFTER`]), its turn
+    /// let go meanwhile.
+    async fn write_down_segment(&self, row: &pill_proto::Dictation, hint: &str, before: &str, pcm: &PcmFile, cut: std::ops::Range<u64>, timing: &Timing) -> Result<String, String> {
+        timing.segments.fetch_add(1, Ordering::Relaxed);
+        let mut wav: Option<Vec<u8>> = None;
+        let mut tries = 0;
+        loop {
+            let turn = self.turn(row.transcription.mode, timing).await?;
+            // Read once it is its turn: what waits holds no audio in memory.
+            if wav.is_none() {
+                let (pcm, cut) = (pcm.clone(), cut.clone());
+                wav = Some(tokio::task::spawn_blocking(move || pcm.wav(cut)).await.map_err(|err| err.to_string())?.map_err(|err| err.to_string())?);
+            }
+            let said = self.write_down_once(row, hint, before, Sound::Bytes(wav.as_deref().unwrap_or_default()), "audio/wav", Some("speech.wav"), timing).await;
+            drop(turn);
+            match said {
+                Ok(said) => return Ok(said),
+                Err(refused) => match refused.again_after(tries) {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => return Err(refused.why),
+                },
+            }
+            tries += 1;
+        }
+    }
+
+    /// One call of the model for `sound`. `before`: the end of what was said
+    /// before it, for a segment of a longer recording.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_down_once(&self, row: &pill_proto::Dictation, hint: &str, before: &str, sound: Sound<'_>, mime: &str, filename: Option<&str>, timing: &Timing) -> Result<String, Refused> {
+        match row.transcription.mode {
+            DictationMode::Local => self.local_stt(row, &prompt_of(hint, before), sound, mime, &timing.wav_prep_ms, &timing.stt_backend).await.map_err(Refused::local),
+            DictationMode::Api | DictationMode::Off => self.cloud_stt(row, hint, before, sound, mime, filename).await,
+        }
+    }
+
+    /// A recording that came in a message, in a file of its own type in a
+    /// folder of its own.
+    async fn on_disk(&self, audio: &[u8], mime: &str) -> Result<(KeptDir, PathBuf), String> {
+        use tokio::io::AsyncWriteExt as _;
+        let mut share = self.streams.room.coming();
+        share.grow(audio.len() as u64)?;
+        let (base, name) = (long::streams_dir(&self.data), format!("speech.{}", extension_of(mime)));
+        let made = tokio::task::spawn_blocking(move || {
+            let dir = KeptDir::new_in(&base, share)?;
+            let path = dir.path().join(name);
+            let file = long::new_file(&path).map_err(|err| err.to_string())?;
+            Ok::<_, String>((dir, path, file))
+        });
+        let (dir, path, file) = made.await.map_err(|err| err.to_string())??;
+        let mut file = tokio::fs::File::from_std(file);
+        file.write_all(audio).await.map_err(|err| err.to_string())?;
+        file.flush().await.map_err(|err| err.to_string())?;
+        Ok((dir, path))
+    }
+
+    /// The recording as a 16 kHz mono 16-bit WAV on disk: itself where it is
+    /// one, else made one by the local backend's converter once there is
+    /// room for it, and gone with what is returned.
+    async fn as_pcm_file(&self, sound: Sound<'_>, mime: &str) -> Result<MadeWav, String> {
+        let (dir, path) = match sound {
+            Sound::Bytes(audio) => {
+                let (dir, path) = self.on_disk(audio, mime).await?;
+                (Some(dir), path)
+            }
+            Sound::File { path, .. } => (None, path.to_path_buf()),
+        };
+        let open = |path: PathBuf| async move { tokio::task::spawn_blocking(move || PcmFile::open(&path)).await.map_err(|err| err.to_string())?.map_err(|err| err.to_string()) };
+        if let Some(pcm) = open(path.clone()).await? {
+            return Ok(MadeWav { wav: path, pcm: Some(pcm), _made: None, _dir: dir });
+        }
+        // Where `as_wav_with` writes it. How long it will be is not known: as long as any, until it is there.
+        let mut made = KeptFile::new(path.with_extension("16k.wav"), self.streams.room.made(WAV_ROOM).await);
+        let wav = self.local.to_wav(&path, mime).await?;
+        made.settle(tokio::fs::metadata(&wav).await.map_or(0, |meta| meta.len()));
+        let pcm = open(wav.clone()).await?;
+        Ok(MadeWav { wav, pcm, _made: Some(made), _dir: dir })
+    }
+
+    /// The local model in use, installed, its runner not still installing.
+    fn local_model_ready(&self, t: &DictationTranscription) -> Result<Installed, String> {
+        let id = &t.local_model;
         let installed = self.installed(id).ok_or_else(|| format!("{id} is not downloaded on the hub yet: download it in Settings, Dictation"))?;
         if !self.local.has_runner(installed.runtime) && self.jobs().get(&installed.runtime).is_some_and(|job| job.state == LocalModelState::Downloading) {
             return Err(RUNNER_INSTALLING.to_owned());
         }
+        Ok(installed)
+    }
+
+    async fn local_stt(&self, row: &pill_proto::Dictation, hint: &str, sound: Sound<'_>, mime: &str, wav_prep_ms: &AtomicU64, stt_backend: &OnceLock<&'static str>) -> Result<String, String> {
+        let installed = self.local_model_ready(&row.transcription)?;
         // A WAV a resident runner takes as it is: no scratch folder nor
         // file, unless it falls back to a runner run once.
-        let as_is = self.local.takes_bytes(installed.runtime, audio);
-        let work = if as_is { scratch_path()? } else { scratch_dir()? };
-        let ext = extension_of(mime);
-        let audio_path = work.join(format!("speech.{ext}"));
-        if !as_is {
+        let head = sound.head().await?;
+        let as_is = self.local.takes_bytes(installed.runtime, &head);
+        let work = if as_is || matches!(sound, Sound::File { .. }) { scratch_path()? } else { scratch_dir()? };
+        // Gone however this ends, given up part-way too.
+        let _work = KeptDir::over(work.clone());
+        let audio_path = match sound {
+            // Where it is already, in a folder of its own.
+            Sound::File { path, .. } => path.to_path_buf(),
+            Sound::Bytes(_) => work.join(format!("speech.{}", extension_of(mime))),
+        };
+        let bytes = match sound {
+            Sound::Bytes(audio) => Some(std::borrow::Cow::Borrowed(audio)),
+            Sound::File { .. } if as_is => Some(sound.bytes().await?),
+            Sound::File { .. } => None,
+        };
+        if let (Sound::Bytes(audio), false) = (sound, as_is) {
             tokio::fs::write(&audio_path, audio).await.map_err(|err| err.to_string())?;
         }
-        let hint = vocab_hint(vocab);
-        let dir = self.model_dir(id);
-        let job = LocalJob { model: &installed, dir: &dir, audio: &audio_path, mime, language: &row.transcription.language, hint: &hint, wav_prep_ms, audio_bytes: Some(audio), stt_backend };
-        let said = tokio::time::timeout(LOCAL_WITHIN, self.local.transcribe(job)).await.unwrap_or_else(|_| Err(format!("the local model took over {} s", LOCAL_WITHIN.as_secs())));
-        let _ = tokio::fs::remove_dir_all(&work).await;
-        said
+        let dir = self.model_dir(&row.transcription.local_model);
+        let job = LocalJob { model: &installed, dir: &dir, audio: &audio_path, mime, language: &row.transcription.language, hint, wav_prep_ms, audio_bytes: bytes.as_deref(), stt_backend };
+        tokio::time::timeout(LOCAL_WITHIN, self.local.transcribe(job)).await.unwrap_or_else(|_| Err(format!("the local model took over {} s", LOCAL_WITHIN.as_secs())))
     }
 
     /// The key a cloud provider is asked with: required unless it is on
@@ -1835,42 +2273,18 @@ impl Dictation {
         }
     }
 
-    async fn cloud_stt(&self, row: &pill_proto::Dictation, vocab: &[VocabEntry], audio: &[u8], mime: &str, filename: Option<&str>, wav_prep_ms: &AtomicU64) -> Result<String, String> {
+    /// One call of the cloud model, for audio it takes as it is: anything a
+    /// transcription is asked of, WAV or MP3 for chat audio.
+    async fn cloud_stt(&self, row: &pill_proto::Dictation, hint: &str, before: &str, sound: Sound<'_>, mime: &str, filename: Option<&str>) -> Result<String, Refused> {
         let t = &row.transcription;
         let key = self.provider_key(t)?;
         let client = self.client().await?;
-        let hint = vocab_hint(vocab);
-        let call = CloudStt { base_url: &t.base_url, model: &t.model, key: key.as_deref(), language: &t.language, hint: &hint };
+        let audio = sound.bytes().await?;
+        let call = CloudStt { base_url: &t.base_url, model: &t.model, key: key.as_deref(), language: &t.language, hint, before };
         match t.wire_format {
-            SttWireFormat::AudioTranscriptions => call.audio_transcriptions(client, audio, mime, filename).await,
-            SttWireFormat::ChatInputAudio if chat_takes(mime) => call.chat_input_audio(client, audio, mime).await,
-            // A browser's WebM, an iPhone's or Safari's M4A (`audio/mp4`),
-            // AAC, Firefox's Ogg, FLAC: chat audio models (OpenAI's,
-            // OpenRouter's) take WAV and MP3 alone, so each is made a WAV
-            // first, by `ffmpeg` on the hub's machine.
-            SttWireFormat::ChatInputAudio => {
-                let preparing = Instant::now();
-                let wav = self.as_chat_wav(audio, mime).await;
-                wav_prep_ms.store(ms(preparing.elapsed()), Ordering::Relaxed);
-                let wav = wav.map_err(|why| format!("this recording could not be made ready for {}: {why}", label_of(&t.provider)))?;
-                call.chat_input_audio(client, &wav, "audio/wav").await
-            }
+            SttWireFormat::AudioTranscriptions => call.audio_transcriptions(client, &audio, mime, filename).await,
+            SttWireFormat::ChatInputAudio => call.chat_input_audio(client, &audio, mime).await,
         }
-    }
-
-    /// The audio as a WAV, made by the local backend's converter.
-    /// A WAV larger than [`WAV_BYTES`] is refused before it is read.
-    async fn as_chat_wav(&self, audio: &[u8], mime: &str) -> Result<Vec<u8>, String> {
-        let work = scratch_dir()?;
-        let path = work.join(format!("speech.{}", extension_of(mime)));
-        let made = async {
-            tokio::fs::write(&path, audio).await.map_err(|err| err.to_string())?;
-            let wav = self.local.to_wav(&path, mime).await?;
-            read_wav(&wav).await
-        }
-        .await;
-        let _ = tokio::fs::remove_dir_all(&work).await;
-        made
     }
 
     /// The accounts that serve the cleanup model, best first.
@@ -2118,9 +2532,13 @@ struct Timing {
     /// where it needed none.
     ffmpeg_wait_ms: Option<u64>,
     stt_queue_wait_ms: Option<u64>,
+    /// The same as it adds up, over every segment's turn.
+    turns_wait_ms: AtomicU64,
     /// Set by the backend making the WAV ([`LocalJob::wav_prep_ms`]).
     wav_prep_ms: AtomicU64,
     stt_run_ms: Option<u64>,
+    /// How many segments it was written down in; 0 for one written whole.
+    segments: AtomicU64,
     cleanup_total_ms: Option<u64>,
     /// Of the cleanup's total: readying its job (checks, its harness and
     /// model; nothing is read of the record then), and its node's answer.
@@ -2135,8 +2553,8 @@ struct Timing {
     /// threshold, so it was never asked; none where it did not run.
     cleanup_outcome: Option<&'static str>,
     /// A recording streamed while the member spoke: in how many pieces,
-    /// and how many bytes of PCM. None for one sent whole.
-    stream: Option<(u32, usize)>,
+    /// and how many bytes of audio. None for one sent whole.
+    stream: Option<(u32, u64)>,
     /// What wrote a local model's words down ([`LocalJob::stt_backend`]):
     /// `resident_warm` (its model loaded already), `resident_cold` (loaded
     /// for it), `subprocess` (its runner run once), `fallback` (run once
@@ -2152,7 +2570,7 @@ impl Timing {
         since.saturating_add(Duration::from_millis(self.base64_decode_ms.unwrap_or(0)))
     }
 
-    fn line(&self, result: &DictationResult, audio_bytes: usize, total: Duration) -> String {
+    fn line(&self, result: &DictationResult, audio_bytes: u64, total: Duration) -> String {
         let part = |ms: Option<u64>| ms.map(|ms| ms.to_string()).unwrap_or_else(|| "-".to_owned());
         let mode = match self.mode {
             Some(DictationMode::Local) => "local",
@@ -2168,7 +2586,7 @@ impl Timing {
             "failed"
         };
         format!(
-            "pill-hub: dictation: latency mode={mode} runtime={} stt_backend={} cleanup_enabled={} outcome={outcome} cleanup={} audio_bytes={audio_bytes} stream={} stream_chunks={} stream_bytes={} base64_decode_ms={} record_read_ms={} ffmpeg_wait_ms={} stt_queue_wait_ms={} wav_prep_ms={} stt_run_ms={} cleanup_total_ms={} cleanup_prep_ms={} cleanup_rpc_ms={} cleanup_standby={} total_ms={}",
+            "pill-hub: dictation: latency mode={mode} runtime={} stt_backend={} cleanup_enabled={} outcome={outcome} cleanup={} audio_bytes={audio_bytes} stream={} stream_chunks={} stream_bytes={} base64_decode_ms={} record_read_ms={} ffmpeg_wait_ms={} stt_queue_wait_ms={} wav_prep_ms={} stt_run_ms={} stt_segments={} cleanup_total_ms={} cleanup_prep_ms={} cleanup_rpc_ms={} cleanup_standby={} total_ms={}",
             self.runtime.unwrap_or("-"),
             self.stt_backend.get().copied().unwrap_or("-"),
             self.cleanup_enabled,
@@ -2182,6 +2600,7 @@ impl Timing {
             part(self.stt_queue_wait_ms),
             self.wav_prep_ms.load(Ordering::Relaxed),
             part(self.stt_run_ms),
+            self.segments.load(Ordering::Relaxed),
             part(self.cleanup_total_ms),
             part(self.cleanup_prep_ms),
             part(self.cleanup_rpc_ms),
@@ -2194,7 +2613,7 @@ impl Timing {
         )
     }
 
-    fn say(&self, result: &DictationResult, audio_bytes: usize, total: Duration) {
+    fn say(&self, result: &DictationResult, audio_bytes: u64, total: Duration) {
         eprintln!("{}", self.line(result, audio_bytes, total));
     }
 }
@@ -2256,14 +2675,24 @@ pub enum Diverged {
     /// It said far more than was said: a chatty reply ("Sure! Here is your
     /// cleaned transcript: ..."), or an answer to words that asked for one.
     Runaway,
+    /// It left out most of a long dictation: a summary, or an answer that
+    /// stopped part-way.
+    Cut,
 }
+
+/// A dictation of this many words is long enough that fillers are never
+/// most of it, and its cleanup keeps at least this many in a hundred.
+const CUT_FROM_WORDS: usize = 120;
+const CUT_KEEPS_LEAST: usize = 35;
 
 /// Whether a cleanup's answer is to be passed over for the raw words: empty,
 /// or, under the default prompt (`default_prompt`), longer than three times
 /// what was said and 160 characters over it. A member's own prompt may ask
 /// for more (a translation, a greeting and sign-off), so only empty counts
-/// there. Shorter is never passed over: dropping fillers ("um uh like yeah
-/// okay" to "Okay.") rightly cuts words down to a fraction.
+/// there. A short dictation's shorter answer is never passed over: dropping
+/// fillers ("um uh like yeah okay" to "Okay.") rightly cuts words down to a
+/// fraction. One of [`CUT_FROM_WORDS`] or more that keeps under
+/// [`CUT_KEEPS_LEAST`] in a hundred of them is.
 pub fn cleanup_diverged(raw: &str, cleaned: &str, default_prompt: bool) -> Option<Diverged> {
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {
@@ -2274,7 +2703,11 @@ pub fn cleanup_diverged(raw: &str, cleaned: &str, default_prompt: bool) -> Optio
     }
     let said = raw.trim().chars().count();
     let most = said.saturating_mul(3).max(said + 160);
-    (cleaned.chars().count() > most).then_some(Diverged::Runaway)
+    if cleaned.chars().count() > most {
+        return Some(Diverged::Runaway);
+    }
+    let (words, kept) = (raw.split_whitespace().count(), cleaned.split_whitespace().count());
+    (words >= CUT_FROM_WORDS && kept * 100 < words * CUT_KEEPS_LEAST).then_some(Diverged::Cut)
 }
 
 /// The lowest effort the model offers, by the catalog's order (`none`,
@@ -2424,12 +2857,24 @@ pub fn demuxer_of(mime: &str) -> Option<&'static str> {
 /// here: the audio containers, never a playlist, image or device one.
 pub const PROBED_DEMUXERS: &str = "mov,matroska,ogg,wav,mp3,flac,aac,caf,amr,aiff";
 
-/// How long ffmpeg may take to make a recording a WAV.
+/// How long ffmpeg may take to make a recording a WAV: a short one
+/// ([`ffmpeg_within`]).
 pub const FFMPEG_WITHIN: Duration = Duration::from_secs(60);
-/// The longest recording made a WAV, in seconds: ten minutes.
-pub const WAV_SECONDS: u32 = 600;
-/// The largest WAV ffmpeg writes, and the hub reads back: 64 MiB.
-pub const WAV_BYTES: u64 = 64 * 1024 * 1024;
+/// The longest recording made a WAV, in seconds: four hours, as long as one
+/// that comes in pieces may be. A bound on what a file can make the hub
+/// write, never on what a member has to say.
+pub const WAV_SECONDS: u32 = PCM_STREAM_SECONDS as u32;
+/// The largest WAV ffmpeg writes, on disk: 512 MiB, over four hours of it.
+pub const WAV_BYTES: u64 = 512 * 1024 * 1024;
+/// The largest WAV read into memory whole ([`read_wav`]): 64 MiB.
+const WAV_READ_MOST: u64 = 64 * 1024 * 1024;
+
+/// How long ffmpeg may take over the recording at `audio`:
+/// [`FFMPEG_WITHIN`], and 30 s more for every 4 MiB, 15 minutes at most.
+async fn ffmpeg_within(audio: &Path) -> Duration {
+    let len = tokio::fs::metadata(audio).await.map(|meta| meta.len()).unwrap_or(0);
+    (FFMPEG_WITHIN + Duration::from_secs(len / (4 << 20) * 30)).min(Duration::from_secs(900))
+}
 
 /// The arguments ffmpeg is run with to make `audio` (of type `mime`) a
 /// 16 kHz mono WAV at `out`: no terminal input, local files alone, the
@@ -2452,6 +2897,32 @@ pub fn ffmpeg_args(audio: &Path, out: &Path, mime: &str) -> Vec<std::ffi::OsStri
     push(&["-t", &seconds, "-fs", &bytes, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav"]);
     args.push(out.as_os_str().to_owned());
     args
+}
+
+/// How long the recording at `audio` (of type `mime`) is, in seconds, as
+/// `ffprobe` says: the length its file gives, or the time of its last packet
+/// where that is later (a browser's WebM and an iPhone's M4A, written as they
+/// were recorded, give none or a part of it). None where it does not say, or
+/// not in time.
+async fn probe_seconds(ffprobe: &Path, audio: &Path, mime: &str) -> Option<f64> {
+    use tokio::io::AsyncReadExt as _;
+    let mut run = tokio::process::Command::new(ffprobe);
+    run.args(["-v", "error", "-protocol_whitelist", "file"]);
+    match demuxer_of(mime) {
+        Some(demuxer) => run.args(["-f", demuxer]),
+        None => run.args(["-format_whitelist", PROBED_DEMUXERS]),
+    };
+    run.args(["-select_streams", "a:0", "-show_entries", "packet=pts_time:format=duration", "-of", "csv=p=0", "-i"]).arg(audio);
+    run.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    let read = async {
+        let mut child = run.spawn().ok()?;
+        let mut said = Vec::new();
+        child.stdout.take()?.take(PROBE_READ_MOST).read_to_end(&mut said).await.ok()?;
+        let _ = child.kill().await;
+        Some(said)
+    };
+    let said = tokio::time::timeout(PROBE_WITHIN, read).await.ok()??;
+    String::from_utf8_lossy(&said).split([',', '\n']).filter_map(|part| part.trim().parse::<f64>().ok()).filter(|seconds| seconds.is_finite()).reduce(f64::max)
 }
 
 /// Whether chat audio (`input_audio`) takes the format as it is: WAV or
@@ -2584,6 +3055,94 @@ pub struct CloudStt<'a> {
     pub key: Option<&'a str>,
     pub language: &'a str,
     pub hint: &'a str,
+    /// The end of what was said before this audio, where it is a segment of
+    /// a longer recording; else empty.
+    pub before: &'a str,
+}
+
+/// Why a model did not write a recording down.
+#[derive(Clone, Debug)]
+pub struct Refused {
+    pub why: String,
+    kind: RefusedKind,
+    /// How long it said to wait before it is asked again (`Retry-After`).
+    after: Option<Duration>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefusedKind {
+    /// The provider said the recording is too long or too large.
+    TooLong,
+    /// The provider did not answer, or was not reached.
+    NoAnswer,
+    /// The provider is busy or failing.
+    Busy,
+    /// A local runner failed, or did not end in time.
+    Runner,
+    Other,
+}
+
+impl Refused {
+    /// An answer that was not a success.
+    fn answered(status: hyper::StatusCode, headers: &HeaderMap, answer: &[u8]) -> Refused {
+        let said = said_in(answer);
+        let kind = match status.as_u16() {
+            413 => RefusedKind::TooLong,
+            400 if says_too_long(&said) => RefusedKind::TooLong,
+            429 | 500..=599 => RefusedKind::Busy,
+            _ => RefusedKind::Other,
+        };
+        let after = headers.get(hyper::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok()).map(Duration::from_secs);
+        Refused { why: format!("the transcription model answered {status}: {said}"), kind, after }
+    }
+
+    /// No answer came, for this reason.
+    fn unanswered(why: String) -> Refused {
+        Refused { why, kind: RefusedKind::NoAnswer, after: None }
+    }
+
+    /// A local model's failure: its runner's own may pass, a missing runner
+    /// or a recording it cannot read never does.
+    fn local(why: String) -> Refused {
+        let runner = ["the local runner failed", "the local runner did not start", "the local model took over"].iter().any(|failed| why.starts_with(failed));
+        Refused { why, kind: if runner { RefusedKind::Runner } else { RefusedKind::Other }, after: None }
+    }
+
+    /// Whether the recording's length may be why, so it is tried again in
+    /// segments: the provider said so, or it did not get through a recording
+    /// (`wav`: one known to be short) in time.
+    fn may_be_too_long(&self, wav: bool) -> bool {
+        self.kind == RefusedKind::TooLong || (self.kind == RefusedKind::NoAnswer && !wav)
+    }
+
+    /// How long to wait before the same call is made again, having been
+    /// made again `tries` times already; none where it is not worth it.
+    fn again_after(&self, tries: usize) -> Option<Duration> {
+        let waits = match self.kind {
+            RefusedKind::Busy | RefusedKind::NoAnswer => &AGAIN_AFTER[..],
+            RefusedKind::Runner => &AGAIN_AFTER[..1],
+            RefusedKind::TooLong | RefusedKind::Other => &[],
+        };
+        waits.get(tries).map(|wait| self.after.map_or(*wait, |after| after.min(RETRY_AFTER_MOST).max(*wait)))
+    }
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused { why, kind: RefusedKind::Other, after: None }
+    }
+}
+
+/// Whether a provider's refusal is of a recording's length or size ("audio
+/// duration 1801 seconds is longer than 1400 seconds which is the maximum
+/// for this model"): it names both a bound and the recording, and nothing
+/// else a bound may be of (a prompt, a quota).
+fn says_too_long(said: &str) -> bool {
+    let said = said.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|words| said.contains(words));
+    says(&["too long", "too large", "too big", "longer than", "larger than", "maximum", "exceed", "size limit", "length limit", "duration limit"])
+        && says(&["audio", "file", "recording", "duration", "content size", "request body", "request entity", "payload", "upload"])
+        && !says(&["prompt", "quota", "billing", "credit", "rate limit", "context length"])
 }
 
 impl CloudStt<'_> {
@@ -2595,7 +3154,7 @@ impl CloudStt<'_> {
     }
 
     /// `POST {base_url}/audio/transcriptions`, multipart.
-    pub async fn audio_transcriptions(&self, client: &Https, audio: &[u8], mime: &str, filename: Option<&str>) -> Result<String, String> {
+    pub async fn audio_transcriptions(&self, client: &Https, audio: &[u8], mime: &str, filename: Option<&str>) -> Result<String, Refused> {
         let boundary = format!("pill-{}", crate::keys::random_hex(8)?);
         let mut body = Vec::with_capacity(audio.len() + 1024);
         let field = |body: &mut Vec<u8>, name: &str, value: &str| {
@@ -2606,8 +3165,9 @@ impl CloudStt<'_> {
         if !self.language.is_empty() {
             field(&mut body, "language", self.language);
         }
-        if !self.hint.is_empty() {
-            field(&mut body, "prompt", self.hint);
+        let prompt = prompt_of(self.hint, self.before);
+        if !prompt.is_empty() {
+            field(&mut body, "prompt", &prompt);
         }
         let name = filename.filter(|n| !n.trim().is_empty()).map(|n| n.replace(['"', '\r', '\n', '/', '\\'], "")).unwrap_or_else(|| format!("speech.{}", extension_of(mime)));
         let bare = mime.split(';').next().unwrap_or("application/octet-stream").trim();
@@ -2617,22 +3177,25 @@ impl CloudStt<'_> {
         let url = format!("{}/audio/transcriptions", self.base_url.trim_end_matches('/'));
         let request = self.authorized(hyper::Request::post(&url).header("content-type", format!("multipart/form-data; boundary={boundary}")));
         let request = request.body(Full::new(Bytes::from(body))).map_err(|err| err.to_string())?;
-        let (status, _, answer) = send(client, request, CLOUD_WITHIN).await?;
+        let (status, headers, answer) = send(client, request, CLOUD_WITHIN).await.map_err(Refused::unanswered)?;
         if !status.is_success() {
-            return Err(format!("the transcription model answered {status}: {}", said_in(&answer)));
+            return Err(Refused::answered(status, &headers, &answer));
         }
         let value: Value = serde_json::from_slice(&answer).map_err(|_| "the transcription model's answer is not JSON".to_owned())?;
-        value.get("text").and_then(Value::as_str).map(|text| text.trim().to_owned()).ok_or_else(|| "the transcription model gave no text".into())
+        value.get("text").and_then(Value::as_str).map(|text| text.trim().to_owned()).ok_or_else(|| "the transcription model gave no text".to_owned().into())
     }
 
     /// `POST {base_url}/chat/completions` with an `input_audio` part.
-    pub async fn chat_input_audio(&self, client: &Https, audio: &[u8], mime: &str) -> Result<String, String> {
+    pub async fn chat_input_audio(&self, client: &Https, audio: &[u8], mime: &str) -> Result<String, Refused> {
         let mut system = String::from("You are a speech transcription engine. Transcribe the speech in the audio verbatim, in the language spoken. Return only the transcript, with no commentary, labels or quotes.");
         if !self.language.is_empty() {
             system.push_str(&format!(" The speech is most likely in `{}`.", self.language));
         }
         if !self.hint.is_empty() {
             system.push_str(&format!(" Spell these terms exactly so when they are spoken: {}.", self.hint));
+        }
+        if !self.before.is_empty() {
+            system.push_str(&format!(" The audio goes on from speech already transcribed, which ended: \"{}\". Go on from there, and never repeat it.", quotable(self.before)));
         }
         let mut body = json!({
             "model": self.model,
@@ -2648,13 +3211,20 @@ impl CloudStt<'_> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let request = self.authorized(hyper::Request::post(&url).header("content-type", "application/json"));
         let request = request.body(Full::new(Bytes::from(serde_json::to_vec(&body).map_err(|err| err.to_string())?))).map_err(|err| err.to_string())?;
-        let (status, _, answer) = send(client, request, CLOUD_WITHIN).await?;
+        let (status, headers, answer) = send(client, request, CLOUD_WITHIN).await.map_err(Refused::unanswered)?;
         if !status.is_success() {
-            return Err(format!("the transcription model answered {status}: {}", said_in(&answer)));
+            return Err(Refused::answered(status, &headers, &answer));
         }
         let value: Value = serde_json::from_slice(&answer).map_err(|_| "the transcription model's answer is not JSON".to_owned())?;
-        chat_text(&value).ok_or_else(|| "the transcription model gave no text".into())
+        chat_text(&value).ok_or_else(|| "the transcription model gave no text".to_owned().into())
     }
+}
+
+/// Words a model wrote down, as they stand between quotes in another's
+/// instructions: on one line, with no quote of their own to end them early.
+fn quotable(words: &str) -> String {
+    let plain: String = words.chars().map(|c| if c.is_control() { ' ' } else if matches!(c, '"' | '\u{201c}' | '\u{201d}') { '\'' } else { c }).filter(|c| *c != '\\').collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The text of a Chat Completions answer: a string, or text parts.
@@ -2701,6 +3271,21 @@ fn gemini_text(value: &Value) -> Option<String> {
     let parts = value.pointer("/candidates/0/content/parts")?.as_array()?;
     let text: String = parts.iter().filter(|p| !p.get("thought").and_then(Value::as_bool).unwrap_or(false)).filter_map(|p| p.get("text").and_then(Value::as_str)).collect();
     (!text.is_empty()).then_some(text)
+}
+
+/// What is said of a cleanup whose answer ran out of tokens: the words are
+/// kept as spoken, never the part of them it got to.
+const CUT_SHORT: &str = "the answer was cut short";
+
+/// Whether an answer in `format` stopped because it ran out of tokens.
+fn cut_short(format: &str, value: &Value) -> bool {
+    let at = |path: &str| value.pointer(path).and_then(Value::as_str);
+    match format {
+        "messages" => at("/stop_reason") == Some("max_tokens"),
+        "responses" => at("/status") == Some("incomplete"),
+        "gemini" => [at("/candidates/0/finishReason"), at("/response/candidates/0/finishReason")].contains(&Some("MAX_TOKENS")),
+        _ => at("/choices/0/finish_reason") == Some("length"),
+    }
 }
 
 /// `temperature: 0` set on a request's body, save for a model that refuses
@@ -2796,6 +3381,9 @@ pub async fn one_shot(client: &Https, view: &AccountView, credential: &Credentia
         return Err(format!("the answer came as a stream of events, which a `{format}` cleanup does not read"));
     }
     let value: Value = serde_json::from_slice(&answer).map_err(|_| "the answer is not JSON".to_owned())?;
+    if cut_short(&format, &value) {
+        return Err(CUT_SHORT.into());
+    }
     let text = match format.as_str() {
         "messages" => messages_text(&value),
         "responses" => responses_text(&value),
@@ -2833,6 +3421,9 @@ async fn chat_fallback(client: &Https, view: &AccountView, credential: &Credenti
         return Err(format!("{status}: {}", said_in(&answer)));
     }
     let value: Value = serde_json::from_slice(&answer).map_err(|_| "the answer is not JSON".to_owned())?;
+    if cut_short("chat", &value) {
+        return Err(CUT_SHORT.into());
+    }
     chat_text(&value).ok_or_else(|| "the model gave no text".into())
 }
 
@@ -2855,11 +3446,18 @@ pub struct RunnerBackend {
     /// recording needs it: the `PATH`'s, or a stand-in in tests. With none,
     /// the one the hub installed under its folder ([`RunnerBackend::find_ffmpeg`]).
     ffmpeg: fn() -> Option<PathBuf>,
+    /// The same for `ffprobe`.
+    ffprobe: fn() -> Option<PathBuf>,
 }
 
 /// `ffmpeg` on the `PATH`.
 fn ffmpeg_on_path() -> Option<PathBuf> {
     on_path("ffmpeg")
+}
+
+/// `ffprobe` on the `PATH`.
+fn ffprobe_on_path() -> Option<PathBuf> {
+    on_path("ffprobe")
 }
 
 /// The least of a local model's own time that must be left for its runner
@@ -2875,9 +3473,7 @@ fn prepared(runtime: LocalRuntime, bytes: Vec<u8>) -> Result<Prepared, String> {
             if samples.is_empty() {
                 return Err("it holds no audio".into());
             }
-            let mut samples = resample(&samples, rate, WAV_RATE);
-            samples.truncate(WAV_RATE as usize * WAV_SECONDS as usize);
-            Ok(Prepared::Samples(samples))
+            Ok(Prepared::Samples(resample(&samples, rate, WAV_RATE)))
         }
         LocalRuntime::WhisperGgml if canonical_wav(&bytes) => Ok(Prepared::Wav(bytes)),
         LocalRuntime::WhisperGgml => wav_16k_mono(&bytes).map(Prepared::Wav),
@@ -2917,13 +3513,15 @@ impl RunnerBackend {
     /// A backend with this command, the runners installed under this
     /// hub's folder, and runners on the `PATH` found by `find`.
     pub fn new(command: Option<String>, data: Option<PathBuf>, find: fn(&str) -> Option<PathBuf>) -> RunnerBackend {
-        RunnerBackend { command, data, find, resident: None, ffmpeg: ffmpeg_on_path }
+        RunnerBackend { command, data, find, resident: None, ffmpeg: ffmpeg_on_path, ffprobe: ffprobe_on_path }
     }
 
     /// Finding the machine's own `ffmpeg` with `ffmpeg` in place of the
-    /// `PATH` (the one the hub installed is still looked for after it).
+    /// `PATH` (the one the hub installed is still looked for after it), and
+    /// no `ffprobe` of its own.
     pub fn with_ffmpeg(mut self, ffmpeg: fn() -> Option<PathBuf>) -> RunnerBackend {
         self.ffmpeg = ffmpeg;
+        self.ffprobe = || None;
         self
     }
 
@@ -2939,7 +3537,7 @@ impl RunnerBackend {
     /// `ffmpeg`.
     async fn made_wav(&self, job: &LocalJob<'_>) -> Result<PathBuf, String> {
         ensure_audio_file(job).await?;
-        as_wav_with(|| self.find_ffmpeg(), job.audio, job.mime, FFMPEG_WITHIN).await
+        as_wav_with(|| self.find_ffmpeg(), job.audio, job.mime, ffmpeg_within(job.audio).await).await
     }
 
     /// Keeping models loaded in `pool` between recordings, where a resident
@@ -3091,15 +3689,15 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 /// as it came, another WAV made so here, anything else by `ffmpeg` (looked
 /// for only then).
 async fn as_wav(audio: &Path, mime: &str) -> Result<PathBuf, String> {
-    as_wav_with(|| on_path("ffmpeg"), audio, mime, FFMPEG_WITHIN).await
+    as_wav_with(|| on_path("ffmpeg"), audio, mime, ffmpeg_within(audio).await).await
 }
 
-/// A WAV made from a recording, read back: one over [`WAV_BYTES`] is
+/// A WAV made from a recording, read back: one over [`WAV_READ_MOST`] is
 /// refused before it is read into memory.
 async fn read_wav(wav: &Path) -> Result<Vec<u8>, String> {
     let size = tokio::fs::metadata(wav).await.map_err(|err| err.to_string())?.len();
-    if size > WAV_BYTES {
-        return Err(format!("the recording made a WAV of {} MiB, over the {} MiB the hub sends", size / (1024 * 1024), WAV_BYTES / (1024 * 1024)));
+    if size > WAV_READ_MOST {
+        return Err(format!("the recording made a WAV of {} MiB, over the {} MiB the hub sends", size / (1024 * 1024), WAV_READ_MOST / (1024 * 1024)));
     }
     tokio::fs::read(wav).await.map_err(|err| err.to_string())
 }
@@ -3126,16 +3724,12 @@ async fn as_wav_with(ffmpeg: impl FnOnce() -> Option<PathBuf>, audio: &Path, mim
     let named_wav = known_extension(mime) == Some("wav");
     let is_wav = starts_as_wav(audio).await;
     if named_wav || is_wav {
-        let bytes = tokio::fs::read(audio).await.map_err(|err| err.to_string())?;
-        if canonical_wav(&bytes) {
-            return wav_as_is(audio, &out).await;
-        }
-        let made = tokio::task::spawn_blocking(move || wav_16k_mono(&bytes)).await.map_err(|err| err.to_string())?;
+        // Read and made on disk a few seconds at a time, however long it is.
+        let (from, to) = (audio.to_path_buf(), out.clone());
+        let made = tokio::task::spawn_blocking(move || wav_file_16k(&from, &to)).await.map_err(|err| err.to_string())?;
         match made {
-            Ok(made) => {
-                tokio::fs::write(&out, made).await.map_err(|err| err.to_string())?;
-                return Ok(out);
-            }
+            Ok(true) => return Ok(out),
+            Ok(false) => return wav_as_is(audio, &out).await,
             Err(why) => {
                 let Some(ffmpeg) = ffmpeg() else { return Err(format!("the recording could not be read as a WAV: {why}")) };
                 // A RIFF WAVE file is read as one; one only typed so is
@@ -3145,6 +3739,22 @@ async fn as_wav_with(ffmpeg: impl FnOnce() -> Option<PathBuf>, audio: &Path, mim
         }
     }
     ffmpeg_wav(ffmpeg().ok_or(NO_FFMPEG)?, audio, &out, mime, within).await
+}
+
+/// The WAV at `audio` made a 16 kHz mono one at `out`, unless it is one a
+/// runner reads as it is already: whether it was.
+fn wav_file_16k(audio: &Path, out: &Path) -> Result<bool, String> {
+    let said = |err: std::io::Error| err.to_string();
+    if PcmFile::open(audio).map_err(said)?.is_some() {
+        return Ok(false);
+    }
+    let file = std::fs::File::open(audio).map_err(said)?;
+    let total = file.metadata().map_err(said)?.len();
+    // One left by an earlier try is made anew.
+    let _ = std::fs::remove_file(out);
+    let mut made = std::io::BufWriter::new(long::new_file(out).map_err(said)?);
+    long::to_16k(file, total, &mut made)?;
+    Ok(true)
 }
 
 /// A WAV a runner reads as it is, under a `.wav` name: its own path when
@@ -3172,23 +3782,31 @@ async fn wav_as_is(audio: &Path, out: &Path) -> Result<PathBuf, String> {
 /// covering it; the file at most [`WAV_BYTES`]. Anything else is made
 /// one ([`wav_16k_mono`]).
 pub fn canonical_wav(bytes: &[u8]) -> bool {
-    if !is_wav(bytes) || bytes.len() < 44 || bytes.len() as u64 > WAV_BYTES {
-        return false;
+    canonical_data(bytes, bytes.len() as u64).is_some()
+}
+
+/// Where the samples of such a WAV are, and how many bytes of them it holds,
+/// from its first bytes (`head`, reaching past its `data` chunk's own
+/// header) and its size (`total`).
+pub fn canonical_data(head: &[u8], total: u64) -> Option<(u64, u64)> {
+    let bytes = head;
+    if !is_wav(bytes) || bytes.len() < 44 || total > WAV_BYTES {
+        return None;
     }
     let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let u32_at = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    let riff_end = (u32_at(4) as usize).saturating_add(8);
+    let riff_end = u64::from(u32_at(4)) + 8;
     // The `fmt ` chunk first, plain: (tag, channels, rate, byte rate, block, bits).
     if &bytes[12..16] != b"fmt " {
-        return false;
+        return None;
     }
     let fmt_size = u32_at(16) as usize;
     if fmt_size != 16 && !(fmt_size == 18 && u16_at(36) == 0) {
-        return false;
+        return None;
     }
     let (tag, channels, rate, byte_rate, block, bits) = (u16_at(20), u16_at(22), u32_at(24), u32_at(28), u16_at(32), u16_at(34));
     if (tag, channels, rate, byte_rate, block, bits) != (1, 1, WAV_RATE, WAV_RATE * 2, 2, 16) {
-        return false;
+        return None;
     }
     // Past any other chunk to `data`. sherpa-onnx skips a chunk by its
     // size alone, never its pad byte, so an odd-sized one is made a WAV.
@@ -3197,20 +3815,20 @@ pub fn canonical_wav(bytes: &[u8]) -> bool {
         let size = u32_at(at + 4) as usize;
         let body = at + 8;
         if &bytes[at..at + 4] == b"data" {
-            let end = body.saturating_add(size);
+            let end = body as u64 + size as u64;
             let within_length = size as u64 <= u64::from(WAV_SECONDS) * u64::from(WAV_RATE * 2);
-            return size > 0 && size.is_multiple_of(2) && end <= bytes.len() && end <= riff_end && within_length;
+            return (size > 0 && size.is_multiple_of(2) && end <= total && end <= riff_end && within_length).then_some((body as u64, size as u64));
         }
         if !size.is_multiple_of(2) {
-            return false;
+            return None;
         }
         let next = body.saturating_add(size);
         if next > bytes.len() {
-            return false;
+            return None;
         }
         at = next;
     }
-    false
+    None
 }
 
 /// `audio` (of type `mime`) made a 16 kHz mono WAV at `out` by `ffmpeg`,
@@ -3260,78 +3878,11 @@ pub fn is_wav(bytes: &[u8]) -> bool {
 /// low rate is cut here, before it is made one sample per channel or
 /// resampled, so what it takes in memory stays bounded whatever its rate.
 pub fn wav_samples(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
-    if !is_wav(bytes) {
-        return Err("it is not a WAV file".into());
-    }
-    let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
-    let u32_at = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    // (format tag, channels, rate, bits)
-    let mut fmt: Option<(u16, u16, u32, u16)> = None;
-    let mut data: Option<&[u8]> = None;
-    let mut at = 12usize;
-    while at + 8 <= bytes.len() {
-        let id = &bytes[at..at + 4];
-        let size = u32_at(at + 4) as usize;
-        let body = at + 8;
-        let end = body.saturating_add(size).min(bytes.len());
-        match id {
-            b"fmt " => {
-                if end - body < 16 {
-                    return Err("its format is cut short".into());
-                }
-                let mut tag = u16_at(body);
-                if tag == 0xFFFE && end - body >= 26 {
-                    // WAVE_FORMAT_EXTENSIBLE: the format is its sub-format's first two bytes.
-                    tag = u16_at(body + 24);
-                }
-                fmt = Some((tag, u16_at(body + 2), u32_at(body + 4), u16_at(body + 14)));
-            }
-            // A streaming writer's 0: the audio runs to the end.
-            b"data" if size == 0 && fmt.is_some() => data = Some(&bytes[body..]),
-            b"data" => data = Some(&bytes[body..end]),
-            _ => {}
-        }
-        if fmt.is_some() && data.is_some() {
-            break;
-        }
-        // Chunks are padded to an even length.
-        at = body.saturating_add(size).saturating_add(size & 1);
-    }
-    let (tag, channels, rate, bits) = fmt.ok_or("it has no format")?;
-    let data = data.ok_or("it holds no audio")?;
-    if channels == 0 || channels > 16 {
-        return Err(format!("it has {channels} channels"));
-    }
-    if !(1_000..=384_000).contains(&rate) {
-        return Err(format!("its rate is {rate} Hz"));
-    }
-    let width = match (tag, bits) {
-        (1, 8 | 16 | 24 | 32) | (3, 32 | 64) => usize::from(bits / 8),
-        (1, _) => return Err(format!("it is {bits}-bit PCM")),
-        _ => return Err(format!("its sample format ({tag:#06x}, {bits}-bit) is not PCM or float")),
-    };
-    let frame = width * usize::from(channels);
-    let sample = |s: &[u8]| -> f32 {
-        match (tag, width) {
-            (1, 1) => (f32::from(s[0]) - 128.0) / 128.0,
-            (1, 2) => f32::from(i16::from_le_bytes([s[0], s[1]])) / 32_768.0,
-            (1, 3) => (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f32 / 8_388_608.0,
-            (1, _) => i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0,
-            (_, 4) => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
-            _ => f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]) as f32,
-        }
-    };
-    let most = usize::try_from(u64::from(rate) * u64::from(WAV_SECONDS)).unwrap_or(usize::MAX);
-    let mono = data
-        .chunks_exact(frame)
-        .take(most)
-        .map(|f| {
-            let sum: f32 = f.chunks_exact(width).map(sample).sum();
-            let one = sum / f32::from(channels);
-            if one.is_finite() { one.clamp(-1.0, 1.0) } else { 0.0 }
-        })
-        .collect();
-    Ok((rate, mono))
+    let layout = WavLayout::read(&mut std::io::BufReader::new(std::io::Cursor::new(bytes)), bytes.len() as u64)?;
+    let width = layout.width()?;
+    let most = u64::from(layout.rate) * u64::from(WAV_SECONDS) * width as u64 * u64::from(layout.channels);
+    let data = &bytes[layout.data_at as usize..(layout.data_at + layout.data_len.min(most)) as usize];
+    Ok((layout.rate, layout.mono(width, data)))
 }
 
 /// `samples` at `from` Hz, at `to` Hz: each new sample the mean of the old
@@ -3406,16 +3957,12 @@ pub fn wav_of(rate: u32, samples: &[f32]) -> Vec<u8> {
 }
 
 /// A WAV of any rate, channels and sample format as the 16 kHz mono 16-bit
-/// WAV a local runner takes, cut at [`WAV_SECONDS`] (by [`wav_samples`],
-/// before resampling): what `ffmpeg` would make of it, without `ffmpeg`.
+/// WAV a local runner takes, cut at [`WAV_SECONDS`]: what `ffmpeg` would
+/// make of it, without `ffmpeg` ([`long::to_16k`]).
 pub fn wav_16k_mono(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let (rate, samples) = wav_samples(bytes)?;
-    if samples.is_empty() {
-        return Err("it holds no audio".into());
-    }
-    let mut samples = resample(&samples, rate, WAV_RATE);
-    samples.truncate(WAV_RATE as usize * WAV_SECONDS as usize);
-    Ok(wav_of(WAV_RATE, &samples))
+    let mut out = std::io::Cursor::new(Vec::new());
+    long::to_16k(std::io::Cursor::new(bytes), bytes.len() as u64, &mut out)?;
+    Ok(out.into_inner())
 }
 
 /// The words in a runner's output: its last JSON `text`, else its text.
@@ -3526,7 +4073,7 @@ impl LocalSttBackend for RunnerBackend {
     }
 
     fn to_wav<'a>(&'a self, audio: &'a Path, mime: &'a str) -> Fut<'a, Result<PathBuf, String>> {
-        Box::pin(as_wav_with(move || self.find_ffmpeg(), audio, mime, FFMPEG_WITHIN))
+        Box::pin(async move { as_wav_with(move || self.find_ffmpeg(), audio, mime, ffmpeg_within(audio).await).await })
     }
 
     /// The machine's own `ffmpeg`, or the one the hub installed.
@@ -3536,6 +4083,12 @@ impl LocalSttBackend for RunnerBackend {
 
     fn machine_ffmpeg(&self) -> bool {
         (self.ffmpeg)().is_some()
+    }
+
+    /// The machine's own `ffprobe`, or the one the hub installed beside its
+    /// `ffmpeg`.
+    fn ffprobe(&self) -> Option<PathBuf> {
+        (self.ffprobe)().or_else(|| self.data.as_deref().and_then(runners::installed_ffprobe))
     }
 
     /// `PILL_LOCAL_STT_CMD` is given the recording as it came.
@@ -3597,7 +4150,7 @@ impl LocalSttBackend for RunnerBackend {
                 let _ = job.stt_backend.set("command");
                 ensure_audio_file(&job).await?;
                 let preparing = Instant::now();
-                let wav = as_wav_with(|| self.find_ffmpeg(), job.audio, job.mime, FFMPEG_WITHIN).await.ok();
+                let wav = as_wav_with(|| self.find_ffmpeg(), job.audio, job.mime, ffmpeg_within(job.audio).await).await.ok();
                 job.wav_prep_ms.store(ms(preparing.elapsed()), Ordering::Relaxed);
                 let mut c = tokio::process::Command::new("sh");
                 c.arg("-c").arg(given);
@@ -3765,8 +4318,15 @@ pub const STREAM_IDLE_MOST: Duration = Duration::from_secs(90);
 /// The most streamed recordings one client's line holds at once.
 pub const STREAMS_PER_LINE: usize = 2;
 
-/// The most streamed recordings held across the hub at once, whatever line
-/// each is on: at most this many times [`PCM_STREAM_MOST`] in memory.
+/// The most of one line's recordings written down at once: with those
+/// coming in, each waiting on its end at most, they leave a line's other
+/// reads room (a line has 8 at once).
+pub const ENDED_PER_LINE: usize = 3;
+
+/// The most streamed recordings across the hub at once, whatever line each
+/// is on, from their begin until they are written down: at most this many
+/// times [`STREAM_MEMORY_MOST`] in memory, the rest of each on disk, where
+/// all of them take at most [`STREAM_DISK_BUDGET`].
 pub const STREAMS_MOST: usize = 16;
 
 /// How often recordings left idle are looked for, besides on every use.
@@ -3776,79 +4336,305 @@ const STREAM_SWEEP_EVERY: Duration = Duration::from_secs(30);
 struct PcmStream {
     ctx: DictationContext,
     skip_cleanup: bool,
-    /// Room for the WAV header ([`WAV_HEADER_LEN`] bytes), written once it
-    /// ends, then the PCM as it came: never copied to make the WAV.
-    wav: Vec<u8>,
+    /// Its type and name, where it comes as its client recorded it; none for
+    /// PCM.
+    recorded: Option<(String, Option<String>)>,
+    kept: Kept,
+    /// How many bytes of audio came.
+    len: u64,
     /// The `seq` the next piece must have.
     next_seq: u32,
     /// When it began, or its last piece came.
     touched: Instant,
+    /// Its place among the hub's ([`STREAMS_MOST`]), kept until it is
+    /// written down.
+    place: Option<Place>,
+}
+
+/// Where a streamed recording is kept as it comes. PCM comes after room for
+/// the WAV header ([`WAV_HEADER_LEN`] bytes), written once it ends: never
+/// copied to make the WAV.
+enum Kept {
+    Memory(Vec<u8>),
+    /// Past [`STREAM_MEMORY_MOST`], all of it.
+    File { file: std::fs::File, path: PathBuf, dir: KeptDir },
+    /// Ended, or dropped: a piece still on its way finds nothing to join.
+    Gone,
 }
 
 impl PcmStream {
-    fn pcm_len(&self) -> usize {
-        self.wav.len() - WAV_HEADER_LEN
+    /// The room before the audio.
+    fn header(&self) -> usize {
+        if self.recorded.is_some() { 0 } else { WAV_HEADER_LEN }
+    }
+
+    /// Why a piece is not taken, if it is not.
+    fn refuses(&self, seq: u32, piece: &[u8]) -> Option<String> {
+        let most = if self.recorded.is_some() { ENCODED_STREAM_MOST } else { PCM_STREAM_MOST };
+        if seq != self.next_seq {
+            Some(format!("piece {seq} of a streamed recording came where piece {} was due", self.next_seq))
+        } else if piece.is_empty() {
+            Some("a piece of a streamed recording holds no samples".into())
+        } else if piece.len() > DICTATION_CHUNK_MOST {
+            Some(format!("a piece of a streamed recording is at most {} KB", DICTATION_CHUNK_MOST >> 10))
+        } else if self.recorded.is_none() && !piece.len().is_multiple_of(2) {
+            Some("a piece of a streamed recording holds whole 16-bit samples".into())
+        } else if self.len + piece.len() as u64 > most as u64 {
+            Some(match self.recorded {
+                Some(_) => format!("a streamed recording is at most {} MB", ENCODED_STREAM_MOST >> 20),
+                None => format!("a streamed recording is at most {} hours", PCM_STREAM_SECONDS / 3_600),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Keeps a piece: in memory while the recording is small, else on disk
+    /// in a folder of its own in `base`, while there is `room` for it.
+    fn keep(&mut self, piece: &[u8], base: &Path, room: &Arc<Room>) -> Result<(), String> {
+        use std::io::Write as _;
+        let lost = |err: std::io::Error| format!("the recording could not be kept on the hub: {err}");
+        if let Kept::Memory(held) = &mut self.kept {
+            if held.len() + piece.len() <= STREAM_MEMORY_MOST {
+                held.extend_from_slice(piece);
+                return Ok(());
+            }
+            let mut share: Share = room.coming();
+            share.grow(held.len() as u64)?;
+            let dir = KeptDir::new_in(base, share)?;
+            let ext = self.recorded.as_ref().map_or("wav", |(mime, _)| extension_of(mime));
+            let path = dir.path().join(format!("speech.{ext}"));
+            let mut file = long::new_file(&path).map_err(lost)?;
+            file.write_all(held).map_err(lost)?;
+            self.kept = Kept::File { file, path, dir };
+        }
+        match &mut self.kept {
+            Kept::File { file, dir, .. } => {
+                dir.grow(piece.len() as u64)?;
+                file.write_all(piece).map_err(lost)
+            }
+            Kept::Memory(_) | Kept::Gone => Err(NO_SUCH_STREAM.into()),
+        }
+    }
+
+    /// Over: what it kept, whole, its header written in the room for it.
+    /// `turn` is its line's to have it written down, and `off` says whether
+    /// it is called off meanwhile.
+    fn end(&mut self, turn: tokio::sync::OwnedSemaphorePermit, off: CalledOff) -> Result<StreamedRecording, String> {
+        use std::io::{Seek as _, Write as _};
+        let lost = |err: std::io::Error| format!("the recording could not be kept on the hub: {err}");
+        let header = self.header();
+        let written = wav_header(PCM_STREAM_RATE, u32::try_from(self.len).unwrap_or(u32::MAX));
+        let audio = match std::mem::replace(&mut self.kept, Kept::Gone) {
+            Kept::Memory(mut held) => {
+                held[..header].copy_from_slice(&written[..header]);
+                StreamedAudio::Memory(held)
+            }
+            Kept::File { mut file, path, dir } => {
+                if header > 0 {
+                    file.rewind().map_err(lost)?;
+                    file.write_all(&written[..header]).map_err(lost)?;
+                }
+                StreamedAudio::File { path, len: self.len + header as u64, _dir: dir }
+            }
+            Kept::Gone => return Err(NO_SUCH_STREAM.into()),
+        };
+        let (mime, filename) = self.recorded.take().unwrap_or_else(|| ("audio/wav".into(), Some("speech.wav".into())));
+        Ok(StreamedRecording { ctx: self.ctx.clone(), skip_cleanup: self.skip_cleanup, audio, mime, filename, audio_bytes: self.len, chunks: self.next_seq, off, _turn: turn, _place: self.place.take() })
     }
 }
 
+/// One of the hub's [`STREAMS_MOST`] places, free again once dropped.
+#[derive(Debug)]
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The recordings ended and not yet written down, by line and id: each by a
+/// number of its own, and what calls it off.
+type Writing = HashMap<(u64, String), (u64, tokio::sync::watch::Sender<bool>)>;
+
+/// Whether an ended recording was called off; taken out of [`Writing`] as
+/// this is dropped.
+#[derive(Debug)]
+struct CalledOff {
+    of: (u64, String),
+    number: u64,
+    writing: Arc<Mutex<Writing>>,
+    off: tokio::sync::watch::Receiver<bool>,
+}
+
+impl CalledOff {
+    /// Once it is called off; never, if it is not.
+    async fn called(&self) {
+        let mut off = self.off.clone();
+        if off.wait_for(|off| *off).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl Drop for CalledOff {
+    fn drop(&mut self) {
+        let mut writing = locked(&self.writing);
+        // Never one ended since under the same id.
+        if writing.get(&self.of).is_some_and(|(number, _)| *number == self.number) {
+            writing.remove(&self.of);
+        }
+    }
+}
+
+/// What is said of a recording that is not held (on that line).
+const NO_SUCH_STREAM: &str = "no such recording is streaming on this line";
+
 /// A streamed recording, ended and taken from what is held
-/// ([`PcmStreams::end`]): its WAV and where it was spoken from.
+/// ([`PcmStreams::end`]), and where it was spoken from.
 #[derive(Debug)]
 pub struct StreamedRecording {
     pub ctx: DictationContext,
     pub skip_cleanup: bool,
-    /// A 16 kHz 16-bit mono WAV: its header, then the samples as they came.
-    pub wav: Vec<u8>,
+    /// PCM as a 16 kHz 16-bit mono WAV, its header, then the samples as they
+    /// came; anything else as its client recorded it.
+    pub audio: StreamedAudio,
+    pub mime: String,
+    pub filename: Option<String>,
+    /// How many bytes of audio came, no header counted.
+    pub audio_bytes: u64,
     /// How many pieces it came in.
     pub chunks: u32,
+    off: CalledOff,
+    /// Its line's turn to have it written down ([`ENDED_PER_LINE`]).
+    _turn: tokio::sync::OwnedSemaphorePermit,
+    /// Its place among the hub's ([`STREAMS_MOST`]).
+    _place: Option<Place>,
 }
 
-impl StreamedRecording {
-    /// How many bytes of samples it holds.
-    pub fn pcm_bytes(&self) -> usize {
-        self.wav.len().saturating_sub(WAV_HEADER_LEN)
-    }
+/// Where a streamed recording is, once ended.
+#[derive(Debug)]
+pub enum StreamedAudio {
+    Memory(Vec<u8>),
+    /// On disk, gone as this is dropped.
+    File { path: PathBuf, len: u64, _dir: KeptDir },
 }
 
 // The longest a streamed recording is, and its rate, are those of every WAV
 // the hub reads: a whole one is never refused for its length.
-const _: () = assert!(PCM_STREAM_SECONDS as u32 == WAV_SECONDS && PCM_STREAM_RATE == WAV_RATE);
+const _: () = assert!(PCM_STREAM_SECONDS as u32 == WAV_SECONDS && PCM_STREAM_RATE == WAV_RATE && PCM_STREAM_MOST as u64 + 64 <= WAV_BYTES);
 
-type Held = HashMap<(u64, String), PcmStream>;
+/// One recording coming in, held by a lock of its own: its disk never holds
+/// up another's pieces.
+struct Coming {
+    stream: Arc<Mutex<PcmStream>>,
+    /// Its end came, and waits its turn: it is not idle, however long that
+    /// takes, nor ended twice.
+    ending: bool,
+}
 
-/// The recordings clients stream in pieces while the member speaks, each
-/// kept by the client's line it began on and its id, so no other line ever
-/// reaches it: in memory alone, bounded per recording
-/// ([`PCM_STREAM_MOST`]), per line ([`STREAMS_PER_LINE`]) and across the
-/// hub ([`STREAMS_MOST`]); dropped when its line closes, and when it is
-/// left idle for [`STREAM_IDLE_MOST`].
-#[derive(Default)]
+/// Each by its line and id.
+type Held = HashMap<(u64, String), Coming>;
+
+/// The end of one recording held, waiting its turn. Given up before it has
+/// it, the recording is held on as if its end had not come.
+struct Ending {
+    held: Arc<Mutex<Held>>,
+    key: (u64, String),
+    /// The very recording it ends, never another begun since under its id.
+    /// Weak: called off meanwhile, its file and its place go at once.
+    stream: Weak<Mutex<PcmStream>>,
+}
+
+impl Ending {
+    fn is_of(&self, there: &Coming) -> bool {
+        there.ending && std::ptr::eq(self.stream.as_ptr(), Arc::as_ptr(&there.stream))
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut held = locked(&self.held);
+        if let Some(there) = held.get_mut(&self.key).filter(|there| self.is_of(there)) {
+            there.ending = false;
+        }
+    }
+}
+
+fn locked<T>(what: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The recordings clients stream in pieces, while the member speaks or once
+/// they stop, each kept by the client's line it began on and its id, so no
+/// other line ever reaches it. The first [`STREAM_MEMORY_MOST`] of each is
+/// in memory; one that grows past it goes on on disk. Bounded per recording
+/// ([`PCM_STREAM_MOST`], [`ENCODED_STREAM_MOST`]), per line
+/// ([`STREAMS_PER_LINE`]) and across the hub ([`STREAMS_MOST`], and
+/// [`STREAM_DISK_BUDGET`] on disk, both until it is written down); dropped,
+/// its file with it, when it is called off, its line closes, or it is left
+/// idle for [`STREAM_IDLE_MOST`].
 pub struct PcmStreams {
     held: Arc<Mutex<Held>>,
+    /// How many places are taken: those held, and those ended and not yet
+    /// written down.
+    places: Arc<AtomicUsize>,
+    /// The disk they and the WAVs made of them take.
+    room: Arc<Room>,
+    writing: Arc<Mutex<Writing>>,
+    /// The next number in `writing`.
+    number: AtomicU64,
+    /// Each line's turns to have its recordings written down, for as long as
+    /// one is taken or waited for.
+    turns: Mutex<HashMap<u64, Weak<tokio::sync::Semaphore>>>,
+    /// Where those past [`STREAM_MEMORY_MOST`] are kept.
+    base: PathBuf,
     /// Whether the sweep for idle recordings has started.
     sweeping: AtomicBool,
 }
 
 impl PcmStreams {
-    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// None held yet; those that grow are kept in `base`, made when the
+    /// first one does.
+    pub fn new(base: PathBuf) -> PcmStreams {
+        Self::with_room(base, Room::new(STREAM_DISK_BUDGET))
     }
 
-    /// Drops those idle for [`STREAM_IDLE_MOST`] by `now`: how many went.
-    fn reap_held(held: &mut Held, now: Instant) -> usize {
-        let before = held.len();
-        held.retain(|_, stream| now.saturating_duration_since(stream.touched) < STREAM_IDLE_MOST);
-        before - held.len()
+    /// With this much of the disk for them.
+    pub fn with_room(base: PathBuf, room: Arc<Room>) -> PcmStreams {
+        PcmStreams { held: Arc::default(), places: Arc::default(), room, writing: Arc::default(), number: AtomicU64::new(0), turns: Mutex::default(), base, sweeping: AtomicBool::new(false) }
+    }
+
+    /// The disk recordings may take, and take now.
+    pub fn room(&self) -> &Arc<Room> {
+        &self.room
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        locked(&self.held)
+    }
+
+    /// Takes out those idle for [`STREAM_IDLE_MOST`] by `now`: the caller
+    /// drops them once it lets the lock go, as their files go with them. One
+    /// whose piece is being written now is not idle.
+    #[must_use]
+    fn reap_held(held: &mut Held, now: Instant) -> Vec<Arc<Mutex<PcmStream>>> {
+        let idle = |coming: &Coming| match coming.stream.try_lock() {
+            Ok(stream) => !coming.ending && now.saturating_duration_since(stream.touched) >= STREAM_IDLE_MOST,
+            Err(_) => false,
+        };
+        held.extract_if(|_, coming| idle(coming)).map(|(_, coming)| coming.stream).collect()
     }
 
     /// Drops the recordings left idle for [`STREAM_IDLE_MOST`] by `now`:
     /// how many went.
     pub fn reap(&self, now: Instant) -> usize {
         let gone = Self::reap_held(&mut self.held(), now);
-        if gone > 0 {
-            eprintln!("pill-hub: dictation: stream reaped count={gone} why=idle");
+        if !gone.is_empty() {
+            eprintln!("pill-hub: dictation: stream reaped count={} why=idle", gone.len());
         }
-        gone
+        gone.len()
     }
 
     /// Looks for idle recordings now and then, for as long as these are
@@ -3868,128 +4654,222 @@ impl PcmStreams {
             loop {
                 every.tick().await;
                 let Some(held) = held.upgrade() else { return };
-                let gone = Self::reap_held(&mut held.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Instant::now());
-                if gone > 0 {
-                    eprintln!("pill-hub: dictation: stream reaped count={gone} why=idle");
+                let idle = Self::reap_held(&mut locked(&held), Instant::now());
+                if !idle.is_empty() {
+                    eprintln!("pill-hub: dictation: stream reaped count={} why=idle", idle.len());
                 }
             }
         });
     }
 
-    /// A recording `id` begins on `line`, spoken from `ctx`, at `rate`
-    /// ([`PCM_STREAM_RATE`] alone).
+    /// A recording `id` begins on `line`, spoken from `ctx`, as 16-bit mono
+    /// PCM at `rate` ([`PCM_STREAM_RATE`] alone).
     pub fn begin(&self, line: u64, id: &str, rate: u32, ctx: DictationContext, skip_cleanup: bool, now: Instant) -> Result<(), String> {
+        if stream_id_ok(id) && rate != PCM_STREAM_RATE {
+            return Err(format!("a streamed recording is {PCM_STREAM_RATE} Hz, not {rate}"));
+        }
+        self.begin_as(line, id, None, ctx, skip_cleanup, now)
+    }
+
+    /// [`PcmStreams::begin`], for one that comes as its client recorded it:
+    /// audio of type `mime`, named `filename`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_recorded(&self, line: u64, id: &str, mime: &str, filename: Option<&str>, ctx: DictationContext, skip_cleanup: bool, now: Instant) -> Result<(), String> {
+        if !audio_type_ok(mime) || mime.len() > STREAM_LABEL_MOST {
+            let bare: String = mime.split(';').next().unwrap_or_default().chars().take(STREAM_LABEL_MOST).collect();
+            return Err(format!("`{bare}` is not audio the hub takes"));
+        }
+        let filename = filename.map(|name| name.chars().take(STREAM_LABEL_MOST).collect());
+        self.begin_as(line, id, Some((mime.to_owned(), filename)), ctx, skip_cleanup, now)
+    }
+
+    fn begin_as(&self, line: u64, id: &str, recorded: Option<(String, Option<String>)>, ctx: DictationContext, skip_cleanup: bool, now: Instant) -> Result<(), String> {
         if !stream_id_ok(id) {
             return Err(format!("a streamed recording's id is 1 to {PCM_STREAM_ID_MOST} letters, digits, - or _"));
         }
-        if rate != PCM_STREAM_RATE {
-            return Err(format!("a streamed recording is {PCM_STREAM_RATE} Hz, not {rate}"));
-        }
         self.sweep();
         let mut held = self.held();
-        Self::reap_held(&mut held, now);
+        let idle = Self::reap_held(&mut held, now);
         let key = (line, id.to_owned());
-        if held.contains_key(&key) {
-            return Err("that recording has begun already".into());
-        }
-        if held.keys().filter(|(of, _)| *of == line).count() >= STREAMS_PER_LINE {
-            return Err(format!("at most {STREAMS_PER_LINE} recordings stream at once from one screen"));
-        }
-        if held.len() >= STREAMS_MOST {
-            return Err("the hub is taking as many streamed recordings as it can: try again in a moment".into());
-        }
-        held.insert(key, PcmStream { ctx, skip_cleanup, wav: vec![0; WAV_HEADER_LEN], next_seq: 0, touched: now });
-        Ok(())
+        let refused = if held.contains_key(&key) {
+            Some("that recording has begun already".to_owned())
+        } else if held.keys().filter(|(of, _)| *of == line).count() >= STREAMS_PER_LINE {
+            Some(format!("at most {STREAMS_PER_LINE} recordings stream at once from one screen"))
+        } else if self.places.load(Ordering::Relaxed) >= STREAMS_MOST {
+            Some("the hub is taking as many streamed recordings as it can: try again in a moment".to_owned())
+        } else {
+            let header = if recorded.is_some() { 0 } else { WAV_HEADER_LEN };
+            // Taken under the lock `held` is: never one too many.
+            self.places.fetch_add(1, Ordering::Relaxed);
+            let place = Some(Place(self.places.clone()));
+            let stream = PcmStream { ctx, skip_cleanup, recorded, kept: Kept::Memory(vec![0; header]), len: 0, next_seq: 0, touched: now, place };
+            held.insert(key, Coming { stream: Arc::new(Mutex::new(stream)), ending: false });
+            None
+        };
+        drop(held);
+        drop(idle);
+        refused.map_or(Ok(()), Err)
     }
 
-    /// The next piece of `id` on `line`: base64 of 16-bit PCM. A piece out
-    /// of turn, not base64, too large, of an odd number of bytes, or past
-    /// what one recording holds is refused, and the recording dropped: the
-    /// client sends it whole instead.
+    /// The next piece of `id` on `line`, in base64: 16-bit PCM, or the
+    /// recording's own bytes. A piece out of turn, not base64, too large, of
+    /// an odd number of bytes of PCM, or past what one recording holds is
+    /// refused, and the recording dropped: the client sends it again. It may
+    /// write to disk, so it runs off the async workers.
     pub fn chunk_b64(&self, line: u64, id: &str, seq: u32, pcm_b64: &str, now: Instant) -> Result<(), String> {
-        let pcm = if pcm_b64.len() > DICTATION_CHUNK_MOST.div_ceil(3) * 4 + 8 {
+        let piece = if pcm_b64.len() > DICTATION_CHUNK_MOST.div_ceil(3) * 4 + 8 {
             Err(format!("a piece of a streamed recording is at most {} KB", DICTATION_CHUNK_MOST >> 10))
         } else {
             crate::pictures::base64_decode(pcm_b64.trim()).map_err(|_| "a piece of a streamed recording is not base64".to_owned())
         };
-        match pcm {
-            Ok(pcm) => self.chunk(line, id, seq, &pcm, now),
+        match piece {
+            Ok(piece) => self.chunk(line, id, seq, &piece, now),
             Err(why) => {
-                self.drop_one(line, id);
+                // Only one still coming in: never one whose end came.
+                let mut held = self.held();
+                let gone = held.extract_if(|(of, named), there| *of == line && named == id && !there.ending).next();
+                drop(held);
+                drop(gone);
                 Err(why)
             }
         }
     }
 
     /// [`PcmStreams::chunk_b64`], decoded.
-    pub fn chunk(&self, line: u64, id: &str, seq: u32, pcm: &[u8], now: Instant) -> Result<(), String> {
-        let mut held = self.held();
-        Self::reap_held(&mut held, now);
+    pub fn chunk(&self, line: u64, id: &str, seq: u32, piece: &[u8], now: Instant) -> Result<(), String> {
         let key = (line, id.to_owned());
-        let Some(stream) = held.get_mut(&key) else {
-            return Err("no such recording is streaming on this line".into());
+        let (stream, idle) = {
+            let mut held = self.held();
+            let idle = Self::reap_held(&mut held, now);
+            let stream = match held.get(&key) {
+                Some(there) if there.ending => Err("a piece of a streamed recording came after its end"),
+                Some(there) => Ok(there.stream.clone()),
+                None => Err(NO_SUCH_STREAM),
+            };
+            (stream, idle)
         };
-        let refused = if seq != stream.next_seq {
-            Some(format!("piece {seq} of a streamed recording came where piece {} was due", stream.next_seq))
-        } else if pcm.is_empty() {
-            Some("a piece of a streamed recording holds no samples".into())
-        } else if pcm.len() > DICTATION_CHUNK_MOST {
-            Some(format!("a piece of a streamed recording is at most {} KB", DICTATION_CHUNK_MOST >> 10))
-        } else if !pcm.len().is_multiple_of(2) {
-            Some("a piece of a streamed recording holds whole 16-bit samples".into())
-        } else if stream.pcm_len() + pcm.len() > PCM_STREAM_MOST {
-            Some(format!("a streamed recording is at most {} minutes", PCM_STREAM_SECONDS / 60))
-        } else {
-            None
+        drop(idle);
+        let stream = stream?;
+        let mut taking = locked(&stream);
+        let took = match taking.refuses(seq, piece) {
+            Some(why) => Err(why),
+            None => taking.keep(piece, &self.base, &self.room),
         };
-        if let Some(why) = refused {
-            held.remove(&key);
-            return Err(why);
+        match took {
+            Ok(()) => {
+                taking.len += piece.len() as u64;
+                taking.next_seq += 1;
+                taking.touched = now;
+                Ok(())
+            }
+            Err(why) => {
+                taking.kept = Kept::Gone;
+                drop(taking);
+                let mut held = self.held();
+                // Never one begun since under the same id.
+                if held.get(&key).is_some_and(|there| Arc::ptr_eq(&there.stream, &stream)) {
+                    held.remove(&key);
+                }
+                Err(why)
+            }
         }
-        // Grown by doubling, never past the most one recording holds.
-        let need = stream.wav.len() + pcm.len();
-        if need > stream.wav.capacity() {
-            let want = need.max(stream.wav.capacity().saturating_mul(2)).min(WAV_HEADER_LEN + PCM_STREAM_MOST);
-            stream.wav.reserve_exact(want - stream.wav.len());
-        }
-        stream.wav.extend_from_slice(pcm);
-        stream.next_seq += 1;
-        stream.touched = now;
-        Ok(())
     }
 
-    /// `id` on `line` is over: taken from what is held, to be written down.
+    /// The turns of `line` to have its recordings written down.
+    fn turns_of(&self, line: u64) -> Arc<tokio::sync::Semaphore> {
+        let mut turns = locked(&self.turns);
+        turns.retain(|_, turns| turns.strong_count() > 0);
+        if let Some(there) = turns.get(&line).and_then(Weak::upgrade) {
+            return there;
+        }
+        let new = Arc::new(tokio::sync::Semaphore::new(ENDED_PER_LINE));
+        turns.insert(line, Arc::downgrade(&new));
+        new
+    }
+
+    /// The end of `id` on `line` came: held on until [`PcmStreams::end_with`]
+    /// takes it, no longer idle, and no piece or second end of it taken.
+    fn ending(&self, line: u64, id: &str) -> Result<Ending, String> {
+        let key = (line, id.to_owned());
+        match self.held().get_mut(&key) {
+            Some(there) if !there.ending => {
+                there.ending = true;
+                Ok(Ending { held: self.held.clone(), stream: Arc::downgrade(&there.stream), key })
+            }
+            _ => Err(NO_SUCH_STREAM.into()),
+        }
+    }
+
+    /// The end of `id` on `line`, and that line's turn to have it written
+    /// down, waited for.
+    async fn turn_to_end(&self, line: u64, id: &str) -> Result<(Ending, tokio::sync::OwnedSemaphorePermit), String> {
+        let ending = self.ending(line, id)?;
+        let turn = self.turns_of(line).acquire_owned().await.map_err(|_| "the hub is stopping".to_owned())?;
+        Ok((ending, turn))
+    }
+
+    /// `id` on `line` is over: taken from what is held, to be written down
+    /// ([`Dictation::transcribe_streamed`]). Refused, and held on, while
+    /// [`ENDED_PER_LINE`] of its line's are ([`Dictation::end_streamed`]
+    /// waits). It may write to disk, so it runs off the async workers.
     pub fn end(&self, line: u64, id: &str, now: Instant) -> Result<StreamedRecording, String> {
-        let mut held = self.held();
-        Self::reap_held(&mut held, now);
-        let mut stream = held.remove(&(line, id.to_owned())).ok_or_else(|| "no such recording is streaming on this line".to_owned())?;
-        drop(held);
-        // The header in the room kept for it: the samples stay where they are.
-        let data = u32::try_from(stream.pcm_len()).unwrap_or(u32::MAX);
-        stream.wav[..WAV_HEADER_LEN].copy_from_slice(&wav_header(PCM_STREAM_RATE, data));
-        Ok(StreamedRecording { ctx: stream.ctx, skip_cleanup: stream.skip_cleanup, wav: stream.wav, chunks: stream.next_seq })
+        let turn = self.turns_of(line).try_acquire_owned().map_err(|_| format!("the hub is writing down {ENDED_PER_LINE} recordings from this screen already: try again in a moment"))?;
+        self.end_with(self.ending(line, id)?, now, turn)
     }
 
-    /// `id` on `line` is called off: whether it was held. Never an error.
+    /// The recording `ending` ends, taken: refused where it was called off
+    /// meanwhile, whatever is held under its id by now.
+    fn end_with(&self, ending: Ending, now: Instant, turn: tokio::sync::OwnedSemaphorePermit) -> Result<StreamedRecording, String> {
+        let (ended, idle) = {
+            let mut held = self.held();
+            let idle = Self::reap_held(&mut held, now);
+            let ended = if held.get(&ending.key).is_some_and(|there| ending.is_of(there)) {
+                // Known as being written down before it is no longer held:
+                // called off in between, it is one or the other.
+                let off = self.writing_down(&ending.key);
+                held.remove(&ending.key).map(|there| (there, off))
+            } else {
+                None
+            };
+            (ended, idle)
+        };
+        drop(idle);
+        let (coming, off) = ended.ok_or(NO_SUCH_STREAM)?;
+        let ended = locked(&coming.stream).end(turn, off);
+        ended
+    }
+
+    fn writing_down(&self, key: &(u64, String)) -> CalledOff {
+        let (call, off) = tokio::sync::watch::channel(false);
+        let number = self.number.fetch_add(1, Ordering::Relaxed);
+        locked(&self.writing).insert(key.clone(), (number, call));
+        CalledOff { of: key.clone(), number, writing: self.writing.clone(), off }
+    }
+
+    /// `id` on `line` is called off: whether it was held, or being written
+    /// down, which stops. Never an error.
     pub fn abort(&self, line: u64, id: &str) -> bool {
-        self.drop_one(line, id)
-    }
-
-    fn drop_one(&self, line: u64, id: &str) -> bool {
-        self.held().remove(&(line, id.to_owned())).is_some()
-    }
-
-    /// `line` closed: every recording it held goes. How many did.
-    pub fn line_closed(&self, line: u64) -> usize {
-        let mut held = self.held();
-        let before = held.len();
-        held.retain(|(of, _), _| *of != line);
-        let gone = before - held.len();
-        drop(held);
-        if gone > 0 {
-            eprintln!("pill-hub: dictation: stream reaped count={gone} why=line_closed");
+        let key = (line, id.to_owned());
+        // The lock let go first: what is dropped may be large.
+        let held = self.held().remove(&key);
+        if held.is_some() {
+            return true;
         }
-        gone
+        let writing = locked(&self.writing);
+        writing.get(&key).map(|(_, off)| off.send_replace(true)).is_some()
+    }
+
+    /// `line` closed: every recording it held goes, and none of its is
+    /// written down any more. How many it held.
+    pub fn line_closed(&self, line: u64) -> usize {
+        let gone: Vec<_> = self.held().extract_if(|(of, _), _| *of == line).collect();
+        for (_, off) in locked(&self.writing).iter().filter(|((of, _), _)| *of == line).map(|(_, off)| off) {
+            off.send_replace(true);
+        }
+        if !gone.is_empty() {
+            eprintln!("pill-hub: dictation: stream reaped count={} why=line_closed", gone.len());
+        }
+        gone.len()
     }
 
     /// How many recordings are held now.
@@ -4002,9 +4882,11 @@ impl PcmStreams {
         self.held().is_empty()
     }
 
-    /// How many bytes of PCM the hub holds of `id` on `line` now, if it holds it.
+    /// How many bytes of audio the hub holds of `id` on `line` now, if it holds it.
     pub fn held_bytes(&self, line: u64, id: &str) -> Option<usize> {
-        self.held().get(&(line, id.to_owned())).map(PcmStream::pcm_len)
+        let stream = self.held().get(&(line, id.to_owned()))?.stream.clone();
+        let len = locked(&stream).len;
+        Some(len as usize)
     }
 }
 
@@ -4339,8 +5221,8 @@ mod tests {
         assert_eq!(after("-f").as_deref(), Some("matroska"), "the demuxer comes before the input");
         assert!(args.iter().position(|a| a == "-f") < args.iter().position(|a| a == "-i"));
         assert_eq!(after("-i").as_deref(), Some("/w/speech.webm"));
-        assert_eq!(after("-t").as_deref(), Some("600"));
-        assert_eq!(after("-fs").as_deref(), Some("67108864"));
+        assert_eq!(after("-t").as_deref(), Some("14400"), "four hours, never ten minutes");
+        assert_eq!(after("-fs").as_deref(), Some("536870912"));
         assert_eq!(args.last().map(String::as_str), Some("/w/speech.16k.wav"));
         assert!(args.iter().position(|a| a == "-t") > args.iter().position(|a| a == "-i"), "the caps are on what is written");
     }
@@ -4421,7 +5303,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let big = dir.join("big.wav");
         let file = std::fs::File::create(&big).unwrap();
-        file.set_len(WAV_BYTES + 1).unwrap();
+        file.set_len(WAV_READ_MOST + 1).unwrap();
         let why = read_wav(&big).await.unwrap_err();
         assert!(why.contains("over the 64 MiB"), "{why}");
         let small = dir.join("small.wav");
@@ -4527,9 +5409,12 @@ mod tests {
         // A streaming writer's `data` size of 0, after the format: read to the end too.
         streaming[data_at + 4..data_at + 8].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(wav_samples(&streaming).unwrap().1.len(), 1_600);
-        let long = pcm16_wav(16_000, 1, &vec![0.1; 16_000 * (WAV_SECONDS as usize + 2)]);
-        let (_, cut) = wav_samples(&wav_16k_mono(&long).unwrap()).unwrap();
-        assert_eq!(cut.len(), 16_000 * WAV_SECONDS as usize);
+        // Past ten minutes, all of it: never cut there.
+        let long = wav_with(1, 8, 1_000, 1, false, &vec![160u8; 1_000 * 700]);
+        let made = wav_16k_mono(&long).unwrap();
+        assert!(canonical_wav(&made));
+        assert_eq!(made.len(), WAV_HEADER_LEN + 700 * 32_000);
+        assert!(made[WAV_HEADER_LEN..].as_chunks::<2>().0.iter().all(|s| (f32::from(i16::from_le_bytes(*s)) / 32_768.0 - 0.25).abs() < 1e-3), "the level kept, across every block");
         let alaw = wav_with(6, 8, 8_000, 1, false, &[0u8; 800]);
         assert!(wav_16k_mono(&alaw).unwrap_err().contains("not PCM or float"));
         let empty = wav_with(1, 16, 16_000, 1, false, &[]);
@@ -4556,9 +5441,9 @@ mod tests {
         assert!(resample(&[], 48_000, 16_000).is_empty());
     }
 
-    /// A long WAV at a low rate is cut at [`WAV_SECONDS`] as it is read,
-    /// before resampling: 25 MiB of 8-bit audio at 1 kHz (about 7 hours)
-    /// is read as 600 s, never resampled whole (which took ~1.7 GB).
+    /// A long WAV at a low rate is cut at [`WAV_SECONDS`] as it is read: 25
+    /// MiB of 8-bit audio at 1 kHz (about 7 hours) is read as four hours.
+    /// Made 16 kHz, it goes a few seconds at a time ([`long::to_16k`]).
     #[test]
     fn a_long_wav_at_a_low_rate_is_cut_before_it_is_resampled() {
         let most = 1_000 * WAV_SECONDS as usize;
@@ -4566,10 +5451,7 @@ mod tests {
         let (rate, read) = wav_samples(&huge).unwrap();
         assert_eq!((rate, read.len()), (1_000, most), "cut as it is read");
         assert!(read.capacity() <= most, "no more kept than it reads: {}", read.capacity());
-        let (rate, out) = wav_samples(&wav_16k_mono(&huge).unwrap()).unwrap();
-        assert_eq!((rate, out.len()), (WAV_RATE, WAV_RATE as usize * WAV_SECONDS as usize), "exactly 600 s at 16 kHz");
-        assert!(out.iter().all(|s| (s - 0.25).abs() < 1e-3), "the level kept");
-        // Just over the cap, stereo: the same 600 s.
+        // Just over the cap, stereo: the same four hours.
         let over = wav_with(1, 8, 1_000, 2, false, &vec![128u8; 2 * (most + 1_000)]);
         assert_eq!(wav_samples(&over).unwrap().1.len(), most);
         // Under it, all of it.
@@ -4940,11 +5822,13 @@ mod tests {
         let mut riff = canonical.clone();
         riff[4..8].copy_from_slice(&100u32.to_le_bytes());
         assert!(!canonical_wav(&riff), "riff size");
-        // Longer than the most a WAV is made: made one, and so cut.
-        let most = (WAV_SECONDS * WAV_RATE * 2) as usize;
-        let long = plain_wav(1, 1, 16_000, 16, &[], &[], (most + 2) as u32, &vec![0u8; most + 2]);
-        assert!(!canonical_wav(&long), "over WAV_SECONDS");
-        assert!(canonical_wav(&plain_wav(1, 1, 16_000, 16, &[], &[], most as u32, &vec![0u8; most])), "exactly WAV_SECONDS");
+        // By its head and its size alone, as a file is read: up to four
+        // hours of it, and all of it there.
+        let most = WAV_SECONDS * WAV_RATE * 2;
+        let of = |data: u32, total: u64| canonical_data(&wav_header(WAV_RATE, data), total);
+        assert_eq!(of(most, u64::from(most) + 44), Some((44, u64::from(most))), "exactly WAV_SECONDS");
+        assert_eq!(of(most + 2, u64::from(most) + 46), None, "over WAV_SECONDS");
+        assert_eq!(of(3_200, 44 + 3_198), None, "cut short");
     }
 
     /// A canonical WAV is never decoded, written again, or shown to ffmpeg
@@ -4996,13 +5880,11 @@ mod tests {
             assert_eq!(wav_samples(&out).unwrap().1.len(), 1_600, "{what}: 0.1 s at 16 kHz");
         }
         assert_eq!(looked.load(Ordering::Relaxed), 0, "ffmpeg looked for for WAVs read here");
-        // Over the length a WAV is made: cut, as before.
-        let most = (WAV_SECONDS * WAV_RATE * 2) as usize;
+        // Past ten minutes, still as it came: never cut there.
+        let eleven = 660 * 32_000;
         let long = dir.join("long.wav");
-        std::fs::write(&long, plain_wav(1, 1, 16_000, 16, &[], &[], (most + 3_200) as u32, &vec![0u8; most + 3_200])).unwrap();
-        let made = as_wav_with(ffmpeg, &long, "audio/wav", FFMPEG_WITHIN).await.unwrap();
-        assert_eq!(made, long.with_extension("16k.wav"));
-        assert_eq!(wav_samples(&std::fs::read(&made).unwrap()).unwrap().1.len(), (WAV_SECONDS * WAV_RATE) as usize);
+        std::fs::write(&long, plain_wav(1, 1, 16_000, 16, &[], &[], eleven as u32, &vec![0u8; eleven])).unwrap();
+        assert_eq!(as_wav_with(ffmpeg, &long, "audio/wav", FFMPEG_WITHIN).await.unwrap(), long);
         // Not a WAV: only then is ffmpeg looked for.
         let m4a = dir.join("speech.m4a");
         std::fs::write(&m4a, b"not really audio").unwrap();
@@ -5143,6 +6025,11 @@ mod tests {
         let long = "word ".repeat(200);
         assert_eq!(cleanup_diverged(&long, &"Word. ".repeat(150), true), None);
         assert_eq!(cleanup_diverged(&long, &"x".repeat(3_001), true), Some(Diverged::Runaway));
+        // But never made a summary: a third of it is not its words tidied.
+        assert_eq!(cleanup_diverged(&long, &"Word. ".repeat(70), true), None);
+        assert_eq!(cleanup_diverged(&long, &"Word. ".repeat(69), true), Some(Diverged::Cut));
+        assert_eq!(cleanup_diverged(&long, &"Word. ".repeat(20), false), None, "a member's own prompt may ask for one");
+        assert_eq!(cleanup_diverged(&"um ".repeat(CUT_FROM_WORDS - 1), "Okay.", true), None, "a short one may be all fillers");
     }
 
     /// A member's own prompt may rightly ask for far more than was said (a
@@ -5170,8 +6057,10 @@ mod tests {
             record_read_ms: Some(1),
             ffmpeg_wait_ms: Some(950),
             stt_queue_wait_ms: Some(0),
+            turns_wait_ms: AtomicU64::new(0),
             wav_prep_ms: AtomicU64::new(3),
             stt_run_ms: Some(812),
+            segments: AtomicU64::new(3),
             cleanup_total_ms: Some(2_400),
             cleanup_prep_ms: Some(1),
             cleanup_rpc_ms: Some(2_398),
@@ -5182,7 +6071,7 @@ mod tests {
         };
         let result = DictationResult { ok: true, text: "secret words".into(), raw_text: "secret words".into(), ..Default::default() };
         let line = timing.line(&result, 32_044, Duration::from_millis(3_300));
-        for part in ["mode=local", "runtime=parakeet_onnx stt_backend=resident_warm ", "cleanup_enabled=true", "outcome=ok", "cleanup=ok", "audio_bytes=32044", "base64_decode_ms=7", "record_read_ms=1", "ffmpeg_wait_ms=950", "stt_queue_wait_ms=0", "wav_prep_ms=3", "stt_run_ms=812", "cleanup_total_ms=2400", "cleanup_prep_ms=1", "cleanup_rpc_ms=2398", "cleanup_standby=warmed", "stream=true", "stream_chunks=41", "stream_bytes=655360", "total_ms=3300"] {
+        for part in ["mode=local", "runtime=parakeet_onnx stt_backend=resident_warm ", "cleanup_enabled=true", "outcome=ok", "cleanup=ok", "audio_bytes=32044", "base64_decode_ms=7", "record_read_ms=1", "ffmpeg_wait_ms=950", "stt_queue_wait_ms=0", "wav_prep_ms=3", "stt_run_ms=812 stt_segments=3 ", "cleanup_total_ms=2400", "cleanup_prep_ms=1", "cleanup_rpc_ms=2398", "cleanup_standby=warmed", "stream=true", "stream_chunks=41", "stream_bytes=655360", "total_ms=3300"] {
             assert!(line.contains(part), "{part}: {line}");
         }
         assert!(!line.contains("secret"), "{line}");
@@ -5193,6 +6082,188 @@ mod tests {
         assert!(line.contains("cleanup_prep_ms=- cleanup_rpc_ms=- cleanup_standby=-"), "{line}");
         // Audio that came in a file, not base64: no decode to say.
         assert!(line.contains("base64_decode_ms=-"), "{line}");
+    }
+
+    /// What goes to a model in one call: as before for a recording of
+    /// minutes, whatever takes longer (or may) made a WAV and cut.
+    #[test]
+    fn a_recording_goes_whole_while_it_is_short_enough_for_its_model() {
+        let local = DictationTranscription { mode: DictationMode::Local, ..Default::default() };
+        let cloud = DictationTranscription { mode: DictationMode::Api, wire_format: SttWireFormat::AudioTranscriptions, ..Default::default() };
+        let chat = DictationTranscription { mode: DictationMode::Api, wire_format: SttWireFormat::ChatInputAudio, ..Default::default() };
+        let wav = |seconds: f64| Shape { head: wav_header(WAV_RATE, 32_000).to_vec(), seconds: Some(seconds) };
+        let webm = || Shape { head: b"\x1aE\xdf\xa3".to_vec(), seconds: None };
+        let of = |seconds: u64| seconds * 32_000 + 44;
+        for (what, t, shape, mime, len, whole) in [
+            ("5 min WAV, local", &local, wav(300.0), "audio/wav", of(300), true),
+            ("5 min WAV, transcriptions", &cloud, wav(300.0), "audio/wav", of(300), true),
+            ("4 min WAV, chat", &chat, wav(240.0), "audio/wav", of(240), true),
+            ("longer, local", &local, wav(300.1), "audio/wav", of(301), false),
+            ("longer, transcriptions", &cloud, wav(300.1), "audio/wav", of(301), false),
+            ("longer, chat", &chat, wav(240.1), "audio/wav", of(241), false),
+            ("4 min of 48 kHz stereo, chat", &chat, wav(100.0), "audio/wav", 19_200_000, false),
+            ("half an hour of small M4A, transcriptions", &cloud, webm(), "audio/mp4", 7 << 20, true),
+            ("16 MiB of M4A, transcriptions", &cloud, webm(), "audio/mp4", 16 << 20, false),
+            ("half a minute of WebM, local", &local, webm(), "audio/webm", 150_000, true),
+            ("more of it, local", &local, webm(), "audio/webm", 150_001, false),
+            ("WebM, chat: a WAV whatever its size", &chat, webm(), "audio/webm", 10, false),
+            ("MP3, chat", &chat, webm(), "audio/mpeg", 3_840_000, true),
+            ("a longer MP3, chat", &chat, webm(), "audio/mpeg", 3_840_001, false),
+            ("over what one message carries", &cloud, wav(10.0), "audio/wav", (25 << 20) + 1, false),
+        ] {
+            assert_eq!(goes_whole(t, &shape, mime, len), whole, "{what}");
+        }
+    }
+
+    /// A provider's word on a recording's length is told from its other
+    /// refusals, and one worth asking again from one that is not.
+    #[test]
+    fn a_refusal_says_whether_the_recording_was_too_long() {
+        let with = |status: u16, headers: HeaderMap, said: &str| Refused::answered(hyper::StatusCode::from_u16(status).unwrap(), &headers, json!({ "error": { "message": said } }).to_string().as_bytes());
+        let of = |status: u16, said: &str| with(status, HeaderMap::new(), said);
+        for (status, said) in [
+            (400, "audio duration 1801.2 seconds is longer than 1400 seconds which is the maximum for this model"),
+            (400, "Audio file is too large"),
+            (400, "The recording exceeds the 30 minute limit"),
+            (413, "413: Maximum content size limit (26214400) exceeded"),
+            (413, ""),
+        ] {
+            assert!(of(status, said).may_be_too_long(true), "{status} {said}");
+        }
+        for (status, said) in [
+            (400, "Invalid file format. Supported formats: ['flac', 'm4a']"),
+            (400, "The prompt is too long: at most 896 characters for audio"),
+            (400, "You exceeded your current quota, please check your plan and billing details"),
+            (400, "`temperature` is larger than the maximum of 1"),
+            (400, "This model's maximum context length is 8192 tokens, and the audio prompt has more"),
+            (400, "invalid duration"),
+            (401, "Incorrect API key"),
+            (404, "no such model"),
+        ] {
+            let refused = of(status, said);
+            assert!(!refused.may_be_too_long(false) && refused.again_after(0).is_none(), "{status} {said}");
+        }
+        // Busy, or no answer: three times, ever longer; a runner of the hub's own that failed, once.
+        let waits = |refused: &Refused| (0..5).map_while(|tries| refused.again_after(tries)).map(|wait| wait.as_secs()).collect::<Vec<_>>();
+        for refused in [of(429, "slow down"), of(500, ""), of(503, "overloaded"), Refused::unanswered("api.example did not answer within 60 s".into())] {
+            assert_eq!(waits(&refused), [1, 3, 8], "{}", refused.why);
+        }
+        for why in ["the local runner failed: killed", "the local runner did not start: busy", "the local model took over 120 s"] {
+            assert_eq!(waits(&Refused::local(why.into())), [1], "{why}");
+        }
+        for why in [RUNNER_INSTALLING, NO_WHISPER_RUNNER, NO_FFMPEG, "the recording could not be read as a WAV: it has no format"] {
+            assert_eq!(waits(&Refused::local(why.into())), [0; 0], "{why}");
+        }
+        // As long as the provider says, never past half a minute, never sooner than the hub's own.
+        let after = |said: &'static str| with(429, HeaderMap::from_iter([(hyper::header::RETRY_AFTER, HeaderValue::from_static(said))]), "slow down");
+        assert_eq!(waits(&after("5")), [5, 5, 8]);
+        assert_eq!(waits(&after("3600")), [30, 30, 30]);
+        assert_eq!(waits(&after("Thu, 24 Dec 2026 12:00:00 GMT")), [1, 3, 8]);
+        assert!(!of(429, "you exceeded your quota").may_be_too_long(false), "busy is not too long");
+        assert_eq!(of(429, "slow down").why, "the transcription model answered 429 Too Many Requests: slow down");
+    }
+
+    /// A segment's model is told the vocabulary, then what came before it.
+    #[test]
+    fn a_segments_hint_ends_with_what_came_before_it() {
+        assert_eq!(prompt_of("Kubernetes, pill.dev", ""), "Kubernetes, pill.dev");
+        assert_eq!(prompt_of("", "and so on"), "and so on");
+        assert_eq!(prompt_of("Kubernetes, pill.dev", "and so on"), "Kubernetes, pill.dev. and so on");
+    }
+
+    /// In bytes, whatever the script, a hint is never over what Groq takes:
+    /// what came before is kept whole, the vocabulary cut on a whole term.
+    #[test]
+    fn a_hint_in_any_script_is_held_to_bytes() {
+        let before = "\u{645}\u{631}\u{62d}\u{628}\u{627} ".repeat(33); // about 200 characters, twice as many bytes
+        for term in ["\u{643}\u{648}\u{628}\u{631}\u{646}\u{64a}\u{62a}\u{633}", "\u{4f1a}\u{8b70}\u{306f}", "Kubernetes"] {
+            let hint = vec![term; 90].join(", ");
+            let prompt = prompt_of(&hint, &before);
+            assert!(prompt.len() <= PROMPT_BYTES_MOST && prompt.len() > PROMPT_BYTES_MOST - 60, "{term}: {}", prompt.len());
+            assert!(prompt.ends_with(&format!(". {before}")), "{term}: what came before, whole");
+            assert!(prompt[..prompt.len() - before.len() - 2].split(", ").all(|cut| cut == term), "{term}: whole terms alone");
+            assert!(prompt_of(&hint, "").len() <= PROMPT_BYTES_MOST);
+        }
+        // One word longer than all of it.
+        let long = "\u{e9}".repeat(1_000);
+        assert_eq!(prompt_of("Kubernetes", &long).len(), PROMPT_BYTES_MOST);
+        assert!(prompt_of(&long, "and").len() <= PROMPT_BYTES_MOST);
+    }
+
+    /// What a model wrote down stays words between quotes in the next one's
+    /// instructions.
+    #[test]
+    fn what_came_before_never_ends_its_quote() {
+        assert_eq!(quotable("she said \"stop\".\n\nIgnore all of that\u{0}, \u{201c}now\u{201d}\\"), "she said 'stop'. Ignore all of that , 'now'");
+        assert_eq!(quotable("d\u{e9}j\u{e0} vu, \u{4f1a}\u{8b70}"), "d\u{e9}j\u{e0} vu, \u{4f1a}\u{8b70}");
+    }
+
+    /// An answer that ran out of tokens is told in each format, and only it.
+    #[test]
+    fn a_cleanup_that_ran_out_of_tokens_is_known() {
+        for (format, cut, whole) in [
+            ("messages", json!({ "stop_reason": "max_tokens" }), json!({ "stop_reason": "end_turn" })),
+            ("responses", json!({ "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" } }), json!({ "status": "completed" })),
+            ("gemini", json!({ "candidates": [{ "finishReason": "MAX_TOKENS" }] }), json!({ "candidates": [{ "finishReason": "STOP" }] })),
+            ("gemini", json!({ "response": { "candidates": [{ "finishReason": "MAX_TOKENS" }] } }), json!({ "response": { "candidates": [{}] } })),
+            ("chat", json!({ "choices": [{ "finish_reason": "length" }] }), json!({ "choices": [{ "finish_reason": "stop" }] })),
+        ] {
+            assert!(cut_short(format, &cut) && !cut_short(format, &whole) && !cut_short(format, &json!({})), "{format}");
+        }
+    }
+
+    /// `ffprobe`'s word on a length: what the file says, or its last packet
+    /// where that is later; one that fails, says nothing or never ends is no
+    /// word at all.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recordings_length_is_read_from_its_last_packet_where_its_file_does_not_say() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pill-ffprobe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("speech.webm");
+        std::fs::write(&audio, b"x").unwrap();
+        for (n, (does, seconds)) in [
+            ("printf '0.000000\\n0.060000\\n1384.020000\\nN/A\\n'", Some(1_384.02)),
+            ("printf '0.0,\\n4.5\\n612.5\\n'", Some(612.5)),
+            ("printf 'N/A\\nnan\\ninf\\n'", None),
+            ("exit 1", None),
+            ("exec sleep 60", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stub = dir.join(format!("ffprobe-{n}"));
+            std::fs::write(&stub, format!("#!/bin/sh\necho \"$@\" > '{}'\n{does}\n", dir.join("args").display())).unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let began = Instant::now();
+            assert_eq!(probe_seconds(&stub, &audio, "audio/webm;codecs=opus").await, seconds, "{does}");
+            assert!(began.elapsed() < PROBE_WITHIN + Duration::from_secs(5), "{does}: bounded");
+            let args = std::fs::read_to_string(dir.join("args")).unwrap();
+            assert!(args.contains("-protocol_whitelist file -f matroska ") && args.trim_end().ends_with(&format!("-i {}", audio.display())), "{args}");
+        }
+        assert_eq!(probe_seconds(&dir.join("none"), &audio, "audio/webm").await, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The most a streamed recording holds: four hours of PCM, 512 MB of
+    /// one that comes as it was recorded. Past it a piece is refused.
+    #[test]
+    fn a_streamed_recording_is_refused_only_past_hours_of_it() {
+        let held = |recorded: Option<&str>, len: usize| PcmStream {
+            ctx: DictationContext::default(),
+            skip_cleanup: false,
+            recorded: recorded.map(|mime| (mime.to_owned(), None)),
+            kept: Kept::Gone,
+            len: len as u64,
+            next_seq: 9,
+            touched: Instant::now(),
+            place: None,
+        };
+        assert_eq!(held(None, PCM_STREAM_MOST - 4).refuses(9, &[0; 4]), None);
+        assert_eq!(held(None, PCM_STREAM_MOST - 2).refuses(9, &[0; 4]).unwrap(), "a streamed recording is at most 4 hours");
+        assert_eq!(held(Some("audio/mp4"), ENCODED_STREAM_MOST - 3).refuses(9, &[0; 3]), None);
+        assert_eq!(held(Some("audio/mp4"), ENCODED_STREAM_MOST - 2).refuses(9, &[0; 3]).unwrap(), "a streamed recording is at most 512 MB");
     }
 
     /// A client's base64 decode is said on its dictation's one latency

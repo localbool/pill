@@ -598,6 +598,7 @@ function streamHub({ end = { ok: true, text: "streamed" }, whole = [] } = {}) {
   return {
     log,
     hub: {
+      takesPieces: async () => false,
       begin: async () => {},
       chunk: async () => {},
       end: async () => (log.ends++, typeof end === "function" ? end() : end),

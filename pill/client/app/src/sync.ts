@@ -120,6 +120,14 @@ export function lineTakesBytes(): boolean {
 }
 
 /**
+ * Whether the hub takes a recording of any length in pieces, as PCM or as the browser recorded it (its welcome said
+ * `dictation_chunked_audio`). Known since the line opened: a mic pressed never waits to ask.
+ */
+export function hubTakesRecordings(): boolean {
+  return untrack(status)?.features?.includes("dictation_chunked_audio") === true;
+}
+
+/**
  * Whether the hub takes the code an integration's sign-in page shows and offers the ways in that need one: its welcome
  * said both `integration_owner_step_input` (it knows the command) and `feat:integration_code_sign_in` (it offers the
  * part; `features.ts`, which reads this file, so the word is written out here). False before the first welcome, on an

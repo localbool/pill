@@ -118,7 +118,18 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `remote_commands_threads`: see [`REMOTE_COMMANDS_THREADS_FEATURE`].
 ///
 /// `integration_pr_card`: see [`INTEGRATION_PR_CARD_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE];
+///
+/// `dictation_chunked_audio`: see [`DICTATION_CHUNKED_AUDIO_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE];
+
+/// The feature that says a hub takes a recording of any length in pieces:
+/// [`Wanted::DictationBegin`] as PCM (what
+/// [`crate::dictation::DictationStatus::streaming_pcm`] says too) or, with
+/// its `mime_type`, as the client recorded it, up to hours of it. Said in
+/// the welcome, so a client knows it before the first press of a mic. A hub
+/// that did not say so reads no `mime_type` (it would take the pieces for
+/// PCM) and drops a stream past ten minutes.
+pub const DICTATION_CHUNKED_AUDIO_FEATURE: &str = "dictation_chunked_audio";
 
 /// The feature that says a client holds a bounded working set
 /// ([`CLIENT_FEATURES`]).
@@ -848,8 +859,15 @@ pub enum Wanted {
     /// `skip_cleanup` as for [`Wanted::DictationTranscribe`]. Offered by a
     /// hub whose [`crate::dictation::DictationStatus::streaming_pcm`] says
     /// so. Answered by an empty [`FeedFrame::Got`].
+    ///
+    /// With `mime_type` (one of [`crate::dictation::AUDIO_TYPES`]) the pieces
+    /// are the recording's own bytes as the client recorded it (WebM, M4A),
+    /// of any length each, `rate` is not read, and `filename` names it as
+    /// for [`Wanted::DictationTranscribe`]: only for a hub that said
+    /// [`DICTATION_CHUNKED_AUDIO_FEATURE`].
     DictationBegin {
         id: String,
+        #[serde(default)]
         rate: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
@@ -857,9 +875,14 @@ pub enum Wanted {
         thread: Option<ThreadId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         skip_cleanup: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mime_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
     },
     /// The next piece of a streamed recording: `seq` counts from 0 with no
-    /// gap, and `pcm_b64` is base64 of an even number of bytes, at most
+    /// gap, and `pcm_b64` is base64 of an even number of bytes (any number,
+    /// where the recording comes as it was recorded), at most
     /// [`crate::dictation::DICTATION_CHUNK_MOST`] decoded. A piece out of
     /// turn, too large, or past what one recording holds is refused, and
     /// the recording is dropped. Answered by an empty [`FeedFrame::Got`].
@@ -868,8 +891,9 @@ pub enum Wanted {
         seq: u32,
         pcm_b64: String,
     },
-    /// A streamed recording is over: written down as a 16 kHz WAV, with no
-    /// converter on the hub's machine. Answered by
+    /// A streamed recording is over: PCM is written down as a 16 kHz WAV,
+    /// with no converter on the hub's machine, and one that came as it was
+    /// recorded as if it had been sent whole. Answered by
     /// [`FeedFrame::DictationResult`], as [`Wanted::DictationTranscribe`].
     DictationEnd {
         id: String,
@@ -2370,6 +2394,26 @@ mod tests {
         ThreadId::from_ulid(ulid::Ulid::from_parts(1, 2))
     }
 
+    /// A recording begun as PCM is written as it was before recordings came
+    /// in their own format, so older hubs and clients read each other; one
+    /// begun with its type says it and its name, and needs no rate.
+    #[test]
+    fn a_streamed_recording_begins_as_pcm_as_before_or_says_its_type() {
+        assert!(CLIENT_FEATURES.contains(&DICTATION_CHUNKED_AUDIO_FEATURE));
+        assert_eq!(DICTATION_CHUNKED_AUDIO_FEATURE, "dictation_chunked_audio");
+        let pcm = serde_json::json!({"t": "get", "req": 1, "what": "dictation_begin", "id": "a", "rate": 16_000});
+        let read: ClientFrame = serde_json::from_value(pcm.clone()).unwrap();
+        let ClientFrame::Get(GetRequest { what: Wanted::DictationBegin { mime_type, filename, rate, .. }, .. }) = &read else { panic!("{read:?}") };
+        assert_eq!((mime_type, filename, *rate), (&None, &None, 16_000));
+        assert_eq!(serde_json::to_value(&read).unwrap(), pcm, "nothing added for PCM");
+        let recorded = serde_json::json!({"t": "get", "req": 2, "what": "dictation_begin", "id": "b", "mime_type": "audio/mp4", "filename": "speech.mp4"});
+        let read: ClientFrame = serde_json::from_value(recorded).unwrap();
+        let ClientFrame::Get(GetRequest { what: Wanted::DictationBegin { mime_type, filename, rate, .. }, .. }) = &read else { panic!("{read:?}") };
+        assert_eq!((mime_type.as_deref(), filename.as_deref(), *rate), (Some("audio/mp4"), Some("speech.mp4"), 0));
+        let back: ClientFrame = serde_json::from_value(serde_json::to_value(&read).unwrap()).unwrap();
+        assert_eq!(back, read);
+    }
+
     #[test]
     fn a_dictation_says_where_it_is_spoken_from_or_not_at_all() {
         let older = serde_json::json!({"t": "get", "req": 1, "what": "dictation_transcribe", "audio_base64": "AA==", "mime_type": "audio/webm"});
@@ -3148,6 +3192,8 @@ mod tests {
             ("client-get-dictation_warm", json!({"t": "get", "req": 25, "what": "dictation_warm", "project": PRJ, "thread": THR})),
             ("client-get-dictation_begin", json!({"t": "get", "req": 26, "what": "dictation_begin", "id": "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44", "rate": 16000,
                 "project": PRJ, "thread": THR, "skip_cleanup": false})),
+            ("client-get-dictation_begin-recorded", json!({"t": "get", "req": 30, "what": "dictation_begin", "id": "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44", "rate": 16000,
+                "project": PRJ, "thread": THR, "mime_type": "audio/mp4", "filename": "speech.mp4"})),
             ("client-get-dictation_chunk", json!({"t": "get", "req": 27, "what": "dictation_chunk", "id": "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44", "seq": 0, "pcm_b64": "AAABAP//"})),
             ("client-get-dictation_end", json!({"t": "get", "req": 28, "what": "dictation_end", "id": "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44"})),
             ("client-get-dictation_abort", json!({"t": "get", "req": 29, "what": "dictation_abort", "id": "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44"})),

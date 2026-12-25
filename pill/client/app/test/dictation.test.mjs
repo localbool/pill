@@ -19,9 +19,9 @@ import { openApp } from "./browser.mjs";
 
 const { parseVocabCsv, vocabCsv, searchVocab, termable, csvRows } = await load("dictation/vocab");
 const { toUpload, encodeWav, resample, mono, isWavType, wantsWav, ffmpegNote, wavOfPcm, RATE } = await load("dictation/wav");
-const { Downsampler, PcmUpload, leBytes, toInt16, downmix, hubTakesStreams, mayStream, streamId, PIECE_BYTES, PIECE_MOST, PCM_MOST, PCM_RATE } = await load("dictation/pcm");
+const { Downsampler, PcmUpload, leBytes, toInt16, downmix, hubTakesStreams, mayStream, sendInPieces, streamId, PIECE_BYTES, PIECE_MOST, PCM_MOST, PCM_RATE, RETRY_MOST } = await load("dictation/pcm");
 const { startCapture, WORKLET, ADD_MODULE_WAIT_MS } = await load("dictation/capture");
-const { createSession, plainError } = await load("dictation/session");
+const { createSession, plainError, stoppedAt, RECORD_MOST_MS } = await load("dictation/session");
 const { modelView, runnerWhy } = await load("dictation/models");
 const { spokenFromOf, validThread, validProject, playAloudPlan } = await load("dictation/context");
 
@@ -505,6 +505,9 @@ test("what the hub says is never shown as it says it", async () => {
   assert.equal(plainError("a CSV is at most 1 MB"), "The file is too large");
   assert.equal(plainError("a recording is at most 25 MB"), "That recording is too long");
   assert.equal(plainError({}), "");
+  // No hub there is never a recording at fault.
+  for (const why of ["offline", "the line dropped", "not connected to the hub"]) assert.equal(plainError(new Error(why)), "Not connected to the hub. Try again.");
+  assert.equal(plainError("the hub has no room for this recording just now: try again in a moment"), "The hub is busy. Try again.");
 });
 
 test("the box beside a selection is wholly on the screen, at 390 and wide", () => {
@@ -524,15 +527,24 @@ const tonePcm = (seconds) => leBytes(toInt16(tone(RATE, seconds)));
 
 /**
  * A hub for a streamed recording: each call logged; `fail` says which calls fail (`begin`, `chunk:<seq>`, `end`),
- * `hold` holds every piece's answer until it is let go, so what is in flight can be counted.
+ * `hold` holds every piece's answer until it is let go, so what is in flight can be counted. `pieces`: whether the hub
+ * still takes pieces when a recording goes again (an older one it moved to meanwhile does not); `fail` is of the first
+ * recording alone, or of every one with `always`.
  */
-function streamHub({ fail = [], hold = false } = {}) {
+function streamHub({ fail = [], hold = false, pieces = true, always = false } = {}) {
   const log = { calls: [], pieces: [], inflight: 0, most: 0, aborts: 0, wholes: [], held: [] };
   const no = (what) => Promise.reject(new Error(`${what} refused`));
+  let nth = 0;
+  const fails = (what) => (always || nth === 1) && fail.includes(what);
   const hub = {
+    takesPieces: async () => pieces,
     begin: async (id) => {
+      nth++;
       log.calls.push(`begin:${id}`);
-      return fail.includes("begin") ? no("begin") : undefined;
+      // A recording of its own: what came of one before it is forgotten.
+      log.earlier = [...(log.earlier ?? []), ...log.pieces];
+      log.pieces = [];
+      return fails("begin") ? no("begin") : undefined;
     },
     chunk: (id, seq, b64) => {
       log.calls.push(`chunk:${seq}`);
@@ -541,14 +553,14 @@ function streamHub({ fail = [], hold = false } = {}) {
       log.most = Math.max(log.most, log.inflight);
       const answer = () => {
         log.inflight--;
-        return fail.includes(`chunk:${seq}`) ? no(`chunk ${seq}`) : undefined;
+        return fails(`chunk:${seq}`) ? no(`chunk ${seq}`) : undefined;
       };
       if (!hold) return Promise.resolve().then(answer);
       return new Promise((ok, bad) => log.held.push(() => Promise.resolve().then(answer).then(ok, bad)));
     },
     end: async () => {
       log.calls.push("end");
-      if (fail.includes("end")) return no("end");
+      if (fails("end")) return no("end");
       const total = log.pieces.reduce((a, p) => a + p.bytes.length, 0);
       return { ok: true, text: `streamed ${total}` };
     },
@@ -563,6 +575,13 @@ function streamHub({ fail = [], hold = false } = {}) {
     },
   };
   return { hub, log };
+}
+/** No try to stream again while the member speaks: what `finish` does then. */
+const never = () => () => {};
+/** Waits held until `next` is called: what `after` is given, and how long each was to be. */
+function waits() {
+  const w = { ms: [], due: [], after: (ms, fn) => (w.ms.push(ms), w.due.push(fn), () => void w.due.splice(w.due.indexOf(fn), 1)), next: () => w.due.shift()?.() };
+  return w;
 }
 const joined = (pieces) => Buffer.concat(pieces.map((p) => p.bytes));
 /** Feeds `pcm` as the worklet does: a tenth of a second at a time. */
@@ -626,33 +645,372 @@ test("a recording streamed as it is heard: 25 seconds in turn, one piece in flig
   assert.ok(Math.abs(rms(wav.samples) - 0.354) < 0.03);
 });
 
-test("a piece refused mid-recording stops the streaming, and every sample goes whole when the member stops", async () => {
+test("a piece refused mid-recording stops the streaming, and every sample goes again in pieces when the member stops", async () => {
+  // 25 seconds: past the 18 one message carries through a pill.link relay.
   const { hub, log } = streamHub({ fail: ["chunk:3"] });
-  const upload = new PcmUpload(hub, "rec-2");
-  const pcm = tonePcm(4);
+  const upload = new PcmUpload(hub, "rec-2", { after: never });
+  const pcm = tonePcm(25);
   await speak(upload, pcm);
   assert.equal(upload.streaming, false);
   assert.equal(log.aborts, 1, "the hub is told to forget it, once");
+  assert.equal(log.pieces.at(-1).seq, 3, "nothing more streamed after the refusal");
+  const heard = await upload.finish();
+  assert.equal(upload.went, "again");
+  assert.equal(heard.text, `streamed ${pcm.length}`);
+  assert.deepEqual(joined(log.pieces), Buffer.from(pcm), "every sample kept, the ones heard after the refusal too");
+  assert.deepEqual(log.pieces.map((p) => p.seq), [0, 1, 2, 3], "from its start, in the largest pieces a relay takes well");
+  assert.ok(log.pieces.every((p) => p.bytes.length <= PIECE_MOST));
+  assert.deepEqual(log.calls.filter((c) => !c.startsWith("chunk")), ["begin:rec-2", "abort", "begin:rec-2-1", "end"], "a recording of its own, never one message");
+  assert.equal(upload.kept, 0);
+});
+
+test("a hub that will not begin, or never answers the end, still gets the whole recording, in pieces", async () => {
+  for (const fail of [["begin"], ["end"]]) {
+    const { hub, log } = streamHub({ fail });
+    const upload = new PcmUpload(hub, "rec-3", { after: never });
+    const pcm = tonePcm(20);
+    await speak(upload, pcm);
+    if (fail[0] === "begin") assert.equal(log.pieces.length, 0, "nothing streamed to a hub that would not begin");
+    const heard = await upload.finish();
+    assert.equal(upload.went, "again", fail[0]);
+    assert.equal(heard.text, `streamed ${pcm.length}`, fail[0]);
+    assert.deepEqual(joined(log.pieces), Buffer.from(pcm), fail[0]);
+    assert.equal(log.wholes.length, 0, fail[0]);
+  }
+});
+
+test("only a hub that takes no pieces is sent the recording in one message", async () => {
+  const { hub, log } = streamHub({ fail: ["chunk:1"], pieces: false });
+  const upload = new PcmUpload(hub, "rec-old", { after: never });
+  const pcm = tonePcm(4);
+  await speak(upload, pcm);
   const heard = await upload.finish();
   assert.equal(upload.went, "whole");
   assert.equal(heard.text, `whole ${pcm.length}`);
-  assert.deepEqual(Buffer.from(log.wholes[0]), Buffer.from(pcm), "every sample kept, the ones heard after the refusal too");
-  assert.ok(!log.calls.includes("end"));
-  assert.equal(log.pieces.at(-1).seq, 3, "nothing more streamed after the refusal");
+  assert.deepEqual(Buffer.from(log.wholes[0]), Buffer.from(pcm));
 });
 
-test("a hub that will not begin, or never answers the end, still gets the whole recording", async () => {
-  for (const fail of [["begin"], ["end"]]) {
-    const { hub, log } = streamHub({ fail });
-    const upload = new PcmUpload(hub, "rec-3");
-    const pcm = tonePcm(2);
-    await speak(upload, pcm);
-    const heard = await upload.finish();
-    assert.equal(upload.went, "whole", fail[0]);
-    assert.equal(heard.text, `whole ${pcm.length}`, fail[0]);
-    assert.deepEqual(Buffer.from(log.wholes[0]), Buffer.from(pcm), fail[0]);
-    if (fail[0] === "begin") assert.equal(log.pieces.length, 0, "nothing streamed to a hub that would not begin");
+/** A second of PCM no other second is: said over, its samples say where they are from. */
+const second = (n) => leBytes(Int16Array.from({ length: PCM_RATE }, (_, i) => ((n * 7 + i) % 20_000) - 10_000));
+
+test("a recording past ten minutes is streamed whole, and one that fails goes again whole, by itself or by Retry", async () => {
+  assert.equal(PCM_MOST, 4 * 3_600 * RATE * 2, "as long as the hub takes");
+  const spoken = Buffer.concat(Array.from({ length: 660 }, (_, n) => second(n)));
+  const say = async (upload) => {
+    for (let n = 0; n < 660; n++) {
+      upload.push(second(n));
+      if (n % 8 === 0) await tick();
+    }
+  };
+  const { hub, log } = streamHub();
+  const upload = new PcmUpload(hub, "rec-11min");
+  await say(upload);
+  assert.equal((await upload.finish()).text, `streamed ${spoken.length}`);
+  assert.ok(joined(log.pieces).equals(spoken), "nothing dropped at ten minutes");
+  // The line drops part-way, and again as it goes again: kept, and Retry sends all of it.
+  const twice = streamHub({ fail: ["chunk:5"], always: true });
+  const up = new PcmUpload(twice.hub, "rec-11min-b", { after: never });
+  await say(up);
+  await assert.rejects(up.finish(), /chunk 5 refused/);
+  assert.equal(up.retained, true);
+  assert.equal(twice.log.aborts, 2, "each one it began is called off");
+  twice.hub.chunk = hub.chunk;
+  twice.hub.end = hub.end;
+  log.pieces = [];
+  assert.equal((await up.retryWhole()).text, `streamed ${spoken.length}`);
+  assert.ok(joined(log.pieces).equals(spoken), "every word, from its start");
+  assert.ok(log.pieces.every((p) => p.bytes.length <= PIECE_MOST), "never more than a relay takes well at once");
+  assert.equal(twice.log.wholes.length, 0);
+});
+
+test("past half an hour only what the hub has is let go, and such a recording is never sent again in part", async () => {
+  assert.equal(RETRY_MOST, 1_800 * RATE * 2);
+  const block = PIECE_MOST;
+  // The bounds in small: four blocks kept.
+  const { hub, log } = streamHub();
+  const upload = new PcmUpload(hub, "rec-long", { retryMost: 4 * block });
+  const spoken = [];
+  for (let n = 0; n < 100; n++) {
+    spoken.push(second(n));
+    upload.push(second(n));
+    await tick();
+    assert.ok(upload.kept <= 5 * block + PCM_RATE * 2, `bounded: ${upload.kept}`);
   }
+  assert.equal(upload.retained, false, "its start is let go");
+  assert.equal((await upload.finish()).text, `streamed ${100 * PCM_RATE * 2}`);
+  assert.ok(joined(log.pieces).equals(Buffer.concat(spoken)), "the hub has every sample");
+  // A hub that takes nothing: nothing is let go, however long it gets.
+  const stuck = streamHub({ hold: true });
+  const all = new PcmUpload(stuck.hub, "rec-stuck", { retryMost: 4 * block });
+  for (let n = 0; n < 100; n++) all.push(second(n));
+  await tick();
+  assert.equal(all.kept, 100 * PCM_RATE * 2, "only what the hub took may go");
+  assert.equal(all.retained, true);
+  all.cancel();
+  // Refused, or its line dropped, with its start let go: said as failed, never half of it written down as if it were all.
+  for (const fail of [["end"], ["chunk:60"]]) {
+    const lost = streamHub({ fail });
+    const up = new PcmUpload(lost.hub, "rec-lost", { retryMost: 4 * block });
+    for (let n = 0; n < 100; n++) {
+      up.push(second(n));
+      await tick();
+    }
+    await assert.rejects(up.finish(), /no longer kept/, fail[0]);
+    assert.equal(up.retained, false);
+    assert.equal(lost.log.calls.filter((c) => c.startsWith("begin")).length, 1, `${fail[0]}: not begun again`);
+    assert.equal(lost.log.wholes.length, 0);
+  }
+});
+
+test("a line that drops early costs a long recording nothing: all of it is kept past half an hour, and written down", async () => {
+  // 5 minutes in, the hub drops what it had taken; 31 minutes in all: past what is kept of one the hub still has.
+  const minutes = 31;
+  const spoken = Buffer.concat(Array.from({ length: minutes * 60 }, (_, n) => second(n)));
+  assert.ok(spoken.length > RETRY_MOST);
+  const drops = () => {
+    const h = streamHub();
+    const chunk = h.hub.chunk;
+    h.dropped = false;
+    h.hub.chunk = (id, seq, b64) => {
+      if (id === "rec-drop" && h.dropped) return Promise.reject(new Error("the line dropped"));
+      return chunk(id, seq, b64);
+    };
+    return h;
+  };
+  // Never back while they speak: from its start once they stop.
+  const a = drops();
+  const ended = [];
+  const up = new PcmUpload(a.hub, "rec-drop", { after: never, ended: (by) => ended.push(by) });
+  for (let n = 0; n < minutes * 60; n++) {
+    if (n === 300) a.dropped = true;
+    up.push(second(n));
+    if (n % 8 === 0 || (n > 298 && n < 304)) await tick();
+  }
+  assert.equal(up.streaming, false);
+  assert.equal(up.kept, spoken.length, "nothing is let go on the word of a hub that dropped it");
+  assert.equal(up.retained, true);
+  assert.equal((await up.finish()).text, `streamed ${spoken.length}`);
+  assert.equal(up.went, "again");
+  assert.ok(joined(a.log.pieces).equals(spoken), "every sample");
+  assert.deepEqual(ended, [], "nothing was lost, and it was never said to be");
+
+  // Back a minute later: streamed again from its start, so what is kept is bounded again.
+  const b = drops();
+  const w = waits();
+  const back = new PcmUpload(b.hub, "rec-drop", { after: w.after });
+  for (let n = 0; n < minutes * 60; n++) {
+    if (n === 300) b.dropped = true;
+    if (n === 360) w.next();
+    back.push(second(n));
+    if (n % 8 === 0 || (n > 298 && n < 304) || n >= 360) await tick();
+  }
+  assert.deepEqual(w.ms, [2_000]);
+  assert.equal(back.streaming, true, "streamed again while they speak");
+  assert.ok(back.kept < spoken.length && back.kept <= RETRY_MOST + 2 * PIECE_MOST, `bounded: ${back.kept}`);
+  assert.equal((await back.finish()).text, `streamed ${spoken.length}`);
+  assert.equal(back.went, "streamed");
+  assert.deepEqual(b.log.calls.filter((c) => !c.startsWith("chunk")), ["begin:rec-drop", "abort", "begin:rec-drop-1", "end"]);
+  assert.ok(joined(b.log.pieces).equals(spoken), "every sample, from its start");
+});
+
+test("a second blip, before the stream begun again has caught up, costs nothing: all of it is still here", async () => {
+  // Dropped at 5 minutes, the line back at 40, and gone again three pieces later.
+  const seconds = 40 * 60;
+  const spoken = Buffer.concat(Array.from({ length: seconds }, (_, n) => second(n)));
+  for (const stopped of [false, true]) {
+    const h = streamHub();
+    const chunk = h.hub.chunk;
+    let dropped = false;
+    h.hub.chunk = (id, seq, b64) => ((id === "rec-blip" && dropped) || (id === "rec-blip-1" && seq === 3) ? Promise.reject(new Error("the line dropped")) : chunk(id, seq, b64));
+    const w = waits();
+    const ended = [];
+    const up = new PcmUpload(h.hub, "rec-blip", { after: w.after, ended: (by) => ended.push(by) });
+    for (let n = 0; n < seconds; n++) {
+      if (n === 300) dropped = true;
+      up.push(second(n));
+      if (n % 8 === 0 || (n > 298 && n < 304)) await tick();
+    }
+    const what = stopped ? "stopped, then the blip" : "the blip while they speak";
+    assert.deepEqual([up.streaming, up.kept], [false, spoken.length], what);
+    w.next();
+    let heard;
+    if (stopped) {
+      // Begun again as they stop; and no line after it.
+      while (!h.log.calls.includes("begin:rec-blip-1")) await Promise.resolve();
+      h.hub.takesPieces = async () => null;
+      await assert.rejects(up.finish(), (e) => plainError(e) === "Not connected to the hub. Try again.", what);
+      assert.equal(h.log.pieces.length, 3, `${what}: three pieces went`);
+      assert.deepEqual([up.retained, up.kept], [true, spoken.length], `${what}: kept for Retry`);
+      h.hub.takesPieces = async () => true;
+      heard = await up.retryWhole();
+    } else {
+      while (up.streaming || !h.log.calls.includes("begin:rec-blip-1")) await tick();
+      assert.equal(h.log.pieces.length, 3, `${what}: three pieces went`);
+      assert.deepEqual([up.retained, up.kept, ended], [true, spoken.length, []], `${what}: never said to be lost`);
+      heard = await up.finish();
+    }
+    assert.equal(heard.text, `streamed ${spoken.length}`, what);
+    assert.ok(joined(h.log.pieces).equals(spoken), `${what}: every sample`);
+  }
+});
+
+test("a stream that keeps failing is tried again ever less often, and no more after the last; with no line, nothing is tried", async () => {
+  const w = waits();
+  const stuck = streamHub({ fail: ["begin"], always: true });
+  const up = new PcmUpload(stuck.hub, "rec-stuck", { after: w.after });
+  for (let i = 0; i < 20; i++) {
+    up.push(second(i));
+    await tick();
+    w.next();
+    await tick();
+  }
+  assert.deepEqual(w.ms, [2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000]);
+  assert.equal(stuck.log.calls.filter((c) => c.startsWith("begin")).length, 9);
+  assert.equal(up.kept, 20 * PCM_RATE * 2, "all of it kept meanwhile");
+  up.cancel();
+  // No line: asked for, and not one of its tries.
+  const off = waits();
+  const none = streamHub({ fail: ["chunk:0"], pieces: null });
+  const out = new PcmUpload(none.hub, "rec-off", { after: off.after });
+  out.push(second(0));
+  await tick();
+  for (let i = 0; i < 12; i++) {
+    off.next();
+    await tick();
+  }
+  assert.ok(off.ms.length === 13 && off.ms.every((ms) => ms === 2_000), `${off.ms}`);
+  assert.equal(none.log.calls.filter((c) => c.startsWith("begin")).length, 1);
+  // Stopped with no line: said so, kept, and Retry sends it once there is one.
+  await assert.rejects(out.finish(), (e) => plainError(e) === "Not connected to the hub. Try again.");
+  assert.equal(off.due.length, 0, "no try is left waiting");
+  assert.deepEqual([out.retained, none.log.wholes.length], [true, 0], "never in one message to a hub that has said nothing");
+  none.hub.takesPieces = async () => true;
+  assert.equal((await out.retryWhole()).text, `streamed ${PCM_RATE * 2}`);
+});
+
+test("a stream that fails once its start was let go says so at once, and hears no more; one as long as it may be ends, whole", async () => {
+  const lost = streamHub({ fail: ["chunk:60"] });
+  const ended = [];
+  const w = waits();
+  const up = new PcmUpload(lost.hub, "rec-gone", { retryMost: 4 * PIECE_MOST, after: w.after, ended: (by) => ended.push([by, up.kept]) });
+  let at = 0;
+  for (let n = 0; n < 100; n++) {
+    up.push(second(n));
+    await tick();
+    if (ended.length && !at) at = n;
+  }
+  assert.equal(ended.length, 1, "said once");
+  assert.equal(ended[0][0], "lost");
+  assert.ok(at < 70, `as it failed, not at the end: ${at}`);
+  assert.equal(up.kept, ended[0][1], "nothing more is taken");
+  assert.equal(w.ms.length, 0, "never streamed again in part");
+  await assert.rejects(up.finish(), (e) => plainError(e) === "Connection lost during a long recording");
+
+  const full = streamHub();
+  const most = 10 * PCM_RATE * 2;
+  const said = [];
+  const long = new PcmUpload(full.hub, "rec-full", { most, ended: (by) => said.push(by) });
+  for (let n = 0; n < 12; n++) {
+    long.push(second(n));
+    await tick();
+  }
+  assert.deepEqual(said, ["full"]);
+  assert.equal((await long.finish()).text, `streamed ${most}`, "what fits is written down");
+});
+
+test("recordings sent in pieces take turns, so a few at once never meet what the hub holds of one screen", async () => {
+  const log = { open: 0, unwritten: 0, mostOpen: 0, mostUnwritten: 0, texts: [] };
+  const ends = [];
+  const hub = {
+    begin: async () => {
+      if (log.open >= 1) throw new Error("at most 2 recordings stream at once from one screen");
+      log.open++;
+      log.unwritten++;
+      log.mostOpen = Math.max(log.mostOpen, log.open);
+      log.mostUnwritten = Math.max(log.mostUnwritten, log.unwritten);
+    },
+    chunk: () => tick(),
+    end: (id) => {
+      log.open--;
+      return new Promise((r) => ends.push(() => (log.unwritten--, r({ ok: true, text: id }))));
+    },
+    abort: () => assert.fail("nothing is called off"),
+  };
+  const bytes = new Uint8Array(3 * PIECE_MOST);
+  const sends = ["a", "b", "c", "d"].map((id) => sendInPieces(hub, id, bytes.length, (from, to) => bytes.subarray(from, to)).then((h) => log.texts.push(h.text)));
+  for (let i = 0; i < 400 && log.texts.length < 4; i++) {
+    await tick();
+    if (i % 20 === 19) ends.shift()?.();
+  }
+  await Promise.all(sends);
+  assert.deepEqual([log.mostOpen, log.mostUnwritten, log.texts], [1, 2, ["a", "b", "c", "d"]]);
+});
+
+test("a hub with no room just now is asked again for a while; called off, a recording goes no further and is never read", async () => {
+  const calls = [];
+  let refusals = 3;
+  const hub = {
+    begin: async () => {
+      calls.push("begin");
+      if (refusals-- > 0) throw new Error("the hub is taking as many streamed recordings as it can: try again in a moment");
+    },
+    chunk: async () => void calls.push("chunk"),
+    end: async () => (calls.push("end"), { ok: true, text: "in the end" }),
+    abort: () => void calls.push("abort"),
+  };
+  const read = () => new Uint8Array(8);
+  const waited = [];
+  assert.equal((await sendInPieces(hub, "a", 8, read, { pause: async (ms) => void waited.push(ms) })).text, "in the end");
+  assert.deepEqual([calls, waited], [["begin", "begin", "begin", "begin", "chunk", "end"], [2_000, 2_000, 2_000]]);
+  // Not for ever; and never for another refusal.
+  refusals = Infinity;
+  await assert.rejects(sendInPieces(hub, "a", 8, read, { pause: async () => {} }), (e) => plainError(e) === "The hub is busy. Try again.");
+  const other = { ...hub, begin: async () => Promise.reject(new Error("`x` is not audio the hub takes")) };
+  await assert.rejects(sendInPieces(other, "a", 8, read, { pause: async () => assert.fail("not asked again") }), /not audio/);
+
+  // Called off while the hub answers its begin: the samples are gone by then, and nothing reads them.
+  calls.length = 0;
+  let answer;
+  const slow = { ...hub, begin: () => (calls.push("begin"), new Promise((r) => (answer = r))) };
+  let off = false;
+  const going = sendInPieces(slow, "a", 8, () => assert.fail("read once called off"), { stopped: () => off });
+  await tick();
+  off = true;
+  answer();
+  assert.deepEqual(await going, { ok: true, text: "" });
+  assert.deepEqual(calls, ["begin", "abort"]);
+
+  // Called off while a piece is on its way: no more is read then either.
+  calls.length = 0;
+  let taken;
+  let reads = 0;
+  off = false;
+  const midway = sendInPieces({ ...hub, begin: async () => void calls.push("begin"), chunk: () => (calls.push("chunk"), new Promise((r) => (taken = r))) }, "a", 3 * PIECE_MOST, () => (assert.equal(off, false, "read once called off"), reads++, new Uint8Array(8)), { stopped: () => off });
+  await tick();
+  off = true;
+  taken();
+  assert.deepEqual(await midway, { ok: true, text: "" });
+  assert.deepEqual([calls, reads], [["begin", "chunk", "abort"], 1]);
+
+  // Called off while it is written down: the hub is told, and nobody waits for it.
+  calls.length = 0;
+  refusals = 0;
+  const ctl = new AbortController();
+  const written = sendInPieces({ ...hub, end: () => (calls.push("end"), new Promise(() => {})) }, "a", 8, read, { signal: ctl.signal });
+  await tick();
+  ctl.abort();
+  assert.deepEqual(await written, { ok: true, text: "" });
+  assert.deepEqual(calls, ["begin", "chunk", "end", "abort"]);
+  // So is a streamed one, sent again and cancelled then.
+  const again = streamHub({ fail: ["chunk:0"] });
+  again.hub.end = () => (again.log.calls.push("end"), new Promise(() => {}));
+  const up = new PcmUpload(again.hub, "rec-off", { after: never });
+  up.push(tonePcm(1));
+  await tick();
+  void up.finish();
+  for (let i = 0; i < 20 && !again.log.calls.includes("end"); i++) await tick();
+  up.cancel();
+  assert.deepEqual(again.log.calls.filter((c) => !c.startsWith("chunk")), ["begin:rec-off", "abort", "begin:rec-off-1", "end", "abort"]);
 });
 
 test("a streamed recording cancelled is called off on the hub and sends nothing; one with nothing heard is nothing", async () => {
@@ -672,12 +1030,11 @@ test("a streamed recording cancelled is called off on the hub and sends nothing;
   assert.deepEqual(await none.finish(), { ok: true, text: "" });
   assert.equal(none.went, "nothing");
   assert.deepEqual(quiet.log.calls, ["begin:rec-5", "abort"], "begun, then forgotten");
-  // Past ten minutes, what is heard is dropped, as the hub would.
-  const long = new PcmUpload(streamHub().hub, "rec-6", { keepMost: 10 });
-  long.push(new Uint8Array(7));
-  long.push(new Uint8Array(7));
+  // Past the most the hub takes of one recording (an older hub: ten minutes), what is heard is not taken.
+  const long = new PcmUpload(streamHub().hub, "rec-6", { most: 10 });
+  long.push(new Uint8Array(8));
+  long.push(new Uint8Array(8));
   assert.equal(long.kept, 10);
-  assert.equal(PCM_MOST, 600 * RATE * 2);
 });
 
 test("only a WAV to a hub that says it takes it, in a browser with a worklet, is streamed; an older hub says nothing, so no", () => {
@@ -901,6 +1258,100 @@ test("the session streams where a capture starts, warms first, and gives the wor
   assert.equal(captures[0].finished, 1);
   assert.equal(log.view.phase, "idle");
   assert.equal(log.sends.length, 0, "nothing sent whole by the session");
+});
+
+test("a recording that ends by itself says why: lost, the mic is let go at once; as long as it may be, its words are given", async () => {
+  // Through the capture itself: the stream fails once its start was let go.
+  const f = fakeAudio();
+  let cap;
+  const { hub } = streamHub();
+  const { log, session } = rig({ capture: async (stream) => (cap = await startCapture(stream, captureDeps(f, hub, { most: 20 * 60 * PCM_RATE * 2 }))) });
+  const words = [];
+  const start = async (r, mic) => {
+    void r.session.toggle(mic, true, (w) => words.push(w), () => {});
+    r.log.streams.at(-1).wait.done();
+    for (let i = 0; i < 5; i++) await tick();
+    assert.equal(r.log.view.phase, "recording");
+  };
+  await start({ log, session }, "mic-a");
+  // Twenty minutes, the most this hub takes: stopped there, written down, and said.
+  f.port.onPost = () => f.port.onmessage?.({ data: "flushed" });
+  for (let n = 0; n < 1_200; n++) {
+    f.port.onmessage?.({ data: new Int16Array(PCM_RATE).fill(n % 100) });
+    if (n % 50 === 0) await tick();
+  }
+  assert.equal(log.view.phase, "working", "stopped though nobody stopped it");
+  assert.deepEqual(log.view.said, { owner: "mic-a", why: "Stopped at the 20-minute limit" });
+  for (let i = 0; i < 200 && log.view.phase !== "idle"; i++) await tick();
+  assert.deepEqual(words, [`streamed ${1_200 * PCM_RATE * 2}`], "all that fits");
+  assert.deepEqual(log.view.said, { owner: "mic-a", why: "Stopped at the 20-minute limit" }, "still said beside its words");
+  assert.equal(log.streams[0].live, false);
+  assert.ok(cap);
+  assert.deepEqual([stoppedAt(600), stoppedAt(14_400)], ["Stopped at the 10-minute limit", "Stopped at the 4-hour limit"]);
+
+  // Lost: never a mic left open for what cannot be written down.
+  let tell;
+  const c = { ...fakeCapture(), watch: (fn) => (tell = fn) };
+  c.cancel = () => void c.cancelled++;
+  const r2 = rig({ capture: async () => c });
+  await start(r2, "mic-b");
+  words.length = 0;
+  tell({ why: "lost" });
+  assert.deepEqual([r2.log.view.phase, r2.log.streams[0].live, c.cancelled], ["idle", false, 1]);
+  assert.deepEqual(r2.log.view.said, { owner: "mic-b", why: "Connection lost during a long recording" });
+  tell({ why: "full", seconds: 600 });
+  assert.equal(r2.log.view.phase, "idle", "over already");
+  // Told so before anyone listened: said all the same.
+  const early = rig({ capture: async () => ({ ...fakeCapture(), watch: (fn) => fn({ why: "lost" }) }) });
+  void early.session.toggle("mic-c", true, () => {}, () => {});
+  early.log.streams[0].wait.done();
+  await tick();
+  assert.deepEqual([early.log.view.phase, early.log.view.said?.why], ["idle", "Connection lost during a long recording"]);
+  assert.deepEqual(words, []);
+});
+
+test("a recording with nothing of it left to send is never said to be worth trying again", async () => {
+  for (const [canRetry, busy, unknown] of [[true, "The provider is busy. Try again.", "Not written down. Try again."], [false, "The provider is busy", "Not written down"]]) {
+    for (const [error, why] of [["the transcription model answered 429 Too Many Requests: slow down", busy], ["something else", unknown]]) {
+      for (const finish of [async () => ({ ok: false, error }), async () => Promise.reject(new Error(error))]) {
+        const { log, session } = rig({ capture: async () => ({ ...fakeCapture(), finish, retry: finish, canRetry: () => canRetry }) });
+        const start = async () => {
+          void session.toggle("mic-a", true, () => {}, () => {});
+          log.streams.at(-1).wait.done();
+          await tick();
+        };
+        await start();
+        session.stop();
+        await tick();
+        assert.deepEqual(log.view.said, { owner: "mic-a", why });
+        await start();
+        const handle = session.stopAndDetach("mic-a");
+        await tick();
+        assert.deepEqual([handle.error(), handle.canRetry()], [why, canRetry]);
+      }
+    }
+  }
+});
+
+test("the recorder too stops at the longest the hub writes down, and says so", async () => {
+  let now = 0;
+  const { log, session } = rig({ now: () => now });
+  const words = [];
+  void session.toggle("mic-a", true, (w) => words.push(w), () => {});
+  log.streams[0].wait.done();
+  await tick();
+  const r = log.recorders[0];
+  now = RECORD_MOST_MS - 1;
+  r.ondataavailable({ data: { size: 5 } });
+  assert.equal(log.view.phase, "recording");
+  now = RECORD_MOST_MS;
+  r.ondataavailable({ data: { size: 5 } });
+  assert.deepEqual([r.state, log.view.phase, log.streams[0].live], ["inactive", "working", false]);
+  await tick();
+  log.sends[0].done({ ok: true, text: "four hours of words" });
+  await tick();
+  assert.deepEqual(words, ["four hours of words"]);
+  assert.deepEqual(log.view.said, { owner: "mic-a", why: "Stopped at the 4-hour limit" });
 });
 
 test("where no capture starts (an older hub, no worklet, a cloud endpoint, or one that throws) the recorder records as before", async () => {
@@ -1575,12 +2026,13 @@ test("a real microphone streams through the audio worklet: the hub writes down a
     await app.run(toThread);
     await app.until(`!${dlg} && !!${msg} && !!${mic}`, 30_000);
     assert.ok(await app.run(`(async () => { const s = await __pill.the().dictationStatus(); return (s.status ?? s).streaming_pcm === true; })()`), "the hub says it takes streamed recordings");
+    assert.equal(await app.run(`__pill.the().hasFeature("dictation_chunked_audio")`), true, "and, in its welcome, of any length");
     // What the page asks of the hub, counted.
     await app.run(`(() => {
       const p = __pill.the();
-      window.__asked = { begin: 0, chunk: 0, end: 0, abort: 0, dictate: 0 };
+      window.__asked = { begin: 0, chunk: 0, end: 0, abort: 0, dictate: 0, status: 0 };
       window.__streamed = 0;
-      for (const [k, m] of [["begin", "dictationBegin"], ["chunk", "dictationChunk"], ["end", "dictationEnd"], ["abort", "dictationAbort"], ["dictate", "dictate"]]) {
+      for (const [k, m] of [["begin", "dictationBegin"], ["chunk", "dictationChunk"], ["end", "dictationEnd"], ["abort", "dictationAbort"], ["dictate", "dictate"], ["status", "dictationStatus"]]) {
         const o = p[m].bind(p);
         p[m] = (...a) => (window.__asked[k]++, k === "chunk" && (window.__streamed += Math.floor((a[2].length * 3) / 4)), o(...a));
       }
@@ -1602,6 +2054,7 @@ test("a real microphone streams through the audio worklet: the hub writes down a
     // many pieces depends on how soon the hub answers the begin (what waits goes together, up to 256 KiB): at least one.
     assert.equal(asked.dictate, 0, `sent whole: ${JSON.stringify(asked)}`);
     assert.deepEqual([asked.begin, asked.end, asked.abort], [1, 1, 0], JSON.stringify(asked));
+    assert.equal(asked.status, 0, "what the hub takes is known from its welcome: the press asks and waits for nothing");
     assert.ok(asked.chunk >= 1, `pieces: ${JSON.stringify(asked)}`);
     // The hub's latency line: streamed, and no base64 recording decoded. Said just before the transcript, it reaches
     // the demo's output a moment after (demo/run.mjs relays hub.log as it grows): waited for, up to five seconds.

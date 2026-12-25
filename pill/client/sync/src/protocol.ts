@@ -102,7 +102,7 @@ export type DictationAsk =
   | { what: "dictation_transcribe"; project?: string; thread?: string; audio_base64: string; mime_type: string; filename?: string; skip_cleanup?: boolean }
   | { what: "dictation_status" }
   | { what: "dictation_warm"; project?: string; thread?: string }
-  | { what: "dictation_begin"; id: string; rate: number; project?: string; thread?: string; skip_cleanup?: boolean }
+  | { what: "dictation_begin"; id: string; rate: number; project?: string; thread?: string; skip_cleanup?: boolean; mime_type?: string; filename?: string }
   | { what: "dictation_chunk"; id: string; seq: number; pcm_b64: string }
   | { what: "dictation_end"; id: string }
   | { what: "dictation_abort"; id: string };

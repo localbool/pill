@@ -2448,7 +2448,7 @@ async fn a_recording_streamed_in_pieces_past_one_relay_message_is_written_down_f
     };
     let got = |answer: &Result<FeedFrame, String>| matches!(answer, Ok(FeedFrame::Got(got)) if got.req == 9 && got.rows.is_empty());
     let id = "0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44".to_owned();
-    assert!(got(&ask(7, Wanted::DictationBegin { id: id.clone(), rate: 16_000, project: None, thread: None, skip_cleanup: Some(true) }).await));
+    assert!(got(&ask(7, Wanted::DictationBegin { id: id.clone(), rate: 16_000, project: None, thread: None, skip_cleanup: Some(true), mime_type: None, filename: None }).await));
     for (seq, piece) in pcm.chunks(16_000).enumerate() {
         let said = ask(7, Wanted::DictationChunk { id: id.clone(), seq: seq as u32, pcm_b64: pill_hub::pictures::base64_encode(piece) }).await;
         assert!(got(&said), "piece {seq}: {said:?}");
@@ -2466,7 +2466,7 @@ async fn a_recording_streamed_in_pieces_past_one_relay_message_is_written_down_f
     assert!(ask(7, Wanted::DictationEnd { id: id.clone() }).await.unwrap_err().contains("no such recording"));
 
     // Nothing streamed: nothing heard, and no model asked.
-    assert!(got(&ask(7, Wanted::DictationBegin { id: "quiet".into(), rate: 16_000, project: None, thread: None, skip_cleanup: None }).await));
+    assert!(got(&ask(7, Wanted::DictationBegin { id: "quiet".into(), rate: 16_000, project: None, thread: None, skip_cleanup: None, mime_type: None, filename: None }).await));
     match ask(7, Wanted::DictationEnd { id: "quiet".into() }).await {
         Ok(FeedFrame::DictationResult(heard)) => assert!(heard.result.ok && heard.result.text.is_empty(), "{:?}", heard.result),
         other => panic!("not a dictation's result: {other:?}"),
@@ -2474,11 +2474,11 @@ async fn a_recording_streamed_in_pieces_past_one_relay_message_is_written_down_f
     assert_eq!(provider.seen("/v1/chat/completions").len(), 1);
 
     // Asked without a line, a stream is never begun.
-    let lineless = rows.ask(h.owner.clone(), 9, Wanted::DictationBegin { id: "x".into(), rate: 16_000, project: None, thread: None, skip_cleanup: None }).await;
+    let lineless = rows.ask(h.owner.clone(), 9, Wanted::DictationBegin { id: "x".into(), rate: 16_000, project: None, thread: None, skip_cleanup: None, mime_type: None, filename: None }).await;
     assert!(lineless.is_err() && dictation.streams().is_empty(), "{lineless:?}");
     // A line that closes takes what it held.
-    assert!(got(&ask(8, Wanted::DictationBegin { id: "a".into(), rate: 16_000, project: None, thread: None, skip_cleanup: None }).await));
-    assert!(got(&ask(9, Wanted::DictationBegin { id: "a".into(), rate: 16_000, project: None, thread: None, skip_cleanup: None }).await));
+    assert!(got(&ask(8, Wanted::DictationBegin { id: "a".into(), rate: 16_000, project: None, thread: None, skip_cleanup: None, mime_type: None, filename: None }).await));
+    assert!(got(&ask(9, Wanted::DictationBegin { id: "a".into(), rate: 16_000, project: None, thread: None, skip_cleanup: None, mime_type: None, filename: None }).await));
     rows.line_closed(8);
     assert_eq!((dictation.streams().held_bytes(8, "a"), dictation.streams().held_bytes(9, "a")), (None, Some(0)));
     assert!(got(&ask(9, Wanted::DictationAbort { id: "a".into() }).await));
@@ -2492,8 +2492,9 @@ async fn a_recording_streamed_in_pieces_past_one_relay_message_is_written_down_f
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streamed_recordings_are_kept_by_line_in_turn_within_bounds_and_go_when_left() {
     use pill_hub::dictation::{DictationContext, PcmStreams, STREAMS_MOST, STREAMS_PER_LINE, STREAM_IDLE_MOST};
-    use pill_proto::dictation::{DICTATION_CHUNK_MOST, PCM_STREAM_MOST};
-    let streams = PcmStreams::default();
+    use pill_proto::dictation::{DICTATION_AUDIO_MOST, DICTATION_CHUNK_MOST};
+    let base = std::env::temp_dir().join(format!("pill-streams-bounds-{}", std::process::id()));
+    let streams = PcmStreams::new(base.clone());
     let t0 = std::time::Instant::now();
     let begin = |line: u64, id: &str, at| streams.begin(line, id, 16_000, DictationContext::default(), false, at);
 
@@ -2544,22 +2545,28 @@ async fn streamed_recordings_are_kept_by_line_in_turn_within_bounds_and_go_when_
     streams.chunk(5, "w", 0, &[1, 0, 2, 0], t0).unwrap();
     streams.chunk(5, "w", 1, &[3, 0], t0).unwrap();
     let ended = streams.end(5, "w", t0).unwrap();
-    assert_eq!((ended.chunks, ended.pcm_bytes()), (2, 6));
-    assert_eq!(ended.wav, pill_hub::dictation::wav_of_pcm(16_000, &[1, 0, 2, 0, 3, 0]));
+    assert_eq!((ended.chunks, ended.audio_bytes), (2, 6));
+    assert_eq!(kept_whole(&ended), pill_hub::dictation::wav_of_pcm(16_000, &[1, 0, 2, 0, 3, 0]));
+    assert!(!base.exists(), "a short one never touches the disk");
+    drop(ended);
     begin(5, "none", t0).unwrap();
-    assert_eq!(streams.end(5, "none", t0).unwrap().pcm_bytes(), 0);
+    assert_eq!(streams.end(5, "none", t0).unwrap().audio_bytes, 0);
 
-    // Ten minutes at most: the piece past it is refused, and it goes.
+    // Past ten minutes and past what one message carries, still taken: on disk.
     begin(4, "long", t0).unwrap();
     let piece = vec![0u8; DICTATION_CHUNK_MOST];
-    let whole = PCM_STREAM_MOST / DICTATION_CHUNK_MOST;
-    for seq in 0..whole {
+    let pieces = DICTATION_AUDIO_MOST / DICTATION_CHUNK_MOST + 4;
+    for seq in 0..pieces {
         streams.chunk(4, "long", seq as u32, &piece, t0).unwrap();
     }
-    streams.chunk(4, "long", whole as u32, &piece[..PCM_STREAM_MOST - whole * DICTATION_CHUNK_MOST], t0).unwrap();
-    assert_eq!(streams.held_bytes(4, "long"), Some(PCM_STREAM_MOST));
-    assert!(streams.chunk(4, "long", whole as u32 + 1, &[0, 0], t0).unwrap_err().contains("at most 10 minutes"));
+    let held = pieces * DICTATION_CHUNK_MOST;
+    assert!(held > (600 * 32_000).max(DICTATION_AUDIO_MOST));
+    assert_eq!(streams.held_bytes(4, "long"), Some(held));
+    assert_eq!(listing(&base).len(), 1);
+    // A piece refused drops it, its file with it.
+    assert!(streams.chunk(4, "long", 0, &[0, 0], t0).unwrap_err().contains("piece 0"));
     assert_eq!(streams.held_bytes(4, "long"), None);
+    soon_so("nothing left on disk", || listing(&base).is_empty() && streams.room().used() == 0).await;
 
     // Two at once a line.
     begin(10, "x", t0).unwrap();
@@ -2592,6 +2599,801 @@ async fn streamed_recordings_are_kept_by_line_in_turn_within_bounds_and_go_when_
     let gone = later + Duration::from_secs(89) + STREAM_IDLE_MOST;
     assert!(streams.chunk(1, "b64", 4, &[0, 0], gone).unwrap_err().contains("no such recording"));
     assert!(streams.is_empty());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `is` true within a few seconds: files go off the async workers, a moment
+/// after what they were kept for.
+async fn soon_so(what: &str, mut is: impl FnMut() -> bool) {
+    for _ in 0..1_000 {
+        if is() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never so: {what}");
+}
+
+/// All an ended recording holds, wherever it is.
+fn kept_whole(ended: &pill_hub::dictation::StreamedRecording) -> Vec<u8> {
+    use pill_hub::dictation::StreamedAudio;
+    match &ended.audio {
+        StreamedAudio::Memory(bytes) => bytes.clone(),
+        StreamedAudio::File { path, len, .. } => {
+            let bytes = std::fs::read(path).unwrap();
+            assert_eq!(bytes.len() as u64, *len);
+            bytes
+        }
+    }
+}
+
+/// A recording past its first MiB goes on on disk, whole and in order, as
+/// PCM or as its client recorded it (pieces of any length), and its file
+/// goes however it ends: written down, called off, its line closed, left
+/// idle, or a piece refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_streamed_recording_is_kept_on_disk_and_leaves_nothing_there() {
+    use pill_hub::dictation::{PcmStreams, StreamedAudio, STREAM_IDLE_MOST};
+    let base = std::env::temp_dir().join(format!("pill-streams-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let streams = PcmStreams::new(base.clone());
+    let t0 = std::time::Instant::now();
+    let sound: Vec<u8> = (0..3_000_001u32).map(|i| (i % 251) as u8).collect();
+    let send = |line: u64, id: &str, audio: &[u8], most: usize| {
+        for (seq, piece) in audio.chunks(most).enumerate() {
+            streams.chunk(line, id, seq as u32, piece, t0).unwrap();
+        }
+    };
+    let on_disk = || listing(&base).len();
+    let at = &base;
+    let left = |n: usize| soon_so("as many files as recordings held", move || listing(at).len() == n);
+    let begin = |line: u64, id: &str| streams.begin(line, id, 16_000, DictationContext::default(), false, t0).unwrap();
+
+    // PCM: the hub's WAV of it, its header where the room was.
+    let pcm = &sound[..3_000_000];
+    begin(1, "pcm");
+    send(1, "pcm", &pcm[..1_000_000], 16_000);
+    assert_eq!(on_disk(), 0, "in memory while it is short");
+    streams.abort(1, "pcm");
+    begin(1, "pcm");
+    send(1, "pcm", pcm, 16_000);
+    assert_eq!((on_disk(), streams.held_bytes(1, "pcm")), (1, Some(3_000_000)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = std::fs::read_dir(&base).unwrap().next().unwrap().unwrap().path().join("speech.wav");
+        assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600, "this user's alone");
+    }
+    let ended = streams.end(1, "pcm", t0).unwrap();
+    assert!(matches!(ended.audio, StreamedAudio::File { .. }) && streams.is_empty());
+    assert_eq!((ended.mime.as_str(), ended.audio_bytes, ended.chunks), ("audio/wav", 3_000_000, 188));
+    assert!(kept_whole(&ended) == pill_hub::dictation::wav_of_pcm(16_000, pcm), "the very samples, a header before them");
+    assert_eq!(on_disk(), 1, "there while it is written down");
+    drop(ended);
+    left(0).await;
+    assert_eq!(streams.room().used(), 0, "gone once it is, and its room free");
+
+    // As it was recorded: byte for byte, no header, odd pieces and all.
+    for (id, mime) in [("m4a", "audio/mp4"), ("webm", "audio/webm;codecs=opus")] {
+        streams.begin_recorded(1, id, mime, Some("speech.x"), DictationContext::default(), true, t0).unwrap();
+        send(1, id, &sound, 99_999);
+        let ended = streams.end(1, id, t0).unwrap();
+        assert_eq!((ended.mime.as_str(), ended.filename.as_deref(), ended.skip_cleanup), (mime, Some("speech.x"), true));
+        assert!(kept_whole(&ended) == sound, "{mime}");
+    }
+    streams.begin_recorded(1, "short", "audio/mp4", None, DictationContext::default(), false, t0).unwrap();
+    streams.chunk(1, "short", 0, &[1, 2, 3], t0).unwrap();
+    assert_eq!(kept_whole(&streams.end(1, "short", t0).unwrap()), [1, 2, 3], "a short one too");
+    for bad in ["video/mp4", "text/plain", ""] {
+        assert!(streams.begin_recorded(1, "bad", bad, None, DictationContext::default(), false, t0).unwrap_err().contains("not audio"), "{bad}");
+    }
+    assert!(streams.is_empty());
+    left(0).await;
+
+    // Called off, its line closed, left idle, a piece out of turn.
+    begin(1, "off");
+    send(1, "off", pcm, 256 * 1024);
+    begin(2, "closed");
+    send(2, "closed", pcm, 256 * 1024);
+    begin(3, "idle");
+    send(3, "idle", pcm, 256 * 1024);
+    begin(4, "bad");
+    send(4, "bad", pcm, 256 * 1024);
+    assert_eq!(on_disk(), 4);
+    assert_eq!(streams.room().used(), 4 * 3_000_044);
+    assert!(streams.abort(1, "off"));
+    left(3).await;
+    assert_eq!(streams.line_closed(2), 1);
+    left(2).await;
+    assert!(streams.chunk(4, "bad", 99, &[0, 0], t0).is_err());
+    left(1).await;
+    assert_eq!(streams.reap(t0 + STREAM_IDLE_MOST), 1);
+    left(0).await;
+    // All of them dropped with what holds them.
+    begin(5, "left");
+    send(5, "left", pcm, 256 * 1024);
+    assert_eq!(on_disk(), 1);
+    drop(streams);
+    left(0).await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// What a hub killed part-way left of its recordings goes as the next one
+/// starts, before anything is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recordings_a_killed_hub_left_are_removed_as_the_next_one_starts() {
+    let h = start_hub("dictation-orphans").await;
+    let left = h.data.join("dictation").join("streams").join("0123abcd");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("speech.wav"), b"RIFF").unwrap();
+    let _next = direct(&h);
+    assert!(!h.data.join("dictation").join("streams").exists());
+    h.hub.stop().await;
+}
+
+/// `seconds` of loud 16 kHz PCM, silent for half a second at each of `quiet`.
+fn speech_pcm(seconds: usize, quiet: &[f64]) -> Vec<u8> {
+    let second: Vec<u8> = tone_pcm(1.0);
+    let mut pcm = second.repeat(seconds);
+    for at in quiet {
+        let from = (at * 16_000.0) as usize * 2;
+        pcm[from..from + 16_000].fill(0);
+    }
+    pcm
+}
+
+/// One segment a model was given: its samples, and the hint or system
+/// message with it.
+type Given = Arc<Mutex<Vec<(Vec<u8>, String)>>>;
+
+/// The samples of a WAV the hub made: its 44-byte header taken off.
+fn samples_of(wav: &[u8]) -> Vec<u8> {
+    assert!(pill_hub::dictation::canonical_wav(wav), "a 16 kHz mono 16-bit WAV");
+    wav[44..].to_vec()
+}
+
+/// What a multipart transcription request carries as its file.
+fn sent_file(seen: &Seen) -> Vec<u8> {
+    let at = seen.body.windows(4).enumerate().filter(|(_, w)| *w == b"\r\n\r\n").map(|(at, _)| at + 4);
+    let named = seen.body.windows(11).position(|w| w == b"name=\"file\"").expect("a file");
+    let from = at.into_iter().find(|at| *at > named).unwrap();
+    let boundary = seen.header("content-type").and_then(|t| t.split("boundary=").nth(1)).unwrap().to_owned();
+    let end = seen.body.len() - format!("\r\n--{boundary}--\r\n").len();
+    seen.body[from..end].to_vec()
+}
+
+/// The segments given were the recording, whole and in order, cut in the
+/// silences near each mark and nowhere else, each told what came before.
+fn cut_in_the_quiet(given: &Given, pcm: &[u8], quiet: &[f64], what: &str) {
+    let given = given.lock().unwrap();
+    assert_eq!(given.len(), quiet.len() + 1, "{what}");
+    assert!(given.iter().flat_map(|(samples, _)| samples).eq(pcm), "{what}: every sample, once, in order");
+    let mut at = 0.0;
+    for (n, pause) in quiet.iter().enumerate() {
+        at += given[n].0.len() as f64 / 32_000.0;
+        assert!((*pause..pause + 0.5).contains(&at), "{what}: cut {n} at {at} s, in the pause at {pause} s");
+    }
+    assert!(!given[0].1.contains("words of segment"), "{what}: nothing came before the first");
+    for (n, (_, hint)) in given.iter().enumerate().skip(1) {
+        assert!(hint.contains(&format!("words of segment {n}")), "{what}: segment {} is told the end of the one before: {hint}", n + 1);
+    }
+}
+
+/// Streams `pcm` in and has it written down.
+async fn streamed(dictation: &Dictation, pcm: &[u8]) -> pill_proto::dictation::DictationResult {
+    let (streams, now) = (dictation.streams(), std::time::Instant::now());
+    streams.begin(1, "long", 16_000, DictationContext::default(), true, now).unwrap();
+    for (seq, piece) in pcm.chunks(256 * 1024).enumerate() {
+        streams.chunk(1, "long", seq as u32, piece, now).unwrap();
+    }
+    dictation.transcribe_streamed(streams.end(1, "long", now).unwrap()).await
+}
+
+/// Eleven minutes streamed in, for each cloud format: written down in
+/// segments its provider takes, each a WAV of its own cut in a silence, the
+/// words joined. One short enough goes in one call, as ever. Busy for a
+/// moment, a segment is asked again; refused for good, that is said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_recording_is_written_down_in_segments_by_each_cloud_format() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let given: Given = Arc::default();
+    // How many more calls are answered 429, and whether all are 401.
+    let (busy, shut) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let provider = {
+        let (given, busy, shut) = (given.clone(), busy.clone(), shut.clone());
+        Standin::start(move |seen| {
+            if shut.load(SeqCst) == 1 {
+                return json_answer(401, json!({ "error": { "message": "no such key" } }));
+            }
+            let chat = seen.path.ends_with("/chat/completions");
+            let (wav, hint) = if chat {
+                let body = seen.json();
+                assert_eq!(body["messages"][1]["content"][1]["input_audio"]["format"], "wav");
+                (pill_hub::pictures::base64_decode(body["messages"][1]["content"][1]["input_audio"]["data"].as_str().unwrap()).unwrap(), body["messages"][0]["content"].as_str().unwrap().to_owned())
+            } else {
+                (sent_file(seen), form_field(seen, "prompt").unwrap_or_default())
+            };
+            let mut given = given.lock().unwrap();
+            if given.len() == 1 && busy.load(SeqCst) > 0 {
+                busy.fetch_sub(1, SeqCst);
+                return json_answer(429, json!({ "error": { "message": "slow down" } }));
+            }
+            given.push((samples_of(&wav), hint));
+            let said = format!("Words of segment {}, the words of segment {}.", given.len(), given.len());
+            if chat { json_answer(200, json!({ "choices": [{ "message": { "content": said } }] })) } else { json_answer(200, json!({ "text": said })) }
+        })
+    };
+    let h = start_hub("dictation-segments").await;
+    let dictation = h.hub.places.dictation.clone();
+    let joined = |n: usize| (1..=n).map(|n| format!("Words of segment {n}, the words of segment {n}.")).collect::<Vec<_>>().join(" ");
+    for (format, quiet) in [("audio_transcriptions", vec![290.0, 600.0]), ("chat_input_audio", vec![250.0, 480.0])] {
+        h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("{}/v1", provider.url()), "wire_format": format, "model": "m", "key": KEY })).await;
+        let pcm = speech_pcm(660, &quiet);
+        given.lock().unwrap().clear();
+        busy.store(2, SeqCst);
+        let said = streamed(&dictation, &pcm).await;
+        assert!(said.ok, "{format}: {said:?}");
+        assert_eq!(said.text, joined(3), "{format}");
+        assert_eq!(busy.load(SeqCst), 0, "{format}: asked again after a busy moment, and after another");
+        cut_in_the_quiet(&given, &pcm, &quiet, format);
+        // Sent whole in one message, off a relay: the same.
+        given.lock().unwrap().clear();
+        let said = dictation.transcribe(&pill_hub::dictation::wav_of_pcm(16_000, &pcm), "audio/wav", None, true).await;
+        assert_eq!(said.text, joined(3), "{format}: whole");
+        cut_in_the_quiet(&given, &pcm, &quiet, format);
+        // Short enough for one call: one, with the very samples.
+        given.lock().unwrap().clear();
+        let short = speech_pcm(240, &[]);
+        assert_eq!(streamed(&dictation, &short).await.text, joined(1), "{format}: short");
+        assert!(given.lock().unwrap()[0].0 == short, "{format}: short");
+        soon_so("nothing left on disk", || listing(&h.data.join("dictation").join("streams")).is_empty()).await;
+    }
+    shut.store(1, SeqCst);
+    let calls = provider.seen("/v1/chat/completions").len();
+    let said = streamed(&dictation, &speech_pcm(660, &[])).await;
+    assert!(!said.ok && said.error.as_deref().unwrap().contains("401"), "{said:?}");
+    assert_eq!(provider.seen("/v1/chat/completions").len(), calls + 1, "a key turned down is not asked with again");
+    soon_so("nothing left on disk", || listing(&h.data.join("dictation").join("streams")).is_empty()).await;
+    h.hub.stop().await;
+}
+
+/// A local backend that keeps what it is given, and makes a WAV of anything
+/// by handing over one of its own.
+struct Hears {
+    given: Given,
+    wav: Vec<u8>,
+    made: std::sync::atomic::AtomicUsize,
+    /// How many more runs fail, once a segment was written down.
+    fails: std::sync::atomic::AtomicUsize,
+    /// What a WAV waits for before it is made: one each.
+    may: tokio::sync::Semaphore,
+    ffprobe: Option<std::path::PathBuf>,
+}
+
+impl Hears {
+    fn new(pcm: &[u8]) -> Hears {
+        Hears { given: Arc::default(), wav: pill_hub::dictation::wav_of_pcm(16_000, pcm), made: Default::default(), fails: Default::default(), may: tokio::sync::Semaphore::new(1_000), ffprobe: None }
+    }
+}
+
+impl pill_hub::dictation::LocalSttBackend for Hears {
+    fn transcribe<'a>(&'a self, job: pill_hub::dictation::LocalJob<'a>) -> pill_hub::dictation::Fut<'a, Result<String, String>> {
+        Box::pin(async move {
+            let wav = std::fs::read(job.audio).map_err(|err| err.to_string())?;
+            let mut given = self.given.lock().unwrap();
+            if given.len() == 1 && self.fails.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                self.fails.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                return Err("the local runner failed: killed".into());
+            }
+            given.push((samples_of(&wav), job.hint.to_owned()));
+            Ok(format!("Words of segment {}, the words of segment {}.", given.len(), given.len()))
+        })
+    }
+    fn runners(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([("test".to_owned(), "hears".to_owned())])
+    }
+    fn makes_wav(&self) -> bool {
+        true
+    }
+    fn to_wav<'a>(&'a self, audio: &'a std::path::Path, _mime: &'a str) -> pill_hub::dictation::Fut<'a, Result<std::path::PathBuf, String>> {
+        self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let out = audio.with_extension("16k.wav");
+        Box::pin(async move {
+            self.may.acquire().await.unwrap().forget();
+            std::fs::write(&out, &self.wav).map(|()| out).map_err(|err| err.to_string())
+        })
+    }
+    fn ffprobe(&self) -> Option<std::path::PathBuf> {
+        self.ffprobe.clone()
+    }
+}
+
+/// A local model too: eleven minutes streamed in as PCM (never converted) or
+/// sent as it was recorded (made a WAV once) are given it in segments.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_recording_is_written_down_in_segments_by_a_local_model() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let h = start_hub("dictation-segments-local").await;
+    let id = "whisper-base-en-q5_1";
+    let dir = pill_hub::dictation::models_dir(&h.data).join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ggml-base.en-q5_1.bin"), b"weights").unwrap();
+    std::fs::write(dir.join("model.json"), json!({ "id": id, "runtime": "whisper_ggml", "files": [{ "name": "ggml-base.en-q5_1.bin", "sha256": sha(b"weights"), "bytes": 7 }], "installed_at": 1 }).to_string()).unwrap();
+    let set = pill_proto::dictation::SetTranscription { mode: Some(pill_proto::DictationMode::Local), local_model: Some(id.to_owned()), ..Default::default() };
+    h.hub.record.apply(pill_proto::Envelope::new("local", Actor::Member { member: h.owner.clone() }, pill_proto::Command::DictationSetTranscription(set))).await.unwrap();
+    let quiet = [290.0, 600.0];
+    let pcm = speech_pcm(660, &quiet);
+    let hears = Arc::new(Hears::new(&pcm));
+    let dictation = Dictation::with(h.data.clone(), h.hub.keys.clone(), h.hub.record.clone(), vec![], pill_proto::dictation::local_catalog(), hears.clone());
+    let joined = "Words of segment 1, the words of segment 1. Words of segment 2, the words of segment 2. Words of segment 3, the words of segment 3.";
+
+    assert_eq!(streamed(&dictation, &pcm).await.text, joined);
+    cut_in_the_quiet(&hears.given, &pcm, &quiet, "PCM");
+    assert_eq!(hears.made.load(SeqCst), 0, "PCM is never converted");
+
+    hears.given.lock().unwrap().clear();
+    let recorded = [AUDIO, &[7u8; 200_000]].concat();
+    let said = dictation.transcribe(&recorded, "audio/mp4", None, true).await;
+    assert_eq!(said.text, joined, "{said:?}");
+    cut_in_the_quiet(&hears.given, &pcm, &quiet, "as recorded");
+    assert_eq!(hears.made.load(SeqCst), 1, "made a WAV once");
+    assert_eq!(dictation.turns_free(pill_proto::DictationMode::Local), 1);
+
+    // While its WAV is made, and while a segment waits to be run again, the one turn is anyone's.
+    let free = || dictation.turns_free(pill_proto::DictationMode::Local) == 1;
+    hears.given.lock().unwrap().clear();
+    hears.fails.store(1, SeqCst);
+    hears.may.forget_permits(1_000);
+    let going = tokio::spawn({
+        let (dictation, recorded) = (dictation.clone(), recorded.clone());
+        async move { dictation.transcribe(&recorded, "audio/mp4", None, true).await }
+    });
+    soon_so("its WAV is being made", || hears.made.load(SeqCst) == 2).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(free() && !going.is_finished(), "no turn held for ffmpeg");
+    hears.may.add_permits(1_000);
+    soon_so("a segment's runner failed", || hears.fails.load(SeqCst) == 0).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(free() && !going.is_finished(), "nor while it waits to be run again");
+    assert_eq!(going.await.unwrap().text, joined, "run once more, nothing is lost");
+    cut_in_the_quiet(&hears.given, &pcm, &quiet, "a runner that failed once");
+    // Twice is said.
+    hears.given.lock().unwrap().clear();
+    hears.fails.store(2, SeqCst);
+    let said = dictation.transcribe(&recorded, "audio/mp4", None, true).await;
+    assert!(said.error.as_deref().unwrap().contains("the local runner failed"), "{said:?}");
+    soon_so("nothing left on disk", || listing(&h.data.join("dictation").join("streams")).is_empty()).await;
+    h.hub.stop().await;
+}
+
+/// Over a client's line, a recording too long for any message comes in
+/// pieces as the phone recorded it, and its provider gets those very bytes.
+/// Small as it is, it lasts longer than the provider's model takes: told so
+/// (400, 413), the hub makes a WAV of it and sends that in segments. A
+/// refusal for anything else is said as it is, and so is one of a recording
+/// that is short.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recording_sent_in_pieces_as_it_was_recorded_is_cut_only_once_its_provider_says_it_is_too_long() {
+    use pill_proto::client::{FeedFrame, Wanted};
+    let recorded: Vec<u8> = [AUDIO, &(0..3_000_000u32).map(|i| (i % 253) as u8).collect::<Vec<_>>()].concat();
+    // What the provider answers the recording as it came: none, it is written down.
+    let refusal: Arc<Mutex<Option<(u16, &str)>>> = Arc::default();
+    let given: Given = Arc::default();
+    let provider = {
+        let (given, refusal, recorded) = (given.clone(), refusal.clone(), recorded.clone());
+        Standin::start(move |seen| {
+            let file = sent_file(seen);
+            if file == recorded {
+                assert!(seen.has(b"filename=\"speech.mp4\"") && seen.has(b"Content-Type: audio/mp4\r\n"));
+                return match *refusal.lock().unwrap() {
+                    Some((status, why)) => json_answer(status, json!({ "error": { "message": why } })),
+                    None => json_answer(200, json!({ "text": "whole" })),
+                };
+            }
+            let mut given = given.lock().unwrap();
+            given.push((samples_of(&file), form_field(seen, "prompt").unwrap_or_default()));
+            json_answer(200, json!({ "text": format!("words of segment {}", given.len()) }))
+        })
+    };
+    let h = start_hub("dictation-recorded-pieces").await;
+    h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("{}/v1", provider.url()), "wire_format": "audio_transcriptions", "model": "m", "key": KEY })).await;
+
+    let rows = h.hub.needs().rows;
+    let ask = |wanted: Wanted| {
+        let (rows, owner) = (rows.clone(), h.owner.clone());
+        async move { rows.ask_on(7, owner, 9, wanted).await }
+    };
+    let begin = |mime: &str| Wanted::DictationBegin { id: "r".into(), rate: 0, project: None, thread: None, skip_cleanup: Some(true), mime_type: Some(mime.into()), filename: Some("speech.mp4".into()) };
+    assert!(ask(begin("video/mp4")).await.unwrap_err().contains("not audio"));
+    ask(begin("audio/mp4")).await.unwrap();
+    for (seq, piece) in recorded.chunks(256 * 1024 - 1).enumerate() {
+        ask(Wanted::DictationChunk { id: "r".into(), seq: seq as u32, pcm_b64: pill_hub::pictures::base64_encode(piece) }).await.unwrap();
+    }
+    match ask(Wanted::DictationEnd { id: "r".into() }).await {
+        Ok(FeedFrame::DictationResult(heard)) => assert_eq!(heard.result.text, "whole", "{:?}", heard.result),
+        other => panic!("not a dictation's result: {other:?}"),
+    }
+    assert!(given.lock().unwrap().is_empty(), "taken whole, it is never cut");
+
+    let quiet = [290.0, 600.0];
+    let pcm = speech_pcm(660, &quiet);
+    let with = |pcm: &[u8]| {
+        let hears = Arc::new(Hears::new(pcm));
+        Dictation::with(h.data.clone(), h.hub.keys.clone(), h.hub.record.clone(), vec![], pill_proto::dictation::local_catalog(), hears)
+    };
+    let long = with(&pcm);
+    for too_long in [(400, "audio duration 1801.2 seconds is longer than 1400 seconds which is the maximum for this model"), (413, "Payload Too Large")] {
+        *refusal.lock().unwrap() = Some(too_long);
+        given.lock().unwrap().clear();
+        let said = long.transcribe(&recorded, "audio/mp4", Some("speech.mp4"), true).await;
+        assert_eq!(said.text, "words of segment 1 words of segment 2 words of segment 3", "{said:?}");
+        cut_in_the_quiet(&given, &pcm, &quiet, too_long.1);
+    }
+    // Any other refusal, or one of a recording that is short after all.
+    given.lock().unwrap().clear();
+    *refusal.lock().unwrap() = Some((400, "Invalid file format"));
+    let said = long.transcribe(&recorded, "audio/mp4", Some("speech.mp4"), true).await;
+    assert!(said.error.as_deref().unwrap().contains("Invalid file format"), "{said:?}");
+    *refusal.lock().unwrap() = Some((413, "Payload Too Large"));
+    let said = with(&speech_pcm(30, &[])).transcribe(&recorded, "audio/mp4", Some("speech.mp4"), true).await;
+    assert!(said.error.as_deref().unwrap().contains("413"), "{said:?}");
+    assert!(given.lock().unwrap().is_empty());
+    h.hub.stop().await;
+}
+
+/// A compressed recording small enough to go whole, though it lasts longer
+/// than its model writes down in one answer, is cut wherever the hub can
+/// read how long it is: never sent whole, to come back with its end missing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_recording_that_would_fit_one_call_is_cut_where_its_length_can_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let recorded: Vec<u8> = [AUDIO, &(0..3_000_000u32).map(|i| (i % 253) as u8).collect::<Vec<_>>()].concat();
+    let (wholes, given) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Given::default());
+    let provider = {
+        let (given, wholes, recorded) = (given.clone(), wholes.clone(), recorded.clone());
+        Standin::start(move |seen| {
+            let file = sent_file(seen);
+            if file == recorded {
+                wholes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return json_answer(200, json!({ "text": "only the first ten minutes" }));
+            }
+            let mut given = given.lock().unwrap();
+            given.push((samples_of(&file), form_field(seen, "prompt").unwrap_or_default()));
+            json_answer(200, json!({ "text": format!("words of segment {}", given.len()) }))
+        })
+    };
+    let h = start_hub("dictation-probed").await;
+    h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("{}/v1", provider.url()), "wire_format": "audio_transcriptions", "model": "m", "key": KEY })).await;
+    let quiet = [290.0, 600.0];
+    let pcm = speech_pcm(660, &quiet);
+    let with = |says: &str| {
+        let ffprobe = h.data.join(format!("ffprobe-{}", says.len()));
+        std::fs::write(&ffprobe, format!("#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\n[ -s \"$last\" ] || exit 1\n{says}\n")).unwrap();
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hears = Hears { ffprobe: Some(ffprobe), ..Hears::new(&pcm) };
+        Dictation::with(h.data.clone(), h.hub.keys.clone(), h.hub.record.clone(), vec![], pill_proto::dictation::local_catalog(), Arc::new(hears))
+    };
+    let whole = || wholes.load(std::sync::atomic::Ordering::SeqCst);
+    // Eleven minutes, in one message and in pieces.
+    let long = with("echo 0.02; echo 660.0");
+    let said = long.transcribe(&recorded, "audio/mp4", Some("speech.mp4"), true).await;
+    assert_eq!((said.text.as_str(), whole()), ("words of segment 1 words of segment 2 words of segment 3", 0), "{said:?}");
+    cut_in_the_quiet(&given, &pcm, &quiet, "in one message");
+    given.lock().unwrap().clear();
+    let now = std::time::Instant::now();
+    long.streams().begin_recorded(1, "r", "audio/mp4", Some("speech.mp4"), DictationContext::default(), true, now).unwrap();
+    for (seq, piece) in recorded.chunks(256 * 1024).enumerate() {
+        long.streams().chunk(1, "r", seq as u32, piece, now).unwrap();
+    }
+    let said = long.end_streamed(1, "r").await.unwrap();
+    assert_eq!((said.text.as_str(), whole()), ("words of segment 1 words of segment 2 words of segment 3", 0), "{said:?}");
+    cut_in_the_quiet(&given, &pcm, &quiet, "in pieces");
+    // Short enough, or a length nothing says: whole, as ever.
+    given.lock().unwrap().clear();
+    for (n, says) in ["echo 299.9", "exit 1"].into_iter().enumerate() {
+        assert_eq!(with(says).transcribe(&recorded, "audio/mp4", Some("speech.mp4"), true).await.text, "only the first ten minutes");
+        assert_eq!(whole(), n + 1, "{says}");
+    }
+    assert!(given.lock().unwrap().is_empty());
+    soon_so("nothing left on disk", || listing(&h.data.join("dictation").join("streams")).is_empty()).await;
+    h.hub.stop().await;
+}
+
+/// A short WAV that is only large (48 kHz, two channels) goes to a chat
+/// audio model as the 16 kHz one made of it, never as it came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_wav_that_is_only_large_goes_to_chat_audio_as_the_small_one_made_of_it() {
+    let given: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let provider = {
+        let given = given.clone();
+        Standin::start(move |seen| {
+            given.lock().unwrap().push(pill_hub::pictures::base64_decode(seen.json()["messages"][1]["content"][1]["input_audio"]["data"].as_str().unwrap()).unwrap());
+            json_answer(200, json!({ "choices": [{ "message": { "content": "a short one" } }] }))
+        })
+    };
+    let h = start_hub("dictation-large-wav").await;
+    h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("{}/v1", provider.url()), "wire_format": "chat_input_audio", "model": "m", "key": KEY })).await;
+    let frames = 48_000 * 50;
+    let mut wav = pill_hub::dictation::wav_header(48_000, frames * 4).to_vec();
+    wav[22] = 2;
+    wav[28..32].copy_from_slice(&(48_000u32 * 4).to_le_bytes());
+    wav[32] = 4;
+    wav.extend((0..frames).flat_map(|i| [(i % 2_000) as i16; 2]).flat_map(i16::to_le_bytes));
+    let said = h.hub.places.dictation.transcribe(&wav, "audio/wav", None, true).await;
+    assert_eq!(said.text, "a short one", "{said:?}");
+    let given = std::mem::take(&mut *given.lock().unwrap());
+    assert_eq!(given.len(), 1);
+    assert_eq!(samples_of(&given[0]).len(), 50 * 32_000, "50 seconds of 16 kHz mono");
+    h.hub.stop().await;
+}
+
+/// Ended, a recording still counts against the hub's places, its line's and
+/// the disk, until it is written down: nobody pins gigabytes behind a busy
+/// model, and each gives back what it took however it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_recording_counts_until_it_is_dropped() {
+    use pill_hub::dictation::{PcmStreams, ENDED_PER_LINE, STREAMS_MOST};
+    use pill_hub::dictation_segments::Room;
+    const MIB: usize = 1 << 20;
+    let base = std::env::temp_dir().join(format!("pill-streams-room-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let streams = PcmStreams::with_room(base.clone(), Room::new(8 * MIB as u64));
+    let now = std::time::Instant::now();
+    let begin = |line: u64, id: &str| streams.begin_recorded(line, id, "audio/mp4", None, DictationContext::default(), true, now);
+    let send = |line: u64, id: &str, mib: usize| (0..mib * 4).try_for_each(|seq| streams.chunk(line, id, seq as u32, &vec![1; MIB / 4], now));
+
+    // The disk: 6 of 8 MiB for what comes in, those ended counted.
+    begin(1, "a").unwrap();
+    send(1, "a", 4).unwrap();
+    let ended = streams.end(1, "a", now).unwrap();
+    assert_eq!((streams.len(), streams.room().used()), (0, 4 * MIB as u64), "taken from what is held, its file still there");
+    begin(2, "b").unwrap();
+    assert!(send(2, "b", 3).unwrap_err().contains("no room for this recording"));
+    assert_eq!(streams.held_bytes(2, "b"), None, "dropped: its client sends it again");
+    soon_so("its room is free again", || streams.room().used() == 4 * MIB as u64).await;
+    drop(ended);
+    soon_so("all of it is", || streams.room().used() == 0 && listing(&base).is_empty()).await;
+    begin(2, "b").unwrap();
+    send(2, "b", 3).unwrap();
+    streams.abort(2, "b");
+
+    // Its line's turns: one more stays held until one is free.
+    let mut writing = Vec::new();
+    for n in 0..ENDED_PER_LINE {
+        begin(3, &format!("e{n}")).unwrap();
+        writing.push(streams.end(3, &format!("e{n}"), now).unwrap());
+    }
+    begin(3, "more").unwrap();
+    assert!(streams.end(3, "more", now).unwrap_err().contains("already"));
+    assert_eq!(streams.held_bytes(3, "more"), Some(0), "held on");
+    begin(4, "other").unwrap();
+    drop(streams.end(4, "other", now).unwrap());
+    writing.pop();
+    writing.push(streams.end(3, "more", now).unwrap());
+
+    // The hub's places: those ended take theirs.
+    assert!(streams.is_empty());
+    for line in 0..(STREAMS_MOST - ENDED_PER_LINE) as u64 {
+        begin(100 + line, "fill").unwrap();
+    }
+    assert!(begin(200, "fill").unwrap_err().contains("as many"));
+    writing.pop();
+    begin(200, "fill").unwrap();
+    assert!(begin(201, "fill").unwrap_err().contains("as many"));
+    drop(streams);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A chat audio model that answers nothing until it is let: how many it was
+/// asked, and what lets it.
+fn held_provider() -> (Standin, Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (asked, open) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let provider = {
+        let (asked, open) = (asked.clone(), open.clone());
+        Standin::start(move |_| {
+            asked.fetch_add(1, SeqCst);
+            for _ in 0..3_000 {
+                if open.load(SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            json_answer(200, json!({ "choices": [{ "message": { "content": "words" } }] }))
+        })
+    };
+    (provider, asked, open)
+}
+
+/// One line's ends wait their turn while three of its recordings are
+/// written down: held on meanwhile, however long, refused twice, called off
+/// at once; and every one of them is written down in the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lines_ends_wait_their_turn_and_none_is_lost() {
+    use pill_hub::dictation::STREAM_IDLE_MOST;
+    use std::sync::atomic::Ordering::SeqCst;
+    let (provider, asked, open) = held_provider();
+    let h = start_hub("dictation-ends-wait").await;
+    let dictation = h.hub.places.dictation.clone();
+    h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("{}/v1", provider.url()), "wire_format": "chat_input_audio", "model": "m", "key": KEY })).await;
+    let now = std::time::Instant::now();
+    let streams = || dictation.streams();
+    let say = |id: &str| {
+        streams().begin(1, id, 16_000, DictationContext::default(), true, now).unwrap();
+        streams().chunk(1, id, 0, &tone_pcm(0.5), now).unwrap();
+        let (dictation, id) = (dictation.clone(), id.to_owned());
+        tokio::spawn(async move { dictation.end_streamed(1, &id).await })
+    };
+    let mut going = Vec::new();
+    for id in ["a", "b", "c"] {
+        going.push(say(id));
+        soon_so("ended", || streams().is_empty()).await;
+    }
+    soon_so("two at once are asked of the model", || asked.load(SeqCst) == 2).await;
+    going.push(say("d"));
+    let off = say("e");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(streams().len(), 2, "held until it is their turn");
+    assert!(streams().begin(1, "f", 16_000, DictationContext::default(), true, now).unwrap_err().contains("at most 2"));
+    assert!(dictation.end_streamed(1, "d").await.unwrap_err().contains("no such recording"), "ended once");
+    assert_eq!(streams().reap(now + STREAM_IDLE_MOST * 2), 0, "what waits its turn is not idle");
+    assert!(streams().abort(1, "e"));
+    open.store(true, SeqCst);
+    for going in going {
+        assert_eq!(going.await.unwrap().unwrap().text, "words");
+    }
+    assert!(off.await.unwrap().unwrap_err().contains("no such recording"));
+    assert_eq!(asked.load(SeqCst), 4, "nothing asked for the one called off");
+    h.hub.stop().await;
+}
+
+/// `what`, asked once: it waits.
+async fn waits<F: std::future::Future + Unpin>(what: &mut F) {
+    tokio::select! {
+        biased;
+        _ = what => panic!("it did not wait"),
+        () = std::future::ready(()) => {}
+    }
+}
+
+/// An end that waits its turn is its own recording's alone. Called off, and
+/// another begun under the same id: the end is refused, and the new one
+/// never touched. No piece is taken after an end; and an end given up on as
+/// it waits leaves its recording held as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_end_that_waits_never_takes_another_recording_begun_under_its_id() {
+    use pill_hub::dictation::{ENDED_PER_LINE, STREAM_IDLE_MOST};
+    let h = start_hub("dictation-end-reused").await;
+    let dictation = h.hub.places.dictation.clone();
+    let now = std::time::Instant::now();
+    let streams = || dictation.streams();
+    let begin = |id: &str| streams().begin(1, id, 16_000, DictationContext::default(), true, now).unwrap();
+    let send = |id: &str, seq: u32, piece: &[u8]| streams().chunk(1, id, seq, piece, now);
+    let end = |id: &str| {
+        let (dictation, id) = (dictation.clone(), id.to_owned());
+        Box::pin(async move { dictation.end_streamed(1, &id).await })
+    };
+    // The line's turns, all taken.
+    let mut writing: Vec<_> = (0..ENDED_PER_LINE)
+        .map(|n| {
+            begin(&format!("busy{n}"));
+            streams().end(1, &format!("busy{n}"), now).unwrap()
+        })
+        .collect();
+    // The first, large enough to be on disk.
+    begin("same");
+    for seq in 0..5 {
+        send("same", seq, &vec![1; 256 * 1024]).unwrap();
+    }
+    assert!(streams().room().used() > 0);
+    let mut first = end("same");
+    waits(&mut first).await;
+    assert!(send("same", 5, &[0, 0]).unwrap_err().contains("after its end"));
+    assert!(streams().chunk_b64(1, "same", 5, "!!!!", now).is_err());
+    assert_eq!(streams().held_bytes(1, "same"), Some(5 * 256 * 1024), "a piece after its end changes nothing of it");
+    assert!(streams().abort(1, "same"));
+    soon_so("called off, its disk is free though its end still waits", || streams().room().used() == 0).await;
+    waits(&mut first).await;
+
+    // Another under its id; then a turn is free.
+    begin("same");
+    send("same", 0, &[7, 0, 8, 0]).unwrap();
+    writing.pop();
+    assert!(first.await.unwrap_err().contains("no such recording"), "its own is gone");
+    assert_eq!(streams().held_bytes(1, "same"), Some(4), "the other is held on");
+    send("same", 1, &[9, 0]).unwrap();
+    let ended = streams().end(1, "same", now).unwrap();
+    assert_eq!(kept_whole(&ended), pill_hub::dictation::wav_of_pcm(16_000, &[7, 0, 8, 0, 9, 0]), "whole, and ended by its own end");
+
+    // The same, the other's own end waiting too: each end is told its own.
+    begin("twice");
+    let mut first = end("twice");
+    waits(&mut first).await;
+    assert!(streams().abort(1, "twice"));
+    begin("twice");
+    let mut second = end("twice");
+    waits(&mut second).await;
+    drop(ended);
+    assert!(first.await.unwrap_err().contains("no such recording"));
+    assert!(second.await.unwrap().ok, "nothing was said in it, and that is no error");
+
+    // An end given up on as it waits.
+    begin("again");
+    writing.push(streams().end(1, "again", now).unwrap());
+    begin("left");
+    send("left", 0, &[1, 0]).unwrap();
+    let mut given_up = end("left");
+    waits(&mut given_up).await;
+    drop(given_up);
+    send("left", 1, &[2, 0]).unwrap();
+    assert_eq!(streams().reap(now + STREAM_IDLE_MOST), 1, "idle again, as any other");
+    drop(writing);
+    h.hub.stop().await;
+}
+
+/// A clip too small to be long never waits for `ffmpeg` because its model
+/// did not answer: it could only be sent again as it is. One that may be
+/// long does.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_clip_whose_model_does_not_answer_never_fetches_ffmpeg() {
+    let h = start_hub("dictation-no-answer").await;
+    let scratch = h._scratch.dir.clone();
+    std::fs::write(scratch.join("tone.wav"), wav()).unwrap();
+    let archive = ffmpeg_tar_gz(&ffmpeg_script(&scratch.join("tone.wav"), &scratch.join("ffmpeg.log")));
+    let files = ffmpeg_standin(archive.clone(), Duration::ZERO, None, Vec::new());
+    // Nobody listens there any more.
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("http://{nobody}/v1"), "wire_format": "audio_transcriptions", "model": "m", "key": KEY })).await;
+    let pin = ffmpeg_pin(&files.url(), &archive, ArchiveFormat::TarGz, "ffmpeg-test");
+    let dictation = ffmpeg_dictation(&h, &scratch.join("own"), vec![], vec![], vec![pin]);
+    let clip = |len: usize| [AUDIO, &vec![7u8; len - AUDIO.len()]].concat();
+    for (len, fetched) in [(20_000, 0), (150_000, 0), (150_001, 1)] {
+        let said = dictation.transcribe(&clip(len), "audio/webm", Some("speech.webm"), true).await;
+        assert!(said.error.as_deref().unwrap().contains("could not be reached"), "{len}: {said:?}");
+        assert_eq!(files.seen("/ffmpeg.archive").len(), fetched, "{len} bytes");
+    }
+    h.hub.stop().await;
+}
+
+/// Called off once it has ended, a long recording is written down no
+/// further: no more of it is asked of a model, and its turn, its read and
+/// its file are let go at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recording_called_off_while_it_is_written_down_stops_there() {
+    use pill_proto::client::{FeedFrame, Wanted};
+    use std::sync::atomic::Ordering::SeqCst;
+    let (provider, asked, open) = held_provider();
+    let h = start_hub("dictation-called-off").await;
+    let dictation = h.hub.places.dictation.clone();
+    h.done("dictation.set_transcription", json!({ "mode": "api", "provider": "openai", "base_url": format!("{}/v1", provider.url()), "wire_format": "chat_input_audio", "model": "m", "key": KEY })).await;
+    let (now, pcm) = (std::time::Instant::now(), speech_pcm(660, &[]));
+    dictation.streams().begin(7, "long", 16_000, DictationContext::default(), true, now).unwrap();
+    for (seq, piece) in pcm.chunks(256 * 1024).enumerate() {
+        dictation.streams().chunk(7, "long", seq as u32, piece, now).unwrap();
+    }
+    let rows = h.hub.needs().rows;
+    let ask = |wanted: Wanted| {
+        let (rows, owner) = (rows.clone(), h.owner.clone());
+        async move { rows.ask_on(7, owner, 9, wanted).await }
+    };
+    let going = tokio::spawn(ask(Wanted::DictationEnd { id: "long".into() }));
+    soon_so("its first segment is asked for", || asked.load(SeqCst) == 1).await;
+    assert!(!dictation.streams().abort(8, "long"), "another line's is not this one");
+    assert!(!going.is_finished());
+    ask(Wanted::DictationAbort { id: "long".into() }).await.unwrap();
+    match tokio::time::timeout(Duration::from_secs(5), going).await.expect("at once, not once its model answers").unwrap() {
+        Ok(FeedFrame::DictationResult(heard)) => assert!(!heard.result.ok, "{:?}", heard.result),
+        other => panic!("not a dictation's result: {other:?}"),
+    }
+    assert_eq!(dictation.turns_free(pill_proto::DictationMode::Api), pill_hub::dictation::TRANSCRIBING_MOST);
+    soon_so("nothing left on disk", || dictation.streams().room().used() == 0 && listing(&h.data.join("dictation").join("streams")).is_empty()).await;
+    open.store(true, SeqCst);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked.load(SeqCst), 1, "no other segment is asked for");
+    assert!(!dictation.streams().abort(7, "long"), "over");
+    h.hub.stop().await;
 }
 
 // ---------------------------------------------------- resident runners

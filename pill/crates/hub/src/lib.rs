@@ -78,6 +78,7 @@ pub mod dictation;
 // pipes, `whisper-server` on a Unix socket; never a port.
 pub mod dictation_resident;
 pub mod dictation_runners;
+pub mod dictation_segments;
 pub mod dictation_worker;
 pub mod discussion_refresh;
 pub mod derived_assets;

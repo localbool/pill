@@ -14,6 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { DICTATION_CHUNK_MOST } from "../src/dictation.js";
 import { VERSION } from "../src/frames.js";
 import type { Have } from "../src/frames.js";
 import type { Disk, First, Waiting } from "../src/disk.js";
@@ -287,6 +288,16 @@ test("25 seconds streamed while the member speaks cross the relay a piece at a t
     assert.deepEqual(hub.streamed.map((p) => p.seq), Array.from({ length: 50 }, (_, i) => i));
     assert.ok(50 * 16_000 > 768 * KiB * 0.75, "past what one message carries whole through the relay");
     await typed;
+    assert.ok(hub.peak < DO_STREAM_MOST && hub.closes === 0, `the relay held ${hub.peak} bytes and closed ${hub.closes} lines`);
+    assert.ok(!("mime_type" in begun) && !("filename" in begun), "PCM, as an older hub reads it");
+    // One that goes as it was recorded says its type and name; in pieces of the most one carries, it is never too large
+    // for the relay, however long.
+    const recorded = "7b2a1d3f-0000-4e59-9a0c-3d2b1e8f7a65";
+    await pill.dictationBegin(recorded, { mimeType: "audio/mp4", filename: "speech.mp4" });
+    const said = hub.got.filter((g) => g.what === "dictation_begin").at(-1) as unknown as Record<string, unknown>;
+    assert.deepEqual([said.id, said.mime_type, said.filename], [recorded, "audio/mp4", "speech.mp4"]);
+    for (let seq = 0; seq < 12; seq++) await pill.dictationChunk(recorded, seq, Buffer.alloc(DICTATION_CHUNK_MOST, seq).toString("base64"));
+    assert.equal((await pill.dictationEnd(recorded)).text, `pcm ${12 * DICTATION_CHUNK_MOST}`);
     assert.ok(hub.peak < DO_STREAM_MOST && hub.closes === 0, `the relay held ${hub.peak} bytes and closed ${hub.closes} lines`);
     // Calling one off never rejects, whatever the hub says.
     assert.equal(await pill.dictationAbort(id), undefined);

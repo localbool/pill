@@ -48,36 +48,40 @@ pub const SHORT_MAX_WORDS_LEAST: u32 = 1;
 pub const SHORT_MAX_WORDS_MOST: u32 = 500;
 /// The longest CSV a vocabulary import takes.
 pub const CSV_MOST: usize = 1 << 20;
-/// The most audio one transcription takes, decoded.
+/// The most audio one message carries whole, decoded
+/// ([`crate::client::Wanted::DictationTranscribe`]). A longer recording comes
+/// in pieces ([`crate::client::Wanted::DictationBegin`]).
 pub const DICTATION_AUDIO_MOST: usize = 25 << 20;
 
 /// The rate of the 16-bit mono PCM a client streams while the member
 /// speaks ([`crate::client::Wanted::DictationBegin`]): what local and chat
 /// audio models take.
 pub const PCM_STREAM_RATE: u32 = 16_000;
-/// The longest a streamed recording may be, in seconds: as long as the
-/// hub reads of any WAV.
-pub const PCM_STREAM_SECONDS: usize = 600;
+/// The longest a streamed recording may be, in seconds: four hours, a
+/// bound on what one client can make the hub keep, never on what a member
+/// has to say.
+pub const PCM_STREAM_SECONDS: usize = 14_400;
 /// The most PCM one streamed recording holds, decoded: its longest at
-/// 16 kHz, 16-bit mono, and never more than one transcription takes.
-pub const PCM_STREAM_MOST: usize = {
-    let most = PCM_STREAM_SECONDS * PCM_STREAM_RATE as usize * 2;
-    if most < DICTATION_AUDIO_MOST {
-        most
-    } else {
-        DICTATION_AUDIO_MOST
-    }
-};
-/// The most PCM one piece of a streamed recording carries, decoded: well
+/// 16 kHz, 16-bit mono. Kept on the hub's disk past the first MiB, so it is
+/// not held to [`DICTATION_AUDIO_MOST`], which bounds one message.
+pub const PCM_STREAM_MOST: usize = PCM_STREAM_SECONDS * PCM_STREAM_RATE as usize * 2;
+/// The most a recording sent in pieces as its client recorded it (WebM, M4A,
+/// Ogg: [`crate::client::Wanted::DictationBegin`]'s `mime_type`) holds,
+/// decoded.
+pub const ENCODED_STREAM_MOST: usize = 512 << 20;
+/// The most audio one piece of a streamed recording carries, decoded: well
 /// under what a pill.link relay holds in flight, so a piece never holds up
 /// a typed message behind it.
 pub const DICTATION_CHUNK_MOST: usize = 256 * 1024;
 /// The longest a streamed recording's id may be.
 pub const PCM_STREAM_ID_MOST: usize = 64;
 
-// A recording never holds more than one transcription takes, and a piece is
-// whole samples, well under what a relay holds in flight (768 KiB).
-const _: () = assert!(PCM_STREAM_MOST <= DICTATION_AUDIO_MOST && DICTATION_CHUNK_MOST.is_multiple_of(2) && DICTATION_CHUNK_MOST < 768 * 1024);
+/// The longest `mime_type` and `filename` a streamed recording may say.
+pub const STREAM_LABEL_MOST: usize = 200;
+
+// A recording's size fits a WAV's own 32-bit sizes, and a piece is whole
+// samples, well under what a relay holds in flight (768 KiB).
+const _: () = assert!(PCM_STREAM_MOST < u32::MAX as usize - 64 && DICTATION_CHUNK_MOST.is_multiple_of(2) && DICTATION_CHUNK_MOST < 768 * 1024);
 
 /// Whether `id` may name a streamed recording: 1 to [`PCM_STREAM_ID_MOST`]
 /// ASCII letters, digits, `-` and `_`.
@@ -1921,7 +1925,9 @@ mod tests {
 
     #[test]
     fn a_streamed_recordings_bounds_and_ids() {
-        assert_eq!(PCM_STREAM_MOST, 600 * 16_000 * 2);
+        assert_eq!(PCM_STREAM_MOST, 4 * 3_600 * 16_000 * 2);
+        // Never held to what one message carries.
+        const { assert!(PCM_STREAM_MOST > DICTATION_AUDIO_MOST && ENCODED_STREAM_MOST > DICTATION_AUDIO_MOST) };
         assert!(stream_id_ok("0f8c6a2e-9b1d-4c33-a1f0-2b7c5e9d1a44") && stream_id_ok("a") && stream_id_ok("A_b-9"));
         assert!(!stream_id_ok("") && !stream_id_ok(&"a".repeat(65)) && stream_id_ok(&"a".repeat(64)));
         assert!(!stream_id_ok("a b") && !stream_id_ok("a/b") && !stream_id_ok("ä") && !stream_id_ok("a.b"));

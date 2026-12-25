@@ -355,13 +355,19 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   build (`ffmpeg` and `ffprobe` alone) from `github.com` (`motrixapp/ffmpeg-static`, the same
   release file hosts): in the background as the hub starts and whenever dictation settings change
   while dictation is set up for a local model or chat audio, when you install a local model, and
-  when a voice note that needs it arrives. The same background download replaces the hub's own copy
+  when a voice note that needs it arrives, or a recording that is not WAV and too long for one call
+  of the cloud model you chose (over 15 MB, turned down by it as too long, or not answered in time),
+  which is made WAV to be sent in parts. The same background download replaces the hub's own copy
   when a newer Pill pins a newer build (the old copy is used until the new one is in place, and
   kept if it fails). Its `.tar.gz` (Linux) or `.zip` (macOS) is
   pinned by SHA-256 and size and checked before it is opened; only those two plain files are
   taken out of it, never a link, and kept under the hub's folder. A WAV recording never fetches
   it. Cloud dictation sends audio to the service you pick (OpenRouter, OpenAI, Groq, Fireworks or
-  your own address).
+  your own address); a long recording goes to it in parts. While a recording comes in and is written
+  down, one past its first MiB is kept in a file under the hub's folder
+  (`dictation/streams/`, readable by the hub's user alone; at most 2 GiB for all recordings
+  together), removed as soon as it is written down, cancelled or left; what a hub stopped part-way
+  leaves there is removed as it next starts, and a move of the hub never carries it.
 - **Channels.** Channels you add talk to that service: for iMessage, Sendblue (`api.sendblue.com`,
   and `cdn.sendblue.co` for media), Linq (`api.linqapp.com` and `*.linqapp.com`, and Amazon S3,
   `s3.amazonaws.com`, for media) or Photon (`api.photon.codes`, `spectrum.photon.codes`,

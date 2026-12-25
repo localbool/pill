@@ -10,6 +10,7 @@ import { startLocal } from "../src/local.js";
 import { LISTS } from "../src/lists.js";
 import { StandIn, until } from "./hub.js";
 import { assertEqualsRecord, checkIns, sleep } from "./util.js";
+import { DICTATION_CHUNKED_AUDIO } from "../src/dictation.js";
 
 const quick = { waitFirst: 20, waitMost: 200, dialMost: 1_000 };
 
@@ -283,6 +284,8 @@ test("a change of a View's store from the hub reaches the page as it came and is
       assert.equal(pill.hasFeature("sidebar_page_member_store"), true);
       assert.ok(pill.status.features?.includes("catch_up_parts"));
       assert.equal(pill.hasFeature("not_a_feature"), false);
+      // Recordings of any length, in pieces: said in the welcome, so a mic pressed never waits to ask.
+      assert.equal(pill.hasFeature(DICTATION_CHUNKED_AUDIO), true);
       const got: unknown[] = [];
       const stop = pill.onSidebarPageStoreChanged((c) => got.push(c));
       const page = "spg_01JD0000000000000000000019";

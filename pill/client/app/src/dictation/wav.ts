@@ -3,28 +3,34 @@
 // mono, 16-bit) before it goes to the hub, so the hub needs no converter to
 // read it. A recording the browser cannot decode, or one for a cloud
 // transcriptions endpoint, goes as it was recorded. Through a pill.link
-// relay, a WAV too large for one message goes as recorded too, and one still
-// too large is refused before it is sent (`audioMost`, `checkSize`).
+// relay, a WAV too large for one message goes as recorded too. What is too
+// large for one message even so goes in pieces (`send.ts`); only a hub that
+// takes none refuses it, before it is sent (`audioMost`, `checkSize`).
 //
 // Pure but for `browserDecode`: tests hand in their own decoder.
 
-import { RELAY_IN_FLIGHT, base64Most } from "../../../sync/src/pace.js";
+import { NARROW_FRAGMENT, RELAY_IN_FLIGHT, RELAY_IN_FLIGHT_512, RELAY_IN_FLIGHT_WIDE, WIDEST_FRAGMENT, base64Most } from "../../../sync/src/pace.js";
 
 /** The rate speech models take. */
 export const RATE = 16000;
-/** The most audio one transcription takes, as the hub says (`DICTATION_AUDIO_MOST`). */
+/** The most audio one message carries, as the hub says (`DICTATION_AUDIO_MOST`). */
 export const AUDIO_MOST = 25 << 20;
 /**
- * The most audio one transcription carries through a pill.link relay: it goes whole, as base64 in one read, and the
- * relay holds at most 1 MiB of a stream before it closes the line (4029). It is held to what fits in flight beside
+ * The most audio one message carries through a pill.link relay: it goes whole, as base64 in one read, and the relay
+ * that agreed no wider frames holds at most 1 MiB of a stream before it closes the line (4029). It is held to what fits in flight beside
  * the rest (`RELAY_IN_FLIGHT`), so while it goes the reserve kept for messages typed stays whole. About 18 seconds as
  * a 16 kHz WAV (a longer one goes as the browser recorded it: minutes).
  */
 export const RELAY_AUDIO_MOST = base64Most(RELAY_IN_FLIGHT);
 
-/** The most audio one transcription may carry: less when it may cross a pill.link relay. */
-export function audioMost(relay: boolean): number {
-  return relay ? RELAY_AUDIO_MOST : AUDIO_MOST;
+/**
+ * The most audio one message may carry: less when it may cross a pill.link relay, by the fragment the line's relay
+ * agreed (`Status.relayFragment`; 0: not known, or none wider), as the engine paces what it sends (`pace.ts`).
+ */
+export function audioMost(relay: boolean, fragment = 0): number {
+  if (!relay) return AUDIO_MOST;
+  if (fragment >= WIDEST_FRAGMENT) return base64Most(RELAY_IN_FLIGHT_512);
+  return fragment > NARROW_FRAGMENT ? base64Most(RELAY_IN_FLIGHT_WIDE) : RELAY_AUDIO_MOST;
 }
 
 /**

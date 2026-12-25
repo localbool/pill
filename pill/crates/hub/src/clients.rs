@@ -504,18 +504,24 @@ impl Rows for RecordRows {
         use pill_proto::client::{FeedFrame, Got, Wanted};
         let got = move |rev| Ok(FeedFrame::Got(Got { req, rev, rows: Vec::new() }));
         match wanted {
-            Wanted::DictationBegin { id, rate, project, thread, skip_cleanup } => Box::pin(async move {
+            Wanted::DictationBegin { id, rate, project, thread, skip_cleanup, mime_type, filename } => Box::pin(async move {
                 let ctx = crate::dictation::DictationContext::at(project, thread);
-                self.places.dictation.streams().begin(line, &id, rate, ctx, skip_cleanup.unwrap_or(false), std::time::Instant::now())?;
+                let (skip_cleanup, now) = (skip_cleanup.unwrap_or(false), std::time::Instant::now());
+                let streams = self.places.dictation.streams();
+                match mime_type {
+                    None => streams.begin(line, &id, rate, ctx, skip_cleanup, now)?,
+                    Some(mime) => streams.begin_recorded(line, &id, &mime, filename.as_deref(), ctx, skip_cleanup, now)?,
+                }
                 got(self.record.revision())
             }),
             Wanted::DictationChunk { id, seq, pcm_b64 } => Box::pin(async move {
-                self.places.dictation.streams().chunk_b64(line, &id, seq, &pcm_b64, std::time::Instant::now())?;
+                // Off the async workers: a long recording goes on on disk.
+                let dictation = self.places.dictation.clone();
+                tokio::task::spawn_blocking(move || dictation.streams().chunk_b64(line, &id, seq, &pcm_b64, std::time::Instant::now())).await.map_err(|_| "the hub is stopping".to_owned())??;
                 got(self.record.revision())
             }),
             Wanted::DictationEnd { id } => Box::pin(async move {
-                let streamed = self.places.dictation.streams().end(line, &id, std::time::Instant::now())?;
-                let result = self.places.dictation.transcribe_streamed(streamed).await;
+                let result = self.places.dictation.end_streamed(line, &id).await?;
                 Ok(FeedFrame::DictationResult(pill_proto::client::DictationResultGot { req, result }))
             }),
             Wanted::DictationAbort { id } => Box::pin(async move {

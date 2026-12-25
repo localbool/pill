@@ -13,7 +13,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 /**
  * Imports `src/<path>.ts`, the relative modules it imports and the packages they name (type-only imports are dropped).
  * `stubs` stands code in for an import a module needs no page for (`{ "../ui": "const str = …;" }`): its
- * `import { … } from "<spec>";` line.
+ * `import { … } from "<spec>";` (or `import name from`) line.
  */
 /** `thread/blocks` reads `startOf` from the sync package: the real one, from its source. */
 export const SYNC_FRAMES = { "@pill/sync": 'import { startOf } from "../../../sync/src/frames";' };
@@ -56,7 +56,7 @@ export async function loadMany(paths, stubs = {}) {
     let text = readFileSync(resolve(SRC, `${rel}.${tsx ? "tsx" : "ts"}`), "utf8");
     // A stylesheet a module pulls in (`import "./x.css";`) means nothing with no page.
     text = text.replace(/^import\s+"[^"]+\.css";[ \t]*$/gm, "");
-    for (const [spec, code] of Object.entries(stubs)) text = text.replace(new RegExp(`import\\s*\\{[^}]*\\}\\s*from\\s*"${spec.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}";`), code);
+    for (const [spec, code] of Object.entries(stubs)) text = text.replace(new RegExp(`import\\s*(?:\\{[^}]*\\}|\\w+)\\s*from\\s*"${spec.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}";`), code);
     const jsx = tsx ? { jsx: ts.JsxEmit.React, jsxFactory: "__jsx", jsxFragmentFactory: "__jsx" } : {};
     let js = ts.transpileModule(text, { fileName: `${rel}.${tsx ? "tsx" : "ts"}`, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, verbatimModuleSyntax: false, ...jsx } }).outputText;
     if (tsx) js = `const __jsx = () => { throw new Error("a component is not drawn in a unit test"); };\n${js}`;

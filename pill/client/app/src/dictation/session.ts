@@ -7,7 +7,7 @@
 // Where the hub takes it, what the mic hears is streamed to it as it is
 // heard (a capture, `pcm.ts`): only the last piece is left to send once the
 // member stops. Else, and wherever a capture cannot start, the browser's
-// recorder records and the recording goes whole when they stop.
+// recorder records and the recording goes when they stop (`send.ts`).
 //
 // Pure: the browser's microphone and recorder and the hub are handed in,
 // so tests drive it without a page.
@@ -41,19 +41,37 @@ export interface Heard {
 
 /**
  * A recording streamed as it is heard. `finish`: the member stopped; what was heard is written down (streamed, or sent
- * whole where streaming failed), `release` called to let the microphone go once what it still holds is taken, so the
+ * again where streaming failed), `release` called to let the microphone go once what it still holds is taken, so the
  * last of what was said is kept. `cancel`: nothing is kept, the microphone's audio is let go and the hub told to forget
  * it.
  */
 export interface Capture {
   finish(release?: () => void): Promise<Heard>;
   cancel(): void;
-  /** A finish the hub refused sent whole again, from the samples the capture still keeps; left out: none kept. */
+  /** A finish the hub refused sent again, from the samples the capture still keeps; left out: none kept. */
   retry?(): Promise<Heard>;
+  /** Whether every sample is still kept for `retry`: of a very long recording they are not. Left out: they are. */
+  canRetry?(): boolean;
   /** The samples kept for a retry let go. */
   release?(): void;
   /** How loud it is as it records (`meter.ts`), read on the capture's own audio context; none where it has no analyser. */
   meter?: Meter;
+  /** `fn` told once if the recording ends though nobody stopped it, at once if it has already. */
+  watch?(fn: (end: CaptureEnd) => void): void;
+}
+
+/** Why a capture ended by itself: it is as long as the hub takes, or its connection was lost with its start let go. */
+export type CaptureEnd = { why: "full"; seconds: number } | { why: "lost" };
+
+/** The longest the recorder records, in ms: as long as the hub writes down (`DICTATION_STREAM_SECONDS`). */
+export const RECORD_MOST_MS = 14_400_000;
+
+/** What is said of a long recording whose connection was lost: there is nothing to try again. */
+const LOST = "Connection lost during a long recording";
+
+/** What is said of a recording stopped at the longest it may be, `seconds`: what was heard is written down. */
+export function stoppedAt(seconds: number): string {
+  return seconds >= 3_600 ? `Stopped at the ${Math.floor(seconds / 3_600)}-hour limit` : `Stopped at the ${Math.floor(seconds / 60)}-minute limit`;
 }
 
 /** Where a recording is spoken from: the hub adds the names of the projects seen from there to the vocabulary. */
@@ -69,8 +87,11 @@ export interface Deps {
   /** The recorder format to ask for, or "" for the browser's own. */
   type(): string;
   recorder(stream: StreamLike, type: string): RecorderLike;
-  /** What was recorded, sent, with where it was spoken from as it stood when it started; the hub's answer. */
-  send(chunks: unknown[], type: string, ctx?: DictationContext): Promise<Heard>;
+  /**
+   * What was recorded, sent, with where it was spoken from as it stood when it started; the hub's answer. Once `signal`
+   * is aborted (cancelled) nothing more of it goes.
+   */
+  send(chunks: unknown[], type: string, ctx?: DictationContext, signal?: AbortSignal): Promise<Heard>;
   /**
    * A capture that streams what `stream` hears to the hub as it is heard, spoken from `ctx`; null (or a throw) where
    * none can start here (a hub that takes recordings whole, a browser with no audio worklet, a cloud endpoint that
@@ -126,6 +147,9 @@ export function plainError(error: unknown): string {
   if (has("not downloaded")) return "Download the model in Settings first";
   if (has("answered 401", "answered 403", "key was not taken")) return "The provider turned the key down";
   if (has("answered 429")) return "The provider is busy. Try again.";
+  if (has("lost during a long recording")) return LOST;
+  if (e === "offline" || has("not connected to the hub", "the line dropped")) return "Not connected to the hub. Try again.";
+  if (has("at once from one screen", "as many streamed recordings", "has no room for this recording")) return "The hub is busy. Try again.";
   if (has("took over", "timed out")) return "It took too long. Try again.";
   // What is missing on the hub's machine, said before what it could not read.
   if (has("still installing")) return "Still setting up the model on the hub";
@@ -134,7 +158,7 @@ export function plainError(error: unknown): string {
   if (has("ffmpeg is needed")) return "The hub needs ffmpeg to read this recording";
   if (has("local runner failed", "local runner did not start")) return "The model failed on the hub. Try again.";
   if (has("ffmpeg", "could not be made ready", "could not read the audio", "could not be read as a wav", "is not audio")) return "The hub could not read this recording";
-  if (has("a recording is at most", "through the pill.link relay")) return "That recording is too long";
+  if (has("recording is at most", "through the pill.link relay")) return "That recording is too long";
   if (has("runner")) return "The hub cannot run this model yet";
   if (has("no audio came")) return "Nothing heard";
   if (has("members only", "not allowed")) return "Only a member can change this";
@@ -159,6 +183,12 @@ export function plainError(error: unknown): string {
   if (has("a term is at most", "a term is one line", "a term has")) return "Use a shorter, one-line term";
   if (has("spoken forms")) return "Too many heard-as forms";
   return "";
+}
+
+/** Why a recording was not written down, as the member reads it. `kept`: whether there is any of it left to try again. */
+function whyNot(error: unknown, kept: boolean): string {
+  const why = plainError(error) || "Not written down. Try again.";
+  return kept ? why : why.replace(/\. Try again\.$/, "");
 }
 
 /** Where a detached recording stands (`DictationHandle`). */
@@ -203,6 +233,8 @@ const plainCell: Cell = <T>(init: T) => {
 export interface Job {
   run(): Promise<Heard>;
   retry?: (() => Promise<Heard>) | null;
+  /** Whether `retry` still has the whole recording to send, asked as an attempt fails. Left out: it has. */
+  canRetry?: (() => boolean) | null;
   /** Its audio let go: nothing more of it kept (written down, cancelled, or a failure never to be retried). */
   release?: (() => void) | null;
   /** Called off while it still goes: the microphone, the capture, the hub's stream. */
@@ -240,9 +272,11 @@ export function dictationHandle(job: Job, cell: Cell = plainCell, id = `dic_${++
     state.set("error");
     tell();
   };
+  const kept = () => job.canRetry?.() !== false;
+  const again = () => !!job.retry && kept();
   const settle = (r: Heard) => {
     if (r.needs_setup) return fail("Choose a transcription model first", false);
-    if (!r.ok) return fail(plainError(r.error) || "Not written down. Try again.", !!job.retry);
+    if (!r.ok) return fail(whyNot(r.error, kept()), again());
     const words = r.text?.trim() ?? "";
     if (!words) return fail("Nothing heard", false);
     release();
@@ -263,7 +297,7 @@ export function dictationHandle(job: Job, cell: Cell = plainCell, id = `dic_${++
     const mine = () => n === attempt && state.get() === "transcribing";
     p.then(
       (r) => void (mine() && settle(r)),
-      (err: unknown) => void (mine() && fail(plainError(err) || "Not written down. Try again.", !!job.retry)),
+      (err: unknown) => void (mine() && fail(whyNot(err, kept()), again())),
     );
   };
   const handle: DictationHandle = {
@@ -294,12 +328,12 @@ export function dictationHandle(job: Job, cell: Cell = plainCell, id = `dic_${++
     },
     retry() {
       if (!handle.canRetry() || !job.retry) return;
-      const again = job.retry;
+      const send = job.retry;
       retryable.set(false);
       error.set(null);
       state.set("transcribing");
       tell();
-      start(safely(again));
+      start(safely(send));
     },
   };
   start(safely(() => job.run()));
@@ -341,8 +375,8 @@ export function createSession(deps: Deps, view: View): Session {
   let stream: StreamLike | null = null;
   /** The capture of this attempt, until what it heard is written down. */
   let capture: Capture | null = null;
-  /** Stops the capture and has it written down: set while it records. */
-  let stopCapture: (() => void) | null = null;
+  /** Stops the capture and has it written down: set while it records. `notice`: why, where nobody stopped it. */
+  let stopCapture: ((notice?: string) => void) | null = null;
   /** The last warm: where from, and when. */
   let warmed: { key: string; at: number } | null = null;
   /** How loud this attempt is as it records: set only while it records. */
@@ -415,16 +449,17 @@ export function createSession(deps: Deps, view: View): Session {
     return {
       run: () => c.finish(letGo),
       retry: c.retry ? () => c.retry!() : null,
+      canRetry: () => c.canRetry?.() !== false,
       release: () => c.release?.(),
       abort: () => (c.cancel(), letGo()),
     };
   };
   /** The recorder's recording, whole, as a job: sent again from what it holds. */
-  const recorderJob = (chunks: unknown[], type: string, at: DictationContext | undefined): Job => ({
-    run: () => deps.send(chunks, type, at),
-    retry: () => deps.send(chunks, type, at),
-    release: () => void (chunks.length = 0),
-  });
+  const recorderJob = (chunks: unknown[], type: string, at: DictationContext | undefined): Job => {
+    const off = new AbortController();
+    const sendIt = () => deps.send(chunks, type, at, off.signal);
+    return { run: sendIt, retry: sendIt, release: () => void (chunks.length = 0), abort: () => off.abort() };
+  };
 
   /**
    * `r` heard until it ends, which is once: at its stop, or by an error. An error that ends it is mostly followed by its
@@ -462,14 +497,18 @@ export function createSession(deps: Deps, view: View): Session {
     return heard;
   };
 
-  /** Has what was heard written down (`heard`, none when nothing was), and gives the words where the mic was. */
-  async function finish(my: number, job: Job | null, who: string, give: (t: string) => void, onSetup: () => void) {
+  /**
+   * Has what was heard written down (`heard`, none when nothing was), and gives the words where the mic was. `notice`:
+   * why it stopped by itself, said as it does and left standing beside its words.
+   */
+  async function finish(my: number, job: Job | null, who: string, give: (t: string) => void, onSetup: () => void, notice?: string) {
     if (my !== gen) return;
     if (!job) {
       view.said({ owner: who, why: "Nothing heard" });
       return reset(my);
     }
     set("working", who);
+    if (notice) view.said({ owner: who, why: notice });
     let p: Promise<Heard>;
     try {
       p = job.run();
@@ -483,13 +522,15 @@ export function createSession(deps: Deps, view: View): Session {
       if (r.needs_setup) {
         onSetup();
         view.said({ owner: who, why: "Choose a transcription model first" });
-      } else if (!r.ok) view.said({ owner: who, why: plainError(r.error) || "Not written down. Try again." });
+      } else if (!r.ok) view.said({ owner: who, why: whyNot(r.error, job.canRetry?.() !== false) });
       else if (r.text?.trim()) {
         give(r.text.trim());
-        if (r.cleanup_warning) view.said({ owner: who, why: "Kept as spoken" });
+        // Given, its words may have put away what was said: that some of it was never heard comes first.
+        if (notice) view.said({ owner: who, why: notice });
+        else if (r.cleanup_warning) view.said({ owner: who, why: "Kept as spoken" });
       } else view.said({ owner: who, why: "Nothing heard" });
     } catch (err) {
-      if (my === gen) view.said({ owner: who, why: plainError(err) || "Not written down. Try again." });
+      if (my === gen) view.said({ owner: who, why: whyNot(err, job.canRetry?.() !== false) });
     } finally {
       // Written down (or not) here, at the mic: nothing of it is kept for a retry. Detached, it is the handle's.
       if (my === gen) job.release?.();
@@ -514,6 +555,8 @@ export function createSession(deps: Deps, view: View): Session {
     stopCapture = null;
     // Stopped, its audio let go, and the hub told to forget it.
     c?.cancel();
+    // The recorder's, still going up: no more of it does.
+    if (!c) working?.job.abort?.();
     rec?.unbind();
     const r = recorder;
     recorder = null;
@@ -543,7 +586,7 @@ export function createSession(deps: Deps, view: View): Session {
     if (phase !== "working" || owner !== who || !working) return null;
     const w = working;
     letGoOf();
-    return dictationHandle({ run: () => w.p, retry: w.job.retry, release: w.job.release, abort: w.job.abort }, cell);
+    return dictationHandle({ ...w.job, run: () => w.p }, cell);
   }
 
   function stopAndDetach(who: string): DictationHandle | null {
@@ -554,7 +597,8 @@ export function createSession(deps: Deps, view: View): Session {
       const r = recorder;
       const taken = rec;
       const { chunks, type, at, stream: s } = taken;
-      const sendIt = () => deps.send(chunks, r.mimeType || type, at);
+      const off = new AbortController();
+      const sendIt = () => deps.send(chunks, r.mimeType || type, at, off.signal);
       job = {
         // The recorder's last piece comes as it stops: the job's to wait for, never the session's attempt's (moved on).
         run: () =>
@@ -571,6 +615,7 @@ export function createSession(deps: Deps, view: View): Session {
         retry: sendIt,
         release: () => void (chunks.length = 0),
         abort: () => {
+          off.abort();
           taken.unbind();
           if (r.state !== "inactive") r.stop();
           close(s);
@@ -618,16 +663,25 @@ export function createSession(deps: Deps, view: View): Session {
       if (c) {
         const streamed = c;
         capture = streamed;
-        stopCapture = () => {
+        stopCapture = (notice) => {
           if (my !== gen || stopCapture === null) return;
           stopCapture = null;
           dropMeter();
           // The microphone is let go once the capture has what it still holds (or at the latest when this ends).
-          void finish(my, captureJob(streamed, stream), who, onText, onSetup);
+          void finish(my, captureJob(streamed, stream), who, onText, onSetup, notice);
         };
         view.since(deps.now());
         useMeter(streamed.meter);
         set("recording", who);
+        streamed.watch?.((end) => {
+          // Stopped already, or taken by a Send: how it went is said there.
+          if (my !== gen || stopCapture === null) return;
+          if (end.why === "full") return stopCapture(stoppedAt(end.seconds));
+          // Nothing of it can be written down any more: the microphone is never left open for it.
+          streamed.cancel();
+          reset(my);
+          view.said({ owner: who, why: LOST });
+        });
         return;
       }
     }
@@ -641,15 +695,25 @@ export function createSession(deps: Deps, view: View): Session {
       return;
     }
     recorder = r;
+    let notice: string | undefined;
     const mine = hear(r, type, at, got, () => {
       if (my !== gen) return;
       dropMeter();
       close(stream);
       stream = null;
       rec = null;
-      void finish(my, mine.chunks.length ? recorderJob(mine.chunks, r.mimeType || type, at) : null, who, onText, onSetup);
+      void finish(my, mine.chunks.length ? recorderJob(mine.chunks, r.mimeType || type, at) : null, who, onText, onSetup, notice);
     });
     rec = mine;
+    const began = deps.now();
+    const keep = r.ondataavailable;
+    r.ondataavailable = (e) => {
+      keep?.(e);
+      if (my !== gen || r.state === "inactive" || deps.now() - began < RECORD_MOST_MS) return;
+      notice = stoppedAt(RECORD_MOST_MS / 1_000);
+      dropMeter();
+      r.stop();
+    };
     try {
       r.start(250);
     } catch {

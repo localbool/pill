@@ -288,7 +288,7 @@ export interface PageText {
   open_notes: number;
 }
 
-export { DICTATION_CHUNK_MOST, DICTATION_PCM_RATE } from "./dictation.js";
+export { DICTATION_CHUNKED_AUDIO, DICTATION_CHUNK_MOST, DICTATION_PCM_RATE } from "./dictation.js";
 
 /** How long a second `dictationWarm` for the same place is passed over: one mic press warms once. */
 export const DICTATION_WARM_DEBOUNCE_MS = 1_500;
@@ -1628,8 +1628,11 @@ export class Pill {
    * `dictationEnd` has it written down. `id` names it on this line alone (1 to 64 letters, digits, `-` or `_`): a line
    * that drops takes it with it, and the hub forgets one left idle for 90 seconds. Only where the hub's
    * `dictationStatus` says `streaming_pcm`. Rejects with the hub's reason, or when the line drops.
+   *
+   * With `mimeType`, the pieces are the recording's own bytes as the browser recorded it, named `filename`: only where
+   * the hub said `DICTATION_CHUNKED_AUDIO` (`hasFeature`).
    */
-  dictationBegin(id: string, opts: { project?: string; thread?: string; skipCleanup?: boolean } = {}): Promise<void> {
+  dictationBegin(id: string, opts: { project?: string; thread?: string; skipCleanup?: boolean; mimeType?: string; filename?: string } = {}): Promise<void> {
     return this.request({
       op: "get",
       req: this.nextReq++,
@@ -1640,13 +1643,15 @@ export class Pill {
         ...(opts.project ? { project: opts.project } : {}),
         ...(opts.thread ? { thread: opts.thread } : {}),
         ...(opts.skipCleanup ? { skip_cleanup: true } : {}),
+        ...(opts.mimeType ? { mime_type: opts.mimeType } : {}),
+        ...(opts.mimeType && opts.filename ? { filename: opts.filename } : {}),
       },
     }).then(() => undefined);
   }
 
   /**
-   * The next piece of a streamed recording: `seq` from 0 with no gap, `pcmBase64` base64 of an even number of bytes (at
-   * most `DICTATION_CHUNK_MOST` decoded). Send the next only once this one is answered: reads of one line are answered
+   * The next piece of a streamed recording: `seq` from 0 with no gap, `pcmBase64` base64 of an even number of bytes (any
+   * number, for one begun with its `mimeType`; at most `DICTATION_CHUNK_MOST` decoded). Send the next only once this one is answered: reads of one line are answered
    * in no set order. A piece refused drops the recording on the hub.
    */
   dictationChunk(id: string, seq: number, pcmBase64: string): Promise<void> {
