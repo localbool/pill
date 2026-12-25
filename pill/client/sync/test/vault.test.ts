@@ -464,15 +464,19 @@ test("P2-1: a machine let go takes its own settings with it; none left empty", (
   assert.deepEqual(pruneNodeSettings(kept, []), {});
 });
 
-test("P2-2: Direction is locked read only for an Apple export, or once a manager said it writes nothing back", () => {
-  const src = (over: Record<string, unknown>) => sourcesOf([{ id: "vs_a1", provider: "apple_passwords", label: "A", machine_pool: [NODE_A], direction: "two_way", ...over }])[0]!;
-  assert.ok(directionLocked(src({ settings: { mode: "export" } })));
-  assert.ok(!directionLocked(src({ settings: { mode: "bridge" } })), "the bridge writes back");
-  assert.ok(!directionLocked(src({ settings: { mode: "bridge" }, status: { supports_writeback: false } })), "never locked before a pull has said so");
-  assert.ok(directionLocked(src({ settings: { mode: "bridge" }, status: { last_pull_at: NOW, supports_writeback: false } })), "a pull that said read only locks it");
-  assert.ok(!directionLocked(src({ settings: { mode: "bridge" }, status: { last_pull_at: NOW, supports_writeback: true } })));
-  assert.ok(sourceWritesBack(src({ settings: { mode: "bridge" } })));
-  assert.ok(!sourceWritesBack(src({ settings: { mode: "export" } })));
+test("P2-2: Direction is locked read only for Apple Passwords, or once a manager said it writes nothing back", () => {
+  const src = (over: Record<string, unknown>) => sourcesOf([{ id: "vs_k1", provider: "keepassxc", label: "K", machine_pool: [NODE_A], direction: "two_way", ...over }])[0]!;
+  const apple = (over: Record<string, unknown>) => src({ id: "vs_a1", provider: "apple_passwords", ...over });
+  for (const mode of ["bridge", "export"]) {
+    assert.ok(directionLocked(apple({ settings: { mode } })), `${mode}: never written back`);
+    assert.ok(directionLocked(apple({ settings: { mode }, status: { last_pull_at: NOW, supports_writeback: true } })), `${mode}: nor on the word of a machine not updated yet`);
+    assert.ok(!sourceWritesBack(apple({ settings: { mode } })), `${mode}: a source kept two-way from before is pull only`);
+  }
+  assert.ok(!directionLocked(src({})));
+  assert.ok(!directionLocked(src({ status: { supports_writeback: false } })), "never locked before a pull has said so");
+  assert.ok(directionLocked(src({ status: { last_pull_at: NOW, supports_writeback: false } })), "a pull that said read only locks it");
+  assert.ok(!directionLocked(src({ status: { last_pull_at: NOW, supports_writeback: true } })));
+  assert.ok(sourceWritesBack(src({})));
   assert.ok(!sourceWritesBack(src({ direction: "pull_only" })));
   assert.ok(!sourceWritesBack(null));
 });
@@ -538,11 +542,11 @@ test("VS-1R2: a synced login's own policy is let go with `clear`, and only then 
   assert.ok(!("clear" in loginPolicyFor([{ ...kept[0], clear: true }], "1p/github", "blanket")));
 });
 
-test("the catalog says what each approved adapter does: Keeper and Dashlane pull only, live fetch where the hub syncs", () => {
+test("the catalog says what each approved adapter does: Keeper, Dashlane and Apple Passwords pull only, live fetch where the hub syncs", () => {
   const can = (p: keyof typeof PROVIDER_INFO) => [PROVIDER_INFO[p].writeback, PROVIDER_INFO[p].jit, PROVIDER_INFO[p].edits, PROVIDER_INFO[p].deletes];
   assert.deepEqual(can("keeper"), [false, true, "none", false], "ksm 1.5 has no way to write off its argument list (VS-2E)");
   assert.deepEqual(can("dashlane"), [false, true, "none", false], "dcli never writes (VS-2F)");
-  assert.deepEqual(can("apple_passwords"), [true, false, "password", false], "the bridge saves passwords, never deletes (VS-2A)");
+  assert.deepEqual(can("apple_passwords"), [false, false, "none", false], "`apw pw save` saves nothing (VS-4 Track 4A-2)");
   assert.deepEqual(can("onepassword"), [true, true, "none", true], "creates and archives, never an edit (VS-2B)");
   assert.deepEqual(can("proton_pass"), [true, true, "none", true]);
   assert.deepEqual(can("bitwarden"), [true, true, "all", true]);
@@ -568,7 +572,7 @@ test("a change its manager would refuse is never offered: edits, deletes and a c
   assert.equal(loginEdits(src("bitwarden")), "all");
   assert.equal(loginEdits(src("onepassword")), "none", "an edit would wipe a passkey: made in 1Password");
   assert.equal(loginEdits(src("proton_pass")), "none");
-  assert.equal(loginEdits(src("apple_passwords", { locality: "machine_pool", machine_pool: [NODE_A] })), "password");
+  assert.equal(loginEdits(src("apple_passwords", { locality: "machine_pool", machine_pool: [NODE_A] })), "none", "made in Apple Passwords");
   assert.equal(loginEdits(src("bitwarden", { direction: "pull_only" })), "none");
   assert.equal(loginEdits(src("bitwarden", { mode: "jit_metadata" })), "none", "a live-fetched value was never here");
   assert.equal(loginEdits(src("bitwarden", { settings: { auth: "secrets_manager" } })), "none");
@@ -618,7 +622,9 @@ test("Keeper and Dashlane: the credential and the folder each takes, checked bef
 });
 
 test("the adapters' own error codes and the hub's missing CLI are said in words", () => {
-  for (const code of ["not_yet_implemented", "provider_unavailable", "provider_locked", "needs_permission", "bad_credential", "not_found", "read_only", "invalid", "timed_out", "provider_error", "machine_away", "mass_tombstone_guard", "credential_missing", "credential_incomplete", "op_edit_unsafe_passkeys", "apw_password_only_writeback", "pass_cli_cannot_write_notes"]) assert.notEqual(syncErrorWords(code), "Sync error", code);
+  for (const code of ["not_yet_implemented", "provider_unavailable", "provider_locked", "needs_permission", "bad_credential", "not_found", "read_only", "invalid", "timed_out", "provider_error", "machine_away", "mass_tombstone_guard", "credential_missing", "credential_incomplete", "op_edit_unsafe_passkeys", "apw_password_only_writeback", "server_url_https_required", "kdbx_inconsistent", "pass_cli_cannot_write_notes"]) assert.notEqual(syncErrorWords(code), "Sync error", code);
+  assert.equal(syncErrorWords("server_url_https_required"), "Server URL must use HTTPS");
+  assert.equal(syncErrorWords("kdbx_inconsistent"), "Database could not be saved safely");
   const chips = readinessChips("keeper", probesOf({ found: [{ provider: "keeper", state: "missing" }] }), () => "");
   assert.deepEqual(chips, [{ words: "Cloud 24/7", tone: "quiet" }, { words: "Setup required", tone: "quiet" }], "never a ready-looking Cloud 24/7 over a CLI that is not there");
 });
@@ -788,11 +794,10 @@ test("M1: an address a login has already goes back as it is; a new one may be th
 test("M2, M5: what a manager will not take back is never offered, and a login's direction says what goes back", () => {
   const src = (provider: string, over: Record<string, unknown> = {}) => sourcesOf([{ id: "vs_a1", provider, label: "A", locality: "hub", direction: "two_way", ...over }])[0]!;
   const apple = src("apple_passwords", { locality: "machine_pool", machine_pool: [NODE_A] });
-  assert.ok(conflictPushes(apple, { upstream_deleted: true, kind: "password", meta: { username: "a" } as never }));
-  assert.ok(!conflictPushes(apple, { upstream_deleted: true, kind: "password", meta: { has_totp: true } as never }), "Apple makes no login with a code key: it would only stand as Failed");
+  assert.ok(!conflictPushes(apple, {}) && !conflictPushes(apple, { upstream_deleted: true, kind: "password", meta: { username: "a" } as never }), "nothing goes back to Apple, nor is made there again");
   assert.ok(conflictPushes(src("onepassword"), { upstream_deleted: true, kind: "password", meta: { has_totp: true } as never }));
   assert.equal(loginDirection(src("bitwarden"), {}), "Two-way");
-  assert.equal(loginDirection(apple, {}), "Two-way");
+  assert.equal(loginDirection(apple, {}), "Pull only");
   assert.equal(loginDirection(src("onepassword"), {}), "Deletes only", "its edits stay in 1Password");
   assert.equal(loginDirection(src("proton_pass"), {}), "Deletes only");
   assert.equal(loginDirection(src("bitwarden"), { read_only: true }), "Pull only");

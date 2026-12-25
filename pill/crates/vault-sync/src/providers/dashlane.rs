@@ -23,6 +23,8 @@
 //! input, so a `dcli` that would prompt (signed out, locked) fails at once
 //! rather than waiting. Its JSON is read from the last line of its output
 //! that is one: its logger writes `warn:` and `error:` lines there too.
+//! On Linux it takes `dcli` 6.2652.0 or later: 6.2649.1 was packaged
+//! without a file it needs and crashes on every command.
 //!
 //! `dcli` reads a vault and never writes one ("For now accessing your vault
 //! is read only", cli.dashlane.com/personal/vault): it has no command to
@@ -207,10 +209,17 @@ impl Session {
 /// What a failed `dcli` run means, by what it said: its keys refused, it
 /// locked or signed out (or asking a person), or a plain failure. Its text
 /// never comes back.
+///
+/// What it warns of is not why it failed: with no OS keychain, `dcli` warns
+/// that the master password will be asked for again on every run, whatever
+/// then fails. So its `warn:` lines are read only where it said nothing else.
 pub fn classify_failure(out: &CliOutput) -> SyncError {
-    let said = Zeroizing::new(format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout)).to_lowercase());
+    let printed = Zeroizing::new(format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout)));
+    let all = Zeroizing::new(without_colours(&printed).to_lowercase());
+    let errors = Zeroizing::new(all.lines().filter(|line| !line.trim_start().starts_with("warn:")).collect::<Vec<_>>().join("\n"));
+    let said = if errors.trim().is_empty() { all } else { errors };
     // `Device credentials has a wrong format` is dcli's own refusal of keys.
-    const BAD_CREDENTIAL: [&str; 12] = ["wrong format", "service device key", "service device keys", "device_keys", "invalid_authentication", "invalid authentication", "unknown_device", "device not found", "deactivated", "revoked", "unauthorized", "invalid credentials"];
+    const BAD_CREDENTIAL: [&str; 13] = ["error during authentication", "wrong format", "service device key", "service device keys", "device_keys", "invalid_authentication", "invalid authentication", "unknown_device", "device not found", "deactivated", "revoked", "unauthorized", "invalid credentials"];
     const NETWORK: [&str; 5] = ["enotfound", "econnrefused", "etimedout", "econnreset", "network"];
     // No `keychain`: dcli warns of an unreachable keychain on runs that
     // fail for other reasons.
@@ -225,6 +234,21 @@ pub fn classify_failure(out: &CliOutput) -> SyncError {
     } else {
         SyncError::Provider("dcli_failed".into())
     }
+}
+
+/// `text` without its terminal colours (`ESC [ … m`): `dcli` colours its
+/// `warn:` and `error:` even where no terminal reads them.
+fn without_colours(text: &str) -> Zeroizing<String> {
+    let mut plain = Zeroizing::new(String::with_capacity(text.len()));
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            chars.by_ref().find(char::is_ascii_alphabetic);
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
 }
 
 /// Whether `needle` is in `text` as whole words: no letter, digit or `_`
@@ -818,6 +842,33 @@ mod tests {
         assert_eq!(said("error: please sign in again"), SyncError::Locked);
         assert_eq!(said("Error: Device Credentials Has A Wrong Format"), SyncError::BadCredential, "case aside");
         assert!(has_phrase("a locked b", "locked") && has_phrase("locked", "locked") && !has_phrase("unlocked", "locked") && !has_phrase("locked_out", "locked"));
+    }
+
+    #[test]
+    fn a_warning_is_never_taken_for_why_a_run_failed() {
+        let said = |stderr: &str, stdout: &str| classify_failure(&CliOutput { status: 1, stdout: Zeroizing::new(stdout.as_bytes().to_vec()), stderr: Zeroizing::new(stderr.as_bytes().to_vec()), truncated: false });
+        let network = SyncError::Provider("dcli_network".into());
+        // As dcli says it on a Linux hub with no OS keychain.
+        let warn = "warn: Unable to reach OS keychain because of error: \"SS error\", so its use has been disabled. Until then, you will have to retype your master password each time.";
+        let auth = "error: Error during authentication";
+        for (stderr, stdout, want) in [
+            (format!("{warn}\n{auth}"), String::new(), SyncError::BadCredential),
+            (auth.to_owned(), warn.to_owned(), SyncError::BadCredential),
+            (format!("{warn}\nerror: getaddrinfo ENOTFOUND api.dashlane.com"), String::new(), network.clone()),
+            (format!("  WARN: {}\nerror: getaddrinfo ENOTFOUND api.dashlane.com", &warn[6..]), String::new(), network),
+            (format!("{warn}\nerror: something odd"), String::new(), SyncError::Provider("dcli_failed".into())),
+            ("error: Please enter your master password".to_owned(), String::new(), SyncError::Locked),
+            (format!("{warn}\nerror: Please enter your master password"), String::new(), SyncError::Locked),
+            // Nothing but warnings: they are all there is to read.
+            (format!("{warn}\n\n"), String::new(), SyncError::Locked),
+        ] {
+            assert_eq!(said(&stderr, &stdout), want, "{stderr:?} {stdout:?}");
+        }
+        // Coloured, as dcli 6.2652.0 prints them to a pipe too.
+        let coloured = format!("\u{1b}[33mwarn: \u{1b}[0m{}\n", &warn[6..]);
+        assert_eq!(said("\u{1b}[31merror: Error during authentication\u{1b}[0m\n", &coloured), SyncError::BadCredential);
+        assert_eq!(said("\u{1b}[31merror: something odd\u{1b}[0m\n", &coloured), SyncError::Provider("dcli_failed".into()), "a coloured warning is a warning");
+        assert_eq!(said("\u{1b}[31mlocked\u{1b}[0m", ""), SyncError::Locked, "a colour is no part of a word");
     }
 
     #[tokio::test]

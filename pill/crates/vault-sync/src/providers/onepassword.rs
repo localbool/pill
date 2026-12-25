@@ -152,7 +152,8 @@ impl OnePasswordAdapter {
     }
 
     /// A new login, created whole from a template piped in, in the vault the
-    /// item or the source names (never `op`'s default).
+    /// item or the source names (never `op`'s default). The template says its
+    /// own category: `op` (2.44.0) refuses `--category` beside one.
     async fn create(&self, auth: &Auth, req: &PushRequest) -> Result<PushOutcome, SyncError> {
         let vault = req.item.vault.as_deref().map(str::trim).filter(|vault| !vault.is_empty() && !vault.chars().any(char::is_control)).map(str::to_owned).or_else(|| setting(&req.settings, "vault")).ok_or_else(|| SyncError::Invalid("vault".into()))?;
         let mut doc = Doc(json!({ "title": "", "category": "LOGIN", "fields": [], "urls": [] }));
@@ -161,7 +162,7 @@ impl OnePasswordAdapter {
         if str_at(&doc.0, "title").trim().is_empty() {
             put(&mut doc.0["title"], Value::String("Login".into()));
         }
-        let mut create = with_vault(args(&["item", "create", "--category", "Login", "--format", "json"]), Some(&vault));
+        let mut create = with_vault(args(&["item", "create", "--format", "json"]), Some(&vault));
         create.push("-".into());
         let body = Zeroizing::new(serde_json::to_vec(&doc.0).map_err(|_| SyncError::Invalid("unwritable_item".into()))?);
         drop(doc);
@@ -449,7 +450,10 @@ fn failure(out: &CliOutput) -> SyncError {
     if has(&["too many requests", "rate limit", "(429)"]) {
         return SyncError::Provider("rate_limited".into());
     }
-    if has(&["unauthorized", "(401)", "invalid token", "token is invalid", "invalid service account token", "authentication failed", "failed to authenticate", "invalid bearer"]) {
+    // Before a `(403)` is read as a permission: `op` answers a revoked token
+    // `(403) Forbidden (Service Account Deleted)`, and one cut short or
+    // mistyped `failed to DecodeSACredentials`.
+    if has(&["unauthorized", "(401)", "invalid token", "token is invalid", "invalid service account token", "authentication failed", "failed to authenticate", "invalid bearer", "service account deleted", "user deleted", "failed to decodesacredentials"]) {
         return SyncError::BadCredential;
     }
     if has(&["not currently signed in", "not signed in", "session expired", "authorization prompt dismissed", "authorization timeout", "no accounts configured", "locked", "sign in"]) {
@@ -1137,6 +1141,10 @@ mod tests {
         let cases: Vec<(Result<CliOutput, CliError>, SyncError)> = vec![
             (failed("[ERROR] 2026/12/22 (401) Unauthorized: You aren't authorized to perform this action."), SyncError::BadCredential),
             (failed("[ERROR] invalid service account token"), SyncError::BadCredential),
+            (failed("[ERROR] 2026/12/25 (403) Forbidden (Service Account Deleted)"), SyncError::BadCredential),
+            (failed("[ERROR] 2026/12/25 User Deleted"), SyncError::BadCredential),
+            (failed("[ERROR] 2026/12/25 failed to DecodeSACredentials"), SyncError::BadCredential),
+            (failed("[ERROR] 2026/12/25 (403) Forbidden: vault access denied"), SyncError::NeedsPermission),
             (failed("[ERROR] You are not currently signed in."), SyncError::Locked),
             (failed("[ERROR] authorization prompt dismissed, please try again"), SyncError::Locked),
             (failed("[ERROR] (429) Too Many Requests: rate limit exceeded"), SyncError::Provider("rate_limited".into())),
@@ -1214,7 +1222,9 @@ mod tests {
         assert_eq!(outcome, PushOutcome::Applied { external_id: "newitem1".into(), new_hash: "op:v1@vlt1".into(), updated_at: Some(1_700_000_000_123) });
         let runs = mock.runs();
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].args, args(&["item", "create", "--category", "Login", "--format", "json", "--vault=Work", "-"]));
+        assert_eq!(runs[0].args, args(&["item", "create", "--format", "json", "--vault=Work", "-"]));
+        assert!(!runs[0].args.iter().any(|arg| arg.starts_with("--category")), "op refuses it beside a template that has one");
+        assert!(mock.any_input_contains(br#""category":"LOGIN""#), "the template says it");
         assert!(mock.any_input_contains(NEW_PASSWORD.as_bytes()) && mock.any_input_contains(b"bob@example.com") && mock.any_input_contains(b"https://example.com/"));
         assert_safe_runs(&mock);
         // The source's vault where the item names none.

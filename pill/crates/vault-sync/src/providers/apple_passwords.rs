@@ -1,4 +1,4 @@
-//! Apple Passwords (macOS), VS-2A: two ways in.
+//! Apple Passwords (macOS), VS-2A: two ways in, both read only.
 //!
 //! - **Bridge** (`settings.mode = "bridge"`, the default): the `apw` CLI
 //!   (bendews/apw), which reaches Apple's iCloud Passwords through its
@@ -7,26 +7,28 @@
 //!   `{"error": .., "status": N}` on standard error, exiting `N`, else):
 //!   - `apw pw list <domain> -j`: the accounts saved for a domain
 //!   - `apw pw get <domain> <username> -j`: one account, its password with it
-//!   - `apw pw save <domain> <username> --stdin -j`: creates or updates the
-//!     password, read from standard input (never an argument)
 //!
 //!   The extension answers by domain alone, so a pull reads the domains the
 //!   source's scope allows (and those of an export file, when one is set);
 //!   with none it reads nothing and says so (`complete: false`, so nothing
-//!   is taken as deleted). A write-back sets a password alone: `apw` keeps
-//!   no notes, TOTP keys or urls Pill could write, and deletes nothing.
+//!   is taken as deleted).
 //!   With `settings.unattended_unlock` on, the bridge is told the opt-in
 //!   Keychain service it may unlock with ([`UNLOCK_KEYCHAIN_SERVICE`], in
 //!   [`UNLOCK_SERVICE_ENV`]): one general name every owner opts into, never
 //!   a person's own.
-//! - **Export** (`settings.mode = "export"`; read only): an Apple Passwords
+//! - **Export** (`settings.mode = "export"`): an Apple Passwords
 //!   CSV export, or a FIDO Credential Exchange (CXF) JSON export, at
 //!   `settings.export_path`, plain or in a `.zip`. Parsed here in pure Rust:
 //!   the whole vault, for a first pull.
 //!
+//! Nothing is written back: a push is refused as [`SyncError::ReadOnly`]
+//! before anything runs. `apw pw save` opens macOS's own "Save Password?"
+//! dialog, which holds up every other `apw` run until it is answered, and
+//! once answered it exits 0 with `{"status":0}` having saved nothing (seen
+//! live on macOS 27.0.1). `apw` has no command that deletes.
+//!
 //! Apple Passwords shows Pill no revision, so an item's revision is its
-//! keyed fingerprint ([`item_hash`]): a write applies only while upstream
-//! still hashes to the request's `base_revision`.
+//! keyed fingerprint ([`item_hash`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -35,7 +37,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use pill_proto::vault::{domain_ok, ItemField, SecretKind};
+use pill_proto::vault::{domain_ok, SecretKind};
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use zeroize::{Zeroize, Zeroizing};
@@ -72,7 +74,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const GET_TIMEOUT: Duration = Duration::from_secs(30);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -140,13 +141,6 @@ fn account_tag(salt: &[u8], username: &str) -> String {
 
 fn account_id(salt: &[u8], domain: &str, username: &str) -> String {
     format!("{ID_PREFIX}{domain}:{}", account_tag(salt, username))
-}
-
-/// An `apw` item's id read back: its domain and account tag.
-fn parse_id(id: &str) -> Option<(String, String)> {
-    let (domain, tag) = id.strip_prefix(ID_PREFIX)?.split_once(':')?;
-    let domain = domain_arg(domain).filter(|normalized| normalized == domain)?;
-    (tag.len() == 24 && tag.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| (domain, tag.to_owned()))
 }
 
 fn expand_home(path: &str) -> PathBuf {
@@ -226,12 +220,8 @@ impl ApplePasswordsAdapter {
 
     /// One bridge run that must succeed with `"status": 0`: its JSON, or
     /// its failure as a fixed error, never its text.
-    async fn apw(&self, settings: &Settings, args: &[&str], stdin: Option<Zeroizing<Vec<u8>>>, timeout: Duration) -> Result<Wiped, SyncError> {
-        let mut spec = self.spec(settings, args, timeout);
-        if let Some(input) = stdin {
-            spec = spec.stdin(input);
-        }
-        let out = self.runner.run(&spec).await.map_err(cli_error)?;
+    async fn apw(&self, settings: &Settings, args: &[&str], timeout: Duration) -> Result<Wiped, SyncError> {
+        let out = self.runner.run(&self.spec(settings, args, timeout)).await.map_err(cli_error)?;
         if !out.success() {
             return Err(classify(&out, settings.unattended));
         }
@@ -248,14 +238,14 @@ impl ApplePasswordsAdapter {
 
     /// The account `username` at `domain`, as upstream holds it now.
     async fn get(&self, settings: &Settings, domain: &str, username: &str, salt: &[u8]) -> Result<ExternalItem, SyncError> {
-        let doc = self.apw(settings, &["pw", "get", domain, username, "-j"], None, GET_TIMEOUT).await?;
+        let doc = self.apw(settings, &["pw", "get", domain, username, "-j"], GET_TIMEOUT).await?;
         let results = doc.0.get("results").and_then(Value::as_array).ok_or_else(|| SyncError::Provider("unreadable_output".into()))?;
         results.iter().filter(|entry| raw(entry, &["username"]) == Some(username)).find_map(|entry| entry_item(entry, domain, salt)).ok_or(SyncError::NotFound)
     }
 
     /// The usernames saved at `domain` (none when it has no account).
     async fn usernames(&self, settings: &Settings, domain: &str) -> Result<Vec<String>, SyncError> {
-        let listed = match self.apw(settings, &["pw", "list", domain, "-j"], None, LIST_TIMEOUT).await {
+        let listed = match self.apw(settings, &["pw", "list", domain, "-j"], LIST_TIMEOUT).await {
             Ok(listed) => listed,
             Err(SyncError::NotFound) => return Ok(Vec::new()),
             Err(err) => return Err(err),
@@ -343,42 +333,6 @@ impl ApplePasswordsAdapter {
         Ok(PullBatch { items, complete: scope_only && whole && !truncated, truncated })
     }
 
-    /// A new account: written only where none is saved yet.
-    async fn create(&self, settings: &Settings, req: &PushRequest) -> Result<PushOutcome, SyncError> {
-        let item = &req.item;
-        let domain = item.urls.iter().find_map(|url| host_of(url)).and_then(|host| domain_arg(&host)).ok_or_else(|| SyncError::Invalid("apw_needs_domain".into()))?;
-        if !arg_ok(&item.username) || item.username.trim() != item.username {
-            return Err(SyncError::Invalid("apw_needs_username".into()));
-        }
-        // `apw` keeps no notes or TOTP key: refused whole, never dropped.
-        if item.notes.as_deref().is_some_and(|notes| !notes.is_empty()) || item.totp_uri.as_deref().is_some_and(|totp| !totp.is_empty()) {
-            return Err(SyncError::Invalid("apw_password_only_writeback".into()));
-        }
-        match self.get(settings, &domain, &item.username, &req.secrets.salt).await {
-            Ok(upstream) => return Ok(PushOutcome::Conflict { upstream }),
-            Err(SyncError::NotFound) => {}
-            Err(err) => return Err(err),
-        }
-        self.save(settings, &domain, &item.username, &item.password).await?;
-        let created = finish(ExternalItem::new(account_id(&req.secrets.salt, &domain, &item.username), domain.clone()).with(|new| {
-            new.username = item.username.clone();
-            new.password = item.password.clone();
-            new.urls = vec![domain.clone()];
-        }), &req.secrets.salt);
-        Ok(PushOutcome::Applied { external_id: created.external_id.clone(), new_hash: created.external_hash.clone(), updated_at: None })
-    }
-
-    /// `apw pw save`: the password on standard input, never an argument.
-    async fn save(&self, settings: &Settings, domain: &str, username: &str, password: &str) -> Result<(), SyncError> {
-        // `apw` trims what it reads (and a line break would cut it): a
-        // password it would change is refused.
-        if password.is_empty() || password.trim() != password || password.chars().any(char::is_control) {
-            return Err(SyncError::Invalid("apw_password_unsavable".into()));
-        }
-        self.apw(settings, &["pw", "save", domain, username, "--stdin", "-j"], Some(Zeroizing::new(password.as_bytes().to_vec())), WRITE_TIMEOUT).await?;
-        Ok(())
-    }
-
     async fn pull_export(&self, settings: &Settings, salt: &[u8]) -> Result<Vec<ExternalItem>, SyncError> {
         let path = settings.export_path.as_ref().ok_or_else(|| SyncError::Invalid("export_path".into()))?;
         let file = tokio::fs::File::open(path).await.map_err(|_| SyncError::Unavailable("export_file_missing".into()))?;
@@ -414,8 +368,8 @@ fn skippable(err: &SyncError) -> bool {
     matches!(err, SyncError::NotFound | SyncError::Provider(_))
 }
 
-fn probe_of(state: ProbeState, detail: Option<&str>, supports_writeback: bool) -> ProbeResult {
-    ProviderProbe { provider: VaultProvider::ApplePasswords, state, detail: detail.map(str::to_owned), supports_writeback, node: None }
+fn probe_of(state: ProbeState, detail: Option<&str>) -> ProbeResult {
+    ProviderProbe { provider: VaultProvider::ApplePasswords, state, detail: detail.map(str::to_owned), supports_writeback: false, node: None }
 }
 
 /// Whether an export file is there to read.
@@ -792,38 +746,6 @@ fn entry_item(entry: &Value, asked: &str, salt: &[u8]) -> Option<ExternalItem> {
         item.urls = urls;
     });
     Some(finish(item, salt))
-}
-
-/// The urls a urls patch leaves upstream: those sent, then each upstream
-/// url Pill never held (one it could not read, an app link, one past the
-/// hub's bounds), as the reference adapter keeps them.
-fn patched_urls(local: &[String], upstream: &[String]) -> Vec<String> {
-    let mut urls = local.to_vec();
-    for (at, url) in upstream.iter().enumerate() {
-        let unseen = normalize_url(url).is_none() || url.len() > URL_BYTES_MOST || at >= URLS_MOST;
-        if unseen && !urls.contains(url) {
-            urls.push(url.clone());
-        }
-    }
-    urls
-}
-
-/// `upstream` with `fields` taken from `local`: what upstream holds once
-/// the patch is written (its fingerprint the next pull's).
-fn merge(upstream: &ExternalItem, local: &ExternalItem, fields: &[ItemField], salt: &[u8]) -> ExternalItem {
-    let mut merged = upstream.clone();
-    for field in fields {
-        match field {
-            ItemField::Label => merged.label = local.label.clone(),
-            ItemField::Username => merged.username = local.username.clone(),
-            ItemField::Password => merged.password = local.password.clone(),
-            ItemField::Urls => merged.urls = patched_urls(&local.urls, &upstream.urls),
-            ItemField::TotpUri => merged.totp_uri = local.totp_uri.clone(),
-            ItemField::Notes => merged.notes = local.notes.clone(),
-            ItemField::Unknown => {}
-        }
-    }
-    finish(merged, salt)
 }
 
 /// Ids made unique within a batch (`-2`, `-3`, … on a repeat).
@@ -1351,44 +1273,41 @@ impl VaultSyncAdapter for ApplePasswordsAdapter {
         VaultProvider::ApplePasswords
     }
 
+    /// Never written back to, by the bridge or an export (the module docs
+    /// say why).
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities { supports_writeback: true, supports_jit: false, supports_hub_cloud: false, supports_machine_local: true, default_locality: SyncLocality::MachinePool }
-    }
-
-    /// An export file is read alone (VS-1R3 N2): never written back.
-    fn writes_back(&self, settings: &BTreeMap<String, String>) -> bool {
-        read_settings(settings).is_ok_and(|settings| !matches!(settings.mode, Mode::Export))
+        ProviderCapabilities { supports_writeback: false, supports_jit: false, supports_hub_cloud: false, supports_machine_local: true, default_locality: SyncLocality::MachinePool }
     }
 
     async fn probe(&self, ctx: &ProbeContext) -> ProbeResult {
         if ctx.on_hub || ctx.in_sandbox || ctx.os != "macos" {
-            return probe_of(ProbeState::Unavailable, None, true);
+            return probe_of(ProbeState::Unavailable, None);
         }
         let Ok(settings) = read_settings(&ctx.settings) else {
-            return probe_of(ProbeState::Missing, Some("invalid_settings"), true);
+            return probe_of(ProbeState::Missing, Some("invalid_settings"));
         };
         if settings.mode == Mode::Export {
             return match &settings.export_path {
-                None => probe_of(ProbeState::Missing, Some("export_path_not_set"), false),
-                Some(path) if export_readable(path) => probe_of(ProbeState::Ready, Some("export · read only"), false),
-                Some(_) => probe_of(ProbeState::Missing, Some("export_file_missing"), false),
+                None => probe_of(ProbeState::Missing, Some("export_path_not_set")),
+                Some(path) if export_readable(path) => probe_of(ProbeState::Ready, Some("export · read only")),
+                Some(_) => probe_of(ProbeState::Missing, Some("export_file_missing")),
             };
         }
         if self.runner.which(&settings.bin).is_none() {
-            return probe_of(ProbeState::Missing, Some("apw_not_installed"), true);
+            return probe_of(ProbeState::Missing, Some("apw_not_installed"));
         }
         let out = match self.runner.run(&self.spec(&settings, &["pw", "list", PROBE_DOMAIN, "-j"], PROBE_TIMEOUT)).await {
             Ok(out) => out,
-            Err(CliError::NotFound(_)) => return probe_of(ProbeState::Missing, Some("apw_not_installed"), true),
-            Err(CliError::TimedOut) => return probe_of(ProbeState::Locked, Some("apw_timed_out"), true),
-            Err(CliError::Spawn(_)) => return probe_of(ProbeState::Missing, Some("apw_spawn_failed"), true),
-            Err(CliError::Io(_)) => return probe_of(ProbeState::Missing, Some("apw_io_failed"), true),
+            Err(CliError::NotFound(_)) => return probe_of(ProbeState::Missing, Some("apw_not_installed")),
+            Err(CliError::TimedOut) => return probe_of(ProbeState::Locked, Some("apw_timed_out")),
+            Err(CliError::Spawn(_)) => return probe_of(ProbeState::Missing, Some("apw_spawn_failed")),
+            Err(CliError::Io(_)) => return probe_of(ProbeState::Missing, Some("apw_io_failed")),
         };
         let state = if out.success() {
             // Ready only on the answer `apw` gives: never on any exit 0.
             let answered = Wiped::parse(&out.stdout).is_ok_and(|doc| doc.0.get("status").and_then(Value::as_i64) == Some(0) && doc.0.get("results").is_some_and(Value::is_array));
             if !answered {
-                return probe_of(ProbeState::Missing, Some("apw_unexpected_output"), true);
+                return probe_of(ProbeState::Missing, Some("apw_unexpected_output"));
             }
             ProbeState::Ready
         } else {
@@ -1418,7 +1337,7 @@ impl VaultSyncAdapter for ApplePasswordsAdapter {
         if settings.unattended {
             detail.push_str(" · unattended unlock");
         }
-        probe_of(state, Some(&detail), true)
+        probe_of(state, Some(&detail))
     }
 
     async fn pull(&self, req: &PullRequest) -> Result<PullBatch, SyncError> {
@@ -1433,38 +1352,8 @@ impl VaultSyncAdapter for ApplePasswordsAdapter {
         }
     }
 
-    async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError> {
-        let settings = read_settings(&req.settings)?;
-        if settings.mode == Mode::Export {
-            return Err(SyncError::ReadOnly);
-        }
-        let salt = &req.secrets.salt;
-        let id = req.item.external_id.trim();
-        match req.op {
-            // `apw` deletes nothing: never faked.
-            WritebackOp::Delete => Err(SyncError::Invalid("apw_cannot_delete".into())),
-            WritebackOp::Upsert if id.is_empty() => self.create(&settings, req).await,
-            WritebackOp::Upsert => {
-                let (domain, tag) = parse_id(id).ok_or_else(|| SyncError::Invalid("apw_external_id".into()))?;
-                let fields: Vec<ItemField> = req.changed.iter().copied().filter(|field| *field != ItemField::Unknown).collect();
-                // A password alone is written: refused whole, never part-written.
-                if fields.iter().any(|field| *field != ItemField::Password) {
-                    return Err(SyncError::Invalid("apw_password_only_writeback".into()));
-                }
-                let username = self.usernames(&settings, &domain).await?.into_iter().find(|username| account_tag(salt, username) == tag).ok_or(SyncError::NotFound)?;
-                let upstream = self.get(&settings, &domain, &username, salt).await?;
-                // No base known is never taken for a match.
-                if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {
-                    return Ok(PushOutcome::Conflict { upstream });
-                }
-                if fields.is_empty() {
-                    return Ok(PushOutcome::Applied { external_id: upstream.external_id.clone(), new_hash: upstream.external_hash.clone(), updated_at: None });
-                }
-                self.save(&settings, &domain, &username, &req.item.password).await?;
-                let merged = merge(&upstream, &req.item, &fields, salt);
-                Ok(PushOutcome::Applied { external_id: id.to_owned(), new_hash: merged.external_hash.clone(), updated_at: None })
-            }
-        }
+    async fn push(&self, _req: &PushRequest) -> Result<PushOutcome, SyncError> {
+        Err(SyncError::ReadOnly)
     }
 }
 
@@ -1472,6 +1361,7 @@ impl VaultSyncAdapter for ApplePasswordsAdapter {
 mod tests {
     use super::*;
     use crate::cli::MockCommandRunner;
+    use pill_proto::vault::ItemField;
 
     const SALT: &[u8] = b"test-salt";
 
@@ -1568,7 +1458,6 @@ mod tests {
     const GET_BOT: &str = r#"{"results":[{"username":"bot","domain":"github.com","password":"bot-SECRET"}],"status":0}"#;
     const NO_RESULTS: &str = r#"{"error":"No results found","status":3,"results":[]}"#;
     const NOT_RUNNING: &str = r#"{"error":"APW is not running or not authenticated, run `apw start` then `apw auth`","status":9,"results":[]}"#;
-    const SAVED: &str = r#"{"status":0}"#;
 
     fn alice() -> ExternalItem {
         let doc: Value = serde_json::from_str(GET_ALICE).unwrap();
@@ -1594,19 +1483,20 @@ mod tests {
         let mock = installed();
         let adapter = with(&mock);
         for ctx in [ProbeContext { on_hub: true, ..mac(&[]) }, ProbeContext { in_sandbox: true, ..mac(&[]) }, ProbeContext { os: "linux".into(), ..mac(&[]) }] {
-            assert_eq!(adapter.probe(&ctx).await.state, ProbeState::Unavailable);
+            let probe = adapter.probe(&ctx).await;
+            assert_eq!((probe.state, probe.supports_writeback), (ProbeState::Unavailable, false));
         }
         assert!(mock.runs().is_empty(), "nothing is run where it cannot be");
 
         let missing = Arc::new(MockCommandRunner::new());
         let probe = with(&missing).probe(&mac(&[])).await;
-        assert_eq!((probe.state, probe.detail.as_deref()), (ProbeState::Missing, Some("apw_not_installed")));
+        assert_eq!((probe.state, probe.detail.as_deref(), probe.supports_writeback), (ProbeState::Missing, Some("apw_not_installed"), false));
         assert!(missing.runs().is_empty());
 
         mock.push_ok(br#"{"results":[],"status":0}"#.to_vec());
         mock.push_ok(b"\x1b[1mapw\x1b[22m \x1b[94mv1.1.1-beta.1\x1b[39m\n".to_vec());
         let probe = adapter.probe(&mac(&[])).await;
-        assert_eq!((probe.state, probe.detail.as_deref(), probe.supports_writeback), (ProbeState::Ready, Some("apw v1.1.1-beta.1 · ready"), true));
+        assert_eq!((probe.state, probe.detail.as_deref(), probe.supports_writeback), (ProbeState::Ready, Some("apw v1.1.1-beta.1 · ready"), false));
         let runs = mock.runs();
         assert_eq!((runs[0].args.clone(), runs[1].args.clone()), (vec!["pw".to_owned(), "list".into(), "example.invalid".into(), "-j".into()], vec!["--version".to_owned()]));
         assert!(runs.iter().all(|run| run.program == "apw" && run.env_keys.is_empty() && run.stdin_bytes.is_none()));
@@ -1627,7 +1517,7 @@ mod tests {
             let mock = installed();
             mock.push(answer);
             let probe = with(&mock).probe(&mac(&[])).await;
-            assert_eq!((probe.state, probe.detail.as_deref()), (state, detail));
+            assert_eq!((probe.state, probe.detail.as_deref(), probe.supports_writeback), (state, detail, false));
         }
 
         let mock = installed();
@@ -1788,10 +1678,7 @@ mod tests {
         let tag = account_tag(SALT, "a:b");
         assert_eq!(tag.len(), 24);
         assert_ne!(tag, account_tag(b"other", "a:b"), "keyed");
-        assert_eq!(parse_id(&format!("apw:github.com:{tag}")), Some(("github.com".into(), tag.clone())));
-        for bad in [format!("apw:GitHub.com:{tag}"), format!("apw:-x.example:{tag}"), "apw:github.com:alice".into(), "ap_0011".into(), format!("apw:github.com:{}", tag.to_uppercase())] {
-            assert_eq!(parse_id(&bad), None, "{bad}");
-        }
+        assert_eq!(account_id(SALT, "github.com", "a:b"), format!("apw:github.com:{tag}"));
         assert_eq!(domain_arg("https://WWW.Example.com/login").as_deref(), Some("www.example.com"));
         assert_eq!(domain_arg("Example.COM.").as_deref(), Some("example.com"));
         for bad in ["-example.com", "localhost", "exa mple.com", ""] {
@@ -1801,123 +1688,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_password_change_is_written_on_stdin_after_checking_the_base() {
-        let upstream = alice();
-        let mock = installed();
-        mock.push_ok(LIST_GH.as_bytes().to_vec());
-        mock.push_ok(GET_ALICE.as_bytes().to_vec());
-        mock.push_ok(SAVED.as_bytes().to_vec());
-        let local = upstream.clone().with(|i| {
-            i.password = "rotated-SECRET-pw".into();
-            i.notes = Some("not changed".into());
-        });
-        let outcome = with(&mock).push(&push_req(WritebackOp::Upsert, local, Some(upstream.external_hash.clone()), &[ItemField::Password, ItemField::Unknown], &[])).await.unwrap();
-        let merged = upstream.clone().with(|i| i.password = "rotated-SECRET-pw".into());
-        assert_eq!(outcome, PushOutcome::Applied { external_id: alice_id(), new_hash: item_hash(SALT, &merged), updated_at: None });
-        let runs = mock.runs();
-        assert_eq!(runs.iter().map(|r| r.args.clone()).collect::<Vec<_>>(), vec![vec!["pw", "list", "github.com", "-j"], vec!["pw", "get", "github.com", "alice@example.com", "-j"], vec!["pw", "save", "github.com", "alice@example.com", "--stdin", "-j"]]);
-        assert_eq!(runs[2].stdin_bytes, Some("rotated-SECRET-pw".len()), "the password alone, on stdin");
-        assert!(mock.any_input_contains(b"rotated-SECRET-pw"));
-        mock.assert_never_in_args("rotated-SECRET-pw");
-        mock.assert_never_in_args("gh-pa55-SECRET");
-
-        // Nothing it writes changed: applied as it is, nothing written.
-        let mock = installed();
-        mock.push_ok(LIST_GH.as_bytes().to_vec());
-        mock.push_ok(GET_ALICE.as_bytes().to_vec());
-        let outcome = with(&mock).push(&push_req(WritebackOp::Upsert, upstream.clone(), Some(upstream.external_hash.clone()), &[ItemField::Unknown], &[])).await.unwrap();
-        assert!(matches!(outcome, PushOutcome::Applied { ref new_hash, .. } if *new_hash == upstream.external_hash));
-        assert_eq!(mock.runs().len(), 2);
-
-        // A password `apw` would trim is refused, never changed.
-        let mock = installed();
-        mock.push_ok(LIST_GH.as_bytes().to_vec());
-        mock.push_ok(GET_ALICE.as_bytes().to_vec());
-        let spaced = upstream.clone().with(|i| i.password = " padded ".into());
-        assert_eq!(with(&mock).push(&push_req(WritebackOp::Upsert, spaced, Some(upstream.external_hash.clone()), &[ItemField::Password], &[])).await.unwrap_err(), SyncError::Invalid("apw_password_unsavable".into()));
-        assert_eq!(mock.runs().len(), 2, "never saved");
-    }
-
-    #[tokio::test]
-    async fn writes_apw_cannot_make_are_refused_without_running_it() {
-        let upstream = alice();
-        for fields in [&[ItemField::Notes][..], &[ItemField::TotpUri], &[ItemField::Urls], &[ItemField::Password, ItemField::Label]] {
+    async fn a_push_is_refused_as_read_only_and_never_runs_apw() {
+        let path = temp_file("push.csv", CSV.as_bytes());
+        let modes: [&[(&str, &str)]; 3] = [&[], &[("mode", "bridge"), ("unattended_unlock", "on")], &[("mode", "export"), ("export_path", path.to_str().unwrap())]];
+        let created = alice().with(|i| i.external_id = String::new());
+        let changed = alice().with(|i| i.password = "rotated-SECRET-pw".into());
+        for settings in modes {
             let mock = installed();
-            let err = with(&mock).push(&push_req(WritebackOp::Upsert, upstream.clone(), Some(upstream.external_hash.clone()), fields, &[])).await.unwrap_err();
-            assert_eq!(err, SyncError::Invalid("apw_password_only_writeback".into()), "{fields:?}");
-            assert!(mock.runs().is_empty());
+            let adapter = with(&mock);
+            assert!(!adapter.writes_back(&map(settings)), "{settings:?}");
+            for req in [
+                push_req(WritebackOp::Upsert, created.clone(), None, &ItemField::ALL, settings),
+                push_req(WritebackOp::Upsert, changed.clone(), Some(alice().external_hash.clone()), &[ItemField::Password], settings),
+                push_req(WritebackOp::Delete, alice(), Some(alice().external_hash.clone()), &[], settings),
+            ] {
+                assert_eq!(adapter.push(&req).await.unwrap_err(), SyncError::ReadOnly, "{settings:?}");
+            }
+            assert!(mock.runs().is_empty(), "apw is never run to write: {settings:?}");
         }
+        // Through the registry, refused before the adapter is asked.
         let mock = installed();
-        assert_eq!(with(&mock).push(&push_req(WritebackOp::Delete, upstream.clone(), Some(upstream.external_hash.clone()), &[], &[])).await.unwrap_err(), SyncError::Invalid("apw_cannot_delete".into()));
-        let other = upstream.clone().with(|i| i.external_id = "ap_0123".into());
-        assert_eq!(with(&mock).push(&push_req(WritebackOp::Upsert, other, None, &[ItemField::Password], &[])).await.unwrap_err(), SyncError::Invalid("apw_external_id".into()));
-        assert!(mock.runs().is_empty(), "apw is never asked to delete or guess");
-
-        // An account gone upstream (or renamed) is not found.
-        let mock = installed();
-        mock.push_ok(br#"{"results":[{"username":"bot","domain":"github.com"}],"status":0}"#.to_vec());
-        assert_eq!(with(&mock).push(&push_req(WritebackOp::Upsert, upstream.clone(), Some(upstream.external_hash.clone()), &[ItemField::Password], &[])).await.unwrap_err(), SyncError::NotFound);
-    }
-
-    #[tokio::test]
-    async fn a_changed_upstream_is_a_conflict_never_written_over() {
-        for base in [Some("h1:stale".to_owned()), None] {
-            let mock = installed();
-            mock.push_ok(LIST_GH.as_bytes().to_vec());
-            mock.push_ok(GET_ALICE.as_bytes().to_vec());
-            let local = alice().with(|i| i.password = "mine-SECRET".into());
-            let outcome = with(&mock).push(&push_req(WritebackOp::Upsert, local, base, &[ItemField::Password], &[])).await.unwrap();
-            let PushOutcome::Conflict { upstream } = outcome else { panic!("a conflict") };
-            assert_eq!((upstream.external_id.clone(), upstream.password.as_str()), (alice_id(), "gh-pa55-SECRET"));
-            assert_eq!(mock.runs().len(), 2, "only read, never written");
-            assert!(!mock.any_input_contains(b"mine-SECRET"));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_new_account_is_saved_only_where_none_is() {
-        let item = ExternalItem::new("", "New").with(|i| {
-            i.username = "nina".into();
-            i.password = "n3w-SECRET-pw".into();
-            i.urls = vec!["https://New.example/login".into()];
-        });
-        let mock = installed();
-        mock.push(apw_error(NO_RESULTS));
-        mock.push_ok(SAVED.as_bytes().to_vec());
-        let outcome = with(&mock).push(&push_req(WritebackOp::Upsert, item.clone(), None, &ItemField::ALL, &[])).await.unwrap();
-        let expect = finish(ExternalItem::new(account_id(SALT, "new.example", "nina"), "new.example").with(|i| {
-            i.username = "nina".into();
-            i.password = "n3w-SECRET-pw".into();
-            i.urls = vec!["new.example".into()];
-        }), SALT);
-        assert_eq!(outcome, PushOutcome::Applied { external_id: expect.external_id.clone(), new_hash: expect.external_hash.clone(), updated_at: None });
-        assert_eq!(mock.runs().into_iter().map(|r| r.args).collect::<Vec<_>>(), vec![vec!["pw", "get", "new.example", "nina", "-j"], vec!["pw", "save", "new.example", "nina", "--stdin", "-j"]]);
-        mock.assert_never_in_args("n3w-SECRET-pw");
-        assert!(mock.any_input_contains(b"n3w-SECRET-pw"));
-
-        // One saved already is a conflict, never written over.
-        let mock = installed();
-        mock.push_ok(br#"{"results":[{"username":"nina","domain":"new.example","password":"theirs-SECRET"}],"status":0}"#.to_vec());
-        let outcome = with(&mock).push(&push_req(WritebackOp::Upsert, item.clone(), None, &ItemField::ALL, &[])).await.unwrap();
-        assert!(matches!(outcome, PushOutcome::Conflict { ref upstream } if upstream.password == "theirs-SECRET"));
-        assert_eq!(mock.runs().len(), 1);
-
-        let mock = installed();
-        let no_url = item.clone().with(|i| i.urls = vec!["android://com.example.app".into()]);
-        assert_eq!(with(&mock).push(&push_req(WritebackOp::Upsert, no_url, None, &ItemField::ALL, &[])).await.unwrap_err(), SyncError::Invalid("apw_needs_domain".into()));
-        let flag = item.clone().with(|i| i.username = "-rf".into());
-        assert_eq!(with(&mock).push(&push_req(WritebackOp::Upsert, flag, None, &ItemField::ALL, &[])).await.unwrap_err(), SyncError::Invalid("apw_needs_username".into()));
-        // A new login with notes or a TOTP key apw cannot keep is refused
-        // whole, before apw runs, as an update is.
-        for extra in [item.clone().with(|i| i.notes = Some("kept in Pill".into())), item.clone().with(|i| i.totp_uri = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into()))] {
-            assert_eq!(with(&mock).push(&push_req(WritebackOp::Upsert, extra, None, &ItemField::ALL, &[])).await.unwrap_err(), SyncError::Invalid("apw_password_only_writeback".into()));
-        }
-        // A line break would cut what `--stdin` reads: refused, never saved.
-        let mock_get = installed();
-        mock_get.push(apw_error(NO_RESULTS));
-        let broken = item.clone().with(|i| i.password = "line\nbreak".into());
-        assert_eq!(with(&mock_get).push(&push_req(WritebackOp::Upsert, broken, None, &ItemField::ALL, &[])).await.unwrap_err(), SyncError::Invalid("apw_password_unsavable".into()));
-        assert_eq!(mock_get.runs().len(), 1, "never saved");
+        let mut registry = ProviderRegistry::empty();
+        registry.register(Box::new(with(&mock)));
+        let req = push_req(WritebackOp::Upsert, changed, None, &[ItemField::Password], &[]);
+        assert_eq!(registry.push(SyncLocality::MachinePool, VaultProvider::ApplePasswords, &req).await.unwrap_err(), SyncError::ReadOnly);
         assert!(mock.runs().is_empty());
     }
 
@@ -1983,21 +1777,6 @@ mod tests {
         let mock = installed();
         mock.push(Err(CliError::TimedOut));
         assert_eq!(with(&mock).pull(&scoped(&["a.example", "github.com"])).await.unwrap_err(), SyncError::TimedOut);
-    }
-
-    #[test]
-    fn a_urls_patch_keeps_upstream_urls_pill_never_held() {
-        let upstream = ExternalItem::new("x", "App").with(|i| {
-            i.password = "p".into();
-            i.urls = vec!["https://example.com/".into(), "android://com.example.app".into(), format!("https://long.example/{}", "x".repeat(URL_BYTES_MOST))];
-        });
-        let local = upstream.clone().with(|i| i.urls = vec!["https://new.example/".into()]);
-        let merged = merge(&upstream, &local, &[ItemField::Urls], SALT);
-        assert_eq!(merged.urls, vec!["https://new.example/".to_owned(), "android://com.example.app".to_owned(), upstream.urls[2].clone()], "what Pill could not read stays upstream");
-        assert_eq!(merged.external_hash, item_hash(SALT, &merged));
-        let many: Vec<String> = (0..URLS_MOST + 1).map(|n| format!("https://s{n}.example/")).collect();
-        let kept = patched_urls(&many[..URLS_MOST], &many);
-        assert_eq!(kept.len(), URLS_MOST + 1, "one past the hub's bounds is kept too");
     }
 
     const CSV: &str = "\u{feff}Title,URL,Username,Password,Notes,OTPAuth\r\n\"Example, Inc.\",https://example.com/login,alice,\"pa\"\"ss,word\",\"line one\nline two\",otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example\r\nRouter,http://192.168.1.1,admin,router-SECRET,,\r\nDup,https://dup.example,u,p1,,\nDup,https://dup.example,u,p2,,\nNothing kept,https://none.example,n,,,\n";
@@ -2139,7 +1918,7 @@ mod tests {
         let shown = format!("{:?} {:?}", item, ApplePasswordsAdapter::default());
         assert!(!shown.contains("gh-pa55-SECRET") && !shown.contains("alice@example.com"), "{shown}");
         let caps = ApplePasswordsAdapter::default().capabilities();
-        assert!(caps.supports_writeback && caps.supports_machine_local && !caps.supports_hub_cloud && !caps.supports_jit);
+        assert!(!caps.supports_writeback && caps.supports_machine_local && !caps.supports_hub_cloud && !caps.supports_jit);
         assert_eq!(caps.default_locality, SyncLocality::MachinePool);
     }
 }

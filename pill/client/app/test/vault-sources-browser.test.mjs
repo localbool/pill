@@ -7,8 +7,8 @@
 //   another manager starts with an empty credential;
 // - Reset to source default sends `clear: true` (VS-1R2) and shows the source's default at once; a change made right
 //   after it never carries `clear`; a project is allowed from the menu and asks again in one press;
-// - a conflict's press sends the version it stands under; Apple's Edit changes the password and sends the rest as it
-//   was, its code never named;
+// - a conflict's press sends the version it stands under; an Apple login, pull only, offers no Edit; an edit changes the
+//   password and sends the rest as it was, its code never named;
 // - a page opened before its line is up fills by itself once it is; only a refusal is said;
 // - the ledger's columns run straight, under the page's title, from tab to tab; a phone's tabs stand on one line;
 // - with the hub's answer late, as a real one's is (`delay=`): a sheet that saved is gone; one closed meanwhile stays
@@ -217,7 +217,7 @@ test("a project is allowed from the menu, listed, and asks again in one press", 
   assert.deepEqual(Object.values((await sent("secret.set_policy"))[1].projects).map((g) => g.mode), ["ask_each_time"]);
 });
 
-test("each version's press keeps that version; Apple's edit is its password alone", async () => {
+test("each version's press keeps that version; a pull-only Apple login offers no Edit", async () => {
   await open({ src: "vs_kpx01", resolve: "1" });
   assert.ok(await pressWords(".vt-cf-side", "Push Pill version"));
   assert.deepEqual(await sent("vault.conflict_resolve"), [{ name: "kpx/bank-portal", resolution: "push_local" }]);
@@ -228,15 +228,8 @@ test("each version's press keeps that version; Apple's edit is its password alon
   assert.ok(!(await pressWords(".vt-cf-side", "Push Pill version")), "1Password takes no edit: none is offered");
 
   await open({ path: "apw/stripe-0", edit: "1" });
-  assert.equal(await run(`document.querySelectorAll(".vt-edit .vf-f").length`), 1, "one field");
-  await click(".vt-edit textarea");
-  await type(["new", "pass", "1"].join("-"));
-  assert.ok(await pressWords(".vt-edit", "Save"));
-  await until(`globalThis.__vault.sent.some(([c]) => c === "secret.save")`);
-  const value = JSON.parse((await sent("secret.save"))[0].value);
-  assert.equal(value.username, "billing@example.com");
-  assert.deepEqual(value.urls, ["https://dashboard.stripe.com/login"]);
-  assert.ok(!("totp_uri" in value) && !("notes" in value), "what it cannot see it never clears");
+  assert.ok(await until(`!!document.querySelector('[data-vault="facts"]')`), "its page is drawn");
+  assert.ok(!(await has(".vt-edit-b")) && !(await has(".vt-edit")), "a change made here would go nowhere");
 });
 
 test("a page opened before its line is up says nothing wrong, and fills the moment the line opens", async () => {
@@ -638,13 +631,16 @@ test("P2-8: Backspace held to clear a word never goes on into the entries kept",
   assert.ok(await until(`document.querySelectorAll('[data-chips="vt-sc-v"] .vt-tk').length === 1`), "a press of its own takes one");
 });
 
-test("M1: Apple's Edit saves a login whose address is this Mac's own", async () => {
-  await open({ kept: "1", path: "apw/print-server", edit: "1" });
-  await click(".vt-edit textarea");
+test("M1: KeePassXC's Edit saves a login whose address is this machine's own, and clears nothing it cannot see", async () => {
+  await open({ kept: "1", path: "kpx/print-server", edit: "1" });
+  await click('.vt-edit [data-key="password"] textarea');
   await type(SECRET);
   assert.ok(await pressWords(".vt-edit", "Save"));
   assert.ok(await gone(".vt-edit"));
-  assert.deepEqual(JSON.parse((await sent("secret.save"))[0].value).urls, ["http://localhost:631/admin", "http://printer/"], "as they were");
+  const value = JSON.parse((await sent("secret.save"))[0].value);
+  assert.equal(value.username, "admin");
+  assert.deepEqual(value.urls, ["http://localhost:631/admin", "http://printer/"], "as they were");
+  assert.ok(!("totp_uri" in value) && !("notes" in value), "a code key left blank is kept, and notes it does not show");
 });
 
 test("one source's Resolve lists its own conflicts; a project asked again keeps its card's limit", async () => {

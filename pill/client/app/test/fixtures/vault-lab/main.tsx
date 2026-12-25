@@ -18,7 +18,7 @@
 //                    with a policy of its own. `offline=1` a page opened before its line is up (`__vaultLine()` opens one).
 //                    `mis=<source id>` that source kept where its manager does not run (`move=1` its Move sheet open).
 //                    `held=1` the hub holds a mass removal of Work 1Password's (`remove=1` its confirm open). `kept=1` two logins kept after their
-//                    source was disconnected, and one of Apple's on this Mac's own address. `gate=off` a hub with password
+//                    source was disconnected, and one of KeePassXC's on this machine's own address. `gate=off` a hub with password
 //                    manager sync off, `gate=wait` one that has not said yet. `wait=1` the workspace's row not in yet.
 //                    `__vaultGo(path)` leaves the page drawn for another of the vault's, as an address moved does.
 //                    `delay=` ms before each answer, `echo=` ms from an answer to its row, `line=offline` the line down.
@@ -100,7 +100,7 @@ const MAC = "nod_01M90GF409V5KE71TTKBFF69GW";
 const LNX = "nod_01M9LAB0STUD10L1NUX0000001";
 const SOURCES = [
   { id: "vs_1p01", provider: "onepassword", label: "Work 1Password", mode: "mirror", direction: "two_way", schedule: { every: "6h" }, locality: "hub", default_policy: "ask_each_time", has_credential: true, settings: { mode: "service_account" }, scope: { vaults: ["Engineering", "Shared"] }, status: { item_count: 318, last_pull_at: NOW - 40 * MIN, next_pull_at: NOW + 320 * MIN, last_push_at: NOW - 90 * MIN, pending_writebacks: 3, conflict_count: 1, supports_writeback: true, ...(q.get("held") === "1" ? { conflict_count: 0, halted: false, consecutive_failures: 0, last_error_code: "mass_tombstone_guard", last_error_at: NOW - 40 * MIN } : {}) } },
-  { id: "vs_apw01", provider: "apple_passwords", label: "Apple Passwords", direction: "two_way", schedule: { every: "daily" }, locality: "machine_pool", machine_pool: [MAC], default_policy: "blanket", settings: { mode: "bridge", unattended_unlock: "on", export_path: "/Users/alex/Passwords.csv" }, status: { item_count: 142, last_pull_at: NOW - 12 * MIN, next_pull_at: NOW + 20 * 60 * MIN, active_node: MAC, supports_writeback: true } },
+  { id: "vs_apw01", provider: "apple_passwords", label: "Apple Passwords", direction: "pull_only", schedule: { every: "daily" }, locality: "machine_pool", machine_pool: [MAC], default_policy: "blanket", settings: { mode: "bridge", unattended_unlock: "on", export_path: "/Users/alex/Passwords.csv" }, status: { item_count: 142, last_pull_at: NOW - 12 * MIN, next_pull_at: NOW + 20 * 60 * MIN, active_node: MAC, supports_writeback: false } },
   { id: "vs_bw01", provider: "bitwarden", label: "Family Vaultwarden", locality: "hub", schedule: { every: "daily" }, has_credential: true, settings: { server_url: "https://vault.example.org", auth: "api_key" }, scope: { allow_domains: ["example.org"] }, status: { item_count: 41, last_pull_at: NOW - 3 * 24 * 60 * MIN, halted: true, consecutive_failures: 4, last_error_code: "bad_credential", last_error_at: NOW - 6 * 60 * MIN } },
   { id: "vs_kpx01", provider: "keepassxc", label: "Archive.kdbx", direction: pullOnly ? "pull_only" : "two_way", locality: "machine_pool", machine_pool: [LNX, MAC], schedule: { every: "daily" }, has_credential: true, node_settings: { [LNX]: { database_path: "/home/alex/Archive.kdbx" }, [MAC]: { database_path: "/Users/alex/Archive.kdbx" } }, status: { item_count: 17, last_pull_at: NOW - 2 * 24 * 60 * MIN, pull_behind_since: NOW - 2 * 24 * 60 * MIN + 30 * MIN, missed_pulls: 2, due_when_online: true, failed_writebacks: 1, conflict_count: 1, supports_writeback: true } },
   { id: "vs_pp01", provider: "proton_pass", label: "Proton Pass", locality: "hub", mode: "jit_metadata", paused: true, has_credential: true, status: { item_count: 6, last_pull_at: NOW - 5 * 24 * 60 * MIN } },
@@ -204,7 +204,7 @@ const ENTRIES = [
     ? [
         { name: "bw/old-forum", kind: "password", label: "Old forum", meta: { username: "alex", urls: ["https://forum.example"], domains: ["forum.example"], has_totp: true } },
         { name: "bw/wiki", kind: "password", label: "Wiki", meta: { username: "alex", urls: ["https://wiki.example"], domains: ["wiki.example"] } },
-        { name: "apw/print-server", kind: "password", label: "Print server", meta: { username: "admin", urls: ["http://localhost:631/admin", "http://printer/"], domains: ["localhost", "printer"] }, source_id: "vs_apw01", provider: "apple_passwords", sync_state: "synced", synced_at: NOW - 12 * MIN },
+        { name: "kpx/print-server", kind: "password", label: "Print server", meta: { username: "admin", urls: ["http://localhost:631/admin", "http://printer/"], domains: ["localhost", "printer"], has_totp: true }, source_id: "vs_kpx01", provider: "keepassxc", sync_state: "synced", synced_at: NOW - 12 * MIN },
         { name: "DEPLOY_NOTE", kind: "generic", label: null, meta: null },
       ]
     : []),
@@ -258,7 +258,7 @@ const CUSTOM = [
         { provider: "proton_pass", state: "ready", supports_writeback: true },
         { provider: "keeper", state: "missing", supports_writeback: false },
         { provider: "dashlane", state: "ready", supports_writeback: false },
-        { provider: "apple_passwords", state: "ready", node: MAC, supports_writeback: true },
+        { provider: "apple_passwords", state: "ready", node: MAC, supports_writeback: false },
         { provider: "keepassxc", state: "ready", node: MAC, supports_writeback: true },
         { provider: "onepassword", state: "locked", node: MAC, supports_writeback: true },
         { provider: "dashlane", state: "missing", node: MAC, supports_writeback: false },

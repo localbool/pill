@@ -675,8 +675,8 @@ export interface ProviderInfo {
 }
 
 export const PROVIDER_INFO: Readonly<Record<VaultProvider, ProviderInfo>> = {
-  // The bridge saves a password and never deletes (VS-2A: `apw_password_only_writeback`, `apw_cannot_delete`).
-  apple_passwords: { id: "apple_passwords", name: "Apple Passwords", mono: "AP", prefix: "apw", hub: false, machine: true, mac: true, writeback: true, edits: "password", deletes: false, twoWay: "Password changes sync back. Delete logins in Apple Passwords.", jit: false, docs: "https://support.apple.com/guide/passwords/welcome/mac" },
+  // Pull only (VS-4 Track 4A-2): `apw pw save` opens a macOS dialog that holds up every other run, then saves nothing while answering that it did.
+  apple_passwords: { id: "apple_passwords", name: "Apple Passwords", mono: "AP", prefix: "apw", hub: false, machine: true, mac: true, writeback: false, edits: "none", deletes: false, jit: false, docs: "https://support.apple.com/guide/passwords/welcome/mac" },
   // Its CLI drops a login's passkey on any edit, so one it holds is never edited from here (VS-2B: `op_edit_unsafe_passkeys`).
   onepassword: { id: "onepassword", name: "1Password", mono: "1P", prefix: "1p", hub: true, machine: true, writeback: true, edits: "none", deletes: true, twoWay: "New and archived logins sync back. Edits stay in 1Password to protect passkeys.", jit: true, docs: "https://developer.1password.com/docs/service-accounts/get-started/" },
   bitwarden: { id: "bitwarden", name: "Bitwarden", mono: "BW", prefix: "bw", hub: true, machine: false, writeback: true, edits: "all", deletes: true, jit: true, docs: "https://bitwarden.com/help/personal-api-key/" },
@@ -923,7 +923,9 @@ export const SYNC_ERROR_WORDS: Readonly<Record<string, string>> = {
   already_running: "Already syncing",
   rate_limited: "Rate limited",
   network: "Network error",
-  // A change its manager would not take, whenever it is sent: said as what does not go back.
+  server_url_https_required: "Server URL must use HTTPS",
+  kdbx_inconsistent: "Database could not be saved safely",
+  // A change its manager would not take, whenever it is sent: said as what does not go back. (Apple's is no longer sent: a row kept from before may hold it.)
   op_edit_unsafe_passkeys: "Edit could remove a passkey",
   apw_password_only_writeback: "Only passwords sync back",
   pass_cli_cannot_write_notes: "Notes can't sync back",
@@ -1018,8 +1020,8 @@ export const loginEdits = (s: VaultSource | null | undefined): ProviderInfo["edi
 /** Whether deleting a login of `s` here deletes it in its manager too. */
 export const loginDeletes = (s: VaultSource | null | undefined): boolean => !!s && sourceWritesBack(s) && PROVIDER_INFO[s.provider].deletes;
 /**
- * Whether a login its manager deleted can be made there again as it is here. Apple Passwords takes a username and a password
- * alone: one with a one-time code key is refused whole (`apw_password_only_writeback`), and would only stand as Failed.
+ * Whether a login its manager deleted can be made there again as it is here. Apple Passwords, were it written back to, takes a
+ * username and a password alone: never one with a one-time code key.
  */
 export const remakes = (s: VaultSource, e: Partial<Pick<VaultEntry, "kind" | "meta">>): boolean => s.provider !== "apple_passwords" || !(e.meta && (e.meta as PasswordMeta).has_totp === true);
 /** Whether Pill's version of a conflicted login can go back: over the manager's own where it takes edits, or made again where it is gone. */
