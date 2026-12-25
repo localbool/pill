@@ -36,8 +36,11 @@ attributes with them, and opens again (patch 0007 uses the same).
   when it is of what the thread looked up last, as Linux does first, or of the
   same file when it looked nothing up. Linux may look the name up twice, and find
   nothing only the first time (the file is made anew just then), so a miss is
-  remembered by its name: found the next time, it is the retry; else none came. A
-  thread is off the list at its next open, when it makes a file, and after 10 s. A
+  remembered by its name: found the next time, it is the retry; else none is taken
+  to come (Linux may still make one, see patch 0010). A thread is off the list at its
+  next open, when it makes a file, and when its time is over: 10 s in this patch, which
+  patch 0010 makes 1 s, or 100 ms once the thread missed a name, and as long again
+  after each lookup made in time. 0010's header has the rules as they are now. A
   retry that finds its file deleted, but still open somewhere, gets it, as on
   Linux. No other open may: what it writes would be lost.
 - If the size is another again (a log the host writes), or there was no name to
@@ -57,9 +60,18 @@ What stays as it was:
   between two answers Linux asked for at once, and the machine stalls for more than
   100 ms between them.
 - A thread whose retry another makes (io_uring) is on the list until it opens again,
-  or for 10 s. When it looks a file up in that time, and the machine deletes that
-  file just after, while it is still open in the guest, the thread's next open of it
-  is taken for the retry, and gets the deleted file.
+  or until its time is over (10 s here, 1 s or 100 ms with patch 0010). When it looks a
+  file up in that time, and the machine deletes that file just after, while it is still
+  open in the guest, the thread's next open of it is taken for the retry, and gets the
+  deleted file.
+
+What holds only while one thread serves a share, as libkrun has it (`fs worker`): a
+listing tells a size (`InodeData::tell_size`), and then takes that back to tell it from
+when it was asked for (`size_listed`), or not at all (`size_not_told`). Both go back to
+what was before the last size told (`ToldSize::before`). Two slow listings at once could
+each go back to before the other's. Were a share ever served by several threads,
+`tell_size` would have to be given when the guest asked (`asked: Instant`), and tell
+the size once.
 
 diff --git a/src/devices/src/virtio/fs/fuse.rs b/src/devices/src/virtio/fs/fuse.rs
 index 5d39b91..287eceb 100644

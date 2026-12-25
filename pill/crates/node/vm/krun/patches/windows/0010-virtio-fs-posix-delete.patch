@@ -39,6 +39,13 @@ The third follows patches 0007 and 0009:
   a file it holds open. A file just opened by its ID says itself what it is called
   (FileNameInformation), at little cost. Only a name that is another, as one of a
   file with several has, is asked for. A stat, lookup or listing costs no more.
+- What a file says it is called is taken on NTFS alone. Whether ReFS (a Dev Drive)
+  says the name of now for a file opened by its ID has not been tried; were it an
+  old one, what the guest writes would go to the renamed file. There every name is
+  asked for, by an open.
+- A name is asked for without an open only where no reparse point is on its path: on
+  a volume the host mounted there since, another file may have the same 64-bit ID.
+  Past one it is opened, for its attributes alone, and its volume looked at too.
 - With pill's permission mode, a chmod of a folder the host deleted used up its
   one ESTALE unseen, and was ENOENT. It is ESTALE, as in the default mode.
 
@@ -58,8 +65,16 @@ that waits longer than its time behind a slow request is not known for one, nor 
 one that missed its name twice, as it may when another thread looks the name up in
 between. If its file is resized, renamed or gone once more by then, the program sees
 the ESTALE. Who has no other name to ask for sees it with no further change: the
-file still counts as renamed or resized. Tried again, it is asked anew, and nothing
-is lost by it.
+file still counts as renamed or resized.
+
+An ESTALE the program sees puts its thread on the list for 1 s as any other does,
+though Linux makes no retry of that one; not one that answers a retry known for one.
+So the program's own next open of the file, made in that time, is taken for the
+retry, and whether the file was renamed is not looked at. Each lookup made in time
+gives it as long again (1 s, or 100 ms once a name was missed). Who has no other name
+to ask for has the file so, as is meant. But one that opens by a name whose file the
+host has just renamed may be given the renamed file, and write to that. After that
+time it is looked at anew.
 
 What stays as it was: within that second, work in a folder the host renamed goes
 to that folder. A file with several hard links is held to the last two names the
@@ -84,7 +99,7 @@ index f24920e..af5ba3e 100644
  /// fails with it and nothing else becomes ESTALE.
  pub const ERROR_ENTRY_GONE: i32 = 0x2000_0074;
 diff --git a/src/devices/src/virtio/fs/windows/passthrough.rs b/src/devices/src/virtio/fs/windows/passthrough.rs
-index d08b8d2..7bcac36 100644
+index d08b8d2..ec6a658 100644
 --- a/src/devices/src/virtio/fs/windows/passthrough.rs
 +++ b/src/devices/src/virtio/fs/windows/passthrough.rs
 @@ -24,12 +24,15 @@ use libc::S_IFREG;
@@ -106,7 +121,7 @@ index d08b8d2..7bcac36 100644
      FileStatInformation, FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK,
      LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile,
      FileFsFullSizeInformation, NtQueryDirectoryFile, NtQueryEaFile, NtQueryInformationByName,
-@@ -37,7 +40,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
+@@ -37,14 +40,15 @@ use windows_sys::Wdk::Storage::FileSystem::{
  };
  use windows_sys::Wdk::System::SystemServices::FILE_FS_FULL_SIZE_INFORMATION;
  use windows_sys::Win32::Foundation::{
@@ -114,8 +129,18 @@ index d08b8d2..7bcac36 100644
 +    CloseHandle, ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
      ERROR_FILENAME_EXCED_RANGE, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
      ERROR_INVALID_DATA, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
-     INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW, STATUS_FILE_IS_A_DIRECTORY,
-@@ -251,6 +254,8 @@ struct InodeData {
+-    INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW, STATUS_FILE_IS_A_DIRECTORY,
++    INVALID_HANDLE_VALUE, NTSTATUS, OBJ_DONT_REPARSE, STATUS_BUFFER_OVERFLOW,
++    STATUS_FILE_IS_A_DIRECTORY,
+     STATUS_INVALID_DEVICE_REQUEST,
+     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_EAS_ON_FILE,
+     STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY, STATUS_NOT_A_DIRECTORY, STATUS_NOT_IMPLEMENTED,
+-    STATUS_NOT_SUPPORTED, UNICODE_STRING,
++    STATUS_NOT_SUPPORTED, STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
+ };
+ use windows_sys::Win32::Storage::FileSystem::{
+     FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+@@ -251,6 +255,8 @@ struct InodeData {
      told_gone: AtomicBool,
      told_size: Mutex<ToldSize>,
      path: RwLock<Arc<PathBuf>>,
@@ -124,7 +149,7 @@ index d08b8d2..7bcac36 100644
      refcount: AtomicU64,
      // Set once a write has dropped `security.capability` and the suid/sgid bits, so the
      // guest's kill-priv flag on every later write costs no host I/O. Only this server
-@@ -292,6 +297,37 @@ impl InodeData {
+@@ -292,6 +298,37 @@ impl InodeData {
              *self.path.write().unwrap() = Arc::new(new_path.to_path_buf());
          }
      }
@@ -162,7 +187,7 @@ index d08b8d2..7bcac36 100644
  }
  
  /// The size of a file as the guest last had it from here. The guest goes by it for
-@@ -345,17 +381,29 @@ struct Retry {
+@@ -345,17 +382,29 @@ struct Retry {
      inode: Inode,
      /// What the thread has looked up since, as Linux does before it retries by name.
      looked_up: LookedUp,
@@ -194,7 +219,7 @@ index d08b8d2..7bcac36 100644
      Missed(Inode, std::ffi::CString),
  }
  
-@@ -363,9 +411,16 @@ enum LookedUp {
+@@ -363,9 +412,16 @@ enum LookedUp {
  /// retry never comes from it (killed, or an io_uring one, which another thread makes).
  const MOST_RETRYING: usize = 256;
  
@@ -214,7 +239,7 @@ index d08b8d2..7bcac36 100644
  
  impl InodeData {
      /// The guest is given `attr`, as an answer Linux may drop (`TOLD_AT_ONCE`): when it is
-@@ -1274,14 +1329,22 @@ fn query_by_name(dir: HANDLE, name: &CStr) -> io::Result<Option<(FileInfo, Optio
+@@ -1274,21 +1330,34 @@ fn query_by_name(dir: HANDLE, name: &CStr) -> io::Result<Option<(FileInfo, Optio
      Ok(get_file_info_by_name(dir, name)?.map(|info| (info, None)))
  }
  
@@ -230,39 +255,72 @@ index d08b8d2..7bcac36 100644
  /// `T` must be the plain-data structure `class` fills.
  fn query_information_by_name<T>(dir: HANDLE, name: &CStr, class: i32) -> io::Result<Option<T>> {
 -    let mut wide: Vec<u16> = cstr_to_path(name).as_os_str().encode_wide().collect();
-+    query_information_by_path(dir, &cstr_to_path(name), class)
++    query_information_by_path(dir, &cstr_to_path(name), class, 0)
 +}
 +
 +/// `query_information_by_name` of a path below `dir`. `T` must be the plain-data structure `class`
-+/// fills.
-+fn query_information_by_path<T>(dir: HANDLE, path: &Path, class: i32) -> io::Result<Option<T>> {
++/// fills. `None` too when `attributes` has OBJ_DONT_REPARSE and the path meets a reparse point.
++fn query_information_by_path<T>(
++    dir: HANDLE,
++    path: &Path,
++    class: i32,
++    attributes: u32,
++) -> io::Result<Option<T>> {
 +    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
      wide.push(0);
      let mut us = unicode_string(&mut wide)?;
      let oa = OBJECT_ATTRIBUTES {
-@@ -1359,6 +1422,21 @@ fn deleted_and_size(handle: HANDLE) -> Option<(bool, i64)> {
+         Length: mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+         RootDirectory: dir,
+         ObjectName: &mut us,
+-        Attributes: 0,
++        Attributes: attributes,
+         SecurityDescriptor: ptr::null(),
+         SecurityQualityOfService: ptr::null(),
+     };
+@@ -1311,7 +1380,8 @@ fn query_information_by_name<T>(dir: HANDLE, name: &CStr, class: i32) -> io::Res
+         | STATUS_NOT_IMPLEMENTED
+         | STATUS_NOT_SUPPORTED
+         | STATUS_INVALID_PARAMETER
+-        | STATUS_INVALID_DEVICE_REQUEST => Ok(None),
++        | STATUS_INVALID_DEVICE_REQUEST
++        | STATUS_REPARSE_POINT_ENCOUNTERED => Ok(None),
+         status => Err(nt_status_to_io_error(status)),
+     }
+ }
+@@ -1359,6 +1429,31 @@ fn deleted_and_size(handle: HANDLE) -> Option<(bool, i64)> {
      ))
  }
  
++/// FILE_NAME_INFORMATION, with room for as long a name as most are.
++#[repr(C)]
++struct NameInformation {
++    bytes: u32,
++    name: [u16; 1024],
++}
++
++impl NameInformation {
++    /// The name. None when its length is not one of whole UTF-16 units, or is past the room.
++    fn name(&self) -> Option<&[u16]> {
++        let bytes = self.bytes as usize;
++        if bytes.is_multiple_of(2) { self.name.get(..bytes / 2) } else { None }
++    }
++}
++
 +/// The path below its volume the file system knows the entry open as `handle` by. None when it
 +/// tells none, or a longer one than most are.
 +fn name_on_volume(handle: HANDLE) -> Option<Vec<u16>> {
-+    #[repr(C)]
-+    struct NameInformation {
-+        bytes: u32,
-+        name: [u16; 1024],
-+    }
 +    let mut info = NameInformation { bytes: 0, name: [0; 1024] };
 +    if query_information(handle, &mut info, FileNameInformation) < 0 {
 +        return None;
 +    }
-+    info.name.get(..info.bytes as usize / 2).map(<[u16]>::to_vec)
++    info.name().map(<[u16]>::to_vec)
 +}
 +
  fn get_volume_serial_by_handle(handle: HANDLE) -> io::Result<u32> {
      let mut serial = 0u32;
      let res = unsafe {
-@@ -2402,8 +2480,36 @@ fn duplicate_handle(handle: HANDLE) -> io::Result<HANDLE> {
+@@ -2402,8 +2497,36 @@ fn duplicate_handle(handle: HANDLE) -> io::Result<HANDLE> {
      }
  }
  
@@ -300,7 +358,7 @@ index d08b8d2..7bcac36 100644
      let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
      let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
  
-@@ -2605,7 +2711,8 @@ impl PassthroughFs {
+@@ -2605,7 +2728,8 @@ impl PassthroughFs {
          })
      }
  
@@ -310,7 +368,7 @@ index d08b8d2..7bcac36 100644
      /// and retries once: a second ESTALE would reach the program. So its next open is known
      /// (`retries`), of whatever file. By thread, as another's open in between has not asked.
      /// False when it cannot be known again: 0, a thread the guest cannot name, or one too many.
-@@ -2613,8 +2720,10 @@ impl PassthroughFs {
+@@ -2613,8 +2737,10 @@ impl PassthroughFs {
          let mut retrying = self.retrying.lock().unwrap();
          let known = pid != 0 && retrying.len() < MOST_RETRYING;
          if known {
@@ -323,7 +381,7 @@ index d08b8d2..7bcac36 100644
          }
          known
      }
-@@ -2639,12 +2748,28 @@ impl PassthroughFs {
+@@ -2639,11 +2765,28 @@ impl PassthroughFs {
              })
      }
  
@@ -350,13 +408,12 @@ index d08b8d2..7bcac36 100644
 +        asked: Instant,
 +    ) {
          let mut retrying = self.retrying.lock().unwrap();
--        let Some(at) = retrying.iter().position(|retry| retry.pid == pid) else {
-+        let known = |retry: &Retry| retry.pid == pid && asked < retry.until;
-+        let Some(at) = retrying.iter().position(known) else {
++        // Too late for its own: that is over, and leaves its place on the list.
++        retrying.retain(|retry| retry.pid != pid || asked < retry.until);
+         let Some(at) = retrying.iter().position(|retry| retry.pid == pid) else {
              return;
          };
-         let retry = &mut retrying[at];
-@@ -2657,6 +2782,8 @@ impl PassthroughFs {
+@@ -2657,6 +2800,8 @@ impl PassthroughFs {
                  Some(inode) => LookedUp::Found(inode),
                  None => LookedUp::Missed(parent, name.to_owned()),
              };
@@ -365,19 +422,28 @@ index d08b8d2..7bcac36 100644
          }
      }
  
-@@ -2749,6 +2876,86 @@ impl PassthroughFs {
+@@ -2749,6 +2894,98 @@ impl PassthroughFs {
          }
      }
  
 +    /// Whether `path`, below the share's root, still names the entry `data`; so too where that
 +    /// cannot be told. Only looks: asked by name, or where the file system answers none, or tells
-+    /// no whole ID so, by an open for attributes that is closed again.
++    /// no whole ID so, by an open for attributes that is closed again. So too where the path meets
++    /// a reparse point: past a volume mounted there since, a file may have the same ID, and the
++    /// answer by name does not say which volume it is of. An open does.
 +    fn is_named(&self, data: &InodeData, path: &Path) -> bool {
 +        if !self.wide_ids
++            && data.volume_serial == self.root_volume_serial
 +            && let Ok(below) = path.strip_prefix(verbatim(&self.cfg.root_dir))
 +        {
 +            let root = *self.root_handle.read().unwrap();
-+            match query_information_by_path::<FileInfo>(root, below, FileStatInformation) {
++            let told = query_information_by_path::<FileInfo>(
++                root,
++                below,
++                FileStatInformation,
++                OBJ_DONT_REPARSE,
++            );
++            match told {
 +                Ok(Some(info)) => return u128::from(info.FileId as u64) == data.file_id,
 +                Ok(None) => {}
 +                Err(e) => return !is_missing(&e),
@@ -403,13 +469,16 @@ index d08b8d2..7bcac36 100644
 +    /// opens by inode and says no name, so any it may still have that leads elsewhere counts. The
 +    /// guest's own renames do not (`update_paths_after_rename`). `opened`: an open of it just made
 +    /// by its ID, which knows its name at a small part of what it costs to ask by one (`own_name`).
++    /// On NTFS alone: whether another file system (ReFS, a Dev Drive) names a file opened so by its
++    /// name of now is not known, and by an old one what is written would go to the renamed file.
 +    fn is_moved(&self, data: &InodeData, opened: Option<HANDLE>) -> bool {
 +        // On another volume it is opened by its path, held to the entry (`open_inode`).
 +        !self.cfg.entry_timeout.is_zero()
 +            && !data.is_directory
 +            && data.volume_serial == self.root_volume_serial
 +            && {
-+                let own = opened.and_then(|handle| self.own_name(handle));
++                let tells = opened.filter(|_| !self.wide_ids);
++                let own = tells.and_then(|handle| self.own_name(handle));
 +                let is_own = |name: &Path| own.as_deref().is_some_and(|own| name == own);
 +                data.names().any(|name| !is_own(&name) && !self.is_named(data, &name))
 +            }
@@ -452,7 +521,7 @@ index d08b8d2..7bcac36 100644
      /// Open an inode by file ID when it lives on the root's volume, by path
      /// otherwise.
      /// An open that may follow links (no FILE_OPEN_REPARSE_POINT) is refused, its handle
-@@ -2947,6 +3154,10 @@ impl PassthroughFs {
+@@ -2947,6 +3184,18 @@ impl PassthroughFs {
      /// then, the entry replaced is moved aside to a staged name of its own directory, and deleted
      /// through its handle once the other has its name; put back when that fails. For that moment
      /// a host program finds nothing at the name.
@@ -460,10 +529,18 @@ index d08b8d2..7bcac36 100644
 +    /// The same where the file replaced is one the guest holds open: its files are opened by their
 +    /// ID, and NTFS replaces no file open so, though it lets it be renamed and deleted. The guest
 +    /// has the file it opened until it closes it, as on Linux. (libkrun's pull request 1068.)
++    ///
++    /// When what was moved aside can be neither deleted nor put back, the entry keeps the new name
++    /// though this fails. The path kept for it (`InodeData::path`) is left as it was, on purpose:
++    /// the guest was told that nothing was renamed, and still has the old name for it. So an open by
++    /// that is ESTALE (`is_moved`), and Linux finds that nothing has it. With the new path kept, the
++    /// guest would go on writing by a name that is gone. A lookup of the new name sets it right. An
++    /// open of what stays aside is ESTALE too, and its name then leads to the entry. Neither is a
++    /// folder to the guest, so no path below one is wrong.
      fn replace_by_handle(
          &self,
          (entry, old_dir, old_name): (HANDLE, HANDLE, &CStr),
-@@ -2993,10 +3204,21 @@ impl PassthroughFs {
+@@ -2993,10 +3242,21 @@ impl PassthroughFs {
          }
          drop(there);
          // Two folders, or two that are files to Windows too: its own replacing rename.
@@ -487,7 +564,7 @@ index d08b8d2..7bcac36 100644
          // Still what was looked at (a host program may change it): never a folder of files, nor
          // another name of the entry moved, which would go with it.
          if kind(there.as_raw())?.1 {
-@@ -3016,14 +3238,36 @@ impl PassthroughFs {
+@@ -3016,14 +3276,36 @@ impl PassthroughFs {
              return Err(e);
          }
          if let Err(e) = set_delete_disposition(there.as_raw()) {
@@ -526,7 +603,7 @@ index d08b8d2..7bcac36 100644
      /// Where following the reparse point named `name` in the directory open as `dir` leads. One
      /// whose directory's own path cannot be told is taken to lead outside.
      fn reparse_leads_from(&self, dir: HANDLE, name: &CStr) -> Leads {
-@@ -3161,19 +3405,25 @@ impl PassthroughFs {
+@@ -3161,19 +3443,25 @@ impl PassthroughFs {
      /// this a path-based operation on the moved entry, or on a child of a moved
      /// directory, would use the name it had before the rename and fail.
      fn update_paths_after_rename(&self, moves: &[(&Path, &Path)]) {
@@ -561,7 +638,7 @@ index d08b8d2..7bcac36 100644
          }
      }
  
-@@ -3388,7 +3638,7 @@ impl PassthroughFs {
+@@ -3388,7 +3676,7 @@ impl PassthroughFs {
          let data = {
              let handle_existing = |existing: &Arc<InodeData>| {
                  existing.refcount.fetch_add(1, Ordering::Acquire);
@@ -570,7 +647,7 @@ index d08b8d2..7bcac36 100644
                  existing.told_gone.store(false, Ordering::Relaxed);
                  Arc::clone(existing)
              };
-@@ -3422,6 +3672,7 @@ impl PassthroughFs {
+@@ -3422,6 +3710,7 @@ impl PassthroughFs {
                          told_gone: AtomicBool::new(false),
                          told_size: Mutex::default(),
                          path: RwLock::new(Arc::new(child_path.to_path_buf())),
@@ -578,7 +655,7 @@ index d08b8d2..7bcac36 100644
                          refcount: AtomicU64::new(1),
                          privs_dropped: AtomicBool::new(false),
                          override_stat: Mutex::new(None),
-@@ -3555,6 +3806,10 @@ impl PassthroughFs {
+@@ -3555,6 +3844,10 @@ impl PassthroughFs {
              // The retry's own is the program's: Linux makes no other.
              if e.raw_os_error() == Some(ERROR_ENTRY_GONE) && !retry {
                  self.will_retry(ctx.pid, inode);
@@ -589,7 +666,7 @@ index d08b8d2..7bcac36 100644
              }
              win_err_to_linux(e)
          })?;
-@@ -3571,6 +3826,11 @@ impl PassthroughFs {
+@@ -3571,6 +3864,11 @@ impl PassthroughFs {
              self.will_retry(ctx.pid, inode);
              return Err(stale());
          }
@@ -601,7 +678,7 @@ index d08b8d2..7bcac36 100644
          let mut read_past = false;
          if (linux_flags as i32 & LINUX_O_TRUNC) != 0 {
              if let Err(e) = set_file_size_by_handle(h, 0) {
-@@ -3647,6 +3907,11 @@ impl PassthroughFs {
+@@ -3647,6 +3945,11 @@ impl PassthroughFs {
          }
      }
  
@@ -613,7 +690,7 @@ index d08b8d2..7bcac36 100644
      /// Duplicate a guest file handle of `inode` that grants `desired_access`.
      ///
      /// Requests without a file handle (e.g. utimensat() or stat() by path)
-@@ -3784,6 +4049,7 @@ impl FileSystem for PassthroughFs {
+@@ -3784,6 +4087,7 @@ impl FileSystem for PassthroughFs {
                  told_gone: AtomicBool::new(false),
                  told_size: Mutex::default(),
                  path: RwLock::new(Arc::new(root_path.clone())),
@@ -621,7 +698,7 @@ index d08b8d2..7bcac36 100644
                  refcount: AtomicU64::new(2),
                  privs_dropped: AtomicBool::new(false),
                  override_stat: Mutex::new(None),
-@@ -3848,9 +4114,10 @@ impl FileSystem for PassthroughFs {
+@@ -3848,9 +4152,10 @@ impl FileSystem for PassthroughFs {
      }
  
      fn lookup(&self, ctx: Context, parent: Inode, name: &CStr) -> io::Result<Entry> {
@@ -633,7 +710,7 @@ index d08b8d2..7bcac36 100644
          found
      }
  
-@@ -4118,6 +4385,19 @@ impl FileSystem for PassthroughFs {
+@@ -4118,6 +4423,19 @@ impl FileSystem for PassthroughFs {
          valid: SetattrValid,
      ) -> io::Result<(stat64, Duration)> {
          let data = self.inode_data(inode)?;
@@ -653,7 +730,7 @@ index d08b8d2..7bcac36 100644
          // Stored metadata is read and written through the entry's own handle (`open_entry`),
          // never its cached path.
          let metadata = || self.open_entry(&data, FILE_READ_EA | FILE_WRITE_EA);
-@@ -4138,6 +4418,10 @@ impl FileSystem for PassthroughFs {
+@@ -4138,6 +4456,10 @@ impl FileSystem for PassthroughFs {
                          write_new_metadata(entry.as_raw(), (None, None, Some(mode)), None)
                      }) {
                          Ok(()) => known_override = Some((None, None, Some(mode))),
@@ -664,7 +741,7 @@ index d08b8d2..7bcac36 100644
                          Err(e) => debug!("keep the mode of inode {inode}: {e}"),
                      }
                  }
-@@ -4547,8 +4831,18 @@ impl FileSystem for PassthroughFs {
+@@ -4547,8 +4869,18 @@ impl FileSystem for PassthroughFs {
          {
              return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EISDIR)));
          }
@@ -684,7 +761,7 @@ index d08b8d2..7bcac36 100644
      }
  
      fn rename(
-@@ -4703,7 +4997,7 @@ impl FileSystem for PassthroughFs {
+@@ -4703,7 +5035,7 @@ impl FileSystem for PassthroughFs {
          extensions: Extensions,
      ) -> io::Result<(Entry, Option<Handle>, OpenOptions)> {
          // A thread whose open was ESTALE, and that makes the file instead, has no retry to come.
@@ -693,7 +770,7 @@ index d08b8d2..7bcac36 100644
          let linux_complete = matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete);
          if linux_complete {
              check_secctx(extensions.secctx.as_ref())?;
-@@ -7743,6 +8037,12 @@ mod tests {
+@@ -7743,6 +8075,12 @@ mod tests {
          attr
      }
  
@@ -706,7 +783,7 @@ index d08b8d2..7bcac36 100644
      /// Every operation on the inode itself that a guest may ask for by a name it kept.
      fn every_use_is_stale(fs: &PassthroughFs, inode: Inode, what: &str) {
          for flags in [
-@@ -7868,19 +8168,24 @@ mod tests {
+@@ -7868,19 +8206,24 @@ mod tests {
      /// A file deleted while a handle is open on it still opens by its ID on Windows, where what is
      /// written would be lost: the inode is stale to the first open, untouched by it, and only then
      /// (one with no name to ask for again) the file it was. The host's delete and its replacing
@@ -736,7 +813,7 @@ index d08b8d2..7bcac36 100644
              if how == "replaced" {
                  fs::write(&path, b"new one").unwrap();
              }
-@@ -8241,8 +8546,9 @@ mod tests {
+@@ -8241,8 +8584,9 @@ mod tests {
      }
  
      /// Linux may look the name up twice before it retries, and find nothing only the first time: the
@@ -748,7 +825,7 @@ index d08b8d2..7bcac36 100644
      #[test]
      fn a_name_missed_once_and_found_is_still_retried() {
          let thens = [("the name again", true), ("another", false), ("none", false), ("twice", false)];
-@@ -8315,6 +8621,72 @@ mod tests {
+@@ -8315,6 +8659,81 @@ mod tests {
          }
      }
  
@@ -784,27 +861,36 @@ index d08b8d2..7bcac36 100644
 +                refused(reads_past(&fs, 1, inode), estale(), &what);
 +                held
 +            };
-+            let until = || {
++            // It has all its time: the short one if it missed a name, and more than that if not.
++            let some = RETRIES_WITHIN_ONCE_MISSED / 2;
++            let has_its_time = |when: &str| {
 +                let retrying = fs.retrying.lock().unwrap();
-+                assert_eq!(retrying.len(), 1, "{what}");
++                assert_eq!(retrying.len(), 1, "{what}: {when}");
 +                let missed = asked == "missed, then found";
-+                assert_eq!(retrying[0].missed, missed, "{what}");
-+                let most = if missed { RETRIES_WITHIN_ONCE_MISSED } else { RETRIES_WITHIN };
-+                assert!(retrying[0].until <= Instant::now() + most, "{what}");
-+                retrying[0].until
++                assert_eq!(retrying[0].missed, missed, "{what}: {when}");
++                let (least, most) = if missed {
++                    (some, RETRIES_WITHIN_ONCE_MISSED)
++                } else {
++                    (RETRIES_WITHIN_ONCE_MISSED, RETRIES_WITHIN)
++                };
++                let (until, now) = (retrying[0].until, Instant::now());
++                assert!(until > now + least, "{what}: {when}: too little");
++                assert!(until <= now + most, "{what}: {when}: too much");
 +            };
-+            let too_late = || fs.retrying.lock().unwrap()[0].until = Instant::now();
-+            if late == "the lookup" {
-+                too_late();
-+            }
++            let has_left = |left| fs.retrying.lock().unwrap()[0].until = Instant::now() + left;
++            has_its_time("told");
 +            if asked != "nothing" {
-+                let was = until();
++                has_left(if late == "the lookup" { Duration::ZERO } else { some });
 +                let found = fs.lookup(thread(1), fuse::ROOT_ID, c"f").unwrap().inode;
 +                assert_eq!(found, inode, "{what}");
-+                assert_eq!(until() > was, late != "the lookup", "{what}: has as long again");
++                if late == "the lookup" {
++                    assert!(fs.retrying.lock().unwrap().is_empty(), "{what}: off the list");
++                } else {
++                    has_its_time("as long again");
++                }
 +            }
 +            if late == "the open" {
-+                too_late();
++                has_left(Duration::ZERO);
 +            }
 +            fs::remove_file(&path).unwrap();
 +            let opened = fs.open(thread(1), inode, false, (libc::O_RDWR | LINUX_O_APPEND) as u32);
@@ -821,7 +907,7 @@ index d08b8d2..7bcac36 100644
      /// A thread is not taken for retrying when no retry comes: the name is gone, the time for it is
      /// over, or it has opened something since. A place on the list is not kept for it either.
      #[test]
-@@ -8555,6 +8927,560 @@ mod tests {
+@@ -8555,6 +8974,660 @@ mod tests {
          fs.release(CTX, inode, 0, handle, false, false, None).unwrap();
      }
  
@@ -892,12 +978,112 @@ index d08b8d2..7bcac36 100644
 +        assert_eq!(own_name().as_deref(), Some(&**data.get_path()));
 +        let below = |path: &str| Some(verbatim(&share.root).join(path));
 +        assert_eq!(own_name(), below(r"d\e\f"));
-+        let held = fs::File::open(at("d/e/f")).unwrap();
-+        fs::rename(at("d/e/f"), at("d/g")).unwrap();
-+        assert_eq!(own_name(), below(r"d\g"), "renamed while held open");
++        fs::rename(at("d"), at("c")).unwrap();
++        assert_eq!(own_name(), below(r"c\e\f"), "a folder above its own renamed");
++        let held = fs::File::open(at("c/e/f")).unwrap();
++        fs::rename(at("c/e/f"), at("c/g")).unwrap();
++        assert_eq!(own_name(), below(r"c\g"), "renamed while held open");
 +        drop(held);
-+        fs::rename(at("d"), at("h")).unwrap();
++        fs::rename(at("c"), at("h")).unwrap();
 +        assert_eq!(own_name(), below(r"h\g"), "its folder renamed");
++    }
++
++    /// What a file open by its ID is called is taken for its name on NTFS alone. Elsewhere (ReFS, a
++    /// Dev Drive) that may be an old one: what is at the old name by now, open, stands in for a file
++    /// that tells it. There the name is asked for, and has another file.
++    #[test]
++    fn a_name_a_file_tells_is_taken_on_ntfs_alone() {
++        let share = Share::new("told-an-old-name");
++        for (at, fs) in [share.served(), share.served_wide()].into_iter().enumerate() {
++            let (name, moved) = (format!("f{at}"), share.root.join(format!("g{at}")));
++            let path = share.root.join(&name);
++            fs::write(&path, b"kept").unwrap();
++            let name = name_of(Path::new(&name));
++            let data = fs.inode_data(fs.lookup(CTX, fuse::ROOT_ID, &name).unwrap().inode).unwrap();
++            let opened = |path: &Path| open_for_ea(path, FILE_READ_ATTRIBUTES).unwrap();
++            assert!(!fs.is_moved(&data, Some(opened(&path).as_raw())), "not yet");
++            fs::rename(&path, &moved).unwrap();
++            fs::write(&path, b"another").unwrap();
++            assert!(fs.is_moved(&data, None), "asked for by name");
++            assert!(fs.is_moved(&data, Some(opened(&moved).as_raw())), "tells its new name");
++            let tells_the_old = opened(&path);
++            assert_eq!(fs.own_name(tells_the_old.as_raw()).as_deref(), Some(&**data.get_path()));
++            assert_eq!(fs.is_moved(&data, Some(tells_the_old.as_raw())), fs.wide_ids);
++        }
++    }
++
++    /// A file of another volume is another, though it has the same ID: one mounted in the share
++    /// since has the path the guest knows. There is one volume here, so the share is taken for one
++    /// of another, whose file has the ID of that a junction, for the mount, leads to. What is past
++    /// the junction is left out, and said, where Windows does not follow it.
++    #[test]
++    fn a_file_of_another_volume_with_the_same_id_is_not_the_one_named() {
++        let share = Share::new("same-id-elsewhere");
++        let at = |path: &str| share.root.join(path);
++        fs::create_dir(at("d")).unwrap();
++        fs::write(at("d/f"), b"kept").unwrap();
++        junction(&at("j"), &at("d"));
++        let mut fs = share.served();
++        if fs.wide_ids {
++            eprintln!("skipped: this volume's files have 128-bit IDs");
++            return;
++        }
++        // As it does not in every process one a standard user made (ERROR_UNTRUSTED_MOUNT_POINT):
++        // in none that sshd started, say.
++        let followed = match fs::metadata(at("j").join("f")) {
++            Ok(_) => true,
++            Err(e) => {
++                eprintln!("SKIPPED past the junction: Windows does not follow it here ({e})");
++                false
++            }
++        };
++        let d = fs.lookup(CTX, fuse::ROOT_ID, c"d").unwrap().inode;
++        let f = fs.lookup(CTX, d, c"f").unwrap().inode;
++        let (there, mounted) = (verbatim(&at(r"d\f")), verbatim(&at(r"j\f")));
++        let asked = |fs: &PassthroughFs, path: &str| {
++            let root = *fs.root_handle.read().unwrap();
++            let class = FileStatInformation;
++            query_information_by_path::<FileInfo>(root, Path::new(path), class, OBJ_DONT_REPARSE)
++        };
++        assert!(asked(&fs, r"d\f").unwrap().is_some(), "answered by name");
++        let data = fs.inode_data(f).unwrap();
++        assert!(fs.is_named(&data, &there), "the same volume");
++        if followed {
++            assert!(asked(&fs, r"j\f").unwrap().is_none(), "not past a reparse point");
++            assert!(fs.is_named(&data, &mounted), "the same volume, past a reparse point");
++        }
++
++        drop(data);
++        let data = fs.inodes.write().unwrap().remove(&f).unwrap();
++        let mut data = Arc::into_inner(data).unwrap();
++        data.volume_serial ^= 1;
++        assert!(!fs.is_named(&data, &there), "a file of another volume");
++        fs.root_volume_serial ^= 1;
++        assert!(fs.is_named(&data, &there), "on the share's own volume by its path");
++        if followed {
++            assert!(!fs.is_named(&data, &mounted), "past a mount");
++            eprintln!("looked past the junction");
++        }
++    }
++
++    /// A length that is not one of whole UTF-16 units, or is past the room there is, tells no name.
++    #[test]
++    fn a_name_of_half_a_unit_or_past_its_room_is_none() {
++        let mut info = NameInformation { bytes: 0, name: [u16::from(b'f'); 1024] };
++        for (bytes, units) in [
++            (0, Some(0)),
++            (1, None),
++            (2, Some(1)),
++            (3, None),
++            (2047, None),
++            (2048, Some(1024)),
++            (2049, None),
++            (2050, None),
++            (u32::MAX, None),
++        ] {
++            info.bytes = bytes;
++            assert_eq!(info.name().map(<[u16]>::len), units, "{bytes} bytes");
++        }
 +    }
 +
 +    /// Of a file with two names, both of which the guest may have, the host takes one away or
@@ -1382,7 +1568,7 @@ index d08b8d2..7bcac36 100644
      /// An open that says O_CREAT (Linux sends none) makes nothing.
      #[test]
      fn an_open_never_makes_a_file() {
-@@ -8574,56 +9500,56 @@ mod tests {
+@@ -8574,56 +9647,56 @@ mod tests {
      /// Linux asks for its name again, and then ENOENT to who is in it and has no name to ask for.
      #[test]
      fn work_in_a_directory_the_host_deleted_is_enoent() {
@@ -1481,7 +1667,7 @@ index d08b8d2..7bcac36 100644
          type Use = fn(&PassthroughFs, Inode) -> io::Result<()>;
          let uses: [(&str, Use); 3] = [
              ("open", |fs, d| fs.open(CTX, d, false, 0).map(drop)),
-@@ -8632,7 +9558,11 @@ mod tests {
+@@ -8632,7 +9705,11 @@ mod tests {
              }),
              ("access", |fs, d| fs.access(CTX, d, 0)),
          ];
