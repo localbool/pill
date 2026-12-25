@@ -513,9 +513,10 @@ test("a lab that never draws says why: the page's state, its pending and failed 
   try {
     own = await browser();
     const { watch } = own;
-    // Each step ends on what the browser has told of, never on a time a busy machine would miss.
+    // Each step ends on what the browser has told of, never on a time a busy machine would miss. The two waits for
+    // the lab and the launch before them (LAUNCH_MS) add up to under the runner's 180 s, so slow ones still say why.
     const held504 = () => !!watch.loader && watch.asked.size === 1 && watch.failed.length > 0 && watch.said.length > 0 && watch.logs.length > 0;
-    const stuck = await openLab(own, `${at}/`, { what: "the held page", ms: 60_000, lookMs: 30_000, enough: held504 }).then(() => null, (e) => e.message);
+    const stuck = await openLab(own, `${at}/`, { what: "the held page", ms: 40_000, lookMs: 15_000, enough: held504 }).then(() => null, (e) => e.message);
     assert.match(stuck, /^the lab did not draw the held page in \d+ ms\n/);
     assert.match(stuck, /page: document\.readyState loading, children of #root 0, at http/);
     assert.match(stuck, /pending requests \(1\): GET \S+\/never\.js \[no response, \d+ ms\]/);
@@ -527,13 +528,13 @@ test("a lab that never draws says why: the page's state, its pending and failed 
 
     // The page's process gone as it loads: said then, not after the wait.
     let over = false;
-    const opening = openLab(own, `${at}/`, { ms: 60_000 }).then(() => null, (e) => e.message).finally(() => (over = true));
+    const opening = openLab(own, `${at}/`, { ms: 40_000 }).then(() => null, (e) => e.message).finally(() => (over = true));
     while (!held504() && !over) await sleep(20);
     await own.send("Page.crash", {}, { timeoutMs: 1_000 }).catch(() => {});
     const crashed = await opening;
     assert.match(crashed, /browser: the page crashed/);
     assert.match(crashed, /document\.readyState not read: the page crashed/);
-    assert.ok(Number(crashed.match(/ in (\d+) ms\n/)[1]) < 60_000, crashed);
+    assert.ok(Number(crashed.match(/ in (\d+) ms\n/)[1]) < 40_000, crashed);
 
     // The browser killed: a command it had not answered (a crashed page answers none) is rejected, as is one sent after.
     const asked = assert.rejects(own.send("Runtime.evaluate", { expression: "1" }, { timeoutMs: 60_000 }), /^Error: Runtime\.evaluate \(id \d+\): the browser's debugging socket (closed|failed)/);
