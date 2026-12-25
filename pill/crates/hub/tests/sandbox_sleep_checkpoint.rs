@@ -437,7 +437,7 @@ impl Conn {
                 NodeFrame::GitCheckpointBranchesResult(if scratch.join("list-fails").exists() {
                     GitCheckpointBranchesResult { error: Some("git for-each-ref failed: a disk that does not answer".into()), ..base }
                 } else {
-                    let l = pill_git_handoff::Git::default().list_checkpoint_candidates(repo, repo.parent().unwrap()).unwrap();
+                    let l = served.listed.clone().unwrap_or_else(|| candidates(repo));
                     GitCheckpointBranchesResult { branches: l.branches, omitted: l.omitted.into_iter().chain(lines(&scratch.join("list-omits"))).collect(), partial: l.partial || scratch.join("list-partial").exists(), origin_url: l.origin_url, ..base }
                 })
             }
@@ -477,6 +477,13 @@ struct Served {
     hang: bool,
     /// No list order is.
     no_list: bool,
+    /// What a list says, read already. None: read as it is asked.
+    listed: Option<pill_git_handoff::CheckpointCandidates>,
+}
+
+/// What a node lists of `repo`.
+fn candidates(repo: &Path) -> pill_git_handoff::CheckpointCandidates {
+    pill_git_handoff::Git::default().list_checkpoint_candidates(repo, repo.parent().unwrap()).unwrap()
 }
 
 struct Setup {
@@ -1175,8 +1182,11 @@ fn noted(s: &Setup, thread: &ThreadId) -> Vec<(String, String)> {
 }
 
 /// [`sleep_served`], for a sandbox that lists its branches: what its sleep
-/// asked.
+/// asked. Its list is read before it: the many Git runs of one can outlast,
+/// on a busy machine, what a sleep waits for it, which then rightly bundles
+/// the branch checked out instead.
 async fn sleep_listed(s: &Setup, conn: &mut Conn, served: Served) -> Served {
+    let served = Served { listed: Some(candidates(&s.repo)), ..served };
     s.clock.advance(120_000);
     let links = s.hub.sandbox_links.clone();
     let reaped = tokio::spawn(async move { links.reap_now().await });
@@ -1231,8 +1241,14 @@ async fn a_sandbox_lost_with_no_sleep_loses_no_branch_or_worktree_backed_up_whil
     let feature = commit(&wt, "feature.txt", "three\n", "F3");
     let (_, last) = conn.run_turn(&thread, "More.").await;
     s.member.at_rest(thread.as_str(), last - 1, WITHIN);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     links.reap_now().await;
+    // Served meanwhile: a refresh begun all the same would have its list
+    // asked here, not left waiting to pass for the sweep's below.
+    let mut quiet = None;
+    let served = conn
+        .serve_while_open("no refresh within its cooldown", &s.repo, &s.node_dir, |_| quiet.get_or_insert_with(std::time::Instant::now).elapsed() > Duration::from_millis(300))
+        .await;
+    assert_eq!((served.lists, served.exports), (0, 0), "not within its cooldown");
     assert!(!noted(&s, &thread).iter().any(|(_, commit)| *commit == feature), "not within its cooldown");
     s.clock.advance(31_000);
     assert_eq!(links.reap_now().await, 0);
@@ -1418,8 +1434,15 @@ async fn a_backup_stands_while_the_list_is_cut_short_or_names_its_branch_left_ou
         if !left.is_empty() {
             s.member.done("thread.send", json!({ "thread": thread, "text": "Go on" }));
             conn = s.sandboxd.next().await;
-            // Within the cooldown of the sleep before: no refresh of its own.
+            // Past the cooldown, so the turn's refresh is seen to list. One
+            // held back by it shows nothing, and may not have looked at the
+            // clock yet as the next sleep moves it on: it would list too.
+            s.clock.advance(31_000);
+            std::fs::write(s.node_dir.join("list-partial"), "").unwrap();
             let (_, last) = conn.run_turn(&thread, "On.").await;
+            let served = conn.serve_while_open("the turn's refresh", &s.repo, &s.node_dir, |served| served.lists == 1).await;
+            assert_eq!(served.exports, 0);
+            std::fs::remove_file(s.node_dir.join("list-partial")).unwrap();
             s.member.at_rest(thread.as_str(), last - 1, WITHIN);
         }
     }
