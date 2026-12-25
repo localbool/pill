@@ -272,7 +272,7 @@ impl Hub {
     }
 }
 
-fn no_preview(_: &AttachmentMeta, _: &Path) -> Option<(PathBuf, u64)> {
+fn no_preview(_: &AttachmentMeta, _: &Path, _: Duration) -> Option<(PathBuf, u64)> {
     None
 }
 
@@ -292,6 +292,7 @@ fn staged_att(id: AttachmentId, name: &str, bytes: &[u8]) -> StagedAttachment {
         native: false,
         native_is_preview: false,
         native_preview_max_bytes: None,
+        original_by_path: false,
     }
 }
 

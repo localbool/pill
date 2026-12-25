@@ -2381,13 +2381,12 @@ impl InlineSpent {
 /// for the turn, and within the bytes (`max_inline_total`) and PDF pages
 /// (`max_pages`) its session holds together, so a request is never refused
 /// as too large (`413 input_too_large`) or too long for files the model
-/// would take one by one. An image past what is left of the bytes goes as
-/// a smaller preview where one fits. Decided again for every turn, so a
+/// would take one by one. An image, a recording or a clip past what is
+/// left of the bytes goes as its smaller preview where one fits. Decided again for every turn, so a
 /// model switched mid-thread is judged by what it takes now.
 pub fn route_attachment_within(att: &AttachmentMeta, input: &ModelInput, spent: &InlineSpent) -> AttachmentRoute {
     let room = input.max_inline_total.map_or(u64::MAX, |total| total.saturating_sub(spent.bytes));
     let no = |why: &str| AttachmentRoute::Descriptor { reason: why.to_string() };
-    const TOGETHER: &str = "this conversation's files together are larger than the model takes at once";
     match att.class {
         AttachmentClass::Image => {
             let Some(image) = &input.image else { return no("this model takes no images") };
@@ -2433,25 +2432,74 @@ pub fn route_attachment_within(att: &AttachmentMeta, input: &ModelInput, spent: 
             }
             AttachmentRoute::Native { path: att.path.clone(), mime: att.mime.clone() }
         }
-        AttachmentClass::Audio | AttachmentClass::Video => {
-            let (media, kind) = match att.class {
-                AttachmentClass::Audio => (&input.audio, "audio"),
-                _ => (&input.video, "video"),
-            };
-            match media {
-                Some(m) if mime_in(&att.mime, &m.mimes) && att.size <= m.max_bytes => {
-                    if att.size > room {
-                        return no(TOGETHER);
-                    }
-                    AttachmentRoute::Native { path: att.path.clone(), mime: att.mime.clone() }
-                }
-                _ => no(&format!("this model takes no {kind} of this kind")),
-            }
-        }
+        AttachmentClass::Audio => media_route(att, input.audio.as_ref(), room, "audio", "recording"),
+        AttachmentClass::Video => match media_route(att, input.video.as_ref(), room, "video", "clip") {
+            // A clip with no picture (a browser's voice note in a WebM):
+            // its recording's copy, to a model that hears.
+            AttachmentRoute::Descriptor { reason } => match (input.audio.as_ref(), att.derivatives.iter().find(|d| d.purpose == "preview" && d.mime.starts_with("audio/"))) {
+                (Some(audio), Some(copy)) if media_takes(audio, &copy.mime, copy.size) => match copy.size <= room {
+                    true => AttachmentRoute::Native { path: copy.path.clone(), mime: copy.mime.clone() },
+                    false => no(TOGETHER),
+                },
+                _ => AttachmentRoute::Descriptor { reason },
+            },
+            native => native,
+        },
         AttachmentClass::Text | AttachmentClass::Archive | AttachmentClass::Model3d | AttachmentClass::Binary => {
             no("this model has no input for this type")
         }
     }
+}
+
+/// Why a file the model would take alone goes as a descriptor: past what
+/// is left of the session's bytes (`max_inline_total`).
+const TOGETHER: &str = "this conversation's files together are larger than the model takes at once";
+
+/// How a recording or a clip goes into a turn on a model that takes
+/// `media` of it: the original where it is of a type the model takes and
+/// within its bytes; else its smaller copy (the `preview` derivative the
+/// hub made with FFmpeg) where that is; each within `room`, what is left
+/// of the session's bytes; else as a descriptor saying why, its file still
+/// there by its path.
+fn media_route(att: &AttachmentMeta, media: Option<&MediaIn>, room: u64, modality: &str, one: &str) -> AttachmentRoute {
+    let no = |why: String| AttachmentRoute::Descriptor { reason: why };
+    let Some(media) = media else { return no(format!("this model takes no {modality}")) };
+    let fits = |mime: &str, size: u64| media_takes(media, mime, size);
+    let copy = |room: u64| att.derivatives.iter().find(|d| d.purpose == "preview" && fits(&d.mime, d.size) && d.size <= room);
+    if fits(&att.mime, att.size) && att.size <= room {
+        return AttachmentRoute::Native { path: att.path.clone(), mime: att.mime.clone() };
+    }
+    if let Some(copy) = copy(room) {
+        return AttachmentRoute::Native { path: copy.path.clone(), mime: copy.mime.clone() };
+    }
+    if fits(&att.mime, att.size) || copy(u64::MAX).is_some() {
+        return no(TOGETHER.to_owned());
+    }
+    if mime_in(&att.mime, &media.mimes) {
+        no(format!("this {one} is larger than the model takes inline, and no smaller copy of it fits"))
+    } else {
+        no(format!("this model takes no {modality} of this kind, and no copy of it in a kind it takes fits"))
+    }
+}
+
+/// The purpose of a derivative that says the hub tried to make a smaller
+/// copy of a recording or a clip and made none (no FFmpeg, too long, a
+/// codec off its list, out of time): no file, so no node is asked to try
+/// again. Never a file's preview ([`media_route`] reads `preview` alone).
+pub const NO_MEDIA_PREVIEW: &str = "no-preview";
+
+impl Derivative {
+    /// The mark that the hub tried and made no smaller copy
+    /// ([`NO_MEDIA_PREVIEW`]).
+    pub fn no_media_preview() -> Derivative {
+        Derivative { purpose: NO_MEDIA_PREVIEW.into(), mime: String::new(), sha256: String::new(), path: String::new(), size: 0 }
+    }
+}
+
+/// Whether a model whose input for a recording or a clip is `media` takes
+/// a file of `mime` of at most `size` bytes inline.
+pub fn media_takes(media: &MediaIn, mime: &str, size: u64) -> bool {
+    mime_in(mime, &media.mimes) && size <= media.max_bytes
 }
 
 /// An attachment's size, as its descriptor says it (and an answer's
@@ -3699,6 +3747,41 @@ mod tests {
         }
     }
 
+    /// MM-2 with MM-3: a recording or a clip past what is left of the
+    /// session's bytes goes as its smaller copy where that fits what is
+    /// left; where neither does, as a descriptor saying the files together
+    /// are too large. What it takes of the bytes is the copy's, never the
+    /// file's.
+    #[test]
+    fn a_recording_or_clip_past_the_budget_goes_as_its_smaller_copy() {
+        let input = ModelInput {
+            audio: Some(MediaIn { mimes: vec!["audio/mpeg".into()], max_bytes: 100 }),
+            video: Some(MediaIn { mimes: vec!["video/mp4".into()], max_bytes: 100 }),
+            max_inline_total: Some(100),
+            ..Default::default()
+        };
+        let copy = |mime: &str, size: u64| Derivative { purpose: "preview".into(), mime: mime.into(), sha256: "cd".into(), path: "/p/copy".into(), size };
+        let spent = |bytes: u64| InlineSpent { bytes, ..InlineSpent::default() };
+        let together = |att: &AttachmentMeta, held: u64| matches!(route_attachment_within(att, &input, &spent(held)), AttachmentRoute::Descriptor { reason } if reason.contains("together"));
+        for (class, mime) in [(AttachmentClass::Audio, "audio/mpeg"), (AttachmentClass::Video, "video/mp4")] {
+            let mut att = meta(class, mime, 80, None);
+            assert!(matches!(route_attachment_within(&att, &input, &spent(20)), AttachmentRoute::Native { ref path, .. } if path == "/p/x"), "{mime}: whole, exactly what is left");
+            assert!(together(&att, 21), "{mime}: with no copy");
+            att.derivatives.push(copy(mime, 30));
+            let mut held = spent(70);
+            let route = route_attachment_within(&att, &input, &held);
+            assert_eq!(route, AttachmentRoute::Native { path: "/p/copy".into(), mime: mime.into() });
+            held.took(&att, &route);
+            assert_eq!(held.bytes, 100, "{mime}: the copy's bytes counted");
+            assert!(together(&att, 71), "{mime}: neither fits");
+        }
+        // A clip with no picture: its recording's copy, within the bytes too.
+        let mut note = meta(AttachmentClass::Video, "video/webm", 30, None);
+        note.derivatives.push(copy("audio/mpeg", 20));
+        assert!(matches!(route_attachment_within(&note, &input, &spent(80)), AttachmentRoute::Native { ref path, .. } if path == "/p/copy"));
+        assert!(together(&note, 81));
+    }
+
     #[test]
     fn attachments_go_native_only_where_the_model_takes_them() {
         let vision = ModelInput {
@@ -3725,6 +3808,71 @@ mod tests {
         assert!(!d.contains("attachment_view") && !d.contains("attachment_path"), "{d}");
         let both = vision.intersect(&text_only);
         assert!(both.image.is_none());
+    }
+
+    #[test]
+    fn a_recording_or_clip_too_large_or_of_another_kind_goes_as_its_smaller_copy_where_one_fits() {
+        let hears = |mimes: &[&str], max_bytes: u64| ModelInput {
+            audio: Some(MediaIn { mimes: mimes.iter().map(|m| (*m).to_owned()).collect(), max_bytes }),
+            video: Some(MediaIn { mimes: vec!["video/mp4".into()], max_bytes }),
+            ..Default::default()
+        };
+        let input = hears(&["audio/wav", "audio/mpeg"], 10 << 20);
+        let copy = |mime: &str, size: u64, path: &str| Derivative { purpose: "preview".into(), mime: mime.into(), sha256: "c".repeat(64), path: path.into(), size };
+
+        // As it is, where it fits.
+        let small = meta(AttachmentClass::Audio, "audio/mpeg", 4 << 20, None);
+        assert_eq!(route_attachment(&small, &input, 0), AttachmentRoute::Native { path: "/p/x".into(), mime: "audio/mpeg".into() });
+
+        // Too large: its copy, where the hub made one that fits.
+        let mut long = meta(AttachmentClass::Audio, "audio/wav", 80 << 20, None);
+        let AttachmentRoute::Descriptor { reason } = route_attachment(&long, &input, 0) else { panic!("no copy yet") };
+        assert!(reason.contains("larger than the model takes inline"), "{reason}");
+        long.derivatives.push(copy("audio/mpeg", 8 << 20, "/p/x-preview.mp3"));
+        assert_eq!(route_attachment(&long, &input, 0), AttachmentRoute::Native { path: "/p/x-preview.mp3".into(), mime: "audio/mpeg".into() });
+        // A model that takes less than the copy: a descriptor still.
+        let AttachmentRoute::Descriptor { reason } = route_attachment(&long, &hears(&["audio/wav", "audio/mpeg"], 4 << 20), 0) else { panic!("the copy is too large") };
+        assert!(reason.contains("no smaller copy of it fits"), "{reason}");
+        let AttachmentRoute::Descriptor { reason } = route_attachment(&long, &hears(&["audio/mpeg"], 4 << 20), 0) else { panic!("the copy is too large") };
+        assert!(reason.contains("takes no audio of this kind, and no copy of it in a kind it takes fits"), "{reason}");
+
+        // Of a kind the model does not take: its copy in a kind it does.
+        let mut voice = meta(AttachmentClass::Audio, "audio/ogg", 40 << 10, None);
+        let AttachmentRoute::Descriptor { reason } = route_attachment(&voice, &input, 0) else { panic!("no copy yet") };
+        assert!(reason.contains("takes no audio of this kind"), "{reason}");
+        voice.derivatives.push(copy("audio/mpeg", 30 << 10, "/p/x-preview.mp3"));
+        assert!(matches!(route_attachment(&voice, &input, 0), AttachmentRoute::Native { ref path, .. } if path == "/p/x-preview.mp3"));
+        // A model that takes the original's kind takes the original.
+        let gemini = hears(&["audio/ogg", "audio/mpeg"], 15 << 20);
+        assert!(matches!(route_attachment(&voice, &gemini, 0), AttachmentRoute::Native { ref path, .. } if path == "/p/x"));
+
+        // A clip from a phone (a MOV, larger than inline): its MP4.
+        let mut clip = meta(AttachmentClass::Video, "video/quicktime", 140 << 20, None);
+        clip.derivatives.push(copy("video/mp4", 9 << 20, "/p/x-preview.mp4"));
+        assert_eq!(route_attachment(&clip, &input, 0), AttachmentRoute::Native { path: "/p/x-preview.mp4".into(), mime: "video/mp4".into() });
+        // Never a copy of another kind than the model takes for it.
+        let mut odd = meta(AttachmentClass::Video, "video/quicktime", 140 << 20, None);
+        odd.derivatives.push(copy("audio/mpeg", 1 << 20, "/p/x-preview.mp3"));
+        let only_watches = ModelInput { video: input.video.clone(), ..Default::default() };
+        assert!(matches!(route_attachment(&odd, &only_watches, 0), AttachmentRoute::Descriptor { .. }));
+
+        // A clip with no picture: its recording's copy, to a model that
+        // hears; never to one that only watches.
+        let mut note = meta(AttachmentClass::Video, "video/webm", 30 << 10, None);
+        note.derivatives.push(copy("audio/mpeg", 20 << 10, "/p/x-preview.mp3"));
+        assert_eq!(route_attachment(&note, &input, 0), AttachmentRoute::Native { path: "/p/x-preview.mp3".into(), mime: "audio/mpeg".into() });
+        let watches = ModelInput { video: input.video.clone(), ..Default::default() };
+        assert!(matches!(route_attachment(&note, &watches, 0), AttachmentRoute::Descriptor { .. }));
+        // The hub's mark that it made none is never a copy.
+        let mut tried = meta(AttachmentClass::Audio, "audio/ogg", 40 << 10, None);
+        tried.derivatives.push(Derivative::no_media_preview());
+        assert!(matches!(route_attachment(&tried, &input, 0), AttachmentRoute::Descriptor { .. }));
+
+        // A model that takes none: a descriptor, copy or not.
+        let AttachmentRoute::Descriptor { reason } = route_attachment(&clip, &ModelInput::default(), 0) else { panic!("text only") };
+        assert_eq!(reason, "this model takes no video");
+        assert!(media_takes(input.audio.as_ref().unwrap(), "audio/mpeg", 10 << 20));
+        assert!(!media_takes(input.audio.as_ref().unwrap(), "audio/mpeg", (10 << 20) + 1));
     }
 
     fn a_project(n: u8, name: &str) -> crate::rows::Project {

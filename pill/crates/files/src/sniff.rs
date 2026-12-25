@@ -118,6 +118,11 @@ fn magic(h: &[u8], ext: Option<&str>) -> Option<&'static str> {
     if h.starts_with(b"caff") {
         return Some("audio/x-caf");
     }
+    if h.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        if let Some(mime) = ebml_kind(h) {
+            return Some(mime);
+        }
+    }
     // PDF readers accept junk before the header; so do we, within 1 KiB.
     if find(&h[..h.len().min(1024)], b"%PDF-").is_some() {
         return Some("application/pdf");
@@ -203,6 +208,28 @@ fn layer1_frame_len(h: &[u8]) -> Option<usize> {
     let padding = usize::from(b >> 1 & 1);
     // Layer I counts in slots of four bytes.
     Some((12_000 * kbps / hz + padding) * 4)
+}
+
+/// A WebM or Matroska file, from the `DocType` of its EBML header (the
+/// first element of every such file): `webm` or `matroska`. Anything else
+/// in an EBML header is none of these.
+fn ebml_kind(h: &[u8]) -> Option<&'static str> {
+    // The header's elements are within its first bytes: `DocType` (0x4282),
+    // its one-byte size, then its name.
+    let head = &h[..h.len().min(64)];
+    let at = find(head, &[0x42, 0x82])?;
+    let size = *head.get(at + 2)?;
+    // A one-byte size: its top bit set, the rest the length.
+    if size & 0x80 == 0 {
+        return None;
+    }
+    let len = usize::from(size & 0x7F);
+    let name = head.get(at + 3..at + 3 + len)?;
+    match name {
+        b"webm" => Some("video/webm"),
+        b"matroska" => Some("video/x-matroska"),
+        _ => None,
+    }
 }
 
 const HEIC_BRANDS: &[&[u8; 4]] = &[b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis"];
@@ -821,6 +848,8 @@ pub fn ext_for(mime: &str) -> &'static str {
         "video/3gpp" => ".3gp",
         "video/3gpp2" => ".3g2",
         "video/x-msvideo" => ".avi",
+        "video/webm" => ".webm",
+        "video/x-matroska" => ".mkv",
         "text/plain" => ".txt",
         "text/markdown" => ".md",
         "text/csv" => ".csv",
@@ -935,6 +964,31 @@ mod tests {
         assert_eq!(sniff(&ftyp(b"zzzz", &[b"avif"]), None), "image/avif");
         assert_eq!(sniff(&ftyp(b"zzzz", &[b"heic"]), None), "image/heic");
         assert_eq!(sniff(&ftyp(b"zzzz", &[b"zzzz"]), None), OCTET);
+    }
+
+    /// An EBML header naming `doc_type`, as WebM and Matroska files open.
+    fn ebml(doc_type: &[u8]) -> Vec<u8> {
+        let mut body = vec![0x42, 0x86, 0x81, 0x01, 0x42, 0xF7, 0x81, 0x01, 0x42, 0xF2, 0x81, 0x04, 0x42, 0xF3, 0x81, 0x08, 0x42, 0x82];
+        body.push(0x80 | doc_type.len() as u8);
+        body.extend_from_slice(doc_type);
+        let mut b = vec![0x1A, 0x45, 0xDF, 0xA3, 0x80 | body.len() as u8];
+        b.extend(body);
+        b.extend_from_slice(&[0x18, 0x53, 0x80, 0x67]);
+        b
+    }
+
+    #[test]
+    fn webm_and_matroska_are_told_apart_by_their_doc_type() {
+        assert_eq!(sniff(&ebml(b"webm"), None), "video/webm");
+        assert_eq!(sniff(&ebml(b"matroska"), None), "video/x-matroska");
+        assert_eq!(class_of("video/webm"), AttachmentClass::Video);
+        assert_eq!(class_of("video/x-matroska"), AttachmentClass::Video);
+        // Any other EBML file, or a header cut short, is none of them.
+        assert_eq!(sniff(&ebml(b"other"), None), OCTET);
+        assert_eq!(sniff(&ebml(b"webm")[..20], None), OCTET);
+        assert_eq!(sniff(&[0x1A, 0x45, 0xDF, 0xA3], None), OCTET);
+        assert_eq!(ext_for("video/webm"), ".webm");
+        assert_eq!(ext_for("video/x-matroska"), ".mkv");
     }
 
     #[test]

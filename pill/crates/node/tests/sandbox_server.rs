@@ -1052,6 +1052,7 @@ async fn a_turn_held_on_its_line_while_its_grant_is_taken_back_never_writes_it()
         native: false,
         native_is_preview: false,
         native_preview_max_bytes: None,
+        original_by_path: false,
     }];
     hub.send(&HubFrame::StartTurn(start));
     // The turn holds its line, copying its file: the hub takes the grant
@@ -1150,6 +1151,7 @@ async fn a_turn_held_as_its_sandbox_goes_to_sleep_leaves_no_byte_of_its_grant() 
         native: false,
         native_is_preview: false,
         native_preview_max_bytes: None,
+        original_by_path: false,
     }];
     hub.send(&HubFrame::StartTurn(start));
     let read = hub.wait_for("the turn's file asked for", |frame| if let NodeFrame::ReadAttachment(read) = frame { Some(read.id.clone()) } else { None }).await;

@@ -5007,6 +5007,7 @@ impl WayIn {
         }
         let mime = upload.mime.clone();
         let now = self.clock.now();
+        let uploads = stores.uploads.clone();
         let kept = tokio::task::spawn_blocking(move || {
             match pieces {
                 None => crate::attachments::keep_upload(&stores, &bytes, name.as_deref(), mime.as_deref(), now).map(|meta| crate::attachments::Piece::Kept(Box::new(meta))),
@@ -5019,6 +5020,9 @@ impl WayIn {
         match kept {
             crate::attachments::Piece::Held { .. } => Ok(Some(Applied { revision: self.record.revision(), events: Vec::new(), output: pill_proto::Output::Done, replayed: false })),
             crate::attachments::Piece::Kept(kept) => {
+                // A clip's or recording's smaller copy, made in the
+                // background: this device's next command never waits on it.
+                crate::attachments::media_preview_later(&uploads, &kept);
                 upload.kept = Some(*kept);
                 Ok(None)
             }

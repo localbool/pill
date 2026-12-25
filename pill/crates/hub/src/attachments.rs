@@ -546,8 +546,10 @@ async fn store_fetched(staged: FetchedFile<'_>, root: &Path, ids: &Mutex<IdGen>,
     let mut meta = ingest_file(staged.file, &options).map_err(|err| err.to_string())?;
     // A JPEG preview where a model may not take the original (HEIC,
     // AVIF, very large images), made on this machine, off the runtime.
+    // A clip's or recording's smaller copy is the caller's to ask for,
+    // in the background ([`media_preview_later`]).
     let (kept, at) = (meta.clone(), root.to_path_buf());
-    if let Ok(Some(preview)) = tokio::task::spawn_blocking(move || pill_files::ingest::make_preview(&kept, &at)).await {
+    if let Ok(Some(preview)) = tokio::task::spawn_blocking(move || make_preview(&kept, &at)).await {
         meta.derivatives.push(preview);
     }
     keep_fetched(root, &meta, pending_origin)?;
@@ -570,6 +572,129 @@ fn keep_fetched(root: &Path, meta: &AttachmentMeta, pending_origin: bool) -> Res
         return Err(why);
     }
     Ok(())
+}
+
+/// A JPEG preview of a picture kept under `root` (the hub's `uploads` or
+/// `quarantine`, inside its data folder) where a model may not take it as
+/// it is ([`pill_files::ingest::make_preview`]), FFmpeg (one converter it
+/// may use) this machine's own, else the one the hub installed
+/// ([`crate::dictation_runners`]). Never of a clip or a recording
+/// ([`media_preview_later`]). Blocking: run it off the runtime.
+pub fn make_preview(meta: &AttachmentMeta, root: &Path) -> Option<pill_proto::Derivative> {
+    pill_files::ingest::make_preview_using(meta, root, &hub_ffmpeg(root))
+}
+
+/// The FFmpeg and FFprobe the hub installed under its data folder (the
+/// parent of `root`), for what this machine does not have itself. Never
+/// installs them.
+fn hub_ffmpeg(root: &Path) -> impl Fn(&str) -> Option<PathBuf> + '_ {
+    move |name| match (name, root.parent()) {
+        ("ffmpeg", Some(data)) => crate::dictation_runners::installed_ffmpeg(data),
+        ("ffprobe", Some(data)) => crate::dictation_runners::installed_ffprobe(data),
+        _ => None,
+    }
+}
+
+/// How many smaller copies of clips and recordings the hub makes at once,
+/// in the background; the rest wait their turn.
+pub const MEDIA_PREVIEWS_AT_ONCE: usize = 2;
+
+static MEDIA_PREVIEWS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(MEDIA_PREVIEWS_AT_ONCE));
+
+/// Asks for a smaller copy of a clip or a recording kept under `root`
+/// ([`pill_files::ingest::make_media_preview`]) in the background, never
+/// holding what kept it (a device's upload, a conversation's batch): one
+/// that wants one and has neither a copy nor the mark that none could be
+/// made. At most [`MEDIA_PREVIEWS_AT_ONCE`] are made at once. Its task,
+/// where one was started (on a runtime).
+pub fn media_preview_later(root: &Path, meta: &AttachmentMeta) -> Option<tokio::task::JoinHandle<()>> {
+    if meta.derivatives.iter().any(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT || d.purpose == pill_proto::NO_MEDIA_PREVIEW) {
+        return None;
+    }
+    if !matches!(meta.class, AttachmentClass::Audio | AttachmentClass::Video) {
+        return None;
+    }
+    let runtime = tokio::runtime::Handle::try_current().ok()?;
+    let (root, meta) = (root.to_path_buf(), meta.clone());
+    Some(runtime.spawn(async move {
+        let Ok(_turn) = MEDIA_PREVIEWS.acquire().await else { return };
+        let _ = tokio::task::spawn_blocking(move || media_preview_now(&root, &meta)).await;
+    }))
+}
+
+/// Makes a smaller copy of a clip or a recording kept under `root`, where
+/// it wants one ([`pill_files::ingest::wants_media_preview`]), with this
+/// machine's FFmpeg, else the hub's own, and keeps it on what the index
+/// holds of it now: its `preview`, else, where FFmpeg was there and made
+/// none, the mark that it tried ([`pill_proto::NO_MEDIA_PREVIEW`]), so no
+/// node is asked to try again. With no FFmpeg here nothing is marked: a
+/// node may make one, and so may this hub once it has FFmpeg. One
+/// forgotten meanwhile (or kept again under other bytes) is left as it is,
+/// its copy let go. Blocking.
+pub fn media_preview_now(root: &Path, meta: &AttachmentMeta) {
+    keep_media_preview(root, meta, |meta| pill_files::ingest::make_media_preview_using(meta, root, &hub_ffmpeg(root)));
+}
+
+/// [`media_preview_now`], the copy made by `make`.
+fn keep_media_preview(root: &Path, meta: &AttachmentMeta, make: impl FnOnce(&AttachmentMeta) -> pill_files::ingest::MediaPreview) {
+    use pill_files::ingest::MediaPreview;
+    if !pill_files::ingest::wants_media_preview(meta) {
+        return;
+    }
+    let made = match make(meta) {
+        MediaPreview::NoConverter => return,
+        MediaPreview::Made(made) => Some(made),
+        MediaPreview::NotMade => None,
+    };
+    let current = kept_meta(root, &meta.id).filter(|now| now.sha256 == meta.sha256 && now.path == meta.path);
+    let Some(mut current) = current.filter(|now| !now.derivatives.iter().any(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT || d.purpose == pill_proto::NO_MEDIA_PREVIEW)) else {
+        if let Some(made) = made {
+            let_go_unlisted(root, &made);
+        }
+        return;
+    };
+    current.derivatives.push(made.clone().unwrap_or_else(pill_proto::Derivative::no_media_preview));
+    if remember(root, &current).is_err() {
+        if let Some(made) = made {
+            let_go_unlisted(root, &made);
+        }
+    }
+}
+
+/// A derivative's file, removed when no kept file lists it as its own
+/// ([`drefs_of`]): a copy made for a file forgotten meanwhile.
+fn let_go_unlisted(root: &Path, made: &pill_proto::Derivative) {
+    let listed = drefs_of(root, &made.sha256).is_some_and(|dir| std::fs::read_dir(dir).ok().is_some_and(|mut list| list.next().is_some()));
+    if listed {
+        return;
+    }
+    let (Ok(file), Ok(root)) = (std::fs::canonicalize(&made.path), std::fs::canonicalize(root)) else { return };
+    if file.starts_with(&root) && std::fs::symlink_metadata(&file).is_ok_and(|found| found.file_type().is_file()) {
+        let _ = std::fs::remove_file(&file);
+        if let Some(held) = file.parent().filter(|dir| *dir != root && dir.starts_with(&root)) {
+            remove_if_empty(held);
+        }
+    }
+}
+
+/// Each clip or recording of `attachments` with what the hub keeps of it
+/// now (`uploads`' index): its smaller copy, or the mark that none could
+/// be made, made in the background since it was kept
+/// ([`media_preview_later`]). The same file only (its content and path);
+/// anything else as it was. Reads one small index file for each clip or
+/// recording with neither yet.
+pub fn with_media_previews(uploads: &Path, attachments: &[AttachmentMeta]) -> Vec<AttachmentMeta> {
+    attachments
+        .iter()
+        .map(|att| {
+            let waiting = matches!(att.class, AttachmentClass::Audio | AttachmentClass::Video)
+                && !att.derivatives.iter().any(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT || d.purpose == pill_proto::NO_MEDIA_PREVIEW);
+            match kept_meta(uploads, &att.id).filter(|now| waiting && now.sha256 == att.sha256 && now.path == att.path) {
+                Some(now) => AttachmentMeta { derivatives: now.derivatives, ..att.clone() },
+                None => att.clone(),
+            }
+        })
+        .collect()
 }
 
 /// Keeps an attachment's metadata by its id beside the files, so a later
@@ -1003,7 +1128,7 @@ fn keep_durably(stores: &Stores, name: Option<&str>, declared_mime: Option<&str>
     let id = stores.fresh_id(now);
     let options = IngestOptions { uploads: &stores.uploads, max_bytes: kept.max_bytes, declared_mime: declared, name, id, runs_at: None, allow_oversized_images: kept.allow_oversized_images };
     let mut meta = read(&options).map_err(|err| err.to_string())?;
-    if let Some(preview) = pill_files::ingest::make_preview(&meta, &stores.uploads) {
+    if let Some(preview) = make_preview(&meta, &stores.uploads) {
         meta.derivatives.push(preview);
     }
     let noted = match kept.made_in {
@@ -2252,7 +2377,8 @@ pub const NOT_STAGED: &str = "the hub keeps no such file for this thread";
 /// ([`pill_proto::wire::ReadAttachment`]), read for `sender` (the thread's:
 /// [`crate::way_in::WayIn::sender_of`]): only a file it may send
 /// ([`may_send`]), kept in `uploads`, the file itself or (`preview`) its
-/// JPEG preview, a plain file reached through no link, inside the uploads
+/// preview (a picture's JPEG, a clip's or recording's smaller copy), a
+/// plain file reached through no link, inside the uploads
 /// folder once resolved. At most [`pill_proto::wire::ATTACHMENT_PIECE_MOST`]
 /// bytes from `offset`; the last piece says the file's digest. A refusal
 /// names no path.
@@ -2762,6 +2888,47 @@ mod tests {
         // never let through by a stale one.
         forget(&stores.uploads, &drawn.id);
         assert!(!carried_into(&stores.uploads, &drawn.id, &books));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// MM-3: a clip's or recording's smaller copy is never made where a
+    /// device's upload waits: kept at once, with none; made after, in the
+    /// background, kept on what the index holds then, once. One that cannot
+    /// be made is marked so, never tried again; one forgotten meanwhile is
+    /// left forgotten.
+    #[test]
+    fn a_recordings_copy_is_made_after_it_is_kept_and_marked_when_none_can_be() {
+        let dir = scratch("media-later");
+        let stores = Stores::under(&dir);
+        let voice = keep_upload(&stores, b"OggS\0\x02 not really a voice note", Some("PTT.ogg"), None, 1).unwrap();
+        assert_eq!((voice.mime.as_str(), voice.class), ("audio/ogg", AttachmentClass::Audio));
+        assert!(voice.derivatives.is_empty(), "nothing made while the upload waits");
+        assert!(pill_files::ingest::wants_media_preview(&voice));
+        // No FFmpeg here: nothing is tried, and nothing marked, so a node
+        // (or this hub, once it has FFmpeg) may still make one.
+        keep_media_preview(&stores.uploads, &voice, |meta| pill_files::ingest::make_media_preview_with(meta, &stores.uploads, &|_| None));
+        assert!(recall(&stores.uploads, &voice.id).unwrap().derivatives.is_empty(), "never marked without FFmpeg");
+        // An FFmpeg that reads nothing of it (a stand-in that always fails):
+        // tried, none made, marked so.
+        let failing = ["/bin/false", "/usr/bin/false"].into_iter().map(PathBuf::from).find(|p| p.is_file()).expect("false");
+        let tried = |meta: &AttachmentMeta| pill_files::ingest::make_media_preview_with(meta, &stores.uploads, &|_| Some(failing.clone()));
+        keep_media_preview(&stores.uploads, &voice, tried);
+        let now = recall(&stores.uploads, &voice.id).unwrap();
+        assert_eq!(now.derivatives, vec![pill_proto::Derivative::no_media_preview()]);
+        assert!(media_preview_later(&stores.uploads, &now).is_none(), "never tried again");
+        // Read when a turn starts, for the file as it was queued.
+        assert_eq!(with_media_previews(&stores.uploads, std::slice::from_ref(&voice))[0].derivatives, now.derivatives);
+        keep_media_preview(&stores.uploads, &now, tried);
+        assert_eq!(recall(&stores.uploads, &voice.id).unwrap().derivatives.len(), 1, "marked once");
+        // A picture is never a clip.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89".to_vec();
+        let shot = keep_upload(&stores, &png, Some("shot.png"), None, 2).unwrap();
+        assert!(media_preview_later(&stores.uploads, &shot).is_none());
+        // Forgotten meanwhile: left forgotten.
+        let other = keep_upload(&stores, b"OggS\0\x02 another", Some("other.ogg"), None, 3).unwrap();
+        forget(&stores.uploads, &other.id);
+        keep_media_preview(&stores.uploads, &other, tried);
+        assert!(recall(&stores.uploads, &other.id).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

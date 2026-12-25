@@ -4486,7 +4486,10 @@ impl Runner {
                 // Each attachment routed by what this turn's model
                 // takes, decided again every turn: a model switched
                 // mid-thread is judged by its own input.
-                let (notes, attachments, staged) = with_attachments_spent(&message, &input, &share, &mut spent);
+                // A clip's or recording's smaller copy the hub made in
+                // the background since it was kept is read now.
+                let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
+                let (notes, attachments, staged) = with_attachments_now(&message, &uploads, &input, &share, speaks.staged_by_path, &mut spent);
                 self.inline_spent.insert(thread.clone(), spent);
                 // The node it goes to may copy them onto its machine.
                 self.staged_grants.grant(&node, thread, staged.iter().map(|file| file.id.clone()));

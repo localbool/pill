@@ -259,6 +259,7 @@ EOF
             native: false,
             native_is_preview: false,
             native_preview_max_bytes: None,
+            original_by_path: false,
         }
     }
 

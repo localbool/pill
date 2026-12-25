@@ -20,6 +20,9 @@ use pill_proto::{AttachmentClass, AttachmentId, AttachmentMeta, Derivative, Runs
 use sha2::{Digest, Sha256};
 
 pub use crate::sniff::{class_of, heif_dims_in, image_dims, safe_name, sniff};
+pub use media::{AT_ONCE as MEDIA_AT_ONCE, DECODERS as MEDIA_DECODERS, MEDIA_PREVIEW_MOST, MEDIA_TOTAL};
+
+mod media;
 
 /// The most pixels an image may have to be kept (100 megapixels).
 pub const MAX_PIXELS: u64 = 100_000_000;
@@ -37,7 +40,6 @@ const CONVERT_FOR: Duration = Duration::from_secs(30);
 /// How long every converter tried for one preview may run together.
 const CONVERT_TOTAL: Duration = Duration::from_secs(45);
 /// The CPU time a converter may use, and on Linux the memory it may map.
-#[cfg(unix)]
 const CONVERT_CPU_SECONDS: u64 = 30;
 #[cfg(target_os = "linux")]
 const CONVERT_MEMORY: u64 = 4 << 30;
@@ -540,8 +542,71 @@ fn open_source_with(path: &Path, write: bool) -> Result<File, IngestError> {
 /// `None` when it needs none, no converter is installed, or converting
 /// fails. A HEIC/HEIF/AVIF whose size could not be read from its bytes is
 /// converted all the same, scaled down to at most 2000 on its longest side.
+/// Never of a recording or a clip ([`make_media_preview`]).
 pub fn make_preview(meta: &AttachmentMeta, uploads: &Path) -> Option<Derivative> {
-    make_preview_with(meta, uploads, &installed)
+    make_preview_using(meta, uploads, &|_| None)
+}
+
+/// [`make_preview`], a converter this machine does not have where they are
+/// looked for (on PATH, where Homebrew and the system put them) found by
+/// `also`: the FFmpeg a hub installed itself.
+pub fn make_preview_using(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Derivative> {
+    let find = |name: &str| installed(name).or_else(|| also(name));
+    make_preview_with(meta, uploads, &find)
+}
+
+/// Whether a recording or a clip wants a smaller copy
+/// ([`make_media_preview`]): one larger than [`MEDIA_PREVIEW_MOST`], or of
+/// a type not every model that hears or watches takes. Reads only its
+/// metadata on disk.
+pub fn wants_media_preview(meta: &AttachmentMeta) -> bool {
+    media::wanted(meta).is_some()
+}
+
+/// What asking for a smaller copy of a recording or a clip came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaPreview {
+    /// Made, and stored as its `preview`.
+    Made(Derivative),
+    /// FFmpeg and FFprobe were there and none came of them (too long, a
+    /// codec off the list, out of time, cut short), or it wants none.
+    NotMade,
+    /// No FFmpeg or no FFprobe here: nothing was tried, so nothing is
+    /// known of it (one installed later, or another machine's, may make one).
+    NoConverter,
+}
+
+impl MediaPreview {
+    /// The copy, where one was made.
+    pub fn made(self) -> Option<Derivative> {
+        match self {
+            MediaPreview::Made(made) => Some(made),
+            _ => None,
+        }
+    }
+}
+
+/// A smaller copy of a recording or a clip that wants one
+/// ([`wants_media_preview`]), made by FFmpeg (an MP3, else a WAV; an MP4,
+/// or an MP3 of a clip with no picture), within [`MEDIA_PREVIEW_MOST`]
+/// and the whole of it, stored as its `preview` ([`MediaPreview`]). Slow
+/// (up to [`MEDIA_TOTAL`]): never on a path anything waits on.
+pub fn make_media_preview(meta: &AttachmentMeta, uploads: &Path) -> MediaPreview {
+    make_media_preview_using(meta, uploads, &|_| None)
+}
+
+/// [`make_media_preview`], an FFmpeg or FFprobe this machine does not have
+/// where they are looked for found by `also`: the ones a hub installed.
+pub fn make_media_preview_using(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>) -> MediaPreview {
+    make_media_preview_with(meta, uploads, &|name: &str| installed(name).or_else(|| also(name)))
+}
+
+/// [`make_media_preview`], FFmpeg and FFprobe found by `find` alone.
+pub fn make_media_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> MediaPreview {
+    if find("ffmpeg").is_none() || find("ffprobe").is_none() {
+        return MediaPreview::NoConverter;
+    }
+    media::make(meta, uploads, find, MEDIA_TOTAL).map_or(MediaPreview::NotMade, MediaPreview::Made)
 }
 
 fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Derivative> {
@@ -563,7 +628,17 @@ fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) 
 /// that holds a copy of a file whose own preview could not be made where
 /// it was kept. Its path and size; `None` as for [`make_preview`].
 pub fn preview_into(meta: &AttachmentMeta, dir: &Path) -> Option<(PathBuf, u64)> {
-    preview_into_with(meta, dir, &installed)
+    preview_into_within(meta, dir, MEDIA_TOTAL)
+}
+
+/// [`preview_into`], of a recording or a clip a smaller copy as
+/// [`make_media_preview`] makes one, within `within` (at most
+/// [`MEDIA_TOTAL`]).
+pub fn preview_into_within(meta: &AttachmentMeta, dir: &Path, within: Duration) -> Option<(PathBuf, u64)> {
+    match media::kind_of(meta) {
+        Some(_) => media::into(meta, dir, &installed, within.min(MEDIA_TOTAL)),
+        None => preview_into_with(meta, dir, &installed),
+    }
 }
 
 fn preview_into_with(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<(PathBuf, u64)> {
@@ -736,17 +811,39 @@ fn imagemagick(program: &Path, coder: &str, source: &Path, out: &Path) -> Comman
     c
 }
 
-/// FFmpeg reading `source` as a file (never another protocol), its first
-/// frame scaled down (never up) to a preview, written as one JPEG.
-fn ffmpeg(program: &Path, source: &Path, out: &Path) -> Command {
+/// FFmpeg reading `source` as a file (never another protocol), as the
+/// picture type `mime` it was sniffed as where FFmpeg has a demuxer for it
+/// alone ([`picture_demuxer`]), its first frame scaled down (never up) to a
+/// preview, written as one JPEG.
+fn ffmpeg(program: &Path, source: &Path, mime: &str, out: &Path) -> Command {
     let mut c = Command::new(program);
     let mut input = std::ffi::OsString::from("file:");
     input.push(source.as_os_str());
     let mut output = std::ffi::OsString::from("file:");
     output.push(out.as_os_str());
     let scale = format!("scale='min({PREVIEW_SIDE},iw)':'min({PREVIEW_SIDE},ih)':force_original_aspect_ratio=decrease");
-    c.args(["-nostdin", "-loglevel", "error", "-y", "-i"]).arg(input).args(["-frames:v", "1", "-vf", &scale, "-q:v", "4", "-f", "image2", "-update", "1"]).arg(output);
+    c.args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file"]);
+    if let Some(format) = picture_demuxer(mime) {
+        c.args(["-f", format]);
+    }
+    c.arg("-i").arg(input).args(["-frames:v", "1", "-vf", &scale, "-q:v", "4", "-f", "image2", "-update", "1"]).arg(output);
     c
+}
+
+/// The FFmpeg demuxer a sniffed picture type is read with, so a file is
+/// read as what it was sniffed as: HEIC, HEIF and AVIF through its ISO
+/// media demuxer.
+fn picture_demuxer(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "image/png" => "png_pipe",
+        "image/jpeg" => "jpeg_pipe",
+        "image/gif" => "gif",
+        "image/webp" => "webp_pipe",
+        "image/bmp" => "bmp_pipe",
+        "image/tiff" => "tiff_pipe",
+        "image/heic" | "image/heif" | "image/avif" => "mov",
+        _ => return None,
+    })
 }
 
 /// Converts `source` into a JPEG preview at `out` with the first converter
@@ -827,7 +924,7 @@ fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Opt
                     Some((w, h)) if w.max(h) <= PREVIEW_SIDE => std::fs::rename(&full, out).is_ok() && checked_jpeg(out).is_some(),
                     Some(_) => {
                         let mut scalers: Vec<Command> = ["magick", "convert"].iter().filter_map(|name| find(name)).map(|program| imagemagick(&program, "jpeg", &full, out)).collect();
-                        scalers.extend(find("ffmpeg").map(|program| ffmpeg(&program, &full, out)));
+                        scalers.extend(find("ffmpeg").map(|program| ffmpeg(&program, &full, "image/jpeg", out)));
                         if let Some(sips) = find("sips") {
                             let mut c = Command::new(sips);
                             c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", &PREVIEW_SIDE.to_string()]).arg(&full).arg("--out").arg(out);
@@ -849,7 +946,7 @@ fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Opt
     // what it makes of one is kept only when it is the whole picture, and
     // of one whose size is unknown it is never asked for.
     if let Some(program) = find("ffmpeg").filter(|_| !heif || dims.is_some()) {
-        if tried(ffmpeg(&program, source, out)) && (!heif || dims.zip(checked_jpeg(out)).is_some_and(|(want, got)| whole_picture(got, want))) {
+        if tried(ffmpeg(&program, source, mime, out)) && (!heif || dims.zip(checked_jpeg(out)).is_some_and(|(want, got)| whole_picture(got, want))) {
             return Some(());
         }
     }
@@ -860,18 +957,31 @@ fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Opt
 /// Runs `cmd` (never through a shell) with no input or output, and kills it
 /// past `limit`. Whether it finished well.
 fn run(cmd: &mut Command, limit: Duration) -> bool {
+    run_held(cmd, limit, CONVERT_CPU_SECONDS)
+}
+
+/// [`run`], its CPU time held to `cpu_seconds` (over all its threads).
+fn run_held(cmd: &mut Command, limit: Duration, cpu_seconds: u64) -> bool {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // Its own CPU time held, and on Linux the memory it may map: a file
-    // made to blow up its decoder ends it, not the machine. (Never the
-    // memory on macOS, where `sips` maps far more than it uses.)
+    hold(cmd, cpu_seconds);
+    let Ok(mut child) = cmd.spawn() else { return false };
+    finished(&mut child, limit)
+}
+
+/// Holds what `cmd` runs to `cpu_seconds` of CPU time, and on Linux the
+/// memory it may map: a file made to blow up its decoder ends it, not the
+/// machine. (Never the memory on macOS, where `sips` maps far more than it
+/// uses.)
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn hold(cmd: &mut Command, cpu_seconds: u64) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         // SAFETY: only `setrlimit` (a raw syscall on glibc and libSystem)
         // runs between fork and exec, and nothing is allocated.
         unsafe {
-            cmd.pre_exec(|| {
-                let cpu = libc::rlimit { rlim_cur: CONVERT_CPU_SECONDS as libc::rlim_t, rlim_max: CONVERT_CPU_SECONDS as libc::rlim_t };
+            cmd.pre_exec(move || {
+                let cpu = libc::rlimit { rlim_cur: cpu_seconds as libc::rlim_t, rlim_max: cpu_seconds as libc::rlim_t };
                 if libc::setrlimit(libc::RLIMIT_CPU, &cpu) != 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -891,7 +1001,11 @@ fn run(cmd: &mut Command, limit: Duration) -> bool {
             });
         }
     }
-    let Ok(mut child) = cmd.spawn() else { return false };
+}
+
+/// Waits for `child` to end, killing it past `limit`. Whether it finished
+/// well.
+fn finished(child: &mut std::process::Child, limit: Duration) -> bool {
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -1257,8 +1371,11 @@ mod tests {
                 ]
             );
             assert!(im.get_envs().any(|(key, value)| key == "MAGICK_THREAD_LIMIT" && value == Some(std::ffi::OsStr::new("2"))), "its threads held");
-            let ff = args(&ffmpeg(Path::new("/usr/bin/ffmpeg"), src, out));
+            let ff = args(&ffmpeg(Path::new("/usr/bin/ffmpeg"), src, "image/heic", out));
             assert!(ff.contains(&"file:/u/a.heic".to_owned()) && ff.last().map(String::as_str) == Some("file:/w/preview.jpg"), "{ff:?}");
+            // Read from a file alone, as the type it was sniffed as, before its input.
+            let input = ff.iter().position(|a| a == "-i").unwrap();
+            assert!(ff[..input].windows(2).any(|w| w == ["-protocol_whitelist", "file"]) && ff[..input].windows(2).any(|w| w == ["-f", "mov"]), "{ff:?}");
             assert!(ff.contains(&"scale='min(2000,iw)':'min(2000,ih)':force_original_aspect_ratio=decrease".to_owned()), "{ff:?}");
             assert!(ff.windows(2).any(|w| w == ["-frames:v", "1"]), "one frame: {ff:?}");
         }

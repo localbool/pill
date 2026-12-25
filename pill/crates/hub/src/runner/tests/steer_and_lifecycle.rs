@@ -813,7 +813,7 @@ fn files_past_what_a_turn_copies_are_handed_by_their_path() {
     let huge = kept("film.png", "image/png", STAGE_FILE_MOST + 1, Some((800, 600)));
     let small = kept("shot.png", "image/png", 90_000, Some((800, 600)));
     message.attachments = vec![huge.clone(), small.clone()];
-    let (text, native, staged) = with_attachments(&message, &sees_jpeg(), &hub_share());
+    let (text, native, staged) = with_attachments(&message, &sees_jpeg(), &hub_share(), false);
     let text = text.unwrap_or_default();
     assert_eq!(staged.iter().map(|f| f.id.clone()).collect::<Vec<_>>(), std::slice::from_ref(&small.id), "only the small one is copied");
     assert_eq!(native.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), [small.path.as_str()], "nothing not copied goes natively");
@@ -828,7 +828,7 @@ fn files_past_what_a_turn_copies_are_handed_by_their_path() {
     // As many as a message carried before: twelve copied, the rest by path.
     let mut many = queued("many", Actor::Hub, None);
     many.attachments = (0..STAGE_FILES_MOST + 4).map(|n| kept(&format!("doc{n:02}.png"), "image/png", 1_000, None)).collect();
-    let (text, native, staged) = with_attachments(&many, &sees_jpeg(), &hub_share());
+    let (text, native, staged) = with_attachments(&many, &sees_jpeg(), &hub_share(), false);
     let text = text.unwrap_or_default();
     assert_eq!(STAGE_FILES_MOST, 12);
     assert_eq!(staged.len(), STAGE_FILES_MOST);
@@ -841,7 +841,7 @@ fn files_past_what_a_turn_copies_are_handed_by_their_path() {
     // three 20 MiB PDFs were before), the sixth by path.
     let mut heavy = queued("heavy", Actor::Hub, None);
     heavy.attachments = (0..6).map(|n| kept(&format!("scan{n}.png"), "image/png", 20 << 20, None)).collect();
-    let (text, _, staged) = with_attachments(&heavy, &sees_jpeg(), &hub_share());
+    let (text, _, staged) = with_attachments(&heavy, &sees_jpeg(), &hub_share(), false);
     let text = text.unwrap_or_default();
     assert_eq!(staged.len(), 5);
     assert!(staged.iter().map(|f| f.size).sum::<u64>() <= STAGE_TOTAL_MOST);
@@ -850,7 +850,7 @@ fn files_past_what_a_turn_copies_are_handed_by_their_path() {
     // A contact's conversation: never a path on the hub, nothing
     // shared by path; every file copied, as always.
     for msg in [&message, &many, &heavy] {
-        let (text, _, staged) = with_attachments(msg, &sees_jpeg(), &PathShare::Never);
+        let (text, _, staged) = with_attachments(msg, &sees_jpeg(), &PathShare::Never, false);
         let text = text.unwrap_or_default();
         assert_eq!(staged.len(), msg.attachments.len());
         assert!(!text.contains("shared by path") && !text.contains("files_read_from_node") && !text.contains("node: \"hub\""), "{text}");
@@ -868,14 +868,14 @@ fn files_past_what_a_turn_copies_are_handed_by_their_path() {
 fn descriptors_go_apart_from_the_words_and_fold_only_for_an_older_node() {
     let mut message = queued("m1", Actor::Hub, None);
     message.text = "Look at this".into();
-    let (notes, _, _) = with_attachments(&message, &sees_jpeg(), &hub_share());
+    let (notes, _, _) = with_attachments(&message, &sees_jpeg(), &hub_share(), false);
     assert_eq!(notes, None, "no file, nothing apart");
     assert_eq!(notes_for(message.text.clone(), notes, true), ("Look at this".to_owned(), None));
 
     let shot = kept("shot.png", "image/png", 90_000, Some((800, 600)));
     let doc = kept("deck.pdf", "application/pdf", 90_000, None);
     message.attachments = vec![shot.clone(), doc.clone()];
-    let (notes, native, staged) = with_attachments(&message, &sees_jpeg(), &hub_share());
+    let (notes, native, staged) = with_attachments(&message, &sees_jpeg(), &hub_share(), false);
     let notes = notes.expect("each file described");
     assert_eq!(message.text, "Look at this", "the words untouched");
     assert!(notes.starts_with(&format!("[Attachment {} ", shot.id)), "{notes}");
@@ -905,7 +905,7 @@ fn a_turns_kept_files_are_staged_by_the_paths_it_names_them_by() {
     let mut message = queued("m1", Actor::Hub, None);
     message.attachments = vec![heic.clone(), png.clone(), bare.clone()];
 
-    let (text, native, staged) = with_attachments(&message, &sees_jpeg(), &hub_share());
+    let (text, native, staged) = with_attachments(&message, &sees_jpeg(), &hub_share(), false);
     let text = text.unwrap_or_default();
     assert_eq!(native.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), [heic.derivatives[0].path.as_str(), png.path.as_str()]);
     assert_eq!(staged.len(), 3);
@@ -931,19 +931,19 @@ fn a_turns_kept_files_are_staged_by_the_paths_it_names_them_by() {
     few.image.as_mut().unwrap().max_count = 3;
     let mut album = queued("m2", Actor::Hub, None);
     album.attachments = (0..5).map(|n| kept(&format!("IMG_{n}.heic"), "image/heic", 2_000_000, None)).collect();
-    let (_, native, staged) = with_attachments(&album, &few, &hub_share());
+    let (_, native, staged) = with_attachments(&album, &few, &hub_share(), false);
     assert!(native.is_empty());
     assert_eq!(staged.iter().filter(|file| file.native_preview_max_bytes.is_some()).count(), 3, "{staged:?}");
     let mut mixed = queued("m3", Actor::Hub, None);
     mixed.attachments = std::iter::once(kept("IMG_0455.heic", "image/heic", 2_000_000, None)).chain((0..3).map(|n| kept(&format!("shot{n}.png"), "image/png", 90_000, Some((800, 600))))).collect();
-    let (_, native, staged) = with_attachments(&mixed, &few, &hub_share());
+    let (_, native, staged) = with_attachments(&mixed, &few, &hub_share(), false);
     assert!(staged[0].native_preview_max_bytes.is_some());
     assert_eq!(native.len(), 2, "the HEIC's slot is kept: two PNGs go natively, not three");
     assert!(!staged[3].native, "{staged:?}");
 
     // On a text-only model: copied all the same, none natively, and no
     // preview to be made natively.
-    let (_, native, staged) = with_attachments(&message, &pill_proto::ModelInput::default(), &hub_share());
+    let (_, native, staged) = with_attachments(&message, &pill_proto::ModelInput::default(), &hub_share(), false);
     assert!(native.is_empty());
     assert!(staged.iter().all(|file| !file.native && file.native_preview_max_bytes.is_none()), "{staged:?}");
 }
@@ -965,31 +965,253 @@ fn a_sessions_native_files_count_across_its_turns_and_an_older_node_takes_no_pdf
     };
     // Pages across two turns.
     let mut spent = pill_proto::InlineSpent::default();
-    let (_, native, _) = with_attachments_spent(&message("m1", vec![pdf("a.pdf", 60, 1 << 20)]), &claude, &hub_share(), &mut spent);
+    let (_, native, _) = with_attachments_spent(&message("m1", vec![pdf("a.pdf", 60, 1 << 20)]), &claude, &hub_share(), false, &mut spent);
     assert_eq!((native.len(), spent.pdf_pages), (1, 60));
     let mut next = spent.next_turn();
-    let (notes, native, staged) = with_attachments_spent(&message("m2", vec![pdf("b.pdf", 60, 1 << 20)]), &claude, &hub_share(), &mut next);
+    let (notes, native, staged) = with_attachments_spent(&message("m2", vec![pdf("b.pdf", 60, 1 << 20)]), &claude, &hub_share(), false, &mut next);
     assert!(native.is_empty() && !staged[0].native, "{staged:?}");
     assert!(notes.unwrap_or_default().contains("together have more pages"));
     // A fresh session holds none: it goes.
-    let (_, native, _) = with_attachments_spent(&message("m2", vec![pdf("b.pdf", 60, 1 << 20)]), &claude, &hub_share(), &mut pill_proto::InlineSpent::default());
+    let (_, native, _) = with_attachments_spent(&message("m2", vec![pdf("b.pdf", 60, 1 << 20)]), &claude, &hub_share(), false, &mut pill_proto::InlineSpent::default());
     assert_eq!(native.len(), 1);
     // Bytes across two turns.
     let mut spent = pill_proto::InlineSpent::default();
-    let (_, native, _) = with_attachments_spent(&message("m3", vec![pdf("c.pdf", 1, 15 << 20)]), &claude, &hub_share(), &mut spent);
+    let (_, native, _) = with_attachments_spent(&message("m3", vec![pdf("c.pdf", 1, 15 << 20)]), &claude, &hub_share(), false, &mut spent);
     assert_eq!((native.len(), spent.bytes), (1, 15 << 20));
     let mut next = spent.next_turn();
-    let (notes, native, _) = with_attachments_spent(&message("m4", vec![pdf("d.pdf", 1, 15 << 20)]), &claude, &hub_share(), &mut next);
+    let (notes, native, _) = with_attachments_spent(&message("m4", vec![pdf("d.pdf", 1, 15 << 20)]), &claude, &hub_share(), false, &mut next);
     assert!(native.is_empty());
     assert!(notes.unwrap_or_default().contains("together are larger"));
     // An older node's engine sends no PDF: a descriptor, never dropped unsaid.
     let older = claude.clone().without_pdf();
     assert!(older.pdf.is_none() && older.image.is_some() && older.max_inline_total.is_some());
     let shot = kept("shot.png", "image/png", 90_000, Some((800, 600)));
-    let (notes, native, _) = with_attachments_spent(&message("m5", vec![pdf("e.pdf", 1, 1 << 20), shot.clone()]), &older, &hub_share(), &mut pill_proto::InlineSpent::default());
+    let (notes, native, _) = with_attachments_spent(&message("m5", vec![pdf("e.pdf", 1, 1 << 20), shot.clone()]), &older, &hub_share(), false, &mut pill_proto::InlineSpent::default());
     assert_eq!(native.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), [shot.path.as_str()]);
     assert!(notes.unwrap_or_default().contains("this model takes no PDFs"));
     assert_eq!(pill_proto::ModelInput { pdf: claude.pdf.clone(), max_inline_total: Some(1), ..Default::default() }.without_pdf(), pill_proto::ModelInput::default(), "text only holds no budget");
+}
+
+/// A model that hears MP3s and WAVs and watches MP4s, up to `most` bytes.
+fn hears_and_watches(most: u64) -> pill_proto::ModelInput {
+    pill_proto::ModelInput {
+        audio: Some(pill_proto::MediaIn { mimes: vec!["audio/wav".into(), "audio/mpeg".into()], max_bytes: most }),
+        video: Some(pill_proto::MediaIn { mimes: vec!["video/mp4".into(), "video/webm".into()], max_bytes: most }),
+        ..Default::default()
+    }
+}
+
+fn media(name: &str, mime: &str, size: u64, class: pill_proto::AttachmentClass) -> pill_proto::AttachmentMeta {
+    pill_proto::AttachmentMeta { class, ..kept(name, mime, size, None) }
+}
+
+/// MM-3: a clip or a recording too large to copy, whose smaller copy the
+/// model takes, goes as that copy to a node that copies only the copy
+/// (`staged_original_by_path`): the file itself handed by its path on the
+/// hub, plainly, never said to be shown. A node without the feature, and a
+/// contact's conversation (never told that path), are handled as before.
+#[test]
+fn a_long_clip_goes_as_its_smaller_copy_and_only_that_copy_is_copied() {
+    let mut clip = media("IMG_2001.MOV", "video/quicktime", 140 << 20, pill_proto::AttachmentClass::Video);
+    let copy = pill_proto::Derivative { purpose: "preview".into(), mime: "video/mp4".into(), sha256: "cd".repeat(32), path: "/var/lib/pill-hub/uploads/cd/cdcd/IMG_2001-preview.mp4".into(), size: 8 << 20 };
+    clip.derivatives.push(copy.clone());
+    let mut message = queued("clip", Actor::Hub, None);
+    message.attachments = vec![clip.clone()];
+
+    let (text, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), true);
+    let text = text.unwrap_or_default();
+    assert_eq!(native.iter().map(|n| (n.path.as_str(), n.mime.as_str())).collect::<Vec<_>>(), [(copy.path.as_str(), "video/mp4")]);
+    assert_eq!(staged.len(), 1);
+    assert!(staged[0].native && staged[0].native_is_preview && staged[0].original_by_path, "{staged:?}");
+    assert_eq!((staged[0].preview_hub_path.as_deref(), staged[0].preview_size), (Some(copy.path.as_str()), Some(8 << 20)));
+    assert!(text.contains(&format!("path: {} — shared by path ({ORIGINAL_BY_PATH}): not copied onto this turn's machine.", clip.path)), "{text}");
+    assert!(!text.contains("shown inline"), "only the node that copies its copy says so: {text}");
+    assert_eq!(text.matches("onto this turn's machine").count(), 1, "said once: {text}");
+    assert!(text.contains("node: \"hub\""), "how to read the file itself: {text}");
+
+    // A node that does not copy only the copy: by its path alone, as before.
+    let (text, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), false);
+    assert!(native.is_empty() && staged.is_empty(), "{staged:?}");
+    assert!(text.unwrap_or_default().contains("shared by path (too large to copy onto this turn's machine)"));
+
+    // A model that takes less than the copy: by its path, as before.
+    let (text, native, staged) = with_attachments(&message, &hears_and_watches(4 << 20), &hub_share(), true);
+    assert!(native.is_empty() && staged.is_empty(), "{staged:?}");
+    assert!(text.unwrap_or_default().contains("shared by path (too large to copy onto this turn's machine)"));
+
+    // Its copy counts against what a turn copies together, not the file.
+    let mut many = queued("clips", Actor::Hub, None);
+    many.attachments = (0..4)
+        .map(|n| media(&format!("c{n}.mov"), "video/quicktime", 140 << 20, pill_proto::AttachmentClass::Video))
+        .map(|mut c| {
+            c.derivatives.push(copy.clone());
+            c
+        })
+        .collect();
+    let (_, native, staged) = with_attachments(&many, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert_eq!((native.len(), staged.len()), (4, 4));
+
+    // A contact's conversation: no path on the hub; copied whole, its copy
+    // going natively beside it, both counted.
+    let (text, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &PathShare::Never, true);
+    let text = text.unwrap_or_default();
+    assert_eq!(native.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), [copy.path.as_str()]);
+    assert!(staged.len() == 1 && !staged[0].original_by_path && staged[0].native_is_preview, "{staged:?}");
+    assert!(!text.contains("shared by path") && !text.contains("node: \"hub\""), "{text}");
+    assert!(text.contains("shown inline"), "{text}");
+}
+
+/// MM-3: a clip's smaller copy rides along only where it is the native
+/// block, and whatever is copied counts against what a turn copies
+/// together, the copy's bytes as well as the file's.
+#[test]
+fn a_media_copy_is_copied_only_as_the_native_block_and_counted() {
+    let copy = |name: &str, size: u64| pill_proto::Derivative { purpose: "preview".into(), mime: "video/mp4".into(), sha256: "cd".repeat(32), path: format!("/var/lib/pill-hub/uploads/cd/cdcd/{name}-preview.mp4"), size };
+    // On a model that takes no video, the copy stays on the hub.
+    let mut clip = media("IMG_2002.MOV", "video/quicktime", 20 << 20, pill_proto::AttachmentClass::Video);
+    clip.derivatives.push(copy("IMG_2002", 8 << 20));
+    let mut message = queued("clip", Actor::Hub, None);
+    message.attachments = vec![clip.clone()];
+    let (_, native, staged) = with_attachments(&message, &sees_jpeg(), &hub_share(), true);
+    assert!(native.is_empty());
+    assert!(staged[0].preview_hub_path.is_none() && staged[0].preview_size.is_none(), "not copied for nothing: {staged:?}");
+    // On one that takes it: copied, as the native block.
+    let (_, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert_eq!(native.len(), 1);
+    assert!(staged[0].native_is_preview && !staged[0].original_by_path && staged[0].preview_size == Some(8 << 20), "{staged:?}");
+
+    // Four clips of 20 MiB with copies of 8 MiB: 28 MiB each, so three fit
+    // what a turn copies together, the fourth by its path.
+    message.attachments = (0..4)
+        .map(|n| {
+            let mut c = media(&format!("c{n}.mov"), "video/quicktime", 20 << 20, pill_proto::AttachmentClass::Video);
+            c.derivatives.push(copy(&format!("c{n}"), 8 << 20));
+            c
+        })
+        .collect();
+    let (text, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert_eq!((native.len(), staged.len()), (3, 3));
+    assert!(staged.iter().map(|f| f.size + f.preview_size.unwrap_or_default()).sum::<u64>() <= STAGE_TOTAL_MOST);
+    assert!(text.unwrap_or_default().contains("shared by path (one of more files than a turn copies onto its machine)"));
+}
+
+/// MM-3: a recording the model takes only as a smaller copy, where the hub
+/// made none and never tried (no FFmpeg there), may be made one by the
+/// node, up to what the model takes; never where the hub tried and made
+/// none, where whatever a node makes is a type it does not take, nor for a
+/// model that takes none.
+#[test]
+fn a_node_may_make_a_smaller_copy_of_a_recording_the_hub_could_not() {
+    let voice = media("PTT-2026.ogg", "audio/ogg", 400 << 10, pill_proto::AttachmentClass::Audio);
+    let mut message = queued("voice", Actor::Hub, None);
+    message.attachments = vec![voice.clone()];
+    let (text, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert!(native.is_empty());
+    assert!(!staged[0].native && !staged[0].original_by_path);
+    assert_eq!(staged[0].native_preview_max_bytes, Some(pill_files::ingest::MEDIA_PREVIEW_MOST), "at most what a node makes");
+    assert!(text.unwrap_or_default().contains("not shown inline"));
+    // Less than a node makes: that.
+    let (_, _, staged) = with_attachments(&message, &hears_and_watches(4 << 20), &hub_share(), true);
+    assert_eq!(staged[0].native_preview_max_bytes, Some(4 << 20));
+    // The hub tried and made none: a node is never asked to try again.
+    let mut tried = voice.clone();
+    tried.derivatives.push(pill_proto::Derivative::no_media_preview());
+    message.attachments = vec![tried];
+    let (_, _, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert_eq!(staged[0].native_preview_max_bytes, None);
+    message.attachments = vec![voice];
+    // A model that hears only MP3s: a node may make a WAV, so none.
+    let mp3_only = pill_proto::ModelInput { audio: Some(pill_proto::MediaIn { mimes: vec!["audio/mpeg".into()], max_bytes: 15 << 20 }), ..Default::default() };
+    let (_, _, staged) = with_attachments(&message, &mp3_only, &hub_share(), true);
+    assert_eq!(staged[0].native_preview_max_bytes, None);
+    // One that hears none, or a recording it takes as it is: none.
+    let (_, _, staged) = with_attachments(&message, &sees_jpeg(), &hub_share(), true);
+    assert_eq!(staged[0].native_preview_max_bytes, None);
+    message.attachments = vec![media("memo.mp3", "audio/mpeg", 400 << 10, pill_proto::AttachmentClass::Audio)];
+    let (_, native, staged) = with_attachments(&message, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert_eq!((native.len(), staged[0].native_preview_max_bytes), (1, None));
+}
+
+/// MM-2 with MM-3: a clip's smaller copy counts its own bytes against the
+/// session's (`max_inline_total`), never the file's, across its turns and
+/// beside its PDFs; the most a node may make of a recording is kept for it,
+/// and none is asked for where that no longer fits.
+#[test]
+fn a_smaller_copy_counts_against_what_the_session_holds() {
+    let input = pill_proto::ModelInput {
+        pdf: Some(pill_proto::DocIn { max_bytes: 20 << 20, max_pages: 100 }),
+        max_inline_total: Some(22 << 20),
+        ..hears_and_watches(15 << 20)
+    };
+    let mut clip = media("IMG_2001.MOV", "video/quicktime", 140 << 20, pill_proto::AttachmentClass::Video);
+    clip.derivatives.push(pill_proto::Derivative { purpose: "preview".into(), mime: "video/mp4".into(), sha256: "cd".repeat(32), path: "/var/lib/pill-hub/uploads/cd/cdcd/IMG_2001-preview.mp4".into(), size: 8 << 20 });
+    let deck = pill_proto::AttachmentMeta { class: pill_proto::AttachmentClass::Pdf, pages: Some(10), ..kept("deck.pdf", "application/pdf", 10 << 20, None) };
+    let mut message = queued("clip", Actor::Hub, None);
+    message.attachments = vec![clip.clone(), deck];
+    let mut spent = pill_proto::InlineSpent::default();
+    let (_, native, staged) = with_attachments_spent(&message, &input, &hub_share(), true, &mut spent);
+    assert_eq!((native.len(), spent.bytes, spent.pdf_pages), (2, 18 << 20, 10), "{staged:?}");
+    assert!(staged[0].original_by_path && staged[1].native, "{staged:?}");
+    // The next turn: 4 MiB left, so the same clip goes by its path alone.
+    let mut next = spent.next_turn();
+    message.attachments = vec![clip];
+    let (_, native, staged) = with_attachments_spent(&message, &input, &hub_share(), true, &mut next);
+    assert!(native.is_empty() && staged.is_empty(), "{staged:?}");
+    assert_eq!(next.bytes, 18 << 20, "nothing sent, nothing counted");
+    // Recordings only a node could make a copy of: the most it makes is
+    // kept for each, and none asked for past what is left.
+    let most = pill_files::ingest::MEDIA_PREVIEW_MOST;
+    let input = pill_proto::ModelInput { max_inline_total: Some(2 * most + 1), ..input };
+    message.attachments = (0..3).map(|n| media(&format!("PTT-{n}.ogg"), "audio/ogg", 400 << 10, pill_proto::AttachmentClass::Audio)).collect();
+    let mut spent = pill_proto::InlineSpent::default();
+    let (_, _, staged) = with_attachments_spent(&message, &input, &hub_share(), true, &mut spent);
+    assert_eq!(staged.iter().map(|file| file.native_preview_max_bytes).collect::<Vec<_>>(), [Some(most), Some(most), None]);
+    assert_eq!(spent.bytes, 2 * most);
+}
+
+/// MM-3: the smaller copy the hub made in the background after a message
+/// was queued is read when its turn starts (the queued message carries the
+/// file as it was kept); only for the same file, and one with a copy or a
+/// mark already is read as it is.
+#[test]
+fn a_copy_made_in_the_background_is_read_when_the_turn_starts() {
+    let dir = std::env::temp_dir().join(format!("pill-mm3-now-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let uploads = dir.join("uploads");
+    std::fs::create_dir_all(uploads.join(".index")).unwrap();
+    let clip = media("IMG_2001.MOV", "video/quicktime", 140 << 20, pill_proto::AttachmentClass::Video);
+    let copy = pill_proto::Derivative { purpose: "preview".into(), mime: "video/mp4".into(), sha256: "cd".repeat(32), path: "/var/lib/pill-hub/uploads/cd/cdcd/IMG_2001-preview.mp4".into(), size: 8 << 20 };
+    let later = pill_proto::AttachmentMeta { derivatives: vec![copy.clone()], ..clip.clone() };
+    std::fs::write(uploads.join(".index").join(format!("{}.json", clip.id)), serde_json::to_vec(&later).unwrap()).unwrap();
+    let mut message = queued("clip", Actor::Hub, None);
+    message.attachments = vec![clip.clone()];
+    let (_, native, staged) = with_attachments_now(&message, &uploads, &hears_and_watches(15 << 20), &hub_share(), true, &mut pill_proto::InlineSpent::default());
+    assert_eq!(native.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), [copy.path.as_str()]);
+    assert!(staged[0].original_by_path);
+    // Another file's under the same id (other bytes): never taken for it.
+    let other = pill_proto::AttachmentMeta { sha256: "ef".repeat(32), ..later.clone() };
+    std::fs::write(uploads.join(".index").join(format!("{}.json", clip.id)), serde_json::to_vec(&other).unwrap()).unwrap();
+    let (_, native, _) = with_attachments_now(&message, &uploads, &hears_and_watches(15 << 20), &hub_share(), true, &mut pill_proto::InlineSpent::default());
+    assert!(native.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// MM-3: a steer with a file of which only the copy is copied is made for
+/// the line that reads one, so goes on that line alone: an older node taking
+/// its place would copy the file itself. One without is sent on whichever.
+#[test]
+fn a_steer_of_a_file_only_whose_copy_is_copied_goes_on_its_own_line() {
+    let mut clip = media("IMG_2001.MOV", "video/quicktime", 140 << 20, pill_proto::AttachmentClass::Video);
+    clip.derivatives.push(pill_proto::Derivative { purpose: "preview".into(), mime: "video/mp4".into(), sha256: "cd".repeat(32), path: "/var/lib/pill-hub/uploads/cd/cdcd/IMG_2001-preview.mp4".into(), size: 8 << 20 });
+    let mut queued = queued("clip", Actor::Hub, None);
+    queued.attachments = vec![clip];
+    let (_, attachments, staged) = with_attachments(&queued, &hears_and_watches(15 << 20), &hub_share(), true);
+    assert!(staged[0].original_by_path, "{staged:?}");
+    let member = pill_proto::IdGen::new().id(1);
+    let mut message = pill_proto::wire::TurnMessage { id: "m".into(), from: MessageFrom::Member { member }, text: "hi".into(), attachment_notes: None, files: Vec::new(), attachments, mentions: Vec::new(), context: None, staged, via: None, in_app: true, via_from: None, sender_name: None, attached: None };
+    assert!(crate::runner::steer::made_for_its_line(&message));
+    message.staged[0].original_by_path = false;
+    assert!(!crate::runner::steer::made_for_its_line(&message));
 }
 
 #[test]
@@ -2872,7 +3094,7 @@ fn a_steers_files_are_described_once_whether_sent_or_folded() {
     };
     let ana = Actor::Outside { name: "Ana".into() };
     let channel = on_line("Custom chat", "+15550199", Some("c-1"), pill_proto::InboundEvent::Message, vec![picture("att_01ARZ3NDEKTSV4RRFFQ69G5FB1")]);
-    let (sent, native, staged) = with_attachments(&channel.message("m-1", "", &ana, 1, Vec::new()), &vision, &PathShare::Never);
+    let (sent, native, staged) = with_attachments(&channel.message("m-1", "", &ana, 1, Vec::new()), &vision, &PathShare::Never, false);
     let sent = sent.unwrap_or_default();
     assert_eq!((native.len(), staged.len()), (1, 1), "shown natively, and copied onto the turn's node");
     assert_eq!(sent.matches("[Attachment att_01ARZ3NDEKTSV4RRFFQ69G5FB1").count(), 1, "{sent}");
@@ -2880,11 +3102,11 @@ fn a_steers_files_are_described_once_whether_sent_or_folded() {
     let runs = fold_runs(vec![late("m-1", "", ana.clone(), channel.clone())], 0);
     assert!(runs[0].text.is_empty());
     let folded = runs[0].channel.message("folded-1", &runs[0].text, &runs[0].by, 2, Vec::new());
-    let (started, native, staged) = with_attachments(&folded, &vision, &PathShare::Never);
+    let (started, native, staged) = with_attachments(&folded, &vision, &PathShare::Never, false);
     let started = started.unwrap_or_default();
     assert_eq!((started.matches("[Attachment att_01ARZ3NDEKTSV4RRFFQ69G5FB1").count(), native.len(), staged.len()), (1, 1, 1), "{started}");
     // A model that takes no images: a descriptor alone, still once.
-    let (text, native, _) = with_attachments(&folded, &pill_proto::ModelInput::default(), &PathShare::Never);
+    let (text, native, _) = with_attachments(&folded, &pill_proto::ModelInput::default(), &PathShare::Never, false);
     let text = text.unwrap_or_default();
     assert_eq!((text.matches("[Attachment").count(), native.len()), (1, 0), "{text}");
 }

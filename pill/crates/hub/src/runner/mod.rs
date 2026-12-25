@@ -144,13 +144,13 @@ pub(crate) use context::{
     heavy_jobs_rules_of,
     READ_ON_HUB,
     path_share,
-    with_attachments_spent,
+    with_attachments_now,
     message_files,
     notes_for,
     withheld_nodes,
 };
 #[cfg(test)]
-pub(crate) use context::with_attachments;
+pub(crate) use context::{with_attachments, with_attachments_spent};
 pub(crate) use dispatch::kept_through_pause;
 pub(crate) use lifecycle::turn_has_harness_output;
 pub(crate) use retry::{

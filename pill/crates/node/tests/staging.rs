@@ -41,6 +41,7 @@ fn staged(name: &str, mime: &str, bytes: &[u8], at: i64) -> StagedAttachment {
         native: false,
         native_is_preview: false,
         native_preview_max_bytes: None,
+        original_by_path: false,
     }
 }
 

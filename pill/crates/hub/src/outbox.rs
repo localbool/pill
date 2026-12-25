@@ -132,6 +132,10 @@ pub struct Speaks {
     /// Its engine sends a turn's PDFs natively (MM-2): on any other a turn's
     /// input takes no PDF, so none is dropped there unsaid.
     pub native_pdf: bool,
+    /// It copies only a file's preview where the hub keeps the file itself by
+    /// its path ([`pill_proto::wire::StagedAttachment::original_by_path`],
+    /// MM-3): one that does not is handed such a file by its path alone.
+    pub staged_by_path: bool,
     /// It speaks computer use: one that does not is never sent the member's
     /// stops and restarts.
     pub computer_use: bool,
@@ -174,6 +178,7 @@ impl Speaks {
             steer_only_running: says(wire::STEER_ONLY_RUNNING_FEATURE),
             attachment_notes: says(wire::ATTACHMENT_NOTES_FEATURE),
             native_pdf: says(wire::NATIVE_PDF_FEATURE),
+            staged_by_path: says(wire::STAGED_BY_PATH_FEATURE),
             computer_use: says(pill_proto::cua::CUA_FEATURE),
             holds_background: says(wire::HOLDS_BACKGROUND_FEATURE),
             system_message: says(wire::SYSTEM_MESSAGE_FEATURE),
@@ -762,7 +767,7 @@ mod tests {
         assert_eq!(Speaks::of(&["microvm_network", wire::DRAINING_SLOTS_FEATURE, wire::CROSS_HARNESS_HANDOFF_FEATURE]), Speaks::default(), "each alone says nothing");
         let all = Speaks::of(&wire::known_features());
         let every = Speaks {
-            microvm: true, microvm_network: true, durable_steer: true, steer_only_running: true, attachment_notes: true, native_pdf: true, computer_use: true, holds_background: true,
+            microvm: true, microvm_network: true, durable_steer: true, steer_only_running: true, attachment_notes: true, native_pdf: true, staged_by_path: true, computer_use: true, holds_background: true,
             system_message: true, create_base: true, cross_harness: true, session_rotation: true, draining_slots: true, project_mentions: true, hub_compact: true,
         };
         assert_eq!(all, every, "a node of this build reads all of it");

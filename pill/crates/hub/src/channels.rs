@@ -378,6 +378,9 @@ impl Inner {
             match fetch_and_store(&host, wanted, &staging, root, self.stores.ids(), most, owner == crate::attachments::OWNER, true, runs_at.clone(), self.clock.now()).await {
                 Ok(meta) => {
                     crate::attachments::own(root, &meta.id, owner);
+                    // A clip's or recording's smaller copy, made in the
+                    // background: the batch never waits on it.
+                    crate::attachments::media_preview_later(root, &meta);
                     if voice_notes.contains(&part.media_ref) && meta.class == AttachmentClass::Audio {
                         notes.push(self.voice_note(&meta, owner == crate::attachments::OWNER).await);
                     }
@@ -707,6 +710,7 @@ impl Inner {
             match fetch_and_store(&host, wanted, &self.staging(line), &root, self.stores.ids(), most, owners, true, runs_at.clone(), self.clock.now()).await {
                 Ok(meta) => {
                     crate::attachments::own(&root, &meta.id, &owner_of_released);
+                    crate::attachments::media_preview_later(&root, &meta);
                     // Told to the record, which puts it on the conversation.
                     let attached = AssistantAttached { request: request.clone(), message: message.to_owned(), part: n as u32, attachment: meta };
                     let key = format!("assistant-attached:{request}:{message}:{n}");

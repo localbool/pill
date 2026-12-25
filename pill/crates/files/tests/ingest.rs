@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pill_files::ingest::{class_of, image_dims, ingest, ingest_file, ingest_staged_file, make_preview, safe_name, sniff, IngestError, IngestOptions, MAX_PIXELS};
+use pill_files::ingest::{class_of, image_dims, ingest, ingest_file, ingest_staged_file, make_media_preview, make_media_preview_with, make_preview, MediaPreview, safe_name, sniff, wants_media_preview, IngestError, IngestOptions, MAX_PIXELS, MEDIA_PREVIEW_MOST};
 use pill_proto::{AttachmentClass, AttachmentId, IdGen};
 use sha2::{Digest, Sha256};
 
@@ -947,4 +947,207 @@ fn real_heic_and_avif_files_are_read() {
         assert_eq!(image_dims(&bytes, "image/jpeg"), Some((2000, 50)));
         assert!(preview.path.ends_with("IMG_0001-preview.jpg"));
     }
+}
+
+// --------------------------------------------------- MM-3 media previews
+
+/// Where this machine's FFmpeg and FFprobe are, if it has both. With
+/// `PILL_REQUIRE_FFMPEG` set (the verifying job), their absence fails the
+/// test rather than skipping it.
+fn ffmpeg_here() -> Option<(PathBuf, PathBuf)> {
+    let find = |name: &str| {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from))
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+    };
+    let found = find("ffmpeg").zip(find("ffprobe"));
+    assert!(found.is_some() || std::env::var_os("PILL_REQUIRE_FFMPEG").is_none(), "PILL_REQUIRE_FFMPEG is set but there is no ffmpeg and ffprobe here");
+    found
+}
+
+/// A test source FFmpeg makes itself (`lavfi`), written as `name`; with
+/// `piped`, written to a pipe as a browser's recorder writes it (so its
+/// container says no length).
+fn synthesized(ffmpeg: &Path, dir: &Path, name: &str, args: &[&str], piped: bool) -> Option<PathBuf> {
+    let out = dir.join(name);
+    let mut c = std::process::Command::new(ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]).args(args);
+    let ok = if piped {
+        c.arg("pipe:1").stdout(std::fs::File::create(&out).unwrap()).status()
+    } else {
+        c.arg(&out).status()
+    }
+    .is_ok_and(|s| s.success());
+    let made = ok.then_some(out);
+    assert!(made.is_some() || std::env::var_os("PILL_REQUIRE_FFMPEG").is_none(), "this ffmpeg could not make {name}");
+    made
+}
+
+fn seconds_of(ffprobe: &Path, path: &str) -> f64 {
+    let said = std::process::Command::new(ffprobe).args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]).arg(path).output().unwrap();
+    String::from_utf8_lossy(&said.stdout).trim().parse().unwrap()
+}
+
+/// MM-3 end to end, with a real FFmpeg where this machine has one: a
+/// phone's clip (a MOV larger than any model takes inline) and a
+/// recording of a type not every model takes are each kept a smaller copy
+/// of the whole of it, of a type every model that watches or hears takes,
+/// within the ceiling; and routed as that copy where the original does not
+/// fit. A picture is never made one.
+#[test]
+fn a_large_clip_and_an_unusual_recording_get_smaller_whole_copies_when_ffmpeg_is_present() {
+    let Some((ffmpeg, ffprobe)) = ffmpeg_here() else {
+        eprintln!("no ffmpeg and ffprobe here; skipped");
+        return;
+    };
+    let s = Scratch::new("media");
+    let up = s.uploads();
+    // Four seconds of noise (it does not compress) with a tone: a MOV of
+    // well over the ceiling.
+    let Some(mov) = synthesized(&ffmpeg, &s.0, "IMG_2001.mov", &["-f", "lavfi", "-i", "nullsrc=s=640x360:d=4,geq=random(1)*255:128:128", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:v", "mpeg4", "-q:v", "1", "-c:a", "aac", "-shortest", "-f", "mov"], false) else { return };
+    let size = std::fs::metadata(&mov).unwrap().len();
+    assert!(size > MEDIA_PREVIEW_MOST, "the test clip is past the ceiling: {size}");
+    let clip = ingest_file(&mov, &opts(&up, 1 << 30, Some("IMG_2001.mov"))).unwrap();
+    assert_eq!((clip.mime.as_str(), clip.class), ("video/quicktime", AttachmentClass::Video));
+    assert!(wants_media_preview(&clip));
+    assert_eq!(make_preview(&clip, &up), None, "a picture's preview is never a clip's");
+    let made = make_media_preview(&clip, &up).made().expect("a smaller copy of the clip");
+    eprintln!("clip {size} bytes -> copy {} bytes", made.size);
+    assert_eq!((made.purpose.as_str(), made.mime.as_str()), ("preview", "video/mp4"));
+    assert!(made.size <= MEDIA_PREVIEW_MOST && made.size < size, "{} of {size}", made.size);
+    assert!(made.path.ends_with("IMG_2001-preview.mp4"), "{}", made.path);
+    assert!(seconds_of(&ffprobe, &made.path) >= 3.5, "the whole clip");
+
+    // Routed: the original does not fit a model that takes 10 MiB of MP4;
+    // its copy does.
+    let mut with_copy = clip.clone();
+    with_copy.derivatives.push(made.clone());
+    let input = pill_proto::ModelInput { video: Some(pill_proto::MediaIn { mimes: vec!["video/mp4".into()], max_bytes: 10 << 20 }), ..Default::default() };
+    assert_eq!(pill_proto::route_attachment(&with_copy, &input, 0), pill_proto::AttachmentRoute::Native { path: made.path.clone(), mime: "video/mp4".into() });
+
+    // A FLAC recording: not every model hears one; its copy is an MP3.
+    let Some(flac) = synthesized(&ffmpeg, &s.0, "memo.flac", &["-f", "lavfi", "-i", "sine=frequency=330:duration=20", "-c:a", "flac", "-f", "flac"], false) else { return };
+    let memo = ingest_file(&flac, &opts(&up, 1 << 30, Some("memo.flac"))).unwrap();
+    assert_eq!((memo.mime.as_str(), memo.class), ("audio/flac", AttachmentClass::Audio));
+    let copy = make_media_preview(&memo, &up).made().expect("a copy of the recording");
+    assert_eq!(copy.mime, "audio/mpeg");
+    assert!(copy.size <= MEDIA_PREVIEW_MOST);
+    // A FLAC with its cover (a PNG, an attached picture): FFprobe opens
+    // the cover's decoder too, and the recording is copied all the same.
+    let Some(cover) = synthesized(&ffmpeg, &s.0, "cover.png", &["-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", "-f", "image2"], false) else { return };
+    let cover = cover.display().to_string();
+    let Some(covered) = synthesized(&ffmpeg, &s.0, "song.flac", &["-f", "lavfi", "-i", "sine=frequency=262:duration=8", "-i", &cover, "-map", "0:a", "-map", "1:v", "-c:a", "flac", "-c:v", "png", "-disposition:v", "attached_pic", "-f", "flac"], false) else { return };
+    let song = ingest_file(&covered, &opts(&up, 1 << 30, Some("song.flac"))).unwrap();
+    assert_eq!(song.mime, "audio/flac");
+    let copy = make_media_preview(&song, &up).made().expect("a copy of the covered recording");
+    assert_eq!(copy.mime, "audio/mpeg", "a recording, never a clip of its cover");
+    assert!(seconds_of(&ffprobe, &copy.path) >= 7.5, "the whole recording");
+    // Nothing left in the way in.
+    assert!(incoming(&up).is_empty(), "{:?}", incoming(&up));
+    // With no FFmpeg found, nothing is tried, and that is said apart from
+    // a copy tried and not made.
+    assert_eq!(make_media_preview_with(&memo, &up, &|_| None), MediaPreview::NoConverter);
+
+    // An MP4 every model takes, within the ceiling: no copy at all.
+    let Some(small) = synthesized(&ffmpeg, &s.0, "small.mp4", &["-f", "lavfi", "-i", "testsrc=s=320x240:d=2", "-c:v", "mpeg4", "-f", "mp4"], false) else { return };
+    let small = ingest_file(&small, &opts(&up, 1 << 30, Some("small.mp4"))).unwrap();
+    assert!(!wants_media_preview(&small));
+    assert_eq!(make_media_preview(&small, &up), MediaPreview::NotMade);
+}
+
+/// A clip whose picture is in a codec off the decoders FFmpeg may open
+/// ([`pill_files::ingest::MEDIA_DECODERS`]) is never decoded: no copy.
+#[test]
+fn a_clip_in_a_codec_off_the_list_gets_no_copy() {
+    let Some((ffmpeg, _)) = ffmpeg_here() else {
+        eprintln!("no ffmpeg and ffprobe here; skipped");
+        return;
+    };
+    let s = Scratch::new("off-list");
+    let up = s.uploads();
+    // QuickTime Animation (`qtrle`): a real codec, never on the list.
+    assert!(!pill_files::ingest::MEDIA_DECODERS.split(',').any(|d| d == "qtrle"));
+    let Some(mov) = synthesized(&ffmpeg, &s.0, "anim.mov", &["-f", "lavfi", "-i", "testsrc=s=320x240:d=2", "-c:v", "qtrle", "-f", "mov"], false) else { return };
+    let clip = ingest_file(&mov, &opts(&up, 1 << 30, Some("anim.mov"))).unwrap();
+    assert_eq!(clip.mime, "video/quicktime");
+    assert!(wants_media_preview(&clip));
+    assert_eq!(make_media_preview(&clip, &up), MediaPreview::NotMade, "tried, and none made");
+    assert!(incoming(&up).is_empty(), "{:?}", incoming(&up));
+}
+
+/// What a browser records: a WebM written to a pipe (its container says no
+/// length), a clip and a voice note alone. Each is measured and made its
+/// copy: an MP4 of the clip, an MP3 of the voice note.
+#[test]
+fn a_browsers_webm_with_no_length_said_is_measured_and_copied() {
+    let Some((ffmpeg, ffprobe)) = ffmpeg_here() else {
+        eprintln!("no ffmpeg and ffprobe here; skipped");
+        return;
+    };
+    let s = Scratch::new("webm");
+    let up = s.uploads();
+    let Some(clip) = synthesized(&ffmpeg, &s.0, "screen.webm", &["-f", "lavfi", "-i", "testsrc=s=320x240:d=5", "-f", "lavfi", "-i", "sine=duration=5", "-c:v", "libvpx", "-deadline", "realtime", "-c:a", "libopus", "-shortest", "-f", "webm"], true) else { return };
+    let said = std::process::Command::new(&ffprobe).args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]).arg(&clip).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), "N/A", "written as a recorder writes it");
+    let clip = ingest_file(&clip, &opts(&up, 1 << 30, Some("screen.webm"))).unwrap();
+    assert_eq!(clip.mime, "video/webm");
+    let made = make_media_preview(&clip, &up).made().expect("a copy of the clip");
+    assert_eq!(made.mime, "video/mp4");
+    assert!(seconds_of(&ffprobe, &made.path) >= 4.5);
+
+    let Some(note) = synthesized(&ffmpeg, &s.0, "voice.webm", &["-f", "lavfi", "-i", "sine=frequency=220:duration=6", "-c:a", "libopus", "-f", "webm"], true) else { return };
+    let note = ingest_file(&note, &opts(&up, 1 << 30, Some("voice.webm"))).unwrap();
+    assert_eq!((note.mime.as_str(), note.class), ("video/webm", AttachmentClass::Video), "a WebM sniffs as video, sound alone or not");
+    let copy = make_media_preview(&note, &up).made().expect("a copy of the voice note");
+    assert_eq!(copy.mime, "audio/mpeg", "a recording's copy, not a clip's");
+    assert!(seconds_of(&ffprobe, &copy.path) >= 5.5);
+    // Routed to a model that hears, not one that only watches MP4s.
+    let mut with_copy = note.clone();
+    with_copy.derivatives.push(copy.clone());
+    let hears = pill_proto::ModelInput {
+        audio: Some(pill_proto::MediaIn { mimes: vec!["audio/mpeg".into()], max_bytes: 10 << 20 }),
+        video: Some(pill_proto::MediaIn { mimes: vec!["video/mp4".into()], max_bytes: 10 << 20 }),
+        ..Default::default()
+    };
+    assert_eq!(pill_proto::route_attachment(&with_copy, &hears, 0), pill_proto::AttachmentRoute::Native { path: copy.path.clone(), mime: "audio/mpeg".into() });
+}
+
+/// The receipt the Step 3 audit asked for (P2-1): a phone's 4K HEVC 10-bit
+/// MOV, its length and the time, peak memory of FFmpeg and size of its
+/// copy. Run on its own (`--ignored`), with `PILL_MEDIA_TIMING_SOURCE`
+/// naming the clip.
+#[test]
+#[ignore = "a timing receipt: run with PILL_MEDIA_TIMING_SOURCE"]
+fn timing_receipt_of_a_4k_hevc_clip() {
+    let Some(source) = std::env::var_os("PILL_MEDIA_TIMING_SOURCE").map(PathBuf::from) else {
+        eprintln!("PILL_MEDIA_TIMING_SOURCE unset; skipped");
+        return;
+    };
+    let (_, ffprobe) = ffmpeg_here().expect("ffmpeg and ffprobe");
+    let s = Scratch::new("timing");
+    let up = s.uploads();
+    let clip = ingest_file(&source, &opts(&up, 8 << 30, Some("IMG_4K.mov"))).unwrap();
+    let start = std::time::Instant::now();
+    let made = make_media_preview(&clip, &up).made();
+    let took = start.elapsed();
+    #[cfg(unix)]
+    let peak_kib = {
+        // SAFETY: getrusage writes only the struct handed to it.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage) };
+        usage.ru_maxrss
+    };
+    #[cfg(not(unix))]
+    let peak_kib = 0;
+    let seconds = seconds_of(&ffprobe, &clip.path);
+    println!(
+        "TIMING RECEIPT: source {} bytes, {seconds:.1} s, {}; copy {:?}; took {:.1} s; peak child RSS {} MiB",
+        clip.size,
+        clip.mime,
+        made.as_ref().map(|d| (d.mime.clone(), d.size, seconds_of(&ffprobe, &d.path))),
+        took.as_secs_f64(),
+        peak_kib / 1024
+    );
+    assert!(made.is_some(), "a 4K HEVC clip of this length gets a copy");
 }

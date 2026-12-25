@@ -757,12 +757,14 @@ pub(super) fn takes_steer(speaks: &Speaks, order: &Order) -> bool {
 
 /// Whether `message` holds what only some nodes read, so was made for what
 /// one connection of its node's does: a project tag, a message of the hub's
-/// own said as one, its files' descriptors apart, a PDF sent natively.
+/// own said as one, its files' descriptors apart, a PDF sent natively, a
+/// file of which only the preview is copied.
 pub(super) fn made_for_its_line(message: &TurnMessage) -> bool {
     message.attachment_notes.is_some()
         || matches!(message.from, MessageFrom::System { .. })
         || message.mentions.iter().any(|tag| matches!(tag, pill_proto::TurnMention::Project { .. }))
         || message.attachments.iter().any(|file| file.mime == "application/pdf")
+        || message.staged.iter().any(|file| file.original_by_path)
 }
 
 impl Runner {
@@ -1298,7 +1300,8 @@ impl Runner {
                         // and the session's bytes and pages counted (MM-2).
                         let input = if speaks.native_pdf { input } else { input.without_pdf() };
                         let mut spent = self.inline_spent.get(&thread).copied().unwrap_or_default();
-                        let parts = with_attachments_spent(&channel.message(&id, &text, &by, self.clock.now(), Vec::new()), &input, &share, &mut spent);
+                        let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
+                        let parts = with_attachments_now(&channel.message(&id, &text, &by, self.clock.now(), Vec::new()), &uploads, &input, &share, speaks.staged_by_path, &mut spent);
                         self.inline_spent.insert(thread.clone(), spent);
                         parts
                     }

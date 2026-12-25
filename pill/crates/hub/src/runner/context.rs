@@ -2975,15 +2975,15 @@ pub(crate) fn path_share(caller: &crate::tools::AssistantCaller) -> PathShare {
 /// turn is handed its path on the hub and how to read it ([`PathShare`]); a contact's conversation is never told such a path,
 /// and is copied every file.
 #[cfg(test)]
-pub(crate) fn with_attachments(message: &QueuedMessage, input: &pill_proto::ModelInput, share: &PathShare) -> (Option<String>, Vec<pill_proto::wire::NativeAttachment>, Vec<pill_proto::wire::StagedAttachment>) {
-    with_attachments_spent(message, input, share, &mut pill_proto::InlineSpent::default())
+pub(crate) fn with_attachments(message: &QueuedMessage, input: &pill_proto::ModelInput, share: &PathShare, by_path: bool) -> (Option<String>, Vec<pill_proto::wire::NativeAttachment>, Vec<pill_proto::wire::StagedAttachment>) {
+    with_attachments_spent(message, input, share, by_path, &mut pill_proto::InlineSpent::default())
 }
 
 /// [`with_attachments`] against what the conversation's harness session
 /// already holds natively (`spent`: its bytes and PDF pages since it last
 /// started afresh or was compacted, MM-2 P2-4), counting this message's
 /// files into it.
-pub(crate) fn with_attachments_spent(message: &QueuedMessage, input: &pill_proto::ModelInput, share: &PathShare, spent: &mut pill_proto::InlineSpent) -> (Option<String>, Vec<pill_proto::wire::NativeAttachment>, Vec<pill_proto::wire::StagedAttachment>) {
+pub(crate) fn with_attachments_spent(message: &QueuedMessage, input: &pill_proto::ModelInput, share: &PathShare, by_path: bool, spent: &mut pill_proto::InlineSpent) -> (Option<String>, Vec<pill_proto::wire::NativeAttachment>, Vec<pill_proto::wire::StagedAttachment>) {
     let mut text = String::new();
     let mut native = Vec::new();
     let mut staged: Vec<pill_proto::wire::StagedAttachment> = Vec::new();
@@ -2992,10 +2992,25 @@ pub(crate) fn with_attachments_spent(message: &QueuedMessage, input: &pill_proto
     // pages, against the session's (`max_inline_total`, `max_pages`).
     spent.images = 0;
     for att in &message.attachments {
+        let route = pill_proto::route_attachment_within(att, input, spent);
+        let media = matches!(att.class, pill_proto::AttachmentClass::Audio | pill_proto::AttachmentClass::Video);
+        let made = att.derivatives.iter().find(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT);
+        let native_preview = matches!((&route, made), (pill_proto::AttachmentRoute::Native { path, .. }, Some(p)) if *path == p.path && *path != att.path);
+        // A clip's or recording's smaller copy rides along only as the
+        // native block: never copied for nothing, turn after turn.
+        let preview = made.filter(|_| !media || native_preview);
+        // A recording or a clip too large to copy whose smaller copy this
+        // model takes natively, on a node that copies only that copy
+        // (`by_path`): only the copy is copied, the file itself handed by
+        // its path on the hub. Never in a contact's conversation, which is
+        // told no path there.
+        let original_by_path = by_path && *share == PathShare::Hub && media && native_preview && att.size > STAGE_FILE_MOST;
+        let preview_bytes = preview.map_or(0, |p| p.size);
+        let (largest, copied) = if original_by_path { (preview_bytes, preview_bytes) } else { (att.size, att.size.saturating_add(preview_bytes)) };
         if *share == PathShare::Hub {
-            let why = if att.size > STAGE_FILE_MOST {
+            let why = if largest > STAGE_FILE_MOST {
                 Some("too large to copy onto this turn's machine")
-            } else if staged.len() >= STAGE_FILES_MOST || staged_bytes.saturating_add(att.size) > STAGE_TOTAL_MOST {
+            } else if staged.len() >= STAGE_FILES_MOST || staged_bytes.saturating_add(copied) > STAGE_TOTAL_MOST {
                 Some("one of more files than a turn copies onto its machine")
             } else {
                 None
@@ -3008,10 +3023,8 @@ pub(crate) fn with_attachments_spent(message: &QueuedMessage, input: &pill_proto
                 continue;
             }
         }
-        staged_bytes = staged_bytes.saturating_add(att.size);
-        let route = pill_proto::route_attachment_within(att, input, spent);
+        staged_bytes = staged_bytes.saturating_add(copied);
         spent.took(att, &route);
-        let preview = att.derivatives.iter().find(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT);
         let (is_native, native_is_preview) = match &route {
             pill_proto::AttachmentRoute::Native { path, mime } => {
                 native.push(pill_proto::wire::NativeAttachment { path: path.clone(), mime: mime.clone() });
@@ -3043,6 +3056,16 @@ pub(crate) fn with_attachments_spent(message: &QueuedMessage, input: &pill_proto
             spent.images += 1;
             spent.bytes = spent.bytes.saturating_add(most);
         }
+        // A recording or a clip this model takes only as a smaller copy,
+        // where the hub made none and never tried (no FFmpeg on its
+        // machine): the node may make one of its copy, and give it natively.
+        // Only where its largest still fits what is left of the session's
+        // bytes, which are kept for it, as a picture's are above.
+        let native_preview_max_bytes = native_preview_max_bytes.or_else(|| {
+            let most = media_copy_most(att, input, &route, made).filter(|most| input.max_inline_total.is_none_or(|total| spent.bytes.saturating_add(*most) <= total))?;
+            spent.bytes = spent.bytes.saturating_add(most);
+            Some(most)
+        });
         staged.push(pill_proto::wire::StagedAttachment {
             id: att.id.clone(),
             name: att.name.clone(),
@@ -3057,13 +3080,56 @@ pub(crate) fn with_attachments_spent(message: &QueuedMessage, input: &pill_proto
             native: is_native,
             native_is_preview,
             native_preview_max_bytes,
+            original_by_path,
         });
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(&pill_proto::attachment_descriptor(att, &route));
+        if original_by_path {
+            text.push_str(&pill_proto::attachment_descriptor_by_path(att, ORIGINAL_BY_PATH, READ_ON_HUB));
+        } else {
+            text.push_str(&pill_proto::attachment_descriptor(att, &route));
+        }
     }
     ((!text.is_empty()).then_some(text), native, staged)
+}
+
+/// [`with_attachments_spent`], each clip or recording of `message` with the
+/// smaller copy the hub made of it in the background since it was kept
+/// (or its mark that none could be made), as `uploads` keeps it now
+/// ([`crate::attachments::with_media_previews`]).
+pub(crate) fn with_attachments_now(message: &QueuedMessage, uploads: &std::path::Path, input: &pill_proto::ModelInput, share: &PathShare, by_path: bool, spent: &mut pill_proto::InlineSpent) -> (Option<String>, Vec<pill_proto::wire::NativeAttachment>, Vec<pill_proto::wire::StagedAttachment>) {
+    if !message.attachments.iter().any(|att| matches!(att.class, pill_proto::AttachmentClass::Audio | pill_proto::AttachmentClass::Video)) {
+        return with_attachments_spent(message, input, share, by_path, spent);
+    }
+    let now = QueuedMessage { attachments: crate::attachments::with_media_previews(uploads, &message.attachments), ..message.clone() };
+    with_attachments_spent(&now, input, share, by_path, spent)
+}
+
+/// Why a recording or a clip whose smaller copy goes natively is handed by
+/// its path ([`with_attachments`]): said plainly, as any file too large to
+/// copy is; the node that copies its smaller copy says that it is shown.
+pub(crate) const ORIGINAL_BY_PATH: &str = "too large to copy";
+
+/// The most bytes of a smaller copy of a recording or a clip a node may
+/// make and give natively ([`pill_proto::wire::StagedAttachment::native_preview_max_bytes`]):
+/// where this model takes its kind ([`pill_proto::MediaIn`]) but not the
+/// file as it is, the hub made no copy of it and never tried
+/// ([`pill_proto::NO_MEDIA_PREVIEW`]: a node would only fail again), and
+/// whatever a node makes (an MP3 or a WAV; an MP4) is of a type the model
+/// takes. Never more than a node makes
+/// ([`pill_files::ingest::MEDIA_PREVIEW_MOST`]).
+fn media_copy_most(att: &pill_proto::AttachmentMeta, input: &pill_proto::ModelInput, route: &pill_proto::AttachmentRoute, preview: Option<&pill_proto::Derivative>) -> Option<u64> {
+    if preview.is_some() || !matches!(route, pill_proto::AttachmentRoute::Descriptor { .. }) || att.derivatives.iter().any(|d| d.purpose == pill_proto::NO_MEDIA_PREVIEW) {
+        return None;
+    }
+    let (media, made) = match att.class {
+        pill_proto::AttachmentClass::Audio => (input.audio.as_ref()?, &["audio/mpeg", "audio/wav"][..]),
+        pill_proto::AttachmentClass::Video => (input.video.as_ref()?, &["video/mp4"][..]),
+        _ => return None,
+    };
+    let most = media.max_bytes.min(pill_files::ingest::MEDIA_PREVIEW_MOST);
+    made.iter().all(|mime| pill_proto::media_takes(media, mime, most)).then_some(most)
 }
 
 /// Every file of a message the hub keeps, whatever its route (copied onto
