@@ -32,7 +32,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- pill:// links (asks, threads, tasks, pairing); the web client reads each one strictly. -->
+            <!-- pill:// links (asks, threads, tasks, pairing); the web client reads each one strictly. A sign-in comes back
+                 on pill://oauth-callback and pill://oauth-done, which PillNativePlugin keeps to itself (OauthLink). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -109,6 +110,13 @@
             android:name=".ShareChosenReceiver"
             android:exported="false" />
 
+        <!-- Bound by the browser while a sign-in's tab is open, so Pill goes on listening behind it (SignInTab.kt). Exported,
+             as the browser is another app; it does and answers nothing. -->
+        <service
+            android:name=".SignInKeepAliveService"
+            android:exported="true"
+            tools:ignore="ExportedService" />
+
         <!-- Home screen widgets (Wave N7b): Inbox, Running threads and Quick capture, drawn by Glance; their settings
              screen; the minute tick that redraws Running threads while one runs (an inexact alarm, no permission); and
              the DEBUG-only gallery (finishes at once in a release build). -->
@@ -184,6 +192,13 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
     </application>
+
+    <!-- Which browsers offer Custom Tabs: a sign-in page opens in the default one's, over Pill (PillNativePlugin). -->
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
 
     <!-- Permissions -->
 

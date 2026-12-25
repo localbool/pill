@@ -115,6 +115,8 @@ dependencies {
     // X25519 for pill.push.v1; the rest is javax.crypto.
     implementation("com.google.crypto.tink:tink-android:${libVersion("tinkAndroidVersion")}")
     implementation("androidx.biometric:biometric:${libVersion("androidxBiometricVersion")}")
+    // Custom Tabs: a sign-in page in the browser's own tab, over the app.
+    implementation("androidx.browser:browser:${libVersion("androidxBrowserVersion")}")
     // QR scanning: CameraX for frames, ZXing to decode them on the device (no ML Kit, no Play services model).
     implementation("androidx.camera:camera-camera2:${libVersion("cameraxVersion")}")
     implementation("androidx.camera:camera-lifecycle:${libVersion("cameraxVersion")}")

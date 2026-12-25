@@ -2,12 +2,15 @@
 // web side; the method table is in `pill/mobile/README.md`). Every method resolves with an object, never a bare value;
 // errors reject, and the web side reads a rejection as a plain "no".
 
+import AuthenticationServices
 import AVFoundation
 import Capacitor
 import LocalAuthentication
 import PillCore
+import SafariServices
 import UIKit
 import UserNotifications
+import WebKit
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
@@ -49,6 +52,9 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "fileSaveFinish", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fileSaveAbort", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "mediaProxyInfo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "oauthCaptureStart", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "oauthCaptureCancel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "oauthAuthSessionStart", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "widgetsSync", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "widgetsClear", returnType: CAPPluginReturnPromise),
     ]
@@ -81,7 +87,23 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// App Group. Read and let go on `shareQueue` only.
     private let shareFiles = ShareFileStore.appGroup(AppGroupKeychain.accessGroup)
     private let shareQueue = DispatchQueue(label: "dev.pill.app.share-files")
-    /// A sheet of this plugin's is up or on its way (a saved file's or a plain share sheet, the QR scanner): main
+    /// A sign-in's return, caught on the loopback (`PillCore.OauthCapture`): each end is told to the page.
+    private lazy var oauthCapture = OauthCapture { [weak self] event in
+        DispatchQueue.main.async { self?.signInEnded(event) }
+    }
+    /// The capture last started and not yet ended, the Safari sheet its sign-in page is in, and the time asked of iOS
+    /// to keep listening behind another app. Main thread only.
+    private var signInId: String?
+    private var signInSheet: SignInSheet?
+    /// Who waits for a sign-in's sheet on its way out to be gone; nil when none is.
+    private var signInSheetGone: [() -> Void]?
+    /// Counts the captures asked for and the pages that left: one still being bound when it moves on opens nothing.
+    private var signInTurn = 0
+    private var signInGrace = UIBackgroundTaskIdentifier.invalid
+    /// The system's own sign-in session (`oauthAuthSessionStart`), held while it is up. Main thread only.
+    private var authSession: ASWebAuthenticationSession?
+    private var navigationWatch: MainFrameNavigationWatch?
+    /// A sheet of this plugin's is up or on its way (a saved file's or a plain share sheet, the QR scanner, a sign-in): main
     /// thread only. Held from just before `present` until that sheet answers, so a second waits its turn as `BUSY`,
     /// never stacked on it, even in the moment before UIKit says the first is presented.
     private var presentingSheet = false
@@ -103,6 +125,14 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         center.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         center.addObserver(self, selector: #selector(didBecomeActive(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(enteredBackground(_:)), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(enteringForeground(_:)), name: UIApplication.willEnterForegroundNotification, object: nil)
+        // A new page in the old one's place (a reload too, not a route the app changes itself): its sign-in goes with it.
+        // Not `isLoading`, which an iframe's load turns on too.
+        if let webView = bridge?.webView {
+            let watch = MainFrameNavigationWatch(before: webView.navigationDelegate) { [weak self] in self?.signInPageLeft() }
+            webView.navigationDelegate = watch
+            navigationWatch = watch
+        }
         // Launched in the back (a push, a background refresh): the first time in front is a return too.
         didEnterBackground = UIApplication.shared.applicationState == .background
         // Background sync (`AppDelegate`'s `BackgroundSync`): told to the page as window events `@pill/sync` listens for.
@@ -1079,6 +1109,222 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    // MARK: - Sign-ins
+
+    /// Listens on 127.0.0.1 for a sign-in's return and, given `authorize_url`, opens that page in a Safari sheet over the
+    /// app once it does: `{ status: "listening", id, port }`, `{ status: "port_in_use" }` or `{ status: "error", detail }`.
+    /// How it ends is the `oauthCapture` event, once. A newer one ends the one before it.
+    @objc func oauthCaptureStart(_ call: CAPPluginCall) {
+        let failed = { (detail: String) in call.resolve(["status": "error", "detail": detail]) }
+        // JSON's `true` and `false` are `NSNumber`s too, never numbers here.
+        let number = { (key: String) -> Double? in
+            guard let value = call.options[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
+            return value.doubleValue
+        }
+        let ask: OauthCaptureAsk
+        switch OauthCaptureAsk.check(host: call.getString("host"), port: number("port"), path: call.getString("path"),
+                                     state: call.getString("state"), ttlMs: number("ttl_ms")) {
+        case .success(let checked): ask = checked
+        case .failure(let refusal): return failed(refusal.detail)
+        }
+        var page: URL?
+        if let text = call.getString("authorize_url") {
+            guard let url = OauthLink.authorizeURL(text) else { return failed("not a sign-in page") }
+            page = url
+        }
+        DispatchQueue.main.async {
+            self.signInTurn += 1
+            let turn = self.signInTurn
+            // An older sign-in's sheet makes way for this one's.
+            self.closeSignInSheet {
+                guard turn == self.signInTurn else { return failed(Self.signInReplaced) }
+                self.oauthCapture.start(ask) { started in
+                    DispatchQueue.main.async {
+                        // A newer one was asked for, or the page left, while this one was bound: it opens nothing. Its page
+                        // never learns the id, so a cancel cannot have come first.
+                        guard turn == self.signInTurn else {
+                            if case .listening(let id, _) = started { self.oauthCapture.end(id) }
+                            return failed(Self.signInReplaced)
+                        }
+                        switch started {
+                        case .listening(let id, let port):
+                            self.signInId = id
+                            if let page, !self.presentSignIn(page, id) {
+                                self.signInId = nil
+                                self.oauthCapture.end(id)
+                                return failed("another sheet is open")
+                            }
+                            call.resolve(["status": "listening", "id": id, "port": Int(port)])
+                        case .portInUse:
+                            call.resolve(["status": "port_in_use"])
+                        case .failed(let detail):
+                            failed(detail)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stops a capture; its port is free once this answers. False for one that ended already.
+    @objc func oauthCaptureCancel(_ call: CAPPluginCall) {
+        oauthCapture.end(call.getString("id") ?? "") { call.resolve(["cancelled": $0]) }
+    }
+
+    /// Main thread. The sign-in page in a Safari sheet, with Safari's own cookies kept out of the app's reach. False when
+    /// another sheet is up.
+    private func presentSignIn(_ page: URL, _ id: String) -> Bool {
+        guard let host = bridge?.viewController, let window = host.viewIfLoaded?.window,
+              !presentingSheet, Self.canPresent(from: host, in: window) else { return false }
+        presentingSheet = true
+        let safari = SFSafariViewController(url: page)
+        safari.delegate = self
+        safari.dismissButtonStyle = .cancel
+        safari.modalPresentationStyle = .pageSheet
+        // Put away by its button alone: a stray swipe never loses a sign-in.
+        safari.isModalInPresentation = true
+        let sheet = SignInSheet(safari)
+        signInSheet = sheet
+        _ = presentHeld(safari, from: host, presented: { sheet.isUp = true }, dropped: { [weak self] in
+            guard let self, self.signInSheet === sheet else { return }
+            self.signInSheet = nil
+            self.presentingSheet = false
+            self.oauthCapture.end(id, kind: .error, detail: "the sign-in page could not be shown")
+        })
+        return true
+    }
+
+    private static let signInReplaced = "another sign-in was started"
+
+    /// Main thread. Puts the sign-in's sheet away, if it is up; `then` once it is gone, or one already on its way out is.
+    private func closeSignInSheet(then: @escaping () -> Void) {
+        if signInSheetGone != nil {
+            signInSheetGone?.append(then)
+            return
+        }
+        guard let sheet = signInSheet else { return then() }
+        let gone = signInSheetLeaves(then)
+        // Already signed in there, the return can come before the sheet is up, when UIKit drops a dismiss. From its
+        // presenter: Safari's own `dismiss` would put away only what is over it (a share sheet), if anything is.
+        sheet.whenUp {
+            guard let presenter = sheet.safari.presentingViewController else { return gone() }
+            presenter.dismiss(animated: true, completion: gone)
+        }
+    }
+
+    /// Main thread. The sign-in's sheet is on its way out: the latch is held, and `then` waits, until the returned block
+    /// is run, or 2 seconds, so the page is told whatever becomes of the animation.
+    private func signInSheetLeaves(_ then: @escaping () -> Void = {}) -> () -> Void {
+        signInSheet = nil
+        signInSheetGone = [then]
+        var isGone = false
+        let gone = { [weak self] in
+            guard !isGone else { return }
+            isGone = true
+            guard let self else { return }
+            self.presentingSheet = false
+            let waiting = self.signInSheetGone ?? []
+            self.signInSheetGone = nil
+            waiting.forEach { $0() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: gone)
+        return gone
+    }
+
+    /// Main thread. A capture ended: its sheet goes, then the page is told, so what it shows next is not under the sheet.
+    private func signInEnded(_ event: OauthCapture.Event) {
+        let isCurrent = event.id == signInId
+        let tell = { [weak self] in
+            var data: [String: Any] = ["id": event.id, "kind": event.kind.rawValue]
+            data["query"] = event.query
+            data["detail"] = event.detail
+            self?.notifyListeners("oauthCapture", data: data)
+            // Only now: given back sooner, the app could be suspended before its page is told, and the code age.
+            if isCurrent { self?.releaseSignInGrace() }
+        }
+        guard isCurrent else { return tell() }
+        signInId = nil
+        closeSignInSheet(then: tell)
+    }
+
+    /// Main thread. The page that asked is gone, and nobody is left to tell.
+    private func signInPageLeft() {
+        signInTurn += 1
+        oauthCapture.pageLeft()
+        signInId = nil
+        releaseSignInGrace()
+        closeSignInSheet {}
+        if let session = authSession {
+            authSession = nil
+            presentingSheet = false
+            session.cancel()
+        }
+    }
+
+    /// Main thread. Put away mid sign-in (an authenticator app, a code in Mail): iOS gives about 30 seconds, in which it
+    /// goes on listening. Suspended after that, it listens again as soon as the app is back.
+    private func holdSignIn() {
+        oauthCapture.enteredBackground()
+        guard signInId != nil, signInGrace == .invalid else { return }
+        signInGrace = UIApplication.shared.beginBackgroundTask(withName: "dev.pill.app.sign-in") { [weak self] in
+            self?.oauthCapture.backgroundTimeEnded()
+            self?.releaseSignInGrace()
+        }
+        if signInGrace == .invalid { oauthCapture.backgroundTimeEnded() }
+    }
+
+    private func releaseSignInGrace() {
+        guard signInGrace != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(signInGrace)
+        signInGrace = .invalid
+    }
+
+    /// The system's sign-in session, for a provider that comes back to `pill://oauth-callback`: Safari's own sign-ins, and
+    /// no listener. `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }`. Only a
+    /// return with the one `state` the page was opened with is caught.
+    @objc func oauthAuthSessionStart(_ call: CAPPluginCall) {
+        let failed = { (detail: String) in call.resolve(["status": "error", "detail": detail]) }
+        guard call.getString("callback_scheme") == OauthLink.scheme else { return failed("not a scheme of this app") }
+        guard let page = call.getString("authorize_url").flatMap(OauthLink.authorizeURL), let state = OauthLink.state(of: page) else {
+            return failed("not a sign-in page")
+        }
+        DispatchQueue.main.async {
+            guard let host = self.bridge?.viewController, let window = host.viewIfLoaded?.window,
+                  !self.presentingSheet, Self.canPresent(from: host, in: window) else { return failed("another sheet is open") }
+            var session: ASWebAuthenticationSession?
+            session = ASWebAuthenticationSession(url: page, callbackURLScheme: OauthLink.scheme) { [weak self] url, error in
+                DispatchQueue.main.async {
+                    // Not one a page that left had up: another sheet may hold the latch by now.
+                    if let self, let session, self.authSession === session {
+                        self.authSession = nil
+                        self.presentingSheet = false
+                    }
+                    session = nil
+                    if let url {
+                        guard let query = OauthLink.returned(url.absoluteString, state: state) else { return failed("not this sign-in's return") }
+                        call.resolve(["status": "caught", "query": query])
+                    } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                        call.resolve(["status": "cancelled"])
+                    } else {
+                        failed("the sign-in page could not be shown")
+                    }
+                }
+            }
+            // Safari's own sign-ins, so one already signed in there is one tap here.
+            session?.prefersEphemeralWebBrowserSession = false
+            session?.presentationContextProvider = self
+            self.authSession = session
+            self.presentingSheet = true
+            // Refused, its handler is not called.
+            if session?.start() != true {
+                self.authSession = nil
+                self.presentingSheet = false
+                session = nil
+                failed("the sign-in page could not be shown")
+            }
+        }
+    }
+
     // MARK: - Links and lifecycle
 
     @objc func appUrlOpen(_ call: CAPPluginCall) {
@@ -1093,6 +1339,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         if WidgetDebugPreview.handle(url) { return }
         #endif
         let text = url.absoluteString
+        // A sign-in's return is for its own session alone, never a link for the page.
+        if OauthLink.isReturn(text) { return }
         DispatchQueue.main.async { PillLinks.shared.open(text) }
     }
 
@@ -1110,6 +1358,12 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc private func enteredBackground(_ note: Notification) {
         didEnterBackground = true
+        holdSignIn()
+    }
+
+    @objc private func enteringForeground(_ note: Notification) {
+        releaseSignInGrace()
+        oauthCapture.enteringForeground()
     }
 
     // MARK: - Widgets
@@ -1216,6 +1470,78 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         guard hasListeners("appUrlOpen") else { return false }
         notifyListeners("appUrlOpen", data: ["url": url])
         return true
+    }
+}
+
+extension PillNativePlugin: SFSafariViewControllerDelegate, ASWebAuthenticationPresentationContextProviding {
+    /// Cancel on the sign-in's sheet (Safari puts it away itself): told at once, so the page asks for the address instead.
+    public func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        guard controller === signInSheet?.safari else { return }
+        // Safari is still sliding away: a sign-in started now waits for it.
+        whenAway(controller, then: signInSheetLeaves())
+        guard let id = signInId else { return }
+        signInId = nil
+        oauthCapture.end(id, detail: "the sign-in page was closed")
+    }
+
+    /// Main thread. `then` once UIKit has let the controller go (it tells only whoever dismissed it), or 2 seconds on.
+    private func whenAway(_ controller: UIViewController, looks: Int = 40, then: @escaping () -> Void) {
+        guard controller.presentingViewController != nil, looks > 0 else { return then() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.whenAway(controller, looks: looks - 1, then: then)
+        }
+    }
+
+    public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        bridge?.viewController?.viewIfLoaded?.window ?? ASPresentationAnchor()
+    }
+}
+
+/// Hears the page itself being loaded anew (a reload, a new page in its place), and never an iframe: WebKit tells its
+/// navigation delegate of the main frame's navigations alone. Stands before the delegate there was (Capacitor's
+/// `WebViewDelegationHandler`, which the bridge owns), and passes everything on to it. Main thread only.
+final class MainFrameNavigationWatch: NSObject, WKNavigationDelegate {
+    private weak var forward: WKNavigationDelegate?
+    private let onStart: () -> Void
+
+    init(before forward: WKNavigationDelegate?, onStart: @escaping () -> Void) {
+        self.forward = forward
+        self.onStart = onStart
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        onStart()
+        forward?.webView?(webView, didStartProvisionalNavigation: navigation)
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        super.responds(to: aSelector) || (forward?.responds(to: aSelector) ?? false)
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let forward, forward.responds(to: aSelector) { return forward }
+        return super.forwardingTarget(for: aSelector)
+    }
+}
+
+/// A sign-in page's Safari sheet, and whether UIKit has it up yet (its present is deferred). Main thread only.
+private final class SignInSheet {
+    let safari: SFSafariViewController
+    private var waiting: (() -> Void)?
+    var isUp = false {
+        didSet {
+            waiting?()
+            waiting = nil
+        }
+    }
+
+    init(_ safari: SFSafariViewController) {
+        self.safari = safari
+    }
+
+    /// `work` now, or as soon as it is up.
+    func whenUp(_ work: @escaping () -> Void) {
+        if isUp { work() } else { waiting = work }
     }
 }
 

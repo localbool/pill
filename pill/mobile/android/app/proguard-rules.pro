@@ -24,6 +24,9 @@
 -keep class dev.pill.app.QuickApproveReceiver { public <init>(); }
 -keep class dev.pill.app.ShareChosenReceiver { public <init>(); }
 
+# Bound by the browser behind a sign-in's tab, by the name in the tab's intent.
+-keep class dev.pill.app.SignInKeepAliveService { public <init>(); }
+
 # "Share to Pill": the share sheet names this activity from the manifest's SEND / SEND_MULTIPLE filters.
 -keep class dev.pill.app.share.ShareTargetActivity { public <init>(); }
 

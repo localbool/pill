@@ -3,6 +3,8 @@ ext {
     // Capacitor 9 compiles against API 37.
     compileSdkVersion = 37
     // 36, not 35: Google Play requires API 36 for new apps from August 2026.
+    // Before 37: Android 17 is reported (not yet confirmed in Google's docs) to ask apps targeting it for
+    // USE_LOOPBACK_INTERFACE to reach another app over 127.0.0.1, as a browser reaches a sign-in's listener here.
     targetSdkVersion = 36
     androidxActivityVersion = '1.13.0'
     androidxAppCompatVersion = '1.8.0'
@@ -19,6 +21,7 @@ ext {
     // Pill's own native dependencies, pinned exactly.
     firebaseBomVersion = '35.3.0'
     androidxBiometricVersion = '1.4.0'
+    androidxBrowserVersion = '1.10.0'
     cameraxVersion = '1.7.0'
     zxingCoreVersion = '3.5.4'
     tinkAndroidVersion = '1.24.0'

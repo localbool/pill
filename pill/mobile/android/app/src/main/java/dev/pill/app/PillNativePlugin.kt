@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ContentValues
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,19 +13,26 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.net.Uri
 import android.util.Base64
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResult
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.browser.customtabs.CustomTabsSession
 import androidx.core.app.NotificationManagerCompat
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
@@ -39,6 +47,7 @@ import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.WebViewListener
 import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
@@ -271,7 +280,8 @@ class PillNativePlugin : Plugin() {
         launchIntent = launch
         // Reopened from Recents, the activity gets its old launch intent again: not a new link or share.
         if (launch != null && (launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
-            launchUrl = linkFrom(launch)
+            // A sign-in's return, come after the app that waited for it was gone: nobody's now, and never the page's link.
+            launchUrl = linkFrom(launch)?.takeUnless { OauthLink.isReturn(it) }
             // DEBUG only: the widget gallery opens natively, never as a link for the page (no-op in release).
             if (WidgetDebug.open(context, launchUrl)) launchUrl = null
         }
@@ -286,6 +296,18 @@ class PillNativePlugin : Plugin() {
         }
         // Android's system Back goes to the page first, and a periodic wake catches up in the back (Mobile M7A).
         activity.onBackPressedDispatcher.addCallback(activity, systemBack)
+        // A new page in the old one's place (a reload too, not a route the app changes itself): its sign-in goes with it.
+        // Added once the bridge is made: making it replaces the listeners added while its plugins load.
+        main.post {
+            bridge.addWebViewListener(object : WebViewListener() {
+                override fun onPageStarted(webView: WebView) = signInPageLeft()
+
+                override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    signInPageLeft()
+                    return false
+                }
+            })
+        }
         BackgroundSync.schedule(context)
     }
 
@@ -313,6 +335,13 @@ class PillNativePlugin : Plugin() {
     override fun handleOnPause() {
         super.handleOnPause()
         getBridge()?.webView?.resumeTimers()
+        inFront = false
+        signIn?.latch?.paused()
+    }
+
+    override fun handleOnDestroy() {
+        super.handleOnDestroy()
+        signInPageLeft()
     }
 
     override fun handleOnNewIntent(intent: Intent) {
@@ -322,10 +351,14 @@ class PillNativePlugin : Plugin() {
             return
         }
         val url = linkFrom(intent) ?: return
+        if (OauthLink.isReturn(url)) return signInReturned(url)
         if (WidgetDebug.open(context, url)) return
         // Kept until a listener is added, so a link that arrives while the page reloads is not lost.
         notifyListeners("appUrlOpen", JSObject().put("url", url), true)
     }
+
+    /** This activity is the one in front (resumed). Main thread only. */
+    private var inFront = false
 
     /** The activity was stopped (another app, the Home Screen, the screen off) since it was last in front. Main thread only. */
     private var didStop = false
@@ -341,9 +374,11 @@ class PillNativePlugin : Plugin() {
      */
     override fun handleOnResume() {
         super.handleOnResume()
+        inFront = true
         val fromBackground = didStop
         didStop = false
         notifyListeners("resume", JSObject().put("fromBackground", fromBackground))
+        signIn?.latch?.resumed()
     }
 
     /**
@@ -1126,6 +1161,206 @@ class PillNativePlugin : Plugin() {
         }.start()
     }
 
+    // --------------------------------------------------------------------------------------------- sign-ins
+
+    /** A sign-in's return, caught on the loopback: each end is told to the page. */
+    private val oauthCapture = OauthCapture(SystemClock::elapsedRealtime) { event -> main.post { signInEnded(event) } }
+    private val main = Handler(Looper.getMainLooper())
+
+    /**
+     * The sign-in whose page is in the browser: a capture (`id`), or a call waiting for `pill://oauth-callback` with its
+     * `state`. Main thread only.
+     */
+    private class SignIn(val id: String? = null, val call: PluginCall? = null, val state: String? = null) {
+        /** Its page is in a Custom Tab over this activity, not in a browser of its own. */
+        var inTab = false
+        var browser: SignInBrowser? = null
+        var latch: SignInTabLatch? = null
+        var onOver: () -> Unit = {}
+
+        /** Ended, or never opened: nothing of it is left to hear. */
+        fun over() {
+            latch?.over()
+            browser?.close()
+            onOver()
+        }
+    }
+
+    /** Main thread only. */
+    private var signIn: SignIn? = null
+    /** Counts the sign-ins asked for and the pages that left: one still on its way when it moves on opens nothing. Main thread only. */
+    private var signInTurn = 0
+
+    /**
+     * Listens on `127.0.0.1` for a sign-in's return and, given `authorize_url`, opens that page in a Custom Tab once it
+     * does: `{ status: "listening", id, port }`, `{ status: "port_in_use" }` or `{ status: "error", detail }`. How it ends
+     * is the `oauthCapture` event, once. A newer one ends the one before it.
+     */
+    @PluginMethod
+    fun oauthCaptureStart(call: PluginCall) {
+        fun number(key: String): Double? = (call.data.opt(key) as? Number)?.toDouble()
+        val (ask, wrong) = OauthCapture.check(call.getString("host"), number("port"), call.getString("path"), call.getString("state"), number("ttl_ms"))
+        if (ask == null) return signInFailed(call, wrong)
+        val given = call.getString("authorize_url")
+        val page = OauthLink.authorizeUrl(given)
+        if (given != null && page == null) return signInFailed(call, "not a sign-in page")
+        main.post {
+            val turn = ++signInTurn
+            Thread {
+                val started = oauthCapture.start(ask)
+                main.post {
+                    when {
+                        started is OauthCapture.Started.Failed -> signInFailed(call, started.detail)
+                        turn != signInTurn -> {
+                            if (started is OauthCapture.Started.Listening) endCapture(started.id, null)
+                            signInFailed(call, SIGN_IN_REPLACED)
+                        }
+                        started is OauthCapture.Started.Listening -> {
+                            val listening = JSObject().put("status", "listening").put("id", started.id).put("port", started.port)
+                            if (page == null) return@post call.resolve(listening)
+                            openSignIn(page, turn, SignIn(id = started.id)) { failure ->
+                                if (failure == null) {
+                                    call.resolve(listening)
+                                } else {
+                                    endCapture(started.id, null)
+                                    signInFailed(call, failure)
+                                }
+                            }
+                        }
+                        else -> call.resolve(JSObject().put("status", "port_in_use"))
+                    }
+                }
+            }.start()
+        }
+    }
+
+    /** Stops a capture; its port is free once this answers. False for one that ended already. */
+    @PluginMethod
+    fun oauthCaptureCancel(call: PluginCall) {
+        val id = call.getString("id") ?: ""
+        Thread { call.resolve(JSObject().put("cancelled", oauthCapture.cancel(id))) }.start()
+    }
+
+    /**
+     * A provider's page in a Custom Tab, for one that comes back to `pill://oauth-callback`: the browser's own sign-ins,
+     * and no listener. `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }`. Any app
+     * can open that link, so only one with the `state` the page was opened with is the return; another is passed over.
+     */
+    @PluginMethod
+    fun oauthAuthSessionStart(call: PluginCall) {
+        if (call.getString("callback_scheme") != OauthLink.SCHEME) return signInFailed(call, "not a scheme of this app")
+        val page = OauthLink.authorizeUrl(call.getString("authorize_url"))
+        val state = page?.let { OauthLink.stateOf(it) } ?: return signInFailed(call, "not a sign-in page")
+        main.post { openSignIn(page, ++signInTurn, SignIn(call = call, state = state)) { failure -> if (failure != null) signInFailed(call, failure) } }
+    }
+
+    private fun signInFailed(call: PluginCall, detail: String) = call.resolve(JSObject().put("status", "error").put("detail", detail))
+
+    /**
+     * Main thread. Opens a sign-in page in the default browser's Custom Tab, or in the browser itself when it has none.
+     * `opened` with null, or with why it was not: no browser, or a newer sign-in or a new page meanwhile.
+     */
+    private fun openSignIn(page: String, turn: Int, made: SignIn, opened: (String?) -> Unit) {
+        val tabs = CustomTabsClient.getPackageName(context, null)
+        val open = { session: CustomTabsSession? ->
+            val isStale = turn != signInTurn || (made.id != null && !oauthCapture.isOpen(made.id))
+            val failure = if (isStale) SIGN_IN_REPLACED else launchSignIn(page, tabs, session, made)
+            if (failure != null) made.over()
+            opened(failure)
+        }
+        if (tabs == null) return open(null)
+        // Kept first: with no service to bind, `open` runs at once.
+        val browser = SignInBrowser(context)
+        made.browser = browser
+        browser.session(tabs, open)
+    }
+
+    /** Main thread. Null, or why nothing was opened. The sign-in before it, if still out, is over. */
+    private fun launchSignIn(page: String, tabs: String?, session: CustomTabsSession?, made: SignIn): String? {
+        val tab = CustomTabsIntent.Builder(session).setShowTitle(true).build()
+        if (tabs != null) {
+            // Named, so an app that takes the provider's own links does not open instead.
+            tab.intent.setPackage(tabs)
+            SignInKeepAliveService.keepAlive(context, tab.intent)
+        }
+        val latch = SignInTabLatch(tabs != null, inFront, { check, ms -> main.postDelayed(check, ms) }, main::removeCallbacks) {
+            if (signIn === made) signInClosed(made)
+        }
+        try {
+            tab.launchUrl(activity, Uri.parse(page))
+        } catch (_: ActivityNotFoundException) {
+            return "no browser to open"
+        }
+        signIn?.let { signInClosed(it) }
+        made.inTab = tabs != null
+        made.latch = latch
+        made.browser?.latch = latch
+        signIn = made
+        if (made.call != null) {
+            // A capture has its own time. A browser with no tabs never says its page was closed, so a call has one too.
+            val timeout = Runnable { if (signIn === made) signInTimedOut(made) }
+            main.postDelayed(timeout, SIGN_IN_MS)
+            made.onOver = { main.removeCallbacks(timeout) }
+        }
+        return null
+    }
+
+    /** Main thread. Pill over the sign-in's tab again, which is closed by it: what it shows next would lead nowhere. */
+    private fun signInBringsForward(over: SignIn) {
+        if (!over.inTab || inFront) return
+        val back = Intent(context, activity.javaClass).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        runCatching { activity.startActivity(back) }
+    }
+
+    /** Main thread. A capture ended, however it did. */
+    private fun signInEnded(event: OauthCapture.Event) {
+        signIn?.takeIf { it.id == event.id }?.let {
+            signIn = null
+            it.over()
+            signInBringsForward(it)
+        }
+        val data = JSObject().put("id", event.id).put("kind", event.kind.word)
+        event.query?.let { data.put("query", it) }
+        event.detail?.let { data.put("detail", it) }
+        notifyListeners("oauthCapture", data)
+    }
+
+    /** Main thread. A `pill://oauth-…` link: only `oauth-callback`, with the waiting call's `state`, is a return. */
+    private fun signInReturned(url: String) {
+        val waiting = signIn ?: return
+        val query = OauthLink.returned(url, waiting.state ?: return) ?: return
+        signIn = null
+        waiting.over()
+        waiting.call?.resolve(JSObject().put("status", "caught").put("query", query))
+    }
+
+    private fun signInTimedOut(over: SignIn) {
+        signIn = null
+        over.over()
+        over.call?.let { signInFailed(it, "the sign-in timed out") }
+        signInBringsForward(over)
+    }
+
+    /** Main thread. The person closed its tab, or another sign-in took its place. */
+    private fun signInClosed(over: SignIn) {
+        signIn = null
+        over.over()
+        over.call?.resolve(JSObject().put("status", "cancelled"))
+        over.id?.let { endCapture(it, "the sign-in page was closed") }
+    }
+
+    private fun endCapture(id: String, detail: String?) {
+        Thread { oauthCapture.cancel(id, detail) }.start()
+    }
+
+    /** The page that asked is gone, and nobody is left to tell. Main thread. */
+    private fun signInPageLeft() {
+        signInTurn++
+        signIn?.over()
+        signIn = null
+        oauthCapture.pageLeft()
+    }
+
     // --------------------------------------------------------------------------------------------- keyboard
 
     @PluginMethod
@@ -1313,6 +1548,9 @@ class PillNativePlugin : Plugin() {
         const val MICROPHONE = "microphone"
 
         private const val MAX_VAULT_VALUE = 256 * 1024
+        /** As long as a capture waits, and the hub keeps a sign-in waiting. */
+        private const val SIGN_IN_MS = 10 * 60_000L
+        private const val SIGN_IN_REPLACED = "another sign-in was started"
         /** At most this many saves open at once; a piece at most 1 MiB; a file at most 2 GiB; left-behind files an hour. */
         private const val MAX_OPEN_SAVES = 4
         private const val MAX_CHUNK = 1 shl 20

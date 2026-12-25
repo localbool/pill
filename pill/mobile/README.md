@@ -246,8 +246,11 @@ Both apps register one Capacitor plugin, `PillNative`, with the same methods; th
 | `fileSaveFinish` | `{ id }` | as `fileSaveFromUrl` (rejects `SIZE` unless exactly `size` bytes were written) |
 | `fileSaveAbort` | `{ id }` | `{}` (drops the save and what it wrote; resolves whether or not there was one) |
 | `mediaProxyInfo` | `{}` | `{ port: number, token: string }` (the app's loopback media proxy, started on the first call: bound to `127.0.0.1` only, it serves the player `GET /m/<streamId>?t=<token>` with byte ranges (`206 Partial Content`) and the page answers each range over one WebSocket, `/bridge?t=<token>`, from the file it streams over pill.link; `token`: 256 bits, new each launch and kept for the app's life, required on every request, else `403`; `port` can change: a listener torn down while the app was suspended (iOS) or that died is started again on the next call, on a new port with the same token, so ask again after `resume`; rejects if the proxy cannot start) |
+| `oauthCaptureStart` | `{ host: "127.0.0.1" \| "localhost", port, path, state, ttl_ms?, authorize_url? }` | `{ status: "listening", id, port }`, `{ status: "port_in_use" }` or `{ status: "error", detail }` (listens on `127.0.0.1` alone for a sign-in's return, `port` 0 for one the system picks; answered once bound, and only then is `authorize_url` (https) opened, in a Safari sheet or a Custom Tab over the app. Only a `GET` of `path` with exactly one `state`, equal to the one given, is the return: anything else gets a bare status and it goes on listening. One at a time: a newer start ends the one before it. `ttl_ms` 5 s to 15 min, 10 min when left out) |
+| `oauthCaptureCancel` | `{ id }` | `{ cancelled: boolean }` (its port is free once this answers; `false` for one that ended already) |
+| `oauthAuthSessionStart` | `{ authorize_url, callback_scheme: "pill" }` | `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }` (for a provider that comes back to `pill://oauth-callback`: iOS `ASWebAuthenticationSession` with Safari's own sign-ins, Android a Custom Tab; no listener. `authorize_url` must carry one `state`, and only a return with it is caught) |
 
-Events (`addListener`): `appUrlOpen` `{ url }`, `keyboardInset` `{ height, duration?, bar? }` (`duration`: the keyboard's own animation in ms, 0 to 1000, sent as it starts so the page slides with it: iOS from its keyboard notification, Android 11+ from `WindowInsetsAnimationCompat` `onStart`, and at its `onEnd` where the keys came to rest (`duration` 0) when that differs; left out when the keys moved without animating, such as a hardware keyboard, a resize or an animation Android cancelled before it started; `bar`, iOS only: `true` when the height is the keyboard's bottom accessory alone (an iPad's Shortcuts Bar, or a hardware keyboard's) rather than the full keyboard, and the page marks it `data-u-kb-bar="native"`; Android leaves it out), `resume` `{ fromBackground }` (`true`: the app was put away and is back; `false`: something only lay over it, such as Notification Center or the notification shade; left out by an app from before it, read as `true`), `quickReply` `{}` (a reply was typed on a notification: read them), `fileSaveReady` `{}` (once per save, and the page takes its "Preparing…" down: iOS once the share sheet is shown with the saved file, Android once it is in Downloads or its chooser opens; never for a save refused `BUSY`), and on Android
+Events (`addListener`): `appUrlOpen` `{ url }`, `keyboardInset` `{ height, duration?, bar? }` (`duration`: the keyboard's own animation in ms, 0 to 1000, sent as it starts so the page slides with it: iOS from its keyboard notification, Android 11+ from `WindowInsetsAnimationCompat` `onStart`, and at its `onEnd` where the keys came to rest (`duration` 0) when that differs; left out when the keys moved without animating, such as a hardware keyboard, a resize or an animation Android cancelled before it started; `bar`, iOS only: `true` when the height is the keyboard's bottom accessory alone (an iPad's Shortcuts Bar, or a hardware keyboard's) rather than the full keyboard, and the page marks it `data-u-kb-bar="native"`; Android leaves it out), `resume` `{ fromBackground }` (`true`: the app was put away and is back; `false`: something only lay over it, such as Notification Center or the notification shade; left out by an app from before it, read as `true`), `quickReply` `{}` (a reply was typed on a notification: read them), `oauthCapture` `{ id, kind, query?, detail? }` (how a sign-in's capture ended, once: `kind` `caught` with the return's `query` as the browser sent it, `timeout`, `cancelled` (also when the person closes the sign-in page) or `error`; none once the page that asked has been reloaded), `fileSaveReady` `{}` (once per save, and the page takes its "Preparing…" down: iOS once the share sheet is shown with the saved file, Android once it is in Downloads or its chooser opens; never for a save refused `BUSY`), and on Android
 `pushToken` `{ token }` when FCM rotates the token (the web side registers again).
 
 A saved file's name is cleaned the same way on all three sides (`cleanFileName` in `platform/native.ts`,
@@ -282,6 +285,22 @@ limits and `file_paths.xml` in step.
   again since), opens the composer without the mic, and the lock engaging drops one queued (`clearDictationStart`).
 - `pill://share` and `pill://intent/*` are never notification links. `scripts/share-intents-contract.test.mjs` keeps
   the methods, caps, keys and manifests in step across iOS, Android and the web.
+
+### Sign-ins
+
+A sign-in's return is caught on the phone, so nobody copies an address out of a browser (`oauthCaptureStart`,
+`OauthCapture.swift` / `OauthCapture.kt`; the rules, limits and page are the desktop's `oauth_capture.rs`). The page hands
+the query to the hub, which alone exchanges the code.
+
+- **iOS**: an `NWListener` on `127.0.0.1` and an `SFSafariViewController` over the app. Behind another app (an authenticator)
+  it asks iOS for about 30 seconds more; suspended after that, it listens again on the same port once the app is back. The
+  loopback needs no local network permission, so nothing is added to `Info.plist`.
+- **Android**: a `ServerSocket` on `127.0.0.1` and a Custom Tab (`SignInTab.kt`). The tab has the browser keep Pill alive
+  behind it by binding `SignInKeepAliveService`, which does nothing; with a browser that does not, what reached a frozen
+  Pill's port is read once it is back. The return is answered with the same page as everywhere, and Pill brings itself
+  forward over the tab, however the sign-in ended. A minimized tab is not a closed one.
+- `pill://oauth-callback` and `pill://oauth-done` (kept, not sent today) stay native, never handed to the page (`OauthLink`).
+- `scripts/oauth-capture-contract.test.mjs` keeps the methods, the bind, the checks and the page in step.
 
 Vault keys match `^[a-z0-9._-]{1,64}$`. The plugin keeps its own entries apart from the web's (`push.*`, `qa.*`,
 `share.*` are native-only; the web may not read or write them). `pushRegister` makes the X25519 push key on first use
