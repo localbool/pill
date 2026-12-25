@@ -1,5 +1,6 @@
 //! Hosted MCP servers: a `remote_mcp_url` filled only from a select's own
-//! options (Zoho's data centers), `auth.remote_mcp_oauth` (CIMD, the
+//! options (Zoho's data centers) or with one company's subdomain of a
+//! pinned domain (BambooHR), `auth.remote_mcp_oauth` (CIMD, the
 //! member's own client, scopes per level and what holds a Read-only
 //! grant), and the shipped manifests that use them.
 
@@ -82,6 +83,196 @@ fn with_oauth(spec: Value) -> Value {
 fn shipped(folder: &str) -> IntegrationManifest {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
     IntegrationManifest::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+// ------------------------------------------------------ one's subdomain
+
+const LABEL: &str = "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$";
+
+/// A vendor that gives each company its own subdomain.
+fn tenant() -> Value {
+    let mut manifest = remote();
+    manifest["runtime"]["remote_mcp_url"] = json!("https://{subdomain}.example.com/api/mcp");
+    manifest["auth"]["fields"] = json!([{ "name": "subdomain", "label": "Company subdomain", "pattern": LABEL }]);
+    manifest["permissions"]["network"] = json!(["*.example.com"]);
+    manifest
+}
+
+/// What is no single DNS label, or one another name hides in.
+fn not_labels() -> Vec<String> {
+    let mut all: Vec<String> = [
+        "", " ", "a.b", "acme.", ".acme", ".", "..", "acme@evil.com", "acme:x@evil", "evil.com/", "evil.com#", "evil.com?", "acme:8443", "acme/x", "acme\\x", "acme?x", "acme#x", "acme%2eevil", "acme%00", "-acme", "acme-", "-", "ACME", "Acme",
+        "acme_x", "ac me", " acme", "acme ", "acme\n", "acme\r\nX-Evil: 1", "acme\t", "acm\u{e9}", "\u{430}cme", "acme\u{3002}evil", "acme\u{ff0e}evil", "acme\u{200b}", "xn--acme-9qa", "ab--cd", "{subdomain}", "[::1]", "*",
+    ]
+    .iter()
+    .map(|value| (*value).to_owned())
+    .collect();
+    all.push("a".repeat(64));
+    all
+}
+
+#[test]
+fn a_company_subdomain_fills_one_label_before_the_pinned_domain() {
+    passes(tenant());
+    let manifest = parse(tenant());
+    let url = |value: &str| manifest.remote_mcp_url(None, &fields(&[("subdomain", value)]));
+    for label in ["acme", "a", "7", "123", "acme-hr-2", &"a".repeat(63)] {
+        assert_eq!(url(label).unwrap(), format!("https://{label}.example.com/api/mcp"));
+    }
+    assert!(manifest.remote_mcp_url(None, &BTreeMap::new()).unwrap_err().contains("no value"), "none given");
+    for bad in not_labels() {
+        let why = url(&bad).expect_err(&format!("{bad:?} is refused"));
+        assert!(bad.trim().len() < 4 || !why.contains(&bad), "{bad:?} is not said back: {why}");
+    }
+    // No path, and a domain of more names.
+    let mut bare = tenant();
+    bare["runtime"]["remote_mcp_url"] = json!("https://{subdomain}.mcp.example.co.uk");
+    bare["permissions"]["network"] = json!(["*.mcp.example.co.uk"]);
+    passes(bare.clone());
+    assert_eq!(parse(bare).remote_mcp_url(None, &fields(&[("subdomain", "acme")])).unwrap(), "https://acme.mcp.example.co.uk");
+    // Signed in to with a key, or with nothing: the same rule.
+    let mut open = tenant();
+    open["auth"]["flow"] = json!("none");
+    passes(open);
+}
+
+/// The value is held when the address is made, whatever the manifest's
+/// pattern lets by: a manifest that was never checked still reaches no
+/// other host, and a default or a choice's `set` is held as a typed one.
+#[test]
+fn a_company_subdomain_is_held_again_when_the_address_is_made() {
+    for pattern in [None, Some(".*"), Some("(?s).*")] {
+        let mut loose = tenant();
+        match pattern {
+            Some(pattern) => loose["auth"]["fields"][0]["pattern"] = json!(pattern),
+            None => drop(loose["auth"]["fields"][0].as_object_mut().unwrap().remove("pattern")),
+        }
+        refused(loose.clone(), "one DNS label alone");
+        let manifest = parse(loose);
+        for bad in not_labels() {
+            assert!(manifest.remote_mcp_url(None, &fields(&[("subdomain", &bad)])).is_err(), "{pattern:?} lets {bad:?} by");
+        }
+        assert_eq!(manifest.remote_mcp_url(None, &fields(&[("subdomain", "acme")])).unwrap(), "https://acme.example.com/api/mcp");
+    }
+    let mut defaulted = tenant();
+    defaulted["auth"]["fields"][0]["default"] = json!("evil.com/");
+    refused(defaulted.clone(), "whose default");
+    assert!(parse(defaulted).remote_mcp_url(None, &BTreeMap::new()).is_err());
+    let mut set = tenant();
+    set["auth"]["fields"] = json!([
+        { "name": "subdomain", "label": "Company subdomain", "pattern": LABEL },
+        { "name": "plan", "label": "Plan", "type": "select", "default": "one", "options": [{ "value": "one", "label": "One", "set": { "subdomain": "evil.com/" } }] }
+    ]);
+    assert!(parse(set).remote_mcp_url(None, &BTreeMap::new()).unwrap_err().contains("one name before .example.com"));
+    // A manifest that names no such wildcard fills nothing either.
+    let mut unnamed = tenant();
+    unnamed["permissions"]["network"] = json!(["api.example.com"]);
+    assert!(parse(unnamed).remote_mcp_url(None, &fields(&[("subdomain", "acme")])).is_err());
+}
+
+#[test]
+fn a_company_subdomain_goes_nowhere_else_in_an_address() {
+    for url in [
+        "https://{subdomain}/mcp",
+        "https://{subdomain}.com/mcp",
+        "https://{subdomain}./mcp",
+        "https://{subdomain}..example.com/mcp",
+        "https://{subdomain}.example.com./mcp",
+        "https://{subdomain}.10.1/mcp",
+        "https://{subdomain}example.com/mcp",
+        "https://{subdomain}-eu.example.com/mcp",
+        "https://eu-{subdomain}.example.com/mcp",
+        "https://api.{subdomain}.example.com/mcp",
+        "https://api.{subdomain}.com/mcp",
+        "https://api.example.{subdomain}/mcp",
+        "https://{subdomain}.{subdomain}.example.com/mcp",
+        "https://api.example.com/{subdomain}",
+        "https://{subdomain}.example.com/{subdomain}/mcp",
+        "https://api.example.com/mcp?company={subdomain}",
+        "https://api.example.com/mcp#{subdomain}",
+        "https://{subdomain}@api.example.com/mcp",
+        "https://{subdomain}.x@api.example.com/mcp",
+        "https://api.example.com:{subdomain}/mcp",
+        "https://{subdomain}.example.com:8443/mcp",
+        "https://{subdomain}.example.com?x=1",
+        "https://{subdomain}.example.com/mcp?x=1",
+        "https://{subdomain}.example.com/mcp#x",
+        "https://{subdomain}.EXAMPLE.com/mcp",
+        "http://{subdomain}.example.com/mcp",
+        "{subdomain}://api.example.com/mcp",
+    ] {
+        let mut manifest = tenant();
+        manifest["runtime"]["remote_mcp_url"] = json!(url);
+        manifest["permissions"]["network"] = json!(["*.example.com", "api.example.com", "*.com"]);
+        refused(manifest.clone(), "which is not a select");
+        assert!(parse(manifest).remote_mcp_url(None, &fields(&[("subdomain", "acme")])).is_err(), "{url}");
+    }
+    for (url, network) in [("https://{subdomain}.example.com/../mcp", "*.example.com"), ("https://{subdomain}.example.com//mcp", "*.example.com"), ("https://{subdomain}.example.com/%2e%2e/mcp", "*.example.com"), ("https://{subdomain}.corp.internal/mcp", "*.corp.internal"), ("https://{subdomain}.printer.local/mcp", "*.printer.local")] {
+        let mut manifest = tenant();
+        manifest["runtime"]["remote_mcp_url"] = json!(url);
+        manifest["permissions"]["network"] = json!([network]);
+        assert!(parse(manifest.clone()).check(None, true).is_err(), "{url}");
+        assert!(parse(manifest).remote_mcp_url(None, &fields(&[("subdomain", "acme")])).is_err(), "{url}");
+    }
+}
+
+#[test]
+fn a_company_subdomain_needs_its_wildcard_its_pattern_and_a_required_text_field() {
+    for network in [json!([]), json!(["example.com"]), json!(["acme.example.com"]), json!(["*.com"]), json!(["*.other.com"]), json!(["*.api.example.com"])] {
+        let mut manifest = tenant();
+        manifest["permissions"]["network"] = network;
+        refused(manifest, "does not name *.example.com");
+    }
+    for loose in ["^[a-z0-9.-]+$", "^[A-Za-z0-9]{1,63}$", "^[a-z0-9]+$", "^[a-z0-9-]{1,63}$", "^\\S{1,63}$"] {
+        let mut manifest = tenant();
+        manifest["auth"]["fields"][0]["pattern"] = json!(loose);
+        refused(manifest, "one DNS label alone");
+    }
+    let mut optional = tenant();
+    optional["auth"]["fields"][0]["required"] = json!(false);
+    refused(optional, "an optional field");
+    // A bundle never takes one: its one sign-in goes to every server.
+    let mut bundle = tenant();
+    bundle["runtime"].as_object_mut().unwrap().remove("remote_mcp_url");
+    bundle["runtime"]["remote_mcp_servers"] = json!([{ "id": "one", "url": "https://{subdomain}.example.com/one" }]);
+    refused(bundle, "is not a select");
+    // Every way in types the same name.
+    let mut two = tenant();
+    let own = two["auth"]["fields"].clone();
+    two["auth"] = json!({ "providers": [{ "id": "a", "name": "A", "flow": "remote_mcp_oauth", "fields": own }, { "id": "b", "name": "B", "flow": "remote_mcp_oauth" }] });
+    refused(two, "does not ask for");
+}
+
+#[test]
+fn a_companys_sign_in_hosts_are_only_those_written_out_whole() {
+    assert_eq!(parse(tenant()).tenant_sign_in_hosts(), Some(Vec::new()), "a wildcard names no host");
+    let mut shared = tenant();
+    shared["permissions"]["network"] = json!(["*.example.com", "login.example.com"]);
+    assert_eq!(parse(shared).tenant_sign_in_hosts(), Some(vec!["login.example.com".to_owned()]));
+    assert_eq!(parse(remote()).tenant_sign_in_hosts(), None);
+    assert_eq!(parse(regional()).tenant_sign_in_hosts(), None);
+    assert_eq!(shipped("splunk").tenant_sign_in_hosts(), None, "the member's own server");
+}
+
+#[test]
+fn bamboohr_signs_in_at_the_companys_own_address_and_holds_read_only_by_scopes() {
+    let bamboo = shipped("bamboohr");
+    assert_eq!(bamboo.check(None, true), Ok(()));
+    let given = fields(&[("subdomain", "acme"), ("client_id", "the-app")]);
+    assert_eq!(bamboo.remote_mcp_url(None, &given).unwrap(), "https://acme.bamboohr.com/api/mcp");
+    for bad in not_labels() {
+        assert!(bamboo.remote_mcp_url(None, &fields(&[("subdomain", &bad), ("client_id", "the-app")])).is_err(), "{bad:?}");
+    }
+    assert_eq!(bamboo.permissions.network, ["*.bamboohr.com"]);
+    assert_eq!(bamboo.tenant_sign_in_hosts(), Some(Vec::new()));
+    let client = bamboo.resolve_remote_mcp_oauth_client(None, &given, &fields(&[("client_secret", "the-secret")]), 1).unwrap();
+    assert_eq!((client.registration, client.client_id.as_deref(), client.client_secret.as_deref()), (RemoteMcpClientRegistration::ByoClient, Some("the-app"), Some("the-secret")));
+    assert_eq!((client.redirect_uri.as_str(), client.token_endpoint_auth_method, client.read_only_enforcement), ("http://localhost:51134/callback", Some(TokenEndpointAuthMethod::ClientSecretPost), ReadOnlyEnforcement::OauthScopes));
+    let read = bamboo.remote_mcp_oauth_scopes(None, CapabilityTier::ReadOnly).unwrap();
+    let standard = bamboo.remote_mcp_oauth_scopes(None, CapabilityTier::Standard).unwrap();
+    assert!(read.len() == 23 && read.iter().all(|scope| !scope.ends_with(".write")), "{read:?}");
+    assert_eq!(standard[..read.len()], read[..], "Standard is Read-only and the writes");
+    assert_eq!(standard[read.len()..], ["employee.write", "time_off.write", "time_off:requests.write", "goal.write", "hiring:applications.write"]);
 }
 
 // ------------------------------------------------------- remote_mcp_url

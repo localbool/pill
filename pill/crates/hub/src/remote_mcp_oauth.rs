@@ -73,7 +73,7 @@ use serde_json::{json, Value};
 
 use crate::integrations::{Entry, RemoteMcpAuth};
 use crate::remote_mcp::{
-    discover, exchange_code, mcp_delete, mcp_post, percent_decode, plan_client, register_client, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth,
+    discover, exchange_code, mcp_delete, mcp_post, percent_decode, plan_client, register_client, same_origin, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth,
     RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, TokenClient, Tokens, Transport, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
 };
 use crate::way_in::WayIn;
@@ -935,7 +935,9 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
     };
     let mut redirect = client.redirect_uri.clone();
     let transport = way.remote_mcp_oauth.transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
-    let found = discover(&transport, &mcp_url).await.map_err(|why| failed(why, &hidden))?;
+    // One company's own subdomain: its sign-in stays on it.
+    let tenant = entry.manifest.tenant_sign_in_hosts();
+    let found = discover(&transport, &mcp_url, tenant.as_deref()).await.map_err(|why| failed(why, &hidden))?;
     if reused.as_ref().is_some_and(|kept| !same_issuer(kept, &found.server.issuer)) {
         return Err(ask_again());
     }
@@ -1314,10 +1316,10 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
     let level_turn = way.remote_mcp_oauth.level_turn(&key);
     let _level = level_turn.lock().await;
     let store = RemoteMcpTokenStore::new(way.keys.clone());
-    // Called off, its profile removed or its level lowered before its turn
-    // came: never kept, not even for a moment (a call or a renewal reads
-    // what is kept without this turn), nor over one kept since.
-    let after = after_of(way, row.as_ref(), flow.tier).await;
+    // Called off, its profile removed, moved to another server or lowered
+    // before its turn came: never kept, not even for a moment (a call or a
+    // renewal reads what is kept without this turn), nor over one kept since.
+    let after = after_of(way, row.as_ref(), flow).await;
     if after != After::Kept || !way.remote_mcp_oauth.holds(id) {
         if let (After::Lowered, Some(row), false) = (after, &row, store.holds(&key)) {
             mark_signed_out(way, &row.id, NARROWED_REASON).await;
@@ -1327,12 +1329,13 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
     let version = store.save(&key, &kept, now).map_err(|why| Rejected::Failed { error: scrub_text(&why, &hidden) })?;
     #[cfg(test)]
     tests::meanwhile(way, &flow.member, tests::Seam::Kept).await;
-    // Called off, its profile removed, or its level lowered past this turn,
-    // while it was kept: let go again, so a stopped sign-in is never left
-    // signed in, a removed profile leaves none behind, and a broader grant
-    // never stays under a narrower profile. A removed profile has no row
-    // left to mark.
-    let after = after_of(way, row.as_ref(), flow.tier).await;
+    // Called off, its profile removed, moved to another server, or lowered
+    // past this turn, while it was kept: let go again, so a stopped sign-in
+    // is never left signed in, a removed profile leaves none behind, a
+    // broader grant never stays under a narrower profile, and another
+    // server's sign-in is never left under a moved one. A removed profile
+    // has no row left to mark.
+    let after = after_of(way, row.as_ref(), flow).await;
     let stopped = !way.remote_mcp_oauth.holds(id);
     if stopped || after != After::Kept {
         let gone = let_go_kept(&store, &key, &kept, version);
@@ -1341,6 +1344,7 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
         }
         let reason = match after {
             After::Removed => None,
+            After::Moved => Some(MOVED_REASON),
             After::Lowered => Some(NARROWED_REASON),
             After::Kept => Some("Signed out"),
         };
@@ -1355,6 +1359,18 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
         match way.record.hub(way.command_id("remote-mcp-signed-in", row.id.as_str()), checked).await {
             Ok(_) => wipe_machine(way, &row.id).await,
             Err(err) => eprintln!("pill-hub: profile {}'s sign-in could not be marked: {err}", row.id),
+        }
+        // Moved between the look above and the mark: the move's own sign-out
+        // ([`signed_out_by_move`]) came before the mark, so it is said again.
+        // One that lands after this look comes after the mark, and says so.
+        let wanted = row.id.clone();
+        let now_row = way.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await.ok().flatten();
+        if now_row.is_some_and(|now_row| !still_names(way, &now_row, flow)) {
+            if let_go_kept(&store, &key, &kept, version) {
+                sessions_ended(way, &key);
+                mark_signed_out(way, &row.id, MOVED_REASON).await;
+            }
+            return Err(Rejected::invalid(MOVED_MEANWHILE));
         }
     }
     if let Some(mcp) = way.mcp.get() {
@@ -1400,8 +1416,9 @@ pub(crate) const LOWERED_MEANWHILE: &str = "the profile's level was lowered whil
 /// Changed only as it was read (an [`pill_proto::Expect`] of its revision):
 /// one that changed in between is read, checked and worked out again, at most
 /// [`UPDATE_TRIES`] times, so a change made meanwhile is never written over.
-/// Each time, nothing is changed for a sign-in called off, a profile removed
-/// or one lowered since the sign-in started ([`lowered_meanwhile`]).
+/// Each time, nothing is changed for a sign-in called off, a profile removed,
+/// one whose server address changed ([`still_names`]), or one lowered since
+/// the sign-in started ([`lowered_meanwhile`]).
 async fn brought_to_level(way: &WayIn, id: &str, flow: &Flow, hidden: &[String]) -> Result<Option<IntegrationProfileRow>, Rejected> {
     let mut tries = 0;
     loop {
@@ -1413,6 +1430,14 @@ async fn brought_to_level(way: &WayIn, id: &str, flow: &Flow, hidden: &[String])
         let Some(wanted) = flow.profile_id.clone() else { return Ok(None) };
         let read = way.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let Some(row) = read else { return Err(Rejected::invalid("that profile was removed while it signed in")) };
+        let migrated = way.custom_plugins.for_owner().get(&flow.integration_id).and_then(|entry| migrated_fields(entry, flow, &row));
+        // Its server's address changed while it signed in: nothing kept, and
+        // whatever is kept for the address it names now is left as it is.
+        // Checked on the values the profile keeps once migrated (a select
+        // option no longer offered gives way to what this sign-in was given).
+        if !still_names_with(way, &row, flow, migrated.as_ref().unwrap_or(&row.fields)) {
+            return Err(Rejected::invalid(MOVED_MEANWHILE));
+        }
         if lowered_meanwhile(flow, row.capability_tier) {
             // Lowering it let go what was kept before ([`narrow`]): a sign-in
             // kept now was made since, at the lower level, and stands.
@@ -1423,7 +1448,7 @@ async fn brought_to_level(way: &WayIn, id: &str, flow: &Flow, hidden: &[String])
         if row.capability_tier != flow.tier {
             update.insert("capability_tier".into(), json!(flow.tier.as_str()));
         }
-        match way.custom_plugins.for_owner().get(&flow.integration_id).and_then(|entry| migrated_fields(entry, flow, &row)) {
+        match migrated {
             Some(fields) if fields.is_empty() => {
                 update.insert("clear".into(), json!(["fields"]));
             }
@@ -1524,6 +1549,39 @@ enum After {
     Kept,
     Removed,
     Lowered,
+    Moved,
+}
+
+/// What a sign-in whose profile names another address by the time it is
+/// finished is told.
+const MOVED_MEANWHILE: &str = "the profile's server address changed while it signed in: sign in again";
+
+/// Whether the profile, as `row` has it now, still names the server `flow`
+/// signed in at (its host and port): under the way in it signed in with
+/// where the row names none.
+fn still_names(way: &WayIn, row: &IntegrationProfileRow, flow: &Flow) -> bool {
+    still_names_with(way, row, flow, &row.fields)
+}
+
+/// Whether `row` with `fields` still names the server `flow` signed in at.
+fn still_names_with(way: &WayIn, row: &IntegrationProfileRow, flow: &Flow, fields: &BTreeMap<String, String>) -> bool {
+    let provider = row.provider.as_deref().or(flow.provider.as_deref());
+    server_of_fields(way, &row.integration_id, provider, fields).is_some_and(|url| same_origin(&url, &flow.mcp_url))
+}
+
+/// The hosted server's address a profile's values make now (a bundle's
+/// first, where its sign-in is found), taking only the fields its way in
+/// still declares — matching `start` for profiles kept from an older CLI
+/// manifest; none where they make none.
+fn server_of(way: &WayIn, row: &IntegrationProfileRow, provider: Option<&str>) -> Option<String> {
+    server_of_fields(way, &row.integration_id, provider, &row.fields)
+}
+
+fn server_of_fields(way: &WayIn, integration_id: &str, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Option<String> {
+    let entry = way.custom_plugins.for_owner().get(&integration_id.to_lowercase())?.clone();
+    let provider = provider.map(str::trim).filter(|provider| !provider.is_empty());
+    let fields = entry.manifest.declared_profile_fields(provider, fields);
+    entry.remote_mcp_endpoints(provider, &fields).ok()?.into_iter().next().map(|endpoint| endpoint.url)
 }
 
 impl After {
@@ -1532,18 +1590,21 @@ impl After {
     fn said(self) -> &'static str {
         match self {
             After::Removed => "that profile was removed while it signed in",
+            After::Moved => MOVED_MEANWHILE,
             After::Lowered => LOWERED_MEANWHILE,
             After::Kept => "that sign-in was stopped",
         }
     }
 }
 
-/// How the profile a sign-in at `tier` is for (`row`, as it was read) stands
+/// How the profile a sign-in (`flow`) is for (`row`, as it was read) stands
 /// now. One that does not read is taken as removed: nothing is kept for it.
-async fn after_of(way: &WayIn, row: Option<&IntegrationProfileRow>, tier: CapabilityTier) -> After {
+async fn after_of(way: &WayIn, row: Option<&IntegrationProfileRow>, flow: &Flow) -> After {
     let Some(row) = row else { return After::Kept };
-    match level_of(way, &row.id).await {
-        Ok(Some(level)) if level < tier => After::Lowered,
+    let wanted = row.id.clone();
+    match way.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await {
+        Ok(Some(now_row)) if !still_names(way, &now_row, flow) => After::Moved,
+        Ok(Some(now_row)) if now_row.capability_tier < flow.tier => After::Lowered,
         Ok(Some(_)) => After::Kept,
         Ok(None) | Err(_) => After::Removed,
     }
@@ -1758,6 +1819,36 @@ pub const COMMANDS: [&str; 4] = [REMOTE_MCP_OAUTH_START_COMMAND, REMOTE_MCP_OAUT
 
 /// What a profile is told when its level was lowered under a sign-in.
 pub const NARROWED_REASON: &str = "Level lowered, sign in again";
+
+/// What a profile is told when its values name another server than the one
+/// it is signed in at (another company's subdomain, another region).
+pub const MOVED_REASON: &str = "Server address changed, sign in again";
+
+/// After an `integration.profile_update` that changed a profile's values: a
+/// hosted MCP server's profile whose kept sign-in (or API key) was made for
+/// another address than they make now is said to be signed out at once,
+/// never still signed in until the next check, and the hub's sessions under
+/// that sign-in end. The sign-in itself stays kept: it is never sent to the
+/// new address ([`RemoteMcpTokens::signed_in_for`]), and is used again where
+/// the profile names its own again.
+pub(crate) async fn signed_out_by_move(way: &WayIn, profile: pill_proto::IntegrationProfileId) {
+    let id = profile.clone();
+    let Some(row) = way.record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await.ok().flatten() else { return };
+    let Some(entry) = way.custom_plugins.for_owner().get(&row.integration_id.to_lowercase()).cloned() else { return };
+    if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp || row.auth_state == ProfileAuthState::Expired {
+        return;
+    }
+    let key = crate::remote_mcp::token_key(&row.integration_id, Some(row.id.as_str()));
+    let Some((kept, _)) = RemoteMcpTokenStore::new(way.keys.clone()).load(&key) else { return };
+    if server_of(way, &row, entry.provider_of(Some(&row))).is_some_and(|url| kept.signed_in_for(&url)) {
+        return;
+    }
+    if let Some(mcp) = way.mcp.get() {
+        mcp.forget_remote_sign_in(&key);
+        mcp.refresh_soon();
+    }
+    mark_signed_out(way, &profile, MOVED_REASON).await;
+}
 
 /// The key of the sign-in an `integration.profile_update` that names a level
 /// is held to ([`narrow`]): a hosted MCP server's (`remote_mcp_oauth`), or a
@@ -3276,7 +3367,8 @@ pub(crate) mod tests {
                 hub.record.apply(pill_proto::Envelope::new(id, Actor::Member { member: member.clone() }, serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
             }
             let row = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "intercom").unwrap();
-            let flow = Flow { integration_id: "intercom".into(), profile_id: Some(row.id.as_str().to_owned()), tier, started_tier: Some(started), ..flow(member.as_str(), "state-keep") };
+            let mcp_url = server_of(&hub.way, &row, None).unwrap();
+            let flow = Flow { integration_id: "intercom".into(), profile_id: Some(row.id.as_str().to_owned()), tier, started_tier: Some(started), mcp_url, ..flow(member.as_str(), "state-keep") };
             hub.way.remote_mcp_oauth.add("rmo_keep", flow.clone()).unwrap();
             let key = crate::remote_mcp::token_key("intercom", Some(row.id.as_str()));
             Keeping { hub, flow, key, dir }
@@ -3347,16 +3439,25 @@ pub(crate) mod tests {
         }
     }
 
-    /// A profile renamed and given other values as its sign-in is kept keeps
-    /// both: read again, there is nothing of an earlier manifest's to clear.
+    /// A profile renamed and tidied on the same server as its sign-in is kept
+    /// keeps both: read again, there is nothing of an earlier manifest's to
+    /// clear; one moved to another server keeps its new address and refuses
+    /// the old server's sign-in.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_change_made_as_a_sign_in_is_kept_is_never_written_over() {
         let keeping = Keeping::new("change", CapabilityTier::Standard, CapabilityTier::Standard, &[("region", "eu"), ("org", "northfield")]).await;
-        keeping.meanwhile(json!({ "name": "Operations", "fields": { "region": "us" } }));
+        keeping.meanwhile(json!({ "name": "Operations", "fields": { "region": "eu" } }));
         assert_eq!(keeping.keep().await, Ok(2));
         let row = keeping.row().await;
-        assert_eq!((row.name.as_str(), row.fields, row.auth_state), ("Operations", values(&[("region", "us")]), ProfileAuthState::Ok));
+        assert_eq!((row.name.as_str(), row.fields, row.auth_state), ("Operations", values(&[("region", "eu")]), ProfileAuthState::Ok));
         assert!(keeping.signed_in());
+
+        let moved = Keeping::new("moved", CapabilityTier::Standard, CapabilityTier::Standard, &[("region", "eu"), ("org", "northfield")]).await;
+        moved.meanwhile(json!({ "name": "Operations", "fields": { "region": "us" } }));
+        assert_eq!(moved.keep().await, Err(Rejected::invalid(MOVED_MEANWHILE)));
+        let row = moved.row().await;
+        assert_eq!((row.name.as_str(), row.fields), ("Operations", values(&[("region", "us")])));
+        assert!(!moved.signed_in());
     }
 
     /// Lowered between the finish's read and its write, a profile is never

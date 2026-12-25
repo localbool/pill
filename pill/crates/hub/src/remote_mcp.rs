@@ -1096,11 +1096,34 @@ pub fn probe_request(mcp_url: &str) -> HttpRequest {
     }
 }
 
+/// Whether a sign-in at `mcp_url` may use `url`, where the server is one
+/// company's own subdomain of a vendor's domain
+/// ([`pill_plugin::integration::IntegrationManifest::tenant_sign_in_hosts`]):
+/// the server's own origin, or `https://` at the standard port on a host
+/// `named` in full. Another company's subdomain is never one, though
+/// `permissions.network` covers it with a `*.`.
+fn held_to_tenant(what: &str, url: &str, mcp_url: &str, named: &[String]) -> Result<(), String> {
+    let known = parse_https(url).is_ok_and(|parsed| !parsed.user && parsed.port.is_none_or(|port| port == 443) && named.contains(&parsed.host));
+    if same_origin(url, mcp_url) || known {
+        return Ok(());
+    }
+    Err(format!("the server names its {what} at `{}`, on another host than its own: refused", shown(url)))
+}
+
 /// Finds a hosted MCP server's sign-in ([`self`] steps 1 and 2): its
 /// address a public `https://` one, its challenge read, its protected
 /// resource metadata and then the first of its authorization servers
 /// whose metadata is found and checked.
-pub async fn discover<T: Transport>(transport: &T, mcp_url: &str) -> Result<Discovery, String> {
+///
+/// `tenant` is always said: none for a server whose hosts the manifest pins;
+/// for one company's subdomain
+/// ([`pill_plugin::integration::IntegrationManifest::tenant_sign_in_hosts`]),
+/// every address the sign-in would use is held to the server's own origin or
+/// a host it names ([`held_to_tenant`]): the issuer before anything is asked
+/// of it, then each endpoint its metadata names, so a code, a client secret
+/// or a token is never sent to another company's subdomain. A renewal goes
+/// to the token endpoint kept from here.
+pub async fn discover<T: Transport>(transport: &T, mcp_url: &str, tenant: Option<&[String]>) -> Result<Discovery, String> {
     check_runtime_public_https("remote_mcp_url", mcp_url)?;
     canonical_resource(mcp_url)?;
     let probe = send(transport, probe_request(mcp_url)).await?;
@@ -1112,7 +1135,26 @@ pub async fn discover<T: Transport>(transport: &T, mcp_url: &str) -> Result<Disc
     let resource = protected.resource.clone();
     let mut first_error = None;
     for issuer in &protected.authorization_servers {
-        match discover_authorization_server(transport, issuer).await {
+        if let Some(Err(why)) = tenant.map(|named| held_to_tenant("sign-in server", issuer, mcp_url, named)) {
+            first_error.get_or_insert(why);
+            continue;
+        }
+        let found = discover_authorization_server(transport, issuer).await.and_then(|server| {
+            let Some(named) = tenant else { return Ok(server) };
+            let endpoints = [
+                ("authorization_endpoint", Some(&server.authorization_endpoint)),
+                ("token_endpoint", Some(&server.token_endpoint)),
+                ("registration_endpoint", server.registration_endpoint.as_ref()),
+                ("revocation_endpoint", server.revocation_endpoint.as_ref()),
+            ];
+            for (what, url) in endpoints {
+                if let Some(url) = url {
+                    held_to_tenant(what, url, mcp_url, named)?;
+                }
+            }
+            Ok(server)
+        });
+        match found {
             Ok(server) => return Ok(Discovery { mcp_url: mcp_url.to_owned(), resource, challenge, protected, server }),
             Err(why) => {
                 first_error.get_or_insert(why);
@@ -3399,7 +3441,7 @@ mod tests {
     #[test]
     fn zohos_sign_in_is_found_from_its_challenge() {
         let mock = zoho();
-        let found = block(discover(&mock, ZOHO)).unwrap();
+        let found = block(discover(&mock, ZOHO, None)).unwrap();
         assert_eq!(found.resource, ZOHO);
         assert_eq!(found.server.issuer, "https://books.zohomcp.com");
         assert_eq!(found.server.registration_endpoint.as_deref(), Some("https://mcp.zoho.com/baas/mcp/v1/oauth/abc/zservices/register"));
@@ -3418,7 +3460,7 @@ mod tests {
     #[test]
     fn run_clouds_sign_in_is_found_at_the_well_known_paths() {
         let mock = run_cloud();
-        let found = block(discover(&mock, "https://mcp.run.cloud/mcp")).unwrap();
+        let found = block(discover(&mock, "https://mcp.run.cloud/mcp", None)).unwrap();
         assert_eq!(found.protected.metadata_url, "https://mcp.run.cloud/.well-known/oauth-protected-resource/mcp");
         assert_eq!(found.server.issuer, "https://api.run.cloud/api/auth");
         let read_only = vec!["simulators.read".to_owned(), "apps.read".into(), "builds.read".into(), "offline_access".into()];
@@ -3435,17 +3477,17 @@ mod tests {
             .on("POST", ZOHO, 401, &[("WWW-Authenticate", "Bearer")], "")
             .json("https://books.zohomcp.com/.well-known/oauth-protected-resource/mcp/message", json!({ "resource": "https://crm.zohomcp.com/mcp/message", "authorization_servers": ["https://books.zohomcp.com"] }))
             .json("https://books.zohomcp.com/.well-known/oauth-protected-resource", json!({ "resource": ZOHO, "authorization_servers": ["https://books.zohomcp.com"] }));
-        let why = block(discover(&wrong_resource, ZOHO)).unwrap_err();
+        let why = block(discover(&wrong_resource, ZOHO, None)).unwrap_err();
         assert!(why.contains("refused"), "{why}");
         // The challenge points at another origin.
         let elsewhere = Mock::default().on("POST", ZOHO, 401, &[("WWW-Authenticate", r#"Bearer resource_metadata="https://evil.example.com/meta""#)], "");
-        assert!(block(discover(&elsewhere, ZOHO)).unwrap_err().contains("another origin"));
+        assert!(block(discover(&elsewhere, ZOHO, None)).unwrap_err().contains("another origin"));
         // A redirect is never followed.
         let redirected = Mock::default()
             .on("POST", ZOHO, 401, &[("WWW-Authenticate", "Bearer")], "")
             .on("GET", "https://books.zohomcp.com/.well-known/oauth-protected-resource/mcp/message", 302, &[("location", "https://evil.example.com/")], "")
             .on("GET", "https://books.zohomcp.com/.well-known/oauth-protected-resource", 301, &[("location", "https://evil.example.com/")], "");
-        let why = block(discover(&redirected, ZOHO)).unwrap_err();
+        let why = block(discover(&redirected, ZOHO, None)).unwrap_err();
         assert!(why.contains("redirect"), "{why}");
         assert!(!redirected.urls().iter().any(|url| url.contains("evil")));
         // The issuer differs.
@@ -3453,10 +3495,10 @@ mod tests {
             "https://books.zohomcp.com/.well-known/oauth-authorization-server",
             json!({ "issuer": "https://crm.zohomcp.com", "authorization_endpoint": "https://mcp.zoho.com/a", "token_endpoint": "https://mcp.zoho.com/t", "code_challenge_methods_supported": ["S256"] }),
         );
-        assert!(block(discover(&wrong_issuer, ZOHO)).unwrap_err().contains("issuer"));
+        assert!(block(discover(&wrong_issuer, ZOHO, None)).unwrap_err().contains("issuer"));
         // A private server address is refused before anything is sent.
         let quiet = Mock::default();
-        assert!(block(discover(&quiet, "https://192.168.1.10/mcp")).is_err());
+        assert!(block(discover(&quiet, "https://192.168.1.10/mcp", None)).is_err());
         assert!(quiet.urls().is_empty());
     }
 
@@ -3516,7 +3558,7 @@ mod tests {
     #[test]
     fn dynamic_registration_registers_a_public_loopback_client() {
         let mock = zoho().on("POST", "https://mcp.zoho.com/baas/mcp/v1/oauth/abc/zservices/register", 201, &[], r#"{"client_id":"dyn-123","token_endpoint_auth_method":"none"}"#);
-        let server = block(discover(&mock, ZOHO)).unwrap().server;
+        let server = block(discover(&mock, ZOHO, None)).unwrap().server;
         let scopes = vec!["ZohoMCP.tool.execute".to_owned()];
         let registered = block(register_client(&mock, &server, "http://127.0.0.1:51122/", &scopes)).unwrap();
         assert_eq!(registered, RegisteredClient { client_id: "dyn-123".into(), client_secret: None, method: TokenEndpointAuthMethod::None });
@@ -3584,7 +3626,7 @@ mod tests {
                 }),
             )
             .on("POST", "https://mcp.api.gusto.com/oauth/register", 201, &[], r#"{"client_id":"dyn-g","client_secret":"g-s3cr3t","token_endpoint_auth_method":"client_secret_post"}"#);
-        let found = block(discover(&mock, GUSTO)).unwrap();
+        let found = block(discover(&mock, GUSTO, None)).unwrap();
         assert!(!mock.urls().iter().any(|url| url.contains("evil")));
         assert!(matches!(plan_client(&client(), &found.server).unwrap(), ClientPlan::Dcr { .. }));
         let registered = block(register_client(&mock, &found.server, "http://127.0.0.1:51122/", &["companies:read".to_owned()])).unwrap();
@@ -4492,7 +4534,7 @@ mod tests {
     #[test]
     fn a_registered_client_id_is_used_as_given_or_not_at_all() {
         let endpoint = "https://mcp.zoho.com/baas/mcp/v1/oauth/abc/zservices/register";
-        let server = block(discover(&zoho(), ZOHO)).unwrap().server;
+        let server = block(discover(&zoho(), ZOHO, None)).unwrap().server;
         for padded in [r#"{"client_id":" dyn-1"}"#, r#"{"client_id":"dyn-1 "}"#, r#"{"client_id":"dyn-1\n"}"#, r#"{"client_id":""}"#] {
             let mock = zoho().on("POST", endpoint, 201, &[], padded);
             assert!(block(register_client(&mock, &server, "http://127.0.0.1:1/", &[])).unwrap_err().contains("client id"), "{padded}");
@@ -4516,7 +4558,7 @@ mod tests {
                 "https://api.run.cloud/.well-known/oauth-authorization-server/api/auth",
                 json!({ "issuer": "https://api.run.cloud/api/auth", "authorization_endpoint": "https://api.run.cloud/a", "token_endpoint": "https://api.run.cloud/t", "code_challenge_methods_supported": ["S256"] }),
             );
-        let found = block(discover(&mock, "https://mcp.run.cloud/mcp")).unwrap();
+        let found = block(discover(&mock, "https://mcp.run.cloud/mcp", None)).unwrap();
         assert_eq!(found.challenge, None);
         assert!(!mock.urls().iter().any(|url| url.contains("evil")));
     }
@@ -4986,7 +5028,7 @@ mod tests {
     /// stops the sign-in; each one's own `resource` is kept.
     #[test]
     fn a_bundles_servers_must_sign_in_where_its_first_does() {
-        let first = block(discover(&run_cloud(), "https://mcp.run.cloud/mcp")).unwrap();
+        let first = block(discover(&run_cloud(), "https://mcp.run.cloud/mcp", None)).unwrap();
         let same = Mock::default().json("https://drive.run.cloud/.well-known/oauth-protected-resource/mcp", json!({ "resource": "https://drive.run.cloud/mcp", "authorization_servers": ["https://API.run.cloud/api/auth"] }));
         assert_eq!(block(discover_bundle(&same, &first, &["https://drive.run.cloud/mcp".to_owned()])).unwrap(), vec!["https://drive.run.cloud/mcp".to_owned()]);
         // The issuer is matched as RFC 8414 compares it: its path exactly.
@@ -5500,7 +5542,7 @@ mod tests {
     #[test]
     fn slacks_sign_in_is_found_from_its_root_document() {
         let mock = slack();
-        let found = block(discover(&mock, SLACK)).unwrap();
+        let found = block(discover(&mock, SLACK, None)).unwrap();
         assert_eq!(found.mcp_url, SLACK);
         assert_eq!(found.resource, "https://mcp.slack.com/", "the RFC 8707 resource is what the server declared, not its MCP address");
         assert_eq!(found.protected.resource, found.resource);
@@ -5518,7 +5560,7 @@ mod tests {
         let inserted = slack()
             .on("POST", SLACK, 401, &[("www-authenticate", "Bearer")], "")
             .json("https://mcp.slack.com/.well-known/oauth-protected-resource/mcp", json!({ "resource": "https://mcp.slack.com", "authorization_servers": ["https://mcp.slack.com"] }));
-        let found_inserted = block(discover(&inserted, SLACK)).unwrap();
+        let found_inserted = block(discover(&inserted, SLACK, None)).unwrap();
         assert_eq!(found_inserted.resource, "https://mcp.slack.com/");
         assert_eq!(found_inserted.protected.metadata_url, "https://mcp.slack.com/.well-known/oauth-protected-resource/mcp");
         // A sub-path resource found there is refused, and stops the sign-in
@@ -5526,13 +5568,13 @@ mod tests {
         let sub_path = slack()
             .on("POST", SLACK, 401, &[("www-authenticate", "Bearer")], "")
             .json("https://mcp.slack.com/.well-known/oauth-protected-resource/mcp", json!({ "resource": "https://mcp.slack.com/other", "authorization_servers": ["https://mcp.slack.com"] }));
-        assert!(block(discover(&sub_path, SLACK)).unwrap_err().contains("refused"));
+        assert!(block(discover(&sub_path, SLACK, None)).unwrap_err().contains("refused"));
         // With no challenge, the root document is found after the 404.
         let unnamed = slack().on("POST", SLACK, 401, &[("www-authenticate", "Bearer")], "");
-        assert_eq!(block(discover(&unnamed, SLACK)).unwrap().resource, "https://mcp.slack.com/");
+        assert_eq!(block(discover(&unnamed, SLACK, None)).unwrap().resource, "https://mcp.slack.com/");
         // A root document on another origin is never followed.
         let elsewhere = Mock::default().on("POST", SLACK, 401, &[("www-authenticate", r#"Bearer resource_metadata="https://slack.com/.well-known/oauth-protected-resource""#)], "");
-        assert!(block(discover(&elsewhere, SLACK)).unwrap_err().contains("another origin"));
+        assert!(block(discover(&elsewhere, SLACK, None)).unwrap_err().contains("another origin"));
     }
 
     const BREX: &str = "https://api.brex.com/mcp";
@@ -5579,7 +5621,7 @@ mod tests {
     #[test]
     fn brexs_sign_in_is_found_from_its_path_inserted_document() {
         let mock = brex();
-        let found = block(discover(&mock, BREX)).unwrap();
+        let found = block(discover(&mock, BREX, None)).unwrap();
         assert_eq!(found.mcp_url, BREX);
         assert_eq!(found.resource, "https://api.brex.com/", "the RFC 8707 resource is what the server declared, its origin");
         assert_eq!(found.protected.resource, found.resource);
@@ -5605,7 +5647,7 @@ mod tests {
                 .on("POST", BREX, 401, &[("www-authenticate", format!(r#"Bearer resource_metadata="{metadata}""#).as_str())], "")
                 .json(metadata, json!({ "resource": "https://api.brex.com", "authorization_servers": ["https://api.brex.com"], "bearer_methods_supported": ["header"] }))
         };
-        assert!(block(discover(&named(BREX_META), BREX)).is_ok(), "the control: the exact path-inserted document is found whole");
+        assert!(block(discover(&named(BREX_META), BREX, None)).is_ok(), "the control: the exact path-inserted document is found whole");
         for metadata in [
             "https://api.brex.com/.well-known/oauth-protected-resource/other",
             "https://api.brex.com/.well-known/oauth-protected-resource/mcp/",
@@ -5614,20 +5656,20 @@ mod tests {
             "https://api.brex.com/mcp/.well-known/oauth-protected-resource",
             "https://api.brex.com/meta",
         ] {
-            let why = block(discover(&named(metadata), BREX)).unwrap_err();
+            let why = block(discover(&named(metadata), BREX, None)).unwrap_err();
             assert!(why.contains("refused"), "{metadata}: {why}");
         }
         for metadata in ["https://accounts-api.brex.com/.well-known/oauth-protected-resource/mcp", "https://api.brex.com:8443/.well-known/oauth-protected-resource/mcp"] {
-            assert!(block(discover(&named(metadata), BREX)).unwrap_err().contains("another origin"), "{metadata}");
+            assert!(block(discover(&named(metadata), BREX, None)).unwrap_err().contains("another origin"), "{metadata}");
         }
         for resource in ["https://api.brex.com/other", "https://api.brex.com/mcp/", "https://accounts-api.brex.com", "https://api.brex.com:8443", "http://api.brex.com"] {
             let declared = brex().json(BREX_META, json!({ "resource": resource, "authorization_servers": ["https://api.brex.com"], "bearer_methods_supported": ["header"] }));
-            assert!(block(discover(&declared, BREX)).is_err(), "{resource}");
+            assert!(block(discover(&declared, BREX, None)).is_err(), "{resource}");
         }
         // With no challenge naming it, the path-inserted document is still
         // the first one looked for, and taken.
         let unnamed = brex().on("POST", BREX, 401, &[("www-authenticate", "Bearer")], "");
-        let found = block(discover(&unnamed, BREX)).unwrap();
+        let found = block(discover(&unnamed, BREX, None)).unwrap();
         assert_eq!((found.resource.as_str(), found.protected.metadata_url.as_str()), ("https://api.brex.com/", BREX_META));
     }
 
@@ -5637,7 +5679,7 @@ mod tests {
     #[test]
     fn a_members_own_slack_app_signs_in_with_client_secret_post_and_pkce() {
         let mock = slack();
-        let found = block(discover(&mock, SLACK)).unwrap();
+        let found = block(discover(&mock, SLACK, None)).unwrap();
         let plan = plan_client(&slack_client(), &found.server).unwrap();
         assert_eq!(plan, ClientPlan::Byo { client_id: "1234567890.0987654321".into(), client_secret: Some("slack-s3cr3t".into()), method: TokenEndpointAuthMethod::ClientSecretPost });
         // Slack takes the secret in the form alone: basic is refused.

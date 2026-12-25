@@ -2812,6 +2812,69 @@ fn is_dns_token(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) && !text.contains("..") && !text.starts_with('.') && !text.ends_with('.')
 }
 
+/// Whether `text` is one DNS label as a pinned-subdomain address
+/// ([`pinned_subdomain`]) takes it (RFC 1123, held tighter): 1 to 63
+/// lowercase ASCII letters, digits and `-`, no `-` at either end, and never
+/// `--` third and fourth (`xn--`: a name in another script written in
+/// ASCII, RFC 5891 4.2.3.1). Upper case is refused, never folded, so one
+/// company has one spelling, one address and one sign-in.
+pub fn is_dns_label(text: &str) -> bool {
+    (1..=63).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !text.starts_with('-') && !text.ends_with('-') && text.get(2..4) != Some("--")
+}
+
+/// What a pinned-subdomain field's `pattern` must refuse: each would end
+/// the label, start another part of the address or not be a label at all.
+/// The hub holds the value to [`is_dns_label`] whatever the pattern says.
+const NOT_ONE_LABEL: &[&str] = &["a.b", "acme.", ".acme", "acme@evil", "acme:8443", "acme/x", "acme\\x", "acme?x", "acme#x", "acme%2ex", "-acme", "acme-", "ACME", "acme_x", "ac me", " acme", "acme ", "acme\n", "acm\u{e9}", "{acme}"];
+
+/// A `runtime.remote_mcp_url` whose host is one name a member types under a
+/// domain the manifest pins (`https://{subdomain}.example.com/mcp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinnedSubdomain<'a> {
+    /// The field the name is typed in.
+    pub input: &'a str,
+    /// The pinned domain, at least two labels: `example.com`.
+    pub parent: &'a str,
+    /// What follows the host, as written: empty, or from its `/`.
+    pub path: &'a str,
+}
+
+/// `url` read as a [`PinnedSubdomain`] address: `https://`, one whole
+/// `{input}` as the host's first label, `.`, a fixed lowercase domain of at
+/// least two labels, then nothing or a fixed path. No other placeholder,
+/// user, port, query or fragment.
+pub fn pinned_subdomain(url: &str) -> Option<PinnedSubdomain<'_>> {
+    let (input, rest) = url.strip_prefix("https://{")?.split_once("}.")?;
+    let (parent, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let labels: Vec<&str> = parent.split('.').collect();
+    let fixed = labels.len() >= 2 && labels.iter().all(|label| is_dns_label(label)) && labels.last().is_some_and(|top| top.bytes().any(|b| b.is_ascii_lowercase()));
+    let plain = !path.contains(['{', '}', '?', '#', '@', '\\']);
+    (snake().is_match(input) && fixed && plain).then_some(PinnedSubdomain { input, parent, path })
+}
+
+impl PinnedSubdomain<'_> {
+    /// The address with `label` in its place, held to be what it looks like:
+    /// `label` one DNS label ([`is_dns_label`]), the address a public
+    /// `https://` one with a plain path ([`check_custom_remote_mcp_url`]),
+    /// and, read back by the HTTP stack's own parser, `https` to exactly
+    /// `<label>.<parent>` with no user, port or query. `said` names the
+    /// value in a refusal, which never repeats it.
+    fn fill(&self, said: &str, label: &str) -> Result<String, String> {
+        if !is_dns_label(label) {
+            return Err(format!("{said} is one name before .{}: 1 to 63 lowercase letters, digits and `-`, no `-` at either end", self.parent));
+        }
+        let host = format!("{label}.{}", self.parent);
+        let url = format!("https://{host}{}", self.path);
+        check_custom_remote_mcp_url(said, &url)?;
+        let read = url.parse::<hyper::Uri>().map_err(|_| format!("{said} does not make an address"))?;
+        // The whole authority: a user or a port would be in it.
+        if read.scheme_str() != Some("https") || read.authority().map(|authority| authority.as_str()) != Some(host.as_str()) || read.host() != Some(host.as_str()) || read.query().is_some() {
+            return Err(format!("{said} does not make an address under {}", self.parent));
+        }
+        Ok(url)
+    }
+}
+
 /// Whether `value` names one input of a way whole (`{client_id}`), and
 /// which.
 pub fn whole_placeholder(value: &str) -> Option<String> {
@@ -6245,7 +6308,8 @@ impl IntegrationManifest {
     /// is never read again for placeholders), from the option the profile
     /// chose (its default where it chose none). Every value is a plain
     /// DNS-safe piece, and the whole address is checked again as the hub
-    /// calls it ([`check_runtime_public_https`]).
+    /// calls it ([`check_runtime_public_https`]). A `text` field is only
+    /// ever the one name before a pinned domain ([`PinnedSubdomain`]).
     ///
     /// For a bundle (`runtime.remote_mcp_servers`): its first server's, the
     /// one its sign-in is found at.
@@ -6289,6 +6353,9 @@ impl IntegrationManifest {
         // The member's own server is said by the field they typed it in
         // (`MCP server URL`), never by the manifest's key: its refusal is
         // shown to them as it is.
+        if !custom && self.names_typed_text(url) {
+            return self.fill_pinned_subdomain(field, url, &way, &values);
+        }
         let server_label = custom.then(|| way.fields.iter().find(|input| matches!(input.field_type, FieldType::Url | FieldType::Host) && placeholders(url).iter().any(|(name, part)| *name == input.name && part.is_none())).map(|input| input.label.trim().to_owned())).flatten().filter(|label| !label.is_empty());
         let said = server_label.as_deref().unwrap_or(field);
         let mut filled = String::with_capacity(url.len());
@@ -6359,6 +6426,41 @@ impl IntegrationManifest {
             check_runtime_public_https(field, &filled)?;
         }
         Ok(filled)
+    }
+
+    /// Whether `url` names a `text` field of any way in whole (`{subdomain}`):
+    /// such an address is a [`PinnedSubdomain`] one or refused.
+    fn names_typed_text(&self, url: &str) -> bool {
+        let found = placeholders(url);
+        self.auth.ways().iter().any(|way| way.fields.iter().any(|field| field.field_type == FieldType::Text && found.iter().any(|(input, part)| part.is_none() && *input == field.name)))
+    }
+
+    /// Whether `permissions.network` names every host under `parent`, by
+    /// that very wildcard (`*.example.com`), never by a wider one.
+    fn names_wildcard(&self, parent: &str) -> bool {
+        self.permissions.network.iter().any(|host| host.strip_prefix("*.") == Some(parent))
+    }
+
+    /// A pinned-subdomain address for one profile: everything the manifest's
+    /// check holds ([`Self::check_pinned_subdomain_template`]) that decides
+    /// where a call goes is held again here, whatever let the value in (a
+    /// field, a default, a preset, an option's `set`).
+    fn fill_pinned_subdomain(&self, field: &str, url: &str, way: &AuthWay<'_>, values: &BTreeMap<String, String>) -> Result<String, String> {
+        let pinned = pinned_subdomain(url).filter(|pinned| self.names_wildcard(pinned.parent)).ok_or_else(|| format!("{field} is not one typed name before a domain permissions.network names"))?;
+        let input = way.fields.iter().find(|input| input.name == pinned.input && input.field_type == FieldType::Text).ok_or_else(|| format!("{field} names {}, which is not a text field of this way in", pinned.input))?;
+        let label = values.get(pinned.input).filter(|value| !value.is_empty()).ok_or_else(|| format!("{field} names {}, and this profile gives it no value", pinned.input))?;
+        let said = Some(input.label.trim()).filter(|label| !label.is_empty()).unwrap_or(pinned.input);
+        pinned.fill(said, label)
+    }
+
+    /// The hosts a hosted server's sign-in may name beside the server's own,
+    /// where its address is a [`PinnedSubdomain`] one: those
+    /// `permissions.network` writes out whole, never one only a `*.` covers
+    /// (another company's address under the same domain). None for any other
+    /// address, whose hosts the manifest pins.
+    pub fn tenant_sign_in_hosts(&self) -> Option<Vec<String>> {
+        let url = self.runtime.remote_mcp_url.as_deref().filter(|url| !self.custom_host() && self.names_typed_text(url));
+        url.map(|_| self.permissions.network.iter().filter(|host| !host.starts_with("*.")).map(|host| host.to_ascii_lowercase()).collect())
     }
 
     /// Whether the hosted server is the member's own
@@ -6480,7 +6582,9 @@ impl IntegrationManifest {
 
     /// One hosted server's address (`field`): a public `https://` one, or
     /// one whose placeholders name `select` fields alone
-    /// ([`Self::check_remote_mcp_url_template`]).
+    /// ([`Self::check_remote_mcp_url_template`]), or one `text` field as
+    /// the one name before a pinned domain
+    /// ([`Self::check_pinned_subdomain_template`]; never a bundle's).
     ///
     /// A bundle's (`bundle`) is sent the one sign-in too, so every host it
     /// can be, each of a template's filled in, is one `permissions.network`
@@ -6488,6 +6592,8 @@ impl IntegrationManifest {
     fn check_remote_mcp_address(&self, field: &str, url: &str, bundle: bool, wrong: &mut Vec<String>) {
         if url.contains(['{', '}']) && self.custom_host() && !bundle {
             self.check_custom_remote_mcp_url_template(field, url, wrong);
+        } else if !bundle && self.names_typed_text(url) {
+            self.check_pinned_subdomain_template(field, url, wrong);
         } else if url.contains(['{', '}']) {
             self.check_remote_mcp_url_template(field, url, bundle, wrong);
         } else if let Err(why) = check_public_https(field, url) {
@@ -6623,6 +6729,52 @@ impl IntegrationManifest {
                     wrong.push(format!("{why} (as {url:?} reads with its placeholders filled in)"));
                     break;
                 }
+            }
+        }
+    }
+
+    /// A `runtime.remote_mcp_url` that names a `text` field: a vendor that
+    /// gives each company its own subdomain
+    /// (`https://{subdomain}.example.com/mcp`, [`pinned_subdomain`]). For
+    /// every way in, the field is required and has a `pattern` that takes
+    /// one DNS label alone ([`NOT_ONE_LABEL`]), and `permissions.network`
+    /// names `*.` and that very domain, so the owner reads there that a
+    /// profile picks the subdomain.
+    fn check_pinned_subdomain_template(&self, field: &str, url: &str, wrong: &mut Vec<String>) {
+        let Some(pinned) = pinned_subdomain(url) else {
+            return wrong.push(format!("{field} {url:?} names a text field, which is not a select: a typed value goes in once, as the one name right after https:// and before a fixed domain of two or more names (https://{{subdomain}}.example.com/mcp), with a fixed path and no other placeholder"));
+        };
+        let input = pinned.input;
+        if !self.names_wildcard(pinned.parent) {
+            wrong.push(format!("{field} is on any name under {}, and permissions.network does not name *.{}", pinned.parent, pinned.parent));
+        }
+        if let Err(why) = pinned.fill(field, "example") {
+            wrong.push(why);
+        }
+        for way in self.auth.ways() {
+            let at = way.at();
+            let Some(named) = way.fields.iter().find(|field| field.name == input) else {
+                wrong.push(format!("{field} names {input}, which {at} does not ask for as a field"));
+                continue;
+            };
+            if named.field_type != FieldType::Text {
+                wrong.push(format!("{field} names {input}, which is not a text field of {at}: every way in types the same name"));
+                continue;
+            }
+            if !named.required {
+                wrong.push(format!("{field} names {input}, an optional field of {at}: the server's address is required"));
+            }
+            if named.default.as_deref().is_some_and(|default| !is_dns_label(default)) {
+                wrong.push(format!("{field} names {input}, whose default in {at} is not one DNS label"));
+            }
+            if named.pattern.is_none() {
+                wrong.push(format!("{field} names {input}, and {at} gives it no pattern: it takes one DNS label alone (^[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?$)"));
+                continue;
+            }
+            let long = "a".repeat(64);
+            let taken = NOT_ONE_LABEL.iter().copied().chain([long.as_str()]).find(|value| check_field_value(named, value).is_ok());
+            if let Some(taken) = taken {
+                wrong.push(format!("{field} names {input}, whose pattern in {at} takes {taken:?}: it takes one DNS label alone (^[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?$)"));
             }
         }
     }

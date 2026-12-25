@@ -1,0 +1,134 @@
+{
+  "spec": 1,
+  "id": "dev.pill.bamboohr",
+  "name": "BambooHR",
+  "aliases": ["Bamboo", "HRIS", "people directory", "time off"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Employees, time off, goals and applicants",
+  "about": "Looks up people, time off, goals, reports and applicants in BambooHR, within your own BambooHR permissions.",
+  "tags": ["hris", "employees", "employee-directory", "time-off", "pto", "employee-goals", "hiring", "recruiting", "hr-reports", "bamboohr"],
+  "setup_url": "https://documentation.bamboohr.com/docs/mcp-server",
+  "setup_note": "Create an OAuth app in BambooHR's Developer Portal, paste its client ID and secret, then sign in to BambooHR.",
+  "setup_steps": [
+    { "text": "Ask a BambooHR admin to turn on AI Connectors under Settings → Apps and pick who may connect (admins only at first)." },
+    {
+      "text": "In BambooHR's Developer Portal, create an app that allows the mcp scope plus the data agents should reach, with this redirect URI:",
+      "copy": "{redirect_uri}",
+      "url": "https://developers.bamboohr.com/home/applications"
+    },
+    { "text": "Enter your company subdomain and the app's Client ID and Client secret below." },
+    { "text": "Click Continue to BambooHR and sign in; if the page you land on shows an error, paste its address anyway." }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "BambooHR runs this server itself, at your company's own address. It's in beta."
+    },
+    {
+      "title": "Your own permissions",
+      "text": "BambooHR answers only what your account may see, and leaves the rest out without saying so. A short list can mean no access."
+    },
+    {
+      "title": "What each level reaches",
+      "text": "Read-only asks BambooHR for read access alone. Standard can also change employee records, time off, goals and application comments."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "people_hiring",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-BambooHR-MCP",
+  "install": {
+    "strategy": "remote_mcp",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://{subdomain}.bamboohr.com/api/mcp",
+    "os_support": ["macos", "linux", "windows"],
+    "execution_locality": "hub_direct",
+    "capability_tiers": ["read_only", "standard"]
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "oauth_token_set",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "remote_mcp_oauth",
+    "fields": [
+      {
+        "name": "subdomain",
+        "label": "Company subdomain",
+        "placeholder": "acme",
+        "hint": "The name before .bamboohr.com in your BambooHR web address.",
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$",
+        "code": true
+      },
+      {
+        "name": "client_id",
+        "label": "Client ID",
+        "code": true,
+        "create_url": "https://developers.bamboohr.com/home/applications",
+        "create_label": "Create an OAuth app in BambooHR",
+        "create_note": "Create an app in the BambooHR Developer Portal. Add http://localhost:51134/callback as its redirect URI, and allow the mcp scope plus the data agents should reach. An admin may also need to turn on AI Connectors in Settings, Apps."
+      }
+    ],
+    "secrets": [
+      {
+        "name": "client_secret",
+        "env": "BAMBOOHR_CLIENT_SECRET",
+        "label": "Client secret",
+        "create_url": "https://developers.bamboohr.com/home/applications",
+        "create_label": "Copy the app's client secret",
+        "create_note": "Shown on your app's details page in the BambooHR Developer Portal."
+      }
+    ],
+    "remote_mcp_oauth": {
+      "registration": "byo_client",
+      "client_id": "{client_id}",
+      "client_secret": "{client_secret}",
+      "redirect_uri": "http://localhost:51134/callback",
+      "token_endpoint_auth_method": "client_secret_post",
+      "scopes": {
+        "read_only": [
+          "mcp", "offline_access", "company:info", "employee", "employee_directory", "employee:job", "employee:name", "employee:contact",
+          "employee:custom_fields", "employee:management", "employee:file", "company_file", "field", "report", "insights", "time_off",
+          "time_off:policies", "time_off:requests", "holidays", "goal", "hiring:job_openings", "hiring:applications", "global_employment"
+        ],
+        "standard": [
+          "mcp", "offline_access", "company:info", "employee", "employee_directory", "employee:job", "employee:name", "employee:contact",
+          "employee:custom_fields", "employee:management", "employee:file", "company_file", "field", "report", "insights", "time_off",
+          "time_off:policies", "time_off:requests", "holidays", "goal", "hiring:job_openings", "hiring:applications", "global_employment",
+          "employee.write", "time_off.write", "time_off:requests.write", "goal.write", "hiring:applications.write"
+        ]
+      },
+      "read_only_enforcement": "oauth_scopes"
+    }
+  },
+  "agent_hints": {
+    "summary_line": "BambooHR (hosted): employees and directory, time off, goals, reports, datasets, job openings and applications.",
+    "recommend_when": "Use for HR records in BambooHR: employees and the directory, who is out, time off balances and requests, goals, saved reports, job openings and applications. Not for HiBob, Personio, payroll providers (Deel, Remote.com) or recruiting-only tools.",
+    "capability_tags": ["employee-records", "employee-directory", "time-off", "employee-goals", "hr-reports", "applicants"],
+    "quick_examples": [
+      "list_whos_out: who is away next week, and which holidays fall in it",
+      "get_employees_directory: find a coworker's team and contact details",
+      "list_time_off_types, then get_time_off_balance: how much vacation is left",
+      "get_job_summaries, then get_applications: applicants for each open job"
+    ],
+    "safety_notes": [
+      "Closed-source hosted server: whatever an agent sends or reads through it goes through BambooHR's servers.",
+      "Confirm with the member before any change: updating an employee, submitting, approving, denying or cancelling time off, changing goals, or commenting on an application. Show the person, the fields and the new values first.",
+      "delete_goal and delete_goal_comment are permanent: never call either without the member's explicit approval in this conversation.",
+      "Employee, time off, goal and applicant records hold sensitive personal data. Read only what the task needs, quote no more of it than the answer needs, and never copy it into the wiki, the board, Memory, a rule or another integration without the member's explicit approval in this conversation.",
+      "BambooHR leaves out what the member may not see without saying so: say an empty or short answer may mean no access, never that nothing exists.",
+      "Each profile reaches one company. Say which one before changing anything."
+    ]
+  },
+  "permissions": {
+    "network": ["*.bamboohr.com"]
+  }
+}

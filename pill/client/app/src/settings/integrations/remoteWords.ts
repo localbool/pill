@@ -10,6 +10,8 @@ export interface StartFor {
   who: string;
   /** The way asks for a client ID (`remote_mcp_oauth.client_id`): only then is "enter its client ID here" said. */
   ownClient: boolean;
+  /** What the sheet calls the company's subdomain it asks for ("company subdomain"), where the server's address has one. */
+  subdomain?: string;
 }
 
 /** Where the member may bring an OAuth app of their own, the next step; else nothing to add. */
@@ -17,6 +19,8 @@ const ownApp = (f: StartFor) => (f.ownClient ? ` Make an OAuth app in ${f.who}'s
 
 /** The vendor's side of a refusal, by what the hub's sentence carries, in the order they are checked. */
 const CAUSES: ReadonlyArray<readonly [RegExp, (f: StartFor) => string]> = [
+  // A company's own address (`{subdomain}.bamboohr.com`) that names another host for its sign-in: never followed.
+  [/on another host than its own/i, (f) => `${f.who} pointed the sign-in at a different address, so Pill stopped.${f.subdomain ? ` Check the ${f.subdomain}, then try again.` : ""}`],
   // The vendor's servers are down or overloaded (Run Cloud's "temporarily offline", 503 with Retry-After): for now.
   [/answered 5\d\d\b|temporarily offline|service unavailable/i, (f) => `${f.who}'s server is not answering right now. Try again later.`],
   // The vendor's server is named at an address inside a private network: Pill only calls a public one.
@@ -35,6 +39,9 @@ const CAUSES: ReadonlyArray<readonly [RegExp, (f: StartFor) => string]> = [
     (f) => (f.ownClient ? `${f.who} needs an OAuth app of your own.${ownApp(f)}` : `${f.who} doesn't let Pill register for sign-in.`),
   ],
   [/no protected resource metadata was found|names no authorization server|no authorization server metadata was found/i, (f) => `${f.who}'s server did not say how to sign in. Check the server address, then try again.`],
+  // A name no company has: the vendor sends it on to its own site. The server's own address alone, asked first, says so
+  // (a redirect further on is in "no protected resource metadata was found", above); any other server's is left as it was.
+  [/answered with a redirect/i, (f) => (f.subdomain ? `${f.who} has no company at that address. Check the ${f.subdomain}.` : "")],
   [/does not offer PKCE|does not offer the authorization code flow/i, (f) => `${f.who}'s sign-in does not support the secure flow Pill uses.`],
   [/sign-ins are waiting already/i, () => "Too many sign-ins are waiting. Finish or stop one, then try again."],
 ];
@@ -47,6 +54,9 @@ const CAUSES: ReadonlyArray<readonly [RegExp, (f: StartFor) => string]> = [
  */
 export function remoteStartWords(reason: unknown, f: StartFor, fallback: string): string {
   const raw = typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "";
-  for (const [re, said] of CAUSES) if (re.test(raw)) return said(f);
+  for (const [re, said] of CAUSES) {
+    const words = re.test(raw) ? said(f) : "";
+    if (words) return words;
+  }
   return plainWords(raw, fallback) || fallback;
 }

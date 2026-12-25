@@ -748,7 +748,7 @@ async fn redirects_are_never_followed() {
             refused(remote_mcp::refresh_tokens(&*transport, &client, first.refresh_token.as_deref().unwrap(), &plan.url, &[]).await.map(|_| ()), "refresh_tokens");
             refused(remote_mcp::exchange_code(&*transport, &client, "code-1", "verifier-0123456789", "http://127.0.0.1:7777/callback", &plan.url).await.map(|_| ()), "exchange_code");
         } else {
-            refused(remote_mcp::discover(&*transport, &plan.url).await.map(|_| ()), "discover");
+            refused(remote_mcp::discover(&*transport, &plan.url, None).await.map(|_| ()), "discover");
             let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
             refused(remote_mcp::mcp_post(&*transport, &plan.url, Some(McpAuth::bearer(&first.access_token)), None, None, &message, 1 << 20).await.map(|_| ()), "mcp_post");
         }

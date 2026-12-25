@@ -93,8 +93,52 @@ test("hostOf: a template naming an input a member types has no host; a select's 
   assert.equal(C.hostOf("https://{region}x}/mcp", [{ fields: [{ name: "region", type: "select" }] }]), "", "a stray brace");
   assert.equal(C.hostOf("https://api.browser-use.com/v3/mcp"), "api.browser-use.com");
   assert.equal(C.hostOf("https://acme.splunkcloud.com:8089/services/mcp"), "acme.splunkcloud.com:8089");
+  // One typed name before a fixed domain is kept, for `serverHost`: a text field alone, before two names or more.
+  const typed = (type) => [{ fields: [{ name: "subdomain", ...(type ? { type } : {}) }] }];
+  assert.equal(C.hostOf("https://{subdomain}.bamboohr.com/api/mcp", typed()), "{subdomain}.bamboohr.com");
+  assert.equal(C.hostOf("https://{subdomain}.bamboohr.com/api/mcp", typed("host")), "");
+  assert.equal(C.hostOf("https://{subdomain}.com/mcp", typed()), "");
+  assert.equal(C.hostOf("https://{subdomain}/mcp", typed()), "");
+  assert.equal(C.hostOf("https://api.{subdomain}.com/mcp", typed()), "");
   assert.equal(C.hostOf(undefined), "");
   assert.equal(C.hostOf("not an address"), "");
+});
+
+test("a company's own subdomain is drawn once the hub would take what is typed, tidied, and not until then", () => {
+  const bamboo = byId("bamboohr");
+  assert.equal(bamboo.runs.customHost, false);
+  assert.equal(C.licenseSays(bamboo), "Run on a hosted server");
+  const at = (subdomain) => C.serverHost(bamboo.runs.host, bamboo.setup, subdomain === undefined ? {} : { subdomain });
+  assert.equal(at(), "");
+  for (const typed of ["acme", " Acme ", "acme.bamboohr.com", "https://acme.bamboohr.com/home"]) assert.equal(at(typed), "acme.bamboohr.com", typed);
+  for (const bad of ["", "a.b", "evil.com/", "acme@evil", "acme:1", "-acme", "acme-", "xn--acme-9qa", "a".repeat(64)]) assert.equal(at(bad), "", bad);
+  // Until then the sheet and the page say it in words, never as code; once connected, the profile's own host is drawn.
+  assert.match(source(`${DIR}/SetupKinds.tsx`), /<Show when=\{host\(\)\} fallback=\{subdomain\(\) \? " at your company's own address" : ""\}>/);
+  assert.deepEqual(C.serverRow(bamboo), { says: "Hosted", address: false });
+  assert.deepEqual(C.serverRow(bamboo, [{ fields: { subdomain: "acme" } }]), { says: "acme.bamboohr.com", address: true });
+  assert.deepEqual(C.serverRow(bamboo, [{ fields: { subdomain: "acme" } }, { fields: { subdomain: "beta" } }]), { says: "2 servers", address: false });
+  assert.equal(C.pinnedSubdomain(byId("splunk").runs.host, byId("splunk").setup), undefined);
+  assert.equal(C.pinnedSubdomain("mcp.notion.com", {}), undefined);
+});
+
+test("a pasted company address is tidied to its subdomain, and anything else is refused before it is sent", () => {
+  const bamboo = byId("bamboohr");
+  const { input, domain } = C.pinnedSubdomain(bamboo.runs.host, bamboo.setup);
+  assert.deepEqual([input, domain], ["subdomain", ".bamboohr.com"]);
+  const field = bamboo.setup.fields.find((f) => f.name === input);
+  const tidy = (v) => F.tidyValue(field, v, domain);
+  const miss = (v) => F.fieldMiss(field, tidy(v));
+  for (const typed of ["acme", "Acme", "  acme\n", "acme.bamboohr.com", "ACME.BambooHR.com", "https://acme.bamboohr.com", "http://acme.bamboohr.com/", "https://acme.bamboohr.com/home?tab=1#top"]) {
+    assert.equal(tidy(typed), "acme", typed);
+    assert.equal(miss(typed), "", typed);
+  }
+  // Never made into a name it is not: another host, a user, a port, a deeper name.
+  const refused = "That does not look like a company subdomain.";
+  for (const bad of ["https://evil.com/acme", "acme.bamboohr.com.evil.com", "me@acme.bamboohr.com", "acme.bamboohr.com:8443", "a.acme.bamboohr.com", "evilbamboohr.com", "bamboohr.com", "ac me", "-acme", "ftp://acme.bamboohr.com"]) assert.equal(miss(bad), refused, bad);
+  assert.equal(miss(".bamboohr.com"), "Type the company subdomain.");
+  // Any other field is tidied as it was: the domain is given for that one input alone.
+  assert.equal(F.tidyValue({ name: "client_id", label: "Client ID" }, " AbC "), "AbC");
+  assert.match(source(`${DIR}/SetupFields.tsx`), /pinned\?\.input === d\.name \? pinned\.domain : undefined/);
 });
 
 test("the page draws 'Your server' for a server at the member's own address", () => {

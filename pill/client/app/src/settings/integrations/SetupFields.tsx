@@ -19,7 +19,7 @@ import type { JSX } from "@solidjs/web";
 import { Field, Fold, Facts, Seg, Select, Spin } from "../../kit";
 import { Ic } from "../../ui";
 import { LRow, LRows } from "../DetailParts";
-import { fillUrl, linkLabel } from "./catalog";
+import { fillUrl, linkLabel, pinnedSubdomain, tidySubdomain } from "./catalog";
 import { SealedSecretField } from "./secretField";
 import type { SealedSecretFieldHandle } from "./secretField";
 import type { Level, RawInput, RawOption, RawWay } from "./types";
@@ -27,7 +27,7 @@ import type { Level, RawInput, RawOption, RawWay } from "./types";
 // ------------------------------------------------------------------ words
 
 // A label inside a sentence: "Server address" is "the server address". A name of its own keeps its capital.
-const COMMON = new Set("Server Site Subdomain Username Email Organization Project Region Password Port Space Client Service Sync Access Personal Application App Session Secret Auth Account Restricted Encryption Your Phone Calendar Contacts Apple".split(" "));
+const COMMON = new Set("Company Server Site Subdomain Username Email Organization Project Region Password Port Space Client Service Sync Access Personal Application App Session Secret Auth Account Restricted Encryption Your Phone Calendar Contacts Apple".split(" "));
 /** A label as it is said inside a sentence: "Server address" → "server address"; "AccessKey ID" stays. */
 export const noun = (label: string): string => (COMMON.has(label.split(/[\s-]/)[0] ?? "") ? label.charAt(0).toLowerCase() + label.slice(1) : label);
 /** "a" or "an", by how the word is written. */
@@ -179,8 +179,12 @@ export const soleOption = (d: RawInput): RawOption | undefined => (d.type === "s
 /** The line under a choice: what the chosen option says of itself, else what the field says. */
 export const choiceHint = (d: RawInput, value: string | undefined): string => d.options?.find((o) => o.value === value)?.hint || d.hint || "";
 
-/** An address finished for the member: `https://` where none was typed, no slash at its end; a server's name loses its scheme and path. */
-export function tidyValue(d: RawInput, raw: string): string {
+/**
+ * An address finished for the member: `https://` where none was typed, no slash at its end; a server's name loses its
+ * scheme and path; a company's subdomain (`domain`: what follows it, `.bamboohr.com`) is taken out of a whole address.
+ */
+export function tidyValue(d: RawInput, raw: string, domain?: string): string {
+  if (domain) return tidySubdomain(raw, domain);
   let v = raw.trim();
   if (d.type === "url" && v && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) v = `https://${v}`;
   // As the hub reads an address (`HTTPS://` is `https://`): the field's pattern then sees what the hub checks.
@@ -252,6 +256,8 @@ export interface InputsProps {
   name: string;
   /** Whose sign-in it is: the provider's name where there are several, else the integration's. */
   who: string;
+  /** A hosted server's host as the manifest gives it (`{subdomain}.bamboohr.com`): a company's subdomain is tidied by it. */
+  server?: string;
   values: () => Readonly<Record<string, string>>;
   setValue: (name: string, value: string) => void;
   level: () => Level | undefined;
@@ -330,7 +336,8 @@ export function Inputs(props: InputsProps): JSX.Element {
     let input: HTMLInputElement | HTMLTextAreaElement | undefined;
     order.push({ d, miss: () => fieldMiss(d, finish()), say: (t) => setErr(d.name, t), focus: () => input?.focus({ preventScroll: true }), el: () => input });
     const finish = () => {
-      const v = tidyValue(d, props.values()[d.name] ?? "");
+      const pinned = pinnedSubdomain(props.server, props.way);
+      const v = tidyValue(d, props.values()[d.name] ?? "", pinned?.input === d.name ? pinned.domain : undefined);
       if (v !== (props.values()[d.name] ?? "")) props.setValue(d.name, v);
       return v;
     };

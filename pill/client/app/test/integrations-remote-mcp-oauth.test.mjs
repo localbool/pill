@@ -245,7 +245,7 @@ test("the callback page wakes the sheet: a message of this origin alone, or the 
 
 test("the hosted sheet says where the server runs, never that the integration's namesake runs it", () => {
   const whose = KINDS.slice(KINDS.indexOf('data-k="whose"'), KINDS.indexOf("{f.el()}", KINDS.indexOf('data-k="whose"'))).replace(/\{\/\*.*?\*\/\}/gs, "");
-  assert.match(whose, /This server runs outside Pill\n\s+<Show when=\{host\(\)\}>/, "at its address, where it has one");
+  assert.match(whose, /This server runs outside Pill\n\s+<Show when=\{host\(\)\} fallback=\{subdomain\(\) \? " at your company's own address" : ""\}>/, "at its address, where it has one; at the company's own until that is typed");
   assert.doesNotMatch(whose, /\bwho\b|x\.vendor|runs this server/, "Adobe runs Frame.io's, Atlassian Trello's");
 });
 
@@ -370,6 +370,14 @@ test("why a hosted sign-in could not start is said plainly: the vendor down, not
   const who = "Run Cloud";
   const fallback = `${who}'s sign-in could not start.`;
   const said = (reason, ownClient = false) => words.remoteStartWords(reason, { who, ownClient }, fallback);
+  // One company's own subdomain (BambooHR): a name no company has is sent on to the vendor's site, and an address on
+  // another host is never followed. Each says what to check; no address or hub wording is shown.
+  const bamboo = (reason, subdomain = "company subdomain") => words.remoteStartWords(reason, { who: "BambooHR", ownClient: true, subdomain }, "BambooHR's sign-in could not start.");
+  assert.equal(bamboo("https://nope.bamboohr.com/api/mcp answered with a redirect (302): pill never follows one"), "BambooHR has no company at that address. Check the company subdomain.");
+  assert.equal(bamboo("the server names its token_endpoint at `https://evil.bamboohr.com/token.php`, on another host than its own: refused"), "BambooHR pointed the sign-in at a different address, so Pill stopped. Check the company subdomain, then try again.");
+  // A redirect past the server's own address is not a wrong name; any other server's redirect is said as before.
+  assert.equal(bamboo("no protected resource metadata was found for https://acme.bamboohr.com/api/mcp: https://acme.bamboohr.com/.well-known/oauth-protected-resource answered with a redirect (302): pill never follows one"), "BambooHR's server did not say how to sign in. Check the server address, then try again.");
+  assert.doesNotMatch(said("https://mcp.run.cloud/mcp answered with a redirect (302): pill never follows one"), /no company|subdomain/);
   const reach = "Your hub could not reach Run Cloud's server. Check the hub's internet connection and the server address, then try again.";
   // Run Cloud on https://hub.tail (#26275): every address answered 503, "temporarily offline".
   const offline = "no protected resource metadata was found for https://mcp.run.cloud/mcp: https://mcp.run.cloud/.well-known/oauth-protected-resource/mcp answered 503; https://mcp.run.cloud/.well-known/oauth-protected-resource answered 503";
@@ -994,6 +1002,18 @@ test("a client the vendor hands out has steps and no redirect address: there is 
   assert.deepEqual((await drawn("shiphero")).copies, [], "ShipHero: the same, with nothing to type");
 });
 
+test("BambooHR's guide names the scopes, opens the portal from the step that needs it, and shows the address once", async () => {
+  const { out, copies, notes, entry, inputs } = await drawn("bamboohr");
+  const [admin, app, fill, go] = entry.setupSteps;
+  const uri = "http://localhost:51134/callback";
+  assert.deepEqual(out, [`S:${admin}`, `S:${app}`, `C:${uri}`, "L:https://developers.bamboohr.com/home/applications", `S:${fill}`, `S:${go}`, "FIELDS"]);
+  assert.match(app, /allows the mcp scope plus the data agents should reach/, "the field's own note, which says it too, is not drawn under a guide");
+  assert.deepEqual(notes, []);
+  assert.deepEqual(copies, [["Copy redirect URI", uri]]);
+  assert.ok([...inputs.fields, ...inputs.secrets].every((d) => !d.create_url), "the portal is linked from its step alone");
+  assert.match(go, /^Click Continue to BambooHR/);
+});
+
 test("a server the hub registers itself with draws neither steps nor an address", async () => {
   assert.deepEqual((await drawn("better-stack")).out, []);
 });
@@ -1009,7 +1029,7 @@ test("Email's own clients have no steps: the address stays under the fields, who
 test("showsInlineSetupGuide says exactly where the steps are drawn, for every built-in's OAuth ways", async () => {
   const K = await loadTsx("settings/integrations/SetupKinds", { "./catalog": C, "./SetupFields": { asksAnything: (w) => !!(w?.fields?.length || w?.secrets?.length) } });
   const shown = CATALOG.flatMap((e) => (e.setup.providers ?? [e.setup]).filter((w) => K.showsInlineSetupGuide(e, w)).map((w) => (w.id ? `${e.id}:${w.id}` : e.id)));
-  assert.deepEqual(shown.sort(), ["asana", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq"]);
+  assert.deepEqual(shown.sort(), ["asana", "bamboohr", "box", "front", "google-analytics", "google-search-console", "google-workspace", "hubspot", "pagerduty", "personio", "shiphero", "slack", "whoop", "xero", "zendesk", "zoho-cliq"]);
   for (const [folder, provider] of [["xero"], ["personio"], ["whoop"], ["zoho-cliq"], ["shiphero"], ["better-stack"], ["emails", "outlook_oauth"]]) {
     const { out, guided } = await drawn(folder, { provider });
     assert.equal(guided, out.some((l) => l.startsWith("S:")), folder);

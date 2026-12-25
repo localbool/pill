@@ -1870,7 +1870,7 @@
         },
         "remote_mcp_url": {
           "$ref": "#/$defs/template_url",
-          "description": "The hosted MCP server's address. It may name a `select` of the way in, whole (`{region}`) or by a `vars` part (`https://books.zohomcp.{region.tld}/mcp/message`), and never any other input unless `auth.remote_mcp_api_key.allow_custom_host` opts in to one required `url` or `host` field right after `https://`: every option's value is a plain DNS name piece (letters, digits, `.`, `_`, `-`, no `..`, no `.` at either end), so every host it can reach is the manifest's own. Each address it can read as is a public `https://` one, checked again when the hub calls it."
+          "description": "The hosted MCP server's address. It may name a `select` of the way in, whole (`{region}`) or by a `vars` part (`https://books.zohomcp.{region.tld}/mcp/message`), or, for a vendor that gives each company its own subdomain, one required `text` field as the one name right after `https://` and before a fixed domain of two or more names (`https://{subdomain}.example.com/mcp`): then it is the only placeholder, the path is fixed, the field's `pattern` takes one DNS label alone, `permissions.network` names `*.example.com`, and the hub fills in one lowercase DNS label (1 to 63 letters, digits and `-`) or nothing. Never any other input unless `auth.remote_mcp_api_key.allow_custom_host` opts in to one required `url` or `host` field right after `https://`. For a `select`, every option's value is a plain DNS name piece (letters, digits, `.`, `_`, `-`, no `..`, no `.` at either end), so every host it can reach is the manifest's own. Each address it can read as is a public `https://` one, checked again when the hub calls it."
         },
         "remote_mcp_servers": {
           "type": "array",
@@ -1899,7 +1899,7 @@
               },
               "url": {
                 "$ref": "#/$defs/template_url",
-                "description": "Its address, held as `remote_mcp_url` is."
+                "description": "Its address, held as `remote_mcp_url` is, and never one that names a `text` field."
               }
             }
           }

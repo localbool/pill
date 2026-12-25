@@ -1564,6 +1564,11 @@ fn recruiting_and_hr_built_ins_are_offered_for_their_own_tasks_only() {
         ("who has not submitted their timesheet hours in Gusto this week", "gusto"),
         ("who reports to the head of design in Rippling", "rippling"),
         ("draft a new hire in Rippling", "rippling"),
+        ("look up an employee in BambooHR", "bamboohr"),
+        ("who is out next week according to BambooHR", "bamboohr"),
+        ("approve the pending time off request in Bamboo", "bamboohr"),
+        ("check my time off balance in HiBob", "hibob"),
+        ("how much time off is left in Personio", "personio"),
     ] {
         let ranked = ids(&catalog, task);
         assert_eq!(ranked.first().map(String::as_str), Some(first), "{task:?}: {ranked:?}");
@@ -1584,6 +1589,11 @@ fn recruiting_and_hr_built_ins_are_offered_for_their_own_tasks_only() {
         ("what are the benefits of a B-tree index", "gusto"),
         ("list the devices on my home network", "rippling"),
         ("fix it so the build passes", "rippling"),
+        ("read the scorecards for this candidate in Greenhouse", "bamboohr"),
+        ("list the files in this directory", "bamboohr"),
+        ("write a report on last week's crashes", "bamboohr"),
+        ("split this work into goals and start on the first", "bamboohr"),
+        ("the test run timed out, take the time to find why", "bamboohr"),
     ] {
         let ranked = ids(&catalog, task);
         assert!(!ranked.iter().any(|id| id == never), "{task:?} offers {never}: {ranked:?}");

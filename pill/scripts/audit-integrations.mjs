@@ -2326,6 +2326,7 @@ function remoteKeyProblems(manifest, audit) {
 
 // A hosted MCP server's address (`runtime.remote_mcp_url`): its placeholders
 // name `select` fields alone, so every host it reaches is the manifest's own,
+// or one `text` field is a company's subdomain (`pinnedSubdomainProblems`),
 // unless `auth.remote_mcp_api_key.allow_custom_host` opts in to the member's
 // own server. Then: one server (never a bundle), every way in api_key_guided
 // with the flag, and exactly one required `url` or `host` field placed right
@@ -2333,6 +2334,39 @@ function remoteKeyProblems(manifest, audit) {
 // the rest of the address is fixed text no query, fragment, user, dot or
 // empty segment or encoded traversal can bend. The hub holds the same.
 const PLACEHOLDER = /\{([a-z][a-z0-9_]*)(?:\.([a-z][a-z0-9_]*))?\}/g;
+
+// One required text field as the one name right after `https://` and before a
+// fixed domain of two or more names (`https://{subdomain}.example.com/mcp`):
+// no other placeholder, a fixed path, a `pattern` that takes one DNS label
+// alone, and `*.` with that very domain in permissions.network. The hub holds
+// the same (`check_pinned_subdomain_template`), and the typed value again.
+const DNS_LABEL = /^(?!..--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const NOT_ONE_LABEL = ['a.b', 'acme.', '.acme', 'acme@evil', 'acme:8443', 'acme/x', 'acme\\x', 'acme?x', 'acme#x', 'acme%2ex', '-acme', 'acme-', 'ACME', 'acme_x', 'ac me', ' acme', 'acme ', 'acme\n', 'acm\u00e9', '{acme}', 'a'.repeat(64)];
+function pinnedSubdomainProblems(manifest, ways, url) {
+  const [, input, parent, path] = /^https:\/\/\{([a-z][a-z0-9_]*)\}\.([^/]+)(\/.*)?$/s.exec(url) ?? [];
+  const labels = (parent ?? '').split('.');
+  if (!input || labels.length < 2 || !labels.every((l) => DNS_LABEL.test(l)) || !/[a-z]/.test(labels.at(-1))) return ['runtime.remote_mcp_url names a text field: a typed value is only ever the one name right after https:// and before a fixed domain of two or more names (https://{subdomain}.example.com/mcp)'];
+  const out = [];
+  const segments = (path ?? '/').slice(1).split('/');
+  // As `check_custom_remote_mcp_url` holds a path: its own characters alone, no dot piece (with or without `;` parameters),
+  // no empty one but the last, and no escape that hides a `.`, `/`, `\`, `%` or a control character, or escapes nothing.
+  const hidden = [...(path ?? '').matchAll(/%(..)?/gs)].some(([, hex]) => !/^[0-9a-f]{2}$/i.test(hex ?? '') || /^(2e|2f|5c|25|7f|[01].)$/i.test(hex));
+  if (/[^A-Za-z0-9/\-._~%!$&'()*+,;=:]/.test(path ?? '') || hidden || segments.some((seg, i) => ['.', '..'].includes(seg.split(';')[0]) || (seg === '' && i < segments.length - 1))) out.push(`runtime.remote_mcp_url has more than a fixed path after {${input}}.${parent}`);
+  if (!(manifest.permissions?.network ?? []).includes(`*.${parent}`)) out.push(`permissions.network does not name *.${parent}, the hosts runtime.remote_mcp_url reaches`);
+  for (const way of ways) {
+    const at = way.id ? `auth.providers[${way.id}]` : 'auth';
+    const field = (way.fields ?? []).find((f) => f.name === input);
+    if (!field || (field.type ?? 'text') !== 'text') { out.push(`runtime.remote_mcp_url names ${input}, which is not a text field of ${at}`); continue; }
+    if (field.required === false) out.push(`runtime.remote_mcp_url names ${input}, an optional field: the server's address is required`);
+    if (field.default !== undefined && !DNS_LABEL.test(field.default)) out.push(`${at}.fields[${input}].default is not one DNS label`);
+    let pattern;
+    try { pattern = new RegExp(`^(?:${field.pattern ?? '[^]*'})$`); } catch { out.push(`${at}.fields[${input}].pattern does not compile`); continue; }
+    const taken = NOT_ONE_LABEL.find((v) => pattern.test(v));
+    if (taken !== undefined) out.push(`${at}.fields[${input}].pattern takes ${JSON.stringify(taken)}: it takes one DNS label alone`);
+  }
+  return out;
+}
+
 function customHostProblems(manifest, ways) {
   const out = [];
   const url = manifest.runtime?.remote_mcp_url;
@@ -2343,8 +2377,10 @@ function customHostProblems(manifest, ways) {
     if (flag !== undefined && way.flow !== 'api_key_guided') out.push(`auth.remote_mcp_api_key.allow_custom_host is only for flow api_key_guided (not ${way.flow})`);
   }
   if (!flagged.length) {
-    // The default: placeholders name selects alone.
-    if (typeof url === 'string') {
+    // The default: placeholders name selects alone, or one text field a company's subdomain.
+    if (typeof url === 'string' && ways.some((way) => (way.fields ?? []).some((f) => (f.type ?? 'text') === 'text' && url.includes(`{${f.name}}`)))) {
+      out.push(...pinnedSubdomainProblems(manifest, ways, url));
+    } else if (typeof url === 'string') {
       for (const way of ways) {
         for (const [, input] of url.matchAll(PLACEHOLDER)) {
           const field = (way.fields ?? []).find((f) => f.name === input);
@@ -3615,6 +3651,41 @@ async function selfTest() {
   ok(keyErrors(() => {}, buAudit.replaceAll('list_browser_profiles', 'profiles')).length > 0, 'an audit that leaves out an allowed tool is refused');
   ok(keyErrors(() => {}, buAudit.replaceAll('Authorization: Bearer', 'a header')).length > 0, 'an audit that leaves out how the key is sent is refused');
   ok(remoteKeyProblems({ runtime: { mode: 'remote_mcp' }, auth: { flow: 'remote_mcp_oauth' } }, '').length === 0, 'OAuth is not a key');
+  // BambooHR and the pinned-subdomain contract.
+  const bamboo = JSON.parse(readFileSync(join(ROOT, 'bamboohr', 'pill-plugin.json'), 'utf8'));
+  const subErrors = (mutate) => {
+    const m = structuredClone(bamboo);
+    mutate(m);
+    return remoteKeyProblems(m, '');
+  };
+  ok(subErrors(() => {}).length === 0, `BambooHR's shipped manifest passes the pinned-subdomain checks (${subErrors(() => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['a one-name domain', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.com/mcp'; m.permissions.network = ['*.com']; }],
+    ['the whole host', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}/mcp'; }],
+    ['the path', (m) => { m.runtime.remote_mcp_url = 'https://api.bamboohr.com/{subdomain}'; }],
+    ['the query', (m) => { m.runtime.remote_mcp_url = 'https://api.bamboohr.com/mcp?c={subdomain}'; }],
+    ['a later label', (m) => { m.runtime.remote_mcp_url = 'https://api.{subdomain}.bamboohr.com/mcp'; }],
+    ['part of a label', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}-api.bamboohr.com/mcp'; }],
+    ['the domain', (m) => { m.runtime.remote_mcp_url = 'https://api.{subdomain}.com/mcp'; }],
+    ['the user', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}@api.bamboohr.com/mcp'; }],
+    ['twice', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com/{subdomain}'; }],
+    ['before a port', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com:8443/mcp'; }],
+    ['before a query', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com/mcp?x=1'; }],
+    ['before a traversal', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com/../mcp'; }],
+    ['before a traversal with parameters', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com/..;x/mcp'; }],
+    ['before an escaped dot', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com/%2E%2e/mcp'; }],
+    ['before an escaped control character', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com/mcp%00'; }],
+    ['before a control character', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com/mcp\u0001'; }],
+    ['before an escape of nothing', (m) => { m.runtime.remote_mcp_url = 'https://{subdomain}.bamboohr.com/mcp%zz'; }],
+    ['with no wildcard host', (m) => { m.permissions.network = ['api.bamboohr.com']; }],
+    ['with another wildcard host', (m) => { m.permissions.network = ['*.example.com', '*.com']; }],
+    ['with no pattern', (m) => { delete m.auth.fields[0].pattern; }],
+    ['with a pattern that takes a dot', (m) => { m.auth.fields[0].pattern = '^[a-z0-9.-]+$'; }],
+    ['with a pattern that takes upper case', (m) => { m.auth.fields[0].pattern = '^[A-Za-z0-9]{1,63}$'; }],
+    ['with a pattern of any length', (m) => { m.auth.fields[0].pattern = '^[a-z0-9]+$'; }],
+    ['optional', (m) => { m.auth.fields[0].required = false; }],
+    ['with a default that is no label', (m) => { m.auth.fields[0].default = 'a.b'; }],
+  ]) ok(subErrors(mutate).length > 0, `a typed subdomain is refused: ${what}`);
   // Splunk and the custom-host contract (allow_custom_host).
   const splunk = JSON.parse(readFileSync(join(ROOT, 'splunk', 'pill-plugin.json'), 'utf8'));
   const splunkAudit = readFileSync(join(ROOT, 'splunk', 'AUDIT.md'), 'utf8');

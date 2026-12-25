@@ -517,7 +517,9 @@ keeps the defaults.
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
   field of the way in, whole or by a `vars` part, for a vendor that runs
-  one server per region (`https://books.zohomcp.{region.tld}/mcp/message`).
+  one server per region (`https://books.zohomcp.{region.tld}/mcp/message`),
+  or one `text` field as a company's subdomain
+  (`https://{subdomain}.example.com/mcp`).
   Where its ways in send a key with `auth.remote_mcp_api_key.allow_custom_host:
   true`, its one `remote_mcp_url` may instead name the member's own server:
   a required `url` field, or a `host` field (with its `port`), right after
@@ -1791,7 +1793,20 @@ its tools are held to these rules, whatever the server says:
   `..`, no `.` at either end), so every host it reaches is the manifest's
   own and is listed in `permissions.network`. It is filled in one pass and
   checked again whole when the hub calls it.
-  The one exception is the member's own server
+  A vendor that gives each company its own subdomain may instead name one
+  `text` field, once, as the one name right after `https://` and before a
+  fixed domain of two or more names
+  (`https://{subdomain}.example.com/mcp`), and no other placeholder; never
+  in a `remote_mcp_servers` bundle. The path is fixed, with no query or
+  fragment. The field is required, its `pattern` takes one DNS label alone
+  (BambooHR's manifest has one to copy), and `permissions.network` names
+  `*.example.com`, that very domain. Whatever the pattern says, the
+  hub takes only a lowercase DNS label (1 to 63 letters, digits and `-`,
+  never `xn--`; upper case is refused, not folded) and reads the finished
+  address back: `https` to exactly that name under that domain, with no
+  user or port. The domain is one the vendor runs: a shared suffix
+  (`co.uk`, `github.io`) would let a typed name reach a stranger.
+  The last case is the member's own server
   (`auth.remote_mcp_api_key.allow_custom_host: true`): only for one server
   in `remote_mcp_url`, never a `remote_mcp_servers` bundle, and only where
   every way in is `api_key_guided` and says `allow_custom_host`. Right
@@ -1812,11 +1827,23 @@ its tools are held to these rules, whatever the server says:
   authorization server's RFC 8414 metadata must name the issuer asked for
   exactly, offer PKCE `S256`, and keep every endpoint on a public
   `https://` host with no fragment. Any mismatch stops the sign-in.
+  Where the address is one company's subdomain, the authorization server
+  and each endpoint must be on that same address, or on a host
+  `permissions.network` writes out whole: another company's subdomain is
+  refused, though the `*.` covers it.
 - **Where it connects.** Each host is resolved once, every address it
   gives must be public (never private, loopback, link-local, tailnet or
   cloud metadata), and the connection is made to those addresses alone,
   so a name that answers differently later (DNS rebinding) never reaches
   inside. HTTPS only.
+- **Whose sign-in.** A sign-in is kept for the host and port it was made
+  at. A profile whose region or subdomain changes is signed out at once,
+  until its owner signs in again: its tokens are never sent, or renewed,
+  for the new address, and a sign-in under way for the old one is refused.
+  A kept client secret goes only to the issuer it was kept for: where the
+  new address signs in at another issuer (BambooHR's, one per subdomain)
+  it is asked for again; where both share one, it is used again for the
+  same client.
 - **Tokens.** Every authorization, code exchange and refresh names the
   server as its RFC 8707 `resource`. A JWT access token that names an
   audience must name this server, or one of `token_audiences` on the

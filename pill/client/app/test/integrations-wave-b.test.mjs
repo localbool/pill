@@ -98,8 +98,8 @@ test("a hosted server is said by where it runs, never by who runs it: not its na
     // A server the member runs (`allow_custom_host`, Splunk's) is theirs, never the vendor's.
     const on = C.runsOn(e, { id: "k", integration_id: e.id }, [], []);
     if (e.runs.customHost) assert.equal(on, "Your server");
-    // Google Workspace's nine servers: no one address, and none made up.
-    else if (!e.runs.host) assert.equal(on, "Hosted server", e.id);
+    // Google Workspace's nine servers, or a company's own subdomain before one is typed: no one address yet.
+    else if (!e.runs.host || C.pinnedSubdomain(e.runs.host, e.setup)) assert.equal(on, "Hosted server", e.id);
     else assert.match(on, /^[a-z0-9-]+(\.[a-z0-9-]+)+$/, `${e.id}: its address, filled in`);
     assert.equal(C.licenseSays(e), e.runs.customHost ? "Run on your own server" : "Run on a hosted server");
   }

@@ -141,15 +141,39 @@ function byOf(m: RawManifest): string {
   return [m.display_name, m.name].find((n) => n?.trim().toLowerCase() === owner.toLowerCase())?.trim() ?? owner;
 }
 
+/** One typed name before a fixed domain of two or more names: a vendor's subdomain per company. */
+const PINNED_SUBDOMAIN = /^\{([a-z][a-z0-9_]*)\}((?:\.[a-z0-9-]+){2,})$/;
+
+/** The input a member's subdomain is typed in and the domain after it (`.bamboohr.com`), where a hosted server's host is one. */
+export function pinnedSubdomain(host: string | undefined, way: { fields?: ReadonlyArray<{ name: string; type?: string }> }): { input: string; domain: string } | undefined {
+  const [, input = "", domain = ""] = PINNED_SUBDOMAIN.exec(host ?? "") ?? [];
+  return domain && way.fields?.some((f) => f.name === input && (f.type ?? "text") === "text") ? { input, domain } : undefined;
+}
+
+/**
+ * A company's subdomain out of what was typed or pasted for it: `Acme`, `acme.bamboohr.com` and
+ * `https://acme.bamboohr.com/home` are all `acme`. Anything else is left for the field's pattern, and the hub, to refuse.
+ */
+export function tidySubdomain(raw: string, domain: string): string {
+  const v = raw
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/[/?#].*$/s, "")
+    .toLowerCase();
+  return v.endsWith(domain) ? v.slice(0, -domain.length) : v;
+}
+
 /**
  * A hosted server's host. A template's host whose every placeholder is a select of a way in (`ways`) is kept as written
- * (`{region.mcp}`, filled from the chosen option by `serverHost`); any other (`https://{endpoint}`: an input a member
- * types) has no host until a profile gives one, so it is "" (never a brace, never a percent-encoded one).
+ * (`{region.mcp}`, filled from the chosen option by `serverHost`), and so is one typed name before a fixed domain
+ * (`{subdomain}.bamboohr.com`); any other (`https://{endpoint}`: an input a member types) has no host until a profile
+ * gives one, so it is "" (never a brace, never a percent-encoded one).
  */
 export function hostOf(url: string | undefined, ways: readonly (RawWay | undefined)[] = []): string {
   if (!url) return "";
   const host = /^https:\/\/([^/?#]*)/i.exec(url)?.[1] ?? "";
   if (/[{}]/.test(host)) {
+    if (ways.some((w) => w && pinnedSubdomain(host, w))) return host;
     const selects = new Set(ways.flatMap((w) => w?.fields ?? []).filter((f) => f.type === "select").map((f) => f.name));
     const names = [...host.matchAll(/\{([a-z][a-z0-9_]*)(?:\.[a-z][a-z0-9_]*)?\}/g)].map((m) => m[1] ?? "");
     const rest = host.replace(/\{[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?\}/g, "");
@@ -1181,11 +1205,17 @@ export function setupHref(url: unknown): string {
 
 /**
  * A vendor's hosted server as the way's choices fill it in (`{environment.host}`: `mcp.paypal.com`, or the sandbox's
- * `mcp.sandbox.paypal.com`), each select at its default where nothing is chosen yet; "" where it cannot be filled.
+ * `mcp.sandbox.paypal.com`), each select at its default where nothing is chosen yet; "" where it cannot be filled,
+ * and for a company's own subdomain (`{subdomain}.bamboohr.com`) until what is typed is one the hub would take.
  */
 export function serverHost(template: string | undefined, way: Parameters<typeof selectVars>[0], values: Readonly<Record<string, string>> = {}): string {
   const h = template ?? "";
   if (!h.includes("{")) return h;
+  const pinned = pinnedSubdomain(h, way);
+  if (pinned) {
+    const label = tidySubdomain(values[pinned.input] ?? "", pinned.domain);
+    return /^(?!..--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) ? `${label}${pinned.domain}` : "";
+  }
   const url = fillUrl(`https://${h}/`, values, selectVars(way, values));
   return url ? new URL(url).host : "";
 }

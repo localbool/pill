@@ -31,6 +31,11 @@
 //!   itself (`extra_params`); a Read-only grant past what was asked, or
 //!   that Dropbox says nothing of, refused; and, signed in, only the tools
 //!   Dropbox marks read-only called, before and after a renewal.
+//! - A sign-in at one company's subdomain (BambooHR) stays on it: metadata
+//!   naming another company's stops it, and after the subdomain is changed
+//!   neither its tokens nor its client secret reach the new address, the
+//!   profile reads signed out at once, and a sign-in under way for the old
+//!   address is refused.
 
 use crate::common;
 
@@ -1301,5 +1306,259 @@ async fn a_profile_lowered_while_it_signs_in_is_never_raised_back() {
         before.member.done("integration.profile_update", json!({ "profile": id, "capability_tier": to }));
         let row = before.finished(&id, returned).await;
         assert_eq!(row.capability_tier.as_str(), to, "{slug}: lowered to the sign-in's own level");
+    }
+}
+
+/// Every company's own subdomain of one vendor (`https://<name>.bamboohr.com`),
+/// each its own MCP server and authorization server; what its metadata says
+/// may be bent, to name another company's address.
+#[derive(Default)]
+struct Tenants {
+    seen: Mutex<Vec<HttpRequest>>,
+    /// A key of a document and the address it names instead: `issuer` is the
+    /// protected resource's sign-in server.
+    bent: Mutex<Option<(&'static str, String)>>,
+}
+
+impl Tenants {
+    /// What was sent to `host`, each request whole.
+    fn sent_to(&self, host: &str) -> Vec<String> {
+        let at = format!("https://{host}/");
+        self.seen.lock().unwrap().iter().filter(|r| r.url.starts_with(&at)).map(|r| format!("{} {} {:?} {}", r.method, r.url, r.headers, String::from_utf8_lossy(&r.body))).collect()
+    }
+
+    fn answer(&self, request: &HttpRequest) -> HttpResponse {
+        let rest = request.url.strip_prefix("https://").unwrap_or_default();
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let origin = format!("https://{host}");
+        let bent = self.bent.lock().unwrap().clone();
+        let named = |key: &str, own: String| bent.as_ref().filter(|(bent, _)| *bent == key).map_or(own, |(_, other)| other.clone());
+        match (request.method, path) {
+            ("POST", "/api/mcp") if request.header("authorization").is_none() => HttpResponse {
+                status: 401,
+                headers: vec![("www-authenticate".into(), format!("Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource/api/mcp\""))],
+                body: Vec::new(),
+            },
+            ("POST", "/api/mcp") => {
+                let said: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                match said["method"].as_str() {
+                    Some("initialize") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "hr" } } }), &[("mcp-session-id", "srv-1")]),
+                    Some("tools/list") => Vendor::json(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "tools": [{ "name": "get_employee" }] } }), &[]),
+                    _ => HttpResponse { status: 202, ..HttpResponse::default() },
+                }
+            }
+            ("GET", "/.well-known/oauth-protected-resource/api/mcp") => Vendor::json(200, json!({ "resource": format!("{origin}/api/mcp"), "authorization_servers": [named("issuer", origin.clone())] }), &[]),
+            ("GET", "/.well-known/oauth-authorization-server") => Vendor::json(
+                200,
+                json!({
+                    "issuer": origin,
+                    "authorization_endpoint": named("authorization_endpoint", format!("{origin}/authorize.php?request=authorize&v=2")),
+                    "token_endpoint": named("token_endpoint", format!("{origin}/token.php?request=token")),
+                    "revocation_endpoint": named("revocation_endpoint", format!("{origin}/token.php?request=revoke")),
+                    "registration_endpoint": named("registration_endpoint", format!("{origin}/register")),
+                    "token_endpoint_auth_methods_supported": ["client_secret_post"],
+                    "code_challenge_methods_supported": ["S256"]
+                }),
+                &[],
+            ),
+            ("POST", "/token.php?request=token") => Vendor::json(200, json!({ "access_token": format!("at-{host}"), "token_type": "Bearer", "expires_in": 3600, "refresh_token": format!("rt-{host}") }), &[]),
+            _ => HttpResponse { status: 404, ..HttpResponse::default() },
+        }
+    }
+}
+
+impl Transport for Tenants {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let answer = self.answer(&request);
+        self.seen.lock().unwrap().push(request);
+        Ok(answer)
+    }
+}
+
+/// One company's subdomain is one sign-in, end to end through the hub's own
+/// commands with BambooHR's shipped manifest: metadata naming another
+/// company's address stops the sign-in before that address is asked for
+/// anything; a sign-in made at `acme` is never used, renewed or its secret
+/// sent once the profile names `other`; and `acme`'s own is used again where
+/// the profile names it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_companys_sign_in_never_reaches_another_companys_subdomain() {
+    use pill_hub::{Config, Hub, ManualClock};
+    const SECRET: &str = "the-apps-secret-0123456789";
+    const ACME: &str = "https://acme.bamboohr.com/api/mcp";
+    const OTHER: &str = "https://other.bamboohr.com/api/mcp";
+    let scratch = Scratch::new("bridge2-tenant");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(Tenants::default());
+    hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
+    let mcp = hub.way.mcp().expect("the hub's MCP servers").clone();
+    mcp.set_remote_transport(vendor.clone());
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.created("integration.connect", json!({ "integration_id": "bamboohr" }));
+    let at = |subdomain: &str| json!({ "subdomain": subdomain, "client_id": "the-app" });
+
+    // An address that is not one company's is refused as the profile is saved.
+    for bad in ["acme.evil", "acme@evil", "acme/x", "xn--acme-9qa", "Acme"] {
+        let refused = member.cmd("integration.profile_add", json!({ "integration_id": "bamboohr", "name": "Bad", "slug": "bad", "capability_tier": "read_only", "fields": at(bad) })).unwrap_err();
+        assert!(refused.to_string().contains("BambooHR's profile"), "{bad}: {refused}");
+    }
+    let work = member.created("integration.profile_add", json!({ "integration_id": "bamboohr", "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": at("acme") }));
+    let key = token_key("bamboohr", Some(&work));
+
+    // ----------------- metadata that names another company's address: stopped
+    for (bent, named) in [
+        ("issuer", "https://evil.bamboohr.com"),
+        ("authorization_endpoint", "https://evil.bamboohr.com/authorize.php"),
+        ("token_endpoint", "https://evil.bamboohr.com/token.php"),
+        ("token_endpoint", "https://acme.bamboohr.com:8443/token.php"),
+        ("token_endpoint", "https://bamboohr.com/token.php"),
+        ("token_endpoint", "https://login.example.com/token"),
+        ("revocation_endpoint", "https://evil.bamboohr.com/revoke"),
+        ("registration_endpoint", "https://evil.bamboohr.com/register"),
+    ] {
+        *vendor.bent.lock().unwrap() = Some((bent, named.to_owned()));
+        let refused = member.cmd("integration.remote_mcp_oauth_start", json!({ "integration_id": "bamboohr", "profile_id": work, "secrets": { "client_secret": SECRET } })).unwrap_err();
+        assert!(refused.to_string().contains("on another host than its own"), "{bent} {named}: {refused}");
+    }
+    *vendor.bent.lock().unwrap() = None;
+    assert!(vendor.seen.lock().unwrap().iter().all(|r| r.url.starts_with("https://acme.bamboohr.com/")), "nowhere else was asked for anything");
+
+    // ------------------------------------------------------ signed in at acme
+    let started = member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "bamboohr", "profile_id": work, "secrets": { "client_secret": SECRET } }))["output"].clone();
+    let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+    assert!(authorize.starts_with("https://acme.bamboohr.com/authorize.php?request=authorize&v=2&"), "{authorize}");
+    assert_eq!((started["callback_mode"].as_str(), param(&authorize, "redirect_uri").as_str()), (Some("paste"), "http://localhost:51134/callback"));
+    let pasted = format!("http://localhost:51134/callback?code=code-one&state={}", param(&authorize, "state"));
+    let done = member.done("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": pasted }))["output"].clone();
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(kept(&hub, &key).as_deref(), Some("at-acme.bamboohr.com"));
+    assert_eq!(mcp.fresh_sign_in(&key, &[ACME], "bamboohr", None).await.unwrap().access_token, "at-acme.bamboohr.com");
+
+    // -------------------------- the profile names another company's address
+    member.done("integration.profile_update", json!({ "profile": work, "fields": at("other") }));
+    // Said to be signed out as soon as the change is kept, never "Signed in"
+    // until the next check.
+    let row = profile(&hub, &work).await.unwrap();
+    assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some(pill_hub::remote_mcp_oauth::MOVED_REASON)));
+    // Neither used as it is nor renewed for it, whether it is current, was
+    // refused there, or is running out.
+    assert!(mcp.fresh_sign_in(&key, &[OTHER], "bamboohr", None).await.is_err());
+    assert!(mcp.fresh_sign_in(&key, &[OTHER], "bamboohr", Some("at-acme.bamboohr.com")).await.is_err());
+    let store = RemoteMcpTokenStore::new(hub.keys.clone());
+    let (mut tokens, _) = store.load(&key).unwrap();
+    assert_eq!((tokens.resource.as_str(), tokens.issuer.as_str(), tokens.token_endpoint.as_str()), (ACME, "https://acme.bamboohr.com", "https://acme.bamboohr.com/token.php?request=token"));
+    assert!(tokens.signed_in_for(ACME) && !tokens.signed_in_for(OTHER));
+    tokens.expires_at_ms = Some(now_ms());
+    store.save(&key, &tokens, now_ms()).unwrap();
+    assert!(mcp.fresh_sign_in(&key, &[OTHER], "bamboohr", None).await.is_err());
+    assert!(vendor.sent_to("other.bamboohr.com").is_empty(), "nothing went there at all");
+
+    // Signing in there: the app's secret is asked for again, never taken
+    // from the sign-in kept for acme.
+    let refused = member.cmd("integration.remote_mcp_oauth_start", json!({ "integration_id": "bamboohr", "profile_id": work })).unwrap_err();
+    assert!(refused.to_string().contains("enter the client secret again") && !refused.to_string().contains(SECRET), "{refused}");
+    let sent = vendor.sent_to("other.bamboohr.com");
+    assert!(!sent.is_empty() && sent.iter().all(|r| !r.contains("at-acme") && !r.contains("rt-acme") && !r.contains(SECRET) && !r.to_lowercase().contains("authorization\"")), "found, with nothing of acme's: {sent:?}");
+
+    // ------------------------------- back at acme: its own sign-in, renewed
+    member.done("integration.profile_update", json!({ "profile": work, "fields": at("acme") }));
+    assert_eq!(mcp.fresh_sign_in(&key, &[ACME], "bamboohr", None).await.unwrap().access_token, "at-acme.bamboohr.com");
+    assert!(vendor.sent_to("acme.bamboohr.com").iter().any(|r| r.contains("grant_type=refresh_token")), "renewed where it was made");
+}
+
+/// A profile's change that leaves its server's address as it is never signs
+/// it out; a sign-in under way as the profile moves to another company's
+/// address is refused when it finishes: nothing of it is kept, the profile
+/// is not said to be signed in, and a sign-in kept for the address it names
+/// now stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_under_way_is_refused_once_its_profile_names_another_company() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("bridge2-tenant-moved");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let vendor = Arc::new(Tenants::default());
+    hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
+    hub.way.mcp().expect("the hub's MCP servers").set_remote_transport(vendor.clone());
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.created("integration.connect", json!({ "integration_id": "bamboohr" }));
+    let at = |subdomain: &str, app: &str| json!({ "subdomain": subdomain, "client_id": app });
+    let work = member.created("integration.profile_add", json!({ "integration_id": "bamboohr", "name": "Work", "slug": "work", "capability_tier": "read_only", "fields": at("acme", "the-app") }));
+    let key = token_key("bamboohr", Some(&work));
+    let start = |member: &mut Client| {
+        let started = member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "bamboohr", "profile_id": work, "secrets": { "client_secret": "the-apps-secret-0123456789" } }))["output"].clone();
+        let state = param(started["authorize_url"].as_str().unwrap(), "state");
+        json!({ "flow_id": started["flow_id"], "returned_url": format!("http://localhost:51134/callback?code=code-one&state={state}") })
+    };
+
+    // Never signed in, moved while the browser is open: nothing kept, and
+    // never said to be signed in.
+    let finish = start(&mut member);
+    member.done("integration.profile_update", json!({ "profile": work, "fields": at("other", "the-app") }));
+    let refused = member.cmd("integration.remote_mcp_oauth_finish", finish).unwrap_err();
+    assert!(refused.to_string().contains("server address changed while it signed in"), "{refused}");
+    assert_eq!(kept(&hub, &key), None, "acme's sign-in is not kept for other");
+    assert_ne!(profile(&hub, &work).await.unwrap().auth_state, ProfileAuthState::Ok);
+
+    // Signed in at other; a sign-in begun there, then the profile moved to
+    // acme and one begun there too: the first refused, what is kept left.
+    let finish = start(&mut member);
+    assert_eq!(member.done("integration.remote_mcp_oauth_finish", finish)["output"]["state"], "done");
+    assert_eq!(kept(&hub, &key).as_deref(), Some("at-other.bamboohr.com"));
+    wait_row(&hub, &work, |row| row.auth_state == ProfileAuthState::Ok).await;
+    let late = start(&mut member);
+    member.done("integration.profile_update", json!({ "profile": work, "fields": at("acme", "the-app") }));
+    assert_eq!(profile(&hub, &work).await.unwrap().auth_state, ProfileAuthState::Expired);
+    let finish = start(&mut member);
+    assert_eq!(member.done("integration.remote_mcp_oauth_finish", finish)["output"]["state"], "done");
+    wait_row(&hub, &work, |row| row.auth_state == ProfileAuthState::Ok).await;
+    let refused = member.cmd("integration.remote_mcp_oauth_finish", late).unwrap_err();
+    assert!(refused.to_string().contains("server address changed while it signed in"), "{refused}");
+    assert_eq!(kept(&hub, &key).as_deref(), Some("at-acme.bamboohr.com"), "acme's own sign-in is never written over by other's");
+    assert_eq!(profile(&hub, &work).await.unwrap().auth_state, ProfileAuthState::Ok, "nor signed out by it");
+
+    // A change that leaves the address alone signs nothing out.
+    member.done("integration.profile_update", json!({ "profile": work, "fields": at("acme", "another-app") }));
+    member.done("integration.profile_update", json!({ "profile": work, "name": "Renamed" }));
+    assert_eq!(profile(&hub, &work).await.unwrap().auth_state, ProfileAuthState::Ok);
+    assert_eq!(kept(&hub, &key).as_deref(), Some("at-acme.bamboohr.com"));
+}
+
+/// A host the manifest writes out whole may hold a company's sign-in beside
+/// its own address, at the standard port alone; every other is refused, the
+/// issuer before it is asked anything.
+#[tokio::test]
+async fn a_companys_sign_in_may_use_a_host_the_manifest_writes_out_whole() {
+    const ACME: &str = "https://acme.bamboohr.com/api/mcp";
+    let named = ["login.example.com".to_owned()];
+    for (bent, url, taken) in [
+        ("token_endpoint", "https://login.example.com/token", true),
+        ("token_endpoint", "https://LOGIN.example.com:443/token", true),
+        ("issuer", "https://login.example.com", true),
+        ("token_endpoint", "https://login.example.com:8443/token", false),
+        ("token_endpoint", "https://x.login.example.com/token", false),
+        ("token_endpoint", "https://evil.bamboohr.com/token", false),
+        ("issuer", "https://evil.bamboohr.com", false),
+    ] {
+        let vendor = Tenants::default();
+        *vendor.bent.lock().unwrap() = Some((bent, url.to_owned()));
+        let found = pill_hub::remote_mcp::discover(&vendor, ACME, Some(&named)).await;
+        assert_eq!(found.is_ok(), taken, "{bent} {url}: {found:?}");
+        assert!(vendor.sent_to("evil.bamboohr.com").is_empty(), "{bent} {url}");
+        // Named by no one, the same host is refused.
+        if taken {
+            assert!(pill_hub::remote_mcp::discover(&vendor, ACME, Some(&[])).await.unwrap_err().contains("another host than its own"), "{bent} {url}");
+        }
     }
 }

@@ -25,7 +25,7 @@ import { Apart, FaultNote, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
-import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, osWord, pastesCode, selectVars, serverHost, serverRow, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
 import { remoteStartWords } from "./remoteWords";
@@ -298,6 +298,7 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
         ways={x.ways}
         name={x.entry.name}
         who={x.who}
+        server={x.entry.runs.host}
         values={x.values}
         setValue={x.setValue}
         level={x.level}
@@ -1062,7 +1063,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       const a = await sent;
       if (!x.live(gen)) return void (a.ok && remoteMcpOauthCancel(a.output.flow_id));
       if (!a.ok) {
-        x.to("failed", remoteStartWords(a.reason, { who, ownClient: !!x.way.remote_mcp_oauth?.client_id }, `${who}'s sign-in could not start.`));
+        x.to("failed", remoteStartWords(a.reason, { who, ownClient: !!x.way.remote_mcp_oauth?.client_id, subdomain: subdomain() }, `${who}'s sign-in could not start.`));
         return takeBack();
       }
       const s = a.output;
@@ -1146,6 +1147,12 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const f = useInputs(x, { guided: hasGuide, guide: guided ? guide : undefined, onEnter: () => void go() });
   /** The vendor's server, as the way's choices fill it in (`{environment.host}`: `mcp.sandbox.paypal.com` for the sandbox). */
   const host = (): string => serverHost(x.entry.runs.host, x.way, x.values());
+  /** What the sheet calls the input a company's own subdomain is typed in ("company subdomain"); "" for any other server. */
+  const subdomain = (): string => {
+    const pinned = pinnedSubdomain(x.entry.runs.host, x.way);
+    const d = pinned && x.way.fields?.find((f) => f.name === pinned.input);
+    return d ? noun(d.label ?? d.name) : "";
+  };
   /**
    * Where the client the member makes must let the vendor send them back: the address the manifest pins, which is the
    * one the hub sends; else the hub's own callback on a line straight to it, and the loopback address pasted back from
@@ -1230,7 +1237,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
               {/* Where it runs, never who runs it: an integration's name is not always its operator's (Frame.io is Adobe's). */}
               <p class="um-int-say">
                 This server runs outside Pill
-                <Show when={host()}>
+                <Show when={host()} fallback={subdomain() ? " at your company's own address" : ""}>
                   {" at "}
                   <code>{host()}</code>
                 </Show>

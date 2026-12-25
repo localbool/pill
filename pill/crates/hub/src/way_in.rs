@@ -1425,6 +1425,19 @@ impl WayIn {
         if !moving.is_empty() {
             return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, moving)).await.map(|done| Applying::Answered(Box::new(done)));
         }
+        // A profile's values changed: where they name another hosted server
+        // than the one it is signed in at, it is said to be signed out as
+        // soon as they are kept.
+        if let Command::IntegrationProfileUpdate(update) = &envelope.command {
+            if update.fields.is_some() || update.clear.contains(&pill_proto::IntegrationProfileField::Fields) {
+                let profile = update.profile.clone();
+                let applied = self.apply_now(envelope).await?;
+                if matches!(applied.output, pill_proto::Output::Done) {
+                    built_on_heap(|| crate::remote_mcp_oauth::signed_out_by_move(self, profile)).await;
+                }
+                return Ok(Applying::Answered(Box::new(applied)));
+            }
+        }
         // A profile removed, or a connection with its profiles: once kept,
         // each profile's secrets and folder are wiped off its machine (best
         // effort), so a profile of the same slug added later starts clean.
