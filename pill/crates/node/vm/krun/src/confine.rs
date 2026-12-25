@@ -23,6 +23,7 @@
 //! not boot the VM, and `probe` reports the machine cannot run one.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// What the VM's helper may reach once confined.
 #[derive(Debug, Default)]
@@ -746,6 +747,68 @@ pub(crate) fn whp_allowance_verdict(granted: Result<u32, DeviceError>) -> Result
     }
 }
 
+/// How long one that waits for a lock another holds goes on waiting: `stall`
+/// from when that one last got further, and `most` in all. One that holds the
+/// DACLs' lock says beside it that it got further (`imp::Beats`): a hung one
+/// says nothing, and one that died holds no lock.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug)]
+pub(crate) struct Patience {
+    began: Instant,
+    moved: Instant,
+    stall: Duration,
+    most: Duration,
+    /// What was last read beside the lock.
+    said: Option<String>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Patience {
+    /// `said`: what is beside the lock already, which may be of long ago.
+    pub(crate) fn new(stall: Duration, most: Duration, now: Instant, said: Option<String>) -> Self {
+        Self { began: now, moved: now, stall, most, said }
+    }
+
+    /// Takes in what is `said` beside the lock `now`: whether who holds it got
+    /// further. Nothing there to read says nothing.
+    pub(crate) fn heard(&mut self, now: Instant, said: Option<String>) -> bool {
+        let Some(said) = said.filter(|said| !said.is_empty() && self.said.as_ref() != Some(said)) else { return false };
+        self.said = Some(said);
+        self.moved = now;
+        true
+    }
+
+    /// How much longer it waits.
+    pub(crate) fn left(&self, now: Instant) -> Duration {
+        (self.moved + self.stall).min(self.began + self.most).saturating_duration_since(now)
+    }
+
+    /// Why it waits no longer: `what` holds the lock. The time is all it
+    /// waited, whichever lock that was spent on.
+    pub(crate) fn why(&self, now: Instant, what: &str) -> String {
+        let (waited, still) = (now.saturating_duration_since(self.began).as_secs(), now.saturating_duration_since(self.moved));
+        if waited == 0 {
+            return format!("another {what} holds its lock");
+        }
+        // Its process, for who looks for one that hangs.
+        let who = self.said.as_ref().filter(|_| self.moved > self.began).and_then(|said| said.split(' ').next()).map_or(String::new(), |pid| format!(" (last process {pid}'s)"));
+        if still < self.stall {
+            return format!("another {what}{who} held its lock for over {waited} s and still goes on: a very large folder is being given to a VM, or taken back");
+        }
+        format!("another {what}{who} held its lock for over {waited} s, the last {} s without getting any further", still.as_secs())
+    }
+}
+
+/// Whether `tail`, what a ledger holds after its last line end, is the
+/// beginning of a line `ledger_line` was writing as its process was killed.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn a_line_cut_short(tail: &str) -> bool {
+    match tail.strip_prefix("u16:") {
+        Some(hex) => hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        None => "u16:".starts_with(tail),
+    }
+}
+
 /// Windows: the VMM runs in a process of its own, confined when it is made.
 ///
 /// An AppContainer, or a restricted token, is given to a process as it is
@@ -782,7 +845,7 @@ pub(crate) fn whp_allowance_verdict(granted: Result<u32, DeviceError>) -> Result
 /// time) is gone.
 #[cfg(windows)]
 mod imp {
-    use super::Reach;
+    use super::{Patience, Reach, a_line_cut_short};
     use std::ffi::{OsStr, OsString, c_void};
     use std::fs::{File, TryLockError};
     use std::io::Write;
@@ -791,7 +854,8 @@ mod imp {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{
@@ -819,7 +883,7 @@ mod imp {
     use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW};
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     use windows_sys::Win32::System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateMutexW, ReleaseMutex, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList, OpenProcess,
+        CREATE_UNICODE_ENVIRONMENT, CreateMutexW, ReleaseMutex, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessIoCounters, GetProcessTimes, INFINITE, IO_COUNTERS, InitializeProcThreadAttributeList, OpenProcess,
         OpenProcessToken, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         UpdateProcThreadAttribute, WaitForSingleObject,
     };
@@ -1347,10 +1411,12 @@ mod imp {
     /// The paths a ledger lists, and how many of its lines name none (it was
     /// damaged). A last line with no line end is no path either, but nothing is
     /// lost with it: each line is on the disk, whole, before what it names is
-    /// changed. Nor is it read: cut short, it may name a folder above.
+    /// changed. Nor is it read: cut short, it may name a folder above. What
+    /// stands there and is no line cut short is damage: a ledger with no line
+    /// end at all is empty, killed as its first line was written, or that.
     pub(crate) fn ledger_paths(text: &str) -> (Vec<PathBuf>, usize) {
-        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-        let mut damaged = 0;
+        let (whole, tail) = text.rsplit_once('\n').unwrap_or(("", text));
+        let mut damaged = usize::from(!a_line_cut_short(tail));
         let mut paths = Vec::new();
         for line in whole.lines().filter(|line| !line.is_empty()) {
             match ledger_path(line).filter(|path| path.is_absolute()) {
@@ -1372,14 +1438,22 @@ mod imp {
     /// only partly spread down its tree (SetNamedSecurityInfoW writes each
     /// object's DACL in one call, but a tree one object at a time); it is taken
     /// all the same, as the next write of that DACL spreads it again. A holder
-    /// that does not let go within `DACL_LOCK_WAIT` fails the change instead of
-    /// blocking its caller (a VM's finish) for ever: what it leaves is the
-    /// sweep's.
+    /// that gets no further for `wait`, or does not let go within
+    /// `DACL_LOCK_MOST`, fails the change instead of blocking its caller (a
+    /// VM's finish) for ever: what it leaves is the sweep's.
     fn dacl_lock(wait: Duration) -> Result<DaclLock, (u32, String)> {
-        let until = Instant::now() + wait;
-        let older = OlderLock::take(wait)?;
-        let file = FileLock::take("dacl.lock", "DACL change", until.saturating_duration_since(Instant::now()))?;
+        let mut patience = Patience::new(wait, DACL_LOCK_MOST, Instant::now(), said_beside_the_lock());
+        let older = OlderLock::take(&mut patience)?;
+        let file = FileLock::take("dacl.lock", "DACL change", &mut patience)?;
         Ok(DaclLock { _file: file, _older: older })
+    }
+
+    /// Looks whether who holds the DACLs' lock got further, and tells
+    /// pill-node so, which waits for this one meanwhile.
+    fn look(patience: &mut Patience) {
+        if patience.heard(Instant::now(), said_beside_the_lock()) {
+            tell_progress();
+        }
     }
 
     /// Let go of in this order, the other way round than taken.
@@ -1394,7 +1468,7 @@ mod imp {
     struct OlderLock(HANDLE);
 
     impl OlderLock {
-        fn take(wait: Duration) -> Result<OlderLock, (u32, String)> {
+        fn take(patience: &mut Patience) -> Result<OlderLock, (u32, String)> {
             let name = wide(OsStr::new("Local\\pill-vm-krun-dacl"));
             // SAFETY: a named mutex, not owned at creation, closed by Drop.
             let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
@@ -1403,16 +1477,26 @@ mod imp {
                 let code = unsafe { GetLastError() };
                 return Err((code, os_error("the DACL mutex", code)));
             }
-            let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1);
-            // SAFETY: waiting on the mutex just opened; the calling thread's
-            // last error, read at once.
-            let (waited, code) = unsafe { (WaitForSingleObject(mutex, ms), GetLastError()) };
-            if matches!(waited, WAIT_OBJECT_0 | WAIT_ABANDONED) {
-                return Ok(OlderLock(mutex));
-            }
+            let mut within = Duration::ZERO;
+            let why = loop {
+                // SAFETY: waiting (at most LOOK) on the mutex just opened; the
+                // calling thread's last error, read at once.
+                let (waited, code) = unsafe { (WaitForSingleObject(mutex, within.as_millis() as u32), GetLastError()) };
+                match waited {
+                    WAIT_OBJECT_0 | WAIT_ABANDONED => return Ok(OlderLock(mutex)),
+                    WAIT_TIMEOUT => {}
+                    _ => break (code, os_error("waiting for the DACL mutex", code)),
+                }
+                look(patience);
+                let now = Instant::now();
+                within = patience.left(now).min(LOOK);
+                if within.is_zero() {
+                    break (WAIT_TIMEOUT, patience.why(now, "DACL change"));
+                }
+            };
             // SAFETY: closing the handle opened above.
             unsafe { CloseHandle(mutex) };
-            Err(if waited == WAIT_TIMEOUT { (WAIT_TIMEOUT, format!("another DACL change held its mutex for over {} s", wait.as_secs())) } else { (code, os_error("waiting for the DACL mutex", code)) })
+            Err(why)
         }
     }
 
@@ -1427,8 +1511,14 @@ mod imp {
         }
     }
 
-    /// How long a DACL change waits for another to finish.
+    /// How long a DACL change waits for another that gets no further.
     const DACL_LOCK_WAIT: Duration = Duration::from_secs(30);
+    /// How long it waits for one, or one after another, that do: a folder of
+    /// 100,000 files was measured to take 26 s. Less than pill-node gives a
+    /// boot in all (`helper.rs`, `BOOT_MOST`), which so hears why.
+    const DACL_LOCK_MOST: Duration = Duration::from_secs(480);
+    /// How often one that waits looks whether the other got further.
+    const LOOK: Duration = Duration::from_millis(500);
 
     /// A lock on a file beside the ledgers, held until dropped; Windows lets
     /// go of it for a process that dies. A file, not a `Local\` mutex: the
@@ -1446,18 +1536,115 @@ mod imp {
         const STEP: Duration = Duration::from_millis(10);
 
         /// Takes the lock `name`, which one `what` at a time holds.
-        fn take(name: &str, what: &str, wait: Duration) -> Result<FileLock, (u32, String)> {
+        fn take(name: &str, what: &str, patience: &mut Patience) -> Result<FileLock, (u32, String)> {
             let failed = |e: std::io::Error| (e.raw_os_error().unwrap_or(0) as u32, format!("the {what} lock: {e}"));
             let path = ledger_dir().map_err(|why| (0, why))?.join(name);
             let file = File::options().read(true).write(true).create(true).truncate(false).open(&path).map_err(failed)?;
-            let until = Instant::now() + wait;
+            let mut looked = Instant::now();
             loop {
                 match file.try_lock() {
                     Ok(()) => return Ok(FileLock { _held: file }),
                     Err(TryLockError::Error(e)) => return Err(failed(e)),
-                    Err(TryLockError::WouldBlock) if Instant::now() >= until => return Err((WAIT_TIMEOUT, format!("another {what} held its lock for over {} s", wait.as_secs()))),
-                    Err(TryLockError::WouldBlock) => std::thread::sleep(Self::STEP),
+                    Err(TryLockError::WouldBlock) => {}
                 }
+                if looked.elapsed() >= LOOK || patience.left(Instant::now()).is_zero() {
+                    look(patience);
+                    looked = Instant::now();
+                }
+                let now = Instant::now();
+                if patience.left(now).is_zero() {
+                    return Err((WAIT_TIMEOUT, patience.why(now, what)));
+                }
+                std::thread::sleep(Self::STEP);
+            }
+        }
+    }
+
+    // MARK: getting further
+
+    /// Beside `dacl.lock`: who last held it, and a count that changes as they
+    /// get further. A file of its own: what is locked cannot be read.
+    fn beside_the_lock() -> Option<PathBuf> {
+        Some(ledger_dir().ok()?.join("dacl.progress"))
+    }
+
+    fn said_beside_the_lock() -> Option<String> {
+        std::fs::read_to_string(beside_the_lock()?).ok()
+    }
+
+    /// How often this process said so.
+    static SAID: AtomicU64 = AtomicU64::new(0);
+
+    /// Says beside the lock that its holder got further. One that cannot be
+    /// said leaves the others to wait as for one that hangs.
+    fn say_beside_the_lock() {
+        if let Some(path) = beside_the_lock() {
+            let _ = std::fs::write(path, format!("{} {}", std::process::id(), SAID.fetch_add(1, Ordering::Relaxed)));
+        }
+    }
+
+    /// Tells pill-node that what it waits for goes on (`helper.rs`, `boot`).
+    /// Nothing where this process speaks no frames to one (`sweep`,
+    /// `try-confined`); one that is gone ends nothing here: `supervise` finds
+    /// that out, and takes back what was given.
+    fn tell_progress() {
+        if let Some(out) = crate::OUT.get() {
+            let mut out = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = out.write_all(&crate::windows::frame_of(&serde_json::json!({ "event": "progress" }))).and_then(|()| out.flush());
+        }
+    }
+
+    /// How many file operations but reads and writes this process has made
+    /// (opening one and setting its DACL are such).
+    fn file_operations() -> Option<u64> {
+        // SAFETY: plain integers, for which zero is a value.
+        let mut counters: IO_COUNTERS = unsafe { std::mem::zeroed() };
+        // SAFETY: a structure of its type, for this process.
+        (unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut counters) } != 0).then_some(counters.OtherOperationCount)
+    }
+
+    /// How often a DACL change that goes on says so.
+    const BEAT: Duration = Duration::from_secs(1);
+
+    /// Says that a DACL change gets further, for as long as it does, to those
+    /// that wait for the lock and to pill-node, until dropped. Windows spreads
+    /// a folder's ACE file by file in one call that says nothing meanwhile, so
+    /// it is told by the file operations this process makes: one that hangs in
+    /// that call makes none, and is waited for no longer than before.
+    ///
+    /// Only for who holds the lock, while nothing else here does file work.
+    struct Beats {
+        stop: Option<mpsc::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Beats {
+        fn start(every: Duration) -> Beats {
+            // Another holds the lock now: that is further too.
+            say_beside_the_lock();
+            let (stop, stopped) = mpsc::channel::<()>();
+            let beat = move || {
+                let mut last = file_operations();
+                while stopped.recv_timeout(every) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    if let (Some(last), Some(now)) = (last, file_operations())
+                        && now != last
+                    {
+                        say_beside_the_lock();
+                        tell_progress();
+                    }
+                    // Read again: what saying so took is not counted.
+                    last = file_operations();
+                }
+            };
+            Beats { stop: Some(stop), thread: std::thread::Builder::new().name("beats".into()).spawn(beat).ok() }
+        }
+    }
+
+    impl Drop for Beats {
+        fn drop(&mut self) {
+            drop(self.stop.take());
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
             }
         }
     }
@@ -1539,23 +1726,28 @@ mod imp {
     const FOLDER_WRITE: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
     const INHERITED: u32 = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
 
-    /// Grants `access` to `sid` on `path` (`GRANT_ACCESS`), or takes every
-    /// ACE of `sid` away (`REVOKE_ACCESS`), leaving all others and the DACL's
-    /// protection as they were. A folder's inheritable ACE reaches what is in
-    /// it (SetNamedSecurityInfoW propagates it), and leaves it again.
+    /// `set_aces` for one, waiting as a VM's own does.
+    #[cfg(test)]
     fn set_ace(path: &Path, sid: PSID, grant: bool, access: u32, inheritance: u32) -> Result<(), (u32, String)> {
-        set_aces(path, &[sid], grant, access, inheritance)
+        set_aces(path, &[sid], grant, access, inheritance, DACL_LOCK_WAIT)
     }
 
-    /// `set_ace` for each of `sids`, in one write: a folder's takes as long as
-    /// there is much in it. To what is at `path` and nowhere a link there
-    /// leads (`hold`), so `path` is one the system gave (`canonicalize`d).
+    /// Grants `access` to each of `sids` on `path` (`GRANT_ACCESS`), or takes
+    /// every ACE of theirs away (`REVOKE_ACCESS`), leaving all others and the
+    /// DACL's protection as they were, in one write: a folder's inheritable
+    /// ACE reaches what is in it (SetNamedSecurityInfoW propagates it), and
+    /// leaves it again, which takes as long as there is much in it. Another
+    /// change that gets no further is waited for as long as `wait`. To what is
+    /// at `path` and nowhere a link there leads (`hold`), so `path` is one the
+    /// system gave (`canonicalize`d).
     ///
     /// By name, with the file held in place: SetNamedSecurityInfoW is what was
     /// measured to take an ACE from all that is in a folder again after a
     /// write cut short, which the sweep relies on.
-    fn set_aces(path: &Path, sids: &[PSID], grant: bool, access: u32, inheritance: u32) -> Result<(), (u32, String)> {
-        let _locked = dacl_lock(DACL_LOCK_WAIT)?;
+    fn set_aces(path: &Path, sids: &[PSID], grant: bool, access: u32, inheritance: u32, wait: Duration) -> Result<(), (u32, String)> {
+        let _locked = dacl_lock(wait)?;
+        // Dropped before the lock is.
+        let _beats = Beats::start(BEAT);
         let _there = hold(path)?;
         let w = wide(path.as_os_str());
         let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -1609,6 +1801,11 @@ mod imp {
     struct Grants {
         ledger: File,
         done: Vec<PathBuf>,
+        /// How long each waits for another change that gets no further:
+        /// `DACL_LOCK_WAIT`, until one waited in vain. What is to be undone
+        /// then is not waited for again: pill-node would give up on the
+        /// answer before it heard why, and what is left is the sweep's.
+        wait: Duration,
     }
 
     impl Grants {
@@ -1618,7 +1815,12 @@ mod imp {
         fn grant(&mut self, sid: PSID, path: &Path, access: u32, inheritance: u32) -> Result<(), String> {
             writeln!(self.ledger, "{}", ledger_line(path)).and_then(|()| self.ledger.sync_data()).map_err(|e| format!("the confinement ledger: {e}"))?;
             self.done.push(path.to_owned());
-            set_ace(path, sid, true, access, inheritance).map_err(|(_, why)| why)
+            set_aces(path, &[sid], true, access, inheritance, self.wait).map_err(|(code, why)| {
+                if code == WAIT_TIMEOUT {
+                    self.wait = Duration::ZERO;
+                }
+                why
+            })
         }
 
         /// Takes every ACE of `sid` away again. A path gone since holds
@@ -1627,7 +1829,7 @@ mod imp {
         fn revoke(&mut self, sid: PSID) -> Vec<String> {
             let mut errors = Vec::new();
             for path in self.done.drain(..).rev() {
-                match set_ace(&path, sid, false, 0, NO_INHERITANCE) {
+                match set_aces(&path, &[sid], false, 0, NO_INHERITANCE, self.wait) {
                     Ok(()) | Err((ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND, _)) => {}
                     Err((code, why)) => {
                         errors.push(why);
@@ -1931,7 +2133,7 @@ mod imp {
         let profile_sid = profile.sid.sid;
         // Owned at once: from here on, `confined`'s drop undoes whatever was
         // done (the profile included) however `spawn` ends.
-        let mut confined = Confined { process: std::ptr::null_mut(), job: std::ptr::null_mut(), profile: Some(profile), restricted: None, grants: Grants { ledger, done: Vec::new() }, stdin: None, stdout: None, ended: false };
+        let mut confined = Confined { process: std::ptr::null_mut(), job: std::ptr::null_mut(), profile: Some(profile), restricted: None, grants: Grants { ledger, done: Vec::new(), wait: DACL_LOCK_WAIT }, stdin: None, stdout: None, ended: false };
         if mode == Mode::Restricted {
             confined.restricted = Some(restricted_sid(&name)?);
         }
@@ -2166,7 +2368,7 @@ mod imp {
     /// same: writing the folder's DACL spreads it down again.
     pub fn sweep_orphans() -> Swept {
         let mut swept = Swept::default();
-        let started = FileLock::take("sweep.lock", "sweep", Duration::ZERO).map_err(|(_, why)| why).and_then(|lock| {
+        let started = FileLock::take("sweep.lock", "sweep", &mut Patience::new(Duration::ZERO, Duration::ZERO, Instant::now(), None)).map_err(|(_, why)| why).and_then(|lock| {
             let dir = ledger_dir()?;
             let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             Ok((lock, entries))
@@ -2217,7 +2419,7 @@ mod imp {
                 swept.notes.push(format!("orphan {name}: {damaged} damaged lines in its ledger"));
             }
             for path in paths {
-                match set_aces(&path, &sids, false, 0, NO_INHERITANCE) {
+                match set_aces(&path, &sids, false, 0, NO_INHERITANCE, DACL_LOCK_WAIT) {
                     // Gone since: nothing of the VM's is left on it.
                     Ok(()) | Err((ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND, _)) => {}
                     Err((code, why)) => {
@@ -2337,6 +2539,15 @@ mod imp {
             for cut in 1..=ledger_line(&two).len() {
                 assert_eq!(ledger_paths(&whole[..whole.len() - cut]), (vec![one.clone()], 0), "{cut}");
             }
+            // Of the first line alone: nothing was given yet.
+            for cut in 1..=ledger_line(&one).len() {
+                assert_eq!(ledger_paths(&ledger_line(&one)[..cut]), (vec![], 0), "{cut}");
+            }
+            // What is no line cut short is damage, with no line end at all too.
+            for bad in ["\0\0\0\0", "share", "u16:zz", "u16:00\0\0", r"C:\old\plain"] {
+                assert_eq!(ledger_paths(bad), (vec![], 1), "{bad:?}");
+                assert_eq!(ledger_paths(&format!("{whole}{bad}")), (vec![one.clone(), two.clone()], 1), "{bad:?}");
+            }
             // Any other line that names no path is damage.
             for bad in ["u16:12", "u16:zzzz", "u16:", "\0\0\0\0", "share", "u16:0043"] {
                 assert_eq!(ledger_paths(&format!("{bad}\n{whole}")), (vec![one.clone(), two.clone()], 1), "{bad:?}");
@@ -2379,7 +2590,7 @@ mod imp {
         }
 
         fn dacl_lock_now() -> Result<DaclLock, String> {
-            dacl_lock(Duration::from_secs(10)).map_err(|(_, why)| why)
+            dacl_lock(Duration::from_secs(30)).map_err(|(_, why)| why)
         }
 
         #[test]
@@ -2437,13 +2648,125 @@ mod imp {
         #[test]
         fn a_dacl_change_waits_for_a_helper_that_holds_either_lock() {
             let blocked = || std::thread::spawn(|| matches!(dacl_lock(Duration::from_millis(100)).map(drop), Err((WAIT_TIMEOUT, _)))).join().unwrap();
-            let older = OlderLock::take(Duration::from_secs(10)).map_err(|(_, why)| why).unwrap();
+            let patience = || Patience::new(Duration::from_secs(10), Duration::from_secs(10), Instant::now(), None);
+            let older = OlderLock::take(&mut patience()).map_err(|(_, why)| why).unwrap();
             assert!(blocked(), "the mutex");
             drop(older);
-            let file = FileLock::take("dacl.lock", "test", Duration::from_secs(10)).map_err(|(_, why)| why).unwrap();
+            let file = FileLock::take("dacl.lock", "test", &mut patience()).map_err(|(_, why)| why).unwrap();
             assert!(blocked(), "the file");
             drop(file);
-            assert!(!blocked());
+            // Another test may hold it a while.
+            assert!(dacl_lock_now().is_ok());
+        }
+
+        /// Holds the DACLs' lock on a thread of its own until dropped.
+        struct Holder(Option<mpsc::Sender<()>>, Option<std::thread::JoinHandle<()>>);
+
+        impl Holder {
+            /// `says`: how often it says it gets further, if it does.
+            fn new(says: Option<Duration>) -> Holder {
+                let (held, holds) = mpsc::channel();
+                let (stop, stopped) = mpsc::channel::<()>();
+                let thread = std::thread::spawn(move || {
+                    let _lock = dacl_lock_now().unwrap();
+                    held.send(()).unwrap();
+                    while stopped.recv_timeout(says.unwrap_or(Duration::from_secs(120))) == Err(mpsc::RecvTimeoutError::Timeout) {
+                        say_beside_the_lock();
+                    }
+                });
+                holds.recv().unwrap();
+                Holder(Some(stop), Some(thread))
+            }
+        }
+
+        impl Drop for Holder {
+            fn drop(&mut self) {
+                drop(self.0.take());
+                let _ = self.1.take().unwrap().join();
+            }
+        }
+
+        #[test]
+        fn a_dacl_change_that_gets_further_is_waited_for_past_the_time_one_that_hangs_is() {
+            let holder = Holder::new(Some(Duration::from_millis(200)));
+            let waiting = std::thread::spawn(|| {
+                let began = Instant::now();
+                dacl_lock(Duration::from_millis(1500)).map(|_| began.elapsed()).map_err(|(_, why)| why)
+            });
+            std::thread::sleep(Duration::from_secs(4));
+            drop(holder);
+            let waited = waiting.join().unwrap().unwrap();
+            assert!(waited > Duration::from_secs(3), "{waited:?}");
+            // One that says nothing is not.
+            let _holder = Holder::new(None);
+            let (code, why) = dacl_lock(Duration::from_millis(1500)).map(drop).unwrap_err();
+            assert!(code == WAIT_TIMEOUT && why.contains("without getting any further"), "{why}");
+        }
+
+        /// What is undone once the lock was not to be had is not waited for
+        /// again: the VM's boot is answered with why while pill-node listens.
+        #[test]
+        fn a_grant_that_waited_in_vain_is_undone_at_once() {
+            let dir = temp("in-vain");
+            let _gone = Litter(vec![], dir.clone());
+            let ledger = File::create(dir.join("ledger")).unwrap();
+            let sid = derived_sid(MEASURED).unwrap();
+            let mut grants = Grants { ledger, done: Vec::new(), wait: Duration::from_secs(2) };
+            let _holder = Holder::new(None);
+            let why = grants.grant(sid.sid, &dir, FOLDER_WRITE, INHERITED).unwrap_err();
+            assert!(why.contains("another DACL change"), "{why}");
+            let began = Instant::now();
+            let left = grants.revoke(sid.sid);
+            assert!(left.len() == 1 && began.elapsed() < Duration::from_secs(1), "{left:?} after {:?}", began.elapsed());
+        }
+
+        /// Run by the test below, alone in its process: no other test's file
+        /// work is counted.
+        #[test]
+        #[ignore = "a part of a_dacl_change_says_it_gets_further_only_while_it_does"]
+        fn part_gets_further_then_hangs() {
+            let Some(dir) = test_dir() else { return };
+            let share = dir.join("share");
+            for n in 0..200 {
+                std::fs::create_dir_all(share.join(format!("d{}", n / 20))).unwrap();
+                std::fs::write(share.join(format!("d{}", n / 20)).join(format!("f{n}")), b"x").unwrap();
+            }
+            let sid = derived_sid(MEASURED).unwrap();
+            // Each file is counted, given or taken away.
+            for grant in [true, false] {
+                let before = file_operations().unwrap();
+                set_aces(&share, &[sid.sid], grant, FOLDER_WRITE, if grant { INHERITED } else { NO_INHERITANCE }, DACL_LOCK_WAIT).map_err(|(_, why)| why).unwrap();
+                let made = file_operations().unwrap() - before;
+                assert!(made >= 200, "{made} file operations for 200 files");
+                std::fs::write(dir.join(format!("made-{grant}")), made.to_string()).unwrap();
+            }
+            let _locked = dacl_lock_now().unwrap();
+            let _beats = Beats::start(Duration::from_millis(50));
+            // It hangs: no file work, and so nothing said, nor for its own
+            // saying so. (Asked of SAID: reading the file is file work.)
+            let said = || SAID.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(500));
+            let at_first = said();
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(said(), at_first, "it hangs, and says it does not");
+            // Then it gets further.
+            let until = Instant::now() + Duration::from_secs(10);
+            while said() == at_first {
+                assert!(Instant::now() < until, "never said");
+                sddl(&share);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::write(dir.join("done"), b"").unwrap();
+        }
+
+        #[test]
+        fn a_dacl_change_says_it_gets_further_only_while_it_does() {
+            let dir = temp("beats");
+            let _gone = Litter(vec![], dir.clone());
+            assert!(again("part_gets_further_then_hangs", &dir).wait().unwrap().success());
+            assert!(dir.join("done").exists(), "it ran");
+            let made = |grant: bool| std::fs::read_to_string(dir.join(format!("made-{grant}"))).unwrap();
+            eprintln!("200 files: {} file operations to give, {} to take away", made(true), made(false));
         }
 
         /// A junction inside a share, as pnpm makes: what it leads to is not
@@ -2474,6 +2797,43 @@ mod imp {
             assert!(!sddl(&share.join("f")).contains(&text));
             assert_eq!(of_outside(), own, "taken away through the junction");
             eprintln!("a junction inside a share: nothing done through it");
+        }
+
+        /// The network process's socket, as it listens: it can be held, is
+        /// found where it is, and is given and taken away like any path.
+        #[test]
+        #[ignore = "needs pill-vm-net.exe, which PILL_TEST_VM_NET names"]
+        fn a_socket_the_network_process_listens_on_is_held_and_given() {
+            let program = std::env::var_os("PILL_TEST_VM_NET").expect("PILL_TEST_VM_NET names pill-vm-net.exe");
+            let dir = temp("net");
+            let _gone = Litter(vec![], dir.clone());
+            let socket = dir.join("net.sock");
+            let named = |path: &Path| super::super::plain(path).to_str().unwrap().to_owned();
+            let args = crate::windows::net_args(&named(&socket), "02:00:00:00:00:01", false, false, &named(&dir.join("net.log")));
+            let mut command = std::process::Command::new(program);
+            command.args(args).env_clear().stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+            for name in crate::windows::NET_ENV {
+                command.env(name, windows_folder().unwrap());
+            }
+            let mut network = command.spawn().unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while !crate::windows::socket_exists(&named(&socket)) {
+                assert!(Instant::now() < until, "it never listened");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let done = std::panic::catch_unwind(|| {
+                let (sid, text) = (derived_sid(MEASURED).unwrap(), sid_text(MEASURED));
+                hold(&socket).map(drop).map_err(|(_, why)| why).unwrap();
+                set_ace(&socket, sid.sid, true, READ_WRITE, NO_INHERITANCE).map_err(|(_, why)| why).unwrap();
+                assert!(sddl(&socket).contains(&text));
+                set_ace(&socket, sid.sid, false, 0, NO_INHERITANCE).map_err(|(_, why)| why).unwrap();
+                assert!(!sddl(&socket).contains(&text));
+            });
+            let listened = network.try_wait().unwrap().is_none();
+            let _ = network.kill();
+            network.wait().unwrap();
+            assert!(done.is_ok() && listened, "listening all along: {listened}");
+            eprintln!("net.sock: held, given and taken away as pill-vm-net listened on it");
         }
 
         /// Files a test leaves outside its own folder, and that folder: gone
@@ -2684,7 +3044,7 @@ mod imp {
         fn part_grants_and_dies() {
             let Some(dir) = test_dir() else { return };
             let (profile, ledger) = Profile::create().unwrap();
-            let mut grants = Grants { ledger, done: Vec::new() };
+            let mut grants = Grants { ledger, done: Vec::new(), wait: DACL_LOCK_WAIT };
             grants.grant(profile.sid.sid, &dir.join("share"), FOLDER_WRITE, INHERITED).unwrap();
             std::fs::write(dir.join("name.part"), &profile.name).unwrap();
             std::fs::rename(dir.join("name.part"), dir.join("name")).unwrap();
@@ -2822,7 +3182,7 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceAce, DeviceError, WHP_DEVICE_NEEDS, WHP_MISSING, device_grant, file_rights, whp_allowance_verdict};
+    use super::{DeviceAce, DeviceError, Duration, Instant, Patience, WHP_DEVICE_NEEDS, WHP_MISSING, a_line_cut_short, device_grant, file_rights, whp_allowance_verdict};
 
     /// Review m1: generic rights count as the file rights they map to, and
     /// a deny entry is honoured, or refused when it cannot be read.
@@ -2849,6 +3209,40 @@ mod tests {
     }
 
     /// Review m2: a machine without the hypervisor platform says so.
+    #[test]
+    fn who_waits_for_a_lock_waits_while_its_holder_gets_further_and_never_for_ever() {
+        let (at, s) = (Instant::now(), Duration::from_secs);
+        let said = |said: &str| Some(said.to_owned());
+        let mut waits = Patience::new(s(30), s(480), at, said("7 41"));
+        // What was there before says nothing, nor does nothing there.
+        assert!(!waits.heard(at + s(10), said("7 41")) && !waits.heard(at + s(10), None) && !waits.heard(at + s(10), said("")));
+        assert_eq!((waits.left(at + s(10)), waits.left(at + s(30))), (s(20), s(0)));
+        assert_eq!(waits.why(at + s(30), "DACL change"), "another DACL change held its lock for over 30 s, the last 30 s without getting any further");
+        // It gets further, then hangs.
+        assert!(waits.heard(at + s(20), said("7 42")) && !waits.heard(at + s(21), said("7 42")));
+        assert_eq!((waits.left(at + s(20)), waits.left(at + s(51))), (s(30), s(0)));
+        assert_eq!(waits.why(at + s(50), "DACL change"), "another DACL change (last process 7's) held its lock for over 50 s, the last 30 s without getting any further");
+        // It gets further for ever.
+        for n in 21..=480 {
+            assert!(waits.heard(at + s(n), said(&format!("7 {}", 22 + n))));
+        }
+        assert_eq!((waits.left(at + s(470)), waits.left(at + s(480))), (s(10), s(0)));
+        assert_eq!(waits.why(at + s(480), "DACL change"), "another DACL change (last process 7's) held its lock for over 480 s and still goes on: a very large folder is being given to a VM, or taken back");
+        // One that does not wait at all.
+        let once = Patience::new(s(0), s(0), at, None);
+        assert_eq!((once.left(at), once.why(at, "sweep").as_str()), (s(0), "another sweep holds its lock"));
+    }
+
+    #[test]
+    fn a_line_cut_short_is_told_from_damage() {
+        for cut in ["", "u", "u16", "u16:", "u16:0", "u16:0043003a005c"] {
+            assert!(a_line_cut_short(cut), "{cut:?}");
+        }
+        for damage in ["\0", "u16:\0\0", "u16:00G0", "u17", "C:\\old", "U16:"] {
+            assert!(!a_line_cut_short(damage), "{damage:?}");
+        }
+    }
+
     #[test]
     fn a_missing_hypervisor_device_says_whp_is_not_installed() {
         assert_eq!(whp_allowance_verdict(Err(DeviceError::Missing)), Err(WHP_MISSING.into()));

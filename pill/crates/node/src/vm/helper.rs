@@ -66,6 +66,10 @@ pub struct Helper {
     /// It took all of it back, by its own word. One that ended without
     /// saying so may have left something.
     cleaned: AtomicBool,
+    /// Told each time it says that what was asked of it goes on
+    /// (`{"event":"progress"}`): believed, as `cleaning` is, only of one that
+    /// is not the VMM itself.
+    progress: tokio::sync::watch::Sender<()>,
     /// Reads what it says, to its end.
     reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -91,7 +95,7 @@ impl Helper {
         let mut child = crate::process::with_spawn_lock(|| command.spawn())?;
         let stdin = child.stdin.take().expect("piped");
         let mut stdout = child.stdout.take().expect("piped");
-        let helper = Arc::new(Self { name, stdin: tokio::sync::Mutex::new(Some(stdin)), waiting: Mutex::new(HashMap::new()), next: AtomicU64::new(1), gone: Mutex::new(None), cleans_up, cleaning: AtomicBool::new(false), cleaned: AtomicBool::new(false), reader: Mutex::new(None) });
+        let helper = Arc::new(Self { name, stdin: tokio::sync::Mutex::new(Some(stdin)), waiting: Mutex::new(HashMap::new()), next: AtomicU64::new(1), gone: Mutex::new(None), cleans_up, cleaning: AtomicBool::new(false), cleaned: AtomicBool::new(false), progress: tokio::sync::watch::channel(()).0, reader: Mutex::new(None) });
         let reader = helper.clone();
         let reading = tokio::spawn(async move {
             loop {
@@ -120,6 +124,8 @@ impl Helper {
                     reader.gone.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| "the guest stopped".into());
                 } else if cleans_up && said["event"] == "cleaned" {
                     reader.cleaned.store(said["left"].as_u64() == Some(0), Ordering::SeqCst);
+                } else if cleans_up && said["event"] == "progress" {
+                    reader.progress.send_replace(());
                 }
             }
             let mut gone = reader.gone.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -132,8 +138,15 @@ impl Helper {
     }
 
     pub async fn call(&self, method: &str, params: Value, within: std::time::Duration) -> anyhow::Result<Value> {
+        self.call_while_it_goes_on(method, params, within, within).await
+    }
+
+    /// [`call`](Helper::call), answered within `stall` of the last time the
+    /// helper said that it goes on, and within `most` in all.
+    async fn call_while_it_goes_on(&self, method: &str, params: Value, stall: std::time::Duration, most: std::time::Duration) -> anyhow::Result<Value> {
+        let mut progress = self.progress.subscribe();
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, tx);
         let body = serde_json::to_vec(&json!({ "id": id, "method": method, "params": params }))?;
         {
@@ -143,10 +156,22 @@ impl Helper {
             stdin.write_all(&body).await?;
             stdin.flush().await?;
         }
-        let said = tokio::time::timeout(within, rx)
-            .await
-            .map_err(|_| anyhow::anyhow!("{} did not answer {method} in time", self.name))?
-            .map_err(|_| anyhow::anyhow!("{} ended before answering {method}", self.name))?;
+        let asked = tokio::time::Instant::now();
+        let mut until = asked + stall.min(most);
+        let said = loop {
+            tokio::select! {
+                biased;
+                said = &mut rx => break said.map_err(|_| anyhow::anyhow!("{} ended before answering {method}", self.name))?,
+                () = tokio::time::sleep_until(until) => {
+                    if until < asked + most || stall >= most {
+                        anyhow::bail!("{} did not answer {method} in time", self.name);
+                    }
+                    anyhow::bail!("{} still went on with {method} after {} s, and is given no longer", self.name, most.as_secs());
+                }
+                // The sender is `self`'s: it is never gone while this waits.
+                _ = progress.changed() => until = (tokio::time::Instant::now() + stall).min(asked + most),
+            }
+        };
         if let Some(error) = said["error"].as_str() {
             anyhow::bail!("{method}: {error}");
         }
@@ -240,16 +265,24 @@ async fn give_up(helper: Arc<Helper>, mut child: Child, leftovers: &Arc<Leftover
     }
 }
 
+/// How long a helper has to answer `boot`, from when it last said that it goes
+/// on where it says so: on Windows each file of the VM's folders is given to
+/// it one by one, or another VM is waited for that is given its own.
+const BOOT_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long it has in all, however it goes on: over two million files, by what
+/// 100,000 were measured to take (26 s).
+const BOOT_MOST: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Boots a VM through a helper: spawns it, asks it to `boot` with `params`
-/// (answered within a minute), waits until its guest agent runs a command,
-/// and keeps it. `can_save`: the helper can save this VM's state. `cleans_up`:
+/// (answered within [`BOOT_WITHIN`], or [`BOOT_MOST`] while it goes on),
+/// waits until its guest agent runs a command, and keeps it. `can_save`: the helper can save this VM's state. `cleans_up`:
 /// it takes back what it gave the VM, and is believed when it says so
 /// ([`Helper`]). What one that had to be killed left is `leftovers`' to sweep.
 #[allow(clippy::too_many_arguments)]
 pub async fn boot(program: &Path, name: &'static str, instance: &Path, socket: PathBuf, state: PathBuf, params: Value, clear_env: bool, can_save: bool, cleans_up: bool, leftovers: &Arc<Leftovers>) -> anyhow::Result<Box<dyn Running>> {
     let mut booting = leftovers.booting();
     let (helper, child) = Helper::spawn(program, name, &instance.join("helper.log"), clear_env, cleans_up)?;
-    let answer = helper.call("boot", params, std::time::Duration::from_secs(60)).await;
+    let answer = helper.call_while_it_goes_on("boot", params, BOOT_WITHIN, BOOT_MOST).await;
     // It has its folders now, or never will.
     booting.granted();
     let answer = match answer {
@@ -335,6 +368,9 @@ impl Drop for HelperVm {
         if self.helper.cleans_up
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
+            // One whose VM still runs stops it, rather than be killed for not
+            // having ended.
+            self.helper.hang_up();
             runtime.spawn(end(self.helper.clone(), child, self.leftovers.clone(), EXIT_WITHIN));
             return;
         }
@@ -616,6 +652,20 @@ mod end_tests {
     }
 
     #[tokio::test]
+    async fn a_vm_let_go_of_while_it_runs_is_stopped_and_its_helper_let_clean_up() {
+        let w = World::new();
+        // Its VM runs until its input ends.
+        let done = format!("/bin/cat > /dev/null; : > {}", w.done().display());
+        let (helper, child) = w.helper(&[("", &done), (CLEANING, ""), (r#"{"event":"cleaned","left":0}"#, "")]);
+        let (pid, started) = (child.id().unwrap() as i32, std::time::Instant::now());
+        drop(vm(&w, (helper, child)));
+        assert!(until(|| !crate::process::alive(pid)).await);
+        assert!(w.done().exists() && started.elapsed() < EXIT_WITHIN, "killed after {:?}", started.elapsed());
+        tokio::time::sleep(SOON).await;
+        assert_eq!(w.leftovers.owed(false), None, "nothing is left to sweep");
+    }
+
+    #[tokio::test]
     async fn a_vm_let_go_of_takes_its_helper_with_it() {
         let w = World::new();
         let (helper, child) = w.helper_that(false, &[("", "exec /bin/sleep 60")]);
@@ -650,6 +700,49 @@ mod end_tests {
         end(helper, child, w.leftovers.clone(), SOON).await;
         assert!(!crate::process::alive(pid), "it lives on");
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    const PROGRESS: &str = r#"{"event":"progress"}"#;
+    const ANSWER: &str = r#"{"id":1,"result":{"up":true}}"#;
+
+    /// How a `boot` with a second to answer, or `most` while it goes on, went,
+    /// and how long that took.
+    async fn asked(helper: &Helper, most: Duration) -> (Result<Value, String>, Duration) {
+        let started = std::time::Instant::now();
+        let said = helper.call_while_it_goes_on("boot", json!({}), Duration::from_secs(1), most).await;
+        (said.map_err(|err| err.to_string()), started.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_goes_on_is_waited_for_past_the_time_a_silent_one_is() {
+        let w = World::new();
+        let goes_on = [(PROGRESS, "/bin/sleep 0.3"); 7];
+        let (helper, _child) = w.helper(&[&goes_on[..], &[(ANSWER, "exec /bin/sleep 60")]].concat());
+        let (said, took) = asked(&helper, Duration::from_secs(60)).await;
+        assert_eq!(said.unwrap(), json!({ "up": true }));
+        assert!(took > Duration::from_secs(2), "{took:?}");
+        // One that stops saying so is not.
+        let (helper, _child) = w.helper(&[&goes_on[..2], &[("", "exec /bin/sleep 60")]].concat());
+        let (said, took) = asked(&helper, Duration::from_secs(60)).await;
+        assert_eq!(said.unwrap_err(), "stand-in did not answer boot in time");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_goes_on_for_ever_or_ends_is_waited_for_no_longer() {
+        let w = World::new();
+        let (helper, _child) = w.helper(&[(PROGRESS, "/bin/sleep 0.3"); 100]);
+        let (said, took) = asked(&helper, Duration::from_secs(2)).await;
+        assert_eq!(said.unwrap_err(), "stand-in still went on with boot after 2 s, and is given no longer");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        // One that ends is heard of at once.
+        let (helper, _child) = w.helper(&[(PROGRESS, "/bin/sleep 0.8; exit 1")]);
+        let (said, _) = asked(&helper, Duration::from_secs(60)).await;
+        assert_eq!(said.unwrap_err(), "stand-in ended before answering boot");
+        // One that is the VMM itself is not believed.
+        let (helper, _child) = w.helper_that(false, &[(PROGRESS, "/bin/sleep 0.3"); 100]);
+        let (said, _) = asked(&helper, Duration::from_secs(60)).await;
+        assert_eq!(said.unwrap_err(), "stand-in did not answer boot in time");
     }
 
     #[tokio::test]

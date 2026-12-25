@@ -39,6 +39,9 @@ struct State {
     sweeping: bool,
     /// Sweeps in a row that got no further.
     stuck: u32,
+    /// That something could not be swept was a warning already. Not `stuck`:
+    /// a sweep that only left alone what still runs failed at nothing.
+    warned: bool,
 }
 
 /// How a sweep went.
@@ -62,7 +65,7 @@ pub struct Leftovers {
 impl Leftovers {
     /// One sweep is owed from the start: what an earlier run left.
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { due: Some(Instant::now()), sweeping: false, stuck: 0 }), boots: watch::channel(0).0 })
+        Arc::new(Self { state: Mutex::new(State { due: Some(Instant::now()), sweeping: false, stuck: 0, warned: false }), boots: watch::channel(0).0 })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -72,7 +75,11 @@ impl Leftovers {
     /// A sweep is owed in `after`, or sooner if one already was: a helper may
     /// have left something new.
     pub fn owe(&self, after: Duration) {
-        self.state().stuck = 0;
+        {
+            let mut state = self.state();
+            state.stuck = 0;
+            state.warned = false;
+        }
         self.due_in(after);
     }
 
@@ -148,12 +155,21 @@ impl Leftovers {
         });
     }
 
-    /// Runs `<program> sweep`. What it could not do is a warning the first
-    /// time alone.
+    /// Whether a sweep that could not do it all is the first to say so since
+    /// one left nothing undone, or since something new may be left.
+    fn first_failure(&self) -> bool {
+        !std::mem::replace(&mut self.state().warned, true)
+    }
+
+    /// Says why a sweep could not do it all: a warning the first time alone.
+    fn failed(&self, why: std::fmt::Arguments<'_>) {
+        if self.first_failure() { tracing::warn!("{why}") } else { tracing::debug!("{why}") }
+    }
+
+    /// Runs `<program> sweep`.
     async fn sweep(&self, program: &Path) -> Went {
         const STUCK: Went = Went::Left { further: false };
-        let known = self.state().stuck > 0;
-        let warn = |why: std::fmt::Arguments<'_>| if known { tracing::debug!("{why}") } else { tracing::warn!("{why}") };
+        let warn = |why: std::fmt::Arguments<'_>| self.failed(why);
         let mut command = Command::new(program);
         command.arg("sweep").env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         #[cfg(windows)]
@@ -191,6 +207,7 @@ impl Leftovers {
             warn(format_args!("some of what ended Isolated VMs left could not be swept ({left}): it is tried again later: {}", said["notes"]));
             return Went::Left { further: swept > 0 };
         }
+        self.state().warned = false;
         // Those of helpers that run, or may: most often of VMs that are up,
         // which is nothing to say. One may yet end with something left and
         // no one to hear it (its node is gone, or its pid is another's now).
@@ -345,6 +362,34 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_first_sweep_that_fails_is_a_warning_whatever_ones_before_left_alone() {
+            let dir = std::env::temp_dir().join(format!("pill-leftovers-{}", uuid::Uuid::new_v4().simple()));
+            let left = Leftovers::new();
+            let next = async |said: &str| {
+                let went = left.sweep(&script(&dir, &format!("echo '{said}'")).await).await;
+                left.then(&went);
+            };
+            let (skipped, failed) = (r#"{"swept":0,"left":0,"skipped":1,"notes":[]}"#, r#"{"swept":0,"left":1,"skipped":0,"notes":["denied"]}"#);
+            // VMs that are up, twice: waited for longer, but nothing failed.
+            next(skipped).await;
+            next(skipped).await;
+            assert_eq!(left.state().stuck, 2);
+            assert!(left.first_failure(), "muted by those left alone");
+            // One that failed has said so.
+            left.state().warned = false;
+            next(failed).await;
+            assert!(!left.first_failure(), "said already");
+            // It could be done after all: the next failure is a new one.
+            next(skipped).await;
+            assert!(left.first_failure());
+            // So is one once something new may be left.
+            next(failed).await;
+            left.owe(SETTLE);
+            assert!(left.first_failure());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[tokio::test]
         async fn a_sweep_gives_way_to_a_boot() {
             let dir = std::env::temp_dir().join(format!("pill-leftovers-{}", uuid::Uuid::new_v4().simple()));
             let slow = script(&dir, "exec /bin/sleep 60").await;
@@ -365,7 +410,7 @@ mod tests {
 
 #[cfg(all(test, windows))]
 mod live {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -391,8 +436,69 @@ mod live {
         true
     }
 
-    fn files() -> usize {
-        std::env::var("PILL_TEST_FILES").ok().and_then(|n| n.parse().ok()).unwrap_or(50_000)
+    fn files(or: usize) -> usize {
+        std::env::var("PILL_TEST_FILES").ok().and_then(|n| n.parse().ok()).unwrap_or(or)
+    }
+
+    /// A repository's shape: 20 files a folder, 20 folders a folder.
+    fn fill(folder: &Path, files: usize) {
+        for n in 0..files {
+            let dir = folder.join(format!("a{}", n / 400)).join(format!("b{}", n / 20 % 20));
+            if n % 20 == 0 {
+                std::fs::create_dir_all(&dir).unwrap();
+            }
+            std::fs::write(dir.join(format!("f{n}")), b"x").unwrap();
+        }
+    }
+
+    /// Runs `/bin/true` in the VM of `folder`, waking it: how long that took.
+    async fn first_command(manager: &VmManager, key: &str, folder: &Path, network: VmNetwork) -> Duration {
+        let vm = manager.assign(&Isolation { key: key.into(), compartment: None, label: key.into(), network: Some(network) }, folder).unwrap();
+        let request = Request { vm, argv: vec!["/bin/true".into()], cwd: paths::guest_cwd(folder).unwrap(), env: Default::default() };
+        let (socket, began) = (manager.exec_socket(), Instant::now());
+        let exit = tokio::task::spawn_blocking(move || exec::run(&socket, &request, std::io::empty(), &mut std::io::sink(), &mut std::io::sink())).await.unwrap().unwrap();
+        assert_eq!(exit.shell_code(), 0);
+        began.elapsed()
+    }
+
+    /// A real VM given a folder that takes longer than a silent helper is
+    /// waited for boots all the same, and so does one, with a network, that
+    /// waits for the first to have its folder.
+    ///
+    ///   PILL_TEST_VM_IMAGE=<guest image> PILL_VM_KRUN=<pill-vm-krun.exe, beside its krun.dll> PILL_VM_NET=<pill-vm-net.exe> \
+    ///     test-pill_node.exe --ignored --exact vm::leftovers::live::a_vm_given_a_very_large_folder_boots_and_so_does_one_that_waits_for_it --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "boots two real VMs: needs the hypervisor, an image, pill-vm-krun and pill-vm-net"]
+    async fn a_vm_given_a_very_large_folder_boots_and_so_does_one_that_waits_for_it() {
+        let built = PathBuf::from(std::env::var_os("PILL_TEST_VM_IMAGE").expect("PILL_TEST_VM_IMAGE names the guest image"));
+        assert_eq!(ledgers(), Vec::<String>::new(), "another VM's are there already");
+        let data = paths::resolved(&std::env::temp_dir()).join(format!("pvl-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]));
+        let (large, small) = (data.join("threads").join("large"), data.join("threads").join("small"));
+        let files = files(300_000);
+        fill(&large, files);
+        fill(&small, 1);
+        image::install(&data, &built).unwrap();
+        let manager = VmManager::new(&data, this_machines_driver(), Arc::new(config::SystemClock), std::env::current_exe().unwrap());
+        manager.set_for_check();
+        let on = VmSettings { enabled: true, memory_mb: 1024, ..VmSettings::default() };
+        manager.configure(on).await.unwrap();
+        let probe = manager.probe().await;
+        assert!(probe.available, "{:?}", probe.reason);
+        manager.run().unwrap();
+        let second = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            first_command(&manager, "small", &small, VmNetwork { on: true, lan: false, tailnet: false }).await
+        };
+        let (first, second) = tokio::join!(first_command(&manager, "large", &large, VmNetwork::OFF), second);
+        println!("{files} files: up, a command run, in {} ms; the VM with a network that waited for it in {} ms", first.as_millis(), second.as_millis());
+        let silent = Duration::from_secs(60);
+        assert!(first > silent && second > silent, "PILL_TEST_FILES must be more to show anything");
+        let began = Instant::now();
+        manager.configure(VmSettings { enabled: false, ..on }).await.unwrap();
+        assert!(none_left(Duration::from_secs(600)).await, "left after 10 minutes: {:?}", ledgers());
+        println!("nothing left {} ms after the stop", began.elapsed().as_millis());
+        drop(manager);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// A real VM given a large repository, turned off: it is off at once, its
@@ -408,13 +514,8 @@ mod live {
         assert_eq!(ledgers(), Vec::<String>::new(), "another VM's are there already");
         let data = paths::resolved(&std::env::temp_dir()).join(format!("pvl-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]));
         let folder = data.join("threads").join("large");
-        for n in 0..files() {
-            let dir = folder.join(format!("a{}", n / 400)).join(format!("b{}", n / 20 % 20));
-            if n % 20 == 0 {
-                std::fs::create_dir_all(&dir).unwrap();
-            }
-            std::fs::write(dir.join(format!("f{n}")), b"x").unwrap();
-        }
+        let files = files(50_000);
+        fill(&folder, files);
         image::install(&data, &built).unwrap();
         let manager = VmManager::new(&data, this_machines_driver(), Arc::new(config::SystemClock), std::env::current_exe().unwrap());
         manager.set_for_check();
@@ -430,7 +531,7 @@ mod live {
             let (socket, began) = (manager.exec_socket(), Instant::now());
             let exit = tokio::task::spawn_blocking(move || exec::run(&socket, &request, std::io::empty(), &mut std::io::sink(), &mut std::io::sink())).await.unwrap().unwrap();
             assert_eq!(exit.shell_code(), 0);
-            println!("{} files: up, a command run, in {} ms", files(), began.elapsed().as_millis());
+            println!("{} files: up, a command run, in {} ms", files, began.elapsed().as_millis());
             let began = Instant::now();
             manager.configure(VmSettings { enabled: false, ..on }).await.unwrap();
             let left = ledgers();
