@@ -794,7 +794,8 @@ describe("1D: Slides parity in the app", { skip: browserSkip }, () => {
       const inFile = await app.run(focused);
       assert.deepEqual({ text: inFile.text, drill: inFile.drill }, { text: "File", drill: column }, `Enter on File: the keys on its way back, in this button's column (${J(inFile)})`);
       const fileLines = await openMenuItems();
-      for (const w of ["Save revision", "Download"]) assert.ok(fileLines.some((t) => t.startsWith(w)), `File's ${w} in the drilled column (${J(fileLines)})`);
+      assert.ok(fileLines.some((t) => t.startsWith("Download")), `File's Download in the drilled column (${J(fileLines)})`);
+      for (const w of ["Save revision", "Discard edits"]) assert.ok(!fileLines.some((t) => t.startsWith(w)), `no ${w} in the drilled column: every edit saves itself (${J(fileLines)})`);
       assert.ok(!fileLines.includes("Edit"), "inside File the list of menus is gone");
       await enter();
       await until(`(${focused})?.cls.includes("dlv-sp-sub")`);
@@ -832,7 +833,8 @@ describe("1D: Slides parity in the app", { skip: browserSkip }, () => {
         throw new Error(`a tap on File drilled nowhere (${J(await openMenuItems())}): ${e.message}`);
       });
       const tappedLines = await openMenuItems();
-      for (const w of ["Save revision", "Download"]) assert.ok(tappedLines.some((t) => t.startsWith(w)), `a tap on File: its ${w} in the drilled column (${J(tappedLines)})`);
+      assert.ok(tappedLines.some((t) => t.startsWith("Download")), `a tap on File: its Download in the drilled column (${J(tappedLines)})`);
+      for (const w of ["Save revision", "Discard edits"]) assert.ok(!tappedLines.some((t) => t.startsWith(w)), `a tap on File: no ${w} in the drilled column (${J(tappedLines)})`);
       assert.ok(!tappedLines.includes("Edit"), "a tap on File: the list of menus is gone");
       await key("Escape", "Escape", 27);
       await until(`![...document.querySelectorAll('[role=menu]')].some((m) => m.getClientRects().length > 0)`);

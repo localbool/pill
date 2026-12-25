@@ -140,6 +140,24 @@ async function openChrome(url, flags = []) {
     await mouse("mouseReleased", last.x, last.y, { buttons: 0, clickCount: 1 });
   };
   const click = (p) => drag([p]);
+  /**
+   * Two real presses on one spot, 80 ms apart by the page's own clock however long a busy machine takes to send them:
+   * the overlay tells a double click by `Date.now()` (`DOUBLE_MS`, 420). The clock stands still for the two, set a
+   * second on, so the first is never the second half of an earlier press; it is put back whatever happens.
+   */
+  const dblclick = async (p) => {
+    await mouse("mouseMoved", p.x, p.y, { button: "none" });
+    await run(`(() => { const real = Date.now; let now = real.call(Date) + 1000; window.__clock = { step: (ms) => { now += ms; }, restore: () => { Date.now = real; delete window.__clock; } }; Date.now = () => now; })()`);
+    try {
+      await mouse("mousePressed", p.x, p.y, { buttons: 1, clickCount: 1 });
+      await mouse("mouseReleased", p.x, p.y, { buttons: 0, clickCount: 1 });
+      await run(`window.__clock.step(80)`);
+      await mouse("mousePressed", p.x, p.y, { buttons: 1, clickCount: 2 });
+      await mouse("mouseReleased", p.x, p.y, { buttons: 0, clickCount: 2 });
+    } finally {
+      await run(`window.__clock?.restore()`);
+    }
+  };
   /** A press held: pressed, moved, and let go as separate steps (keys between them). */
   const press = async (p) => {
     await mouse("mouseMoved", p.x, p.y, { button: "none" });
@@ -166,7 +184,7 @@ async function openChrome(url, flags = []) {
     await new Promise((r) => setTimeout(r, 200));
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
   };
-  return { run, until, drag, click, press, moveTo, release, key, type, shot, size, close, said, requests };
+  return { run, until, drag, click, dblclick, press, moveTo, release, key, type, shot, size, close, said, requests };
 }
 
 const ENTRY = `import { render } from "@solidjs/web";
@@ -707,9 +725,7 @@ describe("Iter 2D PDF Acrobat UX in Chrome", { skip: RUN }, () => {
       await page.until(`document.querySelector(".pdfe-mark")?.title === "Check the total again"`);
       await undoAll(page);
       // A double click opens the words straight away; Escape puts them down unchanged.
-      const at = await centerOf(page, `.pdfe-mark`);
-      await page.click(at);
-      await page.click(at);
+      await page.dblclick(await centerOf(page, `.pdfe-mark`));
       await page.until(`document.activeElement?.classList.contains("pdfe-typing")`);
       await page.key("Escape");
       await page.until(`!document.querySelector(".pdfe-typing")`);
