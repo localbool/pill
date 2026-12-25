@@ -353,13 +353,15 @@ export interface FaultAction {
  */
 export function faultAction(
   kind: string | null | undefined,
-  fields: { auth: Array<{ name: string; label: string }>; settings: Array<{ name: string; label: string }> },
+  fields: { auth: Array<{ name: string; label: string }>; settings: Array<{ name: string; label: string; kind?: string }> },
   check?: { missing?: readonly string[] | null; invalid?: readonly string[] | null; conflict?: { kind?: string | null } | null } | null,
 ): FaultAction {
   const key = (n: string) => fields.auth.find((f) => f.name === n);
   const setting = (n: string) => fields.settings.find((f) => f.name === n);
   const retry: FaultAction = { label: "Try again", field: null, which: null };
-  const named = (verb: string, f: { name: string; label: string } | undefined, which: "key" | "setting"): FaultAction => (f ? { label: `${verb} ${lower(f.label)}`, field: f.name, which } : retry);
+  // A web address reads "web address", as the wizard names it (`fieldWords`): lowered, "Sendblue's address" loses its capital.
+  const words = (f: { label: string; kind?: string }) => (f.kind === "url" ? "web address" : lower(f.label));
+  const named = (verb: string, f: { name: string; label: string; kind?: string } | undefined, which: "key" | "setting"): FaultAction => (f ? { label: `${verb} ${words(f)}`, field: f.name, which } : retry);
   switch (kind) {
     case "missing_fields": {
       const n = (check?.missing ?? []).find((m) => key(m) || setting(m));

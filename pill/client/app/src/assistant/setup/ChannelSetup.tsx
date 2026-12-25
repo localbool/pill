@@ -29,6 +29,7 @@ import { Page } from "../../kit/Page";
 import { Confirm } from "../../kit/Sheet";
 import { Fail, Skeleton } from "../../kit/States";
 import { announce } from "../../shell/Announcer";
+import { ensureFieldVisible } from "../../shell/scrollWithin";
 import { toast } from "../../kit/Toast";
 import { phone } from "../../kit/frame";
 import { discussBrief, go } from "../../route";
@@ -184,7 +185,10 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
     if (inMore) setMore(true);
     afterPaint(() => {
       const el = els.get(name);
-      el?.focus();
+      if (!el) return;
+      // With its label and its sentence, clear of the phone's pinned foot, as the keyboard then keeps them (`shell/viewport`).
+      el.focus({ preventScroll: true });
+      ensureFieldVisible(el);
       if (el instanceof HTMLInputElement) el.select();
     });
   };

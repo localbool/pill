@@ -1271,6 +1271,41 @@ test("ensureFieldVisible: above the keyboard and a pinned foot, 16px clear; a fi
   assert.equal(pane.scrollTop, 520 - (508 - 16), "the bar's foot 16px above the keys");
 });
 
+test("ensureFieldVisible: a field at fault shows with its sentence, clear of the pinned foot; on its side, the field alone", async () => {
+  const { ensureFieldVisible } = await load("shell/scrollWithin");
+  const rect = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 390, width: 390 });
+  /** A pane `height` tall with the wizard's 65px foot pinned at its end; its field (26px label, 44px input, `said` px of sentence) `top` down. */
+  const wizard = (height, top, said, fault = true) => {
+    const pane = { scrollTop: 0, scrollHeight: 2000, clientHeight: height, clientTop: 0, matches: () => false, parentElement: null };
+    pane.getBoundingClientRect = () => rect(0, height);
+    pane.scrollTo = ({ top }) => (pane.scrollTop = top);
+    globalThis.getComputedStyle = (el) => ({ overflowY: el === pane ? "auto" : "visible" });
+    globalThis.document = { querySelectorAll: () => [{ contains: () => false, getBoundingClientRect: () => rect(height - 65, 65) }] };
+    const whole = { getBoundingClientRect: () => rect(top - pane.scrollTop, 26 + 44 + said) };
+    const input = { parentElement: pane, getBoundingClientRect: () => rect(top + 26 - pane.scrollTop, 44), closest: (sel) => (fault && sel === ".u-field[data-state='error']" ? whole : null) };
+    return { pane, input, whole, foot: height - 65, moved: ensureFieldVisible(input, { viewTop: 0, viewBottom: height }) };
+  };
+
+  // Upright, the keys up: the input already shows, its sentence is under the foot. The whole field is brought clear.
+  let w = wizard(508, 350, 40);
+  assert.equal(w.moved, true);
+  assert.equal(w.whole.getBoundingClientRect().bottom, w.foot - 16, "the sentence's foot 16px above the pinned foot");
+  assert.ok(w.whole.getBoundingClientRect().top >= 16, "its label in sight too");
+  // Not at fault: the field alone, as ever.
+  w = wizard(508, 350, 40, false);
+  assert.equal(w.moved, false, "it was clear already");
+
+  // On its side the whole does not fit over the foot, and some of it shows while the input is under the foot: the input
+  // is still brought clear, never left there as a tall draft that shows is.
+  for (const height of [190, 210]) {
+    w = wizard(height, height - 65 - 35, 60);
+    assert.ok(130 + 32 > w.foot, "the whole does not fit");
+    assert.equal(w.moved, true, `${height}px: scrolled`);
+    const at = w.input.getBoundingClientRect();
+    assert.ok(at.top >= 16 && at.bottom <= w.foot - 16, `${height}px: the input is clear (${at.top} to ${at.bottom}, the foot at ${w.foot})`);
+  }
+});
+
 test("#22178 addendum 2: a field brought above the keys glides there with them: the slide's length, at once when nothing slides", async () => {
   const inPane = (p) => p.field({ closest: () => null });
   // The web's keys: the slide's 250ms.

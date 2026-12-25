@@ -137,6 +137,11 @@ test("Assistant 1 faultAction: the one button is named from the hub's error_kind
   assert.deepEqual(C.faultAction("conflict_in_use", FIELDS, { conflict: { kind: "channel" } }), { label: "Change bot token", field: "bot_token", which: "key" }, "another channel of the owner's holds the account");
   assert.deepEqual(C.faultAction("conflict_in_use", FIELDS, { conflict: { kind: "other_program" } }), { label: "Try again", field: null, which: null });
   assert.deepEqual(C.faultAction("invalid_settings", FIELDS, { invalid: ["base_url"] }), { label: "Change web address", field: "base_url", which: "setting" });
+  // As the shipped manifests label it ("Sendblue's address", "WhatsApp API address"): never the brand lowered.
+  for (const id of ["linq", "photon", "sendblue", "telegram", "whatsapp"]) {
+    const { auth, settings } = JSON.parse(readFileSync(resolve(SRC, `../../../plugins/${id}/pill-plugin.json`), "utf8"));
+    assert.deepEqual(C.faultAction("invalid_settings", { auth, settings }, { invalid: ["base_url"] }), { label: "Change web address", field: "base_url", which: "setting" }, id);
+  }
   assert.deepEqual(C.faultAction("invalid_settings", FIELDS, { invalid: [] }), { label: "Try again", field: null, which: null });
   for (const kind of ["rate_limited", "unreachable", "provider_error", "plugin_failed", "something_new", undefined, null]) {
     assert.deepEqual(C.faultAction(kind, FIELDS), { label: "Try again", field: null, which: null }, String(kind));

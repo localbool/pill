@@ -721,8 +721,13 @@ fallback wait.
 - **Network**: a plugin's only way out is the host's proxy on loopback
   (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NODE_USE_ENV_PROXY=1` for
   Node's fetch). It allows `CONNECT` and plain HTTP to the approved hosts and
-  refuses every other with 403, keeping the name; a refused host turns the
-  channel `degraded` and fails the conformance test. On this version the
+  refuses every other with 403, keeping the name. A refused host fails the
+  conformance test and shows in the channel's health: `needs_setup` with
+  `invalid_settings` and the setting in `invalid` when a `url` setting names
+  an address the channel may not reach (whatever the plugin made of the 403);
+  else `degraded` while the plugin says it works, and `failing` with
+  `plugin_failed` when it is in trouble as the host is refused. On this
+  version the
   proxy is the enforcement for HTTP clients; a program that opens sockets
   itself, ignoring the proxy, is not yet stopped by the operating system.
   Install asks name every host, and review applies to custom plugins.

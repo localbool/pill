@@ -195,6 +195,38 @@ async fn a_check_tries_what_was_pasted_and_keeps_nothing_whatever_it_finds() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_address_the_plugin_may_not_reach_is_said_at_its_field_never_as_refused_keys() {
+    let _probing = PROBING.lock().await;
+    let h = Hubbed::start("channel-check-blocked").await;
+    let dir = package(&h.scratch.dir);
+    // As the built-in channels do: a 403 from its address reads as keys
+    // refused.
+    let main = std::fs::read_to_string(dir.join("main.mjs")).unwrap();
+    let ask = concat!(
+        "    const { connect } = await import(\"node:net\");\n",
+        "    const proxy = new URL(process.env.HTTP_PROXY);\n",
+        "    const url = config.settings?.base_url;\n",
+        "    const status = url && (await new Promise((done) => { const socket = connect(Number(proxy.port), proxy.hostname, () => socket.write(`GET ${url}/me HTTP/1.1\\r\\nHost: ${new URL(url).host}\\r\\n\\r\\n`)); socket.once(\"data\", (head) => (done(Number(String(head).split(\" \")[1])), socket.destroy())); socket.on(\"error\", () => done(0)); }));\n",
+        "    if (status === 403) return { state: \"needs_setup\", error_kind: \"auth_failed\", reason: \"the provider refused these keys\" };\n",
+        "    return { state: \"ok\" };",
+    );
+    let patched = main.replacen("    return { state: \"ok\" };", ask, 1);
+    assert_ne!(patched, main, "the fixture was patched");
+    std::fs::write(dir.join("main.mjs"), patched).unwrap();
+    install(&h, &dir).await;
+    let secrets = json!([{ "name": "token", "value": "check-token-0123456789" }]);
+
+    let said = h.check("check-1", json!({ "plugin": PLUGIN, "secrets": secrets, "settings": { "base_url": "http://127.0.0.1:9" } })).await;
+    assert_eq!((said["ok"].clone(), said["error_kind"].clone(), said["invalid"].clone()), (json!(false), json!("invalid_settings"), json!(["base_url"])), "{said}");
+    assert_eq!(said["reason"], "Pill blocks 127.0.0.1 for this plugin.", "{said}");
+    assert_eq!(said["detail"], "Blocked by plugin permissions.network: 127.0.0.1", "{said}");
+
+    // Left at its default: the check passes.
+    let said = h.check("check-2", json!({ "plugin": PLUGIN, "secrets": secrets })).await;
+    assert_eq!(said["ok"], true, "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_channel_missing_a_required_field_is_refused_before_its_secrets_are_kept() {
     let h = Hubbed::start("channel-required").await;
     let dir = package(&h.scratch.dir);

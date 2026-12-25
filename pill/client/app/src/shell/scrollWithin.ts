@@ -162,7 +162,7 @@ export function ensureFieldVisible(el: Element, opts: FieldVisibleOptions = {}):
   // A field in an ask's answer bar shows with the bar round it (its Send under it), when the bar fits.
   const bar = el.closest?.(".akb");
   const barBox = bar?.getBoundingClientRect();
-  const at = barBox && barBox.height + 2 * margin <= bottom - top ? barBox : el.getBoundingClientRect();
+  let at = barBox && barBox.height + 2 * margin <= bottom - top ? barBox : el.getBoundingClientRect();
   // A foot pinned over the lower half of what can be seen (not one the field is in) takes its height off it.
   const half = (top + bottom) / 2;
   for (const f of document.querySelectorAll(PINNED_FOOT)) {
@@ -170,6 +170,9 @@ export function ensureFieldVisible(el: Element, opts: FieldVisibleOptions = {}):
     const r = f.getBoundingClientRect();
     if (r.height > 0 && r.top > half && r.top < bottom && r.bottom > top) bottom = r.top;
   }
+  // A field at fault shows with its sentence under it, when both fit in what is left (on a phone on its side, the field alone).
+  const whole = bar ? undefined : el.closest?.(".u-field[data-state='error']")?.getBoundingClientRect();
+  if (whole && whole.height + 2 * margin <= bottom - top) at = whole;
   const shows = at.bottom > top && at.top < bottom;
   top += margin;
   bottom -= margin;

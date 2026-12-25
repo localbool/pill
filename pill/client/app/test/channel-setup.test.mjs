@@ -89,6 +89,23 @@ test("every error_kind of 8.2 has its sentence and its focus target", () => {
   // A field sentence stays the wizard's own whatever the reason says.
   assert.equal(T(E.linq, { error_kind: "invalid_settings", invalid: ["base_url"], reason: "bad url" }).fields.base_url, "Linq did not accept this web address. Check it, then connect.");
 
+  // An address Pill itself blocked (the plugin's permissions): never laid to the provider, which was not asked.
+  for (const e of [E.sendblue, E.linq]) {
+    t = T(e, { state: "needs_setup", error_kind: "invalid_settings", invalid: ["base_url"], reason: "Pill blocks 127.0.0.1 for this plugin.", detail: "Blocked by plugin permissions.network: 127.0.0.1" });
+    assert.deepEqual(t.fields, { base_url: `Pill blocks this address for ${W.who(e)}. Check it, or leave it empty to use the default.` });
+    assert.deepEqual([t.under, t.focus], ["", { to: "field", name: "base_url", more: true }]);
+    clean(t.fields.base_url);
+  }
+  // A required address is never let go empty: no way back by emptying it.
+  const must = { ...E.sendblue, settings: E.sendblue.settings.map((s) => (s.name === "base_url" ? { ...s, required: true } : s)) };
+  t = T(must, { error_kind: "invalid_settings", invalid: ["base_url"], reason: "Pill blocks 127.0.0.1 for this plugin." });
+  assert.deepEqual([t.fields, t.focus], [{ base_url: "Pill blocks this address for Sendblue. Check it, then connect." }, { to: "field", name: "base_url", more: false }]);
+  clean(t.fields.base_url);
+  // A plugin's own words are not the hub's.
+  assert.equal(T(E.linq, { error_kind: "invalid_settings", invalid: ["base_url"], reason: "you may not reach this account" }).fields.base_url, "Linq did not accept this web address. Check it, then connect.");
+  // Only an address is one it may not reach: another setting keeps its own sentence.
+  assert.equal(T(E.linq, { error_kind: "invalid_settings", invalid: ["plan"], reason: "Pill blocks x for this plugin." }).fields.plan, "Linq did not accept this Linq plan. Check it, then connect.");
+
   // conflict_in_use: another channel of the workspace (always the wizard's), or another program (the reason may stand).
   t = T(E.linq, { error_kind: "conflict_in_use", conflict: { kind: "channel", channel: "iMessage (front desk)" }, reason: "in use" });
   assert.deepEqual([t.under, t.focus], ["Your channel iMessage (front desk) already uses this account. Change it there, or connect another account here.", { to: "connect" }]);
@@ -133,6 +150,10 @@ test("the first sentence under the button gives way to the hub's reason; the sec
   assert.equal(T({ error_kind: "provider_error", reason: "Linq said 503." }).under, "Linq said 503. Try again in a moment.");
   assert.equal(T({ error_kind: "rate_limited", reason: "Linq allows 5 checks a minute.", retry_after_ms: 4_000 }).under, "Linq allows 5 checks a minute. You can try again in 0:04.");
   assert.equal(T({ error_kind: "plugin_failed", reason: "The channel's plugin did not answer in time." }).under, "The channel's plugin did not answer in time. Try again, or save without checking.");
+  // A host of the plugin's own that Pill blocks: the hub's "it" is named.
+  const own = T({ error_kind: "plugin_failed", reason: "it tried to reach 127.0.0.1, which it may not" }).under;
+  assert.equal(own, "Linq's plugin tried to reach 127.0.0.1, which it may not. Try again, or save without checking.");
+  clean(own);
   // `detail` shows only inside Details, never in the sentence.
   const d = T({ error_kind: "provider_error", detail: "HTTP 503 upstream_connect_error" });
   assert.equal(d.detail, "HTTP 503 upstream_connect_error");

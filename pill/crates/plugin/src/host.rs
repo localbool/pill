@@ -498,9 +498,16 @@ impl Host {
                         // it is: what it says may be of what came before.
                         if refused.len() > refused_seen && !running.stopping.load(Ordering::Relaxed) {
                             refused_seen = refused.len();
-                            let health = Health::of(HealthState::Degraded, Some(format!("it tried to reach {}, which it may not", refused.join(", "))));
-                            let health = keep_known_tier(locked(&running.health).as_ref(), health);
-                            host.set_health(&running, health, false).await;
+                            let kept = locked(&running.health).clone();
+                            let said = tried_to_reach(&refused);
+                            // What an ask already made of these refusals
+                            // says more than this would: it stays.
+                            if let Some(health) = blocked_setting(&running.manifest, &running.spec, &refused) {
+                                host.set_health(&running, health, false).await;
+                            } else if kept.as_ref().and_then(|kept| kept.reason.as_ref()) != Some(&said) {
+                                let health = keep_known_tier(kept.as_ref(), Health::of(HealthState::Degraded, Some(said)));
+                                host.set_health(&running, health, false).await;
+                            }
                         }
                     }
                     _ = due(*locked(&running.next_check)) => {
@@ -571,6 +578,10 @@ impl Host {
             // stopped, read after, may bring back what the record let go.
             method::HEALTH_CHANGED if !running.stopping.load(Ordering::Relaxed) => {
                 if let Ok(health) = serde_json::from_value::<Health>(note.params) {
+                    // Its own word for a 403 from the proxy is no better
+                    // than its answer to `health` (`ask_health`).
+                    let blocked = (health.state != HealthState::Ok).then(|| blocked_setting(&running.manifest, &running.spec, &running.proxy.refused())).flatten();
+                    let health = blocked.unwrap_or(health);
                     let health = keep_known_tier(locked(&running.health).as_ref(), health);
                     self.set_health(running, health, false).await;
                 }
@@ -642,16 +653,17 @@ impl Host {
     }
 
     async fn ask_health(&self, running: &Running) -> Health {
+        // As it first says how it is, `configure`'s refusals count too.
+        let before = if locked(&running.health).is_none() { 0 } else { running.proxy.refusals() };
         let health = match running.process.call(method::HEALTH, json!({}), self.options.call_wait).await {
             Ok(value) => serde_json::from_value::<Health>(value).unwrap_or_else(|err| Health::failing(format!("its health is not one: {err}"))),
             Err(err) => Health::failing(format!("it did not say how it is: {err}")),
         };
-        let refused = running.proxy.refused();
-        let health = if refused.is_empty() || health.state != HealthState::Ok {
-            health
-        } else {
-            Health { state: HealthState::Degraded, reason: Some(format!("it tried to reach {}, which it may not", refused.join(", "))), ..health }
-        };
+        // The proxy keeps what it refused as long as the plugin runs: a file
+        // refused last week is no reason for keys refused now, so trouble is
+        // laid to a refusal only when one came during this ask.
+        let lately = running.proxy.refusals() != before;
+        let health = apply_proxy_refusals(&running.manifest, &running.spec, &running.proxy.refused(), lately, health);
         // Stopped or gone while it was asked: what it said of going away is
         // no news (the watch says it stopped), and nothing more is due.
         if running.stopping.load(Ordering::Relaxed) || running.process.is_gone() {
@@ -1348,18 +1360,21 @@ impl Host {
         .await
         .unwrap_or(Err(ProbeError::TimedOut));
         let refused = proxy.refused();
+        // Refused a host, what it made of the 403 (`configure` failing on
+        // it, or keys it takes as refused) is not what went wrong. One that
+        // never answered is still said as that.
+        let answer = match answer {
+            Err(ProbeError::Configure(err) | ProbeError::Health(err)) if !refused.is_empty() => Ok(Health::failing(err.message)),
+            answer => answer,
+        };
         if !matches!(answer, Err(ProbeError::TimedOut)) {
             probed.0.stop(PROBE_STOP).await;
         }
         drop(probed);
         drop(proxy);
         drop(scratch);
-        let mut health = answer?;
-        if !refused.is_empty() && health.state == HealthState::Ok {
-            health.state = HealthState::Degraded;
-            health.reason = Some(format!("it tried to reach {}, which it may not", refused.join(", ")));
-        }
-        Ok(health)
+        // All it was refused, it was refused in this check.
+        Ok(apply_proxy_refusals(&manifest, &spec, &refused, true, answer?))
     }
 }
 
@@ -2093,6 +2108,94 @@ fn keep_known_tier(kept: Option<&Health>, mut health: Health) -> Health {
     health
 }
 
+/// What a plugin the proxy refused hosts says of itself, read with that. An
+/// address the member set that it may not reach is the trouble, whatever the
+/// plugin made of the 403 (most say the provider refused the keys, which it
+/// never saw). Else a working plugin is degraded; one in trouble stays as it
+/// said, unless a host was refused as it was asked (`lately`): then that is
+/// what failed, and its own words go to `detail`.
+fn apply_proxy_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[String], lately: bool, health: Health) -> Health {
+    if refused.is_empty() {
+        return health;
+    }
+    if let Some(blocked) = blocked_setting(manifest, spec, refused) {
+        return blocked;
+    }
+    let reason = Some(tried_to_reach(refused));
+    if health.state == HealthState::Ok {
+        return Health { state: HealthState::Degraded, reason, ..health };
+    }
+    // Working, with something of its own to say (two lines: pick one).
+    let working = health.state == HealthState::Degraded && health.error_kind.is_none();
+    if working || !lately {
+        return health;
+    }
+    let said: Vec<String> = [health.reason, health.detail].into_iter().flatten().filter(|said| !said.trim().is_empty()).collect();
+    Health {
+        state: HealthState::Failing,
+        reason,
+        detail: (!said.is_empty()).then(|| said.join(" ")),
+        error_kind: Some("plugin_failed".into()),
+        retry_after_ms: None,
+        invalid: Vec::new(),
+        ..health
+    }
+}
+
+fn tried_to_reach(refused: &[String]) -> String {
+    format!("it tried to reach {}, which it may not", refused.join(", "))
+}
+
+/// The health of a channel refused hosts, when an address among its settings
+/// is one it may not reach: `invalid_settings`, naming those settings.
+fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[String]) -> Option<Health> {
+    if refused.is_empty() {
+        return None;
+    }
+    let refused_hosts: BTreeSet<String> = refused.iter().map(|host| plain_host(host)).collect();
+    let set = |name: &str| spec.settings.get(name).filter(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()));
+    let invalid: Vec<String> = manifest
+        .settings
+        .iter()
+        .filter(|setting| setting.kind == "url")
+        .filter(|setting| {
+            let host = set(&setting.name).or(setting.default.as_ref()).and_then(Value::as_str).and_then(host_of);
+            host.is_some_and(|host| refused_hosts.contains(&host) || !spec.approved.allows(&host))
+        })
+        .map(|setting| setting.name.clone())
+        .collect();
+    let hosts = refused.join(", ");
+    (!invalid.is_empty()).then(|| Health {
+        state: HealthState::NeedsSetup,
+        error_kind: Some("invalid_settings".into()),
+        reason: Some(format!("Pill blocks {hosts} for this plugin.")),
+        detail: Some(format!("Blocked by plugin permissions.network: {hosts}")),
+        invalid,
+        ..Health::default()
+    })
+}
+
+/// The host an address names, as [`plain_host`] gives it: of
+/// `https://someone@API.example.com:8443/v1`, `api.example.com`.
+fn host_of(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, after)| after);
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']')?.0,
+        None => authority.split_once(':').map_or(authority, |(host, _)| host),
+    };
+    Some(plain_host(host)).filter(|host| !host.is_empty())
+}
+
+/// A host as it is compared: lowercase, no trailing dot, an IPv6 address in
+/// its short form.
+fn plain_host(host: &str) -> String {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host.parse::<std::net::Ipv6Addr>().map_or(host, |v6| v6.to_string())
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
@@ -2104,6 +2207,71 @@ fn last_line(log: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_of_an_address_is_read_whatever_its_form() {
+        for (url, host) in [
+            ("https://api.example.com", "api.example.com"),
+            (" https://API.Example.com./v1 ", "api.example.com"),
+            ("http://127.0.0.1:9999/api", "127.0.0.1"),
+            ("http://[::1]:8080/x", "::1"),
+            ("http://[0:0:0:0:0:0:0:1]", "::1"),
+            ("https://someone:p%40ss@api.example.com:8443?q=a@b", "api.example.com"),
+            ("api.example.com:443/v1", "api.example.com"),
+            ("https://api.example.com#top", "api.example.com"),
+        ] {
+            assert_eq!(host_of(url).as_deref(), Some(host), "{url}");
+        }
+        for nothing in ["", "https://", "http://[::1", "https:///path"] {
+            assert_eq!(host_of(nothing), None, "{nothing}");
+        }
+    }
+
+    #[test]
+    fn a_refused_host_is_laid_to_the_setting_that_named_it_or_to_the_plugin() {
+        let package = Package::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/webhook-channel")).unwrap();
+        let manifest = package.manifest;
+        let spec = |settings: Value| ChannelSpec {
+            id: "check".into(),
+            package: package.dir.clone(),
+            source: Source::File,
+            approved: manifest.permissions.clone(),
+            settings,
+            secrets: Vec::new(),
+            own_address: None,
+            data_dir: PathBuf::new(),
+        };
+        let refused = |host: &str| vec![host.to_owned()];
+        let keys = Health { error_kind: Some("auth_failed".into()), detail: Some("HTTP 403".into()), invalid: vec!["token".into()], retry_after_ms: Some(5), ..Health::of(HealthState::NeedsSetup, Some("keys refused".into())) };
+
+        // Nothing refused: as it said.
+        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({ "base_url": "http://127.0.0.1:9" })), &[], true, keys.clone()), keys);
+
+        // The address the member set, whatever the plugin said and whenever.
+        for (state, lately) in [(HealthState::Ok, true), (HealthState::Ok, false), (HealthState::NeedsSetup, true), (HealthState::NeedsSetup, false)] {
+            let blocked = apply_proxy_refusals(&manifest, &spec(json!({ "base_url": "http://[0:0::1]:9/x" })), &refused("::1"), lately, Health { state, ..keys.clone() });
+            assert_eq!((blocked.state, blocked.error_kind.as_deref(), blocked.invalid.clone()), (HealthState::NeedsSetup, Some("invalid_settings"), vec!["base_url".to_owned()]));
+            assert_eq!(blocked.reason.as_deref(), Some("Pill blocks ::1 for this plugin."));
+            assert_eq!(blocked.detail.as_deref(), Some("Blocked by plugin permissions.network: ::1"));
+        }
+
+        // A host of the plugin's own, the address left at its default (or
+        // blank): never the setting's, and never the keys'.
+        for settings in [json!({}), json!({ "base_url": " " }), json!({ "base_url": "https://API.example.com./v2" })] {
+            let theirs = apply_proxy_refusals(&manifest, &spec(settings.clone()), &refused("cdn.example.net"), true, keys.clone());
+            assert_eq!((theirs.state, theirs.error_kind.as_deref(), theirs.invalid.len(), theirs.retry_after_ms), (HealthState::Failing, Some("plugin_failed"), 0, None), "{settings}");
+            assert_eq!((theirs.reason.as_deref(), theirs.detail.as_deref()), (Some("it tried to reach cdn.example.net, which it may not"), Some("keys refused HTTP 403")));
+            let working = apply_proxy_refusals(&manifest, &spec(settings), &refused("cdn.example.net"), true, Health::default());
+            assert_eq!((working.state, working.error_kind, working.reason.as_deref()), (HealthState::Degraded, None, Some("it tried to reach cdn.example.net, which it may not")));
+        }
+
+        // Working, with a word of its own: still working.
+        let two = Health::of(HealthState::Degraded, Some("two lines: pick one".into()));
+        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), true, two.clone()), two);
+
+        // Refused before this ask, not during it: keys refused now are said.
+        assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), false, keys.clone()), keys);
+    }
 
     /// A plugin's timing is summed by plain phase names only, at most a
     /// dozen, never wrapping; the reply's key is logged when it is an id.

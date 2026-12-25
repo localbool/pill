@@ -190,3 +190,193 @@ async fn a_probe_runs_the_plugin_on_its_own_check_only_and_leaves_nothing_behind
     assert!(!checked.data_dir.exists(), "the channel's own folder is never made");
     assert!(host.running().is_empty() && book.health().is_empty() && book.received().is_empty(), "nothing running, the book never told");
 }
+
+/// The webhook fixture, asking its `base_url` how the key is as a provider's
+/// plugin does: a 403 is keys refused, whoever answered it. With the setting
+/// `also`, it asks that address too (a host of its own, no setting of the
+/// member's); with `early`, it asks at `configure` and fails there. While the
+/// file the setting `says` names is there, its `health` is what that holds and
+/// it asks no one; each health in the file `pushes` names it says by itself
+/// (`health_changed`), in order.
+fn asker(dir: &Path) -> PathBuf {
+    let from = fixture("webhook-channel");
+    let to = dir.join("asker");
+    std::fs::create_dir_all(&to).unwrap();
+    for file in ["icon.svg", "pill-plugin.json"] {
+        std::fs::copy(from.join(file), to.join(file)).unwrap();
+    }
+    let main = std::fs::read_to_string(from.join("main.mjs")).unwrap();
+    let ask = r#"
+import { connect } from "node:net";
+const held = (file) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; } };
+setInterval(() => {
+  const file = config?.settings?.pushes;
+  const pushed = file && held(file);
+  if (!pushed) return;
+  renameSync(file, `${file}.said`);
+  for (const health of pushed) notify("health_changed", health);
+}, 50);
+// Spoken to the proxy as it is, answering at the first bytes back: no Node
+// version's own rules on proxies and Host headers.
+const get = (url) => new Promise((done) => {
+  const proxy = new URL(process.env.HTTP_PROXY);
+  const socket = connect(Number(proxy.port), proxy.hostname, () => socket.write(`GET ${url} HTTP/1.1\r\nHost: ${new URL(url).host}\r\nConnection: close\r\n\r\n`));
+  socket.once("data", (head) => (done(Number(String(head).split(" ")[1])), socket.destroy()));
+  socket.on("error", () => done(0));
+});
+const refused = async () => {
+  for (const url of [config.settings?.base_url, config.settings?.also]) if (url && (await get(`${url}/me`)) === 403) return true;
+  return false;
+};
+"#;
+    let patched = main
+        .replacen("let config = null;", &format!("{ask}let config = null;"), 1)
+        .replacen("    config = params;\n", "    config = params;\n    if (config.settings?.early && (await refused())) throw new Failure(1002, \"the keys were refused\");\n", 1)
+        .replacen("    return { state: \"ok\" };", "    const says = config.settings?.says && held(config.settings.says);\n    if (says) return says;\n    if (await refused()) return { state: \"needs_setup\", error_kind: \"auth_failed\", reason: \"the keys were refused\", detail: \"HTTP 403\" };\n    return { state: \"ok\" };", 1);
+    assert!(patched.contains("settings?.early") && patched.contains("await refused()) return"), "the fixture was patched");
+    std::fs::write(to.join("main.mjs"), patched).unwrap();
+    to
+}
+
+/// An address on this machine nobody approved. Nothing listens there: the
+/// proxy answers for it.
+const BLOCKED: &str = "http://127.0.0.1:9";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_address_the_plugin_may_not_reach_is_said_at_its_setting_never_as_refused_keys() {
+    let data = scratch("probe-blocked");
+    let package = asker(&data);
+    let host = Host::new(Arc::new(StandInBook::default()), Options { built_in_programs: vec![programs()], ..Options::default() });
+    let probe = |settings: Value| {
+        let mut channel = spec("check", &package, &data);
+        channel.settings = settings;
+        let mut secrets = serde_json::Map::new();
+        secrets.insert("token".into(), Value::String("probe-token-123".into()));
+        host.probe(channel, secrets)
+    };
+
+    // The member's own address, refused at `health` or at `configure`: each
+    // time, though the plugin answers the moment it reads the 403.
+    for early in [false, true] {
+        for _ in 0..5 {
+            let health = probe(json!({ "base_url": BLOCKED, "early": early })).await.expect("probed");
+            assert_eq!((health.state, health.error_kind.as_deref()), (HealthState::NeedsSetup, Some("invalid_settings")), "{health:?}");
+            assert_eq!(health.invalid, vec!["base_url"]);
+            assert_eq!(health.reason.as_deref(), Some("Pill blocks 127.0.0.1 for this plugin."));
+            assert_eq!(health.detail.as_deref(), Some("Blocked by plugin permissions.network: 127.0.0.1"));
+        }
+    }
+
+    // A host of the plugin's own: its fault, at no field, and still never
+    // the keys'.
+    for early in [false, true] {
+        let health = probe(json!({ "also": BLOCKED, "early": early })).await.expect("probed");
+        assert_eq!((health.state, health.error_kind.as_deref()), (HealthState::Failing, Some("plugin_failed")), "{health:?}");
+        assert!(health.invalid.is_empty(), "{health:?}");
+        assert_eq!(health.reason.as_deref(), Some("it tried to reach 127.0.0.1, which it may not"));
+        assert!(health.detail.as_deref().unwrap_or_default().contains("the keys were refused"), "its own words are kept: {health:?}");
+    }
+
+    // Nothing blocked: as it said.
+    let health = probe(json!({})).await.expect("probed");
+    assert_eq!((health.state, health.error_kind), (HealthState::Ok, None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_channel_on_a_blocked_address_keeps_saying_so() {
+    let data = scratch("running-blocked");
+    let package = asker(&data);
+    let book = Arc::new(StandInBook::default());
+    book.secrets.lock().unwrap().push(("kept".into(), "running-token-123".into()));
+    let host = Host::new(book.clone(), Options { built_in_programs: vec![programs()], check_every: None, ..Options::default() });
+    let mut channel = spec("line", &package, &data);
+    channel.settings = json!({ "base_url": BLOCKED });
+    channel.secrets = vec![("token".into(), "kept".into())];
+    host.start(channel).await.expect("started");
+    // Past the watch's own look at the refusals (every 500 ms), which says
+    // less: never put over what the ask made of them.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let healths = book.health();
+    assert!(!healths.is_empty());
+    for (_, health) in &healths {
+        assert_eq!((health.state, health.error_kind.as_deref(), health.invalid.clone()), (HealthState::NeedsSetup, Some("invalid_settings"), vec!["base_url".to_owned()]), "{healths:?}");
+    }
+    assert_eq!(host.last_health("line").and_then(|health| health.error_kind).as_deref(), Some("invalid_settings"));
+    host.stop("line").await;
+}
+
+/// [`asker`] running as `line` with these settings, its key kept.
+async fn asking(name: &str, settings: impl FnOnce(&Path) -> Value) -> (Arc<Host>, Arc<StandInBook>, PathBuf) {
+    let data = scratch(name);
+    let package = asker(&data);
+    let book = Arc::new(StandInBook::default());
+    book.secret_is("kept", "running-token-123");
+    let host = Host::new(book.clone(), Options { built_in_programs: vec![programs()], check_every: None, ..Options::default() });
+    let mut channel = spec("line", &package, &data);
+    channel.settings = settings(&data);
+    channel.secrets = vec![("token".into(), "kept".into())];
+    host.start(channel).await.expect("started");
+    (host, book, data)
+}
+
+/// Past the watch's own look at the refusals, every 500 ms.
+const WATCHED: Duration = Duration::from_millis(1300);
+
+/// `value` in `file`, whole at once: the plugin never reads half of it.
+fn put(file: &Path, value: &Value) {
+    let part = file.with_extension("part");
+    std::fs::write(&part, value.to_string()).unwrap();
+    std::fs::rename(part, file).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_refused_before_never_hides_keys_refused_now() {
+    let (host, _book, data) = asking("refused-before", |data| json!({ "also": BLOCKED, "says": data.join("says.json") })).await;
+    // Refused as it was first asked: that is what failed.
+    assert_eq!(host.last_health("line").and_then(|health| health.error_kind).as_deref(), Some("plugin_failed"));
+    tokio::time::sleep(WATCHED).await;
+    // Asked again, it reaches for no one the proxy refuses, and its keys
+    // are refused by its provider: said as it is, though the proxy still
+    // keeps the host of before.
+    put(&data.join("says.json"), &json!({ "state": "needs_setup", "error_kind": "auth_failed", "reason": "the provider refused these keys", "invalid": ["token"] }));
+    let health = host.health("line").await.expect("asked");
+    assert_eq!(host.refused("line"), vec!["127.0.0.1"], "still kept");
+    assert_eq!((health.state, health.error_kind.as_deref(), health.reason.as_deref(), health.invalid.clone()), (HealthState::NeedsSetup, Some("auth_failed"), Some("the provider refused these keys"), vec!["token".to_owned()]), "{health:?}");
+    host.stop("line").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugins_own_word_of_refused_keys_is_read_with_its_blocked_address() {
+    let (host, book, data) = asking("refused-pushed", |data| json!({ "base_url": BLOCKED, "pushes": data.join("pushes.json") })).await;
+    // The watch has had its look, so what follows is the plugin's word alone.
+    tokio::time::sleep(WATCHED).await;
+    // A word that it works first, so that the next is news whatever it says.
+    put(
+        &data.join("pushes.json"),
+        &json!([
+            { "state": "ok", "reason": "marker" },
+            { "state": "needs_setup", "error_kind": "auth_failed", "reason": "the provider refused these keys", "invalid": ["token"] },
+        ]),
+    );
+    let after = until("what it said after the marker", || {
+        let healths = book.health();
+        let marker = healths.iter().position(|(_, health)| health.reason.as_deref() == Some("marker"))?;
+        healths.get(marker + 1).map(|(_, health)| health.clone())
+    })
+    .await;
+    assert_eq!((after.state, after.error_kind.as_deref(), after.invalid.clone()), (HealthState::NeedsSetup, Some("invalid_settings"), vec!["base_url".to_owned()]), "{after:?}");
+    host.stop("line").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_watch_never_puts_less_over_what_an_ask_made_of_a_refusal() {
+    let (host, book, _data) = asking("refused-watched", |_| json!({ "also": BLOCKED })).await;
+    tokio::time::sleep(WATCHED).await;
+    let healths = book.health();
+    assert!(!healths.is_empty());
+    for (_, health) in &healths {
+        assert_eq!((health.state, health.error_kind.as_deref()), (HealthState::Failing, Some("plugin_failed")), "{healths:?}");
+    }
+    assert_eq!(host.last_health("line").map(|health| health.state), Some(HealthState::Failing));
+    host.stop("line").await;
+}

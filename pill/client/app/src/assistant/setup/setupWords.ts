@@ -357,6 +357,9 @@ export const ERROR_KINDS = ["missing_fields", "auth_failed", "invalid_settings",
 /** The hub's reason for a plugin that cannot check before saving (8.2, step 7). */
 const CANNOT_CHECK = /cannot check credentials before saving/i;
 
+/** The hub's reason for an address its plugin's permissions keep it from: Pill blocked it, the provider never saw it. */
+const HOST_NOT_ALLOWED = /^Pill blocks .+ for this plugin/i;
+
 /** Where the focus goes after a trouble: a field (`more`: it sits inside "More settings", which opens), else Connect. */
 export type Focus = { to: "field"; name: string; more: boolean } | { to: "connect" };
 
@@ -426,7 +429,13 @@ export function checkTrouble(e: Pick<Entry, "name" | "via" | "auth" | "settings"
     case "invalid_settings": {
       const named = (a.invalid ?? []).filter((n) => known.has(n));
       for (const n of named)
-        out.fields[n] = n === e.line_setting ? "This number is not one of the account's lines. Leave it empty to pick from them." : `${X} did not accept this ${fieldWords(field(n), names)}. Check it, then connect.`;
+        out.fields[n] =
+          n === e.line_setting
+            ? "This number is not one of the account's lines. Leave it empty to pick from them."
+            : field(n).kind === "url" && HOST_NOT_ALLOWED.test(reason)
+              ? // Left empty, a setting is the plugin's own default; a required one is never let go empty.
+                `Pill blocks this address for ${X}. ${setting(n)?.required ? "Check it, then connect." : "Check it, or leave it empty to use the default."}`
+              : `${X} did not accept this ${fieldWords(field(n), names)}. Check it, then connect.`;
       if (!named.length) out.under = underHub(`${X} did not accept these settings.`, "Check each one, then connect.");
       break;
     }
@@ -450,7 +459,8 @@ export function checkTrouble(e: Pick<Entry, "name" | "via" | "auth" | "settings"
       out.save = true;
       // A trouble under the button sends the focus to Connect (8.2), the cannot-check one too.
       if (CANNOT_CHECK.test(reason)) out.under = `${X} cannot check keys before saving. Save them, and Pill checks the channel once it is saved.`;
-      else out.under = underHub(`The part of Pill that talks to ${X} stopped.`, "Try again, or save without checking.");
+      // The hub's "it" is the plugin (a host of its own that Pill blocks): named here, where nothing before it does.
+      else out.under = two(reason.replace(/^it (?=tried to reach .+, which it may not)/, () => `${X}'s plugin `) || `The part of Pill that talks to ${X} stopped.`, "Try again, or save without checking.");
       break;
     default:
       out.under = underHub("The check did not pass.", "Try again.");

@@ -9,6 +9,7 @@
 //! health and for the conformance test.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -20,9 +21,26 @@ use crate::manifest::Permissions;
 /// The longest request head read.
 const HEAD_MOST: usize = 16 << 10;
 
+/// What was refused: each host once, and how many times in all.
+#[derive(Default)]
+struct Refusals {
+    hosts: Mutex<Vec<String>>,
+    times: AtomicU64,
+}
+
+impl Refusals {
+    fn keep(&self, host: &str) {
+        let mut hosts = self.hosts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !hosts.iter().any(|kept| kept == host) {
+            hosts.push(host.to_owned());
+        }
+        self.times.fetch_add(1, Ordering::Release);
+    }
+}
+
 pub struct Proxy {
     pub addr: SocketAddr,
-    refused: Arc<Mutex<Vec<String>>>,
+    refused: Arc<Refusals>,
     task: JoinHandle<()>,
 }
 
@@ -36,19 +54,14 @@ impl Proxy {
     pub async fn start(allowed: Permissions) -> Result<Proxy, String> {
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|err| format!("the proxy: {err}"))?;
         let addr = listener.local_addr().map_err(|err| err.to_string())?;
-        let refused: Arc<Mutex<Vec<String>>> = Arc::default();
+        let refused: Arc<Refusals> = Arc::default();
         let (kept, allowed) = (refused.clone(), Arc::new(allowed));
         let task = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { return };
                 let (kept, allowed) = (kept.clone(), allowed.clone());
                 tokio::spawn(async move {
-                    if let Some(host) = serve(stream, &allowed).await {
-                        let mut kept = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if !kept.contains(&host) {
-                            kept.push(host);
-                        }
-                    }
+                    serve(stream, &allowed, &kept).await;
                 });
             }
         });
@@ -67,12 +80,20 @@ impl Proxy {
 
     /// The hosts it tried and was refused, each once.
     pub fn refused(&self) -> Vec<String> {
-        self.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.refused.hosts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// How many times it was refused, a host tried again counted again:
+    /// whether one was refused between two looks.
+    pub fn refusals(&self) -> u64 {
+        self.refused.times.load(Ordering::Acquire)
     }
 }
 
-/// One connection through the proxy. The host it was refused, if it was.
-async fn serve(mut client: TcpStream, allowed: &Permissions) -> Option<String> {
+/// One connection through the proxy. A host it is refused is kept in
+/// `refused` before the 403 is written: a plugin that answers the moment it
+/// reads the 403 never answers ahead of it. `None` is a connection cut short.
+async fn serve(mut client: TcpStream, allowed: &Permissions, refused: &Refusals) -> Option<()> {
     let mut head = Vec::new();
     let mut buf = [0u8; 4096];
     let end = loop {
@@ -108,9 +129,10 @@ async fn serve(mut client: TcpStream, allowed: &Permissions) -> Option<String> {
         (host, port, Some(again))
     };
     if !allowed.allows(&host) {
+        refused.keep(&host);
         let said = format!("{host} is not among the hosts this plugin may reach");
         let _ = client.write_all(format!("HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}", said.len()).as_bytes()).await;
-        return Some(host);
+        return Some(());
     }
     let Ok(mut upstream) = TcpStream::connect((host.as_str(), port)).await else {
         let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
@@ -133,7 +155,7 @@ async fn serve(mut client: TcpStream, allowed: &Permissions) -> Option<String> {
         return None;
     }
     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
-    None
+    Some(())
 }
 
 fn split_host_port(authority: &str, default: u16) -> Option<(String, u16)> {
@@ -159,5 +181,19 @@ mod tests {
         assert_eq!(split_host_port("api.example.com", 80), Some(("api.example.com".into(), 80)));
         assert_eq!(split_host_port("[::1]:8080", 80), Some(("::1".into(), 8080)));
         assert_eq!(split_host_port("someone@api.example.com", 80), Some(("api.example.com".into(), 80)));
+    }
+
+    #[tokio::test]
+    async fn a_refused_host_is_kept_before_its_403_is_read() {
+        let proxy = Proxy::start(Permissions::default()).await.unwrap();
+        for n in 1..=50_u64 {
+            let mut plugin = TcpStream::connect(proxy.addr).await.unwrap();
+            plugin.write_all(b"GET http://blocked.example:81/me HTTP/1.1\r\n\r\n").await.unwrap();
+            let mut first = [0u8; 12];
+            plugin.read_exact(&mut first).await.unwrap();
+            assert_eq!(&first, b"HTTP/1.1 403");
+            // Each host once, each refusal counted.
+            assert_eq!((proxy.refused(), proxy.refusals()), (vec!["blocked.example".to_owned()], n));
+        }
     }
 }
