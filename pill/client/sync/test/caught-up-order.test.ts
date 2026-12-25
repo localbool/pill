@@ -3,13 +3,14 @@
 // so an empty list must never stand beside `caughtUp` while its rows are on their way: not at a catch-up's end, not
 // while the device's second read is out, not when that read fails, and not when a collection is sent again from nothing.
 
+import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 
 import { Pill } from "../src/client.js";
 import type { Port } from "../src/client.js";
-import { NoDisk } from "../src/disk.js";
+import { IdbDisk, NoDisk } from "../src/disk.js";
 import type { Disk, First, Rest } from "../src/disk.js";
 import { Engine } from "../src/engine.js";
 import type { Row } from "../src/frames.js";
@@ -228,6 +229,108 @@ test("a second read that fails after the catch-up ended: not caught up again unt
     (await w.line(2)).say(welcome(6), ...whole(6, true));
     assert.equal(w.last().caughtUp, true);
     assert.equal(w.last().resent, undefined);
+    w.holds();
+  } finally {
+    release();
+    w.engine.stop();
+    await started.catch(() => {});
+  }
+});
+
+test("a second read that fails lets go of the lists of the kinds read first too: a thread the hub holds no more is in none", async () => {
+  const { disk, release } = warmDisk(true);
+  const w = watched(disk);
+  const started = w.engine.start();
+  const THREAD_LIST = 3;
+  const threads = () => w.seen.at(-1)!.held.get(THREAD_LIST);
+  try {
+    await until(() => w.engine.ready, 2_000, "ready");
+    w.engine.handle({ op: "subs", subs: [...SUBS, { sub: THREAD_LIST, what: { list: { kind: "thread" } } }], unsubs: [] });
+    (await w.line(1)).say(welcome(6), { t: "caught_up", rev: 6 });
+    assert.deepEqual(threads(), [THREAD], "the device's own, from the first read");
+    release();
+    await started;
+    assert.deepEqual(threads(), [], "its row was let go, and its key with it");
+    // The hub names no row it no longer holds: the threads come whole, and that one is not among them.
+    (await w.line(2)).say(welcome(6), ...whole(6, true));
+    assert.equal(w.last().caughtUp, true);
+    assert.deepEqual(threads(), [], "no key without its row beside caughtUp");
+    w.holds();
+  } finally {
+    release();
+    w.engine.stop();
+    await started.catch(() => {});
+  }
+});
+
+test("a second read that never answers: given up in time, and the copy taken whole from the hub", async () => {
+  const before = new IdbDisk("rest-wedged", indexedDB);
+  await before.save({
+    wholes: [["thread", [{ id: THREAD, rev: 1 }]], ["account", ACCOUNTS], ["device", DEVICES]],
+    emptied: [],
+    rows: new Map(),
+    have: { core: 5, open: 5, threads: 5 },
+    member: "mem_1",
+    runs: [],
+    runsGone: [],
+  });
+  before.close();
+  // The second read's transaction alone never answers, as a database process wedged on iOS.
+  const real = IDBDatabase.prototype.transaction;
+  let wedged = 0;
+  IDBDatabase.prototype.transaction = function (this: IDBDatabase, stores, ...more) {
+    if (!Array.isArray(stores) || stores.join() !== "base,rows,meta") return real.call(this, stores, ...more);
+    wedged++;
+    const read = () => ({});
+    return { objectStore: () => ({ get: read, getAll: read, getAllKeys: read, openCursor: read }) } as unknown as IDBTransaction;
+  };
+  const w = watched(new IdbDisk("rest-wedged", indexedDB, { loadRestTimeoutMs: 100 }));
+  void w.engine.start();
+  try {
+    await until(() => w.engine.ready, 2_000, "ready");
+    w.engine.handle({ op: "subs", subs: SUBS, unsubs: [] });
+    (await w.line(1)).say(welcome(6), { t: "caught_up", rev: 6 });
+    assert.deepEqual([wedged, w.last().whole, w.last().caughtUp, w.last().sync?.phase], [1, false, false, "history"], "syncing while it is out");
+    // Not `started`: a read never given up would hold the test, and its engine's timers the run, for good.
+    await until(() => w.last().whole, 3_000, "the second read given up");
+    assert.equal(w.last().caughtUp, false, "the copy let go");
+    (await w.line(2)).say(welcome(6), ...whole(6, true));
+    assert.deepEqual([w.last().caughtUp, w.last().sync?.phase], [true, "ready"]);
+    w.holds();
+  } finally {
+    IDBDatabase.prototype.transaction = real;
+    w.engine.stop();
+  }
+});
+
+test("moved to another way while the device's second read is out: that quiet catch-up's end is not told until the read's rows are sent", async () => {
+  const { disk, release } = warmDisk();
+  const w = watched(disk);
+  const started = w.engine.start();
+  const told = () => w.seen.filter((s) => s.op === "caught_up").length;
+  /** Another way to the hub, open: the line moved onto it, and what it missed (nothing) caught up. */
+  const move = async (rev: number) => {
+    const n = HubSocket.made.length + 1;
+    const ws = new HubSocket("ws://192.168.1.20:7420/");
+    await until(() => ws.readyState === 1, 2_000, "the other way open");
+    assert.equal(w.engine.line.swap(ws as unknown as WebSocket), true);
+    (await w.line(n)).say(welcome(rev), { t: "caught_up", rev });
+  };
+  try {
+    await until(() => w.engine.ready, 2_000, "ready");
+    w.engine.handle({ op: "subs", subs: SUBS, unsubs: [] });
+    (await w.line(1)).say(welcome(6), { t: "caught_up", rev: 6 });
+    assert.deepEqual([w.engine.caughtUp, w.engine.whole], [true, false]);
+    await move(7);
+    assert.deepEqual([w.engine.caughtUp, w.engine.whole], [true, false], "caught up again, the read still out");
+    assert.deepEqual([told(), w.last().caughtUp], [0, false], "not told: its lists are not read");
+    release();
+    await started;
+    assert.deepEqual([told(), w.last().caughtUp], [0, true], "told by the status that says so, once its rows are sent");
+    w.holds();
+    // Read whole: the next move's end is told by itself, its status being no news.
+    await move(8);
+    assert.equal(told(), 1);
     w.holds();
   } finally {
     release();

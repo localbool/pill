@@ -251,6 +251,10 @@ const composerOn = async (t, held) => {
     current: () => hub.line().hear(...ended()),
     cut: (n) => (hub.line().hear(core(n)), hub.line().drop()),
     behind: () => hub.line().hear({ t: "behind", from: rev }),
+    /** Part of a catch-up of changes alone (no `reset`): the account `name` gone, what follows it still to come. */
+    gone: (name) => hub.line().hear({ t: "rows", changes: [{ change: "gone", row: { kind: "account", id: name }, rev: rev + 1 }] }),
+    /** The rest of it: `row` in its place, and its end. */
+    replaced: (row) => (rev++, hub.line().hear({ t: "rows", changes: [put("account", { ...row, rev })] }, ...ended())),
     remove: (name) => hub.line().hear({ t: "rows", from: rev, to: ++rev, changes: [{ change: "gone", row: { kind: "account", id: name }, rev }] }),
   };
   await hub.welcome(1);
@@ -296,6 +300,28 @@ test("a `behind` resync cut short: not caught up, and not known, until all are i
   await until(() => known.at(-1) === 3, "known again once all are in");
   assert.deepEqual(labels, [""]);
 });
+
+// Nothing is sent whole here, so the page goes on being told `caughtUp`, and the list loaded, over the part that came:
+// the engine's own word (`lineReady`) alone says the rest is still to come.
+for (const [what, resync] of [
+  ["on a line fallen behind", async (_sync, hub) => hub.behind()],
+  ["just after a resume", async (sync, hub) => (resumed(sync), hub.line().drop(), await hub.welcome(2))],
+])
+  test(`a resync of changes alone, ${what}, cut short with an account gone and the one in its place not in: nothing said by path`, async (t) => {
+    const { sync, hub, known, labels, until, drawn, rows } = await composerOn(t, 3);
+    await resync(sync, hub);
+    hub.gone("B");
+    hub.line().drop();
+    await until(() => rows().length === 2, "what the cut resync brought");
+    await drawn();
+    assert.equal(sync.status().caughtUp, true, "the page is told nothing");
+    assert.deepEqual(known.slice(known.indexOf(3)), [3, null]);
+    assert.deepEqual(labels, [""], "never by path: the account that takes PDFs is only on its way");
+    await hub.welcome(what === "just after a resume" ? 3 : 2);
+    hub.replaced(account("D", "claude", { m: entry("m", { supports_pdf: true }) }));
+    await until(() => known.at(-1) === 3, "known again once all are in");
+    assert.deepEqual(labels, [""]);
+  });
 
 for (const held of [3, 0])
   test(`an ordinary reconnect, a resume's and a whole \`behind\` resync never blink with ${held} accounts`, async (t) => {

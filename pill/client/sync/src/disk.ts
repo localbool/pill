@@ -394,6 +394,11 @@ const STORES = ["base", "rows", "meta", "runs", "outbox"];
 export const OPEN_TIMEOUT_MS = 5_000;
 /** How long the launch's read (`loadFirst`) may take, opening included, before the start goes on without the copy. */
 export const LOAD_FIRST_TIMEOUT_MS = 8_000;
+/**
+ * How long the second read (`loadRest`) may take, opening included: as long as the first. Past it the engine lets the
+ * copy go and takes it whole from the hub, rather than say "Syncing" for good.
+ */
+export const LOAD_REST_TIMEOUT_MS = LOAD_FIRST_TIMEOUT_MS;
 /** How long a read of threads' runs (`loadRuns`) may take, opening included, before they are drawn from the hub alone. */
 export const LOAD_RUNS_TIMEOUT_MS = 8_000;
 
@@ -401,12 +406,16 @@ export const LOAD_RUNS_TIMEOUT_MS = 8_000;
 export interface IdbDiskOptions {
   openTimeoutMs?: number;
   loadFirstTimeoutMs?: number;
+  loadRestTimeoutMs?: number;
   loadRunsTimeoutMs?: number;
   /** About how many characters of JSON one record of a base holds (`CHUNK_CHARS`). */
   chunkChars?: number;
 }
 
-/** The database did not answer in time (`OPEN_TIMEOUT_MS`, `LOAD_FIRST_TIMEOUT_MS`, `LOAD_RUNS_TIMEOUT_MS`): opening again at once would wait as long again. */
+/**
+ * The database did not answer in time (`OPEN_TIMEOUT_MS`, `LOAD_FIRST_TIMEOUT_MS`, `LOAD_REST_TIMEOUT_MS`,
+ * `LOAD_RUNS_TIMEOUT_MS`): opening again at once would wait as long again.
+ */
 export class DiskTimeout extends Error {
   constructor(message: string) {
     super(message);
@@ -635,6 +644,7 @@ export class IdbDisk implements Disk {
   private closed = false;
   private readonly openTimeoutMs: number;
   private readonly loadFirstTimeoutMs: number;
+  private readonly loadRestTimeoutMs: number;
   private readonly loadRunsTimeoutMs: number;
   private readonly chunkChars: number;
 
@@ -646,6 +656,7 @@ export class IdbDisk implements Disk {
     this.factory = factory;
     this.openTimeoutMs = opts.openTimeoutMs ?? OPEN_TIMEOUT_MS;
     this.loadFirstTimeoutMs = opts.loadFirstTimeoutMs ?? LOAD_FIRST_TIMEOUT_MS;
+    this.loadRestTimeoutMs = opts.loadRestTimeoutMs ?? LOAD_REST_TIMEOUT_MS;
     this.loadRunsTimeoutMs = opts.loadRunsTimeoutMs ?? LOAD_RUNS_TIMEOUT_MS;
     this.chunkChars = opts.chunkChars ?? CHUNK_CHARS;
     // Opened at once, as the first read follows. If this open fails, that read opens once more (`withDb`).
@@ -848,7 +859,12 @@ export class IdbDisk implements Disk {
     });
   }
 
-  async loadRest(): Promise<Rest> {
+  /** Bounded as `loadFirst` is (`LOAD_REST_TIMEOUT_MS`): one that fails has the engine take the copy whole (`Engine.readRest`). */
+  loadRest(): Promise<Rest> {
+    return this.bounded(this.readRest(), this.loadRestTimeoutMs, "reading the rest of the device's copy");
+  }
+
+  private readRest(): Promise<Rest> {
     return this.withDb(async (db) => {
       const tx = db.transaction(["base", "rows", "meta"], "readonly");
       const base = tx.objectStore("base");

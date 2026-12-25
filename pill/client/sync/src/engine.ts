@@ -1081,6 +1081,7 @@ export class Engine {
    * is taken off the device at the next save.
    */
   private async readRest(t0: number): Promise<void> {
+    let failed = false;
     try {
       const rest = await this.disk.loadRest();
       const since = this.sinceStart;
@@ -1120,8 +1121,10 @@ export class Engine {
         if (this.retiredKinds.size > 0) this.saveSoon();
       }
     } catch {
-      // The rest could not be read: the copy is let go and caught up whole, as if the device held nothing. A catch-up
-      // that ended meanwhile was built on it, so it is caught up no more: said before its lists go empty.
+      failed = true;
+      // The rest could not be read (or not in time): the copy is let go and caught up whole, as if the device held
+      // nothing. A catch-up that ended meanwhile was built on it, so it is caught up no more: said before its lists go
+      // empty.
       this.copy.clear();
       this.emptied();
       this.held.clear();
@@ -1129,9 +1132,10 @@ export class Engine {
       this.line.restart("the device's copy could not be read whole");
     }
     this.sinceStart = null;
-    // Lists of the kinds read now are made again; every value is sent again.
+    // Lists of the kinds read now are made again (every list, when the copy was let go: the hub names no row it no longer
+    // holds, so a list would keep its key for good); every value is sent again.
     for (const held of this.lists.values()) {
-      if (!FIRST.includes(held.list.spec.kind)) held.list = new List(held.list.spec, this.rowsOf(held.list.spec.kind));
+      if (failed || !FIRST.includes(held.list.spec.kind)) held.list = new List(held.list.spec, this.rowsOf(held.list.spec.kind));
     }
     this.rebuildOverlay();
     this.refreshAll();

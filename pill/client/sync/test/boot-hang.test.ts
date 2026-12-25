@@ -1,14 +1,15 @@
 // A start that never waits for good ("Connecting…" for good, itm_01MACRDDR8JYGK0AKM3ZZND03Z): the device's database
 // that is blocked by another tab, never opens, or whose launch read aborts or never answers fails in bounded time (and
 // lets its connection go), and the engine starts without the copy then, ready and dialling, so the hub's catch-up draws
-// the screen. `Pill.start` fails, and ends its worker, when the worker would not load or threw, sent what cannot be
+// the screen. The second read (`loadRest`) is bounded alike: one that never answers has the copy let go and taken whole
+// from the hub, never "Syncing" for good. `Pill.start` fails, and ends its worker, when the worker would not load or threw, sent what cannot be
 // read, said its engine could not start (`boot_error`), or was not ready in time; one that starts lets go of all of it.
 
 import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { DiskTimeout, IdbDisk } from "../src/disk.js";
+import { DiskTimeout, IdbDisk, LOAD_FIRST_TIMEOUT_MS, LOAD_REST_TIMEOUT_MS } from "../src/disk.js";
 import type { Waiting } from "../src/disk.js";
 import { Engine } from "../src/engine.js";
 import { Pill } from "../src/client.js";
@@ -176,6 +177,49 @@ test("a launch read that never answers fails once its time is up, and its connec
   assert.deepEqual(await next, []);
 });
 
+test("a second read that never answers fails once its time is up, and its connection is let go for the next use", async () => {
+  const { factory, opens } = heldFactory();
+  const disk = new IdbDisk("rest-hangs", factory, { openTimeoutMs: 300, loadFirstTimeoutMs: 60_000, loadRestTimeoutMs: 100 });
+  const db = new Db();
+  succeed(opens[0]!, db);
+  const { ms, error } = await failsIn(disk.loadRest());
+  assert.ok(error instanceof DiskTimeout, `a DiskTimeout, not ${String(error)}`);
+  assert.ok(ms >= 90 && ms < 1_000, `failed in ${ms} ms`);
+  await tick();
+  assert.equal(db.closed, 1, "the wedged connection is closed");
+  const next = disk.loadOutbox().catch(() => []);
+  await tick();
+  assert.equal(opens.length, 2, "the next use opens afresh");
+  opens[1]!.onerror?.({});
+  assert.deepEqual(await next, []);
+});
+
+test("the second read waits as long as the first by default, and its timer goes with a read that answers", async () => {
+  assert.equal(LOAD_REST_TIMEOUT_MS, LOAD_FIRST_TIMEOUT_MS);
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const bounds = new Set<unknown>();
+  let made = 0;
+  const disk = new IdbDisk("rest-timer", indexedDB);
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+    const timer = set(fn, ms, ...rest);
+    if (ms === LOAD_REST_TIMEOUT_MS) (made++, bounds.add(timer));
+    return timer;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((timer?: Parameters<typeof clearTimeout>[0]) => {
+    bounds.delete(timer);
+    clear(timer);
+  }) as typeof clearTimeout;
+  try {
+    assert.deepEqual((await disk.loadRest()).rows, []);
+    assert.deepEqual([made, bounds.size], [1, 0], "one timer made, none left");
+  } finally {
+    globalThis.setTimeout = set;
+    globalThis.clearTimeout = clear;
+    disk.close();
+  }
+});
+
 test("a read of threads' runs that never answers fails once its time is up, and its connection is let go for the next use", async () => {
   const { factory, opens } = heldFactory();
   const disk = new IdbDisk("runs-hang", factory, { openTimeoutMs: 300, loadRunsTimeoutMs: 100 });
@@ -195,7 +239,7 @@ test("a read of threads' runs that never answers fails once its time is up, and 
 });
 
 test("a healthy database reads and keeps as ever under the bounds", async () => {
-  const disk = new IdbDisk("healthy-boot", indexedDB, { openTimeoutMs: 2_000, loadFirstTimeoutMs: 2_000 });
+  const disk = new IdbDisk("healthy-boot", indexedDB, { openTimeoutMs: 2_000, loadFirstTimeoutMs: 2_000, loadRestTimeoutMs: 2_000 });
   assert.equal(await disk.loadFirst(), null, "nothing kept yet");
   const command: Waiting = { n: 1, id: "cmd_1", name: "thread.rename", args: { thread: "thr_1", title: "T" }, made: Date.now() };
   await disk.putCommand(command);
