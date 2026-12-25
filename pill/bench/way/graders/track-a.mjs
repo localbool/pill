@@ -1510,14 +1510,17 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  * The tools Pill refuses a thread that only reads (a `reads_only` worker
  * role, the golden seed's Reader), by kind, as `hub/src/tools.rs` says. All
  * but `skills` and `hive` are `held_from_reader`, whole:
- * - `deliverables`, `changes`, `discussion`, `appdrop`, `cards`, `files`,
- *   `renders`, `threads`:
+ * - `deliverables`, `changes`, `discussion`, `appdrop`, `pr_cards`, `cards`,
+ *   `files`, `renders`, `threads`:
  *   `READS_ONLY_HELD`, refused by name or through `tool_run` (a resource
  *   taken or given back, a board channel pinned or muted,
  *   `READS_ONLY_CHANGE_REFUSED`, though who holds a lease stays a reader's
  *   read; a machine's remote commands asked for, RC-1, since a reader runs
  *   none; an AppDrop build published, `APPDROP_READS_ONLY_REFUSED`, its
- *   links and crash reports staying a reader's; a card shared, changed or
+ *   links and crash reports staying a reader's; a pull request card kept or
+ *   fetched again, `PR_CARD_READS_ONLY_REFUSED`, since each commits a
+ *   deliverable revision, though a card that is there stays a reader's to
+ *   read, `deliverable_inspect`; a card shared, changed or
  *   turned off, though `card_list` stays a reader's; a file saved into its
  *   folder, changed on a machine or given a public link, though it lists,
  *   reads and searches them; a metered render started, told or canceled,
@@ -1559,6 +1562,7 @@ export const READER_DENIED = Object.freeze({
   changes: Object.freeze(["resource_take", "resource_give_back", "board_channel_pref", "node_remote_commands_configure"]),
   discussion: Object.freeze(["discussion_create"]),
   appdrop: Object.freeze(["integration_appdrop_publish"]),
+  pr_cards: Object.freeze(["integration_pr_snapshot", "integration_pr_refresh"]),
   cards: Object.freeze(["card_create", "card_update", "card_revoke"]),
   files: Object.freeze([
     "attachment_save",

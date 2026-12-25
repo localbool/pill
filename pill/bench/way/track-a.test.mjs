@@ -1083,6 +1083,9 @@ test("reader denials: READER_DENIED is exactly what tools.rs refuses a reads_onl
   // An AppDrop build published is held from a reader; its links and crash reports stay a reader's.
   assert.deepEqual([...READER_DENIED.appdrop], ["integration_appdrop_publish"]);
   for (const t of ["integration_appdrop_drops", "integration_appdrop_crashes"]) assert.ok(worker.has(t) && !READER_DENIED_TOOLS.includes(t), `${t} is a reader's`);
+  // A pull request card kept or fetched again is held from a reader (each commits a revision); reading one that is there stays a reader's.
+  assert.deepEqual([...READER_DENIED.pr_cards], ["integration_pr_snapshot", "integration_pr_refresh"]);
+  assert.ok(worker.has("deliverable_inspect") && !READER_DENIED_TOOLS.includes("deliverable_inspect"), "deliverable_inspect is a reader's");
   // Cards, files on machines and metered renders are read, never changed.
   for (const t of ["card_list", "files_list_on_node", "files_read_from_node", "files_find", "files_grep", "media_render_estimate", "media_render_status"]) assert.ok(worker.has(t) && !READER_DENIED_TOOLS.includes(t), `${t} is a reader's`);
   assert.deepEqual([...READER_DENIED.skills].sort(), [...skills].sort(), "SKILLS_TOOLS, whole");

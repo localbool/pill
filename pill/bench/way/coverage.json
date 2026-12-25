@@ -2064,6 +2064,18 @@
         "A1.integration.plugins-custom"
       ]
     },
+    "integration_pr_refresh": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Fetches a pull request card's pull request again over HTTPS from its own forge (GitHub, GitLab or Forgejo) through a connected, granted integration, and commits what changed as the card's next revision. A bench world connects no outside forge and reaches no network, so it never has a card to refresh."
+    },
+    "integration_pr_snapshot": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Fetches a pull request over HTTPS from a connected, granted outside forge (GitHub, GitLab or Forgejo) and keeps it as a live card deliverable. A bench world connects no outside forge and reaches no network, so there is no pull request to fetch."
+    },
     "integration_profile_add": {
       "kind": "command",
       "core": null,
