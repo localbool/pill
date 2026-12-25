@@ -2346,6 +2346,17 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     </div>
   );
 
+  // A phone's sheet covers the window: a turn it is drawn in is let go of its containment meanwhile, or the turn would
+  // be the box it is placed in (app.css `[data-whole]`).
+  createEffect(
+    () => (props.placement === "mobile" ? sectionEl() : null),
+    (el) => {
+      const turn = el?.closest(".msgs>[data-k]");
+      if (!turn) return;
+      turn.setAttribute("data-whole", "");
+      return () => turn.removeAttribute("data-whole");
+    },
+  );
   const backWords = () => props.backLabel ?? "Close";
 
   return (

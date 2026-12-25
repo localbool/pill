@@ -78,7 +78,6 @@ body{margin:0}
 .box>*{min-width:0}
 .scroll{overflow-x:auto;border-radius:12px;scrollbar-width:thin}
 .scr [hidden]{display:none!important}
-.scr ::selection{background:var(--text);color:var(--ground)}
 :where(.scr) button{font:inherit;color:inherit;cursor:pointer}
 .scr :focus-visible{outline:2px solid var(--text);outline-offset:2px}
 :where(.scr) :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure,pre){margin:0;padding:0}

@@ -140,15 +140,18 @@
      ends on what comes next: 16px before the next part of a turn (8px more than words), 16px after a turn or a run's
      message (4px more). Laid out so whether shown or not: hovering moves nothing.
    Hidden, a time takes no pointer, so it never covers what is under it; shown on hover or focus (its full date then a
-   hover away), by opacity alone. Not where nothing hovers: the header's time is a tap away there. */
+   hover away), by opacity alone. Not where nothing hovers: the header's time is a tap away there.
+   What `:has()` asks of a box is asked only where it can be so: its time drawn (`data-said`), and the turn's last words
+   once it has ended (`data-last-said`). Asked of every box, a word streaming in restyled every one of the turn's, and
+   the lists and marks in them (css-has-perf.test.mjs). In `:where()`, so nothing weighs more for it. */
 .th .ag>.txb{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:inherit;min-width:0}
 .th .msgs>:is(.run-msg,.run-say){position:relative}
 .th :is(.txb,.run-msg,.run-say)>.txs{position:absolute;top:calc(100% - 4px);right:var(--re);padding-left:4px;border-radius:4px;background:var(--ground);line-height:12px;opacity:0;pointer-events:none}
-.th :is(.ag>.txb:is(:last-child,:has(+ .ag-tl:last-child)),.msgs>.run-msg,.msgs>.run-say)>.txs{top:100%}
+.th :is(.ag>.txb:is(:last-child,:where([data-last-said]):has(+ .ag-tl:last-child)),.msgs>.run-msg,.msgs>.run-say)>.txs{top:100%}
 .th .msgs>.run-msg>.txs{right:12px}
-.th :is(.ag>.txb,.msgs>.run-say):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs)>.txs,.th .msgs>.run-msg>.txs{top:100%;padding-top:4px;background:none}
-.th :is(.ag>.txb:is(:last-child,:has(+ .ag-tl:last-child)),.msgs>.run-say):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs),.th .msgs>.run-msg{margin-bottom:4px}
-.th .ag>.txb:not(:last-child,:has(+ .ag-tl:last-child)):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs){margin-bottom:8px}
+.th :is(.ag>.txb:where([data-said]),.msgs>.run-say):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs)>.txs,.th .msgs>.run-msg>.txs{top:100%;padding-top:4px;background:none}
+.th :is(.ag>.txb:where([data-said]):is(:last-child,:where([data-last-said]):has(+ .ag-tl:last-child)),.msgs>.run-say):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs),.th .msgs>.run-msg{margin-bottom:4px}
+.th .ag>.txb:where([data-said]):not(:last-child,:where([data-last-said]):has(+ .ag-tl:last-child)):has(>.pz-w:nth-last-child(2)>:is([data-markdown=code-block],.pz-tw,pre):last-child,>.pz-w:nth-last-child(2)>:last-child>.limg:last-child,>.fdv.page+.txs){margin-bottom:8px}
 @media (any-hover:hover){.th :is(.txb,.run-msg,.run-say):is(:hover,:focus-within)>.txs{opacity:1;pointer-events:auto}}
 @media (any-hover:none){.th :is(.txb,.run-msg,.run-say)>.txs{display:none}}
 
@@ -159,7 +162,7 @@
 
 /* A line of work: its time at the end, shown on hover, focus or opened. Where nothing hovers, only opened. Set on the
    line's first line of words (20px) by padding, in the time token as it is. */
-.th .alh:has(>.as){grid-template-columns:20px minmax(0,1fr) auto auto}
+.th .alh[data-as]{grid-template-columns:20px minmax(0,1fr) auto auto}
 .th .alh>.alts{align-self:start;padding-top:2px;opacity:0}
 @media (any-hover:hover){.th .al:is(:hover,:focus-within)>.alh>.alts{opacity:1}}
 .th .al[data-open]>.alh>.alts{opacity:1}

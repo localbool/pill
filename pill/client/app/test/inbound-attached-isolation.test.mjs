@@ -125,7 +125,8 @@ test("Thread: a settled message reads its block, Edit, Copy and the dictated mar
   assert.match(t, /const briefed = \(\) => p\(\)\.id === pendingBriefId\(\) && pBriefable\(\);/);
   assert.match(t, /<Said\s+text=\{pBriefable\(\) \? stripBriefContext\(raw\(\)\)\.shown : raw\(\)\}\s+mentions=\{p\(\)\.mentions\}\s+thread=\{props\.id\}\s+messageable=\{messageable\(\)\}\s+allowAttached=\{pAttachable\(\)\}\s+allowInline=\{pInline\(\)\}\s+allowDictated=\{pDictatable\(\)\}\s+\/>/);
   assert.match(t, /<BriefedWords\s+brief=\{b\(\)\}\s+target=\{briefDeliverable\(raw\(\)\)\}\s+mentions=\{p\(\)\.mentions\}\s+thread=\{props\.id\}\s+messageable=\{messageable\(\)\}\s+allowAttached=\{pAttachable\(\)\}\s+allowInline=\{pInline\(\)\}\s+allowDictated=\{pDictatable\(\)\}/);
-  assert.match(t, /<MeDictated when=\{dictatedMessage\(raw\(\), briefed\(\), pAttachable\(\), pDictatable\(\)\)\} \/>/);
+  assert.match(t, /const sentDictated = \(\) => dictatedMessage\(raw\(\), briefed\(\), pAttachable\(\), pDictatable\(\)\);/);
+  assert.match(t, /<MeDictated when=\{sentDictated\(\)\} \/>/);
   // An agent's message keeps its block only where `thread.send_attached` wrote it (#44299 N6); never its dictation mark.
   assert.match(t, /<Said text=\{props\.turn\.text\} mentions=\{props\.turn\.mentions\} thread=\{props\.thread\} messageable=\{props\.messageable\} allowAttached=\{attachable\(\)\} allowDictated=\{false\} files=\{props\.turn\.files\} filesLast \/>/);
   assert.match(t, /const attachable = \(\) => mayCarryAttached\(props\.turn\);/);

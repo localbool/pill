@@ -381,7 +381,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-ed[data-code] .dla-ed-text{white-space:pre;overflow:auto}
 /* The caret and the pressed Edit say where the keyboard is: no frame round the whole page of text. */
 .dla-ed-text:is(:focus,:focus-visible){outline:none;box-shadow:none}
-.dla-ed-text::selection{background:color-mix(in srgb,var(--u-text) 22%,transparent)}
+.dla-ed-text:where(:not(.scr *))::selection{background:color-mix(in srgb,var(--u-text) 22%,transparent)}
 .dla-md[data-editing]{overflow:hidden}
 @container dlv (max-width:519px){.dla-ed:not([data-code]) .dla-ed-text{padding:16px var(--u-gutter)}}
 

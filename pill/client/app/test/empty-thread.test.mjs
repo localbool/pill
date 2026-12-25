@@ -46,9 +46,9 @@ test("with no composer under it, the intro stands clear of the pane's bottom edg
   const css = readFileSync(resolve(SRC, "design/r5d-pals-desk.css"), "utf8");
   assert.match(
     css,
-    /\.th>\.desk\[data-desk=new\]:is\(:last-child,:has\(\+\.th-foot\)\)\{padding-bottom:calc\(16px \+ var\(--u-safe-b,0px\)\)\}/,
+    /\.th>\.desk\.desk\[data-desk=new\]\{padding-bottom:calc\(16px \+ var\(--u-safe-b,0px\)\)\}/,
     "the last-child intro Desk pads the pane's floor and the home indicator",
   );
-  assert.match(css, /\.th>\.desk\[data-desk=new\]:is\(:last-child,:has\(\+\.th-foot\)\)>\.desk-intro\{margin-bottom:0\}/, "and does not hang past it");
+  assert.match(css, /\.th>\.desk\.desk\[data-desk=new\]>\.desk-intro\{margin-bottom:0\}/, "and does not hang past it");
   assert.doesNotMatch(css, /\.desk-band[^{]*:last-child/, "the band at rest is left where it was");
 });

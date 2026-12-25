@@ -10,7 +10,7 @@
 .ab-av[data-cut=capsule]{place-items:center}
 
 /* ---------- Desk: the thread's owner at the composer ---------- */
-.th:has(>.desk){position:relative}
+.th[data-desked]{position:relative}
 .desk{position:relative;flex:none;min-width:0}
 .desk-own,.desk-side,.desk-intro,.pal-perch,.desk-rest,.hb-pal,.hd-pal{line-height:0}
 .desk-own,.desk-side,.desk-intro{z-index:1}
@@ -23,8 +23,8 @@
 .desk-why{margin:0;max-width:36ch;font:var(--t-ui);color:var(--text-2);text-wrap:pretty}
 /* With no composer under it (a thread that takes no messages), the intro stands on the pane's own floor, clear of
    the bottom edge and the phone's home indicator, rather than hanging into the composer's gap that isn't there. */
-.th>.desk[data-desk=new]:is(:last-child,:has(+.th-foot)){padding-bottom:calc(16px + var(--u-safe-b,0px))}
-.th>.desk[data-desk=new]:is(:last-child,:has(+.th-foot))>.desk-intro{margin-bottom:0}
+.th>.desk.desk[data-desk=new]{padding-bottom:calc(16px + var(--u-safe-b,0px))}
+.th>.desk.desk[data-desk=new]>.desk-intro{margin-bottom:0}
 /* The keys up on a new discussion: the intro steps back (its pal at half height, its purpose put away) so the words
    keep a comfortable height and the composer's model row and corners stay inside the thread; back in full as they go.
    Its feet still stand on the composer's top edge. */
@@ -75,7 +75,7 @@ html:not([data-capsule]) .th .comp.desk-in{position:relative;padding-left:56px}
 .bd .app.r27.phn>.th>.desk{padding-inline:var(--phx)}
 
 /* ---------- Needs you ---------- */
-.al>li:has(>.pal-perch){position:relative;margin-top:64px}
+.al>li:where(.al>*):has(>.pal-perch){position:relative;margin-top:64px}
 .al>li>.pal-perch{position:absolute;right:20px;bottom:100%;z-index:1;line-height:0}
 .ar .pal-l1{display:flex;align-items:center;gap:10px;min-width:0}
 /* The row's words keep the list's clamp (screens.css), now on the words beside the pal: 4 lines, 2 when wide. */

@@ -172,7 +172,9 @@ test("the scan itself: a selector is dead only for a class required outside :not
 test("a thread's turns are contained, and let go while they hold what covers the window", () => {
   const css = sheet("app.css");
   assert.match(css, /\n\.th \.msgs>\[data-k\]\{contain:layout style\}/);
-  assert.match(css, /\n\.th \.msgs>\[data-k\]:has\(\.dlv\[data-placement=mobile\]\)\{contain:none\}/);
+  assert.match(css, /\n\.th \.msgs>\[data-k\]\[data-whole\]\[data-whole\]\{contain:none\}/);
+  const surface = readFileSync(join(SRC, "deliverables/DeliverableSurface.tsx"), "utf8");
+  assert.match(surface, /\(\) => \(props\.placement === "mobile" \? sectionEl\(\) : null\),\s*\(el\) => \{\s*const turn = el\?\.closest\("\.msgs>\[data-k\]"\);\s*if \(!turn\) return;\s*turn\.setAttribute\("data-whole", ""\);\s*return \(\) => turn\.removeAttribute\("data-whole"\);/, "the phone's sheet says it on its turn, and takes it back");
   assert.doesNotMatch(css, /\.msgs>\[data-k\]\{[^}]*content-visibility/, "no content-visibility: the virtual list measures every drawn turn");
   // What it lets go for is what the app draws fixed over the window from inside a reply. A view's full screen is not
   // one: it goes through a portal, out of the turn, so no turn has to let go of anything for it.

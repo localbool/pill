@@ -30,7 +30,7 @@ import type { Screen } from "./route";
 import { Column, Foot, Header, Rail, useChatThreadIds } from "./shell/Sidebar";
 import { SidebarEdges, sidebarCollapsing, sidebarOff, sidebarStyle } from "./shell/SidebarResize";
 import { Dock, dockOn } from "./shell/Dock";
-import { watchPane } from "./shell/viewport";
+import { seedPane, watchPane } from "./shell/viewport";
 import { inboxWide, setInboxBeside } from "./shell/inboxSplit";
 import { isReviewQueueActive } from "./asks/reviewQueue";
 import { frameStill } from "./kit/motion";
@@ -255,7 +255,7 @@ function NewThread(props: { project: string | null }): JSX.Element {
   /** Nothing to read stands here yet: the title and the composer are the whole screen (`new-start.css`). */
   const calm = () => !ask() && brief()?.project !== props.project && !holdsOnce();
   return (
-    <section class="th pane fresh" data-calm={calm() ? "" : undefined} aria-labelledby="nt-t">
+    <section class="th pane fresh" ref={(el: HTMLElement) => seedPane(el)} data-calm={calm() ? "" : undefined} aria-labelledby="nt-t">
       <header class="thh">
         {/* A phone's Back; none on a desktop or an iPad, the sidebar folded or not, as Home's threads have none (#53300). */}
         <Show when={phone()}>
@@ -344,7 +344,7 @@ function HomeThreads(): JSX.Element {
   window.addEventListener("keydown", onEsc);
   onCleanup(() => window.removeEventListener("keydown", onEsc));
   return (
-    <section class="th pane home-th" aria-labelledby="ht-t">
+    <section class="th pane home-th" ref={(el: HTMLElement) => seedPane(el)} aria-labelledby="ht-t">
       <header class="thh">
         <div class="who">
           <h1 id="ht-t">{today(now())}</h1>

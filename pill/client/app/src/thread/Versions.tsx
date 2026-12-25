@@ -3,7 +3,7 @@
 // rewritten in place, and a `1 of 2` switcher where versions part. Beside
 // Edit, Copy and Fork from here (`MessageActions.tsx`).
 
-import { Show, createSignal } from "solid-js";
+import { Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Switcher } from "@pill/sync";
 import { send } from "../sync";
@@ -78,6 +78,8 @@ export function EditableMessage(props: {
   allowDictated?: boolean;
   switcher?: Switcher | undefined;
   onPick: (n: number) => void;
+  /** Whether its row shows the versions' switcher now: none while its words are edited. */
+  onVersions?: (shown: boolean) => void;
   onEdited: () => void;
   children: JSX.Element;
 }): JSX.Element {
@@ -86,6 +88,10 @@ export function EditableMessage(props: {
   const [failed, setFailed] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   let box: HTMLTextAreaElement | undefined;
+  createEffect(
+    () => !!props.switcher && !editing(),
+    (on) => void props.onVersions?.(on),
+  );
   // Its words as the member wrote them: a dictated message's signature is never put in the field to edit.
   const words = () => {
     if (props.allowDictated === false) return { text: props.text, dictated: false };
@@ -119,7 +125,7 @@ export function EditableMessage(props: {
     <>
       {/* The bubble: the words (and a dictated message's mark under them), or the edit's field in their place. Its
           time and actions go under it. */}
-      <div class="me-b">
+      <div class="me-b" data-dict={props.dictated && !editing() ? "" : undefined}>
         <Show
           when={editing()}
           fallback={
@@ -166,7 +172,7 @@ export function EditableMessage(props: {
         </Show>
       </div>
       <Show when={!editing()}>
-        <span class="me-tl">
+        <span class="me-tl" data-vsw={props.switcher ? "" : undefined} data-three={props.copy && props.editable && props.fork ? "" : undefined}>
           <Stamp at={props.at} class="me-ts" />
           <Show when={props.switcher}>{(s) => <VersionSwitch at={s()} onPick={props.onPick} />}</Show>
           <Show when={props.copy}>{(words) => <CopyButton text={words} label="Copy message" class="me-copy" />}</Show>

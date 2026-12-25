@@ -21,10 +21,10 @@
 .th .mc>.mc-b[data-openable]{position:relative}
 .th .mc-hit{position:absolute;inset:0;z-index:1;margin:0;padding:0;border:0;border-radius:12px;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .th .mc>.mc-b[data-openable] :is(.hb-n,button:not(.mc-hit),a,summary,[role="button"],[tabindex]:not([tabindex="-1"])){position:relative;z-index:2}
-@media (hover:hover){.th .mc>.mc-b[data-openable]:has(>.mc-hit:hover)>:is(.hb,.run-kid){background:var(--control);transition:background var(--u-fast,120ms) ease}}
+@media (hover:hover){.th .mc>.mc-b[data-openable]>.mc-hit:hover~:is(.hb,.run-kid){background:var(--control);transition:background var(--u-fast,120ms) ease}}
 /* The keyboard on its face: no ring (no-focus-outline.css, the owner's rule), the face tinted one surface up instead, as
    a list tints the item the keyboard is on. */
-.th .mc>.mc-b[data-openable]:has(>.mc-hit:focus-visible)>:is(.hb,.run-kid){background:var(--control)}
+.th .mc>.mc-b[data-openable]>.mc-hit:focus-visible~:is(.hb,.run-kid){background:var(--control)}
 /* Its foot, only when it has something to hold: its own Stop and actions (a card says no mode word). They start on the
    card's start edge (owner rule, 1 December: controls align by their outer box with what is above them). */
 .th .mc-f{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;margin:0;padding:0}
@@ -65,7 +65,7 @@
 .th .mc-link .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* An ask that ended while on screen and is no longer drawn leaves no empty shell behind. */
 .th .mc:has(>.mc-b:empty){display:none}
-@media (prefers-reduced-motion:reduce){.th .mc>.mc-b[data-openable]:has(>.mc-hit:hover)>:is(.hb,.run-kid),.th .mc-link:hover{transition:none}}
+@media (prefers-reduced-motion:reduce){.th .mc>.mc-b[data-openable]>.mc-hit:hover~:is(.hb,.run-kid),.th .mc-link:hover{transition:none}}
 
 /* ================= .act: activity lines that follow one another ================= */
 /* One row: the icon first, the words, the time, the chevron last. 32px on the desktop, 44px on the phone; lines that
@@ -185,7 +185,7 @@
    the title with a mouse, 44px with a finger, never making the title row taller. A phone, or a column of 460px or
    less: the countdown under the title. */
 .th .lsw{--step:var(--control);--surf:var(--panel);display:grid;grid-template-columns:minmax(0,1fr);min-width:0;padding:14px 16px;border-radius:12px;background:var(--panel);color:var(--text-2)}
-.th .lsw:has(>.lsw-stop){grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:start}
+.th .lsw[data-stop]{grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:start}
 .phn .th .lsw{padding:12px 14px}
 .th .lsw-b{display:grid;gap:4px;min-width:0}
 .th .lsw-top{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px;align-items:center;min-width:0}

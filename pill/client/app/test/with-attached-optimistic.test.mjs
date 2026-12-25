@@ -261,7 +261,8 @@ test("Thread: a bubble drawn as sent shows what it carries from the start", () =
   assert.match(threadTsx, /fallback=\{\s*<Said\s+text=\{pBriefable\(\) \? stripBriefContext\(raw\(\)\)\.shown : raw\(\)\}\s+mentions=\{p\(\)\.mentions\}/);
   // A discussion's first message, drawn as sent: its brief as its copy's will be (#39137 N1), the same renderer.
   assert.match(threadTsx, /<BriefedWords\s+brief=\{b\(\)\}\s+target=\{briefDeliverable\(raw\(\)\)\}\s+mentions=\{p\(\)\.mentions\}/);
-  assert.match(threadTsx, /<MeDictated when=\{dictatedMessage\(raw\(\), briefed\(\), pAttachable\(\), pDictatable\(\)\)\} \/>\s*<\/div>/);
+  assert.match(threadTsx, /const sentDictated = \(\) => dictatedMessage\(raw\(\), briefed\(\), pAttachable\(\), pDictatable\(\)\);/);
+  assert.match(threadTsx, /<MeDictated when=\{sentDictated\(\)\} \/>\s*<\/div>/);
 });
 
 test("Composer: a message with what it carries is drawn as sent only where the next turn takes it, as words alone are", () => {

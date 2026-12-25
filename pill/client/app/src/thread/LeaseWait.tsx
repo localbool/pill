@@ -43,7 +43,7 @@ export function LeaseWait(props: { thread: string; wait: LeaseWaitInfo | null; s
     return reason() ? all.slice(0, -1) : all;
   };
   return (
-    <section class="live in lsw" aria-labelledby={id()} data-lease={props.wait?.kind}>
+    <section class="live in lsw" aria-labelledby={id()} data-lease={props.wait?.kind} data-stop={props.stop ? "" : undefined}>
       {/* The words, one column: the title row (clock, title, the one countdown, no copy of it for a screen reader to
           say twice), the broker's words under it on the text rail (two lines at most, whole on hover), then the facts. */}
       <div class="lsw-b">

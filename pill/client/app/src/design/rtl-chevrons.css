@@ -8,9 +8,15 @@
      - Back (`i-back`, `i-arrow-l`, `bi-back`) points right, where the page came from; `i-forward` left.
    By the `dir` attribute, never `:dir()`, which the build lowers to a dead `:lang()` list (css-dir-lowering.test.mjs).
    Deliverables keep their own right-to-left marks (src/deliverables/, itm_01MADA8BN7MW90Z5YV7A3CZ1EA): nothing under
-   a `dlv` class is turned here. Specificity (0,2,2): below every rule that already mirrors its mark (below). */
-svg:has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"])):is([dir=rtl],[dir=rtl] *):not(:where([class^="dlv"], [class*=" dlv"], [class^="dlv"] *, [class*=" dlv"] *)) {
-  scale: -1 1;
+   a `dlv` class is turned here. They say so by a value their marks inherit (`--mark-turn`), never by a selector that
+   asks a mark what stands round it: with `:not(:where([class^="dlv"] *))` here, any class changed on an element had
+   Chrome style all it holds again, on a left to right page too (the list of a long thread, on the first wheel up: 6,100
+   elements, 150 ms and more). Specificity (0,2,2): below every rule that already mirrors its mark (below). */
+[class^="dlv"], [class*=" dlv"] {
+  --mark-turn: none;
+}
+svg:is([dir=rtl],[dir=rtl] *):has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"])) {
+  scale: var(--mark-turn, -1 1);
 }
 
 /* Marks that already turn by a rule of their own right to left, `transform: scaleX(-1)` or half a turn, each beside its

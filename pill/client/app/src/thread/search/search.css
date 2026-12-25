@@ -44,7 +44,7 @@ html[data-u-at="phone"] .tf-float,.phn .tf-float{inset-inline:8px;width:auto}
 .tf-in{flex:1 1 auto;min-width:0;height:var(--u-tap,32px);margin:0;padding:0 4px;border:0;border-radius:0;background:none;color:var(--u-text);font:var(--u-t-ui);outline:0;-webkit-appearance:none;appearance:none}
 .tf-in::placeholder{color:var(--u-text-2);opacity:1}
 .tf-in::-webkit-search-cancel-button,.tf-in::-webkit-search-decoration{-webkit-appearance:none;appearance:none}
-.tf-in::selection{background:color-mix(in srgb,var(--u-text) 24%,transparent)}
+.tf-in:where(:not(.scr *))::selection{background:color-mix(in srgb,var(--u-text) 24%,transparent)}
 .tf-n{flex:none;min-width:40px;padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:end;white-space:nowrap}
 .tf-n[aria-busy="true"]{opacity:.6}
 .tf-b:disabled{opacity:.4;cursor:default}

@@ -69,7 +69,7 @@ import { readInterleavedCitations, withCitations } from "../dictation/cite";
 import type { Citation } from "../dictation/cite";
 import { citesFor, clearCites, dropCite, restoreCites } from "./cites";
 import { flushNoteEdits, persistNoteEdits } from "./NoteEditCard";
-import { AttachedChips } from "../attach/Chips";
+import { AttachedChips, carriesChips } from "../attach/Chips";
 import { FileInput, FileInputTrigger, createFileInputController } from "@ui-sdk/solid/file-input";
 import { clearAttached, dropSent, notesFor, refsFor, restoreAttached } from "../attach/batch";
 import { attachReason, choicesOf, isAssistantThread, mayCarryAttached, placeOf, plainReason, previewAttached, readAttached, sendArgs } from "../attach/format";
@@ -2937,8 +2937,10 @@ export function Composer(props: {
   sayNote(whyTarget);
   sayNote(whySent, (w) => w !== STILL_SENDING);
   sayNote(() => (!voiceOn() && dictationSaid()?.owner === mic ? dictationSaid()!.why : ""));
+  /** A strip or a brief stands over the box (the queued messages, the tags, the chips): the pane's styles make room for it (app.css). */
+  const more = createMemo(() => (!!props.thread && queued().length > 0) || tags().length > 0 || !!carried() || carriesChips(draftKey()));
   return (
-    <div class="cmp">
+    <div class="cmp" data-more={more() ? "" : undefined}>
       <Show when={props.thread && queued().length > 0}>
         <Queued
           thread={props.thread!}

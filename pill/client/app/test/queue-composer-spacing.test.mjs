@@ -35,10 +35,10 @@ test("sidebar-ux.css: the pane starts on the sidebar's end, s10h pages keep the 
   // A short window and a window the on-screen keyboard shortens keep the gutter alone (no safe area stacked under it),
   // and with the Terminal open there the foot is 0: the Terminal keeps its 160px floor and the turns are already down to
   // their own padding (about 31px), so any foot put the composer under the window's edge.
-  assert.match(s2, /@media \(max-height:500px\)\{\s*\.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp\{padding-bottom:var\(--u-gutter,16px\)\}\s*\.bd \.app\.r27:not\(\.phn\)>\.th:has\(>\.term\)>\.cmp\{padding-bottom:0\}\s*\}/);
+  assert.match(s2, /@media \(max-height:500px\)\{\s*\.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp\{padding-bottom:var\(--u-gutter,16px\)\}\s*\.bd \.app\.r27:not\(\.phn\)>\.th>\.term~\.cmp\{padding-bottom:0\}\s*\}/);
   // The keys and an iPad's Shortcuts Bar alike (data-u-kb-bar: Undo, Redo, Paste over the home indicator) fold it.
   assert.match(s2, /^html:is\(\[data-u-kb\],\[data-u-kb-bar\]\) \.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp\{padding-bottom:var\(--u-gutter,16px\)\}$/m);
-  assert.match(s2, /^html:is\(\[data-u-kb\],\[data-u-kb-bar\]\) \.bd \.app\.r27:not\(\.phn\)>\.th:has\(>\.term\)>\.cmp\{padding-bottom:0\}$/m);
+  assert.match(s2, /^html:is\(\[data-u-kb\],\[data-u-kb-bar\]\) \.bd \.app\.r27:not\(\.phn\)>\.th>\.term~\.cmp\{padding-bottom:0\}$/m);
   // The short window's rules come after the gutter's own (the same 0,6,0 for the plain one: the later wins).
   assert.ok(s2.indexOf("@media (max-height:500px)") > s2.indexOf(".bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:calc("), "the short window's foot after the gutter's");
   assert.match(source("design/canvas.css"), /\.term\s*\{[^}]*min-height:\s*160px/);
@@ -92,7 +92,7 @@ test("the thread's composer is the pane's own child: no split wrapper stands bet
   // The Composer, the Desk that measures it and the lineage panel are all drawn inside the section.
   const sec = thread.slice(thread.indexOf('class="th pane"'));
   assert.ok(sec.indexOf("<Composer") > 0 && sec.indexOf("<LineageFrame") > sec.indexOf("<Composer"));
-  assert.match(source("thread/Composer.tsx"), /<div class="cmp">/);
+  assert.match(source("thread/Composer.tsx"), /<div class="cmp" data-more=/);
   // The Desk reads the composer where it is drawn, so the composer's new floor moves the owner with it.
   assert.match(source("thread/Desk.tsx"), /querySelector<HTMLElement>\(":scope>\.cmp \.comp"\)/);
   const app = source("App.tsx");

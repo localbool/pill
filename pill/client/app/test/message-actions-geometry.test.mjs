@@ -41,9 +41,9 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   // screen and in the phone's layout the bubble keeps 20px under the mark, so the mark's 44px tap ends where the row's
   // rising boxes begin.
   assert.doesNotMatch(css, /me-foot/);
-  assert.match(css, /@media \(pointer:coarse\)\{[^@]*\n  \.me-b:has\(>\.me-b-dict\)\{padding-bottom:20px\}/);
-  assert.match(css, /^\.phn \.me-b:has\(>\.me-b-dict\)\{padding-bottom:20px\}$/m);
-  assert.match(css, /@media \(pointer:coarse\)\{[^@]*article\.me:has\(>\.me-b\)>\.me-tl\{margin:-8px calc\(0px - var\(--g\)\) -12px 0\}/);
+  assert.match(css, /@media \(pointer:coarse\)\{[^@]*\n  \.me-b\[data-dict\]\{padding-bottom:20px\}/);
+  assert.match(css, /^\.phn \.me-b\[data-dict\]\{padding-bottom:20px\}$/m);
+  assert.match(css, /@media \(pointer:coarse\)\{[^@]*article\.me\[data-bub\]>\.me-tl\{margin:-8px calc\(0px - var\(--g\)\) -12px 0\}/);
   const wave = readFileSync(resolve(SRC, "design/dictation-wave.css"), "utf8");
   assert.doesNotMatch(wave, /me-foot/);
   assert.match(wave, /\.me-b-dict \{\s*display: flex;\s*margin-block-start: 6px;\s*margin-inline-start: -8px;\s*(?:\/\*[^*]*\*\/\s*)?user-select: none;\s*-webkit-user-select: none;\s*\}/, "the mark's waveform on the words' start edge, logical for right to left; never in a drag's quote");
@@ -54,7 +54,7 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   // The composer's own 8px top (PillPal's feet stand on it) is not this sheet's to change.
   assert.doesNotMatch(css, /\.cmp\b/);
   // Where a pointer hovers, an earlier turn's row is laid over the gap (no room at rest); the last turn's stays in flow.
-  assert.match(css, /@media \(any-hover:hover\)\{\s*\.th \.msgs>:is\(\.ag,article\.me:has\(>\.me-b\)\):not\(:nth-last-child\(1 of :not\(\.sr\)\)\)\{position:relative\}/);
+  assert.match(css, /@media \(any-hover:hover\)\{\s*\.th \.msgs>:is\(\.ag,article\.me\[data-bub\]\):not\(:nth-last-child\(1 of :not\(\.sr\)\)\)\{position:relative\}/);
   assert.match(css, /\.msgs>\.ag:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.ag-tl\{position:absolute;top:100%;left:var\(--ag-tl-x,0px\);width:max-content;height:22px;gap:0;padding:0 3px;margin:-2px 0 0 -7px;pointer-events:none;z-index:2\}/);
   // There, compact on every pointer: 22px buttons on a strip that is all that can be pressed.
   assert.match(css, /\.msgs>\.ag:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.ag-tl>\.ib,[^{]*\{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center\}/);
@@ -68,8 +68,8 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   // After work, the icons in the column of the work's marks: an opened run's lines' (8px of line, a 14px mark centred
   // in 20px: 11px) only where a line draws one (an opened run of thoughts alone draws none: the chevron is its only
   // mark, no shift), a lone action's (no inset of its own: 3px); a folded run's chevron is on the edge (no shift).
-  assert.match(css, /^\.msgs \.ag>\.btw:has\(>\.wl:not\(\.wl-one\)>\.al>\.alh \.alc>\*\)\+\.ag-tl\{--ag-tl-x:11px\}$/m);
-  assert.doesNotMatch(css, /\.btw:has\(>\.wl:not\(\.wl-one\)\)\+\.ag-tl/, "no shift keyed on the lines alone: a thought's line draws no mark");
+  assert.match(css, /^\.msgs \.ag>\.btw\[data-marks\]\+\.ag-tl\{--ag-tl-x:11px\}$/m);
+  assert.match(readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8"), /const marks = \(\) => !single\(\) && open\(\) && listed\(\)\.length > 0 && \(listed\(\)\.some\(\(x\) => x\.kind === "action"\) \|\| /, "no shift keyed on the lines alone: a thought's line draws no mark");
   assert.match(css, /^\.msgs \.ag>\.btw\.btw-one\+\.ag-tl\{--ag-tl-x:3px\}$/m);
   assert.equal([...css.matchAll(/--ag-tl-x:/g)].length, 2, "--ag-tl-x is set only after work");
   const app = readFileSync(resolve(SRC, "design/app.css"), "utf8");
@@ -82,21 +82,21 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   assert.match(app, /^\.th \.btw-one>\.wl-one>\.al>\.alh\{padding-inline:var\(--al-bleed\)\}$/m, "a lone action's line padded in by its bleed: its mark 3px in");
   // A reply's words followed by nothing but its row are its last words: their time sits under them (thread-tools.css).
   const tools = readFileSync(resolve(SRC, "design/thread-tools.css"), "utf8");
-  assert.match(tools, /\.th :is\(\.ag>\.txb:is\(:last-child,:has\(\+ \.ag-tl:last-child\)\),\.msgs>\.run-msg,\.msgs>\.run-say\)>\.txs\{top:100%\}/);
+  assert.match(tools, /\.th :is\(\.ag>\.txb:is\(:last-child,:where\(\[data-last-said\]\):has\(\+ \.ag-tl:last-child\)\),\.msgs>\.run-msg,\.msgs>\.run-say\)>\.txs\{top:100%\}/);
 });
 
 test("a member's message draws its words in a bubble of their own (.me-b), its row under it", () => {
   const versions = readFileSync(resolve(SRC, "thread/Versions.tsx"), "utf8");
   // The words (a dictated message's mark under them) or the edit's field in the bubble; the row (time, switcher, Copy,
   // Edit, Fork) after it, outside it, typed or dictated alike.
-  assert.match(versions, /<div class="me-b">\s*<Show\s+when=\{editing\(\)\}\s+fallback=\{\s*<>\s*\{props\.children\}\s*<MeDictated when=\{!!props\.dictated\} \/>\s*<\/>\s*\}\s*>[\s\S]*?<\/Show>\s*<\/div>\s*<Show when=\{!editing\(\)\}>\s*<span class="me-tl">/);
+  assert.match(versions, /<div class="me-b" data-dict=\{[^{}]*\}>\s*<Show\s+when=\{editing\(\)\}\s+fallback=\{\s*<>\s*\{props\.children\}\s*<MeDictated when=\{!!props\.dictated\} \/>\s*<\/>\s*\}\s*>[\s\S]*?<\/Show>\s*<\/div>\s*<Show when=\{!editing\(\)\}>\s*<span class="me-tl"[^>]*>/);
   assert.doesNotMatch(versions, /MeFoot|me-foot/);
   // A message on its way is drawn as it will settle: its words in the same bubble, so nothing moves when it lands.
   const thread = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
   // (Its words, or a discussion's first message's brief drawn as its copy's will be: `BriefedWords`, #39137 N1.)
-  assert.match(thread, /<article class="me me-snt" data-pending=\{p\(\)\.id\}(?: ref=\{[^{}]*\})?>\s*<h3 class="sr">You<\/h3>[\s\S]*?<div class="me-b">\s*<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s/);
+  assert.match(thread, /<article class="me me-snt" data-bub="" data-pending=\{p\(\)\.id\}(?: ref=\{[^{}]*\})?>\s*<h3 class="sr">You<\/h3>[\s\S]*?<div class="me-b" data-dict=\{[^{}]*\}>\s*<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s/);
   const css = readFileSync(resolve(SRC, "design/message-actions.css"), "utf8");
-  assert.match(css, /^article\.me:has\(>\.me-b\)\{display:flex;flex-direction:column;align-items:flex-end;padding:0;border-radius:0;background:none;/m);
+  assert.match(css, /^article\.me\[data-bub\]\{display:flex;flex-direction:column;align-items:flex-end;padding:0;border-radius:0;background:none;/m);
   assert.match(css, /^\.me-b\{max-width:100%;min-width:0;padding:12px 16px;border-radius:12px;background:var\(--panel\);/m);
 });
 

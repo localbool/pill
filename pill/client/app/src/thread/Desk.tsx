@@ -210,7 +210,7 @@ export function Desk(props: DeskProps): JSX.Element {
         </div>
       </Show>
       <Show when={band()}>
-        <div class={`desk-band${props.state === "needs" && !props.mobile && props.pals !== false ? " up" : ""}${over() ? " over" : ""}`}>
+        <div class={`desk-band${props.state === "needs" && !props.mobile && props.pals !== false ? " up" : ""}${over() ? " over" : ""}`} data-says={onBand() || status() ? "" : undefined}>
           <Show when={onBand()}>
             <span class="desk-own" aria-hidden="true">
               <DeskPal owner={props.owner} size={props.state === "needs" ? DESK.perch : DESK.edge} clip={props.clip} facing="right" />

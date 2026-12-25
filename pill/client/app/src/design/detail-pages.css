@@ -21,7 +21,7 @@
 .nvc>.nva{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 10px 14px}
 .nvc>.nva:empty{display:none}
 /* The rows sit under their list's heading, their card's edge on its text edge. */
-:is(.tl,.chg)>ul:has(>.nvl){display:grid;margin:0;padding:0;list-style:none}
+:is(.tl,.chg)>ul:where(:is(.tl,.chg)>*):has(>.nvl){display:grid;margin:0;padding:0;list-style:none}
 :is(.phn,.phw) .nvc>.nvr{min-height:56px}
 @container (max-width:420px){.nvr>.nvs{max-width:12ch}}
 

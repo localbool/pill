@@ -318,7 +318,7 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
    (kb with the Terminal, 0,8,1; a short window's, 0,7,0, after the gutter's 0,6,0 here). */
 @media (max-height:500px){
   .bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
-  .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp{padding-bottom:0}
+  .bd .app.r27:not(.phn)>.th>.term~.cmp{padding-bottom:0}
 }
 /* The phone's frame (`phone()`, route.ts: 600px wide or less, or a finger on a screen with a phone's short side, a
    phone on its side included) is as wide as the window: board9c's own `.phn` is 328px wide, and its 600px rule never
@@ -335,7 +335,7 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
    there is room. Not in board9c.css: that board's rules stop at the thread (its `@scope`). */
 @media (max-height:500px){
   .bd .app.r27.phn>.th>.term{min-height:120px;margin-bottom:0}
-  .bd .app.r27.phn>.th:has(>.term)>.cmp{padding-top:4px;padding-bottom:0}
+  .bd .app.r27.phn>.th>.term~.cmp{padding-top:4px;padding-bottom:0}
 }
 /* On its side, with the Terminal closed, the composer keeps the gutter alone under it, as the desk's short window does
    (above): a landscape phone's thin home indicator (21px) already clears it, and the two stacked are room the turns
@@ -353,7 +353,7 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
    area stacked over the bar. The phone's dock and safe area answer to data-u-kb and to the native app's bar
    (data-u-kb-bar="native"), never to a bar read off the web's viewport. */
 html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
-html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th:has(>.term)>.cmp{padding-bottom:0}
+html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{padding-bottom:0}
 /* A thread's column (its messages, its composer; its head spans the pane, app.css) keeps the gutter from the pane's
    edges too: centred at 768 (board9a), it met them once the pane was under 800 (an iPad beside the sidebar), and the
    composer ran to the window's edge. With the lineage beside the pane (thread-lineage.css), the same floor on both sides of the

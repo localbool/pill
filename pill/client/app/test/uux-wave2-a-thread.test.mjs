@@ -90,12 +90,12 @@ test("T1: a card opens from anywhere on its face, says no mode word, and has a f
   assert.match(css, /\.th \.mc>\.mc-b\[data-openable\] :is\(\.hb-n,button:not\(\.mc-hit\),a,summary,\[role="button"\],\[tabindex\]:not\(\[tabindex="-1"\]\)\)\{position:relative;z-index:2\}/, "a child row, a fold, a link and anything focusable stay their own above the face");
   // A mouse's hover only: a finger never leaves a card lit (Back on an iPad, a PWA, the app), and it eases in only, so a
   // Dark or Light flip snaps with the rest of the thread (Step 3, #31596 Minors 1 and 2).
-  assert.match(css, /@media \(hover:hover\)\{\.th \.mc>\.mc-b\[data-openable\]:has\(>\.mc-hit:hover\)>:is\(\.hb,\.run-kid\)\{background:var\(--control\);transition:background var\(--u-fast,120ms\) ease\}\}/);
+  assert.match(css, /@media \(hover:hover\)\{\.th \.mc>\.mc-b\[data-openable\]>\.mc-hit:hover~:is\(\.hb,\.run-kid\)\{background:var\(--control\);transition:background var\(--u-fast,120ms\) ease\}\}/);
   assert.match(css, /@media \(hover:hover\)\{\.th \.mc-link:hover\{background:var\(--control\);transition:background var\(--u-fast,120ms\) ease\}\}/);
   assert.doesNotMatch(css, /^\.th [^@{]*(mc-hit:hover|mc-link:hover)[^{]*\{/m, "no hover outside (hover:hover)");
   assert.doesNotMatch(css, /\.th \.mc>\.mc-b\[data-openable\]>:is\(\.hb,\.run-kid\)\{transition/, "no ease at rest");
-  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{\.th \.mc>\.mc-b\[data-openable\]:has\(>\.mc-hit:hover\)>:is\(\.hb,\.run-kid\),\.th \.mc-link:hover\{transition:none\}\}/);
-  assert.match(css, /\.th \.mc>\.mc-b\[data-openable\]:has\(>\.mc-hit:focus-visible\)>:is\(\.hb,\.run-kid\)\{background:var\(--control\)\}/, "the keyboard tints the face (no ring: no-focus-outline.css)");
+  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{\.th \.mc>\.mc-b\[data-openable\]>\.mc-hit:hover~:is\(\.hb,\.run-kid\),\.th \.mc-link:hover\{transition:none\}\}/);
+  assert.match(css, /\.th \.mc>\.mc-b\[data-openable\]>\.mc-hit:focus-visible~:is\(\.hb,\.run-kid\)\{background:var\(--control\)\}/, "the keyboard tints the face (no ring: no-focus-outline.css)");
   // P2-1: the face says its status's hover (when it started, how long it ran), as both cards pass it.
   assert.match(shell, /class="mc-hit"[\s\S]*?title=\{props\.title \|\| undefined\}/);
   assert.match(shell, /class=\{`mc mc-link[\s\S]*?title=\{props\.title \|\| undefined\}/);

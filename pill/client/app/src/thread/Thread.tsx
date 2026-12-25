@@ -21,6 +21,7 @@ import { stripAskContext } from "../asks/context";
 import { useModel } from "../model";
 import { openEntity } from "../attach/entities";
 import { back as goBackOne, go, go as goPlace, goBack, marks, onLeave, phone, place, previousPlace, replacePlace, settingsAt, setUpPlace } from "../route";
+import { seedPane } from "../shell/viewport";
 import { backLabel, backLabelFor, liveNames, nameRun } from "../shell/backLabel";
 import { detailBack, wideBack } from "../shell/wideBack";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
@@ -193,6 +194,7 @@ import "../design/thread-unified.css";
 import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
 import { OPEN_MS, createThreadFollow } from "./follow";
+import { leaveOver, watchOver } from "./turnOver";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
@@ -957,7 +959,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
       <Show
         when={parts()}
         fallback={
-          <button type="button" class="alh" aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={toggle}>
+          <button type="button" class="alh" data-as={bad() || (props.agent && props.agent.steps > 0) ? "" : undefined} aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={toggle}>
             {mark()}
             <span class="ax">
               <span class={open() ? "alt" : "alt one"}>
@@ -1068,10 +1070,13 @@ function Work(props: { block: Extract<Block, { kind: "work" }>; thread: string; 
   };
   const [intOpen, setIntOpen] = createSignal(false);
   const intId = () => `wli-${props.thread}-${props.block.key}`;
+  // Opened to lines that draw a mark of their own (an action's, the internal steps' fold; a thought draws none): the
+  // turn's row stands under their column (message-actions.css).
+  const marks = () => !single() && open() && listed().length > 0 && (listed().some((x) => x.kind === "action") || (!onlyInternal() && internal().length > 0));
   return (
     // A live run whose one line is the live strip's has nothing of its own yet: no fold that opens nothing.
     <Show when={!(props.live && listed().length === 0)}>
-      <div class={single() ? "btw btw-one" : "btw"} data-work={props.block.key} data-internal={onlyInternal() ? "" : undefined}>
+      <div class={single() ? "btw btw-one" : "btw"} data-work={props.block.key} data-marks={marks() ? "" : undefined} data-internal={onlyInternal() ? "" : undefined}>
         <Show when={!single()}>
           <div class="wkh">
             <button type="button" class="fold wk num" aria-expanded={open() ? "true" : "false"} aria-controls={open() && listed().length > 0 ? listId() : undefined} onClick={toggle}>
@@ -1321,6 +1326,9 @@ function AgentTurn(props: {
   deliverables?: readonly PlacedDeliverable[];
   host?: () => number;
 }): JSX.Element {
+  // Its row of actions shows while the pointer or the focus is on the turn (turnOver.ts).
+  let turnEl: HTMLElement | undefined;
+  onCleanup(() => leaveOver(turnEl));
   const m = useModel();
   // The cards' folds (a subagent's Details, a nested list's) are kept with the pane's open runs, by block key.
   const folds: Folds = { isOpen: (key) => props.workOpen(key), toggle: (key) => props.onToggleWork(key) };
@@ -1339,12 +1347,14 @@ function AgentTurn(props: {
   const failure = createMemo(() => turnFailure(props.turn));
   // A finished reply's own row: Copy its words, Fork from where its turn ended.
   const words = createMemo(() => (props.turn.live ? "" : replyWords(props.turn)));
+  // The one text block its row can come straight after (thread-tools.css asks which only of this one).
+  const lastText = createMemo(() => props.turn.blocks.filter((b) => b.kind === "text").at(-1)?.key);
   const forkHere = createMemo(() => {
     const upto = replyForkPoint(props.turn);
     return upto && props.forkAt ? props.forkAt(upto) : null;
   });
   return (
-    <article class="ag" data-k={props.turn.key}>
+    <article class="ag" data-k={props.turn.key} ref={(el: HTMLElement) => watchOver((turnEl = el))}>
       <h3 class={guest() ? "hd hd-g" : "hd"}>
         <Show
           when={guest()}
@@ -1376,7 +1386,7 @@ function AgentTurn(props: {
           <Switch>
             <Match when={b().kind === "text"}>
               {/* One box for the words and their time: the time sits in the gap under it, never a row of the turn's own. */}
-              <div class="txb" data-b={b().key}>
+              <div class="txb" data-b={b().key} data-said={textOf(b()).open ? undefined : ""} data-last-said={!props.turn.live && b().key === lastText() ? "" : undefined}>
                 <Reply text={textOf(b()).text} live={props.turn.live && textOf(b()).open} id={`${props.turn.key}-${b().key}`} thread={props.thread} messageable={props.messageable} />
                 {/* Every finished run of words says when it was said, quiet until hovered: the turn's last and only
                     words too, whose header may be scrolled away. Words still being written wait until they end. */}
@@ -2018,7 +2028,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
       <Show
         when={file()}
         fallback={
-          <button type="button" class="alh" aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={toggle}>
+          <button type="button" class="alh" data-as={failed() ? "" : undefined} aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={toggle}>
             {mark()}
             <span class="ax">
               <span class={open() ? "alt" : "alt one"}>
@@ -4942,6 +4952,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // and a reply streaming in moves what it is worked out from (the Desk's line) on every piece. Made here, after
   // everything it reads (a memo is worked out as it is made).
   const deskOverFoot = createMemo(deskOverAt);
+  /** How the file beside the thread stands in its pane (`data-dl`), if one is there. */
+  const sideFile = () => (beside() ? (beside()!.view && !phone() ? "expanded" : fileMode(layout.host(), phone())) : undefined);
+  /** Where the pane stands as it is made: which marks it starts with (`seedPane`). Read here, never in its `ref`. */
+  const born = untrack(() => ({ split: props.split?.role, dl: sideFile(), lin: linBeside() ? "beside" : null }));
   return (
     <section
       class="th pane"
@@ -4949,9 +4963,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       data-covered={covered() ? "" : undefined}
       ref={(el: HTMLElement) => {
         sectionEl = el;
+        seedPane(el, born);
         layout.bind(el);
       }}
       data-lin={linBeside() ? "beside" : undefined}
+      data-desked={row() ? "" : undefined}
       data-find-host=""
       data-find-active={covered() || paneIdle() ? "false" : undefined}
       data-split-role={props.split?.role}
@@ -4960,7 +4976,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       onPointerDown={() => props.split?.onFocus()}
       onFocusIn={() => props.split?.onFocus()}
       data-tf-panel={findPanel() ? panelPlace() : undefined}
-      data-dl={beside() ? (beside()!.view && !phone() ? "expanded" : fileMode(layout.host(), phone())) : undefined}
+      data-dl={sideFile()}
       style={{ ...(fileBeside() ? { "--dl-w": `${panelWidth(fileWidthSettled(), layout.host())}px` } : {}), ...props.split?.share() }}
     >
       <Show when={phone() && lineageAddr()}>
@@ -5364,13 +5380,15 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               const turn = t();
               return turn.kind === "me" && mayCarryDictated(turn);
             };
+            // Its row holds the versions' switcher: the next turn takes no margin of its own (message-actions.css).
+            const [versioned, setVersioned] = createSignal(false, { ownedWrite: true });
             return (
               <Switch
                 fallback={
                   // Always a [data-k] node, empty or not: the virtual list measures each turn by it.
                   // A message of files alone (a line's photo) is drawn too: only one with neither is nothing.
                   <Show when={meText().length > 0 || (meFiles()?.length ?? 0) > 0} fallback={<div class="me-nil" data-k={t().key} aria-hidden="true" />}>
-                    <article class="me" data-k={t().key}>
+                    <article class="me" data-bub="" data-k={t().key} data-vsw={versioned() ? "" : undefined}>
                       <h3 class="sr">You</h3>
                       <EditableMessage
                         thread={props.id}
@@ -5398,6 +5416,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                         dictated={dictatedMessage(meText(), t().key === briefTurn(), meAttachable(), meDictatable())}
                         allowDictated={meDictatable()}
                         onPick={(n) => setPicked(n === current() ? null : n)}
+                        onVersions={setVersioned}
                         onEdited={() => {
                           setPicked(null);
                           sentHere();
@@ -5486,14 +5505,15 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             const pDictatable = () => mayCarryDictated(p());
             // The discussion's first message (`pendingBriefId`): its brief drawn as its copy's will be (`BriefedWords`).
             const briefed = () => p().id === pendingBriefId() && pBriefable();
+            const sentDictated = () => dictatedMessage(raw(), briefed(), pAttachable(), pDictatable());
             let bubble: HTMLElement | undefined;
             onSettled(() => {
               if (bubble) arriveSent(bubble, p().id, p().at);
             });
             return (
-              <article class="me me-snt" data-pending={p().id} ref={(el: HTMLElement) => (bubble = el)}>
+              <article class="me me-snt" data-bub="" data-pending={p().id} ref={(el: HTMLElement) => (bubble = el)}>
                 <h3 class="sr">You</h3>
-                <div class="me-b">
+                <div class="me-b" data-dict={sentDictated() ? "" : undefined}>
                   <Show
                     when={briefed() && splitBrief(raw())}
                     fallback={
@@ -5523,7 +5543,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     )}
                   </Show>
                   {/* Its dictated mark as its copy will carry it, so the bubble does not grow when the copy lands. */}
-                  <MeDictated when={dictatedMessage(raw(), briefed(), pAttachable(), pDictatable())} />
+                  <MeDictated when={sentDictated()} />
                 </div>
                 {/* The row its copy will carry (its time, and room for its edit), so the message does not grow when the copy
                     takes its place. */}

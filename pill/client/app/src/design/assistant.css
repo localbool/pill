@@ -199,8 +199,9 @@
 .akv .ak{display:grid;min-width:0}
 .akv .av{display:flex;align-items:center;gap:8px;flex:none;max-width:100%;min-width:0;color:var(--text-2)}
 /* a choice too wide to sit beside its words (a finger's 16px select, a long option) goes under them, from the same
-   start edge, never past the detail's edge; a switch or a plain value stays beside its words */
-.akv>div:has(>.av>.asel){flex-wrap:wrap;row-gap:6px}
+   start edge, never past the detail's edge; a switch or a plain value stays beside its words. `:where(.akv>*)` stands
+   before the `:has()` so that only a row of this list is asked it, never every div of the app (css-has-perf.test.mjs) */
+.akv>div:where(.akv>*):has(>.av>.asel){flex-wrap:wrap;row-gap:6px}
 .akv .av b{color:var(--text);font:var(--t-ui)}
 .akv>.ain .ak{flex:none;width:9.5em}
 .akv>.ain .ainp{flex:1;min-width:0}

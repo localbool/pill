@@ -149,7 +149,7 @@ test("the live end: Stopping, then the stream, then the lease wait, then the san
   // board9a's panels set: else Stop's --step is the card's own fill and its pill vanishes); never a border, shadow,
   // fade or pulse.
   assert.match(lsw, /\.th \.lsw\{--step:var\(--control\);--surf:var\(--panel\);display:grid;grid-template-columns:minmax\(0,1fr\);min-width:0;padding:14px 16px;border-radius:12px;background:var\(--panel\);color:var\(--text-2\)\}/);
-  assert.match(lsw, /\.th \.lsw:has\(>\.lsw-stop\)\{grid-template-columns:minmax\(0,1fr\) auto;column-gap:12px;align-items:start\}/);
+  assert.match(lsw, /\.th \.lsw\[data-stop\]\{grid-template-columns:minmax\(0,1fr\) auto;column-gap:12px;align-items:start\}/);
   assert.match(lsw, /\.th \.lsw-b\{display:grid;gap:4px;min-width:0\}/);
   assert.match(lsw, /\.phn \.th \.lsw\{padding:12px 14px\}/);
   assert.doesNotMatch(lsw.replace(/\/\*[\s\S]*?\*\//g, ""), /opacity|animation|box-shadow|border:|·/, "no fade, no pulse, no border, no `·`");

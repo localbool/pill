@@ -401,6 +401,9 @@ test("typing in the composer never moves the thread: held at its end, or scrolle
       if (await app.run(`!!document.querySelector('.th .desk-dn')`)) await app.run(`document.querySelector('.th .desk-dn').click()`);
       await app.until(`${gap} <= 1 && !document.querySelector('.th .desk-dn')`, 5_000);
       await app.run(frames);
+      // Jump to latest holds the thread at its end for 250 ms on purpose (Thread.tsx `onJump`: a flick still coasting),
+      // whatever scrolls it with no input of the reader's. Past that, however fast the page was drawn.
+      await sleep(400);
       step(what);
     };
     const stays = async (what) => {

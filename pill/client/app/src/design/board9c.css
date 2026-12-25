@@ -80,7 +80,6 @@ body{margin:0}
 .scr[data-mode=paper]{--shade:color-mix(in srgb,var(--text) 14%,transparent)}
 .scr.pd *{font-variant-numeric:tabular-nums}
 .scr [hidden]{display:none!important}
-.scr ::selection{background:var(--text);color:var(--ground)}
 /* type: a screen is --t-ui. Headings, controls and fields take it too, unless a rule below names another of the five roles */
 :where(.scr) :where(h1,h2,h3,h4,button,input,select,textarea,output,legend,b){font:inherit;letter-spacing:inherit}
 :where(.scr) :where(b){font-weight:600}
@@ -426,8 +425,8 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 .scr .wr[aria-pressed=true]{color:var(--text);font:var(--t-name)}
 /* Ask before: the kinds of action that stop for a person here, and who is asked */
 .go li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;min-height:32px}
-.go li:has(.seg){flex-wrap:nowrap}
-.go li:not(:has(.seg,.add)){padding:6px 0}
+.go li:where(.go *):has(.seg){flex-wrap:nowrap}
+.go li:where(.go *):not(:has(.seg,.add)){padding:6px 0}
 .go li>span:first-child{min-width:0;text-wrap:balance}
 .go .add{margin-left:-8px}
 /* a value that is chosen from a list, edited in place */
@@ -594,7 +593,7 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 
 .ft{display:flex;align-items:center;min-height:48px;margin:0}
 /* an opened row and what it opened to: one fill, one tone up, the row's own radius */
-.tb>li:has(>.tr[aria-expanded=true]),.tb>.nw{margin:4px 0;padding:6px 0;border-radius:12px;background:var(--control);--step:var(--panel);--surf:var(--control)}
+.tb>li:where(.tb>*):has(>.tr[aria-expanded=true]),.tb>.nw{margin:4px 0;padding:6px 0;border-radius:12px;background:var(--control);--step:var(--panel);--surf:var(--control)}
 .ov{padding:0 8px 6px}
 .nw>.ov{padding-top:6px}
 
@@ -648,7 +647,7 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 .scr .inf:focus-visible{outline-offset:-7px}
 .scr.phn .inf{width:44px;height:44px;margin-block:-15px;margin-inline:-9px -15px}
 .scr.phn .inf:focus-visible{outline-offset:-13px}
-.fd:has(.inf),.jl li:has(.inf){position:relative}
+.fd:has(.inf),.jl li:where(.jl *):has(.inf){position:relative}
 .tip{display:none;position:absolute;z-index:4;top:calc(100% - 4px);left:0;width:max-content;max-width:min(280px,100%);padding:8px 12px;border-radius:12px;background:var(--control);color:var(--text);font:var(--t-ui);white-space:normal;text-wrap:pretty;box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tooltip is an overlay, shadowed as a menu's pop is */
 .rr .tip{top:calc(100% - 2px);left:8px;max-width:min(280px,calc(100% - 16px))}
 .ilb:has(.inf:hover)>.tip,.ilb:has(.inf:focus)>.tip,.ilb:has(.inf[data-open])>.tip{display:block}
@@ -1214,7 +1213,7 @@ segmented control hang by their own) */
 .phn .chip.chip{margin-inline:-6px}            /* the 6 at its sides is a clear tap edge, not paint: the paint is on the line */
 .sel select{max-width:100%;margin-inline:0}
 .phn .sel select{max-width:calc(100% + 12px);margin-inline:-6px}
-:is(.acts,.hb-a,.acts2,.fls,.mtp>div:has(>.btn)){margin-left:0}
+:is(.acts,.hb-a,.acts2,.fls,.mtp>div:where(.mtp>*):has(>.btn)){margin-left:0}
 .mc>.chip:first-child,.me>div>.chip:first-child,.mc>:is(ui-popover,[data-slot="popover"]):first-child>:is(ui-popover-trigger,[data-slot="popover-trigger"])>.chip{margin-left:0}
 .phn .mc>.chip:first-child,.phn .mc>:is(ui-popover,[data-slot="popover"]):first-child>:is(ui-popover-trigger,[data-slot="popover-trigger"])>.chip{margin-left:-6px}
 .opts{margin-inline:0}

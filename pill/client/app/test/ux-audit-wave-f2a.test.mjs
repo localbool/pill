@@ -61,7 +61,7 @@ test("UX-01: the phone's frame is the window's width from sidebar-ux.css, board9
 
 test("UX-01: a short phone window with the Terminal open keeps the composer on screen (sidebar-ux.css, outside board9c's @scope)", () => {
   const ux = css("design/sidebar-ux.css");
-  assert.match(ux, /@media \(max-height:500px\)\{\s*\.bd \.app\.r27\.phn>\.th>\.term\{min-height:120px;margin-bottom:0\}\s*\.bd \.app\.r27\.phn>\.th:has\(>\.term\)>\.cmp\{padding-top:4px;padding-bottom:0\}\s*\}/);
+  assert.match(ux, /@media \(max-height:500px\)\{\s*\.bd \.app\.r27\.phn>\.th>\.term\{min-height:120px;margin-bottom:0\}\s*\.bd \.app\.r27\.phn>\.th>\.term~\.cmp\{padding-top:4px;padding-bottom:0\}\s*\}/);
   assert.doesNotMatch(ux, /@scope\s*\(/, "sidebar-ux.css reaches inside the thread");
   assert.match(read("design/board9c.css"), /@scope \(\.bd\) to \(\.th,/, "board9c's rules stop at the thread");
 });

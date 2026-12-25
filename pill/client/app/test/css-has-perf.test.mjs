@@ -560,3 +560,176 @@ test("`data-u-dlv-edge` stands for the frame `:has()` it replaced: the phases, t
   assert.doesNotMatch(ux, /:has\(>\.main\.dlv-page/);
   assert.equal((ux.match(/data-u-dlv-edge/g) ?? []).length, 2);
 });
+
+// ------------------------------------------------------------------- a thread's turns and its pane
+// Blink pools what every `X:has(…) Y` rule may restyle into one set, shared by all of them: an element any `:has()`
+// anchors on, told that something in it changed (a word appended, the pointer moved over a child), restyles every
+// element under it that any of those rules could name. An anchor high in a thread (the pane, a turn, a message) so makes
+// each word streamed and each hover cost the whole turn, some 4,000 elements. What stands in a thread says its state
+// itself instead: an attribute set by the condition that draws the part, or a sibling's combinator.
+
+/** The thread's anchors no `:has()` may sit on: the pane, its list, its composer and strip, a turn, a message and its row. */
+const THREAD_ANCHOR = /^(?:article|\.(?:th|msgs|cmp|desk|desk-band|ag|btw|me-tl|lsw|mc-b))$|^\[data-k\]$/;
+/** Those kept, each with why. */
+const THREAD_ALLOW = new Set([
+  // An outcome's composer, whose field is a textarea (`.s10e`): a thread's holds none, and the anchor is the box alone.
+  "design/inline-composer.css  .scr .cmp:has(.rte:not([data-empty])) .snd:where(.s10e, .s10e *)",
+  "design/no-focus-outline.css  .cmp:has(textarea:focus-visible)",
+]);
+
+test("no :has() on a thread's pane, its list, its composer, a turn or a message's row", () => {
+  const found = [];
+  for (const file of sheets(SRC)) {
+    const name = relative(SRC, file);
+    const css = readFileSync(file, "utf8");
+    // The boards' own sheets are pulled whole (tools/boards.py): not this test's to hold.
+    if (css.startsWith("/* Pulled from the boards by tools/boards.py.")) continue;
+    for (const { sel, line } of rules(css)) {
+      if (!sel.includes(":has(")) continue;
+      // New discussion's pane (`.th.fresh[data-calm]`, App.tsx) is one of its own, with no turn in it, ever.
+      for (const c of compounds(sel)) if (holdsHas(c) && !c.startsWith(".th.fresh[data-calm]:") && parts(c).some((p) => THREAD_ANCHOR.test(p))) found.push([`${name}  ${sel.replace(/\s+/g, " ")}`, line]);
+    }
+  }
+  assert.deepEqual(found.filter(([k]) => !THREAD_ALLOW.has(k)), [], "say the state on the element (an attribute set where the part is drawn) or read a sibling (`.term~.cmp`)");
+  assert.match(src("App.tsx"), /<section class="th pane fresh" ref=\{\(el: HTMLElement\) => seedPane\(el\)\} data-calm=/);
+  assert.doesNotMatch(src("thread/Thread.tsx"), /data-calm/, "never a thread's");
+});
+
+test("a thread's pane starts with the marks the last one in its place had, and watchPane still measures it", () => {
+  const vp = src("shell/viewport.ts"), thread = src("thread/Thread.tsx");
+  assert.match(thread, /const born = untrack\(\(\) => \(\{ split: props\.split\?\.role, dl: sideFile\(\), lin: linBeside\(\) \? "beside" : null \}\)\);/);
+  assert.match(thread, /seedPane\(el, born\);\s*layout\.bind\(el\);/);
+  assert.equal((src("App.tsx").match(/ref=\{\(el: HTMLElement\) => seedPane\(el\)\}/g) ?? []).length, 2, "New and Home's threads too");
+  assert.match(vp, /for \(const p of now\) if \(!panes\.has\(p\) \|\| turned\) mark\(p, contentBox\(p\)\);/, "a new pane is measured before it is drawn, seeded or not");
+});
+
+/** What stands before the first `:has()` in a compound names something: a class, an id, an attribute, a `:where()`, or a
+ *  tag that holds neither a screen nor a reply's words (a `h1`). */
+function gated(compound) {
+  for (const p of parts(compound)) {
+    if (/^[.#[]/.test(p) || (/^[a-z]/i.test(p) && !/^(?:div|section|article|main|body|html|li|ul|ol)$/i.test(p))) return true;
+    const m = fn(p);
+    if (!m) continue;
+    const name = m[1].toLowerCase();
+    if (name === "has") return false;
+    const alts = inner(m);
+    if (alts.some(holdsHas)) return alts.every((alt) => { const last = compounds(alt).at(-1); return !holdsHas(last) || gated(last); });
+    if ((name === "is" || name === "where") && alts.length) return true;
+  }
+  return true;
+}
+
+test("no rule asks a :has() of every div or section, or of every element: its own compound names something first", () => {
+  // Blink reads a selector's last compound whole before it looks at the parent: `.akv>div:has(…)` is asked of every div
+  // there is, the app's frame, the pane and its list too, and each is an anchor from then on. Anything drawn or taken
+  // away in them (the way back to the latest, on the first wheel up) then restyles all they hold.
+  // `.akv>div:where(.akv>*):has(…)` is the same rule, stopped at the parent.
+  const open = [];
+  // Not kit.css: a View's own iframe, never the app's document (above).
+  for (const file of sheets(SRC).filter((f) => f !== KIT))
+    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+      const last = compounds(sel).at(-1);
+      if (last && holdsHas(last) && !gated(last)) open.push(`${relative(SRC, file)}  ${sel.replace(/\s+/g, " ")}`);
+    }
+  assert.deepEqual(open, [], "say the parent before the :has(), in :where()");
+  assert.equal(gated("div:has(>.b)"), false);
+  assert.equal(gated(":is(.a,div:has(.b)):where(.c)"), false);
+  assert.equal(gated(":not(:has(.b))"), false);
+  for (const c of [".a:has(.b)", "div:where(.a>*):has(>.b)", "[data-k]:has(.b)", ".a:not(:has(.b))", ":is(.a,.b:has(.c))"]) assert.equal(gated(c), true, c);
+});
+
+/** Whether a selector asks an element round its subject for the text of its class (`[class^="x"] *`, inside a `:not()` or a `:where()` too). */
+const classTextRound = (sel) => /\[class\s*[~|^$*]?=[^\]]*\](?:[^\s,()>+~]|\([^()]*\))*(?:\s*[>+~]\s*|\s+)[^\s,)>+~]/.test(sel);
+
+test("no rule asks what stands round an element for the text of its class", () => {
+  // `[class^="x"] *` makes every change of any class, on any element, one that may touch all it holds: Blink styles the
+  // lot again. A long thread's list takes a class on the first wheel up (`msgs-over`): 6,100 elements, 150 ms and more.
+  // Name the class, or let what is inside inherit a value (rtl-chevrons.css `--mark-turn`).
+  const found = [];
+  for (const file of sheets(SRC).filter((f) => f !== KIT))
+    for (const { sel, line } of rules(readFileSync(file, "utf8"))) if (classTextRound(sel)) found.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ")}`);
+  assert.deepEqual(found, []);
+  for (const s of ['[class^="x"] *', '.a:not(:where([class^="x"], [class*=" x"] *))', '[class*="x"]>.b', '[class*=x]:where(.c) ~ .b']) assert.equal(classTextRound(s), true, s);
+  for (const s of ['[class^="x"], [class*=" x"]', '.a [class*=" x"]']) assert.equal(classTextRound(s), false, s);
+});
+
+test("a turn's words are asked a :has() only once they are said, and only the last of them a sibling's", () => {
+  // `.txb:has(+ …)` on every box has each word that streams in re-test all of a turn's boxes; `.txb:has(>…)` on the one
+  // still being written restyles its every list and mark. The gate stands before the `:has()` in its compound, so the
+  // browser never reaches it elsewhere.
+  const seen = [];
+  for (const file of sheets(SRC))
+    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+      if (!/\.txb/.test(sel) || !sel.includes(":has(")) continue;
+      seen.push(sel);
+      const bare = sel.replaceAll(":where([data-last-said]):has(+ .ag-tl:last-child)", "");
+      assert.ok(!/\.txb[^,>]*:has\([+~]/.test(bare), `${relative(SRC, file)}:${line} a sibling's :has() on every box: ${sel}`);
+      if (bare.includes(":has(")) assert.match(bare, /\.txb:where\(\[data-said\]\)/, `${relative(SRC, file)}:${line} a :has() on words still being written: ${sel}`);
+    }
+  assert.equal(seen.length, 4, "the rules of a time under its words (thread-tools.css)");
+  const thread = src("thread/Thread.tsx");
+  assert.match(thread, /<div class="txb" data-b=\{b\(\)\.key\} data-said=\{textOf\(b\(\)\)\.open \? undefined : ""\} data-last-said=\{!props\.turn\.live && b\(\)\.key === lastText\(\) \? "" : undefined\}>/);
+  assert.match(thread, /<Show when=\{!textOf\(b\(\)\)\.open\}>\s*<Stamp [^>]*class="txs" \/>/, "said: its time is drawn");
+  assert.match(thread, /const lastText = createMemo\(\(\) => props\.turn\.blocks\.filter\(\(b\) => b\.kind === "text"\)\.at\(-1\)\?\.key\);/);
+  assert.match(thread, /<Show when=\{!props\.turn\.live && !failure\(\) && \(words\(\)\.length > 0 \|\| forkHere\(\)\)\}>\s*<ReplyActions/, "the row comes only once the turn has ended");
+});
+
+test("nothing in a turn is styled by the turn's own :hover or :focus-within", () => {
+  // Blink keeps one set for every `X:hover Y` of the app: read from the turn, it looks through all the turn holds.
+  const found = [];
+  for (const file of sheets(SRC))
+    for (const { sel, line } of rules(readFileSync(file, "utf8")))
+      // Where a rule is held to (`:where(.th .ask *)`) is not what it reads the hover of.
+      if (compounds(sel.replace(/:where\([^()]*\)/g, "")).slice(0, -1).some((c) => /\.(?:ag|msgs|th)(?![\w-])/.test(c) && /:(?:hover|focus-within)/.test(c))) found.push(`${relative(SRC, file)}:${line}  ${sel}`);
+  assert.deepEqual(found, [], "read `.ag[data-over]` (thread/turnOver.ts)");
+  const thread = src("thread/Thread.tsx");
+  assert.match(thread, /<article class="ag" data-k=\{props\.turn\.key\} ref=\{\(el: HTMLElement\) => watchOver\(\(turnEl = el\)\)\}>/);
+  assert.match(thread, /onCleanup\(\(\) => leaveOver\(turnEl\)\);/);
+  // One watch for every turn, and no search of the page in it: a long thread is thousands of elements. That it says what
+  // `:hover` and `:focus-within` say, whatever moves them, is held in both engines by turn-over-browser.test.mjs.
+  const over = src("thread/turnOver.ts");
+  assert.match(over, /const OVER = ":is\(:hover,:focus-within\)";/);
+  for (const type of ["mouseover", "mousemove", "mouseout", "focusin", "focusout", "scroll", "click", "keydown"]) assert.ok(over.includes(`["${type}", `), type);
+  assert.match(over, /document\.addEventListener\(type, hear, \{ capture: true, passive: true \}\)/);
+  assert.doesNotMatch(over, /querySelector|getElementsBy|elementFromPoint|getBoundingClientRect|\bel\.addEventListener/);
+});
+
+test("each attribute a thread's rule reads is set by the condition that draws the part it stands for", () => {
+  const thread = src("thread/Thread.tsx"), composer = src("thread/Composer.tsx"), versions = src("thread/Versions.tsx");
+  // `.cmp[data-more]`: the queued strip (`.qs`), the tags (`.mns`), the brief (`.brc`) or the chips (`.acs`) are the
+  // composer's own children.
+  assert.match(composer, /const more = createMemo\(\(\) => \(!!props\.thread && queued\(\)\.length > 0\) \|\| tags\(\)\.length > 0 \|\| !!carried\(\) \|\| carriesChips\(draftKey\(\)\)\);/);
+  assert.match(composer, /<div class="cmp" data-more=\{more\(\) \? "" : undefined\}>\s*<Show when=\{props\.thread && queued\(\)\.length > 0\}>\s*<Queued/);
+  assert.match(composer, /<Show when=\{tags\(\)\.length > 0\}>\s*<ul class="mns"/);
+  assert.match(composer, /<Show when=\{carried\(\)\}>\{\(b\) => <BriefHeader /);
+  assert.match(src("thread/BriefHeader.tsx"), /return \(\s*<section class="brc" /);
+  assert.match(composer, /<AttachedChips draft=\{draftKey\(\)\} \/>/);
+  assert.match(src("attach/Chips.tsx"), /<Show when=\{carriesChips\(props\.draft\)\}>\s*<ul class="acs" aria-label="Attached">/);
+  // The Terminal and the Desk stand before the composer in the pane, so `~` reads them.
+  const pane = thread.slice(thread.indexOf('class="th pane"'));
+  const at = (t) => (assert.ok(pane.includes(t), t), pane.indexOf(t));
+  assert.ok(at("<Terminal thread=") < at("<Desk\n") && at("<Desk\n") < at("<Composer\n"));
+  // `.th[data-desked]`: the Desk is drawn once the thread's row is there, always with the foot after it.
+  assert.match(pane, /data-desked=\{row\(\) \? "" : undefined\}/);
+  assert.match(pane, /<Show when=\{row\(\)\}>\s*<Desk\n/);
+  assert.match(pane.slice(at("<Desk\n")), /^[\s\S]*?\/>\s*<\/Show>\s*\{\/\*[\s\S]*?\*\/\}\s*<div class="th-foot">/);
+  // `article.me[data-bub]`: the two that draw a `.me-b`; the one sent while its files upload draws none and says none.
+  assert.equal((thread.match(/data-bub=""/g) ?? []).length, 2);
+  assert.equal((thread.match(/<article class="me[ "]/g) ?? []).length, 2, "every message's article in the thread says it");
+  const up = src("thread/UploadSend.tsx");
+  assert.ok(up.includes('"me-up": true') && !/me-b\b|data-bub/.test(up));
+  // Its row: the switcher, all three of its icons, the dictated mark.
+  assert.match(versions, /<span class="me-tl" data-vsw=\{props\.switcher \? "" : undefined\} data-three=\{props\.copy && props\.editable && props\.fork \? "" : undefined\}>/);
+  assert.match(versions, /<Show when=\{props\.switcher\}>\{\(s\) => <VersionSwitch/);
+  assert.match(versions, /<Show when=\{props\.copy\}>[\s\S]*?<Show when=\{props\.editable\}>[\s\S]*?<Show when=\{props\.fork\}>\{\(at\) => <ForkButton at=\{at\} class="me-fork" \/>\}<\/Show>\s*<\/span>/);
+  assert.match(versions, /\(\) => !!props\.switcher && !editing\(\),\s*\(on\) => void props\.onVersions\?\.\(on\)/, "the article says it while the row that holds the switcher is drawn");
+  assert.match(versions, /<div class="me-b" data-dict=\{props\.dictated && !editing\(\) \? "" : undefined\}>/);
+  // A work line's own words at its end, and Stop on the lease card, the band's words.
+  assert.match(thread, /data-as=\{bad\(\) \|\| \(props\.agent && props\.agent\.steps > 0\) \? "" : undefined\}/);
+  assert.match(thread, /<Show when=\{bad\(\)\} fallback=\{<Show when=\{props\.agent && props\.agent\.steps > 0\}>/);
+  assert.match(thread, /data-as=\{failed\(\) \? "" : undefined\}/);
+  assert.match(src("thread/LeaseWait.tsx"), /data-stop=\{props\.stop \? "" : undefined\}[\s\S]*<Show when=\{props\.stop\}>\s*<button type="button" class="btn lsw-stop"/);
+  assert.match(src("thread/Desk.tsx"), /data-says=\{onBand\(\) \|\| status\(\) \? "" : undefined\}>\s*<Show when=\{onBand\(\)\}>\s*<span class="desk-own"[\s\S]*?<Show when=\{status\(\)\}>\s*<p class="desk-st one"/);
+  // A card's stretched button is its first child, so what follows it is read with `~`.
+  assert.match(src("thread/MindCard.tsx"), /<div class="mc-b"[^>]*>\s*<Show when=\{props\.onOpen\}>\s*<button\s+type="button"\s+class="mc-hit"/);
+});

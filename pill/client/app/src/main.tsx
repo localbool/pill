@@ -3,6 +3,7 @@
 // `@scope (.bd)`, so between them order decides: 9a is the older board and 9c's fixes come after it. Unscoped files
 // never beat a board rule of the same weight (scope proximity), so a fix to a board rule raises its specificity.
 import "./design/fonts.css";
+import "./design/selection.css";
 import "./design/board9a.css";
 import "./design/board9c.css";
 import "./design/ask.css";

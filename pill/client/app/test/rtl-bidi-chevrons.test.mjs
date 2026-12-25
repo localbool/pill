@@ -39,11 +39,12 @@ test("B: right to left, every sprite chevron, Back and Forward turns by `scale: 
   const t = css("design/rtl-chevrons.css");
   assert.doesNotMatch(t, /:dir\(/, "never :dir() (css-dir-lowering.test.mjs)");
   assert.doesNotMatch(t, /text-align\s*:\s*(?:left|right)/, "no physical alignment (wip/app-rtl-text-align)");
-  const [[sel, body]] = rules(t, /^svg:has/);
+  const [[sel, body]] = rules(t, /^svg:is\(\[dir=rtl\]/);
   for (const m of MARKS) assert.ok(sel.includes(m), `the generic rule names ${m}`);
   assert.ok(sel.includes(RTL), "by the dir attribute");
-  assert.match(sel, /:not\(:where\(\[class\^="dlv"\], \[class\*=" dlv"\], \[class\^="dlv"\] \*, \[class\*=" dlv"\] \*\)\)$/, "nothing under a deliverable");
-  assert.equal(body, "scale: -1 1;", "the individual transform property: a rule's own `transform` (an open fold's turn) composes with it");
+  // Nothing under a deliverable: a value its marks inherit, never a selector that asks a mark what stands round it (css-has-perf.test.mjs).
+  assert.deepEqual(rules(t, /^\[class/), [['[class^="dlv"], [class*=" dlv"]', "--mark-turn: none;"]], "nothing under a deliverable");
+  assert.equal(body, "scale: var(--mark-turn, -1 1);", "the individual transform property: a rule's own `transform` (an open fold's turn) composes with it");
 });
 
 test("B: a mark that already turns by its own scaleX(-1) right to left is never turned twice (every such rule, every sheet)", () => {
@@ -95,7 +96,7 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
   assert.deepEqual(stale(listed, own), [], "a mark the reset lists with no turn of its own left: take it off the list");
   // The marks this sheet turns itself, by their `<use>`: their reset has that turn beside it, and no other sheet turns
   // them again, by any property (`transform: scaleX(-1)` there would compose with this sheet's `scale` and undo it).
-  const byUse = rules(t, /^(?!svg:has).*> use:is\(/).flatMap(([s, b]) => (assert.match(b, /^scale: -1 1;/, s), each(s.replaceAll(RTL, "").replace(/ > use:is\(.*$/, " > use"))));
+  const byUse = rules(t, /^(?!svg:).*> use:is\(/).flatMap(([s, b]) => (assert.match(b, /^scale: -1 1;/, s), each(s.replaceAll(RTL, "").replace(/ > use:is\(.*$/, " > use"))));
   assert.deepEqual([...byUse].sort(), covered.filter((s) => !listed.includes(s)).sort(), "each reset row's `<use>` turned, and no other's");
   const twice = (turns) => turns.filter(([, s]) => byUse.includes(s)).map(([f, s]) => `${f}: ${s}`);
   assert.deepEqual(twice([["x.css", ".us-row-e>.ic"], ["x.css", ".fh>.chv"]]), ["x.css: .us-row-e>.ic"], "the guard's own measure");

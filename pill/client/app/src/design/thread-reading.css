@@ -34,11 +34,11 @@
    (deskState.ts `deskCovers`). A narrow pane (a
    tablet upright, a phone) has no gutter: there the overlay is as main draws it. A band that says something (who
    works, what failed) is the overlay's too. ---- */
-.th>.desk[data-wide]>.desk-band.over:not(:has(>:is(.desk-st,.desk-own))){z-index:2;inset-block:auto 8px;inset-inline:auto calc(-12px - var(--u-tap));align-items:flex-end;background:none;pointer-events:none}
-.th>.desk[data-wide]>.desk-band.over:not(:has(>:is(.desk-st,.desk-own)))>.desk-dn{pointer-events:auto;background:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));animation:desk-dn var(--u-move) var(--u-ease)}
+.th>.desk[data-wide]>.desk-band.over:not([data-says]){z-index:2;inset-block:auto 8px;inset-inline:auto calc(-12px - var(--u-tap));align-items:flex-end;background:none;pointer-events:none}
+.th>.desk[data-wide]>.desk-band.over:not([data-says])>.desk-dn{pointer-events:auto;background:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));animation:desk-dn var(--u-move) var(--u-ease)}
 @keyframes desk-dn{from{opacity:0;translate:0 6px}}
 /* The words pass under the composer's edge, never cut across a line: a fade just above the Desk, under any band laid
    there (it paints first, at the Desk's own level), never over the band's words or its button. Not while a Terminal is
    open: the Terminal stands right above the Desk and its foot is read whole. */
-.th:not(.home-th,.fresh):not(:has(>.term))>.desk::before{content:"";position:absolute;z-index:0;inset:auto 0 100%;height:28px;background:linear-gradient(to top,var(--u-ground),transparent);pointer-events:none}
+.th:not(.home-th,.fresh)>.desk:not(.term~*)::before{content:"";position:absolute;z-index:0;inset:auto 0 100%;height:28px;background:linear-gradient(to top,var(--u-ground),transparent);pointer-events:none}
 @media (prefers-reduced-motion:reduce){.th>.desk>.desk-band>.desk-dn{animation:none}}

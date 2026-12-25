@@ -943,6 +943,25 @@ export function longRun(text, member) {
   return out;
 }
 
+/** The message that asks for a turn of many steps, word for word; a number in it says how many (`manySteps`). */
+export const MANY_STEPS_ASK = "show me many steps";
+
+/**
+ * One turn of many steps, as a long agent session reads: words, then the action they led to, over and over (2,000 steps
+ * unless the message names a number, never more than `MAX_LONG_RUN`). Words stand between the actions, so none fold away
+ * and the turn draws about a hundred steps, some 4,000 elements, in one turn the list cannot cut (style-recalc-bench.mjs).
+ */
+export function manySteps(text, member) {
+  const count = askedCount(text, 2_000, MAX_LONG_RUN);
+  const out = [{ kind: "message", from: { kind: "member", member }, text: String(text ?? "") }];
+  for (let i = 1; i <= count; i++) {
+    out.push({ kind: "text", text: `Step ${i}: \`part${i}.rs\` reads its rows **twice**, so the second read goes.\n\n- its callers in \`src/run${i}.rs\` keep their order\n- its *tests* still pass\n- nothing it logs moves` });
+    out.push({ kind: "action", label: `Edited src/part${i}.rs`, state: "done" });
+  }
+  out.push({ kind: "text", text: `All ${count} steps are done.` });
+  return out;
+}
+
 /** The message that asks for a turn whose context is compacted on the way, word for word (`compactionWork`). */
 export const COMPACTION_ASK = "show me a compaction";
 

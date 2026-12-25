@@ -87,11 +87,11 @@ test("the composer's words are measured against the thread, the composer bounded
   assert.match(app, /\.bd \.app\.r27>\.th\{container:none;contain:size style\}/);
   assert.match(app, /\.bd \.app\.r27>\.th \.comp \.rte\{max-height:min\(240px,max\(64px,calc\(var\(--th-h,100cqh\) - var\(--_cmp-x\) - var\(--_cmp-desk,0px\) - var\(--_cmp-more,0px\) - var\(--u-safe-b,0px\)\)\)\)\}/);
   assert.match(app, /\.bd \.app\.r27>\.th\{--_cmp-x:300px\}/, "the 300px the words always left");
-  assert.match(app, /\.bd \.app\.r27>\.th:has\(>\.desk\[data-desk=new\]\)\{--_cmp-desk:72px\}/);
-  assert.match(app, /html\[data-u-kb\] \.bd \.app\.r27>\.th:has\(>\.desk\[data-desk=new\]\)\{--_cmp-desk:20px\}/);
+  assert.match(app, /\.bd \.app\.r27>\.th>\.desk\[data-desk=new\]~\.cmp\{--_cmp-desk:72px\}/);
+  assert.match(app, /html\[data-u-kb\] \.bd \.app\.r27>\.th>\.desk\[data-desk=new\]~\.cmp\{--_cmp-desk:20px\}/);
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp\{display:flex;flex-direction:column;max-height:100%\}/);
-  assert.match(app, /\.bd \.app\.r27>\.th>\.cmp:has\(>:is\(\.qs,\.acs,\.mns,\.brc\)\)\{flex:0 1 auto;min-height:0\}/, "it shrinks only with strips or a brief to give up");
-  assert.match(app, /\.bd \.app\.r27\.phn>\.th>\.cmp\.cmp:has\(>:is\(\.qs,\.acs,\.mns,\.brc\)\)\{flex:0 1 auto;min-height:0\}/, "a phone's too");
+  assert.match(app, /\.bd \.app\.r27>\.th>\.cmp\[data-more\]\{flex:0 1 auto;min-height:0\}/, "it shrinks only with strips or a brief to give up");
+  assert.match(app, /\.bd \.app\.r27\.phn>\.th>\.cmp\.cmp\[data-more\]\{flex:0 1 auto;min-height:0\}/, "a phone's too");
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>\.brc\{[^}]*flex:0 1 auto;min-height:44px\}/, "a brief gives up height down to its own line, unclipped as it folds");
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>\.brc:has\(\.brt\[aria-expanded=true\]\)\{overflow:clip\}/, "clipped only while unfolded, and never scrolled by a focus");
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>:is\(\.qs,\.acs,\.mns\)\{flex:0 1 auto;min-height:32px;overflow-y:auto;/, "the strips over the box give up height first (quotes are in the words now, Track 5)");

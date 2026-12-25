@@ -38,7 +38,7 @@ test("Composer: no Attach window; a paste, Attach and a drop each upload", () =>
   const src = read("thread/Composer.tsx");
   assert.match(src, /import \{ FileInput, FileInputTrigger, createFileInputController \} from "@ui-sdk\/solid\/file-input";/);
   assert.match(src, /const fileInput = createFileInputController\(\);/);
-  assert.match(src, /import \{ AttachedChips \} from "\.\.\/attach\/Chips";/, "the chips kept, no RefPicker");
+  assert.match(src, /import \{ AttachedChips, carriesChips \} from "\.\.\/attach\/Chips";/, "the chips kept, no RefPicker");
   assert.ok(!/RefPicker|picking|setPicking/.test(src), "no Attach window or its open state");
   // Exactly three ways in, each named: a paste on the page, Attach's file chooser, a drop on the box.
   assert.equal(src.match(/field\?\.upload\(f\)/g)?.length, 3, "a paste, Attach and a drop each upload into the words");

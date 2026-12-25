@@ -1168,6 +1168,25 @@ export function paneTokens(w: number): string {
   }).join(" ");
 }
 
+/** Where a thread pane stands, for the marks it was last given there: its place in a split, and the side region beside it. */
+type PanePlace = { split?: string | null; dl?: string | null; lin?: string | null };
+const placeKey = (p: PanePlace) => `${p.split ?? ""}|${p.dl ?? ""}|${p.lin ?? ""}`;
+/** The marks each place's thread pane had last (`watchPane`), for the next one drawn there (`seedPane`). */
+const lastMarks = new Map<string, { pw: string; h: string }>();
+
+/**
+ * Gives a thread pane the marks the last one in its place had, as it is made (its `ref`, before it is in the page), so
+ * its turns are styled once: a pane that mounts without them is styled whole when it is first measured, and whole again
+ * once `watchPane` has written them (some 4,000 elements on a long thread). `watchPane` still measures it before the
+ * frame is drawn, and writes only what differs: after a resize, or the first pane drawn, which has nothing to go by.
+ */
+export function seedPane(el: HTMLElement, place: PanePlace = {}): void {
+  const m = lastMarks.get(placeKey(place));
+  if (!m) return;
+  el.setAttribute("data-pw", m.pw);
+  el.style.setProperty("--th-h", m.h);
+}
+
 /** An element's content box, as a container query and a ResizeObserver read it (no transforms on these). */
 function contentBox(el: Element): { width: number; height: number } {
   const r = el.getBoundingClientRect();
@@ -1224,6 +1243,7 @@ export function watchPane(app: HTMLElement): () => void {
     if (el.classList.contains("th")) {
       const h = `${Math.round(box.height * 100) / 100}px`;
       if (el.style.getPropertyValue("--th-h") !== h) el.style.setProperty("--th-h", h);
+      lastMarks.set(placeKey({ split: el.getAttribute("data-split-role"), dl: el.getAttribute("data-dl"), lin: el.getAttribute("data-lin") }), { pw: tokens, h });
     }
   };
   const width = (px: number) => {

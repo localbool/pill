@@ -8,7 +8,7 @@
 .bd .wn:is(:focus,:focus-visible){outline:0}
 .wn :is(h1,h2,p,ul){margin:0}
 .wn ul{padding:0;list-style:none}
-.wn ::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
+.wn:where(:not(.scr *)) ::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
 .wn :is(button,summary):focus-visible{outline:2px solid var(--text);outline-offset:2px}
 
 .wn-h{display:flex;align-items:center;gap:8px;min-height:44px;padding:12px 12px 0 24px}

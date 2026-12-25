@@ -1,0 +1,11 @@
+/* The app's own selection: the words' colour under the ground's, wherever the frame's colours are set.
+   Bare on purpose. Chrome works a selection style out afresh for each element a rule with anything before `::selection`
+   matches, `:where()` included; with the bare rule alone it need not, and a long thread opens in half the time
+   (measured; test/css-selection-perf.test.mjs). The colours are read where the words are, in every browser.
+   The boards' two copies, each in an `@scope`, won over every rule of their own weight, so the soft selection a kit
+   surface, a Wiki doc, a file's text, Find's field, What's New and In-app's chat name has only ever shown outside the
+   frame, in a sheet or a menu drawn on the page itself. It still does: each says so (`:where(:not(.scr *))`).
+   Where nothing sets the frame's colours, and in what sets them outside the frame (the tray's popover, the App lock),
+   it is the system's. */
+::selection{background:var(--text,Highlight);color:var(--ground,HighlightText)}
+:is(.tpop,.alk) ::selection{background:Highlight;color:HighlightText}

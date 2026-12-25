@@ -299,7 +299,7 @@ html[data-u-at="phone"][data-u-kb-bar="native"] {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--u-text) 22%, transparent) transparent;
 }
-:is(.u-page, .u-sheet, .u-menu, .u-kit) ::selection {
+:is(.u-page, .u-sheet, .u-menu, .u-kit):where(:not(.scr *)) ::selection {
   background: color-mix(in srgb, var(--u-text) 24%, transparent);
   color: var(--u-text);
 }

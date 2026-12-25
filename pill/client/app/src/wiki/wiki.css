@@ -17,7 +17,7 @@
 /* the fault colour follows the theme's colour scheme: the light one, then the dark one */
 .wk,.wkr{--wk-fault:light-dark(#C0182A,#FF5C6C)}
 .wk *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.wk ::selection,.wkr ::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
+.wk:where(:not(.scr *)) ::selection,.wkr:where(:not(.scr *)) ::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
 .wk :is(h1,h2,h3,p,ul,ol){margin:0}
 .wk :is(ul,ol){padding:0;list-style:none}
 .wk .ic,.wkr .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}

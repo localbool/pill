@@ -136,12 +136,15 @@ const KIND_WORDS: Record<PendingRef["kind"], string> = {
   board_post: "A board post",
 };
 
+/** Whether a draft carries chips (`AttachedChips` draws them). */
+export const carriesChips = (draft: string): boolean => refsFor(draft).length + notesFor(draft).length > 0;
+
 /** The chips a draft carries, or nothing. */
 export function AttachedChips(props: { draft: string }): JSX.Element {
   const refs = () => refsFor(props.draft);
   const notes = () => notesFor(props.draft);
   return (
-    <Show when={refs().length + notes().length > 0}>
+    <Show when={carriesChips(props.draft)}>
       <ul class="acs" aria-label="Attached">
         <For each={refs()} keyed={(r) => `${r.kind}:${r.id}`}>
           {(r) => <RefChip draft={props.draft} item={r()} />}
