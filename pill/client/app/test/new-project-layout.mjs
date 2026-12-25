@@ -57,6 +57,28 @@ export const MEASURE = `(() => {
   };
 })()`;
 
+/** `reading` once the sheet's way in has played out, else null: asked and read in one evaluation. */
+export const atRest = (reading) => `(${SHEET}?.getAnimations().every((a) => a.playState === 'finished') ? ${reading} : null)`;
+
+/**
+ * The reading once the sheet is at rest, else null: its way in played out, both pals in their places and neither mid-jump
+ * (a spawn raises its canvas over the row above, and starts when the pal's first picture is ready, which no fixed wait
+ * knows). Rest and reading are one evaluation, so nothing moves between them. `drawn`: both pals' pictures are in too;
+ * without it a capsule still waiting for its picture counts, as it holds the same place. No picture ever comes to a
+ * browser without WebGL (the pinned headless shell, not told to draw in software): `DRAWS` says whether to wait for them.
+ */
+export const rested = (drawn) => atRest(`(() => {
+  const pals = [...${SHEET}.querySelectorAll('.np-pal [data-pal]')];
+  if (pals.length !== 2 || pals.some((p) => p.classList.contains('pps-jump'))) return null;
+  return ${drawn} && !pals.every((p) => ['live', '3d'].includes(p.dataset.pal)) ? null : ${MEASURE};
+})()`);
+
+/** Whether this browser can draw a pal at all (engine.js asks for the same context). */
+export const DRAWS = `(() => { const g = document.createElement('canvas').getContext('webgl2'); g?.getExtension('WEBGL_lose_context')?.loseContext(); return !!g; })()`;
+
+/** What still moves, for a sheet that never came to rest. */
+export const UNRESTED = `(() => { const s = ${SHEET}; return s && { sheet: s.getAnimations().map((a) => [a.animationName ?? a.transitionProperty, a.playState, a.currentTime]), pals: [...s.querySelectorAll('.np-pal [data-pal]')].map((p) => [p.className, p.dataset.pal]) }; })()`;
+
 const near = (a, b, d) => a !== null && b !== null && Math.abs(a - b) <= d;
 
 /** What is wrong in one MEASURE reading, each said with what was read. */

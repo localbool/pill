@@ -635,12 +635,14 @@ test("What's new's folded parts (1440x900, a mouse): the row's own fill under th
       await app.until(`${parts}.length === 2`, 15_000);
       const fill = (i) => `(() => { const s = getComputedStyle(${parts}[${i}], '::before'); return { bg: s.backgroundColor, left: s.left, right: s.right, radius: s.borderTopLeftRadius }; })()`;
       const NONE = "rgba(0, 0, 0, 0)";
+      // A part's fill once its rule holds, its 120ms fade ended here rather than waited out: a busy machine may draw no
+      // frame for seconds, and a fade moves by frames.
+      const filled = (i) => `(${parts}[${i}].getAnimations({ subtree: true }).forEach((a) => a.finish()), getComputedStyle(${parts}[${i}], '::before').backgroundColor !== ${J(NONE)})`;
       assert.equal((await app.run(fill(0))).bg, NONE, `${mode}: a fill at rest`);
       const at = await app.run(`(() => { const r = ${parts}[0].getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
       await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y - 200 });
       await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
-      await app.until(`${parts}[0].matches(':hover') && getComputedStyle(${parts}[0], '::before').backgroundColor !== ${J(NONE)}`, 5_000);
-      await wait(250);
+      await app.until(`${parts}[0].matches(':hover') && ${filled(0)}`, 20_000);
       const hovered = await app.run(fill(0));
       assert.deepEqual([hovered.left, hovered.right, hovered.radius], ["-8px", "-8px", "10px"], `${mode}: ${J(hovered)}`);
       assert.equal((await app.run(fill(1))).bg, NONE, `${mode}: the other part filled too`);
@@ -649,8 +651,7 @@ test("What's new's folded parts (1440x900, a mouse): the row's own fill under th
       await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4 });
       await app.run(`(${parts}[0].focus(), true)`);
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
-      await app.until(`document.activeElement === ${parts}[1]`, 5_000);
-      await wait(250);
+      await app.until(`document.activeElement === ${parts}[1] && ${filled(1)}`, 20_000);
       assert.equal((await app.run(fill(1))).bg, hovered.bg, `${mode}: the keyboard's part not filled as the pointer's`);
       await app.run(`__pill.fleet.clear()`);
     }

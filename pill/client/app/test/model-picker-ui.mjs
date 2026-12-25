@@ -98,27 +98,35 @@ export const emptyWords = `document.querySelector('${MP} .u-mp-none')?.textConte
 /**
  * Waits until what `sel` matches stops moving (a sheet springs up from the foot: ui-sdk animates its translate), up to
  * `ms`. A sheet sampled before its spring starts reads still, so it first waits for it to have moved at least once, or
- * to rest on the window's foot already (its bottom at `innerHeight`); then for three equal samples 50ms apart. One that
+ * to rest on the window's foot already (its bottom at `innerHeight`); then for three equal samples, each 50ms and two of
+ * the page's own frames after the last. One that
  * never moves (a popover, a centred dialog) is at rest once `STILL_GRACE` samples in a row are equal, so it costs
- * 600ms rather than all of `ms`; a spring starts well before that. Gives
+ * 600ms rather than all of `ms`; a spring starts well before that. One with no box yet, or whole under the window's foot
+ * (a finger's sheet is placed there and held until its first frame is painted, however long that takes), is still to
+ * come: never at rest, and leaving there is no move. Gives
  * back the samples, `[top, bottom]` each, so a test can say where it came to rest and how it got there.
  */
 const STILL_GRACE = 12;
-export async function settle(app, sel, ms = 3_000) {
-  const rect = `(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), Math.round(window.innerHeight)]; })()`;
+export async function settle(app, sel, ms = 20_000) {
+  // Read once the page has drawn since the last reading: a busy machine draws a sliding sheet a few times a second, and
+  // readings 50ms apart inside one of its frames are all the same.
+  const rect = `(async () => { for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r)); const e = document.querySelector(${J(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), Math.round(window.innerHeight)]; })()`;
   const seen = [];
   const end = Date.now() + ms;
   let started = false;
   let still = 0;
+  let waited = false;
   while (Date.now() < end) {
     const s = await app.run(rect);
     const at = s ? [s[0], s[1]] : null;
     const prev = seen.at(-1);
     // Its first rect (from nothing) is not a move: a sheet mounted late whose spring starts later still waits for it.
-    if (prev != null && J(at) !== J(prev)) started = true;
-    if (s && s[1] === s[2]) started = true;
+    const toCome = !s || s[0] === s[1] || s[0] >= s[2];
+    if (!toCome && !waited && prev != null && J(at) !== J(prev)) started = true;
+    if (!toCome && s[1] === s[2]) started = true;
+    waited = toCome;
     seen.push(at);
-    still = seen.length > 1 && J(at) === J(prev) ? still + 1 : 1;
+    still = toCome ? 0 : seen.length > 1 && J(at) === J(prev) ? still + 1 : 1;
     if ((started && still >= 3) || still >= STILL_GRACE) break;
     await new Promise((r) => setTimeout(r, 50));
   }

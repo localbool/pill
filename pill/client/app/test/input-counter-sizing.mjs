@@ -107,7 +107,7 @@ export const ROUTES = (ids) => [
 ];
 
 /** A finger or a mouse, then the page at that size and mode, waited on until it is drawn (uux-coarse-fit.mjs's `at`). */
-export async function at(app, { width, height, finger, mode, hash, ready }) {
+export async function at(app, { width, height, finger, mode, hash, ready, still = false }) {
   if ((app.touch ?? false) !== !!finger) {
     await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
     app.touch = !!finger;
@@ -118,7 +118,7 @@ export async function at(app, { width, height, finger, mode, hash, ready }) {
     { name: "any-hover", value: hover },
     { name: "any-pointer", value: pointer },
   ];
-  await app.send("Emulation.setEmulatedMedia", { features: finger ? media("none", "coarse") : media("hover", "fine") });
+  await app.send("Emulation.setEmulatedMedia", { features: [...(finger ? media("none", "coarse") : media("hover", "fine")), ...(still ? [{ name: "prefers-reduced-motion", value: "reduce" }] : [])] });
   await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width <= PHONE_MAX });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}${hash}` });
   await app.until(`document.documentElement.dataset.mode === ${J(mode)} && typeof __pill !== 'undefined'`, 30_000);

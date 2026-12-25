@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { at } from "./input-counter-sizing.mjs";
-import { CAPSULED, MEASURE, SHEET, VIEWS, capsuledFaults, layoutFaults } from "./new-project-layout.mjs";
+import { CAPSULED, DRAWS, MEASURE, SHEET, UNRESTED, VIEWS, atRest, capsuledFaults, layoutFaults, rested } from "./new-project-layout.mjs";
 
 /**
  * The app on a hub told whether to offer capsules (`craft/which.ts`). With them, as every hub is unless told otherwise, no
@@ -31,14 +31,19 @@ for (const v of VIEWS) {
     const app = await opened(t, v, false);
     try {
       for (const mode of ["ink", "paper"]) {
-        await at(app, { ...v, mode, hash: "", ready: `typeof __pill !== 'undefined' && __pill.the().status.caughtUp` });
+        // With motion reduced: a pal's jump and the sheet's way in play out frame by frame, and a busy machine with no GPU
+        // draws less than one a second. Where they come to rest is the same; that a jump never moves a pal out of its
+        // place is pillpal-click.test.mjs's to check, with motion on.
+        await at(app, { ...v, mode, hash: "", still: true, ready: `typeof __pill !== 'undefined' && __pill.the().status.caughtUp` });
         await app.run(OPEN);
         await app.until(`${SHEET}?.querySelectorAll('.np-role .nst').length === 2`, 15_000);
-        // The second pal arrives a beat after the first; the sheet's way in plays out.
-        await wait(700);
         await app.run(`(() => { document.activeElement?.blur?.(); return true; })()`);
-        await wait(150);
-        const m = await app.run(MEASURE);
+        // Both pals' pictures in, where this browser draws any. A machine with no GPU, busy, may take longer than this over
+        // a first picture: read with its capsule then, which holds the same place.
+        const m = await app.until(rested(await app.run(DRAWS)), 10_000).catch(async () => {
+          console.log(`${v.view} ${mode}: read before both pals' pictures were in`);
+          return app.until(rested(false), 20_000).catch(async () => assert.fail(`${mode}: never at rest: ${J(await app.run(UNRESTED))}`));
+        });
         assert.deepEqual(layoutFaults(m, v), [], `${mode}: ${J(m)}`);
         // A long model name keeps the line: its chip ellipsizes, never wraps under (the desktop and the tablet).
         if (v.view !== "phone") {
@@ -63,11 +68,10 @@ for (const v of VIEWS) {
     const app = await opened(t, v, true);
     try {
       for (const mode of ["ink", "paper"]) {
-        await at(app, { ...v, mode, hash: "", ready: `typeof __pill !== 'undefined' && __pill.the().status.caughtUp && document.documentElement.hasAttribute('data-capsule')` });
+        await at(app, { ...v, mode, hash: "", still: true, ready: `typeof __pill !== 'undefined' && __pill.the().status.caughtUp && document.documentElement.hasAttribute('data-capsule')` });
         await app.run(OPEN);
         await app.until(`${SHEET}?.querySelectorAll('.np-role .nst').length === 2`, 15_000);
-        await wait(700);
-        const m = await app.run(CAPSULED);
+        const m = await app.until(atRest(CAPSULED), 20_000);
         assert.deepEqual(capsuledFaults(m, v), [], `${mode}: ${J(m)}`);
         await app.run(`${SHEET}?.querySelector('.u-sheet-x')?.click()`);
         await app.until(`!${SHEET}`, 10_000);

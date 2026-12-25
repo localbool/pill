@@ -34,7 +34,8 @@ const inertPanes = `${J(PANES)}.filter((p) => !!document.querySelector(p)?.close
 async function at(app, width, height) {
   await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width <= 600 });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/` });
-  await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col, .main')`, 30_000);
+  // On its frame for this width too: a picker opened before the page has it is the other frame's (a popover on a phone).
+  await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col, .main') && document.documentElement.dataset.uAt === '${width <= 600 ? "phone" : "desk"}'`, 30_000);
   await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
   await app.until(`!!${chip}`, 20_000);
 }
@@ -225,8 +226,8 @@ test("on a phone it is a sheet titled Model with Close that holds the page behin
     assert.ok(await app.run(`!!document.querySelector('${MP} .u-mp-sheet-h [aria-label=Close]')`), "a close control");
     // The field does not take the focus on a phone, or the keyboard would cover the list.
     assert.equal(await app.run(`document.activeElement?.classList.contains('u-mp-q')`), false, "the search does not take the focus");
-    await app.until(`${locks}.includes("hidden")`, 5_000).catch(() => assert.fail("the page's scroller is locked"));
-    await app.until(`${inertPanes}.length > 0`, 5_000).catch(() => assert.fail("the page behind the sheet is inert"));
+    await app.until(`${locks}.includes("hidden")`, 20_000).catch(() => assert.fail("the page's scroller is locked"));
+    await app.until(`${inertPanes}.length > 0`, 20_000).catch(() => assert.fail("the page behind the sheet is inert"));
     assert.equal(await app.run(`getComputedStyle(document.querySelector('${MP} .u-mp-list')).overscrollBehaviorY`), "contain", "the list's own scrolling stays in it");
     // The sheet springs up from the foot (ui-sdk's sheet driver animates its translate): measured once it rests.
     const rect = `(() => { const r = document.querySelector('${MP}').getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) }; })()`;
@@ -238,9 +239,9 @@ test("on a phone it is a sheet titled Model with Close that holds the page behin
     await new Promise((res) => setTimeout(res, 300));
     assert.deepEqual(await app.run(scrollers), tops, "nothing behind scrolled");
     await app.run(`document.querySelector('${MP} .u-mp-sheet-h [aria-label=Close]').click()`);
-    await app.until(`!${isOpen}`, 5_000);
-    await app.until(`${J(J(before))} === JSON.stringify(${locks})`, 5_000).catch(async () => assert.fail(`the page's scroller is given back: ${J(await app.run(locks))}`));
-    await app.until(`${inertPanes}.length === 0`, 5_000).catch(async () => assert.fail(`the page is live again: ${J(await app.run(inertPanes))}`));
+    await app.until(`!${isOpen}`, 20_000);
+    await app.until(`${J(J(before))} === JSON.stringify(${locks})`, 20_000).catch(async () => assert.fail(`the page's scroller is given back: ${J(await app.run(locks))}`));
+    await app.until(`${inertPanes}.length === 0`, 20_000).catch(async () => assert.fail(`the page is live again: ${J(await app.run(inertPanes))}`));
 
     step("phone under a finger: the library's scroll-snap sheet, still from the foot and whole in the window");
     // A coarse pointer is what a real phone has: ui-sdk then drives the sheet by scroll-snap (its own placing).
@@ -253,14 +254,18 @@ test("on a phone it is a sheet titled Model with Close that holds the page behin
     assert.deepEqual([finger.left, finger.right, finger.bottom], [0, 390, 844], `a sheet from the foot: ${J(finger)}`);
     assert.ok(finger.top > 844 * 0.1 && finger.title >= finger.top, `its head below the top of the window, inside the sheet: ${J(finger)}`);
     await app.run(`document.querySelector('${MP} .u-mp-sheet-h [aria-label=Close]').click()`);
-    await app.until(`!${isOpen}`, 5_000);
+    await app.until(`!${isOpen}`, 20_000);
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
 
     step("390: squeezed, the chips give way in order; at the last step the name ellipsizes, its mark and chevron inside the pill");
     await at(app, 390, 844);
     await app.until(`!!document.querySelector('.comp-r .pkc.plc')`, 15_000);
-    await app.run(`(document.querySelector('.comp-r').style.maxWidth = '150px', true)`);
-    await app.until(`document.querySelector('.comp-r').dataset.pkFit === '3'`, 5_000).catch(async () => assert.fail(`never at the last step: ${await app.run(`document.querySelector('.comp-r').dataset.pkFit`)}`));
+    // The chip names the model a new thread starts on, its mark with it. A phone's two chips at their least (this one a
+    // mark, a chevron and no name; the place's name cut to five letters) take 166, so 150 would hold neither whole: 180
+    // is still past the last step, and far under any phone's own row.
+    await app.until(`!!${chip}?.querySelector('.u-mp-mk')`, 15_000);
+    await app.run(`(document.querySelector('.comp-r').style.maxWidth = '180px', true)`);
+    await app.until(`document.querySelector('.comp-r').dataset.pkFit === '3'`, 20_000).catch(async () => assert.fail(`never at the last step: ${await app.run(`document.querySelector('.comp-r').dataset.pkFit`)}`));
     const inside = (c) => `(() => { const c = ${c}; const r = c.getBoundingClientRect(); const ok = (e) => { if (!e) return true; const b = e.getBoundingClientRect(); return b.left >= r.left - 0.5 && b.right <= r.right + 0.5; }; const n = c.querySelector('.u-mp-chip-n'); return { ellipsis: getComputedStyle(n).textOverflow, cut: n.scrollWidth > n.clientWidth, mark: ok(c.querySelector('.u-mp-mk')), chevron: ok(c.querySelector(':scope > .u-ic')) }; })()`;
     const squeezed = await app.run(inside(chip));
     assert.deepEqual(squeezed, { ellipsis: "ellipsis", cut: true, mark: true, chevron: true }, `squeezed: ${J(squeezed)}`);

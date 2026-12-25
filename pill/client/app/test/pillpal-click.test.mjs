@@ -430,6 +430,47 @@ test("no click reaction, merged spin or spawn drop cuts off the head, hat or hal
   }
 });
 
+test("a jump's room outlives the stage's own class changes: its first picture, drawn mid-spawn, and new props never drop the pal out of its place", async (t) => {
+  const app = await openApp({ webgl: true, signal: t.signal });
+  try {
+    await app.listen();
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: LIVE });
+    await reopen(app);
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    // Each time a stage's class is written, before the next frame could put the jump's back: how the canvas stands.
+    await app.run(`(() => {
+      window.__cls = [];
+      new MutationObserver((ms) => {
+        for (const st of new Set(ms.map((m) => m.target))) {
+          if (!st.matches?.('#pk-cls .pps')) continue;
+          const cv = st.querySelector('canvas'), b = st.getBoundingClientRect(), c = cv.getBoundingClientRect();
+          __cls.push({ cls: st.className, tall: cv.height / (b.height * devicePixelRatio) > 1.1, jump: st.classList.contains('pps-jump'), under: Math.round((c.bottom - b.bottom) * 10) / 10 });
+        }
+      }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+      return true;
+    })()`);
+    const sel = await mount(app, "pk-cls", { role: "tester", seed: "tall-142", harness: "claude-code", size: 96, edge: true, clip: "spawn" }, 600, 300);
+    await until3d(app, `document.querySelector(${JSON.stringify(sel)})?.classList.contains('on')`, AT_MOST);
+    await until3d(app, `${P(sel)}?.clip === 'idle' && !document.querySelector(${JSON.stringify(sel)}).classList.contains('pps-jump')`, AT_MOST);
+    const spawn = await app.run(`__cls.splice(0)`);
+    assert.ok(spawn.some((r) => r.tall && / on( |$)/.test(r.cls)), `its first picture was drawn mid-spawn: ${JSON.stringify(spawn)}`);
+    // New props in the middle of a jump.
+    await app.run(`__pillStage.poke(document.querySelector(${JSON.stringify(sel + " canvas.pps-cv")}), 'click_hop')`);
+    await until3d(app, `document.querySelector(${JSON.stringify(sel)}).classList.contains('pps-jump')`, AT_MOST);
+    await setProps(app, "pk-cls", { interactive: true });
+    await until3d(app, `document.querySelector(${JSON.stringify(sel)}).classList.contains('spin')`, AT_MOST);
+    await until3d(app, `${P(sel)}?.clip === 'idle' && !document.querySelector(${JSON.stringify(sel)}).classList.contains('pps-jump')`, AT_MOST);
+    const hop = await app.run(`__cls.splice(0)`);
+    for (const r of [...spawn, ...hop]) {
+      if (r.tall) assert.ok(r.jump, `the taller canvas always has the jump's room: ${JSON.stringify(r)}`);
+      assert.ok(r.under < 96 * 0.05, `its feet stay in its place: ${JSON.stringify(r)}`);
+    }
+    assert.deepEqual(troubles(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
 /**
  * The Assistant's first-visit pal (`.awel-pal`) stands first in `.awel`, a pane that scrolls (overflow-y: auto) and so
  * clips anything above its top edge. While `clip` plays, on every frame the stage draws: where its topmost visible

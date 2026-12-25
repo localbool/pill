@@ -180,7 +180,10 @@ function LivePal(props: PalStageProps): JSX.Element {
       fallback={<StaticAvatar role={props.role} handle={props.handle ?? undefined} hue={props.hue} harness={props.harness} seed={props.seed} glow={props.glow} size={props.size} label={props.label} class={props.class} facing={props.facing} yaw={props.yaw} edge={props.edge} />}
     >
       <span
-        class={["pps", props.class, drawn() ? "on" : "", props.interactive ? "spin" : "", props.clickable !== false ? "poke" : ""].filter(Boolean).join(" ")}
+        // Never one string: that writes the whole attribute over, and live.js's own classes (`pps-jump`, `pps-pass`) with
+        // it. Its first picture is drawn mid-spawn, so `on` took the jump off: the taller canvas stood in the stage's own
+        // row for a frame, and pushed the pal down out of its place.
+        class={["pps", props.class ?? "", { on: drawn(), spin: !!props.interactive, poke: props.clickable !== false }]}
         data-pal={drawn() ? "live" : "loading"}
         data-clip={props.clip ?? "idle"}
         data-role={props.role}
