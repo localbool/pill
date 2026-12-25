@@ -1361,7 +1361,9 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
             }
         };
         if moved {
-            return conflict(format!("{} changed again since: undo the later change first", entry.subject.name));
+            // It may be a stranger's own name for themselves, told a thread.
+            let name = pill_proto::untrusted(&entry.subject.name, SENDER_NAME_MOST);
+            return conflict(format!("{name} changed again since: undo the later change first"));
         }
     }
     let mut again: Vec<(RowRef, Option<Value>)> = Vec::new();

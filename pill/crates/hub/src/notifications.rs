@@ -1065,7 +1065,13 @@ impl Notifications {
     /// The members a notification is for: `to`, else every member not
     /// revoked.
     async fn members_for(&self, to: Option<&MemberId>) -> Vec<MemberId> {
-        let Ok(members) = self.record.read(|s| s.all::<Member>()).await else { return Vec::new() };
+        let members = match self.record.read(|s| s.all::<Member>()).await {
+            Ok(members) => members,
+            Err(why) => {
+                eprintln!("pill-hub: the members to notify were not read ({why}): nobody is told of this on their devices");
+                return Vec::new();
+            }
+        };
         members.into_iter().filter(|m| !m.revoked && to.is_none_or(|to| *to == m.id)).map(|m| m.id).collect()
     }
 

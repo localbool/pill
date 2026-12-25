@@ -70,6 +70,82 @@ fn caller_of(actor: &Actor) -> Option<ThreadId> {
     }
 }
 
+/// Whether what strangers chose is given as it came: to the member (the
+/// Requests screen, the command line) and the hub. Anyone else is a model
+/// with tools, and gets it made safe ([`untrusted`]).
+fn reads_raw(actor: &Actor) -> bool {
+    matches!(actor, Actor::Member { .. } | Actor::Hub)
+}
+
+/// The most of what an audited change says, as a thread reads it.
+const AUDIT_SUMMARY_MOST: usize = 1_000;
+/// The most of an id a provider gave. An ordinary one is passed on as it is,
+/// so it still names its message (`assistant.request.reveal`).
+const PROVIDER_ID_MOST: usize = 512;
+
+/// A held sender's request, as the member reads it.
+fn request_json(r: &AssistantRequest) -> Value {
+    json!({
+        "id": r.id, "line": r.line, "conversation": r.conversation, "from": r.from, "name": r.name,
+        "state": r.state, "first_seen": r.first_seen, "last_seen": r.last_seen, "maybe_preapproval": r.maybe,
+        "held": r.held.iter().map(|m| json!({
+            "id": m.id, "at": m.at, "from": m.from,
+            "text_as_data": m.text,
+            "parts": m.parts.iter().map(|p| json!({ "kind": p.kind, "mime": p.mime, "name": p.name, "size": p.size, "revealed": p.revealed, "attachment": p.attachment })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "replied_once": r.replied_once,
+    })
+}
+
+/// The same as a thread reads it: all the sender chose made safe and held to
+/// a length, and what they wrote left out (`text_left_out` where there is
+/// some) unless `include_text`.
+fn request_json_for_thread(r: &AssistantRequest, include_text: bool) -> Value {
+    let mut r = r.clone();
+    let named = |name: &mut Option<String>| *name = name.take().map(|n| untrusted(&n, SENDER_NAME_MOST)).filter(|n| !n.is_empty());
+    let address = |at: &mut ChannelAddress| {
+        at.kind = untrusted(&at.kind, SENDER_NAME_MOST);
+        at.address = untrusted(&at.address, SENDER_ADDRESS_MOST);
+    };
+    named(&mut r.name);
+    address(&mut r.from);
+    if let Conversation::Group { key, name, participants } = &mut r.conversation {
+        *key = untrusted(key, PROVIDER_ID_MOST);
+        named(name);
+        participants.iter_mut().for_each(address);
+    }
+    let mut worded = Vec::with_capacity(r.held.len());
+    for m in &mut r.held {
+        // Words that show nothing are none.
+        worded.push(!untrusted(&m.text, 1).is_empty());
+        m.id = untrusted(&m.id, PROVIDER_ID_MOST);
+        address(&mut m.from);
+        if include_text {
+            let words = untrusted(&m.text, REQUEST_TEXT_MOST + 1);
+            m.text = match words.char_indices().nth(REQUEST_TEXT_MOST) {
+                Some((end, _)) => format!("{}…", words[..end].trim_end()),
+                None => words,
+            };
+        }
+        for p in &mut m.parts {
+            p.kind = untrusted(&p.kind, SENDER_NAME_MOST);
+            named(&mut p.mime);
+            named(&mut p.name);
+        }
+    }
+    let mut out = request_json(&r);
+    if !include_text {
+        for (held, worded) in out["held"].as_array_mut().into_iter().flatten().zip(worded) {
+            let Some(held) = held.as_object_mut() else { continue };
+            held.remove("text_as_data");
+            if worded {
+                held.insert("text_left_out".into(), Value::Bool(true));
+            }
+        }
+    }
+    out
+}
+
 const OWNERS: &str = "managing the assistant is the owner's, or his own assistant's";
 
 /// What a thread of the owner's sealed in is told (the record's own words,
@@ -414,12 +490,19 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 for r in requests.iter().filter(|r| r.state == RequestState::Waiting) {
                     let is_group = matches!(r.conversation, Conversation::Group { .. });
                     // A group by its own name, never whoever wrote first in it.
-                    let name = match &r.conversation {
-                        Conversation::Group { name, .. } => name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(GROUP_FALLBACK_NAME).to_owned(),
-                        Conversation::Direct => r.name.clone().unwrap_or_else(|| r.from.address.clone()),
+                    let given = match &r.conversation {
+                        Conversation::Group { name, .. } => name.as_deref().map(str::trim).filter(|n| !n.is_empty()),
+                        Conversation::Direct => r.name.as_deref(),
                     };
-                    if hit(&name, std::slice::from_ref(&r.from.address)) && on_line(std::slice::from_ref(&r.line)) {
-                        out.push(json!({ "group": "pending", "request": r.id, "name": name, "is_group": is_group, "line": r.line, "handle": r.from.address, "held": r.held.len(), "last_seen": r.last_seen }));
+                    // Strangers still: a thread reads what they chose made
+                    // safe, and finds them by that alone.
+                    let (given, handle) = match reads_raw(actor) {
+                        true => (given.map(str::to_owned), r.from.address.clone()),
+                        false => (given.map(|n| untrusted(n, SENDER_NAME_MOST)).filter(|n| !n.is_empty()), untrusted(&r.from.address, SENDER_ADDRESS_MOST)),
+                    };
+                    let name = given.unwrap_or_else(|| if is_group { GROUP_FALLBACK_NAME.to_owned() } else { handle.clone() });
+                    if hit(&name, std::slice::from_ref(&handle)) && on_line(std::slice::from_ref(&r.line)) {
+                        out.push(json!({ "group": "pending", "request": r.id, "name": name, "is_group": is_group, "line": r.line, "handle": handle, "held": r.held.len(), "last_seen": r.last_seen }));
                     }
                 }
             }
@@ -479,7 +562,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 .collect();
             let mut changes: Vec<&AuditEntry> = audit.iter().filter(|e| e.subject.id == contact.id.as_str()).collect();
             changes.sort_by_key(|e| std::cmp::Reverse(e.at));
-            let changes: Vec<Value> = changes.iter().take(50).map(|e| audit_json(e)).collect();
+            let changes: Vec<Value> = changes.iter().take(50).map(|e| audit_json(e, reads_raw(actor))).collect();
             Ok(json!({ "contact": contact_json(&contact, &targets, &contacts, &lines, &wikis), "routines": routines, "changes": changes, "targets": targets }))
         }
         "assistant.contact.thread" => {
@@ -562,23 +645,10 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let mut requests = record.read(move |store| store.assistant_requests_list(caller.as_ref())).await.map_err(|err| err.to_string())?;
             requests.retain(|r| asked.state.is_none_or(|s| s == r.state));
             requests.sort_by_key(|r| std::cmp::Reverse(r.last_seen));
-            // Held text is data: it is given as quoted data, never as an
-            // instruction, and attachments only by name until revealed.
-            let list: Vec<Value> = requests
-                .iter()
-                .map(|r| {
-                    json!({
-                        "id": r.id, "line": r.line, "conversation": r.conversation, "from": r.from, "name": r.name,
-                        "state": r.state, "first_seen": r.first_seen, "last_seen": r.last_seen, "maybe_preapproval": r.maybe,
-                        "held": r.held.iter().map(|m| json!({
-                            "id": m.id, "at": m.at, "from": m.from,
-                            "text_as_data": m.text,
-                            "parts": m.parts.iter().map(|p| json!({ "kind": p.kind, "mime": p.mime, "name": p.name, "size": p.size, "revealed": p.revealed, "attachment": p.attachment })).collect::<Vec<_>>(),
-                        })).collect::<Vec<_>>(),
-                        "replied_once": r.replied_once,
-                    })
-                })
-                .collect();
+            // Held text is data, never an instruction: a thread is given it
+            // only where it asks, and attachments only by name until revealed.
+            let raw = reads_raw(actor);
+            let list: Vec<Value> = requests.iter().map(|r| if raw { request_json(r) } else { request_json_for_thread(r, asked.include_text) }).collect();
             Ok(json!({ "requests": list }))
         }
         "assistant.routines.list" => {
@@ -637,7 +707,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             list.retain(|e| asked.subject.as_ref().is_none_or(|s| &e.subject.id == s));
             list.sort_by_key(|e| std::cmp::Reverse(e.at));
             list.truncate(asked.limit.unwrap_or(50).clamp(1, 500) as usize);
-            Ok(json!({ "changes": list.iter().map(audit_json).collect::<Vec<_>>() }))
+            Ok(json!({ "changes": list.iter().map(|e| audit_json(e, reads_raw(actor))).collect::<Vec<_>>() }))
         }
         other => Err(format!("`{other}` is not one of the reads")),
     }
@@ -850,12 +920,23 @@ fn thread_entry(t: &Thread, current: bool) -> Value {
 }
 
 /// An audit entry as read: plain words, whether it can be undone.
-fn audit_json(e: &AuditEntry) -> Value {
+/// A change as it is read: whole where `raw`, else its words made safe, since
+/// they may name a stranger as they named themselves (`Blocked ...`).
+fn audit_json(e: &AuditEntry, raw: bool) -> Value {
+    let (mut summary, mut subject) = (e.summary.clone(), e.subject.clone());
+    if !raw {
+        subject.name = untrusted(&e.subject.name, SENDER_NAME_MOST);
+        // A long name is cut where it stands, so what was done is still said.
+        if e.subject.name.chars().count() > SENDER_NAME_MOST {
+            summary = summary.replace(&e.subject.name, &subject.name);
+        }
+        summary = untrusted(&summary, AUDIT_SUMMARY_MOST);
+    }
     json!({
         "id": e.id,
         "at": e.at,
-        "summary": e.summary,
-        "subject": e.subject,
+        "summary": summary,
+        "subject": subject,
         "can_undo": pill_record::SqliteStore::audit_can_undo(e),
         "undone_at": e.undone_at,
         "undoes": e.undoes,
