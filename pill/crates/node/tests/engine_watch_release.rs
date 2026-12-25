@@ -81,7 +81,7 @@ fn a_dropped_transcript_watch_lets_its_chats_document_go() {
     runtime.block_on(async {
         let options = Options {
             data_dir: dir.join("engine"),
-            port: 0,
+            port: Some(0),
             feed: "http://127.0.0.1:9".into(),
             forget: Vec::new(),
         };

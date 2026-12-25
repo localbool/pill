@@ -30,12 +30,17 @@ use tokio::sync::broadcast;
 use zeron_engine::registry::RunEnvironment;
 use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
 
+/// The loopback port the engine listens on when none is asked for.
+pub const DEFAULT_PORT: u16 = 27811;
+
 /// How the engine is started.
 pub struct Options {
     /// The engine's own folder. Nothing else is written outside it.
     pub data_dir: PathBuf,
-    /// The loopback port agents' tool bridges dial.
-    pub port: u16,
+    /// The loopback port agents' tool bridges dial: this one or none (0 has
+    /// the system pick). Without one, [`DEFAULT_PORT`], or one the system
+    /// picks where that is taken.
+    pub port: Option<u16>,
     /// Where the engine looks for newer versions of itself. It is never told
     /// to install one; this only decides who is asked.
     pub feed: String,
@@ -432,6 +437,21 @@ fn verdict(status: zeron_doc::SessionCommandStatus, why: Option<String>) -> Opti
     }
 }
 
+/// The engine's local protocol, listening, and the port it got. A port asked
+/// for is the only one tried. Without one, the usual port, or, with that
+/// taken (by another node on this computer: another account's, or the
+/// command line's beside the app's), one the system picks: agents are told
+/// the port it got, so nothing depends on which.
+async fn listen(port: Option<u16>, data_dir: &Path, door: Arc<dyn RpcService>) -> std::io::Result<(tokio::task::JoinHandle<()>, u16)> {
+    match zeron_engine::serve_ipc(port.unwrap_or(DEFAULT_PORT), data_dir, door.clone()).await {
+        Err(err) if port.is_none() && err.kind() == std::io::ErrorKind::AddrInUse => {
+            tracing::info!(port = DEFAULT_PORT, "the engine's port is taken; listening on another");
+            zeron_engine::serve_ipc(0, data_dir, door).await
+        }
+        served => served,
+    }
+}
+
 impl Engine {
     /// Start the engine in this process, in its local scope: no account, no
     /// sync, nothing dialled but the feed address.
@@ -441,7 +461,7 @@ impl Engine {
             data_dir: options.data_dir.clone(),
             edge_url: options.feed.clone(),
             edge_token: None,
-            ipc_port: options.port,
+            ipc_port: options.port.unwrap_or(DEFAULT_PORT),
             // Every thread names its harness. A run with none falls to the
             // engine's stand-in, which calls nothing outside.
             default_harness: zeron_engine::HarnessId::Mock,
@@ -486,7 +506,7 @@ impl Engine {
             workspace: core.workspace.clone(),
             gate,
         });
-        let socket = zeron_engine::serve_ipc(options.port, &options.data_dir, door).await?;
+        let (socket, port) = listen(options.port, &options.data_dir, door).await?;
         // No run starts the engine's own server (the run hook drops it), but
         // these stay set: the engine adds that server to a run's request only
         // with a port (and its own executable) to give it, and the server's
@@ -496,7 +516,7 @@ impl Engine {
         // offered `wait_on_background`.
         core.sessions
             .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&options.data_dir));
-        core.sessions.set_ipc_port(options.port);
+        core.sessions.set_ipc_port(port);
 
         #[cfg(debug_assertions)]
         if let Some(file) = std::env::var_os(TEST_UPDATE_FILE).filter(|file| !file.is_empty()) {
@@ -2234,6 +2254,82 @@ fn stand_in_update_on_file(registry: Arc<zeron_engine::registry::HarnessRegistry
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test's folder, removed when dropped.
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An engine started in a folder of its own on `port`
+    /// ([`Options::port`]), and the folder, removed with it.
+    async fn started_on(port: Option<u16>) -> (Folder, anyhow::Result<Engine>) {
+        struct Plain;
+        impl RunHook for Plain {
+            fn before_run(&self, _harness: &str, _chat: Option<&str>) -> Result<RunExtras, String> {
+                Ok(RunExtras::default())
+            }
+        }
+        struct Open;
+        #[async_trait::async_trait]
+        impl StartGate for Open {
+            fn ready(&self, _chat: &str) -> bool {
+                true
+            }
+            async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
+                Ok(())
+            }
+        }
+        let dir = Folder(std::env::temp_dir().join(format!("pill-engine-port-{}", uuid::Uuid::new_v4())));
+        let options = Options { data_dir: dir.0.join("engine"), port, feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+        let engine = Engine::start(options, Arc::new(Plain), Arc::new(Open)).await;
+        (dir, engine)
+    }
+
+    /// The port agents are told is a real one, and this engine answers on it
+    /// to the token in its own folder.
+    async fn answers_on_its_port(dir: &Path, engine: &Engine) -> u16 {
+        let port = engine.runtime.core().sessions.ipc_port();
+        assert_ne!(port, 0, "agents were told no port");
+        let client = zeron_rpc::connect_ipc(port, Some(&dir.join("engine"))).await.expect("the engine takes its own token on the port agents are told");
+        let info = client.call(methods::ENGINE_INFO, json!({})).await.expect("the engine answers on the port agents are told");
+        assert!(info.is_object(), "{info}");
+        port
+    }
+
+    /// With no port asked for and the usual one taken (another node on this
+    /// computer), the engine starts on another and agents are told that one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_usual_port_taken_the_engine_listens_on_another() {
+        // Not had here: something else on this computer has it, as well taken.
+        let _taken = std::net::TcpListener::bind(("127.0.0.1", DEFAULT_PORT));
+        let (dir, engine) = started_on(None).await;
+        let engine = engine.expect("the engine starts with its usual port taken");
+        assert_ne!(answers_on_its_port(&dir.0, &engine).await, DEFAULT_PORT);
+        engine.shutdown().await;
+    }
+
+    /// A port asked for is that port or none: taken, the engine does not
+    /// start, and never quietly listens elsewhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_port_asked_for_and_taken_fails_the_start() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (_dir, engine) = started_on(Some(taken.local_addr().unwrap().port())).await;
+        let err = engine.err().expect("the engine started without the port it was asked for");
+        assert_eq!(err.downcast_ref::<std::io::Error>().map(std::io::Error::kind), Some(std::io::ErrorKind::AddrInUse), "{err:#}");
+    }
+
+    /// Asked for port 0, the system picks, and agents are told what it picked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn port_zero_tells_agents_the_port_the_system_picked() {
+        let (dir, engine) = started_on(Some(0)).await;
+        let engine = engine.expect("the engine starts");
+        answers_on_its_port(&dir.0, &engine).await;
+        engine.shutdown().await;
+    }
 
     /// What was already written is read once its last event is, whether the
     /// events read are gone from the queue or not; a fresh session began

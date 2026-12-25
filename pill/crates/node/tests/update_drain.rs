@@ -30,7 +30,7 @@ fn config(data: &Path) -> Config {
         hub: "ws://127.0.0.1:9".into(),
         key: "a-key".into(),
         node: None,
-        engine_port: 0,
+        engine_port: Some(0),
         engine_feed: "http://127.0.0.1:9".into(),
         heartbeat_ms: 15_000,
         key_file: None,
@@ -130,7 +130,7 @@ fn drain(node: &Arc<Node>, bound: Duration) -> (tokio::task::JoinHandle<Duration
 async fn open_node(data: &Path) -> Arc<Node> {
     let store = Store::open(&data.join("node.sqlite3")).unwrap();
     let shared = Arc::new(Shared::open(config(data), store, Settings::default()).unwrap());
-    let options = Options { data_dir: data.join("engine"), port: 0, feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+    let options = Options { data_dir: data.join("engine"), port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
     let engine = Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
     let past = Sessions::open(data).unwrap();
     Arc::new(Node::new(shared, engine, past))

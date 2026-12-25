@@ -643,6 +643,48 @@ async fn headless_stop_rpc_drains_the_daemon_and_releases_ipc() {
         .expect("headless IPC port remained occupied after shutdown");
 }
 
+/// The caller is told the port it got, a real one for port 0, and a port
+/// already taken is its to handle: nothing listens elsewhere unasked.
+#[tokio::test]
+async fn serving_ipc_says_the_port_it_got_or_that_it_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(
+        dir.path(),
+        "http://127.0.0.1:1".into(),
+        Some("client_test"),
+        None,
+    );
+    let auth = Engine::build_auth(&config).await;
+    let scope = Engine::initial_workspace_scope(&auth);
+    let profile = Engine::resolve_profile(&config, &auth, scope)
+        .unwrap()
+        .expect("local profile is ready without auth");
+    let runtime = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .unwrap();
+
+    let (server, port) = zeron_engine::serve_ipc(0, dir.path(), runtime.core().rpc_service())
+        .await
+        .unwrap();
+    assert_ne!(port, 0);
+    let client = connect_ipc(port, Some(dir.path())).await.unwrap();
+    let info: EngineInfo = client
+        .call_as(methods::ENGINE_INFO, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert_eq!(info.workspace_scope, WorkspaceScope::Local);
+
+    let other = tempfile::tempdir().unwrap();
+    let refused = zeron_engine::serve_ipc(port, other.path(), runtime.core().rpc_service())
+        .await
+        .map(|(_, port)| port)
+        .unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::AddrInUse);
+
+    server.abort();
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn headless_sign_out_closes_joined_edge_rooms_and_stops_daemon() {
     let dir = tempfile::tempdir().unwrap();

@@ -794,7 +794,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 0,
+            engine_port: Some(0),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -805,7 +805,7 @@ mod tests {
         let store = crate::store::Store::open(&dir.path().join("node.sqlite3")).unwrap();
         let settings = pill_proto::wire::Settings { remote_commands: true, ..Default::default() };
         let shared = Arc::new(crate::node::Shared::open(config, store, settings).unwrap());
-        let options = crate::engine::Options { data_dir: dir.path().join("engine"), port: 0, feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+        let options = crate::engine::Options { data_dir: dir.path().join("engine"), port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
         let engine = crate::engine::Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
         let node = Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(dir.path()).unwrap()));
 

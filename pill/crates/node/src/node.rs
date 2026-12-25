@@ -30,8 +30,10 @@ pub struct Config {
     /// The node's id, when the hub chose it. Otherwise the node makes one
     /// the first time it starts and keeps it.
     pub node: Option<NodeId>,
-    /// The loopback port the engine's tool bridges dial.
-    pub engine_port: u16,
+    /// The loopback port the engine's tool bridges dial, when one was asked
+    /// for (`PILL_ENGINE_PORT`): that one or none. Without one, the usual
+    /// port, or another where it is taken ([`crate::engine::Options::port`]).
+    pub engine_port: Option<u16>,
     /// Where the engine looks for newer versions of itself.
     pub engine_feed: String,
     pub heartbeat_ms: u64,
@@ -83,7 +85,7 @@ impl Config {
             hub,
             key,
             node,
-            engine_port: var("PILL_ENGINE_PORT").and_then(|v| v.parse().ok()).unwrap_or(27811),
+            engine_port: var("PILL_ENGINE_PORT").and_then(|v| v.parse().ok()),
             // Nothing answers there, so the engine's check for a newer
             // version of itself fails at once and quietly.
             engine_feed: var("PILL_ENGINE_FEED").unwrap_or_else(|| "http://127.0.0.1:9".into()),
@@ -2398,7 +2400,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 9,
+            engine_port: Some(9),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -2527,7 +2529,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 9,
+            engine_port: Some(9),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -2580,7 +2582,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 9,
+            engine_port: Some(9),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -2702,7 +2704,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 9,
+            engine_port: Some(9),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -2781,7 +2783,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 9,
+            engine_port: Some(9),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -2914,7 +2916,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 9,
+            engine_port: Some(9),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -3013,7 +3015,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 9,
+            engine_port: Some(9),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -3235,6 +3237,7 @@ mod tests {
         forget_key();
         assert_eq!(config.join.as_deref(), Some("pj_a-token-in-the-environment"));
         assert_eq!(config.key, "a-key-in-the-environment");
+        assert_eq!(config.engine_port, None, "no port was asked for");
         for name in SECRET_VARS {
             assert!(std::env::var_os(name).is_none(), "{name} is still in the node's environment");
         }
@@ -3258,6 +3261,7 @@ mod tests {
         let config = Config::from_env().unwrap();
         forget_key();
         assert_eq!(config.key, "a-key-in-a-file");
+        assert_eq!(config.engine_port, Some(27811), "the usual port, asked for, is as asked for as any");
         assert_eq!(config.key_file, Some(std::fs::canonicalize(&file).unwrap()));
         assert!(std::env::var_os("PILL_NODE_KEY_FILE").is_none(), "PILL_NODE_KEY_FILE is still in the node's environment");
         println!("kept");
@@ -3281,6 +3285,7 @@ mod tests {
             .env("PILL_NODE_DATA", std::env::temp_dir())
             .env("PILL_HUB", "ws://127.0.0.1:9")
             .env("PILL_NODE_KEY_FILE", &file)
+            .env("PILL_ENGINE_PORT", "27811")
             .env_remove("PILL_NODE_KEY")
             .env_remove("PILL_NODE_JOIN")
             .env_remove("PILL_NODE_ID")
@@ -3302,6 +3307,7 @@ mod tests {
             .env("PILL_NODE_KEY", "a-key-in-the-environment")
             .env_remove("PILL_NODE_KEY_FILE")
             .env_remove("PILL_NODE_ID")
+            .env_remove("PILL_ENGINE_PORT")
             .output()
             .expect("a process of this test's own");
         let said = String::from_utf8_lossy(&out.stdout);
@@ -3319,7 +3325,7 @@ mod tests {
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
-            engine_port: 9,
+            engine_port: Some(9),
             engine_feed: "http://127.0.0.1:9".into(),
             heartbeat_ms: 15_000,
             key_file: None,
@@ -3503,7 +3509,7 @@ mod tests {
                 hub: "ws://127.0.0.1:9".into(),
                 key: "a-key".into(),
                 node: None,
-                engine_port: 9,
+                engine_port: Some(9),
                 engine_feed: "http://127.0.0.1:9".into(),
                 heartbeat_ms: 15_000,
                 key_file: None,

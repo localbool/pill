@@ -1669,7 +1669,9 @@ impl Engine {
             stop_tx,
             data_dir: config.data_dir.clone(),
         });
-        let server = serve_ipc(config.ipc_port, &config.data_dir, service).await?;
+        let (server, port) = serve_ipc(config.ipc_port, &config.data_dir, service).await?;
+        // The port it got, from here on: 0 asks the system for one.
+        config.ipc_port = port;
         // Only a port this process actually serves goes to agents: the
         // injected MCP server must dial back into THIS engine. (Its bearer
         // first: a run revived on boot waits on the port, then reads both.)
@@ -1806,17 +1808,22 @@ async fn shutdown_signal() -> std::io::Result<()> {
 /// [`InstanceLock`]), so rotating the file before binding cannot strand
 /// another engine's clients — and a client that sees the port open always
 /// finds the new token already published.
+///
+/// Returns the server and the port it listens on, which is what clients are
+/// to be told: with `port` 0 the system picks one.
 pub async fn serve_ipc(
     port: u16,
     data_dir: &Path,
     service: std::sync::Arc<dyn zeron_rpc::RpcService>,
-) -> std::io::Result<tokio::task::JoinHandle<()>> {
+) -> std::io::Result<(tokio::task::JoinHandle<()>, u16)> {
     let tokens = zeron_rpc::ipc_auth::issue_tokens(data_dir)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let port = listener.local_addr()?.port();
     tracing::info!(port, "IPC server listening");
-    Ok(tokio::spawn(zeron_rpc::serve_ws_listener_scoped(
+    let server = tokio::spawn(zeron_rpc::serve_ws_listener_scoped(
         listener, service, tokens,
-    )))
+    ));
+    Ok((server, port))
 }
 
 /// Block until the WorkOS session is signed in AND org-scoped. On a TTY, print the

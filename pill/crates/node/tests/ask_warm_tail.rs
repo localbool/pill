@@ -40,7 +40,7 @@ fn config(data: &Path, engine_port: u16) -> Config {
         hub: "ws://127.0.0.1:9".into(),
         key: "a-key".into(),
         node: None,
-        engine_port,
+        engine_port: Some(engine_port),
         engine_feed: "http://127.0.0.1:9".into(),
         heartbeat_ms: 15_000,
         key_file: None,
@@ -95,7 +95,7 @@ async fn a_warm_turn_reads_past_the_last_runs_tail_and_settles_with_its_own_answ
     let store = Store::open(&data.join("node.sqlite3")).unwrap();
     let port = free_port();
     let shared = Arc::new(Shared::open(config(&data, port), store, Settings::default()).unwrap());
-    let options = Options { data_dir: data.join("engine"), port, feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+    let options = Options { data_dir: data.join("engine"), port: Some(port), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
     let engine = Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
     let past = Sessions::open(&data).unwrap();
     let node = Arc::new(Node::new(shared, engine, past));

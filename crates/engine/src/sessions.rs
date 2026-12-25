@@ -1718,6 +1718,13 @@ impl SessionsEngine {
         self.inner.ipc_ready.notify_waiters();
     }
 
+    /// The loopback IPC port recorded ([`Self::set_ipc_port`]), 0 before one is.
+    pub fn ipc_port(&self) -> u16 {
+        self.inner
+            .ipc_port
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Record that this engine serves no IPC port (it lost the bind): a run
     /// revived on boot goes on at once without Zeron tools, rather than
     /// waiting out [`Self::ipc_port_ready`]'s limit for a port never coming.

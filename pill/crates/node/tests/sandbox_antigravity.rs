@@ -56,7 +56,7 @@ fn config(data: &Path) -> Config {
         hub: "sandbox-server".into(),
         key: "a-key".into(),
         node: None,
-        engine_port: 9,
+        engine_port: Some(9),
         engine_feed: "http://127.0.0.1:9".into(),
         heartbeat_ms: 15_000,
         key_file: None,

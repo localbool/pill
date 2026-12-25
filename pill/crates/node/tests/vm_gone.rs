@@ -193,7 +193,7 @@ async fn no_process_of_a_vm_that_is_gone_takes_a_turn_and_its_shell_never_goes_m
         hub: "ws://127.0.0.1:9".into(),
         key: "a-key".into(),
         node: None,
-        engine_port: port,
+        engine_port: Some(port),
         engine_feed: "http://127.0.0.1:9".into(),
         heartbeat_ms: 15_000,
         key_file: None,
@@ -208,7 +208,7 @@ async fn no_process_of_a_vm_that_is_gone_takes_a_turn_and_its_shell_never_goes_m
     vm.run().unwrap();
     shared.vm = vm.clone();
     let shared = Arc::new(shared);
-    let options = Options { data_dir: data.join("engine"), port, feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+    let options = Options { data_dir: data.join("engine"), port: Some(port), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
     let engine = Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
     let node = Arc::new(Node::new(shared, engine, Sessions::open(&data).unwrap()));
 

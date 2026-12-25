@@ -226,7 +226,7 @@ impl Engine {
     /// Ends on `StopEngine`, SIGTERM/ctrl-c, or — for a synced workspace —
     /// sign-out, after draining.
     pub async fn run_managed(self) -> anyhow::Result<()> {
-        let config = self.config;
+        let mut config = self.config;
         tracing::info!(data_dir = %config.data_dir.display(), port = config.ipc_port, "background engine starting");
         std::fs::create_dir_all(&config.data_dir)?;
         crate::update_trial::boot(&config.data_dir)?;
@@ -241,16 +241,18 @@ impl Engine {
         });
         // The app is waiting on this port; bind as soon as the data dir is
         // ours, retrying while a predecessor's listener closes.
-        let server = {
+        let (server, port) = {
             let deadline = std::time::Instant::now() + HANDOFF;
             loop {
                 match crate::serve_ipc(config.ipc_port, &config.data_dir, service.clone()).await {
-                    Ok(server) => break server,
+                    Ok(served) => break served,
                     Err(err) if std::time::Instant::now() >= deadline => return Err(err.into()),
                     Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
                 }
             }
         };
+        // The port it got, from here on: 0 asks the system for one.
+        config.ipc_port = port;
 
         let restart_stop = stop_tx.clone();
         let stopped_for_update = Arc::new(std::sync::atomic::AtomicBool::new(false));
