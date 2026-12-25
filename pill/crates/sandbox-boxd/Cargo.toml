@@ -38,6 +38,7 @@ sha2.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 # tests/plugin.rs packs the stand-in's work trees as gzipped tars.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }

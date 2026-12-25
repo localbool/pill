@@ -1,0 +1,117 @@
+# Written by `cargo hakari generate` between the HAKARI lines: change
+# .config/hakari.toml, never the list. What it is for is said there.
+[package]
+name = "pill-workspace-hack"
+description = "The features every test build of this workspace shares (cargo-hakari)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# It uses none of them: naming them is the point.
+[lints.cargo]
+unused_dependencies = "allow"
+
+### BEGIN HAKARI SECTION
+[dependencies]
+aes = { version = "0.8", default-features = false, features = ["zeroize"] }
+aho-corasick = { version = "1" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "ws"] }
+base64 = { version = "0.23" }
+chacha20 = { version = "0.9", default-features = false, features = ["zeroize"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+cipher = { version = "0.4", default-features = false, features = ["block-padding", "std", "zeroize"] }
+crc32fast = { version = "1" }
+crossbeam-utils = { version = "0.8" }
+crypto-common = { version = "0.1", default-features = false, features = ["getrandom", "std"] }
+curve25519-dalek = { version = "4", default-features = false, features = ["alloc", "digest", "precomputed-tables", "zeroize"] }
+digest = { version = "0.10", features = ["mac", "oid", "std"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+flate2 = { version = "1", features = ["zlib-rs"] }
+form_urlencoded = { version = "1" }
+futures-core = { version = "0.3" }
+futures-sink = { version = "0.3" }
+futures-task = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
+getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
+getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+hashbrown = { version = "0.17" }
+hmac = { version = "0.12", default-features = false, features = ["reset"] }
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "logging", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "server", "service"] }
+inout = { version = "0.1", default-features = false, features = ["std"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["encoder", "std", "xz"] }
+memchr = { version = "2" }
+num-traits = { version = "0.2", features = ["i128"] }
+once_cell = { version = "1" }
+percent-encoding = { version = "2" }
+rand = { version = "0.10" }
+rand_core = { version = "0.6", default-features = false, features = ["std"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
+regex-syntax = { version = "0.8" }
+serde = { version = "1", features = ["alloc", "derive"] }
+serde_core = { version = "1", features = ["alloc"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
+sha2 = { version = "0.10" }
+signature = { version = "2", default-features = false, features = ["digest", "rand_core", "std"] }
+simd-adler32 = { version = "0.3" }
+slab = { version = "0.4" }
+smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
+stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
+subtle = { version = "2" }
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "test-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
+tokio-tungstenite-adf3d7031871b0af = { package = "tokio-tungstenite", version = "0.24", default-features = false, features = ["connect"] }
+tokio-tungstenite-fa1f6196edfd7249 = { package = "tokio-tungstenite", version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tracing = { version = "0.1" }
+tracing-core = { version = "0.1" }
+tungstenite = { version = "0.30", default-features = false, features = ["__rustls-tls", "handshake"] }
+typenum = { version = "1", default-features = false, features = ["const-generics"] }
+yoke = { version = "0.8", features = ["derive"] }
+zerofrom = { version = "0.1", default-features = false, features = ["alloc", "derive"] }
+zeroize = { version = "1", features = ["derive"] }
+zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
+
+[build-dependencies]
+memchr = { version = "2" }
+proc-macro2 = { version = "1" }
+quote = { version = "1" }
+serde_core = { version = "1", features = ["alloc"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
+
+[target.x86_64-unknown-linux-gnu.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+libc = { version = "0.2" }
+
+[target.aarch64-unknown-linux-gnu.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+libc = { version = "0.2" }
+
+[target.x86_64-unknown-linux-musl.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+libc = { version = "0.2" }
+
+[target.aarch64-unknown-linux-musl.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+libc = { version = "0.2" }
+
+[target.aarch64-apple-darwin.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+errno = { version = "0.3" }
+libc = { version = "0.2", features = ["extra_traits"] }
+
+[target.x86_64-apple-darwin.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+errno = { version = "0.3" }
+libc = { version = "0.2", features = ["extra_traits"] }
+
+[target.x86_64-pc-windows-msvc.dependencies]
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_NetworkManagement_Dns", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_NetworkManagement_WindowsFirewall", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com_Urlmon", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Rpc", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+### END HAKARI SECTION

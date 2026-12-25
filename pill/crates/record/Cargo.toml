@@ -27,6 +27,7 @@ http = "1"
 next-schema = []
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 proptest.workspace = true
 schemars.workspace = true
 ulid.workspace = true

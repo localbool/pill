@@ -1,0 +1,69 @@
+# cargo-hakari: every test build of this workspace gives its dependencies one
+# set of features, whatever `-p` picks.
+#
+# Cargo turns on only the features the picked crates ask for, so `-p
+# pill-record` and then `-p pill-hub` compiled some hundred crates twice
+# (serde_json, tokio, syn...) and pill-proto again on top of them.
+# crates/workspace-hack asks for all of those features at once, and each
+# member has it as a dev-dependency.
+#
+# After a change to any dependency or feature in this workspace, from pill/:
+#
+#   cargo install cargo-hakari --version 0.9.39 --locked   # once
+#   cargo hakari generate && cargo hakari verify
+#
+# and commit crates/workspace-hack/Cargo.toml and Cargo.lock. Nothing needs
+# cargo-hakari to build or test: a stale list only compiles more than it has
+# to. A new member gets its line by hand:
+#
+#   [dev-dependencies]
+#   pill-workspace-hack = { path = "../workspace-hack" }
+#
+# Never run `cargo hakari manage-deps`: it moves that line to
+# [dependencies], and it is a dev-dependency for two reasons.
+#   - Shipped programs keep their own features. As a dependency it put 98
+#     more crates in pill-gateway's release build and 141 in pill-shim's, and
+#     tokio's test-util in the hub's. `--workspace` picks the crate itself,
+#     so scripts/build-release.sh passes `--exclude pill-workspace-hack`.
+#   - The workspaces that link these crates by path (crates/node, desktop,
+#     tear-hosts, the engine's) never see it: Cargo reads no dev-dependency of
+#     a crate outside the workspace. As a dependency it would be in their
+#     locks and in pill-node.
+# scripts/tests/workspace-hack.sh checks both.
+#
+# So it works where tests are built: `cargo test`, `cargo nextest`, and `cargo
+# check` or `cargo clippy` with `--all-targets`. A plain `cargo check -p X`
+# has the crate's own features; add `-p pill-workspace-hack` to share what
+# the others compiled.
+hakari-package = "pill-workspace-hack"
+dep-format-version = "4"
+resolver = "2"
+
+# Every target CI checks or a release ships (.github/workflows/{ci,release,
+# windows-msvc}.yml, scripts/build-release.sh). macOS universal is its two.
+platforms = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+# Members without the line. Their dependencies still count: `--workspace` and
+# the hub build them.
+[final-excludes]
+workspace-members = [
+    # Built to WebAssembly and committed, with a fingerprint of their manifests
+    # and lock entries (crates/office-wasm/scripts/client-wasm-sources.sh).
+    "pill-office",
+    "pill-office-wasm",
+    # Vendored as they are (vendor/pill-link/README.md).
+    "pill-link-protocol",
+    "pill-link-crypto",
+    "pill-link-client",
+    "pill-link-server",
+    # No dependencies of its own: nothing to share, 200 crates to wait for.
+    "pill-git-confine",
+]

@@ -28,3 +28,6 @@ libc = "0.2"
 # children): no `tasklist` or WMI, which a network logon may not reach.
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+
+[dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }

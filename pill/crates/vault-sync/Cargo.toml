@@ -48,4 +48,5 @@ keepass = { version = "0.8", features = ["save_kdbx4"] }
 pill-platform = { path = "../platform" }
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 tokio = { version = "1", features = ["rt-multi-thread"] }

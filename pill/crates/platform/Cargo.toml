@@ -55,6 +55,7 @@ name = "windows_appcontainer"
 harness = false
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 tokio = { version = "1", features = ["macros", "rt", "io-util"] }
 
 # The Windows tests' process checks (`OpenProcess`, a ToolHelp snapshot of

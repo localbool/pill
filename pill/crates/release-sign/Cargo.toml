@@ -23,6 +23,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "process", "fs"] }
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 sha2.workspace = true
 # The WebAuthn test keys' type (`pill_release::keys::test`), to sign with.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }

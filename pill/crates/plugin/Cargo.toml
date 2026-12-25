@@ -100,6 +100,7 @@ libc = "0.2"
 pill-platform = { path = "../platform" }
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 # Small `.pkg` files built for the archive tests.
 pill-macpkg = { path = "../macpkg", features = ["test-fixtures"] }
 # Small `.tar.xz` releases for the archive tests (`.tar.zst` ones come

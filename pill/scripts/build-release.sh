@@ -769,7 +769,9 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
         fi
       fi
     fi
-    (cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")
+    # Without pill-workspace-hack (.config/hakari.toml): picked, it would give
+    # these programs the features only tests ask for.
+    (cd "$pill" && cargo build --release --locked --target "$t" --workspace --exclude pill-workspace-hack --bins --manifest-path "$src/pill/Cargo.toml")
   )
   if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"); then
     # A dry run packs what builds; a release needs every program.

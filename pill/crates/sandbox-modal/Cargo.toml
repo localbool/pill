@@ -33,6 +33,7 @@ http-body-util = "0.1"
 base64 = "0.22"
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }
 # tests/support: a gRPC (HTTP/2) stand-in in front of the SDK's HTTP/1.1
 # `MockApi`, so its faults and conformance checks reach Modal's protocol.

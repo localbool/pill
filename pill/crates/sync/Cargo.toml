@@ -24,6 +24,7 @@ bytes = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 # The stand-in node reads files as a node does.
 pill-files = { path = "../files" }
 # The record the tests fill with its own commands.

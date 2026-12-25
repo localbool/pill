@@ -17,3 +17,6 @@ roxmltree = "0.21"
 # `fixtures`: builders of small packages, for tests here and in the
 # installers that read them.
 test-fixtures = []
+
+[dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }

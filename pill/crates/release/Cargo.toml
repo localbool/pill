@@ -34,3 +34,6 @@ base64 = "0.22"
 # WebAuthn signatures (`webauthn.rs`): a YubiKey's ES256 key, used from a
 # browser. Verified here in Rust, as OpenSSL and .NET do in the installers.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+
+[dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }

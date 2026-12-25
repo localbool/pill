@@ -20,5 +20,6 @@ unicode-normalization.workspace = true
 memchr = "2"
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 # The hostile repository a pack is checked against (`sandbox_jobs`).
 pill-git-confine = { path = "../git-confine", features = ["testing"] }

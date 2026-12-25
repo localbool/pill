@@ -30,5 +30,6 @@ http-body-util = "0.1"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "logging"] }
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 pill-sandbox-sdk = { path = "../sandbox-sdk", features = ["testing"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

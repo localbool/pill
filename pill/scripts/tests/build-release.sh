@@ -646,7 +646,7 @@ check "  ... crates/engine/build.rs honors PILL_GIT_SHA and safe.directory=*" gr
 check "  ... macOS arm64 hub build falls back to ld_classic on Xcode 15-16 ld-prime (FB20884404)" grep -qF 'export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-ld_classic"' "$script"
 check "  ... the node's cargo runs without RUSTFLAGS" grep -q 'node_cargo_env=(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS)' "$script"
 check "  ... the node's workspace through it, for its own target" grep -qF '${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"' "$script"
-check "  ... the hub's workspace with RUSTFLAGS, for the glibc target" grep -qF '(cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")' "$script"
+check "  ... the hub's workspace with RUSTFLAGS, for the glibc target" grep -qF '(cd "$pill" && cargo build --release --locked --target "$t" --workspace --exclude pill-workspace-hack --bins --manifest-path "$src/pill/Cargo.toml")' "$script"
 check "  ... the node's helpers from the hub's workspace, for the node's target" grep -qF '${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" -p pill-plugin --bin pill-zoho-cliq --bin pill-quickbooks --manifest-path "$src/pill/Cargo.toml"' "$script"
 check "  ... both targets added" grep -qF 'for want in "$t" "$nt"; do' "$script"
 # Where each program is taken from (stage_bins): run on its own below.

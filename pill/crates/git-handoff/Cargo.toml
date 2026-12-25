@@ -15,4 +15,5 @@ sha2.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+pill-workspace-hack = { path = "../workspace-hack" }
 pill-git-confine = { path = "../git-confine", features = ["testing"] }
