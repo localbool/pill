@@ -9,7 +9,9 @@ members = [
 ]
 # Darkline's PDF engine for the browser: a workspace of its own (its patched
 # hayro crates stay out of this lock). crates/pdf-wasm/Cargo.toml.
-exclude = ["crates/pdf-wasm"]
+# vendor/keepass: another project's crate, neither linted nor tested as ours
+# (vendor/keepass/PILL.md).
+exclude = ["crates/pdf-wasm", "vendor/keepass"]
 
 [workspace.package]
 version = "1.0.0"

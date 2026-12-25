@@ -31,8 +31,8 @@
 //! `base_revision` (else a conflict, nothing written), only the changed
 //! fields written (the entry's prior version appended to its history,
 //! oldest first as KeePass keeps it, held to the database's
-//! `HistoryMaxItems`; every other field, icon, tag and auto-type setting as
-//! it was), then saved crash-safe: the file as read copied to
+//! `HistoryMaxItems`, `-1` there being no limit; every other field, icon, tag
+//! and auto-type setting as it was), then saved crash-safe: the file as read copied to
 //! `<db>.pill.bak` and the new database written to a sibling temp file
 //! (`0600`), both synced; the file on disk compared with the one read once
 //! more, and only then the temp file renamed over it. A file changed on
@@ -42,15 +42,15 @@
 //!
 //! Only KDBX 4 is written: a KDBX 3 (or KeePass 1) database is read alone,
 //! its push refused [`SyncError::ReadOnly`] before anything else, never
-//! converted; so is one with an attachment (`keepass` 0.8 reads past an
-//! entry's attachment reference, so a save would leave every one out).
+//! converted; so is one with an attachment. A pull says which it is
+//! ([`PullBatch::supports_writeback`]), so no change is taken here that could
+//! never be written there.
 //!
-//! A save by `keepass` 0.8 also leaves out, across the whole database, a
-//! few things it does not model, none of them a secret: an entry's or
-//! group's `PreviousParentGroup` (KDBX 4.1), a group's `Tags`, a custom
-//! icon's `Name` and `LastModificationTime`, auto-type's
-//! `DataTransferObfuscation`, Meta's `MasterKeyChangeForceOnce`, and custom
-//! string fields whose value is empty.
+//! `keepass` saves KDBX 4.1 alone, so a 4.0 database is 4.1 once written
+//! back: the same container, which KeePassXC reads whichever it is and
+//! writes itself whenever an entry needs it. What a save leaves out, none of
+//! it a secret: Meta's `MasterKeyChangeForceOnce`, a custom icon no picture
+//! is kept for, and a field holding blanks alone (kept, empty).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -62,9 +62,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use base64::Engine as _;
 use keepass::config::DatabaseVersion;
-use keepass::db::{DeletedObject, Entry, Group, History, Times, Value};
-use keepass::error::{DatabaseIntegrityError, DatabaseOpenError};
-use keepass::{Database, DatabaseKey};
+use keepass::db::{Entry, EntryId, Group, GroupId, GroupRef, History, Times, Value};
+use keepass::error::DatabaseOpenError;
+use keepass::{Database, DatabaseKey, CURRENT_TARGET_DATABASE_VERSION};
 use pill_proto::vault::{ItemField, SecretKind};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -286,7 +286,7 @@ fn open_database(bytes: &[u8], keys: &KeyMaterial) -> Result<Database, SyncError
     Database::parse(bytes, keys.database_key()?).map_err(|err| match err {
         // A wrong key, or a key file that is none: the credential's fault.
         DatabaseOpenError::Key(_) => SyncError::BadCredential,
-        DatabaseOpenError::DatabaseIntegrity(DatabaseIntegrityError::Cryptography(_)) if kdbx3 => SyncError::BadCredential,
+        DatabaseOpenError::Cryptography(_) if kdbx3 => SyncError::BadCredential,
         DatabaseOpenError::UnsupportedVersion => SyncError::Provider("unsupported_kdbx_version".into()),
         _ => SyncError::Provider("corrupt_kdbx".into()),
     })
@@ -302,7 +302,7 @@ fn recycle_bin_id(db: &Database) -> Option<String> {
 /// Whether `group`, `depth` below the root, is the recycle bin.
 fn is_recycle_bin(group: &Group, depth: usize, bin: Option<&str>) -> bool {
     match bin {
-        Some(bin) => group.uuid.to_string() == bin,
+        Some(bin) => group.id().to_string() == bin,
         None => depth == 1 && group.name == RECYCLE_BIN_NAME,
     }
 }
@@ -321,16 +321,16 @@ fn root_vault(root: &Group) -> Option<String> {
 }
 
 /// Every entry outside the recycle bin, with its vault.
-fn walk(group: &Group, vault: Option<&str>, depth: usize, bin: Option<&str>, visit: &mut dyn FnMut(&Entry, Option<&str>)) {
-    for entry in &group.entries {
-        visit(entry, vault);
+fn walk(group: &GroupRef<'_>, vault: Option<&str>, depth: usize, bin: Option<&str>, visit: &mut dyn FnMut(&Entry, Option<&str>)) {
+    for entry in group.entries() {
+        visit(&entry, vault);
     }
-    for child in &group.groups {
-        if is_recycle_bin(child, depth + 1, bin) {
+    for child in group.groups() {
+        if is_recycle_bin(&child, depth + 1, bin) {
             continue;
         }
-        let child_vault = child_vault(vault, depth, child);
-        walk(child, child_vault.as_deref(), depth + 1, bin, visit);
+        let child_vault = child_vault(vault, depth, &child);
+        walk(&child, child_vault.as_deref(), depth + 1, bin, visit);
     }
 }
 
@@ -494,7 +494,7 @@ fn entry_totp(entry: &Entry) -> Option<String> {
 /// An entry as Pill keeps it, with its revision (the keyed fingerprint:
 /// a `.kdbx` keeps no revision of its own).
 fn entry_item(entry: &Entry, vault: Option<&str>, salt: &[u8]) -> ExternalItem {
-    let mut item = ExternalItem::new(entry.uuid.to_string(), text(entry, TITLE));
+    let mut item = ExternalItem::new(entry.id().to_string(), text(entry, TITLE));
     item.kind = SecretKind::Password;
     item.vault = vault.map(str::to_owned);
     item.username = text(entry, USERNAME);
@@ -502,7 +502,7 @@ fn entry_item(entry: &Entry, vault: Option<&str>, salt: &[u8]) -> ExternalItem {
     item.urls = entry_urls(entry);
     item.totp_uri = entry_totp(entry);
     item.notes = Some(text(entry, NOTES)).filter(|notes| !notes.is_empty());
-    item.external_updated_at = entry.times.get_last_modification().map(|time| time.and_utc().timestamp_millis());
+    item.external_updated_at = entry.times.last_modification.map(|time| time.and_utc().timestamp_millis());
     item.external_hash = item_hash(salt, &item);
     item
 }
@@ -515,67 +515,47 @@ fn pull_now(req: &PullRequest) -> Result<PullBatch, SyncError> {
     let bin = recycle_bin_id(&db);
     let salt: &[u8] = &req.secrets.salt;
     let mut items = Vec::new();
-    let root = root_vault(&db.root);
-    walk(&db.root, root.as_deref(), 0, bin.as_deref(), &mut |entry, vault| {
+    let root = root_vault(&db.root());
+    walk(&db.root(), root.as_deref(), 0, bin.as_deref(), &mut |entry, vault| {
         let item = entry_item(entry, vault, salt);
         if scope_takes(&req.scope, &item) {
             items.push(item);
         }
     });
-    Ok(PullBatch { items, complete: true, truncated: false })
+    Ok(PullBatch { items, complete: true, supports_writeback: Some(writable(&db)), ..Default::default() })
 }
 
 // --- Finding and patching entries ---------------------------------------
 
-/// Where an entry is: the group indices from the root, its index there and
-/// its vault.
+/// An entry found, and its vault.
 struct Found {
-    groups: Vec<usize>,
-    index: usize,
+    id: EntryId,
     vault: Option<String>,
 }
 
 /// The entry with id `id` outside the recycle bin.
-fn find_entry(group: &Group, id: &str, vault: Option<&str>, depth: usize, bin: Option<&str>, at: &mut Vec<usize>) -> Option<Found> {
-    if let Some(index) = group.entries.iter().position(|entry| entry.uuid.to_string().eq_ignore_ascii_case(id)) {
-        return Some(Found { groups: at.clone(), index, vault: vault.map(str::to_owned) });
+fn find_entry(group: &GroupRef<'_>, id: &str, vault: Option<&str>, depth: usize, bin: Option<&str>) -> Option<Found> {
+    if let Some(id) = group.entry_ids().find(|entry| entry.to_string().eq_ignore_ascii_case(id)) {
+        return Some(Found { id, vault: vault.map(str::to_owned) });
     }
-    for (index, child) in group.groups.iter().enumerate() {
-        if is_recycle_bin(child, depth + 1, bin) {
+    for child in group.groups() {
+        if is_recycle_bin(&child, depth + 1, bin) {
             continue;
         }
-        let child_vault = child_vault(vault, depth, child);
-        at.push(index);
-        if let Some(found) = find_entry(child, id, child_vault.as_deref(), depth + 1, bin, at) {
-            return Some(found);
+        let child_vault = child_vault(vault, depth, &child);
+        let found = find_entry(&child, id, child_vault.as_deref(), depth + 1, bin);
+        if found.is_some() {
+            return found;
         }
-        at.pop();
     }
     None
 }
 
-fn group_at<'a>(root: &'a mut Group, path: &[usize]) -> &'a mut Group {
-    let mut group = root;
-    for &index in path {
-        group = &mut group.groups[index];
-    }
-    group
-}
-
-/// The group indices to the group `matches` takes, searching the whole
-/// tree.
-fn find_group(group: &Group, matches: &dyn Fn(&Group) -> bool, at: &mut Vec<usize>) -> Option<Vec<usize>> {
-    if matches(group) {
-        return Some(at.clone());
-    }
-    for (index, child) in group.groups.iter().enumerate() {
-        at.push(index);
-        if let Some(found) = find_group(child, matches, at) {
-            return Some(found);
-        }
-        at.pop();
-    }
-    None
+/// The group straight below `parent` that `matches` takes.
+fn child_group(db: &Database, parent: GroupId, matches: impl Fn(&Group) -> bool) -> Option<GroupId> {
+    let parent = db.group(parent)?;
+    let found = parent.groups().find(|child| matches(child)).map(|child| child.id());
+    found
 }
 
 /// Which new fields the database protects in memory.
@@ -597,15 +577,24 @@ impl Protection {
     }
 }
 
+/// `text` without the characters XML 1.0 has no way to write (a form feed, an
+/// escape, U+FFFE): with one in it, KeePassXC opens none of the database.
+fn xml_text(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, '\0'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')).collect()
+}
+
 /// Sets a field, kept protected or not as it was (a new one as `protect`
 /// says); the old value wiped.
+///
+/// Unprotected, it is in the file's XML as it is, less what XML cannot hold
+/// ([`xml_text`]); protected, it is base64 there, and kept whole.
 fn set_text(entry: &mut Entry, key: &str, value: &str, protect: bool) {
     let protect = match entry.fields.get(key) {
         Some(Value::Protected(_)) => true,
         Some(Value::Unprotected(_)) => false,
         _ => protect,
     };
-    let value = if protect { Value::Protected(value.to_owned().into()) } else { Value::Unprotected(value.to_owned()) };
+    let value = if protect { Value::protected(value) } else { Value::unprotected(xml_text(value)) };
     if let Some(Value::Unprotected(mut old)) = entry.fields.insert(key.to_owned(), value) {
         old.zeroize();
     }
@@ -686,58 +675,64 @@ fn applied(item: &ExternalItem) -> PushOutcome {
     PushOutcome::Applied { external_id: item.external_id.clone(), new_hash: item.external_hash.clone(), updated_at: item.external_updated_at }
 }
 
-/// The group a new entry goes in: its vault's path below the root (made
-/// where missing), or the root.
-fn target_group(db: &mut Database, vault: Option<&str>, bin: Option<&str>) -> Result<Vec<usize>, SyncError> {
-    let vault = vault.map(str::trim).filter(|vault| !vault.is_empty());
-    let Some(vault) = vault else { return Ok(Vec::new()) };
-    if vault.eq_ignore_ascii_case(db.root.name.trim()) {
-        return Ok(Vec::new());
+/// A group or entry just found or made that is not there: never expected,
+/// and never a panic with the owner's database open.
+fn inconsistent() -> SyncError {
+    SyncError::Provider("kdbx_inconsistent".into())
+}
+
+/// The group a new entry goes in, and its vault: its vault's path below the
+/// root (made where missing), or the root.
+fn target_group(db: &mut Database, vault: Option<&str>, bin: Option<&str>) -> Result<(GroupId, Option<String>), SyncError> {
+    let mut at = db.root().id();
+    let mut at_vault = root_vault(&db.root());
+    // A group's name is in the XML too.
+    let vault = vault.map(xml_text).unwrap_or_default();
+    let vault = vault.trim();
+    if vault.is_empty() {
+        return Ok((at, at_vault));
     }
-    let mut path = Vec::new();
-    let mut group = &mut db.root;
+    if vault.eq_ignore_ascii_case(db.root().name.trim()) {
+        return Ok((at, at_vault));
+    }
     for (depth, name) in vault.split('/').map(str::trim).filter(|name| !name.is_empty()).enumerate() {
-        let index = match group.groups.iter().position(|child| child.name == name) {
-            Some(index) => index,
+        let child = match child_group(db, at, |child| child.name == name) {
+            Some(child) => child,
             None => {
-                group.groups.push(Group::new(name));
-                group.groups.len() - 1
+                let mut parent = db.group_mut(at).ok_or_else(inconsistent)?;
+                let mut made = parent.add_group();
+                made.name = name.to_owned();
+                made.id()
             }
         };
-        if is_recycle_bin(&group.groups[index], depth + 1, bin) {
+        let group = db.group(child).ok_or_else(inconsistent)?;
+        if is_recycle_bin(&group, depth + 1, bin) {
             return Err(SyncError::Invalid("vault_is_recycle_bin".into()));
         }
-        path.push(index);
-        group = &mut group.groups[index];
+        at_vault = child_vault(at_vault.as_deref(), depth, &group);
+        at = child;
     }
-    Ok(path)
+    Ok((at, at_vault))
 }
 
 fn create(db: &mut Database, req: &PushRequest, salt: &[u8], bin: Option<&str>) -> Result<Step, SyncError> {
     let protect = Protection::of(db);
-    let path = target_group(db, req.item.vault.as_deref(), bin)?;
-    let mut entry = Entry::new();
+    let (group, vault) = target_group(db, req.item.vault.as_deref(), bin)?;
+    let mut group = db.group_mut(group).ok_or_else(inconsistent)?;
+    let mut entry = group.add_entry();
+    // None yet, as KeePassXC writes a new entry.
+    entry.history = None;
     patch_entry(&mut entry, &req.item, &ItemField::ALL, protect);
-    let vault = {
-        let mut vault = root_vault(&db.root);
-        let mut group = &db.root;
-        for (depth, &index) in path.iter().enumerate() {
-            group = &group.groups[index];
-            vault = child_vault(vault.as_deref(), depth, group);
-        }
-        vault
-    };
-    let item = entry_item(&entry, vault.as_deref(), salt);
-    group_at(&mut db.root, &path).entries.push(entry);
-    Ok(Step::Save(applied(&item)))
+    Ok(Step::Save(applied(&entry_item(&entry, vault.as_deref(), salt))))
 }
 
 fn update(db: &mut Database, req: &PushRequest, salt: &[u8], bin: Option<&str>) -> Result<Step, SyncError> {
     let protect = Protection::of(db);
     let history_most = db.meta.history_max_items;
-    let root = root_vault(&db.root);
-    let found = find_entry(&db.root, req.item.external_id.trim(), root.as_deref(), 0, bin, &mut Vec::new()).ok_or(SyncError::NotFound)?;
-    let entry = &mut group_at(&mut db.root, &found.groups).entries[found.index];
+    let root = root_vault(&db.root());
+    let found = find_entry(&db.root(), req.item.external_id.trim(), root.as_deref(), 0, bin).ok_or(SyncError::NotFound)?;
+    let mut entry = db.entry_mut(found.id).ok_or(SyncError::NotFound)?;
+    let entry: &mut Entry = &mut entry;
     let current = entry_item(entry, found.vault.as_deref(), salt);
     if req.base_revision.as_ref().is_some_and(|base| *base != current.external_hash) {
         return Ok(Step::Answer(PushOutcome::Conflict { upstream: current }));
@@ -751,19 +746,20 @@ fn update(db: &mut Database, req: &PushRequest, salt: &[u8], bin: Option<&str>) 
         return Ok(Step::Answer(applied(&current)));
     }
     keep_in_history(entry, before, history_most);
-    entry.times.set_last_modification(Times::now());
+    entry.times.last_modification = Some(Times::now());
     Ok(Step::Save(applied(&entry_item(entry, found.vault.as_deref(), salt))))
 }
 
 /// Appends `earlier` to the entry's history, which KeePass keeps oldest
 /// first (KeePassXC drops from the front past `HistoryMaxItems`), held to
-/// `most` versions when the database sets it. `keepass`'s
+/// `most` versions when the database sets it (`-1`: KeePassXC's "unlimited",
+/// none ever dropped). `keepass`'s
 /// `History::add_entry` puts each at the front, so the history is rebuilt
 /// newest first.
-fn keep_in_history(entry: &mut Entry, mut earlier: Entry, most: Option<usize>) {
+fn keep_in_history(entry: &mut Entry, mut earlier: Entry, most: Option<isize>) {
     earlier.history = None;
     let older: Vec<Entry> = entry.history.take().map(|history| history.get_entries().clone()).unwrap_or_default();
-    let dropped = match most {
+    let dropped = match most.and_then(|most| usize::try_from(most).ok()) {
         Some(most) if most > 0 => (older.len() + 1).saturating_sub(most),
         _ => 0,
     };
@@ -780,42 +776,45 @@ fn delete(db: &mut Database, req: &PushRequest, salt: &[u8], bin: Option<&str>) 
     if id.is_empty() {
         return Err(SyncError::Invalid("external_id_required".into()));
     }
-    let root = root_vault(&db.root);
-    let found = find_entry(&db.root, id, root.as_deref(), 0, bin, &mut Vec::new()).ok_or(SyncError::NotFound)?;
-    let current = entry_item(&group_at(&mut db.root, &found.groups).entries[found.index], found.vault.as_deref(), salt);
+    let root = root_vault(&db.root());
+    let found = find_entry(&db.root(), id, root.as_deref(), 0, bin).ok_or(SyncError::NotFound)?;
+    let entry = db.entry(found.id).ok_or(SyncError::NotFound)?;
+    let current = entry_item(&entry, found.vault.as_deref(), salt);
     if req.base_revision.as_ref().is_some_and(|base| *base != current.external_hash) {
         return Ok(Step::Answer(PushOutcome::Conflict { upstream: current }));
     }
-    let mut entry = group_at(&mut db.root, &found.groups).entries.remove(found.index);
     let now = Times::now();
     if db.meta.recyclebin_enabled == Some(false) {
-        db.deleted_objects.objects.push(DeletedObject { uuid: entry.uuid, deletion_time: now });
+        db.entry_mut(found.id).ok_or(SyncError::NotFound)?.remove();
+        db.deleted_objects.insert(found.id.uuid(), Some(now));
     } else {
-        let bin_path = match bin.and_then(|bin| find_group(&db.root, &|group: &Group| group.uuid.to_string() == bin, &mut Vec::new())) {
-            Some(path) => path,
-            None => match db.root.groups.iter().position(|group| bin.is_none() && group.name == RECYCLE_BIN_NAME) {
+        let named = bin.and_then(|bin| db.iter_all_groups().find(|group| group.id().to_string() == bin).map(|group| group.id()));
+        let bin = match named {
+            Some(id) => id,
+            None => {
+                let by_name = if bin.is_none() { child_group(db, db.root().id(), |group| group.name == RECYCLE_BIN_NAME) } else { None };
+                let id = match by_name {
+                    Some(id) => id,
+                    None => {
+                        let mut root = db.root_mut();
+                        let mut made = root.add_group();
+                        made.name = RECYCLE_BIN_NAME.to_owned();
+                        made.set_icon_builtin(RECYCLE_BIN_ICON);
+                        made.enable_autotype = Some(false);
+                        made.enable_searching = Some(false);
+                        made.id()
+                    }
+                };
                 // Named now, as KeePassXC knows its bin by id alone.
-                Some(index) => {
-                    db.meta.recyclebin_enabled = Some(true);
-                    db.meta.recyclebin_uuid = Some(db.root.groups[index].uuid);
-                    db.meta.recyclebin_changed = Some(now);
-                    vec![index]
-                }
-                None => {
-                    let mut group = Group::new(RECYCLE_BIN_NAME);
-                    group.icon_id = Some(RECYCLE_BIN_ICON);
-                    group.enable_autotype = Some("false".into());
-                    group.enable_searching = Some("false".into());
-                    db.meta.recyclebin_enabled = Some(true);
-                    db.meta.recyclebin_uuid = Some(group.uuid);
-                    db.meta.recyclebin_changed = Some(now);
-                    db.root.groups.push(group);
-                    vec![db.root.groups.len() - 1]
-                }
-            },
+                db.meta.recyclebin_enabled = Some(true);
+                db.meta.recyclebin_uuid = Some(id.uuid());
+                db.meta.recyclebin_changed = Some(now);
+                id
+            }
         };
-        entry.times.set_location_changed(now);
-        group_at(&mut db.root, &bin_path).entries.push(entry);
+        let mut entry = db.entry_mut(found.id).ok_or(SyncError::NotFound)?;
+        entry.move_to(bin).map_err(|_| inconsistent())?;
+        entry.times.location_changed = Some(now);
     }
     Ok(Step::Save(PushOutcome::Applied { external_id: current.external_id.clone(), new_hash: String::new(), updated_at: None }))
 }
@@ -910,12 +909,20 @@ fn sync_folder(path: &Path) {
     let _ = path;
 }
 
-/// Whether `keepass` 0.8 can save the database as it was read, losing
-/// nothing the owner keeps: KDBX 4 alone (never convert the owner's file),
-/// and no attachment (it reads past an entry's reference to one, so a save
-/// would leave them all out; in KDBX 4 they sit in the inner header).
+/// Whether the database is written back: KDBX 4 alone (an older one is the
+/// owner's to convert), of a minor version `keepass` saves, with no
+/// attachment, and with every earlier version of an entry under that entry's
+/// own id, as KeePassXC writes them: one under another's is the owner's to put
+/// right there, never risked in a save (vendor/keepass/PILL.md). What a pull says of the file
+/// ([`PullBatch::supports_writeback`]) and what a push goes by are this one
+/// reading.
 fn writable(db: &Database) -> bool {
-    matches!(db.config.version, DatabaseVersion::KDB4(_)) && db.header_attachments.is_empty()
+    let saved = match (&db.config.version, &CURRENT_TARGET_DATABASE_VERSION) {
+        (DatabaseVersion::KDB4(minor), DatabaseVersion::KDB4(most)) => minor <= most,
+        _ => false,
+    };
+    let own_history = |entry: &Entry| entry.history.as_ref().is_none_or(|history| history.get_entries().iter().all(|earlier| earlier.id() == entry.id()));
+    saved && db.num_attachments() == 0 && db.iter_all_entries().all(|entry| own_history(&entry))
 }
 
 /// A push's hold on the database: `<db>.pill.lock`, made new, removed when
@@ -979,6 +986,8 @@ fn push_now(req: &PushRequest) -> Result<PushOutcome, SyncError> {
             Step::Answer(outcome) => return Ok(outcome),
             Step::Save(outcome) => outcome,
         };
+        // 4.0 to 4.1, the one minor version `keepass` saves; never from KDBX 3.
+        db.upgrade().map_err(|_| SyncError::ReadOnly)?;
         let mut saved = Vec::new();
         db.save(&mut saved, keys.database_key()?).map_err(|_| SyncError::Provider("kdbx_save_failed".into()))?;
         drop(db);
@@ -1004,6 +1013,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use keepass::config::{DatabaseConfig, KdfConfig};
+    use keepass::db::{AutoType, AutoTypeAssociation, GroupMut};
 
     use super::*;
 
@@ -1039,64 +1049,81 @@ mod tests {
 
     /// A KDBX 4 config with a quick KDF (a test's database, not a real one).
     fn quick_config() -> DatabaseConfig {
-        DatabaseConfig { kdf_config: KdfConfig::Aes { rounds: 100 }, ..DatabaseConfig::default() }
+        let mut config = DatabaseConfig::default();
+        config.kdf_config = KdfConfig::Aes { rounds: 100 };
+        config
     }
 
     fn put(entry: &mut Entry, key: &str, value: &str) {
-        entry.fields.insert(key.to_owned(), if key == PASSWORD || key == OTP { Value::Protected(value.to_owned().into()) } else { Value::Unprotected(value.to_owned()) });
+        entry.fields.insert(key.to_owned(), if key == PASSWORD || key == OTP { Value::protected(value) } else { Value::unprotected(value) });
     }
 
-    fn login(title: &str, username: &str, password: &str, url: &str) -> Entry {
-        let mut entry = Entry::new();
-        put(&mut entry, TITLE, title);
-        put(&mut entry, USERNAME, username);
-        put(&mut entry, PASSWORD, password);
-        put(&mut entry, URL, url);
-        put(&mut entry, NOTES, "");
-        entry
+    /// A login made in `group`, `more` fields beside its own.
+    fn login(group: &mut GroupMut<'_>, title: &str, username: &str, password: &str, url: &str, more: &[(&str, &str)]) -> EntryId {
+        let mut entry = group.add_entry();
+        entry.history = None;
+        for (key, value) in [(TITLE, title), (USERNAME, username), (PASSWORD, password), (URL, url), (NOTES, "")].iter().chain(more) {
+            put(&mut entry, key, value);
+        }
+        entry.id()
     }
 
     /// The fixture: entries at the root, in `Work` and `Work/Cloud`, with
     /// TOTP keys in each of the three forms, extras Pill does not read, and
     /// one in the recycle bin.
     fn fixture_db() -> Database {
-        let mut db = Database::new(quick_config());
-        db.root.name = "Passwords".into();
-        let mut github = login("GitHub", "alice", "gh-pass", "https://github.com/login");
-        put(&mut github, OTP, "otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub");
-        put(&mut github, "KP2A_URL_1", "https://gist.github.com");
-        put(&mut github, "Recovery code", "keep-me");
+        let mut db = Database::with_config(quick_config());
+        let mut root = db.root_mut();
+        root.name = "Passwords".into();
+        let github = login(
+            &mut root,
+            "GitHub",
+            "alice",
+            "gh-pass",
+            "https://github.com/login",
+            &[(OTP, "otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"), ("KP2A_URL_1", "https://gist.github.com"), ("Recovery code", "keep-me")],
+        );
+        let mut github = root.entry_mut(github).unwrap();
         github.tags = vec!["dev".into()];
-        github.fields.insert("Backup PIN".into(), Value::Protected("4321".to_owned().into()));
-        db.root.entries.push(github);
+        github.set_protected("Backup PIN", "4321");
 
-        let mut work = Group::new("Work");
-        let mut legacy = login("Jira", "bob", "jira-pass", "https://jira.example.com");
-        put(&mut legacy, LEGACY_SEED, "jbsw y3dp ehpk 3pxp");
-        put(&mut legacy, LEGACY_SETTINGS, "60;8");
-        work.entries.push(legacy);
-        let mut keeotp = login("Dropbox", "frank", "dropbox-pass", "https://www.dropbox.com");
-        put(&mut keeotp, OTP, "key=JBSWY3DPEHPK3PXP%3D&size=8&step=60&otpHashMode=sha256");
-        work.entries.push(keeotp);
-        let mut cloud = Group::new("Cloud");
-        let mut aws = login("AWS", "root", "aws-pass", "https://console.aws.amazon.com");
-        put(&mut aws, KP2_SECRET_BASE32, "JBSWY3DPEHPK3PXP");
-        put(&mut aws, KP2_ALGORITHM, "HMAC-SHA-256");
-        put(&mut aws, NOTES, "root account");
-        cloud.entries.push(aws);
-        let mut steam = login("Steam", "carol", "steam-pass", "https://store.steampowered.com");
-        put(&mut steam, LEGACY_SEED, "JBSWY3DPEHPK3PXP");
-        put(&mut steam, LEGACY_SETTINGS, "30;S");
-        cloud.entries.push(steam);
-        work.groups.push(cloud);
-        db.root.groups.push(work);
+        let mut work = root.add_group();
+        work.name = "Work".into();
+        login(&mut work, "Jira", "bob", "jira-pass", "https://jira.example.com", &[(LEGACY_SEED, "jbsw y3dp ehpk 3pxp"), (LEGACY_SETTINGS, "60;8")]);
+        login(&mut work, "Dropbox", "frank", "dropbox-pass", "https://www.dropbox.com", &[(OTP, "key=JBSWY3DPEHPK3PXP%3D&size=8&step=60&otpHashMode=sha256")]);
+        let mut cloud = work.add_group();
+        cloud.name = "Cloud".into();
+        login(&mut cloud, "AWS", "root", "aws-pass", "https://console.aws.amazon.com", &[(KP2_SECRET_BASE32, "JBSWY3DPEHPK3PXP"), (KP2_ALGORITHM, "HMAC-SHA-256"), (NOTES, "root account")]);
+        login(&mut cloud, "Steam", "carol", "steam-pass", "https://store.steampowered.com", &[(LEGACY_SEED, "JBSWY3DPEHPK3PXP"), (LEGACY_SETTINGS, "30;S")]);
 
-        let mut bin = Group::new(RECYCLE_BIN_NAME);
-        bin.entries.push(login("Old bank", "dave", "bank-pass", "https://bank.example"));
+        let mut bin = root.add_group();
+        bin.name = RECYCLE_BIN_NAME.into();
+        login(&mut bin, "Old bank", "dave", "bank-pass", "https://bank.example", &[]);
+        let bin = bin.id().uuid();
         db.meta.recyclebin_enabled = Some(true);
-        db.meta.recyclebin_uuid = Some(bin.uuid);
-        db.root.groups.push(bin);
+        db.meta.recyclebin_uuid = Some(bin);
         db
+    }
+
+    /// The entry titled `title`, wherever it is.
+    fn titled(db: &Database, title: &str) -> Entry {
+        let found = db.iter_all_entries().find(|entry| entry.get(TITLE) == Some(title)).map(|entry| entry.clone());
+        found.unwrap_or_else(|| panic!("no entry titled {title}"))
+    }
+
+    fn id_of(db: &Database, title: &str) -> EntryId {
+        titled(db, title).id()
+    }
+
+    /// The titles in the group named `group`.
+    fn titles_in(db: &Database, group: &str) -> Vec<String> {
+        let found = db.iter_all_groups().find(|kept| kept.name == group).map(|kept| kept.entries().map(|entry| text(&entry, TITLE)).collect());
+        found.unwrap_or_else(|| panic!("no group named {group}"))
+    }
+
+    /// The database's XML as its file holds it: what KeePassXC reads.
+    fn inner_xml(path: &Path) -> String {
+        String::from_utf8(Database::get_xml(&mut File::open(path).unwrap(), DatabaseKey::new().with_password(PASSWORD_A)).unwrap()).unwrap()
     }
 
     fn save_db(db: &Database, path: &Path, key: DatabaseKey) {
@@ -1135,6 +1162,7 @@ mod tests {
     async fn pull_all(db: &Path) -> Vec<ExternalItem> {
         let batch = KeePassXcAdapter.pull(&pull_req(db, Some(PASSWORD_A))).await.unwrap();
         assert!(batch.complete && !batch.truncated);
+        assert_eq!(batch.supports_writeback, Some(true));
         batch.items
     }
 
@@ -1284,7 +1312,7 @@ mod tests {
         let db = fixture(&scratch);
         let original = fs::read(&db).unwrap();
         let github = by_label(&pull_all(&db).await, "GitHub").clone();
-        let before = open_db(&db, DatabaseKey::new().with_password(PASSWORD_A)).root.entries[0].clone();
+        let before = titled(&open_db(&db, DatabaseKey::new().with_password(PASSWORD_A)), "GitHub");
 
         // Every field differs in the request; only the password is named.
         let mut sent = github.clone();
@@ -1302,11 +1330,11 @@ mod tests {
         assert_eq!(after.external_hash, new_hash, "the new revision is the one a pull reads");
         assert_eq!((after.label.as_str(), after.notes.as_deref(), after.urls.clone(), after.totp_uri.clone()), ("GitHub", None, github.urls.clone(), github.totp_uri.clone()));
 
-        let entry = open_db(&db, DatabaseKey::new().with_password(PASSWORD_A)).root.entries[0].clone();
+        let entry = titled(&open_db(&db, DatabaseKey::new().with_password(PASSWORD_A)), "GitHub");
         assert_eq!(entry.get("Recovery code"), Some("keep-me"), "a custom field kept");
-        assert!(matches!(entry.fields.get("Backup PIN"), Some(Value::Protected(_))) && entry.get("Backup PIN") == Some("4321"), "a protected custom field kept, protected");
+        assert!(entry.fields["Backup PIN"].is_protected() && entry.get("Backup PIN") == Some("4321"), "a protected custom field kept, protected");
         assert_eq!(entry.tags, before.tags);
-        assert!(matches!(entry.fields.get(PASSWORD), Some(Value::Protected(_))), "the password stays protected");
+        assert!(entry.fields[PASSWORD].is_protected(), "the password stays protected");
         let history = entry.history.as_ref().expect("the earlier version kept");
         assert_eq!(history.get_entries().len(), 1);
         assert_eq!(history.get_entries()[0].get_password(), Some("gh-pass"));
@@ -1333,7 +1361,7 @@ mod tests {
             let github = by_label(&pull_all(&path).await, "GitHub").clone();
             let sent = github.clone().with(|item| item.password = password.into());
             KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(github.external_hash.clone()), &[ItemField::Password])).await.unwrap();
-            let entry = open_db(&path, DatabaseKey::new().with_password(PASSWORD_A)).root.entries[0].clone();
+            let entry = titled(&open_db(&path, DatabaseKey::new().with_password(PASSWORD_A)), "GitHub");
             let versions: Vec<String> = entry.history.as_ref().unwrap().get_entries().iter().map(|earlier| earlier.get_password().unwrap().to_owned()).collect();
             let expected: Vec<&str> = match n {
                 0 => vec!["gh-pass"],
@@ -1356,7 +1384,7 @@ mod tests {
         let outcome = KeePassXcAdapter.push(&push_req(&db, WritebackOp::Upsert, sent, Some(jira.external_hash.clone()), &[ItemField::Urls, ItemField::TotpUri])).await.unwrap();
         assert!(matches!(outcome, PushOutcome::Applied { .. }));
         let opened = open_db(&db, DatabaseKey::new().with_password(PASSWORD_A));
-        let entry = &opened.root.groups[0].entries[0];
+        let entry = titled(&opened, "Jira");
         assert_eq!(entry.get(URL), Some("https://jira.example.com"));
         assert_eq!((entry.get("KP2A_URL_1"), entry.get("KP2A_URL_2")), (Some("https://wiki.example.com"), Some("https://status.example.com")));
         assert_eq!(entry.get(OTP), Some("otpauth://totp/Jira:bob?secret=GEZDGNBVGY3TQOJQ&issuer=Jira"));
@@ -1414,7 +1442,8 @@ mod tests {
 
         // KeePassXC changes the entry meanwhile.
         let mut edited = open_db(&db, DatabaseKey::new().with_password(PASSWORD_A));
-        put(&mut edited.root.entries[0], PASSWORD, "changed-in-keepassxc");
+        let id = id_of(&edited, "GitHub");
+        put(&mut edited.entry_mut(id).unwrap(), PASSWORD, "changed-in-keepassxc");
         save_db(&edited, &db, DatabaseKey::new().with_password(PASSWORD_A));
         let on_disk = fs::read(&db).unwrap();
 
@@ -1459,8 +1488,7 @@ mod tests {
         let labels: BTreeSet<String> = pull_all(&db).await.iter().map(|item| item.label.clone()).collect();
         assert!(!labels.contains("AWS"));
         let opened = open_db(&db, DatabaseKey::new().with_password(PASSWORD_A));
-        let bin = opened.root.groups.iter().find(|group| group.name == RECYCLE_BIN_NAME).unwrap();
-        assert!(bin.entries.iter().any(|entry| entry.get_title() == Some("AWS")), "moved to the recycle bin");
+        assert!(titles_in(&opened, RECYCLE_BIN_NAME).contains(&"AWS".to_owned()), "moved to the recycle bin");
         // Once in the bin, it is gone.
         assert_eq!(KeePassXcAdapter.push(&push_req(&db, WritebackOp::Delete, aws, None, &[])).await, Err(SyncError::NotFound));
 
@@ -1470,12 +1498,8 @@ mod tests {
         save_db(&off, &db, DatabaseKey::new().with_password(PASSWORD_A));
         KeePassXcAdapter.push(&push_req(&db, WritebackOp::Delete, jira.clone(), Some(jira.external_hash.clone()), &[])).await.unwrap();
         let opened = open_db(&db, DatabaseKey::new().with_password(PASSWORD_A));
-        let mut titles = Vec::new();
-        let mut all = |group: &Group| titles.extend(group.entries.iter().filter_map(|entry| entry.get_title().map(str::to_owned)));
-        all(&opened.root);
-        opened.root.groups.iter().for_each(&mut all);
-        assert!(!titles.iter().any(|title| title == "Jira"));
-        assert_eq!(opened.deleted_objects.objects.len(), 1);
+        assert!(!opened.iter_all_entries().any(|entry| entry.get(TITLE) == Some("Jira")));
+        assert_eq!(opened.deleted_objects.len(), 1);
     }
 
     #[tokio::test]
@@ -1488,22 +1512,23 @@ mod tests {
         let aws = by_label(&pull_all(&path).await, "AWS").clone();
         KeePassXcAdapter.push(&push_req(&path, WritebackOp::Delete, aws.clone(), Some(aws.external_hash.clone()), &[])).await.unwrap();
         let opened = open_db(&path, DatabaseKey::new().with_password(PASSWORD_A));
-        let bin = opened.root.groups.iter().find(|group| group.name == RECYCLE_BIN_NAME).unwrap();
-        assert_eq!(opened.meta.recyclebin_uuid, Some(bin.uuid), "named in the database, as KeePassXC needs");
+        let bin = child_group(&opened, opened.root().id(), |group| group.name == RECYCLE_BIN_NAME).unwrap();
+        assert_eq!(opened.meta.recyclebin_uuid, Some(bin.uuid()), "named in the database, as KeePassXC needs");
         assert!(opened.meta.recyclebin_changed.is_some());
-        assert!(bin.entries.iter().any(|entry| entry.get_title() == Some("AWS")));
+        assert!(titles_in(&opened, RECYCLE_BIN_NAME).contains(&"AWS".to_owned()));
 
         // No bin at all: one is made and named.
         let mut fixture = fixture_db();
         fixture.meta.recyclebin_uuid = None;
-        fixture.root.groups.retain(|group| group.name != RECYCLE_BIN_NAME);
+        let bin = child_group(&fixture, fixture.root().id(), |group| group.name == RECYCLE_BIN_NAME).unwrap();
+        fixture.group_mut(bin).unwrap().remove();
         save_db(&fixture, &path, DatabaseKey::new().with_password(PASSWORD_A));
         let jira = by_label(&pull_all(&path).await, "Jira").clone();
         KeePassXcAdapter.push(&push_req(&path, WritebackOp::Delete, jira.clone(), Some(jira.external_hash.clone()), &[])).await.unwrap();
         let opened = open_db(&path, DatabaseKey::new().with_password(PASSWORD_A));
-        let bin = opened.root.groups.iter().find(|group| group.name == RECYCLE_BIN_NAME).expect("made");
-        assert_eq!(opened.meta.recyclebin_uuid, Some(bin.uuid));
-        assert!(bin.entries.iter().any(|entry| entry.get_title() == Some("Jira")));
+        let bin = child_group(&opened, opened.root().id(), |group| group.name == RECYCLE_BIN_NAME).expect("made");
+        assert_eq!(opened.meta.recyclebin_uuid, Some(bin.uuid()));
+        assert_eq!(titles_in(&opened, RECYCLE_BIN_NAME), ["Jira"]);
         assert!(!pull_all(&path).await.iter().any(|item| item.label == "Jira"));
     }
 
@@ -1561,6 +1586,7 @@ mod tests {
         assert!(matches!(DatabaseVersion::parse(&fs::read(&db).unwrap()).unwrap(), DatabaseVersion::KDB3(_)));
         let batch = KeePassXcAdapter.pull(&pull_req(&db, Some("demopass"))).await.unwrap();
         assert!(batch.complete && !batch.items.is_empty());
+        assert_eq!(batch.supports_writeback, Some(false), "told on the pull, before any change is taken here");
         assert_eq!(KeePassXcAdapter.pull(&pull_req(&db, Some("wrong"))).await, Err(SyncError::BadCredential));
         let on_disk = fs::read(&db).unwrap();
         let item = batch.items[0].clone();
@@ -1593,15 +1619,317 @@ mod tests {
         let path = scratch.file("vault.kdbx");
         let mut fixture = fixture_db();
         assert!(writable(&fixture));
-        fixture.header_attachments.push(keepass::db::HeaderAttachment { flags: 1, content: b"id.pdf bytes".to_vec() });
+        let id = id_of(&fixture, "Jira");
+        fixture.entry_mut(id).unwrap().add_attachment("id.pdf", Value::protected(b"id.pdf bytes".to_vec()));
         save_db(&fixture, &path, DatabaseKey::new().with_password(PASSWORD_A));
         let on_disk = fs::read(&path).unwrap();
-        let github = by_label(&pull_all(&path).await, "GitHub").clone();
+        let batch = KeePassXcAdapter.pull(&pull_req(&path, Some(PASSWORD_A))).await.unwrap();
+        assert_eq!(batch.supports_writeback, Some(false), "told on the pull, before any change is taken here");
+        let github = by_label(&batch.items, "GitHub").clone();
         // A stale revision too: refused as read-only, never a conflict to settle.
         let sent = github.clone().with(|item| item.password = "from-pill".into());
         assert_eq!(KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some("h1:stale".into()), &[ItemField::Password])).await, Err(SyncError::ReadOnly));
         assert_eq!(fs::read(&path).unwrap(), on_disk);
         assert_eq!(scratch.names(), BTreeSet::from(["vault.kdbx".to_owned()]));
+    }
+
+    /// Auto-type as KeePassXC keeps it for a window that takes the entry's
+    /// own sequence: `<KeystrokeSequence/>`, there and empty.
+    fn window_alone(window: &str) -> AutoType {
+        AutoType { enabled: true, associations: vec![AutoTypeAssociation { window: window.into(), sequence: String::new() }], ..Default::default() }
+    }
+
+    /// VS-4R1 #1: KeePassXC refuses the whole database where an auto-type
+    /// association lacks its (empty) sequence or window, so a save of any
+    /// entry keeps every one's: another's, its own, one in a history.
+    #[tokio::test]
+    async fn a_save_keeps_every_auto_type_association_whole() {
+        let scratch = Scratch::new();
+        let path = scratch.file("vault.kdbx");
+        let mut fixture = fixture_db();
+        for (title, auto_type) in [("GitHub", window_alone("*GitHub*")), ("AWS", window_alone(""))] {
+            let id = id_of(&fixture, title);
+            fixture.entry_mut(id).unwrap().autotype = Some(auto_type);
+        }
+        save_db(&fixture, &path, DatabaseKey::new().with_password(PASSWORD_A));
+        let associations = |expected: usize| {
+            let xml = inner_xml(&path);
+            let whole = |tag: &str| xml.matches(&format!("<{tag}/>")).count() + xml.matches(&format!("</{tag}>")).count();
+            assert_eq!(xml.matches("<Association>").count(), expected);
+            assert_eq!((whole("Window"), whole("KeystrokeSequence")), (expected, expected), "each with both");
+        };
+        associations(2);
+
+        // A sibling edited, then one deleted.
+        let items = pull_all(&path).await;
+        let jira = by_label(&items, "Jira").clone();
+        let sent = jira.clone().with(|item| item.password = "new-jira-pass".into());
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(jira.external_hash.clone()), &[ItemField::Password])).await.unwrap();
+        associations(2);
+        let steam = by_label(&items, "Steam").clone();
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Delete, steam.clone(), Some(steam.external_hash.clone()), &[])).await.unwrap();
+        associations(2);
+        // The entry itself: its earlier version keeps its own beside it.
+        let github = by_label(&items, "GitHub").clone();
+        let sent = github.clone().with(|item| item.password = "new-gh-pass".into());
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(github.external_hash.clone()), &[ItemField::Password])).await.unwrap();
+        associations(3);
+        let opened = open_db(&path, DatabaseKey::new().with_password(PASSWORD_A));
+        assert_eq!(titled(&opened, "GitHub").autotype, Some(window_alone("*GitHub*")));
+        assert_eq!(titled(&opened, "AWS").autotype, Some(window_alone("")));
+    }
+
+    /// VS-4R1 #2: KeePassXC's "unlimited" history is `-1`: such a database
+    /// opens, stays unlimited once saved, and loses no version.
+    #[tokio::test]
+    async fn an_unlimited_history_stays_unlimited_and_whole() {
+        let scratch = Scratch::new();
+        let path = scratch.file("vault.kdbx");
+        let mut fixture = fixture_db();
+        fixture.meta.history_max_items = Some(-1);
+        fixture.meta.history_max_size = Some(-1);
+        let id = id_of(&fixture, "GitHub");
+        let mut github = fixture.entry_mut(id).unwrap();
+        let mut history = History::default();
+        for n in (0..30).rev() {
+            let mut earlier = Entry::clone(&github);
+            put(&mut earlier, PASSWORD, &format!("gh-old-{n}"));
+            history.add_entry(earlier);
+        }
+        github.history = Some(history);
+        save_db(&fixture, &path, DatabaseKey::new().with_password(PASSWORD_A));
+        let unlimited = || {
+            let xml = inner_xml(&path);
+            assert!(xml.contains("<HistoryMaxItems>-1</HistoryMaxItems>") && xml.contains("<HistoryMaxSize>-1</HistoryMaxSize>"), "{}", &xml[..xml.len().min(2000)]);
+        };
+        unlimited();
+
+        let github = by_label(&pull_all(&path).await, "GitHub").clone();
+        let sent = github.clone().with(|item| item.password = "gh-new".into());
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(github.external_hash.clone()), &[ItemField::Password])).await.unwrap();
+        unlimited();
+        let entry = titled(&open_db(&path, DatabaseKey::new().with_password(PASSWORD_A)), "GitHub");
+        let versions: Vec<String> = entry.history.as_ref().unwrap().get_entries().iter().map(|earlier| text(earlier, PASSWORD)).collect();
+        let expected: Vec<String> = (0..30).map(|n| format!("gh-old-{n}")).chain(["gh-pass".to_owned()]).collect();
+        assert_eq!(versions, expected, "every version kept, oldest first");
+    }
+
+    /// A save changes nothing of what it was not asked to: text around
+    /// blanks, an empty field of the owner's own, a group's tags, icons, a
+    /// moved entry's former group, the KDF and what plugins keep.
+    #[tokio::test]
+    async fn a_save_keeps_what_pill_does_not_read() {
+        let scratch = Scratch::new();
+        let path = scratch.file("vault.kdbx");
+        let mut fixture = fixture_db();
+        let KdfConfig::Argon2 { version, .. } = DatabaseConfig::default().kdf_config else { panic!("the default's KDF") };
+        fixture.config.kdf_config = KdfConfig::Argon2id { iterations: 1, memory: 64 * 1024, parallelism: 1, version };
+        let id = id_of(&fixture, "AWS");
+        let mut aws = fixture.entry_mut(id).unwrap();
+        for (key, value) in [(USERNAME, "  root "), (NOTES, "\n line one\n\tline <two> & \"three\"\n\n"), ("Empty", "")] {
+            put(&mut aws, key, value);
+        }
+        put(&mut aws, PASSWORD, " spaced pass ");
+        aws.quality_check = false;
+        aws.override_url = Some("cmd://ssh".into());
+        aws.set_icon_custom_new(vec![1, 2, 3]).name = Some("aws.png".into());
+        let work = child_group(&fixture, fixture.root().id(), |group| group.name == "Work").unwrap();
+        fixture.group_mut(work).unwrap().tags = vec!["team".into(), "eu".into()];
+        let steam = id_of(&fixture, "Steam");
+        fixture.entry_mut(steam).unwrap().move_to(work).unwrap();
+        save_db(&fixture, &path, DatabaseKey::new().with_password(PASSWORD_A));
+
+        let before = open_db(&path, DatabaseKey::new().with_password(PASSWORD_A));
+        let items = pull_all(&path).await;
+        let aws = by_label(&items, "AWS");
+        assert_eq!((aws.username.as_str(), aws.password.as_str()), ("  root ", " spaced pass "));
+        assert_eq!(aws.notes.as_deref(), Some("\n line one\n\tline <two> & \"three\"\n\n"));
+        let github = by_label(&items, "GitHub").clone();
+        let sent = github.clone().with(|item| item.password = "new-gh-pass".into());
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(github.external_hash.clone()), &[ItemField::Password])).await.unwrap();
+
+        // Put back by hand, the entry pushed is the one difference.
+        let mut after = open_db(&path, DatabaseKey::new().with_password(PASSWORD_A));
+        let pushed = titled(&after, "GitHub");
+        assert_eq!(pushed.get(PASSWORD), Some("new-gh-pass"));
+        let id = pushed.id();
+        *after.entry_mut(id).unwrap() = titled(&before, "GitHub");
+        assert_eq!(after, before);
+        assert_eq!((titled(&after, "AWS").get("Empty"), after.num_custom_icons()), (Some(""), 1));
+    }
+
+    /// VS-4R1, on a file KeePassXC 2.7.6 itself saved (KDBX 4.0, its history
+    /// unlimited, an auto-type association with an empty sequence): read,
+    /// written back, and saved as the 4.1 KeePassXC reads too.
+    #[tokio::test]
+    async fn a_file_keepassxc_saved_is_written_back_whole() {
+        let scratch = Scratch::new();
+        let path = scratch.file("vault.kdbx");
+        fs::write(&path, base64::engine::general_purpose::STANDARD.decode(KEEPASSXC_FIXTURE.split_whitespace().collect::<String>()).unwrap()).unwrap();
+        let version = || DatabaseVersion::parse(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(version(), DatabaseVersion::KDB4(0));
+        let items = pull_all(&path).await;
+        let jira = by_label(&items, "Jira").clone();
+        assert_eq!(jira.username, "bob-2", "KeePassXC's own edit");
+        let sent = jira.clone().with(|item| item.password = "from-pill".into());
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(jira.external_hash.clone()), &[ItemField::Password])).await.unwrap();
+        assert_eq!(version(), DatabaseVersion::KDB4(1));
+        let xml = inner_xml(&path);
+        for kept in ["<HistoryMaxItems>-1</HistoryMaxItems>", "<HistoryMaxSize>-1</HistoryMaxSize>", "<Window>*GitHub*</Window>", "<KeystrokeSequence/>"] {
+            assert!(xml.contains(kept), "{kept}");
+        }
+        let after = titled(&open_db(&path, DatabaseKey::new().with_password(PASSWORD_A)), "Jira");
+        let versions: Vec<String> = after.history.as_ref().unwrap().get_entries().iter().map(|earlier| text(earlier, USERNAME)).collect();
+        assert_eq!(versions, ["bob", "bob-2"], "KeePassXC's earlier version, then the one before the push");
+        assert_eq!(pull_all(&path).await.len(), items.len());
+    }
+
+    /// GitHub's one earlier version under the id `of` says, Jira's under its
+    /// own.
+    fn with_a_version_under(of: impl FnOnce(&mut Database) -> Entry) -> Database {
+        let mut db = fixture_db();
+        let mut misfiled = of(&mut db);
+        put(&mut misfiled, PASSWORD, "gh-older");
+        let mut jira = titled(&db, "Jira");
+        put(&mut jira, PASSWORD, "jira-older");
+        for (title, earlier) in [("GitHub", misfiled), ("Jira", jira)] {
+            let id = id_of(&db, title);
+            let mut history = History::default();
+            history.add_entry(earlier);
+            db.entry_mut(id).unwrap().history = Some(history);
+        }
+        db
+    }
+
+    /// Reads whole, each version where it was, and is never written.
+    async fn reads_whole_and_is_never_written(db: &Database) {
+        let scratch = Scratch::new();
+        let path = scratch.file("vault.kdbx");
+        let key = || DatabaseKey::new().with_password(PASSWORD_A);
+        save_db(db, &path, key());
+        let opened = open_db(&path, key());
+        for (title, now, earlier) in [("GitHub", "gh-pass", "gh-older"), ("Jira", "jira-pass", "jira-older")] {
+            let entry = titled(&opened, title);
+            let versions: Vec<String> = entry.history.as_ref().unwrap().get_entries().iter().map(|version| text(version, PASSWORD)).collect();
+            assert_eq!((text(&entry, PASSWORD).as_str(), versions), (now, vec![earlier.to_owned()]), "{title}");
+            let ids = |entry: &Entry| entry.history.as_ref().unwrap().get_entries().iter().map(Entry::id).collect::<Vec<_>>();
+            assert_eq!(ids(&entry), ids(&titled(db, title)), "{title}: under the id it had");
+        }
+        let batch = KeePassXcAdapter.pull(&pull_req(&path, Some(PASSWORD_A))).await.unwrap();
+        assert_eq!((batch.items.len(), batch.complete, batch.supports_writeback), (5, true, Some(false)));
+        let on_disk = fs::read(&path).unwrap();
+        let aws = by_label(&batch.items, "AWS").clone();
+        let sent = aws.clone().with(|item| item.password = "from-pill".into());
+        assert_eq!(KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(aws.external_hash.clone()), &[ItemField::Password])).await, Err(SyncError::ReadOnly));
+        assert_eq!(fs::read(&path).unwrap(), on_disk);
+    }
+
+    /// VS-4R1 P2-2: an earlier version under another entry's id was read over
+    /// that entry's history (vendor/keepass/PILL.md).
+    #[tokio::test]
+    async fn history_versions_under_another_entrys_id_stay_where_they_are() {
+        reads_whole_and_is_never_written(&with_a_version_under(|db| titled(db, "Jira"))).await;
+    }
+
+    /// VS-4R1 P2-2: one under an id no entry has failed every pull.
+    #[tokio::test]
+    async fn history_versions_under_no_entrys_id_are_read() {
+        let none = |db: &mut Database| {
+            let id = login(&mut db.root_mut(), "Gone", "", "", "", &[]);
+            let gone = titled(db, "Gone");
+            db.entry_mut(id).unwrap().remove();
+            gone
+        };
+        reads_whole_and_is_never_written(&with_a_version_under(none)).await;
+    }
+
+    /// VS-4R1 P2-3: a character XML cannot hold would have KeePassXC open
+    /// none of the database, and the next save put it in the backup too.
+    #[tokio::test]
+    async fn what_xml_cannot_hold_is_never_written() {
+        const BAD: [char; 7] = ['\0', '\u{8}', '\u{B}', '\u{C}', '\u{1B}', '\u{FFFE}', '\u{FFFF}'];
+        let scratch = Scratch::new();
+        let db = fixture(&scratch);
+        let bad: String = BAD.iter().collect();
+        let github = by_label(&pull_all(&db).await, "GitHub").clone();
+        let sent = github.clone().with(|item| {
+            item.label = format!("Git{bad}Hub");
+            item.username = format!("{bad}alice");
+            item.password = format!("pw{bad}!");
+            item.notes = Some(format!("one{bad}\ttwo\nthree é 🔑"));
+        });
+        let outcome = KeePassXcAdapter.push(&push_req(&db, WritebackOp::Upsert, sent, Some(github.external_hash.clone()), &[ItemField::Label, ItemField::Username, ItemField::Password, ItemField::Notes])).await.unwrap();
+        let PushOutcome::Applied { new_hash, .. } = outcome else { panic!("{outcome:?}") };
+        let new = ExternalItem::new("", "New").with(|item| {
+            item.vault = Some(format!("Work/To{bad}ols"));
+            item.password = "new-pass".into();
+        });
+        KeePassXcAdapter.push(&push_req(&db, WritebackOp::Upsert, new, None, &ItemField::ALL)).await.unwrap();
+        let xml = inner_xml(&db);
+        assert!(!xml.contains(BAD), "none in the file");
+        let items = pull_all(&db).await;
+        let after = by_label(&items, "GitHub");
+        assert_eq!((after.username.as_str(), after.notes.as_deref()), ("alice", Some("one\ttwo\nthree é 🔑")));
+        assert_eq!(after.password, format!("pw{bad}!"), "a protected value is base64 there: whole");
+        assert_eq!(after.external_hash, new_hash, "told as a pull reads it");
+        assert_eq!(by_label(&items, "New").vault.as_deref(), Some("Work/Tools"));
+    }
+
+    /// The live check (VS-4R1): KeePassXC's own CLI, named by
+    /// `PILL_TEST_KEEPASSXC_CLI`, saves a database with an unlimited history
+    /// and an auto-type association with no sequence of its own; Pill edits
+    /// and deletes in it; KeePassXC opens what Pill saved and finds each
+    /// change, and all the rest. Never run unless asked for by that name.
+    #[tokio::test]
+    async fn keepassxc_itself_opens_what_a_push_saved() {
+        let Some(cli) = std::env::var_os("PILL_TEST_KEEPASSXC_CLI") else { return };
+        let scratch = Scratch::new();
+        let path = scratch.file("vault.kdbx");
+        let keepassxc = |args: &[&str]| {
+            let mut run = std::process::Command::new(&cli);
+            run.args(args).env("QT_QPA_PLATFORM", "offscreen").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            let mut child = run.spawn().unwrap();
+            writeln!(child.stdin.take().unwrap(), "{PASSWORD_A}").unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let file = path.display().to_string();
+        let mut fixture = fixture_db();
+        fixture.meta.history_max_items = Some(-1);
+        fixture.meta.history_max_size = Some(-1);
+        let id = id_of(&fixture, "GitHub");
+        fixture.entry_mut(id).unwrap().autotype = Some(window_alone("*GitHub*"));
+        save_db(&fixture, &path, DatabaseKey::new().with_password(PASSWORD_A));
+        // Saved by KeePassXC, as its own file.
+        keepassxc(&["edit", "-q", "-u", "bob-2", &file, "/Work/Jira"]);
+
+        let items = pull_all(&path).await;
+        let jira = by_label(&items, "Jira").clone();
+        assert_eq!(jira.username, "bob-2");
+        let sent = jira.clone().with(|item| item.password = "from-pill".into());
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(jira.external_hash.clone()), &[ItemField::Password])).await.unwrap();
+        let aws = by_label(&items, "AWS").clone();
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Delete, aws.clone(), Some(aws.external_hash.clone()), &[])).await.unwrap();
+        let new = ExternalItem::new("", "Linear").with(|item| {
+            item.vault = Some("Work/Tools".into());
+            item.password = "linear-pass".into();
+            item.notes = Some("one\u{C}two\u{B}\u{1B}\u{FFFE}three".into());
+        });
+        KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, new, None, &ItemField::ALL)).await.unwrap();
+
+        assert_eq!(keepassxc(&["show", "-q", "-s", "-a", "Notes", &file, "/Work/Tools/Linear"]).trim(), "onetwothree");
+        assert_eq!(keepassxc(&["show", "-q", "-s", "-a", "Password", &file, "/Work/Jira"]).trim(), "from-pill");
+        assert_eq!(keepassxc(&["show", "-q", "-s", "-a", "Password", &file, "/Work/Tools/Linear"]).trim(), "linear-pass");
+        assert_eq!(keepassxc(&["show", "-q", "-s", "-a", "Password", &file, "/GitHub"]).trim(), "gh-pass");
+        assert!(keepassxc(&["ls", "-q", &file, "/Recycle Bin"]).contains("AWS"));
+        let xml = keepassxc(&["export", "-q", "-f", "xml", &file]);
+        for kept in ["<HistoryMaxItems>-1</HistoryMaxItems>", "<HistoryMaxSize>-1</HistoryMaxSize>", "<Window>*GitHub*</Window>", "<KeystrokeSequence/>"] {
+            assert!(xml.contains(kept), "{kept}");
+        }
+        // And KeePassXC saves it again, for Pill to read.
+        keepassxc(&["edit", "-q", "-u", "bob-3", &file, "/Work/Jira"]);
+        assert_eq!(by_label(&pull_all(&path).await, "Jira").username, "bob-3");
     }
 
     #[test]
@@ -1620,6 +1948,47 @@ mod tests {
         assert_eq!(totp_uri_of("My Bank", "a@b.c", "abcd efgh", 30, 6, None, false), "otpauth://totp/My%20Bank:a%40b.c?secret=ABCDEFGH&period=30&digits=6&issuer=My%20Bank");
         assert_eq!(totp_uri_of("", "", "AB==", 30, 6, None, false), "otpauth://totp/KeePassXC:none?secret=AB%3D%3D&period=30&digits=6&issuer=KeePassXC");
     }
+
+    /// [`fixture_db`], its history unlimited and GitHub's auto-type
+    /// [`window_alone`], after `keepassxc-cli edit -u bob-2` on Jira.
+    const KEEPASSXC_FIXTURE: &str = "
+A9mimmf7S7UAAAQAAhAAAAAxwfLmv3FDUL5YBSFq/Fr/AwQAAAABAAAABCAAAAAgEqeeDsKA9TnjvZXmFUfcjYIUU6iTVL/78hTg
+3Kv1qwcQAAAALOWSpunMHPNBh55e9I9qpAtdAAAAAAFCBQAAACRVVUlEEAAAAMnZ85piikRgv3QNCMGKT+oFAQAAAFIIAAAAZAAA
+AAAAAABCAQAAAFMgAAAAoHcr/RN/keJVUq6y3EfYhuWRTTXiHhym7yZP0LWIuWoAAAQAAAANCg0K2YyUC1IwsthF8/aHYTwv6/JJ
+jWdBgKLwVOzucwmJ0HvUGL1i9E50JFDHXsitnCa5FN7j+C2U1yzGPq5Nafy+/2c95G3WEwvDQjINhkIEOY/mLLyomBDif/yE7cso
+kSoGMAkAAAcMTZRCoHoTcMap1JSU4Bpd0zwUOo4sohhBzmL3hXyBiikAeBPmJWUhEQJ1F9X5/BaArca/0DPXughF5p/ZBSmYNAjD
+uUuO/C9vWWDkMN/ohp6eE6QCpjwJ296sAOiWQuSTbn9GWCWxrQ8FiBCpxdA8Q4Zs/7WX9jg3KSGO1nD37jVMO0RsFGT/fQpJqhY1
+yQv8RV1387uRhnyQE7K5YafLjbaE1c+XJVfvzmtPS+vgAxme1fBZZZED4xRV7NArzzkunY7cCfSkJEezQRcV/DdQJNzcccoNe6Y7
+KPdxV/i7ETtTKrgVZeY71V3YAE8u2qFmOB38bqohqokW0pxNXwMn4pxXnntSi+14dVTAOq0y/1ISjdWD++8sAeARIHCPWd6ZtFKS
+iPn/iBClZJMUFxjLXZy5lg5kYXj8gXrw1OEVNwwuknj7FnYmD8LIqwmKDOnbt0WApQd1t54TMEx9U+8HE7BXmkXnUk7oyxO+r1C/
+mP5rCsWXBnte447Mh97RNJ8g7V7MIrKWoXmb7BtWxFChhR4AUhjRNS7E0F/UX+XQB1qjdFlno+fBjFB10C8AVr4/3/+mnqbQvRUX
+PDUfjZ7vdWWc0TMMGLxLJluQdqCa3JRqktlUI/N/QLVs2qTK6IfLpSndjJUqT8j1eeDNOn79VycX19lEhExhQh4Jw2/cC1OFLnT0
+xV6bxo2aLvulK8EGuNnrgxduQWbmgNE7MBwVYD7ixHkLbr/F5MSnP243WxSFPhda2AfMexZ35a1ZZzNGQv33Ggld3J19Nma4+rH1
+qMNWKrtB8jH4ts87XO4/ahfJgmwzYneL+275r9GRN4oHnpylXUzRDxA0S8uiLrfL2avHXQFdf8HU1k1QILahOhFE/9TT9vd9al37
+BxiKhshsXEV6ZgJN91AkC+KMbAaFT8LG0xH7IuAF70rNORC5LFP2M1/nEeLpe8rELKqoEVk17Dsj/jTv5lyQSK83btr7IhjymgwV
+Hr0m9ldM8rB/x686KtkvrZMuIqlPY0sJ1NihSaTKoWjcDu4+MMiLfw7cgS5au0lDW0PbLWjr+3xbQOc1j3PoNZBvJCAFZzM7+yqM
+vNpLMomyOAySpK1nodl9AxhXKQ8Bi4nFqnUmWiTiuSgz+A9qGekFUZYBhXjRo5JfjmJTYKaU8pdfokdDGD0PSkxoQVdc1Zp2z7mx
+5aVDyzBbJwmC/PGLTx7sxB9Vq/4gXViRhw9H/KKPuHpmv5d5evxJbAB4/QPeIgUB8auzXheIt3BdJMwhkl4I2d98XydBwplnBbI7
+kNqYw5MF5cD1jzHGACEuB00dHw+v7t+yQe6fdoP6IaQWKsv6f9HBmZYDwoH7zNIJvY4wuyqc8MOyTOukbM9SwH4yRmZ6RlFaPYw2
+3Y4rJaseLU3vshEMNeuzNqQlGBO5g9X/GWnm9d/K+EW7C4zd02tnDCyqbz+5Jc7l07WKLya75gSWuQcD9AEJsc5zqT3BTQmXkrYK
+t7THpatXH6nO1DyvZJ+gojHI3SpgsvzCPnabkGisJwagrSyeep7xT3kKYq6J9P6oadIPOTZPTCZdjex2G0DkukLmekhGS5Q6waJs
+rEXWAdwbAeTjvXDoFWlyTFxi74e3MG7SbFUjOQTyWjrED/+wjBMI3L7qAcaN1ee37+/wxvAybvZfEdWM65WSrBZljzt4N5UvNvsX
+vez/JoMTv2NfKR4SGfs5AgzsPtPBWWwMKwKTwVPyilsafKxaA0K02ne3fVwrtcEryAwNpB18bekzCqUpohPipmJ6TM1YjXvqLho3
+gSe5WSOC24lnzJ+oB3Q9AWkCil4/b5jB1YOaDpfQUlZlRHSmE2DCutuntW3ansrVX5704DZjYOFDBoi9eihjHbn0pU0RRY9fyNeS
+3143GA2giV2Zz7Qook399ZVWs7U7JjQF73WpGBvtbonNIyij4mHvqhaXC4lmxDurG70SceHPhlatxTjSHxMHs5/bhmnnWKvLhV+9
+kP1bMRYn/4nDxp0+D16z+0IEpfRznoVLWGAz63iuQJzitqYg++0lPJCZ2f0Mqkt7LLqXghGDC/cqQQX8HlB2pxcp5Nnp/jL5USCy
+uM+zwXFSbl2G4bM0qVXT9d5MpW81F313zuVebP4PB6zZrVDfNgyQNHeBlzlndgAKcFqXc8BBgMGuj5fXlQbfKvHjEiwctCLnFcsA
+P9yJWv6+Uoc/NJsCQl7gmexBWk51aPunm6cYhgD7UH+lFmZ2wpB0C67d+WVvVBd4H+FGR8hqMhf7rp1OogrIjmriUGMlEQb+Rr35
++WsUcj7PEkFdzjzIvL+RRuHQG1X2NX6eOBi1csT1tG8hCOF0qt/lewkHiQ41IPIL+8Gom3pxssA7N8/zxnEAyboFB7f/qcQM9AFv
+SvdZ+LEAiYyAMz42Y5KjHZazrhyaaXMJCMx3XhtKRhsQCSx18iocz+2dVMinernKiXLIoLqyKSOKwrB36u6av9zjq+AGW32RGzFB
+7lcbybxw+ILgmhvDCo7EqFc2FVYIZCYdlwwcuWl6rPFTD+O36vQkqouZnajJAQtIYqikq7BhDFNlCghUcUesM7t/68vTkLlr/Pl5
+n/w6CrNbevPo4sXWoG5zqtItHpkOZjG2uzV2t/YGtM3uStfvcpp7NXWuZoodwrjxpWm7gn/IBkFYwhqPnpN+95od+HpXA+tksLza
+idpRgRJ6WrOj3ffhROEXcSVQayM9A9RnOjv1srdld1mElq/w98NRirl8+S4rkzHQ6UWPb9XSkY/yVrg9QW2CdHjeZWl8TCUBTpAu
+/LymASQQxenJH0iJ5qnr7Pb0ZrnFYRoVzUTS68/PA5lbz/rWCDvfgNHBySY3s9sTTkhBDVQoc1ZfQXvQj2+AJDA5QEHpK2m2+coR
+tf0Se+KkHIHJ3/o4P0dxeJ3eVnqvcfCrqk7VCcxqhyWkBm242Y0rN7jCYU5B2DuCvEn1ct8BrkQl7x8GmQbRgJL7JseqnA+Q6Rx1
+2EGZwFG0rwE61B6s4wcE8WNWuxJWg0XJ5hpYOLbnoDJnXThxnrqM+VqaQlxCv9Dva7g71mXdQ90oJmUSquKkAylgVIO2GSxEn2/i
+sg9SeYInEbwE6+uPM0aRGdlxq3s1jc7mtu+Bh1eJ92LZZp/33kN3UNNPD/XWRjhsw/72NNKXQ1DjFnp95ZlzwZ94AAAAAA==
+";
 
     const KDBX3_FIXTURE: &str = "
 A9mimmf7S7UBAAMAAhAAMcHy5r9xQ1C+WAUhavxa/wMEAAEAAAAEIAABz4TcwcEMk0Hi1gMxM6ilLDAY+nyT/kenQpH0V/QjMgUg

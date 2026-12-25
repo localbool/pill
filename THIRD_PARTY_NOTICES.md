@@ -2464,8 +2464,9 @@ its source form is available at
 KeePassXC databases (`.kdbx` v3 and v4) with the
 [`keepass`](https://crates.io/crates/keepass) crate
 ([sseemayer/keepass-rs](https://github.com/sseemayer/keepass-rs)), licensed
-under the MIT License; its exact version is pinned in `pill/Cargo.lock` and
-`pill/crates/node/Cargo.lock`, and its license text ships with its source.
+under the MIT License. It is built from the copy in `pill/vendor/keepass/`:
+version 0.18.9 with the fix `pill/vendor/keepass/PILL.md` tells of, its license
+text beside it (`LICENSE`).
 
 ## Inter typeface (embedded in `pill-hub`)
 

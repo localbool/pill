@@ -1215,6 +1215,58 @@ async fn a_change_its_manager_refuses_is_refused_before_it_is_kept() {
     h.hub.stop().await;
 }
 
+/// VS-4R1 #7: a machine's node, however old, is sent no write-back for a
+/// source whose manager writes nothing back, though it is kept two-way from
+/// before and owes one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_is_sent_no_write_back_its_manager_never_takes() {
+    use pill_vault_sync::memory::MEMORY_MODE;
+    const MAC: &str = "nod_01JD0000000000000000000073";
+    adapters();
+    let h = start_hub("vault-no-push-frame").await;
+    let mut member = h.client();
+    member.done("node.pair", json!({ "id": MAC, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MAC}")) }));
+    let address = format!("ws://{}", h.hub.node_address());
+    let mut mac = match StandIn::hello_full(&address, MAC, &format!("key-of-{MAC}"), None, false, &["durable_steer", VAULT_SYNC_FEATURE]).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("{why}"),
+    };
+    let node = pill_proto::NodeId::parse(MAC).unwrap();
+    said_connected_when(&h.hub, &node, VAULT_SYNC_FEATURE, |nodes| nodes.says(&node, VAULT_SYNC_FEATURE)).await;
+    let added = h
+        .send("vault.source_add", json!({ "provider": "keepassxc", "label": "KeePassXC", "locality": "machine_pool", "machine_pool": [MAC], "direction": "two_way", "schedule": { "every": "manual" }, "credential": "db-pass-0123" }))
+        .await
+        .expect("added");
+    let source = source_id(&added);
+    let sync = |mode: &'static str| {
+        let (way, owner, source) = (h.hub.way.clone(), Actor::Member { member: h.owner.clone() }, source.clone());
+        tokio::spawn(async move { way.send(owner, None, "vault.source_sync", json!({ "id": source, "mode": mode }), vec![]).await })
+    };
+    let pulling = sync("pull");
+    let pull_id = mac.until("the pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
+    let item = ExternalItem::new("k1", "Bank").with(|i| {
+        i.password = "kdbx-entry-0123".into();
+        i.urls = vec!["https://bank.example.com".into()];
+        i.external_hash = "rev-1".into();
+    });
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
+    pulling.await.unwrap().expect("pulled");
+    let local = json!({ "password": "local-0123", "urls": ["https://bank.example.com"] }).to_string();
+    h.send("secret.save", json!({ "name": "kpx/bank", "kind": "password", "value": local, "replace": true })).await.expect("owed");
+    // Past the hub's own check, as one kept from before it.
+    let before = pill_proto::vault::VaultSourceUpdate { id: source.clone(), settings: Some([(MEMORY_MODE.to_owned(), "read_only".to_owned())].into()), ..Default::default() };
+    h.hub.record.apply(pill_proto::Envelope::new("kept-before", Actor::Member { member: h.owner.clone() }, pill_proto::Command::VaultSourceUpdate(before))).await.expect("kept so");
+    let ran = serde_json::to_value(&sync("push").await.unwrap().expect("ran").output).unwrap();
+    assert_eq!((ran["pushed"].as_u64(), ran["failed"].as_u64()), (Some(0), Some(0)), "{ran}");
+    h.hub.way.vault_sync_tick().await;
+    let sent = tokio::time::timeout(std::time::Duration::from_millis(400), mac.until("no write-back", |frame| matches!(frame, HubFrame::VaultSyncPush(_)).then_some(()))).await;
+    assert!(sent.is_err(), "its node is sent none");
+    assert!(h.hub.keys.writebacks(&source).is_empty(), "nor is one left owed");
+    assert_eq!(listed(&mut member, "kpx/bank")["sync_state"], "synced");
+    mac.close().await;
+    h.hub.stop().await;
+}
+
 /// VS-1R3 #10: in conflict, upstream's side is told as safe metadata alone
 /// (`meta.upstream`: label, username, urls; never a value), and let go once
 /// the owner settles it.

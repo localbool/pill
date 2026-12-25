@@ -40,7 +40,9 @@ tokio = { version = "1", features = ["process", "io-util", "time", "rt", "fs", "
 base64 = "0.22"
 # KeePassXC databases (VS-2G), read and written in pure Rust: `.kdbx` v3
 # and v4, no CLI and no C library.
-keepass = { version = "0.8", features = ["save_kdbx4"] }
+# Our copy of 0.18.9, with one fix (vendor/keepass/PILL.md): by path, so
+# every workspace that links this crate builds the fixed one.
+keepass = { version = "0.18.9", path = "../../vendor/keepass", features = ["save_kdbx4"] }
 # Whether the process that made a private folder still runs (`process::os`);
 # on Windows, a manager's CLI and all it starts ended as one
 # (`process::windows`): npm's run under `cmd.exe`, their `node` a child of it,

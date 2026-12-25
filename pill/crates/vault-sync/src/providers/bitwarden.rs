@@ -17,8 +17,8 @@
 //!
 //! Settings (no secret in them): `mode` (`bw` | `bws`) or `auth`
 //! (`api_key` | `secrets_manager`, as the setup form names them), and
-//! `server_url` (`https://`, never with credentials in it; `http://` only to
-//! this machine). The credential is one JSON object:
+//! `server_url` (`https://`, never with credentials in it: neither CLI sends
+//! anything over `http://`, to this machine either). The credential is one JSON object:
 //! `{"client_id", "client_secret", "master_password"}` for `bw`,
 //! `{"access_token"}` (or the bare token) for `bws`. Every secret reaches
 //! the CLI in its environment or on its standard input, never its
@@ -28,6 +28,9 @@
 //! (`<revisionDate>|h1:…`): a write-back applies only while upstream still
 //! has the revision it was based on, else upstream's item comes back as a
 //! conflict, never written over.
+//!
+//! A source's write-backs go in one session ([`VaultSyncAdapter::push_batch`]):
+//! a login each would soon be more than a Vaultwarden server takes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -48,9 +51,9 @@ use crate::*;
 const BW: &str = "bw";
 const BWS: &str = "bws";
 /// A vault's sync or listing: longer than one call's default.
-const LONG: Duration = Duration::from_secs(300);
+const LONG: Duration = PUSH_CALL_MOST;
 /// A logout, best effort.
-const SHORT: Duration = Duration::from_secs(30);
+const SHORT: Duration = PUSH_CLOSE_MOST;
 /// Never inherited from the hub's own environment: another account's
 /// session, key or state folder would be used in place of the source's.
 /// Nor anything that changes how either prints or reads (`BW_RESPONSE`
@@ -112,14 +115,15 @@ impl BitwardenAdapter {
 
     /// Logged in and unlocked in a fresh state folder, the vault synced.
     /// The folder starts with the source's own device id in it, so the
-    /// server knows each call as the same device, never a new one.
-    async fn open_bw(&self, key: &ApiKey, settings: &BTreeMap<String, String>) -> Result<BwSession<'_>, SyncError> {
+    /// server knows each call as the same device, never a new one. No call in
+    /// it lasts past `end_by`, its closing aside.
+    async fn open_bw(&self, key: &ApiKey, settings: &BTreeMap<String, String>, end_by: Option<Instant>) -> Result<BwSession<'_>, SyncError> {
         let server = server_url(settings)?;
         let appdata = AppData::new(&self.appdata_root, "pill-bw")?;
         let id = device_id(server.as_deref(), &key.client_id);
         let seed = json!({ "global_applicationId_appId": id, "appId": id });
         appdata.write_private("data.json", seed.to_string().as_bytes())?;
-        let mut session = BwSession { runner: self.runner.as_ref(), appdata, session: Zeroizing::new(String::new()) };
+        let mut session = BwSession { runner: self.runner.as_ref(), appdata, session: Zeroizing::new(String::new()), logged_in: false, end_by };
         match session.unlock(key, server.as_deref()).await {
             Ok(()) => Ok(session),
             Err(err) => {
@@ -137,7 +141,7 @@ impl BitwardenAdapter {
         let names = Names { folders: s.names(&["list", "folders"]).await?, collections: s.names(&["list", "collections"]).await? };
         let list = listed.as_array().ok_or_else(unreadable)?;
         let items = list.iter().filter_map(|v| bw_item(v, &names, &req.secrets.salt)).filter(|item| scope_takes(&req.scope, item)).collect();
-        Ok(PullBatch { items, complete: true, truncated: false })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None })
     }
 
     async fn push_bw(&self, s: &BwSession<'_>, req: &PushRequest) -> Result<PushOutcome, SyncError> {
@@ -190,7 +194,7 @@ impl BitwardenAdapter {
         let projects = names_of(&projects);
         let list = listed.as_array().ok_or_else(unreadable)?;
         let items = list.iter().filter_map(|v| bws_item(v, &projects, &req.secrets.salt)).filter(|item| scope_takes(&req.scope, item)).collect();
-        Ok(PullBatch { items, complete: true, truncated: false })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None })
     }
 
     async fn fetch_bws(&self, token: &Zeroizing<String>, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
@@ -242,7 +246,7 @@ impl VaultSyncAdapter for BitwardenAdapter {
     async fn pull(&self, req: &PullRequest) -> Result<PullBatch, SyncError> {
         match credential_of(&req.secrets, &req.settings)? {
             Credential::ApiKey(key) => {
-                let session = self.open_bw(&key, &req.settings).await?;
+                let session = self.open_bw(&key, &req.settings, None).await?;
                 let pulled = self.pull_bw(&session, req).await;
                 session.close().await;
                 pulled
@@ -254,7 +258,7 @@ impl VaultSyncAdapter for BitwardenAdapter {
     async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError> {
         match credential_of(&req.secrets, &req.settings)? {
             Credential::ApiKey(key) => {
-                let session = self.open_bw(&key, &req.settings).await?;
+                let session = self.open_bw(&key, &req.settings, None).await?;
                 let pushed = self.push_bw(&session, req).await;
                 session.close().await;
                 pushed
@@ -264,11 +268,37 @@ impl VaultSyncAdapter for BitwardenAdapter {
         }
     }
 
+    async fn push_batch(&self, reqs: &[PushRequest], answers: &PushAnswers) -> Result<(), SyncError> {
+        let Some(first) = reqs.first() else { return Ok(()) };
+        // One session is one account's: never another's items in it.
+        if reqs.iter().any(|req| req.settings != first.settings || req.secrets.credential.as_deref() != first.secrets.credential.as_deref()) {
+            push_each(self, reqs, answers).await;
+            return Ok(());
+        }
+        let key = match credential_of(&first.secrets, &first.settings)? {
+            Credential::ApiKey(key) => key,
+            Credential::AccessToken(_) => {
+                for _ in reqs {
+                    answers.tell(Err(SyncError::ReadOnly));
+                }
+                return Ok(());
+            }
+        };
+        let session = self.open_bw(&key, &first.settings, answers.end_by()).await?;
+        for req in reqs {
+            if !answers.tell(self.push_bw(&session, req).await) {
+                break;
+            }
+        }
+        session.close().await;
+        Ok(())
+    }
+
     async fn jit_fetch(&self, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
         match credential_of(&req.secrets, &req.settings)? {
             Credential::ApiKey(key) => {
                 let id = checked_id(&req.external_id)?;
-                let session = self.open_bw(&key, &req.settings).await?;
+                let session = self.open_bw(&key, &req.settings, None).await?;
                 let fetched = match session.get_item(id).await {
                     Ok(got) => bw_item(&got, &Names::default(), &req.secrets.salt).map(Zeroizing::new).ok_or(SyncError::NotFound),
                     Err(err) => Err(err),
@@ -315,7 +345,10 @@ fn mode_setting(settings: &BTreeMap<String, String>) -> Result<Option<Mode>, Syn
 }
 
 /// The vault server, if one is named: `https://` with no credentials,
-/// query or fragment in it, or `http://` to this machine alone.
+/// query or fragment in it. Neither CLI as released sends a request over
+/// `http://`, not even to this machine (`bw` 2026.11 answers `Insecure URL not
+/// allowed`; `bws` is built `https_only`), so such an address is refused
+/// here, told what it needs.
 fn server_url(settings: &BTreeMap<String, String>) -> Result<Option<String>, SyncError> {
     let Some(raw) = settings.get("server_url").map(|value| value.trim()).filter(|value| !value.is_empty()) else { return Ok(None) };
     let bad = || SyncError::Invalid("server_url: an https:// address".into());
@@ -323,25 +356,19 @@ fn server_url(settings: &BTreeMap<String, String>) -> Result<Option<String>, Syn
         return Err(bad());
     }
     let lower = raw.to_ascii_lowercase();
-    let (secure, rest) = match (lower.strip_prefix("https://"), lower.strip_prefix("http://")) {
-        (Some(rest), _) => (true, rest),
-        (None, Some(rest)) => (false, rest),
-        (None, None) => return Err(bad()),
-    };
+    if lower.starts_with("http://") {
+        return Err(https_required());
+    }
+    let rest = lower.strip_prefix("https://").ok_or_else(bad)?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains('@') || rest.contains(['?', '#']) {
         return Err(bad());
     }
-    if !secure {
-        let host = match authority.strip_prefix('[') {
-            Some(inside) => inside.split(']').next().unwrap_or_default(),
-            None => authority.split(':').next().unwrap_or_default(),
-        };
-        if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
-            return Err(bad());
-        }
-    }
     Ok(Some(raw.trim_end_matches('/').to_owned()))
+}
+
+fn https_required() -> SyncError {
+    SyncError::Invalid("server_url_https_required".into())
 }
 
 struct ApiKey {
@@ -568,20 +595,49 @@ fn said(out: &CliOutput) -> Zeroizing<String> {
 
 const UNREACHABLE: [&str; 7] = ["fetch failed", "econnrefused", "enotfound", "getaddrinfo", "etimedout", "certificate", "network error"];
 
+/// What `bw` 2026.11 says of a wrong master password, and of an item that
+/// does not decrypt.
+const UNDECRYPTED: [&str; 2] = ["cryptography error", "decryption operation failed"];
+
 /// A failed `bw` run as a fixed error: never its words.
 fn bw_failure(out: &CliOutput) -> SyncError {
     let text = said(out);
     let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
-    if has(&["client_id or client_secret", "invalid_client", "invalid master password", "master password is incorrect", "username or password is incorrect", "invalid_grant"]) {
+    // First: a server that takes no more logins for now may say so beside
+    // `invalid_grant`, and its credential is not to blame.
+    if has(&["too many login requests", "too many requests", "rate limit"]) {
+        SyncError::Provider(RATE_LIMITED.into())
+    } else if has(&["insecure url not allowed"]) {
+        https_required()
+    } else if has(&[
+        "client_id or client_secret",
+        "incorrect client_secret",
+        "invalid_client",
+        "invalid master password",
+        "master password is incorrect",
+        "username or password is incorrect",
+        "invalid_grant",
+    ]) || has(&UNDECRYPTED)
+    {
         SyncError::BadCredential
     } else if has(&["vault is locked", "not logged in", "session key is invalid"]) {
         SyncError::Locked
     } else if has(&["not found"]) {
         SyncError::NotFound
     } else if has(&UNREACHABLE[..]) {
-        SyncError::Provider("server_unreachable".into())
+        SyncError::Provider(SERVER_UNREACHABLE.into())
     } else {
         SyncError::Provider("bw_failed".into())
+    }
+}
+
+/// A failed run in an unlocked session: its master password was the right one,
+/// so an item that does not decrypt is that item's own trouble.
+fn bw_unlocked_failure(out: &CliOutput) -> SyncError {
+    let text = said(out);
+    match bw_failure(out) {
+        SyncError::BadCredential if UNDECRYPTED.iter().any(|needle| text.contains(needle)) => SyncError::Provider("bw_failed".into()),
+        err => err,
     }
 }
 
@@ -594,7 +650,7 @@ fn bws_failure(out: &CliOutput) -> SyncError {
     } else if has(&["not found"]) {
         SyncError::NotFound
     } else if has(&UNREACHABLE[..]) {
-        SyncError::Provider("server_unreachable".into())
+        SyncError::Provider(SERVER_UNREACHABLE.into())
     } else {
         SyncError::Provider("bws_failed".into())
     }
@@ -606,6 +662,10 @@ struct BwSession<'a> {
     appdata: AppData,
     /// `BW_SESSION`: in each run's environment, never its arguments.
     session: Zeroizing<String>,
+    /// There is a login to end.
+    logged_in: bool,
+    /// When its calls end, whether or not they are done.
+    end_by: Option<Instant>,
 }
 
 impl BwSession<'_> {
@@ -617,6 +677,7 @@ impl BwSession<'_> {
         }
         let login = bw_spec(&self.appdata, &["login", "--apikey"]).env("BW_CLIENTID", key.client_id.clone()).env("BW_CLIENTSECRET", key.client_secret.clone());
         ran(self.runner, login, bw_failure).await?;
+        self.logged_in = true;
         let unlock = bw_spec(&self.appdata, &["unlock", "--passwordenv", "BW_PASSWORD", "--raw"]).env("BW_PASSWORD", key.master_password.clone());
         let out = ran(self.runner, unlock, bw_failure).await?;
         let session = std::str::from_utf8(&out.stdout).map(str::trim).unwrap_or_default();
@@ -628,16 +689,17 @@ impl BwSession<'_> {
     }
 
     fn spec(&self, args: &[&str]) -> CliSpec {
-        bw_spec(&self.appdata, args).env("BW_SESSION", self.session.clone()).timeout(LONG)
+        let left = self.end_by.map_or(LONG, |by| by.saturating_duration_since(Instant::now()));
+        bw_spec(&self.appdata, args).env("BW_SESSION", self.session.clone()).timeout(left.min(LONG))
     }
 
     async fn run(&self, args: &[&str]) -> Result<CliOutput, SyncError> {
-        ran(self.runner, self.spec(args), bw_failure).await
+        ran(self.runner, self.spec(args), bw_unlocked_failure).await
     }
 
     /// With `input` on its standard input.
     async fn run_input(&self, args: &[&str], input: Zeroizing<Vec<u8>>) -> Result<CliOutput, SyncError> {
-        ran(self.runner, self.spec(args).stdin(input), bw_failure).await
+        ran(self.runner, self.spec(args).stdin(input), bw_unlocked_failure).await
     }
 
     async fn json(&self, args: &[&str]) -> Result<Wiped, SyncError> {
@@ -660,8 +722,12 @@ impl BwSession<'_> {
         Ok(names_of(&listed))
     }
 
-    /// Logged out, best effort; the state folder removed whatever it says.
+    /// Logged out where it logged in, best effort; the state folder removed
+    /// whatever it says.
     async fn close(self) {
+        if !self.logged_in {
+            return;
+        }
         let _ = self.runner.run(&bw_spec(&self.appdata, &["logout"]).timeout(SHORT)).await;
     }
 }
@@ -1196,12 +1262,23 @@ mod tests {
         let mock = Arc::new(MockCommandRunner::new());
         mock.push(failed("client_id or client_secret is incorrect. Try again."));
         assert_eq!(pull(&mock, req(api_key(), &[])).await, SyncError::BadCredential, "a bad API key");
-        assert!(args(&mock).last().unwrap().starts_with("logout"), "logged out after a failure");
+        assert_eq!(times(&mock, "logout"), 0, "never logged in: nothing to log out of");
 
         let mock = Arc::new(MockCommandRunner::new());
         mock.push_ok("You are logged in!");
         mock.push(failed("Invalid master password."));
         assert_eq!(pull(&mock, req(api_key(), &[])).await, SyncError::BadCredential, "a wrong master password");
+        assert_eq!(times(&mock, "logout"), 1, "logged out after a failure");
+
+        let mock = Arc::new(MockCommandRunner::new());
+        mock.push_ok("You are logged in!");
+        mock.push(failed("Cryptography error, The decryption operation failed"));
+        assert_eq!(pull(&mock, req(api_key(), &[])).await, SyncError::BadCredential, "as bw 2026.11 says it");
+
+        let mock = Arc::new(MockCommandRunner::new());
+        logged_in(&mock);
+        mock.push(failed("Cryptography error, The decryption operation failed"));
+        assert_eq!(pull(&mock, req(api_key(), &[])).await, SyncError::Provider("bw_failed".into()), "unlocked: the password was right");
 
         let mock = Arc::new(MockCommandRunner::new());
         logged_in(&mock);
@@ -1386,6 +1463,188 @@ mod tests {
         assert_wiped(&dir);
     }
 
+    /// A login numbered `n`, as `bw` lists it, and the write-back changing its
+    /// password.
+    fn numbered(n: usize) -> (Value, PushRequest) {
+        let id = format!("11111111-aaaa-4bbb-8ccc-{n:012}");
+        let mut upstream = github();
+        upstream["id"] = json!(id);
+        let req = push_req(WritebackOp::Upsert, ExternalItem::new(id, "GitHub").with(|i| i.password = NEW_PW.into()), Some(base_of(&upstream)), &[ItemField::Password]);
+        (upstream, req)
+    }
+
+    /// A batch's answers, and its own error.
+    async fn pushed(adapter: &BitwardenAdapter, reqs: &[PushRequest]) -> (Vec<Result<PushOutcome, SyncError>>, Result<(), SyncError>) {
+        let answers = PushAnswers::default();
+        let ended = adapter.push_batch(reqs, &answers).await;
+        (answers.take(), ended)
+    }
+
+    fn times(mock: &MockCommandRunner, start: &str) -> usize {
+        args(mock).iter().filter(|a| a.starts_with(start)).count()
+    }
+
+    #[tokio::test]
+    async fn bw_writes_a_batch_back_in_one_session() {
+        let dir = root("batch");
+        let mock = Arc::new(MockCommandRunner::new());
+        logged_in(&mock);
+        let mut reqs = Vec::new();
+        for n in 0..12 {
+            let (upstream, mut req) = numbered(n);
+            mock.push_ok(upstream.to_string());
+            // One changed upstream meanwhile, one gone: theirs alone.
+            match n {
+                3 => req.base_revision = Some("2026-11-01T00:00:00Z|h1:stale".into()),
+                _ => mock.push_ok(upstream.to_string()),
+            }
+            reqs.push(req);
+        }
+        mock.push(failed("Not found."));
+        reqs.push(numbered(12).1);
+        mock.push_ok("You have logged out.");
+        let (done, ended) = pushed(&adapter(&mock, &dir), &reqs).await;
+        assert_eq!((done.len(), ended), (13, Ok(())), "an answer each");
+        for (n, answer) in done.iter().enumerate() {
+            match n {
+                3 => assert!(matches!(answer, Ok(PushOutcome::Conflict { .. })), "{n}: {answer:?}"),
+                12 => assert_eq!(answer, &Err(SyncError::NotFound)),
+                _ => assert!(matches!(answer, Ok(PushOutcome::Applied { external_id, .. }) if *external_id == reqs[n].item.external_id), "{n}: {answer:?}"),
+            }
+        }
+        for once in ["login --apikey", "unlock", "sync", "logout"] {
+            assert_eq!(times(&mock, once), 1, "`bw {once}` once for them all");
+        }
+        assert_eq!((times(&mock, "get item"), times(&mock, "edit item")), (13, 11));
+        assert_no_secret_in_args(&mock);
+        assert_wiped(&dir);
+        assert_eq!(pushed(&adapter(&mock, &dir), &[]).await, (Vec::new(), Ok(())));
+        assert_eq!(times(&mock, "login"), 1, "nothing to write, no login");
+    }
+
+    #[tokio::test]
+    async fn bw_stops_a_batch_at_an_error_of_the_whole_session() {
+        let dir = root("batch-stops");
+        let reqs: Vec<PushRequest> = (0..12).map(|n| numbered(n).1).collect();
+        // The login refused: an error of no item's, none of them tried.
+        for (said, expected) in [("Too many login requests. Try again later.", SyncError::Provider("rate_limited".into())), ("client_id or client_secret is incorrect. Try again.", SyncError::BadCredential), ("Something odd", SyncError::Provider("bw_failed".into()))] {
+            let mock = Arc::new(MockCommandRunner::new());
+            mock.push(failed(said));
+            assert_eq!(pushed(&adapter(&mock, &dir), &reqs).await, (Vec::new(), Err(expected)), "{said}");
+            assert_eq!((times(&mock, "login"), times(&mock, "get"), times(&mock, "logout")), (1, 0, 0));
+        }
+        // Nor is anything run where its settings or credential cannot be used.
+        for (server, credential, detail) in [("http://127.0.0.1", api_key(), "server_url_https_required"), ("https://vault.example.org", token(json!({ "client_id": CLIENT_ID }).to_string()), "credential_incomplete")] {
+            let mock = Arc::new(MockCommandRunner::new());
+            let reqs: Vec<PushRequest> = reqs.iter().cloned().map(|req| PushRequest { settings: settings(&[("mode", "bw"), ("server_url", server)]), secrets: credential.clone(), ..req }).collect();
+            assert_eq!(pushed(&adapter(&mock, &dir), &reqs).await, (Vec::new(), Err(SyncError::Invalid(detail.into()))));
+            assert!(mock.runs().is_empty());
+        }
+        // Midway, by each of them: what was written is told, the rest never tried.
+        for (said, expected) in [
+            ("429 Too Many Requests", SyncError::Provider("rate_limited".into())),
+            ("Vault is locked.", SyncError::Locked),
+            ("connect ECONNREFUSED 10.0.0.2:443", SyncError::Provider("server_unreachable".into())),
+        ] {
+            let mock = Arc::new(MockCommandRunner::new());
+            logged_in(&mock);
+            for n in 0..2 {
+                mock.push_ok(numbered(n).0.to_string());
+                mock.push_ok(numbered(n).0.to_string());
+            }
+            mock.push_ok(numbered(2).0.to_string());
+            mock.push(failed(said));
+            mock.push_ok("You have logged out.");
+            let (done, ended) = pushed(&adapter(&mock, &dir), &reqs).await;
+            assert_eq!(ended, Ok(()));
+            assert!(done.len() == 3 && done[..2].iter().all(|one| matches!(one, Ok(PushOutcome::Applied { .. }))), "{said}: {done:?}");
+            assert_eq!(done[2], Err(expected), "{said}");
+            assert_eq!((times(&mock, "get item"), times(&mock, "logout")), (3, 1), "{said}");
+        }
+        // One item's own trouble stops no other.
+        for (said, expected) in [("Cryptography error, The decryption operation failed", SyncError::Provider("bw_failed".into())), ("invalid_grant", SyncError::BadCredential)] {
+            let mock = Arc::new(MockCommandRunner::new());
+            logged_in(&mock);
+            mock.push(failed(said));
+            mock.push_ok(numbered(1).0.to_string());
+            mock.push_ok(numbered(1).0.to_string());
+            mock.push_ok("You have logged out.");
+            let (done, ended) = pushed(&adapter(&mock, &dir), &reqs[..2]).await;
+            assert_eq!((done.len(), &done[0], ended), (2, &Err(expected), Ok(())), "{said}");
+            assert!(matches!(done[1], Ok(PushOutcome::Applied { .. })), "{said}: {done:?}");
+        }
+        assert_wiped(&dir);
+    }
+
+    /// A CLI whose every run's time limit is noted.
+    #[derive(Default)]
+    struct Timed {
+        inner: MockCommandRunner,
+        limits: std::sync::Mutex<Vec<(String, Duration)>>,
+    }
+
+    #[async_trait]
+    impl CommandRunner for Timed {
+        async fn run(&self, spec: &CliSpec) -> Result<CliOutput, CliError> {
+            self.limits.lock().unwrap().push((spec.args[0].clone(), spec.timeout));
+            self.inner.run(spec).await
+        }
+
+        fn which(&self, bin: &str) -> Option<PathBuf> {
+            self.inner.which(bin)
+        }
+    }
+
+    /// VS-4R1 P2-1: late, a batch begins no other item, its calls last no
+    /// longer than there is time, and it still logs out.
+    #[tokio::test]
+    async fn a_late_batch_ends_after_its_item_and_logs_out() {
+        let dir = root("batch-late");
+        let timed = Arc::new(Timed::default());
+        logged_in(&timed.inner);
+        timed.inner.push_ok(numbered(0).0.to_string());
+        timed.inner.push_ok(numbered(0).0.to_string());
+        timed.inner.push_ok("You have logged out.");
+        let reqs: Vec<PushRequest> = (0..3).map(|n| numbered(n).1).collect();
+        let now = Instant::now();
+        let answers = PushAnswers::within(now, now + Duration::from_secs(60));
+        let adapter = BitwardenAdapter::with_runner(timed.clone()).with_appdata_root(dir.clone());
+        assert_eq!(adapter.push_batch(&reqs, &answers).await, Ok(()));
+        let told = answers.take();
+        assert!(told.len() == 1 && told[0].is_ok(), "{told:?}");
+        let limits = timed.limits.lock().unwrap().clone();
+        assert_eq!(limits.iter().map(|(run, _)| run.as_str()).collect::<Vec<_>>(), ["login", "unlock", "sync", "get", "edit", "logout"]);
+        assert!(limits[2..5].iter().all(|(_, limit)| *limit <= Duration::from_secs(60)), "{limits:?}");
+        assert_eq!(limits[5].1, PUSH_CLOSE_MOST, "its closing has a time of its own");
+        assert_wiped(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_never_written_in_another_accounts_session() {
+        let dir = root("batch-accounts");
+        let mock = Arc::new(MockCommandRunner::new());
+        let mut reqs: Vec<PushRequest> = (0..2).map(|n| numbered(n).1).collect();
+        reqs[1].secrets = token(json!({ "client_id": "user.other-client", "client_secret": CLIENT_SECRET, "master_password": MASTER }).to_string());
+        for n in 0..2 {
+            logged_in(&mock);
+            mock.push_ok(numbered(n).0.to_string());
+            mock.push_ok(numbered(n).0.to_string());
+            mock.push_ok("You have logged out.");
+        }
+        let (done, _) = pushed(&adapter(&mock, &dir), &reqs).await;
+        assert!(done.len() == 2 && done.iter().all(Result::is_ok), "{done:?}");
+        assert_eq!(times(&mock, "login"), 2, "each in its own");
+        // A `bws` source writes nothing back, and runs nothing.
+        let mock = Arc::new(MockCommandRunner::new());
+        for req in &mut reqs {
+            req.secrets = token(TOKEN.into());
+            req.settings = settings(&[]);
+        }
+        assert_eq!(pushed(&adapter(&mock, &dir), &reqs).await, (vec![Err(SyncError::ReadOnly), Err(SyncError::ReadOnly)], Ok(())));
+        assert!(mock.runs().is_empty());
+        assert_wiped(&dir);
+    }
+
     #[test]
     fn a_patch_keeps_everything_pill_does_not_hold() {
         let mut item = github();
@@ -1439,8 +1698,14 @@ mod tests {
         let url = |value: &str| server_url(&settings(&[("server_url", value)]));
         assert_eq!(url("https://vault.bitwarden.eu/").unwrap().as_deref(), Some("https://vault.bitwarden.eu"));
         assert_eq!(url("https://vw.example.org:8443/base").unwrap().as_deref(), Some("https://vw.example.org:8443/base"));
-        assert!(url("http://localhost:8080").is_ok() && url("http://[::1]:8080").is_ok() && url("http://127.0.0.1").is_ok());
-        for bad in ["http://vault.example.org", "https://user@vault.example.org", "https://vault.example.org/?x=1", "https://", "vault.example.org", "https://a b"] {
+        for plain in ["http://vault.example.org", "HTTP://vault.example.org", "http://localhost:8080", "http://127.0.0.1", "http://[::1]:8080"] {
+            let refused = url(plain).unwrap_err();
+            assert_eq!((refused.code(), refused.detail()), ("invalid", Some("server_url_https_required")), "{plain}: this machine too");
+        }
+        for ok in ["https://localhost:8443", "https://127.0.0.1", "HTTPS://vault.example.org"] {
+            assert_eq!(url(ok).unwrap().as_deref(), Some(ok));
+        }
+        for bad in ["ftp://vault.example.org", "https://user@vault.example.org", "https://vault.example.org/?x=1", "https://", "vault.example.org", "https://a b"] {
             assert!(url(bad).is_err(), "{bad}");
         }
         assert!(checked_id("11111111-aaaa-4bbb-8ccc-000000000001").is_ok());
@@ -1449,6 +1714,15 @@ mod tests {
         }
         let fail = |text: &str| CliOutput { status: 1, stdout: Zeroizing::new(Vec::new()), stderr: Zeroizing::new(text.as_bytes().to_vec()), truncated: false };
         assert_eq!(bw_failure(&fail("You are not logged in.")), SyncError::Locked);
+        // As `bw` 2026.11.2 and Vaultwarden say them.
+        for text in ["The decryption operation failed. The provided key is incorrect.", "Cryptography error, The decryption operation failed", "Incorrect client_secret", "client_id or client_secret is incorrect. Try again."] {
+            assert_eq!(bw_failure(&fail(text)), SyncError::BadCredential, "{text}");
+        }
+        for text in ["Too many login requests. Try again later.", "429 Too Many Requests", "Rate limit exceeded. Try again later.", "invalid_grant: Too many login requests"] {
+            let limited = bw_failure(&fail(text));
+            assert_eq!((limited.status_code().as_str(), limited.permanent()), ("rate_limited", false), "{text}");
+        }
+        assert_eq!(bw_failure(&fail("Insecure URL not allowed. All URLs must use HTTPS.")), SyncError::Invalid("server_url_https_required".into()));
         assert_eq!(bw_failure(&fail("Something odd ITEM-SECRET")).code(), "provider_error");
         assert!(!format!("{}", bw_failure(&fail("Something odd ITEM-SECRET"))).contains("ITEM-SECRET"), "never its words");
         assert_eq!(bws_failure(&fail("Error: Received error message from server: [401 Unauthorized]")), SyncError::BadCredential);

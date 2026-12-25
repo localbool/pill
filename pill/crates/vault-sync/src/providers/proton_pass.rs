@@ -181,7 +181,7 @@ impl ProtonPassAdapter {
                 }
             }
         }
-        Ok(PullBatch { items, complete, truncated: false })
+        Ok(PullBatch { items, complete, truncated: false, supports_writeback: None })
     }
 
     /// The item an external id names: its share, its id and what upstream

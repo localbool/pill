@@ -166,8 +166,9 @@ pub async fn pull(mut order: VaultSyncPull, registry: &ProviderRegistry) -> Vaul
     };
     let req = PullRequest { source_id: std::mem::take(&mut order.source), scope: std::mem::take(&mut order.scope), mode: order.mode, since: order.since, secrets, settings: std::mem::take(&mut order.settings) };
     // As it is set up on this machine (VS-1R3 N2): a mode that only reads
-    // never says it writes back.
-    let supports_writeback = registry.writes_back(provider, &req.settings);
+    // never says it writes back; nor does a database that is only read, as
+    // the pull itself tells (VS-4R1).
+    let writes_back = registry.writes_back(provider, &req.settings);
     let done = match tokio::time::timeout(SYNC_WAIT, registry.pull(SyncLocality::MachinePool, provider, &req)).await {
         Ok(Ok(batch)) => Ok(batch),
         Ok(Err(error)) => Err(said(&error)),
@@ -178,7 +179,8 @@ pub async fn pull(mut order: VaultSyncPull, registry: &ProviderRegistry) -> Vaul
         Ok(batch) => {
             tracing::info!(id = %id, provider = provider.as_str(), items = batch.items.len(), complete = batch.complete, "a password manager was read");
             // Held to its bounds already (`ProviderRegistry::pull`).
-            let pill_vault_sync::PullBatch { items, complete, truncated } = batch;
+            let pill_vault_sync::PullBatch { items, complete, truncated, supports_writeback } = batch;
+            let supports_writeback = supports_writeback.unwrap_or(writes_back);
             VaultSyncBatch { id: id.clone(), ok: true, items, complete, supports_writeback, truncated, error: None, detail: None }
         }
         Err((code, detail)) => {
@@ -343,6 +345,20 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(adapter.vault.lock().unwrap().items["e1"].password, "new-one", "never clobbered");
+    }
+
+    /// VS-4R1: a database only read (KDBX 3, one with attachments) says so on
+    /// its pull, whatever its provider can.
+    #[tokio::test]
+    async fn a_pull_says_whether_what_it_read_is_written_back() {
+        use pill_vault_sync::memory::MEMORY_FILE;
+        let (adapter, registry) = memory();
+        adapter.put_upstream(&[0xab], item("e1", "Bank", PASSWORD, &["https://bank.example"]));
+        assert!(pull(pull_order("ab"), &registry).await.supports_writeback, "not told: as its provider says");
+        let mut order = pull_order("ab");
+        order.settings = [(MEMORY_FILE.to_owned(), "read_only".to_owned())].into();
+        let batch = pull(order, &registry).await;
+        assert!(batch.ok && batch.items.len() == 1 && !batch.supports_writeback, "{batch:?}");
     }
 
     /// A hub-only manager (`bw`) is never run on this machine, whatever an

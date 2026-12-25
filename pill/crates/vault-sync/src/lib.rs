@@ -38,8 +38,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 pub mod cli;
@@ -147,6 +150,10 @@ pub struct PullBatch {
     /// Items were left out to keep it within [`PULL_BYTES_MOST`] (never
     /// `complete` then).
     pub truncated: bool,
+    /// Whether what was read is written back, where the pull tells (a
+    /// database file of a kind only read); none: as the provider says under
+    /// the source's settings ([`VaultSyncAdapter::writes_back`]).
+    pub supports_writeback: Option<bool>,
 }
 
 /// Write one item back.
@@ -207,6 +214,13 @@ pub struct JitFetchRequest {
     /// Non-secret settings, the source's.
     pub settings: BTreeMap<String, String>,
 }
+
+/// A [`SyncError::Provider`]'s fixed detail: the manager's server takes no
+/// more logins for now.
+pub const RATE_LIMITED: &str = "rate_limited";
+/// A [`SyncError::Provider`]'s fixed detail: the manager's server did not
+/// answer.
+pub const SERVER_UNREACHABLE: &str = "server_unreachable";
 
 /// Why a sync call failed: a fixed short code ([`SyncError::code`]) and a
 /// line with no value in it.
@@ -277,6 +291,20 @@ impl SyncError {
         matches!(self, SyncError::ReadOnly | SyncError::Invalid(_) | SyncError::NotYetImplemented)
     }
 
+    /// Whether one item's write-back meeting it says the next would too
+    /// (locked, away, no more logins for now): a run of write-backs stops at
+    /// it, the rest owed with no try of theirs spent. Not a credential or a
+    /// permission refused: a manager says as much of the one item a service
+    /// account may only read. Refused for them all, those end a batch before
+    /// any item is tried ([`VaultSyncAdapter::push_batch`]'s own error).
+    pub fn stops_batch(&self) -> bool {
+        match self {
+            SyncError::Unavailable(_) | SyncError::Locked | SyncError::TimedOut => true,
+            SyncError::Provider(detail) => matches!(detail.as_str(), RATE_LIMITED | SERVER_UNREACHABLE),
+            SyncError::NotYetImplemented | SyncError::NeedsPermission | SyncError::BadCredential | SyncError::NotFound | SyncError::ReadOnly | SyncError::Invalid(_) => false,
+        }
+    }
+
     /// An error read back from the wire: its code and, beside it, its
     /// fixed detail (a node's answer); a detail that is no fixed code is
     /// dropped.
@@ -306,6 +334,47 @@ impl SyncError {
             // detail, if any, rides apart (`from_wire`).
             _ => SyncError::Provider(String::new()),
         }
+    }
+}
+
+/// The longest one call to a manager's CLI takes while it writes back.
+pub const PUSH_CALL_MOST: Duration = Duration::from_secs(300);
+/// The longest a manager's session takes to close once a batch is written.
+pub const PUSH_CLOSE_MOST: Duration = Duration::from_secs(30);
+
+/// Where a batch's answers go as each comes ([`VaultSyncAdapter::push_batch`]),
+/// kept by who asked: a batch cut off part way still told what it wrote.
+#[derive(Debug, Default)]
+pub struct PushAnswers {
+    told: Mutex<Vec<Result<PushOutcome, SyncError>>>,
+    start_by: Option<Instant>,
+    end_by: Option<Instant>,
+}
+
+impl PushAnswers {
+    /// With no item begun after `start_by` (but the first), and none's calls
+    /// lasting past `end_by`.
+    pub fn within(start_by: Instant, end_by: Instant) -> PushAnswers {
+        PushAnswers { told: Mutex::default(), start_by: Some(start_by), end_by: Some(end_by) }
+    }
+
+    /// The next item's answer, and whether to go on to the one after: not
+    /// past an error the next would meet too ([`SyncError::stops_batch`]), nor
+    /// once it is too late to begin one.
+    pub fn tell(&self, answer: Result<PushOutcome, SyncError>) -> bool {
+        let stops = answer.as_ref().is_err_and(SyncError::stops_batch);
+        self.told.lock().unwrap_or_else(PoisonError::into_inner).push(answer);
+        !stops && self.start_by.is_none_or(|by| Instant::now() < by)
+    }
+
+    /// When an item's calls end, whether or not they are done.
+    pub fn end_by(&self) -> Option<Instant> {
+        self.end_by
+    }
+
+    /// The answers so far, in the items' order.
+    pub fn take(&self) -> Vec<Result<PushOutcome, SyncError>> {
+        std::mem::take(&mut *self.told.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -345,9 +414,29 @@ pub trait VaultSyncAdapter: Send + Sync {
     /// request's `base_revision`; never silently over a newer one.
     async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError>;
 
+    /// One source's write-backs in turn, as [`VaultSyncAdapter::push`] does
+    /// each, every one's answer told as it comes and before the next begins
+    /// ([`PushAnswers::tell`], which says when to stop: the rest were never
+    /// tried). An error of its own is of no item: the manager could not be
+    /// opened, and none was tried. By default a push each; a manager that
+    /// signs in for every call does so once for them all.
+    async fn push_batch(&self, reqs: &[PushRequest], answers: &PushAnswers) -> Result<(), SyncError> {
+        push_each(self, reqs, answers).await;
+        Ok(())
+    }
+
     /// One item's values, fetched when used; by default not supported.
     async fn jit_fetch(&self, _req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
         Err(SyncError::NotYetImplemented)
+    }
+}
+
+/// Each of `reqs` pushed by itself, in order, for as long as `answers` says.
+pub(crate) async fn push_each<A: VaultSyncAdapter + ?Sized>(adapter: &A, reqs: &[PushRequest], answers: &PushAnswers) {
+    for req in reqs {
+        if !answers.tell(adapter.push(req).await) {
+            break;
+        }
     }
 }
 
@@ -460,6 +549,23 @@ impl ProviderRegistry {
             return Err(SyncError::ReadOnly);
         }
         adapter.push(req).await
+    }
+
+    /// One source's write-backs through the provider's adapter `on` the side
+    /// this runs on ([`VaultSyncAdapter::push_batch`]), refused as
+    /// [`ProviderRegistry::push`] is.
+    pub async fn push_batch(&self, on: SyncLocality, provider: VaultProvider, reqs: &[PushRequest], answers: &PushAnswers) -> Result<(), SyncError> {
+        if reqs.is_empty() {
+            return Ok(());
+        }
+        let adapter = self.adapter_on(provider, on)?;
+        if reqs.iter().any(|req| !adapter.writes_back(&req.settings)) {
+            for _ in reqs {
+                answers.tell(Err(SyncError::ReadOnly));
+            }
+            return Ok(());
+        }
+        adapter.push_batch(reqs, answers).await
     }
 
     /// A live fetch through the provider's adapter `on` the side this runs
@@ -626,10 +732,10 @@ mod tests {
             })
         };
         let items = || vec![listed("login", pill_proto::vault::SecretKind::Password), listed("totp", pill_proto::vault::SecretKind::Totp), listed("note", pill_proto::vault::SecretKind::Generic)];
-        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false }, SyncMode::JitMetadata);
+        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None }, SyncMode::JitMetadata);
         assert_eq!(jit.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), ["login", "totp"], "no placeholder value needed; a note is still no login");
         assert!(jit.complete);
-        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false });
+        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None });
         assert!(mirror.items.is_empty(), "a mirror keeps values: none read is nothing to keep");
         // A JIT pull that read a TOTP key still keeps it (its `has_totp`).
         let with_totp = listed("t2", pill_proto::vault::SecretKind::Password).with(|i| i.totp_uri = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into()));
@@ -653,9 +759,42 @@ mod tests {
         for err in [SyncError::ReadOnly, SyncError::NotYetImplemented, edit] {
             assert!(err.permanent(), "{err:?}");
         }
+        for err in [SyncError::Unavailable(String::new()), SyncError::Locked, SyncError::TimedOut, SyncError::Provider(RATE_LIMITED.into()), SyncError::Provider(SERVER_UNREACHABLE.into())] {
+            assert!(err.stops_batch() && SyncError::from_wire(err.code(), err.detail()).stops_batch(), "{err:?} is of the manager as a whole, told by a machine too");
+        }
+        for err in [SyncError::NeedsPermission, SyncError::BadCredential, SyncError::NotFound, SyncError::ReadOnly, SyncError::Invalid("external_id".into()), SyncError::Provider("bw_failed".into())] {
+            assert!(!err.stops_batch(), "{err:?} is of one item");
+        }
         for err in [SyncError::Locked, SyncError::TimedOut, SyncError::Unavailable(String::new()), SyncError::Provider(String::new()), SyncError::NotFound, SyncError::NeedsPermission, SyncError::BadCredential] {
             assert!(!err.permanent(), "{err:?}");
         }
+    }
+
+    /// VS-4R1 P2-1: a batch begins no item once it is late, the first aside,
+    /// and what it wrote is told though it is cut off.
+    #[tokio::test]
+    async fn a_batch_stops_when_late_and_tells_what_it_wrote_when_cut_off() {
+        let adapter = memory::MemoryAdapter::new(VaultProvider::OnePassword);
+        let push = |label: &str, settings: &[(&str, &str)]| PushRequest {
+            source_id: "vs_a".into(),
+            op: WritebackOp::Upsert,
+            item: ExternalItem::new("", label).with(|i| i.password = "pw".into()),
+            base_revision: None,
+            changed: Default::default(),
+            secrets: Default::default(),
+            settings: settings.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
+        };
+        let now = Instant::now();
+        let late = PushAnswers::within(now, now + PUSH_CALL_MOST);
+        let reqs: Vec<PushRequest> = ["One", "Two", "Three"].iter().map(|label| push(label, &[])).collect();
+        adapter.push_batch(&reqs, &late).await.unwrap();
+        assert_eq!(late.take().len(), 1, "never none: a slow manager still gets on");
+
+        let reqs: Vec<PushRequest> = ["Four", "Five", "Hangs", "Six"].iter().map(|label| push(label, &[(memory::MEMORY_HANGS_ON, "Hangs")])).collect();
+        let answers = PushAnswers::default();
+        assert!(tokio::time::timeout(Duration::from_millis(100), adapter.push_batch(&reqs, &answers)).await.is_err());
+        let told = answers.take();
+        assert!(told.len() == 2 && told.iter().all(|one| matches!(one, Ok(PushOutcome::Applied { .. }))), "{told:?}");
     }
 
     #[tokio::test]
@@ -738,20 +877,20 @@ mod tests {
             i.notes = Some("é".repeat(20_000));
             i.urls = vec!["https://a.example".into(), format!("https://b.example/{}", "x".repeat(3000))];
         });
-        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false });
+        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None });
         assert_eq!(batch.items.len(), 2, "a note with no password or TOTP key is left out");
         assert!(batch.complete && !batch.truncated);
         let cut = &batch.items[1];
         assert!(cut.notes.as_ref().unwrap().len() <= NOTES_BYTES_MOST && cut.urls.len() == 1);
         let many: Vec<ExternalItem> = (0..2000).map(|n| login(&n.to_string()).with(|i| i.notes = Some("x".repeat(4000)))).collect();
-        let batch = bounded(PullBatch { items: many, complete: true, truncated: false });
+        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None });
         assert!(batch.truncated && !batch.complete, "past its bytes, the rest left out and never complete");
         assert!(batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST);
         // Control characters escape to six bytes each on the wire: counted so.
         let noisy: Vec<ExternalItem> = (0..200).map(|n| login(&n.to_string()).with(|i| i.notes = Some("\u{1}".repeat(NOTES_BYTES_MOST)))).collect();
         let raw: usize = noisy.iter().map(item_bytes).sum();
         assert!(raw < PULL_BYTES_MOST, "the raw bytes alone fit");
-        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false });
+        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None });
         assert!(batch.truncated && batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST, "on the wire they do not");
     }
 

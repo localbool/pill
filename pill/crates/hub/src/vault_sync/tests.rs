@@ -12,7 +12,7 @@ const SEED: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
 /// A pull reconciled with no key of the vault's, as a scheduled one is.
 fn reconcile(keys: &Keys, source: &VaultSource, salt: &[u8], items: &[ExternalItem], complete: bool, allow_mass: bool, now: Millis) -> Result<Reconciled, String> {
-    super::reconcile(keys, source, &PulledItems { salt, items, complete }, allow_mass, None, now)
+    super::reconcile(keys, source, &PulledItems { salt, items, complete, writeback: true }, allow_mass, None, now)
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -234,6 +234,7 @@ fn password_v1_and_v2_with_an_embedded_totp() {
 struct Hub {
     hub: crate::Hub,
     member: Actor,
+    clock: std::sync::Arc<crate::ManualClock>,
     _dir: std::path::PathBuf,
 }
 
@@ -244,8 +245,8 @@ impl Hub {
         let mut config = crate::Config::at(&dir);
         config.master_key = Some(crate::keys::Kek::from_hex(&"02".repeat(32)).unwrap());
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
-        let hub = crate::Hub::start(config, clock).await.unwrap();
-        Hub { hub, member: Actor::Member { member: owner }, _dir: dir }
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        Hub { hub, clock, member: Actor::Member { member: owner }, _dir: dir }
     }
 
     async fn send(&self, actor: &Actor, name: &str, args: Value) -> Result<Applied, Rejected> {
@@ -601,11 +602,11 @@ fn backoff_runs_from_the_failure_and_never_holds_back_a_return() {
     assert!(!pull_due(&VaultSourceStatus { due_when_online: true, ..failed }, now));
     // A write-back that timed out waits that many attempts' backoff.
     let timed = VaultSourceStatus { last_error_code: Some("timed_out".into()), last_error_at: Some(now - MIN), ..Default::default() };
-    assert!(!push_due(&timed, &[1], now));
-    assert!(push_due(&timed, &[1], now + 5 * MIN));
-    assert!(!push_due(&timed, &[2], now + 5 * MIN), "two attempts: 15 minutes");
-    assert!(!push_due(&VaultSourceStatus::default(), &[], now), "nothing owed");
-    assert!(push_due(&VaultSourceStatus::default(), &[0], now));
+    assert!(!push_due(&timed, &[(1, 0)], 0, now));
+    assert!(push_due(&timed, &[(1, 0)], 0, now + 5 * MIN));
+    assert!(!push_due(&timed, &[(2, 0)], 0, now + 5 * MIN), "two attempts: 15 minutes");
+    assert!(!push_due(&VaultSourceStatus::default(), &[], 0, now), "nothing owed");
+    assert!(push_due(&VaultSourceStatus::default(), &[(0, 0)], 0, now));
 }
 
 /// VS-1R R2-3 on a hub: a source that failed, whose pool is away at its
@@ -660,7 +661,7 @@ async fn a_hub_only_manager_never_syncs_on_a_machine() {
     // `machine_away` would say it went looking for the machine.
     assert_eq!(h.hub.way.pull_items(&source, &opened).await.err(), Some(NotRun::new("provider_unavailable")));
     let push = Push { op: WritebackOp::Upsert, item: login("k1", "Bank", "local"), base: None, changed: Default::default() };
-    assert_eq!(h.hub.way.push_one(&source, &opened, &None, push).await.err(), Some(NotRun::new("provider_unavailable")));
+    assert_eq!(h.hub.way.push_to_machine(&source, &opened, &None, push).await.err(), Some(NotRun::new("provider_unavailable")));
     let prov = crate::keys::synced::Provenance { source_id: id.clone(), external_id: "k1".into(), ..Default::default() };
     assert_eq!(h.hub.way.jit_fetch_item(&source, &prov).await.err(), Some(NotRun::new("provider_unavailable")), "nor a live fetch (VS-1R3 X2)");
     h.owner("vault.source_update", json!({ "id": id, "label": "Work" })).await.expect("still renamed");
@@ -714,7 +715,7 @@ async fn a_misplaced_source_halts_and_spends_no_try_of_what_it_owes() {
     way.keys.put_secret(&v::source_secret_name(&id), &sealed, way.clock.now()).unwrap();
     h.owner("vault.source_update", json!({ "id": id, "locality": "hub" })).await.unwrap();
     let status = h.workspace().await.vault_sources[0].status.clone();
-    assert!(!status.halted && push_due(&status, &[0], way.clock.now()), "{status:?}");
+    assert!(!status.halted && push_due(&status, &[(0, 0)], 0, way.clock.now()), "{status:?}");
     // A tick that read it before the move does not halt it again.
     let report = way.run_source(&misplaced, v::SyncRunMode::Both, Asked::Owner { allow_mass: false }, None).await;
     assert_eq!(report.error.as_deref(), Some(LOCALITY_MISMATCH));
@@ -810,7 +811,7 @@ async fn a_writeback_that_times_out_is_counted_and_backed_off() {
     assert_eq!((owed.len(), owed[0].attempts, owed[0].last_error.as_deref()), (1, 1, Some("timed_out")));
     let status = h.workspace().await.vault_sources[0].status.clone();
     assert_eq!(status.last_error_code.as_deref(), Some("timed_out"), "{status:?}");
-    assert!(!push_due(&status, &[1], h.hub.way.clock.now()), "backed off");
+    assert!(!push_due(&status, &[(1, 0)], 0, h.hub.way.clock.now()), "backed off");
     h.hub.way.vault_sync_tick().await;
     assert_eq!(h.hub.way.keys.writebacks(&id)[0].attempts, 1, "never resent on the next tick");
     dashlane.vault.lock().unwrap().push_delay = None;
@@ -937,4 +938,785 @@ async fn a_vault_key_changed_under_a_run_drops_nothing_it_owes() {
     assert!(keys.writeback_of(&id, &name).is_none());
     h.hub.way.vault_source_delete(gone(2), delete(), Some(&new)).await.expect("unlocked");
     assert!(keys.provenance(&name).is_none() && keys.secret_for_upkeep(&name, Some(&new)).unwrap().unwrap().contains("local-edit"));
+}
+
+// ---------------------------------------------------------------- VS-4R1
+
+/// A two-way 1Password source on the hub of the vault `vault` alone, holding
+/// `labels` (each its own id), pulled once: its id, and its names in order.
+async fn synced_vault(h: &Hub, vault: &str, labels: &[&str]) -> (String, Vec<String>) {
+    let onepassword = adapters().onepassword.clone();
+    let added = h
+        .owner("vault.source_add", json!({ "provider": "onepassword", "label": vault, "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" }, "scope": { "vaults": [vault] } }))
+        .await
+        .unwrap();
+    let Output::VaultSourceKept { id } = added.output else { panic!() };
+    let opened = open_source(&h.hub.way.keys, &id).unwrap();
+    for label in labels {
+        onepassword.put_upstream(&opened.salt, login(&format!("{vault}-{label}"), label, "upstream").with(|i| i.vault = Some(vault.to_owned())));
+    }
+    sync(h, &id, "pull").await;
+    let names = labels.iter().map(|label| h.hub.way.keys.synced_name_of(&id, &format!("{vault}-{label}")).unwrap()).collect();
+    (id, names)
+}
+
+async fn sync(h: &Hub, id: &str, mode: &str) -> Value {
+    serde_json::to_value(h.owner("vault.source_sync", json!({ "id": id, "mode": mode })).await.unwrap().output).unwrap()
+}
+
+async fn edit(h: &Hub, name: &str, password: &str) -> Result<Applied, Rejected> {
+    let local = json!({ "username": "alice@example.com", "password": password, "urls": ["https://example.com/login"] }).to_string();
+    h.owner("secret.save", json!({ "name": name, "kind": "password", "value": local, "replace": true })).await
+}
+
+async fn set(h: &Hub, id: &str, settings: Value) {
+    h.owner("vault.source_update", json!({ "id": id, "settings": settings })).await.unwrap();
+}
+
+async fn status(h: &Hub, id: &str) -> VaultSourceStatus {
+    h.workspace().await.vault_sources.iter().find(|source| source.id == id).unwrap().status.clone()
+}
+
+/// Each write-back owed: its name and tries.
+fn owed(h: &Hub, id: &str) -> Vec<(String, u32)> {
+    h.hub.way.keys.writebacks(id).into_iter().map(|queued| (queued.name, queued.attempts)).collect()
+}
+
+/// VS-4R1 #3: live fetch only from a manager that fetches an item by itself,
+/// whether a source is added so or changed to it; one kept so from before is
+/// still renamed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_fetch_source_needs_a_manager_that_fetches_live() {
+    adapters();
+    let h = Hub::start("jit-gate").await;
+    let node = match h.owner("node.pair", json!({ "name": "the laptop", "public_key": format!("sha256:{}", "ae".repeat(32)) })).await.unwrap().output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let add = |provider: &str, mode: &str| {
+        let on = if provider == "keepassxc" { json!("machine_pool") } else { json!("hub") };
+        let pool = if provider == "keepassxc" { json!([node]) } else { json!([]) };
+        json!({ "provider": provider, "label": provider, "locality": on, "machine_pool": pool, "mode": mode, "schedule": { "every": "manual" }, "credential": "a-credential-0123" })
+    };
+    let refused = h.owner("vault.source_add", add("keepassxc", "jit_metadata")).await.expect_err("a database file fetches nothing live");
+    assert!(format!("{refused:?}").contains("mode: mirror"), "{refused:?}");
+    assert!(h.workspace().await.vault_sources.is_empty(), "nothing kept");
+    let added = h.owner("vault.source_add", add("keepassxc", "mirror")).await.unwrap();
+    let Output::VaultSourceKept { id } = added.output else { panic!() };
+    let refused = h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.expect_err("nor once changed to it");
+    assert!(format!("{refused:?}").contains("mode: mirror"), "{refused:?}");
+    let kept = || async { h.workspace().await.vault_sources.iter().find(|source| source.id == id).map(|source| (source.mode, source.label.clone())).unwrap() };
+    assert_eq!(kept().await.0, SyncMode::Mirror);
+    // Past the hub's own check, as one kept from before it.
+    let before = v::VaultSourceUpdate { id: id.clone(), mode: Some(SyncMode::JitMetadata), ..Default::default() };
+    h.hub.way.apply_now(Envelope::new("kept-before", h.member.clone(), Command::VaultSourceUpdate(before))).await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "label": "Renamed" })).await.expect("still renamed");
+    assert_eq!(kept().await, (SyncMode::JitMetadata, "Renamed".to_owned()));
+
+    for provider in ["bitwarden", "onepassword", "keeper"] {
+        h.owner("vault.source_add", add(provider, "jit_metadata")).await.unwrap_or_else(|why| panic!("{provider} fetches live: {why:?}"));
+        let added = h.owner("vault.source_add", add(provider, "mirror")).await.unwrap();
+        let Output::VaultSourceKept { id } = added.output else { panic!() };
+        h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap_or_else(|why| panic!("{provider} changed to it: {why:?}"));
+    }
+}
+
+/// VS-4R1 #4: a vault found read alone (a KDBX 3 file, one with
+/// attachments), whether by a write-back or by a pull, takes no more change
+/// or delete here, and what was given up on is let go by keeping upstream's:
+/// an edit, and a delete. Written back again, it takes them once pulled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vault_found_read_alone_takes_no_change_and_what_failed_is_let_go() {
+    use pill_vault_sync::memory::MEMORY_FILE;
+    let h = Hub::start("read-alone").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "ReadAlone", &["Edited", "Deleted", "Other"]).await;
+    let [edited, deleted, other] = &names[..] else { panic!("{names:?}") };
+    assert!(status(&h, &id).await.supports_writeback);
+    edit(&h, edited, "local-edit").await.unwrap();
+    h.owner("secret.delete", json!({ "name": deleted })).await.unwrap();
+
+    // Its file is one only read by the time they are sent.
+    set(&h, &id, json!({ MEMORY_FILE: "read_only" })).await;
+    let pushed = sync(&h, &id, "push").await;
+    assert_eq!((pushed["pushed"].as_u64(), pushed["failed"].as_u64()), (Some(0), Some(2)), "{pushed}");
+    let now = status(&h, &id).await;
+    assert_eq!((now.supports_writeback, now.failed_writebacks, now.last_error_code.as_deref(), now.halted), (false, 2, Some("read_only"), false), "{now:?}");
+    assert!(owed(&h, &id).iter().all(|(_, tries)| *tries == WRITEBACK_TRIES_MOST), "never tried again unasked");
+    for refused in [edit(&h, other, "one more").await, h.owner("secret.delete", json!({ "name": other })).await] {
+        let refused = format!("{:?}", refused.expect_err("nothing more is kept here"));
+        assert!(refused.contains("read alone") || refused.contains("pull only"), "{refused}");
+    }
+    assert_eq!(owed(&h, &id).len(), 2, "nothing more owed");
+
+    // A pull that runs says the same of it, and never hides what failed.
+    sync(&h, &id, "pull").await;
+    let now = status(&h, &id).await;
+    assert_eq!((now.supports_writeback, now.failed_writebacks, now.last_error_code.as_deref()), (false, 2, Some("read_only")), "{now:?}");
+    assert!(names.iter().all(|name| keys.provenance(name).unwrap().read_only), "told on each item");
+
+    // The owner lets each go: upstream's, there again.
+    let refused = h.owner("vault.conflict_resolve", json!({ "name": edited, "resolution": "push_local" })).await.expect_err("in no conflict");
+    assert!(format!("{refused:?}").contains("no conflict"), "{refused:?}");
+    for name in [edited, deleted] {
+        assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Failed);
+        h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
+        let prov = keys.provenance(name).unwrap();
+        assert_eq!((prov.sync_state, prov.tombstoned(), prov.read_only), (SyncState::Synced, false, true), "{name}");
+        assert!(keys.try_secret_raw(name).unwrap().unwrap().0.contains("upstream"), "{name}");
+    }
+    let refused = h.owner("vault.conflict_resolve", json!({ "name": other, "resolution": "keep_upstream" })).await.expect_err("nothing failed");
+    assert!(format!("{refused:?}").contains("no conflict"), "{refused:?}");
+    let now = status(&h, &id).await;
+    assert_eq!((now.failed_writebacks, now.pending_writebacks, now.last_error_code), (0, 0, None));
+
+    // Two-way named again is no word of what the file takes.
+    for direction in ["pull_only", "two_way"] {
+        h.owner("vault.source_update", json!({ "id": id, "direction": direction })).await.unwrap();
+        assert!(keys.provenance(other).unwrap().read_only, "{direction}");
+    }
+    set(&h, &id, json!({})).await;
+    sync(&h, &id, "pull").await;
+    assert!(status(&h, &id).await.supports_writeback && !keys.provenance(other).unwrap().read_only);
+    edit(&h, other, "now-taken").await.unwrap();
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+}
+
+/// VS-4R1 #4: a conflict on a vault read alone is settled by upstream's
+/// side only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_on_a_vault_read_alone_is_never_pushed() {
+    use pill_vault_sync::memory::MEMORY_FILE;
+    let h = Hub::start("read-alone-conflict").await;
+    let (id, names) = synced_vault(&h, "ReadAloneConflict", &["Both"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    let salt = open_source(&h.hub.way.keys, &id).unwrap().salt;
+    adapters().onepassword.put_upstream(&salt, login("ReadAloneConflict-Both", "Both", "upstream-two").with(|i| i.vault = Some("ReadAloneConflict".into())));
+    set(&h, &id, json!({ MEMORY_FILE: "read_only" })).await;
+    sync(&h, &id, "pull").await;
+    let prov = h.hub.way.keys.provenance(&names[0]).unwrap();
+    assert_eq!((prov.sync_state, prov.read_only), (SyncState::Conflict, true));
+    let refused = h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "push_local" })).await.expect_err("nothing is written there");
+    assert!(format!("{refused:?}").contains("read alone"), "{refused:?}");
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.unwrap();
+    assert!(h.hub.way.keys.try_secret_raw(&names[0]).unwrap().unwrap().0.contains("upstream-two"));
+}
+
+/// VS-4R1 #6: a bulk edit goes to the hub's adapter as batches, not a call
+/// each; a server that takes no more logins stops it there, told on the
+/// source, the rest owed with no try of theirs spent, and backed off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bulk_edit_goes_in_batches_and_a_rate_limit_spends_one_try() {
+    use pill_vault_sync::memory::MEMORY_RATE_LIMIT_AFTER;
+    let h = Hub::start("push-batch").await;
+    let labels: Vec<String> = (0..30).map(|n| format!("Bulk-{n:02}")).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let (id, names) = synced_vault(&h, "BulkEdit", &labels).await;
+    for name in &names {
+        edit(&h, name, "local-bulk").await.unwrap();
+    }
+    let batches = || adapters().onepassword.vault.lock().unwrap().batches.iter().filter(|(source, _)| *source == id).map(|(_, n)| *n).collect::<Vec<_>>();
+
+    set(&h, &id, json!({ MEMORY_RATE_LIMIT_AFTER: "5" })).await;
+    let pushed = sync(&h, &id, "push").await;
+    assert_eq!((pushed["pushed"].as_u64(), pushed["failed"].as_u64(), pushed["error"].as_str()), (Some(5), Some(0), Some("rate_limited")), "{pushed}");
+    assert_eq!(batches(), [PUSH_BATCH_MOST], "one call, and none after the limit");
+    let expected: Vec<(String, u32)> = names[5..].iter().enumerate().map(|(n, name)| (name.clone(), u32::from(n == 0))).collect();
+    assert_eq!(owed(&h, &id), expected, "the one refused counted, the rest never tried");
+    let limited = status(&h, &id).await;
+    assert_eq!((limited.last_error_code.as_deref(), limited.failed_writebacks, limited.pending_writebacks), (Some("rate_limited"), 0, 25), "{limited:?}");
+    assert!(limited.last_error_at.is_some() && limited.last_push_at.is_some() && !limited.halted);
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!((batches().len(), owed(&h, &id)), (1, expected), "backed off, not tried again a minute later");
+
+    set(&h, &id, json!({})).await;
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 25);
+    assert_eq!(batches(), [25, 25]);
+    let now = status(&h, &id).await;
+    assert_eq!((now.last_error_code, now.pending_writebacks), (None, 0), "over once they go through");
+    for name in &names {
+        edit(&h, name, "local-again").await.unwrap();
+    }
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 30);
+    assert_eq!(batches(), [25, 25, 25, 5], "no more than so many open at once");
+}
+
+/// VS-4R1 #6: a write-back that runs out of tries says why on its source, as
+/// long as it is failed; a credential refused for an item halts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_writeback_is_never_without_its_error() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("push-failed-code").await;
+    let (id, names) = synced_vault(&h, "FailedCode", &["One", "Two"]).await;
+    for name in &names {
+        edit(&h, name, "local-edit").await.unwrap();
+    }
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "bw_failed" })).await;
+    for tries in 1..=WRITEBACK_TRIES_MOST {
+        sync(&h, &id, "push").await;
+        assert!(owed(&h, &id).iter().all(|(_, tried)| *tried == tries), "an error of one item stops no other: {:?}", owed(&h, &id));
+        let now = status(&h, &id).await;
+        assert_eq!(now.failed_writebacks > 0, tries == WRITEBACK_TRIES_MOST);
+        assert!(now.failed_writebacks == 0 || (now.last_error_code.as_deref() == Some("bw_failed") && now.last_error_at.is_some()), "{now:?}");
+    }
+    sync(&h, &id, "pull").await;
+    assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some("bw_failed"), "a pull that ran does not hide it");
+    // One let go, the other still says why; both gone, nothing does.
+    for (name, said) in [(&names[0], Some("bw_failed")), (&names[1], None)] {
+        h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
+        assert_eq!(status(&h, &id).await.last_error_code.as_deref(), said);
+    }
+
+    for name in &names {
+        edit(&h, name, "local-two").await.unwrap();
+    }
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "bad_credential" })).await;
+    sync(&h, &id, "push").await;
+    let now = status(&h, &id).await;
+    assert_eq!((now.halted, now.last_error_code.as_deref()), (false, Some("bad_credential")), "{now:?}");
+    assert_eq!(owed(&h, &id).iter().map(|(_, tries)| *tries).collect::<Vec<_>>(), [1, 1], "it may be of one item: each is tried");
+    set(&h, &id, json!({})).await;
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 2);
+    let now = status(&h, &id).await;
+    assert_eq!((now.halted, now.last_error_code), (false, None));
+}
+
+#[test]
+fn a_batchs_time_grows_with_it_to_a_bound() {
+    let secs = std::time::Duration::from_secs;
+    let starts = |n: usize| BatchTime::of(HUB_ADAPTER_WAIT, n).start;
+    assert_eq!([0, 1, 2, 10, PUSH_BATCH_MOST, usize::MAX].map(starts), [180, 180, 195, 315, 540, 720].map(secs));
+    for n in 1..=PUSH_BATCH_MOST {
+        let time = BatchTime::of(HUB_ADAPTER_WAIT, n);
+        assert!(time.item >= time.start + vs::PUSH_CALL_MOST, "{n}: a call begun at the last moment has its whole time");
+        assert!(time.whole >= time.item + vs::PUSH_CLOSE_MOST, "{n}: and the session its own to close");
+    }
+}
+
+#[test]
+fn write_backs_are_due_once_backed_off_and_a_new_edit_at_once() {
+    const AT: Millis = 1_000_000;
+    let told = |code: &str, failures: u32| VaultSourceStatus { last_error_code: Some(code.into()), last_error_at: Some(AT), consecutive_failures: failures, ..Default::default() };
+    let soon = AT + 60_000;
+    for code in ["timed_out", "rate_limited", "needs_permission", "kdbx_not_found"] {
+        let status = told(code, 0);
+        assert!(!push_due(&status, &[(1, 0), (0, 0)], 0, soon) && push_due(&status, &[(1, 0), (0, 0)], 0, AT + v::retry_backoff_ms(1)), "{code} waits its backoff");
+        assert!(!push_due(&status, &[(3, 0)], 0, AT + v::retry_backoff_ms(2)) && push_due(&status, &[(3, 0)], 0, AT + v::retry_backoff_ms(3)), "{code}: longer the more it was tried");
+        assert!(push_due(&status, &[(3, 0), (0, AT + 1)], 0, soon), "{code}: an edit made since waits for no other");
+        assert!(!push_due(&status, &[(1, 0), (0, AT), (0, AT + 1)], 0, soon), "{code}: unless the run stopped before one as old");
+    }
+    // A pull's own error is no write-back's to wait on; its backoff is.
+    assert!(push_due(&told("mass_tombstone_guard", 0), &[(1, 0)], 0, soon) && push_due(&told("machine_away", 0), &[(0, 0)], 0, soon));
+    assert!(!push_due(&told("server_unreachable", 1), &[(0, AT + 1)], 0, soon));
+    // Mended by the owner, a pull's error is still told until the next one.
+    for code in ["bad_credential", LOCALITY_MISMATCH] {
+        assert!(push_due(&told(code, 0), &[(0, 0)], 0, soon), "{code}: no write-back was tried");
+    }
+    assert!(push_due(&VaultSourceStatus::default(), &[(1, 0)], 0, soon), "no error told: the next minute");
+    // It grows with the runs, each stopped at another item, and holds though
+    // the last pull failed too.
+    for failures in [0, 1] {
+        let status = told("rate_limited", failures);
+        for runs in 1..=4 {
+            let at = AT + v::retry_backoff_ms(runs);
+            assert!(!push_due(&status, &[(1, 0), (0, 0)], runs, at - 1) && push_due(&status, &[(1, 0), (0, 0)], runs, at), "{failures} {runs}");
+        }
+        assert!(!push_due(&status, &[(3, 0)], 1, AT + v::retry_backoff_ms(2)), "never less than the most tried one's");
+        assert!(!push_due(&status, &[(0, 0)], 2, AT + v::retry_backoff_ms(1)), "the one tried given up on: the run failed all the same");
+    }
+}
+
+const HOUR: Millis = 60 * 60 * 1000;
+
+/// The password an item of [`synced_vault`]'s has upstream.
+fn upstream_password(vault: &str, label: &str) -> String {
+    adapters().onepassword.vault.lock().unwrap().items[&format!("{vault}-{label}")].password.clone()
+}
+
+/// How many batches the stand-in was asked for by the source.
+fn batches_of(id: &str) -> usize {
+    adapters().onepassword.vault.lock().unwrap().batches.iter().filter(|(source, _)| source == id).count()
+}
+
+/// VS-4R1 P1-1: one login its manager refuses (in a vault the account only
+/// reads) holds back no other's write-back, no pull, and no edit made later,
+/// on the schedule and on the owner's own sync.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_items_refusal_holds_back_no_other() {
+    use pill_vault_sync::memory::{MEMORY_PUSH_FAILS, MEMORY_PUSH_FAILS_ON};
+    for code in ["needs_permission", "bad_credential"] {
+        let vault = format!("Refused {code}").replace('_', " ");
+        let h = Hub::start(&format!("one-refused-{code}")).await;
+        let (id, names) = synced_vault(&h, &vault, &["A-Refused", "B-Fine", "C-Fine"]).await;
+        h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "6h" }, "settings": { MEMORY_PUSH_FAILS: code, MEMORY_PUSH_FAILS_ON: "A-Refused" } })).await.unwrap();
+        for name in &names {
+            edit(&h, name, "local-edit").await.unwrap();
+        }
+        h.hub.way.vault_sync_tick().await;
+        assert_eq!((upstream_password(&vault, "A-Refused"), upstream_password(&vault, "B-Fine"), upstream_password(&vault, "C-Fine")), ("upstream".into(), "local-edit".into(), "local-edit".into()));
+        assert_eq!(owed(&h, &id), [(names[0].clone(), 1)]);
+        let now = status(&h, &id).await;
+        assert_eq!((now.halted, now.last_error_code.as_deref(), now.last_error_at), (false, Some(code), Some(h.hub.way.clock.now())), "{now:?}");
+        // Backed off; an edit made since is not.
+        h.clock.advance(60_000);
+        h.hub.way.vault_sync_tick().await;
+        assert_eq!(owed(&h, &id), [(names[0].clone(), 1)], "not a minute later");
+        edit(&h, &names[1], "local-later").await.unwrap();
+        h.hub.way.vault_sync_tick().await;
+        assert_eq!(upstream_password(&vault, "B-Fine"), "local-later");
+        // Three days of its schedule: every pull runs.
+        for _ in 0..12 {
+            h.clock.advance(6 * HOUR);
+            h.hub.way.vault_sync_tick().await;
+            let now = status(&h, &id).await;
+            assert_eq!((now.halted, now.last_pull_at), (false, Some(h.hub.way.clock.now())), "{now:?}");
+        }
+        let now = status(&h, &id).await;
+        assert_eq!((now.failed_writebacks, now.last_error_code.as_deref()), (1, Some(code)), "given up on, and told: {now:?}");
+        edit(&h, &names[2], "local-last").await.unwrap();
+        let pushed = sync(&h, &id, "push").await;
+        assert_eq!((pushed["pushed"].as_u64(), pushed["error"].as_str()), (Some(1), None), "{pushed}");
+        assert_eq!(upstream_password(&vault, "C-Fine"), "local-last");
+    }
+}
+
+/// VS-4R1 P1-1: the owner's own sync sends what was never tried before what
+/// was given up on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owners_sync_sends_fresh_edits_before_failed_ones() {
+    use pill_vault_sync::memory::{MEMORY_PUSH_FAILS, MEMORY_RATE_LIMIT_AFTER};
+    let h = Hub::start("fresh-first").await;
+    let (id, names) = synced_vault(&h, "FreshFirst", &["A-Old", "B-Fresh"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
+    sync(&h, &id, "push").await;
+    assert_eq!(owed(&h, &id), [(names[0].clone(), WRITEBACK_TRIES_MOST)]);
+    h.clock.advance(1);
+    edit(&h, &names[1], "local-edit").await.unwrap();
+    // Room for one before the manager takes no more.
+    set(&h, &id, json!({ MEMORY_RATE_LIMIT_AFTER: "1" })).await;
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    assert_eq!(owed(&h, &id), [(names[0].clone(), 1)], "the fresh one went");
+    assert_eq!(upstream_password("FreshFirst", "B-Fresh"), "local-edit");
+}
+
+/// VS-4R1 audit P2-1: where the manager cannot be opened at all, no item is
+/// to blame: the error is told and backed off from, longer each time, and
+/// nothing owed is ever given up on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_manager_that_cannot_be_opened_fails_no_item() {
+    use pill_vault_sync::memory::MEMORY_SESSION_FAILS;
+    let h = Hub::start("session-fails").await;
+    let (id, names) = synced_vault(&h, "SessionFails", &["One", "Two", "Three"]).await;
+    for (fails, code) in [("appdata_unavailable", "appdata_unavailable"), ("bad_credential", "bad_credential"), ("invalid:credential_incomplete", "credential_incomplete"), ("invalid:server_url_https_required", "server_url_https_required")] {
+        for name in &names {
+            edit(&h, name, code).await.unwrap();
+        }
+        set(&h, &id, json!({ MEMORY_SESSION_FAILS: fails })).await;
+        let began = batches_of(&id);
+        let pushed = sync(&h, &id, "push").await;
+        assert_eq!((pushed["pushed"].as_u64(), pushed["failed"].as_u64(), pushed["error"].as_str()), (Some(0), Some(0), Some(code)), "{pushed}");
+        let now = status(&h, &id).await;
+        assert_eq!((now.halted, now.last_error_code.as_deref(), now.last_error_at), (false, Some(code), Some(h.hub.way.clock.now())), "{now:?}");
+        h.hub.way.vault_sync_tick().await;
+        assert_eq!(batches_of(&id), began + 1, "{code}: backed off");
+        // Three days of ticks: 5 minutes, 15, an hour, then every 4.
+        if code == "server_url_https_required" {
+            for _ in 0..(3 * 24 * 4) {
+                h.clock.advance(HOUR / 4);
+                h.hub.way.vault_sync_tick().await;
+            }
+            assert!((15..=25).contains(&(batches_of(&id) - began)), "{}", batches_of(&id) - began);
+        }
+        let now = status(&h, &id).await;
+        assert_eq!((now.failed_writebacks, now.pending_writebacks, now.halted), (0, 3, false), "{code}: {now:?}");
+        assert!(names.iter().all(|name| h.hub.way.keys.provenance(name).unwrap().sync_state == SyncState::Pending));
+        // Mended: all of it goes, and nothing is told.
+        set(&h, &id, json!({})).await;
+        assert_eq!(sync(&h, &id, "push").await["pushed"], 3);
+        let now = status(&h, &id).await;
+        assert_eq!((now.last_error_code, now.pending_writebacks), (None, 0));
+    }
+}
+
+/// VS-4R1 audit P2-4a: a write-back that goes through lifts a halt, though
+/// another in the same run was refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writeback_that_goes_through_lifts_a_halt() {
+    use pill_vault_sync::memory::{MEMORY_PUSH_FAILS, MEMORY_PUSH_FAILS_ON};
+    let h = Hub::start("push-lifts-halt").await;
+    let (id, names) = synced_vault(&h, "LiftsHalt", &["Fine", "Refused"]).await;
+    for name in &names {
+        edit(&h, name, "local-edit").await.unwrap();
+    }
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused", MEMORY_PUSH_FAILS_ON: "Refused" })).await;
+    let halted = VaultSourceStatus { halted: true, consecutive_failures: 1, last_error_code: Some("bad_credential".into()), last_error_at: Some(h.hub.way.clock.now()), ..status(&h, &id).await };
+    h.hub.way.record.hub("seed-halt", Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.clone(), status: halted, if_locality: None })).await.unwrap();
+    let pushed = sync(&h, &id, "push").await;
+    assert_eq!((pushed["pushed"].as_u64(), pushed["failed"].as_u64()), (Some(1), Some(1)), "{pushed}");
+    let now = status(&h, &id).await;
+    assert_eq!((now.halted, now.last_error_code.as_deref()), (false, Some("memory_refused")), "{now:?}");
+}
+
+/// VS-4R1 P2-1: a batch cut off part way keeps what it wrote: an edit is
+/// synced, never a conflict with itself, and a login made again upstream is
+/// made once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_cut_off_keeps_what_it_wrote() {
+    use pill_vault_sync::memory::MEMORY_HANGS_ON;
+    let h = Hub::start("batch-cut-off").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "CutOff", &["A-Edit", "B-Create", "C-Edit", "Z-Hangs"]).await;
+    // Deleted upstream while it was edited here.
+    edit(&h, &names[1], "local-create").await.unwrap();
+    adapters().onepassword.remove_upstream("CutOff-B-Create");
+    sync(&h, &id, "pull").await;
+    let prov = keys.provenance(&names[1]).unwrap();
+    assert_eq!((prov.sync_state, prov.external_hash), (SyncState::Conflict, None));
+    for n in [0, 2, 3] {
+        edit(&h, &names[n], "local-edit").await.unwrap();
+    }
+    set(&h, &id, json!({ MEMORY_HANGS_ON: "Z-Hangs" })).await;
+    set_hub_adapter_wait_for_tests(200);
+    h.owner("vault.conflict_resolve", json!({ "name": names[1], "resolution": "push_local" })).await.unwrap();
+    set_hub_adapter_wait_for_tests(0);
+    for name in &names[..3] {
+        assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Synced, "{name}");
+    }
+    assert!(keys.provenance(&names[1]).unwrap().external_id.starts_with("mem-"), "known by its new id");
+    assert_eq!(owed(&h, &id), [(names[3].clone(), 1)]);
+    assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some("timed_out"));
+
+    set(&h, &id, json!({})).await;
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["pushed"].as_u64(), ran["conflicts"].as_u64(), ran["error"].as_str()), (Some(1), Some(0), None), "{ran}");
+    let made = adapters().onepassword.vault.lock().unwrap().items.values().filter(|item| item.vault.as_deref() == Some("CutOff") && item.label == "B-Create").count();
+    assert_eq!(made, 1, "never made twice");
+    assert_eq!(keys.synced_items(&id).len(), 4, "nor pulled as another");
+}
+
+/// VS-4R1 audit P2-3: what waits on a run that finds the vault read alone (a
+/// save, a delete, a change of the source) goes by what it found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_waits_on_a_run_goes_by_what_it_found() {
+    use pill_vault_sync::memory::{MEMORY_FILE, MEMORY_PUSH_MS};
+    let later = |ms: u64| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    let h = Hub::start("found-under-a-run").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "FoundUnderRun", &["Edited", "Saved", "Deleted"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    set(&h, &id, json!({ MEMORY_FILE: "read_only", MEMORY_PUSH_MS: "800" })).await;
+    let (_, saved, deleted, updated) = tokio::join!(
+        sync(&h, &id, "push"),
+        async {
+            later(250).await;
+            assert!(status(&h, &id).await.supports_writeback, "the premise: not found yet");
+            edit(&h, &names[1], "too late").await
+        },
+        async {
+            later(250).await;
+            h.owner("secret.delete", json!({ "name": names[2] })).await
+        },
+        async {
+            later(250).await;
+            h.owner("vault.source_update", json!({ "id": id, "direction": "two_way" })).await
+        },
+    );
+    updated.unwrap();
+    for refused in [saved, deleted] {
+        let refused = format!("{:?}", refused.expect_err("nothing is kept for it"));
+        assert!(refused.contains("pull only") || refused.contains("read alone"), "{refused}");
+    }
+    assert_eq!(owed(&h, &id), [(names[0].clone(), WRITEBACK_TRIES_MOST)]);
+    assert!(!status(&h, &id).await.supports_writeback);
+    assert!(names.iter().all(|name| keys.provenance(name).unwrap().read_only), "on each item, and no change of the source undoes it");
+
+    // Set to pull only while the save waited.
+    let h = Hub::start("set-under-a-run").await;
+    let (id, names) = synced_vault(&h, "SetUnderRun", &["Edited", "Saved"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    set(&h, &id, json!({ MEMORY_PUSH_MS: "800" })).await;
+    let (_, saved, updated) = tokio::join!(
+        sync(&h, &id, "push"),
+        async {
+            later(250).await;
+            edit(&h, &names[1], "too late").await
+        },
+        async {
+            later(450).await;
+            h.owner("vault.source_update", json!({ "id": id, "direction": "pull_only" })).await
+        },
+    );
+    updated.unwrap();
+    assert!(format!("{:?}", saved.expect_err("pull only by then")).contains("pull only"));
+    assert!(owed(&h, &id).is_empty());
+}
+
+/// VS-4R1 audit P2-4b and Minor 1: a write-back's error is told no more once
+/// what it was of is let go, or edited again and written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writebacks_error_goes_with_it() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("stale-code").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "StaleCode", &["Gone", "Again"]).await;
+    // Gone upstream, and refused when made again: let go.
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    adapters().onepassword.remove_upstream("StaleCode-Gone");
+    sync(&h, &id, "pull").await;
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "push_local" })).await.unwrap();
+    let prov = keys.provenance(&names[0]).unwrap();
+    assert_eq!((prov.sync_state, prov.external_hash), (SyncState::Failed, None));
+    assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some("memory_refused"));
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.unwrap();
+    assert!(keys.provenance(&names[0]).unwrap().tombstoned());
+    let now = status(&h, &id).await;
+    assert_eq!((now.failed_writebacks, now.last_error_code, now.last_error_at), (0, None, None));
+
+    // Refused, edited again (its own error forgotten), and written.
+    edit(&h, &names[1], "local-edit").await.unwrap();
+    sync(&h, &id, "push").await;
+    assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some("memory_refused"));
+    edit(&h, &names[1], "local-again").await.unwrap();
+    assert_eq!(keys.writeback_of(&id, &names[1]).unwrap().last_error, None, "the premise");
+    set(&h, &id, json!({})).await;
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    let now = status(&h, &id).await;
+    assert_eq!((now.failed_writebacks, now.last_error_code, now.last_error_at), (0, None, None));
+}
+
+/// VS-4R1 #7: a source kept two-way from before its manager stopped writing
+/// back takes a change of the owner's and is pull only by it; what it owed is
+/// never sent, never left failed, and upstream's again at the next pull.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_whose_manager_writes_back_no_more_is_made_pull_only() {
+    use pill_vault_sync::memory::{MEMORY_MODE, MEMORY_PUSH_FAILS, MEMORY_PUSH_FAILS_ON};
+    let h = Hub::start("writes-back-no-more").await;
+    let keys = &h.hub.way.keys;
+    for by in ["a change", "a run"] {
+        let vault = format!("NoMore {by}");
+        let (id, names) = synced_vault(&h, &vault, &["Edited", "Deleted", "Failed", "Other"]).await;
+        edit(&h, &names[2], "local-edit").await.unwrap();
+        set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused", MEMORY_PUSH_FAILS_ON: "Failed" })).await;
+        sync(&h, &id, "push").await;
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        h.owner("secret.delete", json!({ "name": names[1] })).await.unwrap();
+        let sent = batches_of(&id);
+        // Past the hub's own check, as one kept from before it.
+        let before = v::VaultSourceUpdate { id: id.clone(), settings: Some([(MEMORY_MODE.to_owned(), "read_only".to_owned())].into()), ..Default::default() };
+        h.hub.way.apply_now(Envelope::new(format!("kept-before {by}"), h.member.clone(), Command::VaultSourceUpdate(before))).await.unwrap();
+
+        let direction = || async { h.workspace().await.vault_sources.iter().find(|source| source.id == id).unwrap().direction };
+        if by == "a change" {
+            h.owner("vault.source_update", json!({ "id": id, "settings": { MEMORY_MODE: "read_only", "note": "changed" } })).await.expect("never refused for what it already was");
+            assert_eq!(direction().await, SyncDirection::PullOnly);
+            assert!(names.iter().all(|name| keys.provenance(name).unwrap().read_only));
+        } else {
+            let ran = sync(&h, &id, "push").await;
+            assert_eq!((ran["pushed"].as_u64(), ran["failed"].as_u64(), ran["error"].as_str()), (Some(0), Some(0), None), "{ran}");
+            assert_eq!(direction().await, SyncDirection::TwoWay, "a run changes no setting of the owner's");
+        }
+        let now = status(&h, &id).await;
+        assert_eq!((now.pending_writebacks, now.failed_writebacks, now.last_error_code), (0, 0, None), "{by}");
+        for name in &names[..3] {
+            let prov = keys.provenance(name).unwrap();
+            assert_eq!((prov.sync_state, prov.read_only, prov.tombstoned()), (SyncState::Synced, true, false), "{by}: {name}");
+        }
+        sync(&h, &id, "both").await;
+        for name in &names {
+            assert!(keys.try_secret_raw(name).unwrap().unwrap().0.contains("upstream"), "{by}: {name} is upstream's");
+        }
+        assert_eq!((batches_of(&id), status(&h, &id).await.conflict_count), (sent, 0), "{by}: nothing sent");
+    }
+
+    // Set up to write back again by the same change, it stays two-way and
+    // owes what it did.
+    let (id, names) = synced_vault(&h, "NoMore again", &["Edited"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    let before = v::VaultSourceUpdate { id: id.clone(), settings: Some([(MEMORY_MODE.to_owned(), "read_only".to_owned())].into()), ..Default::default() };
+    h.hub.way.apply_now(Envelope::new("kept-before again", h.member.clone(), Command::VaultSourceUpdate(before))).await.unwrap();
+    set(&h, &id, json!({})).await;
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    assert_eq!(upstream_password("NoMore again", "Edited"), "local-edit");
+}
+
+/// `id`'s status as `change` leaves it, put past the hub.
+async fn seed(h: &Hub, id: &str, change: impl FnOnce(&mut VaultSourceStatus)) {
+    let mut seeded = status(h, id).await;
+    change(&mut seeded);
+    let n = crate::keys::random_hex(4).unwrap();
+    h.hub.way.record.hub(format!("seed-{n}"), Command::HubVaultSourceStatus(v::VaultSourceStatusSet { id: id.to_owned(), status: seeded, if_locality: None })).await.unwrap();
+}
+
+/// Its last pull failed now, as one of a manual source, with no other to come.
+async fn pull_failed(h: &Hub, id: &str) {
+    let now = h.hub.way.clock.now();
+    seed(h, id, |status| {
+        status.consecutive_failures = 1;
+        status.last_error_code = Some("provider_locked".into());
+        status.last_error_at = Some(now);
+    })
+    .await;
+}
+
+/// The minutes of the next day `id`'s write-backs are sent at.
+async fn sent_in_a_day(h: &Hub, id: &str) -> Vec<u32> {
+    let mut sent = Vec::new();
+    for minute in (0..24 * 60).step_by(5) {
+        let before = batches_of(id);
+        h.hub.way.vault_sync_tick().await;
+        if batches_of(id) > before {
+            sent.push(minute);
+        }
+        h.clock.advance(5 * 60 * 1000);
+    }
+    sent
+}
+
+/// VS-4R1 Review 2, P2-1: a source's write-backs wait 5 minutes, 15, an hour,
+/// then 4, however many are owed, whichever of them a run stops at, and
+/// whether or not its last pull failed too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_runs_are_ever_further_apart() {
+    use pill_vault_sync::memory::{MEMORY_PUSH_FAILS, MEMORY_RATE_LIMIT_AFTER, MEMORY_SESSION_FAILS};
+    const RUNS: [u32; 9] = [0, 5, 20, 80, 320, 560, 800, 1040, 1280];
+    // From the end of the failed pull's own 5 minutes.
+    let after_a_failed_pull: Vec<u32> = RUNS.iter().map(|minute| minute + 5).collect();
+    let h = Hub::start("runs-apart").await;
+
+    // 1: its manager cannot be opened, after a pull that failed.
+    let (id, names) = synced_vault(&h, "ApartNotOpened", &["One"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    set(&h, &id, json!({ MEMORY_SESSION_FAILS: "bad_credential" })).await;
+    pull_failed(&h, &id).await;
+    assert_eq!(sent_in_a_day(&h, &id).await, after_a_failed_pull);
+    assert_eq!(status(&h, &id).await.failed_writebacks, 0, "no item's doing");
+
+    // 2: its server is not there for one item, after a pull that failed:
+    // given up on at the fifth.
+    let (id, names) = synced_vault(&h, "ApartOne", &["One"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "server_unreachable" })).await;
+    pull_failed(&h, &id).await;
+    assert_eq!(sent_in_a_day(&h, &id).await, after_a_failed_pull[..5]);
+    assert_eq!(status(&h, &id).await.failed_writebacks, 1);
+
+    // 3: more owed than one batch holds, its login limited.
+    let labels: Vec<String> = (0..60).map(|n| format!("Many-{n:02}")).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let (id, names) = synced_vault(&h, "ApartMany", &labels).await;
+    for name in &names {
+        edit(&h, name, "local-edit").await.unwrap();
+    }
+    set(&h, &id, json!({ MEMORY_SESSION_FAILS: "rate_limited" })).await;
+    assert_eq!(sent_in_a_day(&h, &id).await, RUNS);
+    let now = status(&h, &id).await;
+    assert_eq!((now.failed_writebacks, now.pending_writebacks), (0, 60));
+
+    // 4: two owed, a run stopping now at the one, now at the other.
+    for (n, (setting, stops)) in [(MEMORY_PUSH_FAILS, "provider_locked"), (MEMORY_PUSH_FAILS, "timed_out"), (MEMORY_RATE_LIMIT_AFTER, "0")].into_iter().enumerate() {
+        let (id, names) = synced_vault(&h, &format!("ApartTwo {n}"), &["One", "Two"]).await;
+        for name in &names {
+            edit(&h, name, "local-edit").await.unwrap();
+        }
+        set(&h, &id, json!({ setting: stops })).await;
+        assert_eq!(sent_in_a_day(&h, &id).await, RUNS, "{setting}: {stops}");
+    }
+}
+
+/// VS-4R1 Review 2, P2-1: a run's backoff begins as it ends, however long it
+/// took; and one that goes through begins the next anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_runs_backoff_begins_as_it_ends() {
+    use pill_vault_sync::memory::{MEMORY_PUSH_FAILS, MEMORY_PUSH_MS};
+    let h = Hub::start("long-run").await;
+    let (id, names) = synced_vault(&h, "LongRun", &["One"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    let failing = json!({ MEMORY_PUSH_FAILS: "server_unreachable", MEMORY_PUSH_MS: "600" });
+    set(&h, &id, failing.clone()).await;
+    let began = h.hub.way.clock.now();
+    tokio::join!(sync(&h, &id, "push"), async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        h.clock.advance(10 * 60 * 1000);
+    });
+    assert_eq!(status(&h, &id).await.last_error_at, Some(began + 10 * 60 * 1000));
+    let sent = batches_of(&id);
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!(batches_of(&id), sent, "not at once again");
+
+    sync(&h, &id, "push").await;
+    assert_eq!(failed_runs_of(&id), 2);
+    set(&h, &id, json!({})).await;
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    assert_eq!(failed_runs_of(&id), 0);
+    edit(&h, &names[0], "local-again").await.unwrap();
+    set(&h, &id, failing).await;
+    sync(&h, &id, "push").await;
+    assert_eq!(failed_runs_of(&id), 1);
+    h.owner("vault.source_delete", json!({ "id": id })).await.unwrap();
+    assert_eq!(failed_runs_of(&id), 0, "nor is anything kept of one let go");
+}
+
+/// VS-4R1 Review 2, P2-1: after a pull that failed, a write-back that goes
+/// through ends a write-back's error, edited again since or not, and never the
+/// pull's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writebacks_error_ends_though_the_last_pull_failed() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("error-ends-after-pull").await;
+    let (id, names) = synced_vault(&h, "ErrorEnds", &["One"]).await;
+    for again in [false, true] {
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        set(&h, &id, json!({ MEMORY_PUSH_FAILS: "server_unreachable" })).await;
+        sync(&h, &id, "push").await;
+        assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some("server_unreachable"));
+        if again {
+            edit(&h, &names[0], "local-again").await.unwrap();
+        }
+        // Mended, its settings changed, but as if that lifted no failure.
+        set(&h, &id, json!({})).await;
+        seed(&h, &id, |status| status.consecutive_failures = 1).await;
+        assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+        let now = status(&h, &id).await;
+        assert_eq!((now.last_error_code, now.last_error_at), (None, None), "{again}");
+    }
+    pull_failed(&h, &id).await;
+    edit(&h, &names[0], "local-later").await.unwrap();
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    let now = status(&h, &id).await;
+    assert_eq!((now.last_error_code.as_deref(), now.consecutive_failures), (Some("provider_locked"), 1), "the pull's stays");
+}
+
+/// VS-4R1 Review 2, Minor 1: an edit of a login gone upstream is not let go
+/// with its source's write-backs: with no version there to take, it stays the
+/// owner's to settle, past the days one deleted upstream is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_with_nothing_upstream_is_never_let_go_unasked() {
+    use pill_vault_sync::memory::{MEMORY_MODE, MEMORY_PUSH_FAILS};
+    let h = Hub::start("nothing-upstream").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "NothingUpstream", &["Gone"]).await;
+    edit(&h, &names[0], "local-only").await.unwrap();
+    adapters().onepassword.remove_upstream("NothingUpstream-Gone");
+    sync(&h, &id, "pull").await;
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "push_local" })).await.unwrap();
+    assert_eq!(keys.provenance(&names[0]).unwrap().sync_state, SyncState::Failed);
+
+    // Past the hub's own check, as one kept from before it.
+    let before = v::VaultSourceUpdate { id: id.clone(), settings: Some([(MEMORY_MODE.to_owned(), "read_only".to_owned())].into()), ..Default::default() };
+    h.hub.way.apply_now(Envelope::new("kept-before", h.member.clone(), Command::VaultSourceUpdate(before))).await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "settings": { MEMORY_MODE: "read_only", "note": "changed" } })).await.unwrap();
+    for _ in 0..3 {
+        sync(&h, &id, "both").await;
+        let prov = keys.provenance(&names[0]).unwrap();
+        assert_eq!((prov.sync_state, prov.read_only, prov.tombstoned()), (SyncState::Conflict, true, false));
+        assert!(keys.try_secret_raw(&names[0]).unwrap().unwrap().0.contains("local-only"));
+        h.clock.advance(v::VAULT_TOMBSTONE_GRACE_MS);
+    }
+    let now = status(&h, &id).await;
+    assert_eq!((now.conflict_count, now.pending_writebacks, now.failed_writebacks, now.last_error_code), (1, 0, 0, None));
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.unwrap();
+    assert!(keys.provenance(&names[0]).unwrap().tombstoned(), "gone once the owner says so");
 }

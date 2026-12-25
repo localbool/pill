@@ -27,6 +27,9 @@ pub struct MemoryVault {
     /// (VS-1R3): what a test checks was carried.
     pub push_vaults: Vec<Option<String>>,
     pub jit_vaults: Vec<Option<String>>,
+    /// Each batch of write-backs asked for, by its source and how many it
+    /// held (VS-4R1).
+    pub batches: Vec<(String, usize)>,
 }
 
 /// The setting a stand-in reads alone under (`read_only`).
@@ -36,6 +39,52 @@ pub const MEMORY_MODE: &str = "memory_mode";
 pub const MEMORY_EDITS: &str = "memory_edits";
 /// What a stand-in that never changes an existing item refuses with.
 pub const EDITS_REFUSED: &str = "memory_edit_refused";
+
+/// The setting a stand-in's vault is a file it only reads under (`read_only`,
+/// VS-4R1), as a KDBX 3 database is: its settings say two-way, its pull says
+/// not, and it refuses every write-back.
+pub const MEMORY_FILE: &str = "memory_file";
+/// The setting a stand-in takes only so many write-backs a batch under: the
+/// next is refused [`RATE_LIMITED`].
+pub const MEMORY_RATE_LIMIT_AFTER: &str = "memory_rate_limit_after";
+
+/// The setting a stand-in refuses every write-back under, with the error it
+/// names: a code (`bad_credential`), else a provider's own detail
+/// (`bw_failed`).
+pub const MEMORY_PUSH_FAILS: &str = "memory_push_fails";
+
+/// The setting [`MEMORY_PUSH_FAILS`] is of the item with this label alone
+/// under.
+pub const MEMORY_PUSH_FAILS_ON: &str = "memory_push_fails_on";
+/// The setting a stand-in cannot be opened to write back under, with the
+/// error it names ([`MEMORY_PUSH_FAILS`]): no item is tried.
+pub const MEMORY_SESSION_FAILS: &str = "memory_session_fails";
+/// The setting a stand-in never answers a write-back of the item with this
+/// label under.
+pub const MEMORY_HANGS_ON: &str = "memory_hangs_on";
+/// The setting a stand-in takes so many ms over each write-back under.
+pub const MEMORY_PUSH_MS: &str = "memory_push_ms";
+
+/// The error `key` names: `code`, `code:detail`, or a provider's own detail.
+fn named_error(settings: &BTreeMap<String, String>, key: &str) -> Option<SyncError> {
+    let named = settings.get(key)?;
+    if let Some((code, detail)) = named.split_once(':') {
+        return Some(SyncError::from_wire(code, Some(detail)));
+    }
+    Some(match SyncError::from_code(named) {
+        SyncError::Provider(_) => SyncError::Provider(named.clone()),
+        err => err,
+    })
+}
+
+fn push_fails(req: &PushRequest) -> Option<SyncError> {
+    let of_this = req.settings.get(MEMORY_PUSH_FAILS_ON).is_none_or(|label| *label == req.item.label);
+    named_error(&req.settings, MEMORY_PUSH_FAILS).filter(|_| of_this)
+}
+
+fn file_reads_alone(settings: &BTreeMap<String, String>) -> bool {
+    settings.get(MEMORY_FILE).map(String::as_str) == Some("read_only")
+}
 
 /// An adapter over a [`MemoryVault`], speaking as `provider`.
 #[derive(Clone, Debug)]
@@ -120,7 +169,7 @@ impl VaultSyncAdapter for MemoryAdapter {
         }
         vault.pulls += 1;
         let items = vault.items.values().filter(|item| scope_takes(&req.scope, item)).cloned().collect();
-        Ok(PullBatch { items, complete: true, truncated: false })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: file_reads_alone(&req.settings).then_some(false) })
     }
 
     async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError> {
@@ -128,9 +177,21 @@ impl VaultSyncAdapter for MemoryAdapter {
         if let Some(delay) = delay {
             tokio::time::sleep(delay).await;
         }
+        if let Some(ms) = req.settings.get(MEMORY_PUSH_MS).and_then(|ms| ms.parse().ok()) {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        if req.settings.get(MEMORY_HANGS_ON) == Some(&req.item.label) {
+            std::future::pending::<()>().await;
+        }
         let mut vault = self.lock();
         if let Some(err) = &vault.fail_with {
             return Err(err.clone());
+        }
+        if file_reads_alone(&req.settings) {
+            return Err(SyncError::ReadOnly);
+        }
+        if let Some(err) = push_fails(req) {
+            return Err(err);
         }
         vault.pushes += 1;
         vault.push_vaults.push(req.item.vault.clone());
@@ -183,6 +244,22 @@ impl VaultSyncAdapter for MemoryAdapter {
         let applied = PushOutcome::Applied { external_id: item.external_id.clone(), new_hash: item.external_hash.clone(), updated_at: None };
         vault.items.insert(item.external_id.clone(), item);
         Ok(applied)
+    }
+
+    async fn push_batch(&self, reqs: &[PushRequest], answers: &PushAnswers) -> Result<(), SyncError> {
+        let Some(first) = reqs.first() else { return Ok(()) };
+        self.lock().batches.push((first.source_id.clone(), reqs.len()));
+        if let Some(err) = named_error(&first.settings, MEMORY_SESSION_FAILS) {
+            return Err(err);
+        }
+        let most = first.settings.get(MEMORY_RATE_LIMIT_AFTER).and_then(|most| most.parse::<usize>().ok()).unwrap_or(usize::MAX);
+        for (n, req) in reqs.iter().enumerate() {
+            let answer = if n < most { self.push(req).await } else { Err(SyncError::Provider(RATE_LIMITED.into())) };
+            if !answers.tell(answer) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     async fn jit_fetch(&self, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
