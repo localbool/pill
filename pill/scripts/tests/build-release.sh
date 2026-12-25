@@ -641,6 +641,9 @@ says_text "  ... macOS RUSTFLAGS suppresses pre-strip N_OSO debug stabs for dete
 exits "linux has no macOS ld flags" 0 plan -- 0.1.1 linux
 if grep '^RUSTFLAGS=' "$tmp/out" | grep -q -- '-Wl,-S\|-Wl,-reproducible'; then bad "  ... never on Linux"; else ok "  ... never on Linux"; fi
 check "  ... libkrun.sh canonicalizes mktemp dir via pwd -P (macOS /var -> /private/var)" grep -qF 'work="$(cd "$(mktemp -d)" && pwd -P)"' "$krun"
+check "  ... build-release.sh resolves PILL_GIT_SHA with safe.directory=* for container builds" grep -qF "git -C \"\$repo\" -c safe.directory='*' rev-parse --short=12 HEAD" "$script"
+check "  ... crates/engine/build.rs honors PILL_GIT_SHA and safe.directory=*" grep -qF 'from_env("PILL_GIT_SHA")' "$repo/crates/engine/build.rs"
+check "  ... macOS arm64 hub build falls back to ld_classic on Xcode 15-16 ld-prime (FB20884404)" grep -qF 'export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-ld_classic"' "$script"
 check "  ... the node's cargo runs without RUSTFLAGS" grep -q 'node_cargo_env=(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS)' "$script"
 check "  ... the node's workspace through it, for its own target" grep -qF '${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" --bins --manifest-path "$src/pill/crates/node/Cargo.toml"' "$script"
 check "  ... the hub's workspace with RUSTFLAGS, for the glibc target" grep -qF '(cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")' "$script"

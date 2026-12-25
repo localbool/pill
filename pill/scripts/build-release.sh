@@ -208,8 +208,19 @@ if [ -n "$libkrun_cache" ]; then
   fi
 fi
 
-SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --pretty=%ct)}"
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$repo" -c safe.directory='*' log -1 --pretty=%ct)}"
 export SOURCE_DATE_EPOCH
+# Resolve the short commit SHA once from $repo with safe.directory=* so
+# build.rs in pill-hub (PILL_GIT_SHA) and zeron-engine/pill-node (PILL_GIT_SHA)
+# embeds the exact same commit even inside containers where cargo runs through
+# /tmp/pill-release-src pointing at a workspace owned by a different UID than
+# root (which otherwise fails git's dubious-ownership check in build vs rebuild).
+if [ -z "${PILL_GIT_SHA+set}" ]; then
+  git_sha="$(git -C "$repo" -c safe.directory='*' rev-parse --short=12 HEAD 2>/dev/null || true)"
+  if [ -n "$git_sha" ]; then
+    export PILL_GIT_SHA="$git_sha"
+  fi
+fi
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$codegen_units"
 export CARGO_PROFILE_RELEASE_DEBUG=0
@@ -742,6 +753,21 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
     if [ "$os" = linux ]; then
       mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
       if [ "${mem_kb:-0}" -lt 25165824 ]; then export CARGO_BUILD_JOBS=3; fi
+    fi
+    # Apple ld-prime on Xcode 15-16 (ld-10xx/ld-11xx, FB20884404, fixed in
+    # Xcode 26.4) orders arm64 branch islands (>128 MiB __TEXT,__text, hit by
+    # pill-hub at CGU=16) nondeterministically even with -Wl,-reproducible.
+    # Fall back to ld64 (-Wl,-ld_classic) for the hub workspace on
+    # aarch64-apple-darwin when present on Xcode 15-16; Xcode 26.4+ / 27 fixed
+    # ld-prime and removed -ld_classic.
+    if [ "$t" = aarch64-apple-darwin ]; then
+      ld_v="$(ld -v 2>&1 || true)"
+      if printf '%s\n' "$ld_v" | grep -qE 'PROJECT:(ld|dyld)-(10|11)[0-9]{2}\.'; then
+        ld_classic_v="$(ld -ld_classic -v 2>&1 || true)"
+        if printf '%s\n' "$ld_classic_v" | grep -q 'PROJECT:ld64-'; then
+          export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-ld_classic"
+        fi
+      fi
     fi
     (cd "$pill" && cargo build --release --locked --target "$t" --workspace --bins --manifest-path "$src/pill/Cargo.toml")
   )

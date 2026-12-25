@@ -1,15 +1,27 @@
 //! The git commit this engine is built from, for its build id
-//! (`zeron_engine::build_id`): `ZERON_GIT_COMMIT`, or "unknown" outside a
-//! checkout.
+//! (`zeron_engine::build_id`): `ZERON_GIT_COMMIT`, or `PILL_GIT_SHA`, or
+//! `"unknown"` outside a checkout.
 fn main() {
-    let commit = std::process::Command::new("git")
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+    println!("cargo:rerun-if-env-changed=ZERON_GIT_COMMIT");
+    println!("cargo:rerun-if-env-changed=PILL_GIT_SHA");
+    let from_env = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let commit = from_env("ZERON_GIT_COMMIT")
+        .or_else(|| from_env("PILL_GIT_SHA"))
+        .or_else(|| {
+            std::process::Command::new("git")
+                .args(["-c", "safe.directory=*", "rev-parse", "--short=12", "HEAD"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=ZERON_GIT_COMMIT={commit}");
     // (Run again only when this script changes: the build's own time is
