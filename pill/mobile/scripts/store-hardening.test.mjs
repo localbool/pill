@@ -1583,7 +1583,7 @@ test("the F-Droid repository is refused when the index is not the one asked for,
     ["entry.jar: not signed", /entry\.jar's signature does not verify \(jarsigner: 0\)/],
     ["entry.jar: a bad signature", /entry\.jar's signature does not verify \(jarsigner: 1\)/],
     ["index-v1.jar: another index", /index-v1\.jar and index-v1\.json differ/],
-    ["a leaked password", /index-v1\.json holds the value of PILL_FDROID_REPO_KEYSTORE_PASS/],
+    ["a leaked password", /repo\/index-v1\.jar holds the value of PILL_FDROID_REPO_KEYSTORE_PASS/],
     ["an unknown file", /no rule for repo\/notes\.md/],
   ]) {
     const b = fdroidRepo(t, { breaks, env: R2, flags: ["--publish"] });
@@ -1593,6 +1593,37 @@ test("the F-Droid repository is refused when the index is not the one asked for,
     assert.ok(!b.output.includes(REPO_PASS), breaks);
     assert.deepEqual(b.log, [], `${breaks}: nothing reaches the bucket`);
   }
+});
+
+test("a leaked secret is named by the first file that holds it, in the same order on every machine", (t) => {
+  const site = mkdtempSync(join(tmpdir(), "pill-fdroid-secrets-"));
+  t.after(() => rmSync(site, { recursive: true, force: true }));
+  mkdirSync(join(site, "repo"));
+  const secret = "a-made-up-password";
+  // Made in the reverse of the order they must be read in: a folder lists its files in any order.
+  for (const [name, text] of [
+    ["z-first-created.json", secret],
+    ["index-v1.json", `{"password":"${secret}"}`],
+    ["a-last-created.jar", `PK ${secret}`],
+    ["app.apk", secret],
+    ["00-clean.json", "{}"],
+  ]) writeFileSync(join(site, "repo", name), text);
+  const secrets = () => spawnSync("python3", ["-I", join(MOBILE, "fdroid/repo.py"), "secrets", site, "PILL_TEST_SECRET"], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, PILL_TEST_SECRET: secret },
+  });
+  for (const name of ["a-last-created.jar", "index-v1.json", "z-first-created.json"]) {
+    const r = secrets();
+    assert.equal(r.status, 1, `${name}\n${r.stderr}`);
+    // The whole of what it says, so never the secret itself.
+    assert.equal(r.stdout + r.stderr, `repo/${name} holds the value of PILL_TEST_SECRET\n`);
+    rmSync(join(site, "repo", name));
+  }
+  // An APK is not read: it was built before the secret was given.
+  assert.deepEqual(readdirSync(join(site, "repo")).sort(), ["00-clean.json", "app.apk"]);
+  const clean = secrets();
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.equal(clean.stdout + clean.stderr, "");
 });
 
 test("both signed jars of the index are read by the JDK itself: their signature, their signer and its dates", { skip: noPublisher || noJdk }, (t) => {

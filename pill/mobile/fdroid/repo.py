@@ -316,14 +316,16 @@ def plan(site):
 
 
 def secrets(site, *names):
+    site = Path(site)
     values = {n: os.environ[n].encode() for n in names if os.environ.get(n)}
-    for path in Path(site).rglob("*"):
+    # Sorted, so that of several files the same one is named on every machine.
+    for path in sorted(site.rglob("*"), key=lambda p: p.relative_to(site).as_posix()):
         # Not in an APK, built before this ran; and keytool takes no password under 6 characters.
         if path.is_file() and path.suffix != ".apk":
             data = path.read_bytes()
             for name, value in values.items():
                 if value in data and len(value) >= 6:
-                    raise Refused(f"{path.relative_to(site)} holds the value of {name}")
+                    raise Refused(f"{path.relative_to(site).as_posix()} holds the value of {name}")
 
 
 COMMANDS = {f.__name__: f for f in (signer, badging, prepare, verify, forward, plan, secrets)}
