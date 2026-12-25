@@ -30,9 +30,10 @@ export const DEVICES = {
   landscape: { width: 1194, height: 834, finger: true, scale: 1 },
   small: { width: 360, height: 640, finger: true, scale: 2 },
 };
-/** The page open on the guide, its clock in our hands. */
-export async function studio(device, { scale } = {}) {
-  const d = { ...DEVICES[device], ...(scale ? { scale } : {}) };
+/** The page open on the guide, its clock in our hands. `size`: a window of its own; `finger`, what is on it. `forced`: a
+ *  High Contrast ground, "dark" or "light"; `calm`: less motion asked for. */
+export async function studio(device, { scale, size, finger, forced, calm } = {}) {
+  const d = { ...(size ? { ...size, finger: false, scale: 2 } : DEVICES[device]), ...(finger === undefined ? {} : { finger }), ...(scale ? { scale } : {}) };
   const app = await openApp({ bare: true, width: d.width, height: d.height, hover: !d.finger, scale: d.scale, webgl: true, quiet: true, dist: process.env.FLOW_DIST ?? "" });
   // as Pill is first opened: nothing added
   for (const h of rows(app.hub, "harness").filter((x) => x.state !== "available")) cmd(app.hub, "harness.remove", { harness: h.name });
@@ -43,7 +44,9 @@ export async function studio(device, { scale } = {}) {
   }
   // SHOT_FORCED=1: as Windows' High Contrast draws it
   if (process.env.SHOT_FORCED) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: "dark" }] });
-  await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_MOTION__ = true" });
+  if (forced) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: forced }] });
+  if (calm) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  else await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_MOTION__ = true" });
   const load = async (theme, hash = "#/onboarding") => {
     await app.send("Page.navigate", { url: "about:blank" });
     await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${theme === "light" ? "paper" : "ink"}&film&capsule=on${hash}` });

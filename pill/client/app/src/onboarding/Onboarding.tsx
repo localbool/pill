@@ -8,15 +8,15 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from
 import type { JSX } from "@solidjs/web";
 import { Dialog, DialogContent } from "@ui-sdk/solid/dialog";
 import { place } from "../route";
-import { useListLoaded } from "../sync";
+import { status, useListLoaded } from "../sync";
 import { announce } from "../shell/Announcer";
 import { syncSettled, useHubSetup, useSteady, useSync } from "../shell/hub";
 import { LOCKUP } from "../ui";
 import { THEMES, setTheme, shownTheme } from "../theme";
 import { STEPS } from "./data";
 import type { OnboardingStep } from "./data";
-import { WELCOME_SEEN, navIndex, navStepOf, shouldAutoOpenOnboarding } from "./state";
-import { useSetup } from "./live";
+import { WELCOME_SEEN, navIndex, navStepOf, resumeStep, shouldAutoOpenOnboarding } from "./state";
+import { progress, useSetup } from "./live";
 import { SetupContext } from "./context";
 import { closeOnboarding, forgetVisit, isOnboardingOpen, markSeen } from "./host";
 import { Go, I, Lanes, Seg, narrow, openOnboarding, upTo } from "./parts";
@@ -30,6 +30,7 @@ import { resetProgress } from "./live";
 import { Flow } from "./flow/Flow";
 import { flowOn } from "./flow/on";
 import { ReviewFlow, flowRun } from "./flow/ReviewFlow";
+import { hasFeature } from "../features";
 import { REVIEW } from "../kit/pieces";
 import "./onboarding.css";
 import "./flow/flow.css";
@@ -47,7 +48,8 @@ const seen = (): string | null => {
 
 /**
  * Opens the guide by itself when it should (decided once), and marks it seen whenever it is left: by Later, Start,
- * Escape, Back, or any other screen opened over it.
+ * Escape, Back, or any other screen opened over it. First of all where macOS quit Pill to apply a permission asked for
+ * at its step (`resumeStep`): there again, whether or not the guide was closed here before.
  */
 function useAutoOpen(): void {
   const hub = useHubSetup();
@@ -59,9 +61,18 @@ function useAutoOpen(): void {
   const settled = useSteady(() => syncSettled() && !sync().gate && threads() !== undefined && projects() !== undefined);
   let decided = false;
   createEffect(
-    () => ({ settled: settled(), ready: hub.setup().ready, threads: threads()?.length, projects: projects()?.length }),
-    (f) => {
+    () => ({ settled: settled(), spoke: !!status()?.features, ready: hub.setup().ready, threads: threads()?.length, projects: projects()?.length }),
+    ({ spoke, ...f }) => {
       if (decided) return;
+      const back = isOnboardingOpen() ? null : resumeStep(progress(), Date.now());
+      if (back) {
+        // Not before the hub has said that step is still offered.
+        if (!f.settled || !spoke) return;
+        if (REVIEW || (flowOn() && hasFeature("onboarding_permissions"))) {
+          decided = true;
+          return openOnboarding(back, undefined, { replace: true });
+        }
+      }
       const d = shouldAutoOpenOnboarding({ ...f, seen: seen() });
       if (d === "wait") return;
       decided = true;
@@ -86,7 +97,8 @@ function Guide(): JSX.Element {
   const s = useSetup();
   const at = () => {
     const sc = place().screen;
-    return sc.kind === "onboarding" ? { step: sc.step, beat: sc.beat ?? 1 } : { step: "welcome" as OnboardingStep, beat: 1 };
+    // The rebuilt guide's Permissions is no step of this one: its address is Devices here.
+    return sc.kind === "onboarding" ? { step: sc.step === "permissions" ? ("devices" as OnboardingStep) : sc.step, beat: sc.beat ?? 1 } : { step: "welcome" as OnboardingStep, beat: 1 };
   };
   const step = () => at().step;
   const cur = () => navStepOf(step(), s.done());

@@ -11,14 +11,16 @@ export const CUA_ASK = "ask_01M9CUA6BFIXTURE0000000001";
 export const CUA_MACHINE = "Mac Studio";
 
 /** Every state a machine's computer use can be drawn in, as the lab and the tests name them. */
-export const CUA_STATES = ["off", "needs", "needs_extra", "restart", "driver_error", "checking", "ready", "offline", "unknown", "no_driver", "wayland"] as const;
+export const CUA_STATES = ["off", "needs", "asked", "override", "some_apps", "needs_extra", "restart", "driver_error", "checking", "ready", "offline", "unknown", "no_driver", "wayland"] as const;
 export type CuaState = (typeof CUA_STATES)[number];
 
 const perm = (name: string, state: string, more: Rec = {}): Rec => ({ name, state, ...more });
 // As a Mac's node says them (`node/src/cua/os_permissions/mod.rs` `shape_macos`): a required row can be opened, and
-// asked for while it is not granted; Automation before macOS has asked is `denied`, `asked: false`, and can only be
-// asked for (no switch exists yet); after it asked, only its settings remain.
-const required = (name: string, state: string, more: Rec = {}): Rec => perm(name, state, { required: true, can_open_settings: true, ...(state === "granted" ? {} : { can_request: true }), ...more });
+// asked for while it is not granted, and says whether macOS was asked for it (`asked`); Automation before macOS has
+// asked is `denied`, `asked: false`, and can only be asked for (no switch exists yet); after it asked, only its settings
+// remain.
+const required = (name: string, state: string, more: Rec = {}): Rec => perm(name, state, { required: true, can_open_settings: true, asked: state === "granted", ...(state === "granted" ? {} : { can_request: true }), ...more });
+const ASKED = { asked: true };
 const AUTOMATION_NOT_ASKED: Rec = perm("automation", "denied", { asked: false, can_request: true });
 const AUTOMATION_GRANTED: Rec = perm("automation", "granted", { asked: true, can_open_settings: true });
 const FULL_DISK_OFF: Rec = perm("full_disk_access", "denied", { can_open_settings: true });
@@ -31,6 +33,14 @@ function items(state: CuaState): Rec[] {
       return [perm("desktop_session", "granted", { required: true, found: "wayland" }), perm("screen_and_input", "denied", { required: true, can_request: true })];
     case "needs":
       return [required("accessibility", "denied"), required("screen_recording", "denied"), AUTOMATION_NOT_ASKED, FULL_DISK_OFF];
+    // macOS was asked for both, and neither is on yet.
+    case "asked":
+    // The same on macOS 27.3, which has no switch for Accessibility.
+    case "override":
+      return [required("accessibility", "denied", ASKED), required("screen_recording", "denied", ASKED), AUTOMATION_NOT_ASKED, FULL_DISK_OFF];
+    // macOS 27.3: Accessibility for a few apps alone.
+    case "some_apps":
+      return [required("accessibility", "denied", { ...ASKED, detail: "Allowed for some apps only" }), required("screen_recording", "granted"), AUTOMATION_GRANTED, FULL_DISK_OFF];
     case "needs_extra":
       return [required("accessibility", "granted"), required("screen_recording", "granted"), AUTOMATION_NOT_ASKED, FULL_DISK_OFF];
     case "restart":
@@ -40,6 +50,14 @@ function items(state: CuaState): Rec[] {
     default:
       return [required("accessibility", "granted"), required("screen_recording", "granted"), AUTOMATION_GRANTED, FULL_DISK_OFF];
   }
+}
+
+/** What a Mac says beside its rows (`mac_extra`): its macOS by number, and Accessibility given for some apps alone. */
+function extra(state: CuaState): Rec {
+  if (state === "wayland") return { extra: { desktop: "wayland" } };
+  if (state === "override") return { extra: { macos: "27.3" } };
+  if (state === "some_apps") return { extra: { macos: "27.3", accessibility: "some_apps" } };
+  return { extra: { macos: "26.2" } };
 }
 
 /** The machine's row in a state: its settings (`cua`) and its report (`computer_use`). Null: not known here. */
@@ -52,7 +70,7 @@ export function cuaNode(state: CuaState): Rec | null {
     driver_version: "0.73.7",
     host_app_name: state === "wayland" ? undefined : "Pill",
     generation: 3,
-    permissions: state === "checking" ? { items: items(state), source: "native" } : { items: items(state), source: "native", checked_at: 1797400000000 },
+    permissions: state === "checking" ? { items: items(state), source: "native" } : { items: items(state), source: "native", checked_at: 1797400000000, ...extra(state) },
     settings: { enabled, pip_enabled: true, pip_fps: 2, cursor_highlight: true, remote_enabled: true },
     lease: {},
   };

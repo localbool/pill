@@ -6,16 +6,15 @@
 // `PermissionRow.tsx`, each with the press the machine says it can take), a grant waiting for a restart ("Restart
 // computer use"), an error the machine said, checking, ready, offline, and a machine not known here. While it is drawn
 // and something can still change (and on an ask while it is ready, so the record answers it), the machine is asked
-// for a fresh report every 5 seconds and when the window gets the focus back (the return from System Settings): only
-// while the hub's line is open, the page is in sight and the machine has reported once, and once a few seconds for a
-// machine however many panels show it.
+// for a fresh report every 5 seconds and when the window gets the focus back (`fresh.ts`, shared with the setup guide's
+// Permissions step).
 //
 // Never red but for an error the machine said; no dots, no mid-dots; Machine, never node, in every word it says.
 
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { send, status, useHealth, useRow } from "../sync";
+import { useHealth, useRow } from "../sync";
 import { go, settingsAt } from "../route";
 import { Ic, str } from "../ui";
 import type { Machine } from "../kit/permission";
@@ -23,8 +22,9 @@ import { plainWords } from "../shell/refusals";
 import { PermissionList } from "../settings/PermissionRow";
 import type { PermissionItem } from "../settings/PermissionRow";
 import { PressPill } from "../settings/Form";
-import { ASKED_LINE, CUA_ACT, DRIVER_FALLBACK, RECHECK_MS, RESTART_LINE, TRY_AGAIN_TEXT, accessLead, accessPhase, accessRows, driverError, keepsChecking, phaseHead, phaseLine } from "./access";
+import { ASKED_LINE, CUA_ACT, DRIVER_FALLBACK, RESTART_LINE, TRY_AGAIN_TEXT, accessLead, accessPhase, accessRows, driverError, keepsChecking, macOf, phaseHead, phaseLine } from "./access";
 import type { CuaPhase } from "./access";
+import { answerOf, useFresh } from "./fresh";
 import "./cua-access.css";
 
 export interface CuaAccessPanelProps {
@@ -50,23 +50,6 @@ export interface CuaAccessPanelProps {
 
 const reasonOf = (a: unknown): string => str((a as { reason?: unknown } | null | undefined)?.reason);
 
-/** A command's answer: taken, or refused with the hub's reason. Nothing sent reads as refused. */
-function answerOf(name: string, args: Record<string, unknown>): Promise<{ ok: boolean; reason?: unknown }> {
-  const sent = send(name, args)?.answer as Promise<{ ok: boolean; reason?: unknown }> | undefined;
-  return sent ?? Promise.resolve({ ok: false });
-}
-
-/** When each machine was last asked for a fresh report, from any panel: one ask in a few seconds a machine. */
-const lastAsked = new Map<string, number>();
-
-/** Asks a machine for a fresh report, unless it was asked within `within` ms. Its answer says nothing here. */
-function askFresh(node: string, within: number): void {
-  const now = Date.now();
-  if (!node || now - (lastAsked.get(node) ?? 0) < within) return;
-  lastAsked.set(node, now);
-  void answerOf("node.cua_refresh", { node }).catch(() => undefined);
-}
-
 /** The machine's computer use, set up from here: its state, its rows and the one action for it. */
 export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
   const n = useRow("node", () => props.node || null);
@@ -83,7 +66,7 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
   const row = () => (props.node ? n() : null) as Row | null | undefined;
   const phase = createMemo((): CuaPhase => accessPhase(row(), online(), extra()));
   const name = () => str(n()?.name);
-  const machine = (): Machine => ({ name: name() || "this machine", os: str(n()?.os), here: !!props.here });
+  const machine = (): Machine => ({ name: name() || "this machine", os: str(n()?.os), here: !!props.here, ...macOf(row()) });
   const head = createMemo(() => phaseHead(phase(), name(), !!props.here));
   const line = () => {
     const p = phase();
@@ -94,26 +77,7 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
 
   // ── Asking the machine for a fresh report (CU 6.5) ──
   const checking = createMemo(() => live() && online() && !!str(props.node) && keepsChecking(phase(), props.mode));
-  const fresh = (within: number) => {
-    const id = str(props.node);
-    // Only on a line that is open (an ask kept in the outbox would all go at once on reconnect), a page in sight, and a
-    // machine that has said its computer use once (the record refuses a look before that).
-    if (status()?.line !== "open" || (typeof document !== "undefined" && document.visibilityState === "hidden") || !n()?.computer_use) return;
-    askFresh(id, within);
-  };
-  createEffect(checking, (on) => {
-    if (!on || typeof window === "undefined") return;
-    fresh(1000);
-    const every = setInterval(() => fresh(RECHECK_MS - 500), RECHECK_MS);
-    const back = () => fresh(1000);
-    window.addEventListener("focus", back);
-    document.addEventListener("visibilitychange", back);
-    return () => {
-      clearInterval(every);
-      window.removeEventListener("focus", back);
-      document.removeEventListener("visibilitychange", back);
-    };
-  });
+  const fresh = useFresh({ on: checking, node: () => str(props.node), said: () => !!n()?.computer_use });
 
   // ── The rows: one per required permission, and each the ask names ──
   // Why a press was refused, kept with the state its row had then: a row whose state moves on lets it go.
@@ -131,6 +95,7 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
         id: r.id,
         name: r.name,
         says: r.says,
+        how: true,
         detail: [r.asked ? ASKED_LINE : "", r.detail].filter(Boolean).join(". ") || undefined,
         why: said && said.state === stateOf(r.id) ? said.why : undefined,
         onPress:

@@ -53,7 +53,7 @@ import { PermissionList } from "./PermissionRow";
 import type { PermissionItem } from "./PermissionRow";
 import { CUA_WORDS, PLACE_WORDS, leadLine, placeSays } from "../kit/permission";
 import type { Machine, Place } from "../kit/permission";
-import { accessLead, kitState, permissionRow } from "../cua/access";
+import { accessLead, kitState, macOf, permissionRow } from "../cua/access";
 import type { PermissionRowSays } from "../cua/access";
 import { OUTSIDE, approvalOptions, approvalRule, remoteCommandsFacts, remoteCommandsOn, remoteCommandsSummary, remotePlaceName, remoteRules, remoteThreads, remoteWhat, ruleUse } from "./remoteCommands";
 import type { RemoteRule } from "./remoteCommands";
@@ -1758,7 +1758,7 @@ function CuaMachine(props: { n: Row; name?: string; online: () => boolean; threa
   const on = () => set().enabled !== false;
   const state = () => cuaState(props.n, props.online());
   const here = useThisComputer(id);
-  const machine = (): Machine => ({ name: name(), os: str(props.n.os), here: here() });
+  const machine = (): Machine => ({ name: name(), os: str(props.n.os), here: here(), ...macOf(props.n) });
   const lease = () => (st()?.lease ?? {}) as Row;
   const holder = () => str(lease().holder);
   const waitingIds = () => (Array.isArray(lease().queued) ? (lease().queued as unknown[]).map(str) : []);
@@ -1800,6 +1800,7 @@ function CuaMachine(props: { n: Row; name?: string; online: () => boolean; threa
           get says() {
             return says();
           },
+          how: true,
           // The node's repair hint (macOS: remove and add again, or restart computer use), under the row's own line.
           get detail() {
             return cuaDetail(latest(), says().line, machine().os);

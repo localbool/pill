@@ -28,7 +28,12 @@
 
 use std::path::Path;
 
+use pill_proto::cua::permission;
 use pill_proto::integrations_exec::{IntegrationResult, LocalPermissionPane, INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE, LOCAL_PERMISSION_NOT_ASKED};
+
+use crate::cua::os_permissions::mac_rules::{settings_url, MacVersion};
+#[cfg(target_os = "macos")]
+use crate::cua::os_permissions::mac_version;
 
 /// A pane of System Settings › Privacy & Security.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,14 +330,15 @@ fn automation_of(app: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// A pane's address, by the closed list alone: none for one this node does
-/// not know.
-fn pane_url(pane: LocalPermissionPane) -> Option<&'static str> {
+/// A pane's address on this version of macOS, by the closed list alone:
+/// none for one this node does not know. Those computer use opens too are
+/// its own ([`settings_url`]).
+fn pane_url(pane: LocalPermissionPane, macos: Option<MacVersion>) -> Option<&'static str> {
     Some(match pane {
         LocalPermissionPane::Calendars => "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars",
         LocalPermissionPane::Reminders => "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders",
-        LocalPermissionPane::FullDiskAccess => "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
-        LocalPermissionPane::Automation => "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
+        LocalPermissionPane::FullDiskAccess => return settings_url(permission::FULL_DISK_ACCESS, macos),
+        LocalPermissionPane::Automation => return settings_url(permission::AUTOMATION, macos),
         LocalPermissionPane::Unknown => return None,
     })
 }
@@ -342,7 +348,7 @@ fn pane_url(pane: LocalPermissionPane) -> Option<&'static str> {
 /// its screen (`console`: the user `/dev/console` belongs to, root's with
 /// nobody there).
 fn pane_refused(pane: LocalPermissionPane, mac: bool, console: Option<u32>) -> Option<String> {
-    if pane_url(pane).is_none() {
+    if pane_url(pane, None).is_none() {
         return Some("this machine does not know that pane of Privacy & Security: update Pill on it, then try again".to_owned());
     }
     if !mac {
@@ -361,7 +367,7 @@ pub(super) async fn open_pane(pane: LocalPermissionPane) -> IntegrationResult {
         return IntegrationResult::PrivacyPaneOpened { ok: false, reason: Some(why) };
     }
     #[cfg(target_os = "macos")]
-    let opened = match pane_url(pane) {
+    let opened = match pane_url(pane, mac_version()) {
         Some(url) => macos::ran("/usr/bin/open", &[url], macos::PREFLIGHT_WAIT).await.is_some(),
         None => false,
     };
@@ -728,14 +734,19 @@ mod tests {
     fn a_pane_is_opened_by_the_closed_list_on_a_mac_with_someone_at_its_screen() {
         use LocalPermissionPane::{Automation, Calendars, FullDiskAccess, Reminders, Unknown};
         for (pane, anchor) in [(Calendars, "Privacy_Calendars"), (Reminders, "Privacy_Reminders"), (FullDiskAccess, "Privacy_AllFiles"), (Automation, "Privacy_Automation")] {
-            assert_eq!(pane_url(pane).unwrap(), format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"));
+            for macos in [None, MacVersion::parse("27.2")] {
+                assert_eq!(pane_url(pane, macos).unwrap(), format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"), "{macos:?}");
+            }
+            // 27.3 moved Full Disk Access alone.
+            let page = if pane == FullDiskAccess { "com.apple.settings.PrivacySecurity.extension" } else { "com.apple.preference.security" };
+            assert_eq!(pane_url(pane, MacVersion::parse("27.3")).unwrap(), format!("x-apple.systempreferences:{page}?{anchor}"));
             assert_eq!(pane_refused(pane, true, Some(501)), None);
             assert!(pane_refused(pane, false, None).unwrap().contains("only a Mac"));
             for nobody in [None, Some(0)] {
                 assert!(pane_refused(pane, true, nobody).unwrap().contains("nobody is signed in"), "{nobody:?}");
             }
         }
-        assert_eq!(pane_url(Unknown), None);
+        assert_eq!(pane_url(Unknown, MacVersion::parse("27.3")), None);
         assert!(pane_refused(Unknown, true, Some(501)).unwrap().contains("update Pill"));
     }
 

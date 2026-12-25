@@ -86,6 +86,8 @@ export const firstOpen = (done: Done): NavStep => HAND.find((s) => !done[s]) ?? 
 export function navStepOf(step: OnboardingStep, done: Done): NavStep {
   if (step === "welcome" || step === "how") return "how";
   if (step === "agent") return firstOpen(done);
+  // The rebuilt guide's own step: opened here, its Devices.
+  if (step === "permissions") return "devices";
   return step;
 }
 export const navIndex = (s: NavStep): number => STEPS.findIndex((x) => x.id === s);
@@ -133,8 +135,18 @@ export interface Progress {
   tourDone: boolean;
   nameDone: boolean;
   skipped: Partial<Record<NavStep, boolean>>;
+  /** Where the guide opens again after macOS quit Pill to apply a permission (`resumeStep`), and since when. */
+  resume?: { step: "permissions"; at: number };
 }
 export const freshProgress = (): Progress => ({ v: 1, tour: freshTour(), tourDone: false, nameDone: false, skipped: {} });
+
+/** How long a permission asked for may bring the guide back: past it, opening Pill is no part of allowing one. */
+export const RESUME_MS = 30 * 60_000;
+/** The step the guide opens at again now, by itself: whether or not it was closed on this device before. */
+export function resumeStep(p: Pick<Progress, "resume">, now: number): "permissions" | null {
+  const r = p.resume;
+  return r && now >= r.at && now - r.at < RESUME_MS ? r.step : null;
+}
 
 /** A kept tour, field by field: anything of the wrong shape is the fresh tour's, so a hand-edited copy never breaks it. */
 function tourOf(got: Partial<Tour>): Tour {
@@ -175,6 +187,8 @@ export function readProgress(raw: string | null): Progress {
       p.tourDone = got.tourDone === true;
       p.nameDone = got.nameDone === true;
       p.skipped = typeof got.skipped === "object" && got.skipped ? { ...got.skipped } : {};
+      const back = got.resume as Partial<NonNullable<Progress["resume"]>> | undefined;
+      if (back?.step === "permissions" && typeof back.at === "number" && Number.isFinite(back.at)) p.resume = { step: "permissions", at: back.at };
       if (got.tour && typeof got.tour === "object" && !Array.isArray(got.tour)) p.tour = tourOf(got.tour as Partial<Tour>);
     }
   } catch {

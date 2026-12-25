@@ -321,7 +321,7 @@ test("P2-4: a permission the row's words do not name (Linux's) is drawn plainly 
   // One copy: Places reads the access panel's rules, never its own (Review 1, Minor 2).
   const s = code("settings/Places.tsx");
   for (const dup of [/CUA_KIT_ID/, /function cuaKitState/, /function plainCuaSays/, /const wireName/]) assert.doesNotMatch(s, dup);
-  assert.match(s, /import \{ accessLead, kitState, permissionRow \} from "\.\.\/cua\/access";/);
+  assert.match(s, /import \{ accessLead, kitState, macOf, permissionRow \} from "\.\.\/cua\/access";/);
 });
 
 test("CUA 6B follow-up: Places' permission rows press what the machine can take, and a row not checked yet offers nothing", () => {
@@ -429,7 +429,7 @@ test("CUA 6B polish M2: this computer's own Places page says the access panel's 
   for (const f of ["thread/Thread.tsx", "asks/ComputerUsePart.tsx"]) assert.doesNotMatch(code(f), /inDesktop\(location\.origin/, `${f} reads the shared hook`);
   for (const f of ["thread/Thread.tsx", "asks/ComputerUsePart.tsx", "settings/Places.tsx"]) assert.doesNotMatch(code(f), /\bisThisComputer\b/, `${f} reads the rule through the hook`);
   // Both of a machine's pages that draw a System Settings line pass it: computer use, and Files access.
-  assert.match(s, /const here = useThisComputer\(id\);\s*const machine = \(\): Machine => \(\{ name: name\(\), os: str\(props\.n\.os\), here: here\(\) \}\);/);
+  assert.match(s, /const here = useThisComputer\(id\);\s*const machine = \(\): Machine => \(\{ name: name\(\), os: str\(props\.n\.os\), here: here\(\), \.\.\.macOf\(props\.n\) \}\);/);
   assert.match(s, /const here = useThisComputer\(id\);\s*const machine = \(\): Machine => \(\{ name: name\(\), os: os\(\) \|\| str\(props\.n\.os\), here: here\(\) \}\);/);
   assert.doesNotMatch(s, /const machine = \(\): Machine => \(\{ (?![^}]*\bhere:)[^}]*\}\);/, "no machine page left without here");
   // The rule itself, as the page reads it.

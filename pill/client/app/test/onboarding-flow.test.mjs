@@ -15,7 +15,7 @@ const FLOORS = {
   phone: { w: 390, h: 844, room: { x: 0, y: 0, w: 390, h: 462 }, wide: false },
   small: { w: 360, h: 640, room: { x: 0, y: 0, w: 360, h: 300 }, wide: false },
 };
-const FACTS = { name: "Pill-E", ready: false, paired: false, inviting: false, agent: 0 };
+const FACTS = { name: "Pill-E", ready: false, paired: false, inviting: false, agent: 0, allowed: -1 };
 const take = (floor, act = "meet", facts = FACTS) => {
   const t = new Take();
   t.act = act;
@@ -130,7 +130,7 @@ test("a place is made for the second one while a device can come in; it lands th
 });
 
 test("at rest nothing asks to be drawn", () => {
-  for (const act of ["meet", "name", "power", "phone", "agent", "ready"]) {
+  for (const act of ["meet", "name", "power", "mac", "phone", "agent", "ready"]) {
     const t = take(FLOORS.phone, act);
     run(t, 8);
     assert.equal(t.play(1 / 60).moving, false, act);
@@ -176,4 +176,97 @@ test("a window made another size: everything is where it is to be at once", () =
   t.play(0);
   const fresh = take(FLOORS.phone, "name");
   assert.ok(Math.abs(t.pill.x.x - fresh.pill.x.x) < 1 && Math.abs(t.pill.len.x - fresh.pill.len.x) < 1);
+});
+
+/** The room each screen's words leave on a narrow window, as flow.css gives it: a move is into another one. */
+const ROOMS = { tablet: { meet: 800, power: 382, mac: 382, phone: 382, name: 700 }, phone: { meet: 462, power: 169, mac: 169, phone: 169, name: 420 }, small: { meet: 300, power: 128, mac: 128, phone: 128, name: 240 } };
+const roomed = (name, act) => ({ ...FLOORS[name], room: { ...FLOORS[name].room, y: act === "meet" || !ROOMS[name] ? FLOORS[name].room.y : 60, h: ROOMS[name]?.[act] ?? FLOORS[name].room.h } });
+/** From one screen to another, the page laid out again a frame after, as the browser says it: the least gap there was. */
+const least = (name, from, to, facts = FACTS) => {
+  const t = take(roomed(name, "meet"));
+  run(t, 4);
+  if (from !== "meet") (t.go(from), t.play(1 / 60), t.lay(roomed(name, from)), t.know(facts), run(t, 4));
+  let gap = Infinity;
+  t.go(to);
+  t.play(1 / 60);
+  t.lay(roomed(name, to));
+  run(t, 4, () => {
+    // (the second one comes out from behind the first, and goes back behind it: never apart)
+    const all = [t.pill, ...t.others].filter((c) => seen(c, FLOORS[name]));
+    for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) gap = Math.min(gap, between(all[i], all[j]));
+  });
+  return { gap, t };
+};
+
+test("back to the first screen, and on to this Mac's: no capsule goes through another, with the room made another size", () => {
+  for (const name of Object.keys(FLOORS)) {
+    for (const from of ["power", "mac", "phone", "name"]) {
+      const { gap, t } = least(name, from, "meet");
+      assert.ok(gap > -1, `${name}, ${from} back to the first: ${gap.toFixed(1)}px`);
+      const rest = take(roomed(name, "meet"));
+      run(rest, 4);
+      t.others.forEach((c, i) => assert.ok(Math.hypot(c.x.x - rest.others[i].x.x, c.y.x - rest.others[i].y.x) < 1, `${name}, from ${from}: ${c.finish.id} is where it was`));
+    }
+    for (const [from, to] of [["power", "mac"], ["mac", "phone"], ["phone", "mac"], ["mac", "power"]]) assert.ok(least(name, from, to).gap > -1, `${name}, ${from} to ${to}`);
+    // Straight in from the first screen is a typed address alone: held to Connect's own way in, not to none.
+    assert.ok(least(name, "meet", "mac").gap >= Math.min(-1, least(name, "meet", "power").gap) - 0.5, `${name}: ${least(name, "meet", "mac").gap.toFixed(1)} against ${least(name, "meet", "power").gap.toFixed(1)}`);
+  }
+});
+
+test("on this Mac's screen it is whole whatever was skipped, a little from where the last screen had it", () => {
+  for (const name of Object.keys(FLOORS)) {
+    const [power, mac, phone] = ["power", "mac", "phone"].map((act) => {
+      const t = take(roomed(name, act), act);
+      run(t, 4);
+      return t.pill;
+    });
+    assert.equal(mac.gap.x, 0, `${name}: the cap is on though nothing can run`);
+    assert.ok(Math.hypot(mac.x.x - power.x.x, mac.y.x - power.y.x) < 24, name);
+    assert.ok(mac.tilt.x < power.tilt.x && mac.tilt.x > phone.tilt.x, `${name}: between the two`);
+  }
+});
+
+test("a permission that comes on turns it once: one or two at once, none for the first report, elsewhere or with less motion", () => {
+  const TURN = Math.PI * 2;
+  /** How many times it turned while this was learned. */
+  const turns = (act, ...learned) => {
+    const t = take(FLOORS.desktop, act, { ...FACTS, ready: true });
+    run(t, 3);
+    let n = 0;
+    for (const allowed of learned) {
+      const before = t.pill.roll.to;
+      t.know({ ...t.facts, allowed });
+      n += Math.round((t.pill.roll.to - before) / TURN);
+      run(t, 3);
+    }
+    assert.equal(t.play(1 / 60).moving, false, "and comes to rest");
+    assert.equal(t.pill.words, "Pill-E", "its name up");
+    return n;
+  };
+  assert.equal(turns("mac", 0, 1), 1);
+  assert.equal(turns("mac", 0, 2), 1, "two found at once");
+  assert.equal(turns("mac", 0, 1, 2), 2);
+  assert.equal(turns("mac", 2), 0, "on already as the screen opens");
+  assert.equal(turns("mac", 2, 1), 0, "taken back");
+  assert.equal(turns("phone", 0, 1), 0);
+});
+
+test("back within a moment of leaving the first screen: what is still on the page goes back from where it is, never put elsewhere", () => {
+  for (const name of Object.keys(FLOORS)) for (const frames of [2, 6, 12, 18, 30, 60]) {
+    const t = take(roomed(name, "meet"));
+    run(t, 4);
+    t.go("name");
+    t.play(1 / 60);
+    t.lay(roomed(name, "name"));
+    for (let i = 0; i < frames; i++) t.play(1 / 60);
+    t.go("meet");
+    t.play(1 / 60);
+    const were = t.others.map((c) => [c.x.x, c.y.x, seen(c, FLOORS[name])]);
+    t.lay(roomed(name, "meet"));
+    t.others.forEach((c, i) => were[i][2] && assert.deepEqual([c.x.x, c.y.x], were[i].slice(0, 2), `${name}, ${frames} frames on: ${c.finish.id} jumped`));
+    run(t, 4);
+    const rest = take(roomed(name, "meet"));
+    run(rest, 4);
+    t.others.forEach((c, i) => assert.ok(Math.hypot(c.x.x - rest.others[i].x.x, c.y.x - rest.others[i].y.x) < 1, `${name}, ${frames} frames on: ${c.finish.id} is back where it was`));
+  }
 });

@@ -29,7 +29,7 @@
 .cua-ap .u-perm-list{padding-inline:0}
 .cua-ap .u-perm+.u-perm::before{right:0}
 @container u-perms (max-width:519.98px){
-  .cua-ap .u-perm-list,.cua-ap .u-perm-list:not(:has(.u-perm-a)){padding-inline:0;border-radius:0;background:none}
+  .cua-ap .u-perm-list,.cua-ap .u-perm-list:not(:has(.u-perm-a)){--u-surf:inherit;--u-step:inherit;--u-hover:inherit;padding-inline:0;border-radius:0;background:none}
   .cua-ap .u-perm+.u-perm::before{right:0}
 }
 

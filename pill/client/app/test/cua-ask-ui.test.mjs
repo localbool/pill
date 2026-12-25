@@ -28,7 +28,7 @@ const MAC = { name: "Mac Studio", os: "macOS 26.2" };
 // ── The phase: one at a time, the first that holds ──────────────────────────────────────────────────────────────────
 
 test("the phase: every fixture state reads as itself, the first that holds", () => {
-  const want = { off: "off", needs: "needs", needs_extra: "ready", restart: "restart", driver_error: "driver_error", checking: "checking", ready: "ready", no_driver: "no_driver", wayland: "needs" };
+  const want = { off: "off", needs: "needs", asked: "needs", override: "needs", some_apps: "needs", needs_extra: "ready", restart: "restart", driver_error: "driver_error", checking: "checking", ready: "ready", no_driver: "no_driver", wayland: "needs" };
   for (const [state, phase] of Object.entries(want)) assert.equal(A.accessPhase(F.cuaNode(state), true), phase, state);
   assert.equal(A.accessPhase(F.cuaNode("needs_extra"), true, ["automation"]), "needs", "a permission the ask names, not granted, is needed");
   assert.equal(A.accessPhase(F.cuaNode("ready"), true, ["full_disk_access"]), "needs");
@@ -123,8 +123,14 @@ test("the press is the machine's own (C-P1-1): Allow before the system asked, el
   assert.equal(P({ name: "full_disk_access", state: "unknown", can_open_settings: true }), "node.cua_permission_open");
   // A required row in a state word newer than this app reads Checking: nothing to press (Review 1, Minor 1).
   assert.equal(P({ name: "accessibility", state: "pending_review", required: true, can_request: true, can_open_settings: true }), null);
-  // A required Mac row can be both: its pane first (asked is not said).
-  assert.equal(P({ name: "accessibility", state: "denied", required: true, can_request: true, can_open_settings: true }), "node.cua_permission_open");
+  // A required Mac row can be both: macOS's question first, its pane once the machine says it was asked. On a fresh Mac
+  // Pill is not in System Settings' list until macOS is asked, so its pane first was a list with nothing to turn on; and
+  // the pane opened over macOS's question hid it. (It was the pane first until macOS 27.3 took the switch away.)
+  assert.equal(P({ name: "accessibility", state: "denied", asked: false, required: true, can_request: true, can_open_settings: true }), "node.cua_permission_request");
+  // A node from before it said whether it asked: its settings, as it always had. Asked on every press, macOS would show
+  // nothing from the second on (Screen Recording's question comes once; Accessibility's never, on 27.3).
+  for (const name of ["accessibility", "screen_recording"]) assert.equal(P({ name, state: "denied", required: true, can_request: true, can_open_settings: true }), "node.cua_permission_open", `${name} of a node that does not say`);
+  assert.equal(P({ name: "screen_recording", state: "denied", asked: true, required: true, can_request: true, can_open_settings: true }), "node.cua_permission_open", "macOS shows that question once");
   // Wayland's screen and input: the portal's question.
   assert.equal(P({ name: "screen_and_input", state: "denied", required: true, can_request: true }), "node.cua_permission_request");
   assert.equal(P({ name: "accessibility", state: "denied", required: true }), null, "nothing the machine can do now: no pill");
@@ -135,10 +141,12 @@ test("the rows: every required permission, then each the ask names, each with th
   const rows = A.accessRows(F.cuaNode("needs"), ["automation"], MAC);
   assert.deepEqual(rows.map((r) => r.id), ["accessibility", "screen_recording", "automation"], "Full Disk Access, optional and not asked, is left to the machine's page");
   assert.deepEqual(rows.map((r) => r.says.word), ["Needed", "Needed", "Not granted"]);
-  assert.deepEqual(rows.map((r) => r.press), ["node.cua_permission_open", "node.cua_permission_open", "node.cua_permission_request"], "Automation never asked: Allow (P1-1, its real shape)");
+  assert.deepEqual(rows.map((r) => r.press), Array(3).fill("node.cua_permission_request"), "none asked for yet: Allow (P1-1, its real shape)");
+  assert.deepEqual(A.accessRows(F.cuaNode("asked"), ["automation"], MAC).map((r) => r.press), ["node.cua_permission_open", "node.cua_permission_open", "node.cua_permission_request"], "asked for, the first two open System Settings");
   assert.deepEqual(rows.map((r) => r.asked), [false, false, true], "the one the ask names is marked");
   assert.deepEqual(rows[2].says.press, { label: "Allow", name: "Allow Automation", after: "Asked" });
-  assert.deepEqual(rows[0].says.press, { label: "Open System Settings", name: "Open System Settings for Accessibility", after: "Opened" });
+  assert.deepEqual(rows[0].says.press, { label: "Allow", name: "Allow Accessibility", after: "Asked" });
+  assert.deepEqual(A.accessRows(F.cuaNode("asked"), [], MAC)[0].says.press, { label: "Open System Settings", name: "Open System Settings for Accessibility", after: "Opened" });
   const plain = A.accessRows(F.cuaNode("needs"), [], MAC);
   assert.deepEqual(plain.map((r) => r.id), ["accessibility", "screen_recording"]);
   // A press the machine cannot take now: the row has no pill.
@@ -162,7 +170,8 @@ test("the rows: a restart and granted rows; the line under them only while a row
   const rows = A.accessRows(F.cuaNode("restart"), [], MAC);
   assert.deepEqual(rows.map((r) => [r.id, r.says.word]), [["accessibility", "Granted"], ["screen_recording", "Restart required"]]);
   assert.deepEqual(rows.map((r) => r.press), [null, null], "granted, or waiting for the restart the panel offers");
-  const needs = A.accessRows(F.cuaNode("needs"), ["automation"], MAC);
+  assert.equal(A.accessLead(A.accessRows(F.cuaNode("needs"), ["automation"], MAC), MAC, "Pill"), "", "none asked for yet: macOS's own question says where");
+  const needs = A.accessRows(F.cuaNode("asked"), ["automation"], MAC);
   assert.equal(A.accessLead(needs, MAC, "Pill"), "In System Settings on Mac Studio, turn on Pill.");
   assert.equal(A.accessLead(needs, MAC, ""), "System Settings opens on Mac Studio.", "no app named: where it opens, never the binary's name");
   assert.equal(A.accessLead(needs, { ...MAC, here: true }, ""), "", "this computer, no app named: no line");
@@ -240,10 +249,14 @@ test("the recovery card gives way to a computer_use ask for the same machine rai
 
 test("the panel: one command a press, the fresh report every 5 seconds and on the focus, let go when it is done", () => {
   const p = code("cua/CuaAccessPanel.tsx");
-  assert.match(p, /answerOf\("node\.cua_refresh", \{ node \}\)/);
+  // The fresh report is one watch, shared with the setup guide's Permissions step (`cua/fresh.ts`).
+  const w = code("cua/fresh.ts");
+  assert.match(p, /const fresh = useFresh\(\{ on: checking, node: \(\) => str\(props\.node\), said: \(\) => !!n\(\)\?\.computer_use \}\);/);
+  assert.match(w, /answerOf\("node\.cua_refresh", \{ node \}\)/);
   // C-P2-4: on an open line, a page in sight and a machine that has reported; once a few seconds a machine.
-  assert.match(p, /const lastAsked = new Map<string, number>\(\);/);
-  assert.match(p, /if \(status\(\)\?\.line !== "open" \|\| \(typeof document !== "undefined" && document\.visibilityState === "hidden"\) \|\| !n\(\)\?\.computer_use\) return;/);
+  assert.match(w, /const lastAsked = new Map<string, number>\(\);/);
+  assert.match(w, /if \(typeof document !== "undefined" && document\.visibilityState === "hidden"\) return;/);
+  assert.match(w, /if \(status\(\)\?\.line !== "open" \|\| !f\.said\(\)\) return;/);
   // C-P2-6: no "Sent" after a press that was refused; M6: Restarting until the machine says it started again.
   assert.doesNotMatch(p, /after=\{CUA_ACT\.sent\}/);
   assert.match(p, /ok \? new Promise<void>\(\(done\) => \(restarted = done\)\) : undefined/);
@@ -263,10 +276,10 @@ test("the panel: one command a press, the fresh report every 5 seconds and on th
   assert.match(p, /answerOf\(kind, \{ node: str\(props\.node\), permission: r\.id \}\)/);
   // The loop: started only while something can change, with its interval and both listeners taken down again.
   assert.match(p, /const checking = createMemo\(\(\) => live\(\) && online\(\) && !!str\(props\.node\) && keepsChecking\(phase\(\), props\.mode\)\);/);
-  assert.match(p, /setInterval\(\(\) => fresh\(RECHECK_MS - 500\), RECHECK_MS\)/);
-  assert.match(p, /window\.addEventListener\("focus", back\)/);
-  assert.match(p, /document\.addEventListener\("visibilitychange", back\)/);
-  assert.match(p, /clearInterval\(every\);\s*window\.removeEventListener\("focus", back\);\s*document\.removeEventListener\("visibilitychange", back\);/);
+  assert.match(w, /setInterval\(\(\) => fresh\(RECHECK_MS - 500\), RECHECK_MS\)/);
+  assert.match(w, /window\.addEventListener\("focus", back\)/);
+  assert.match(w, /document\.addEventListener\("visibilitychange", back\)/);
+  assert.match(w, /clearInterval\(every\);\s*window\.removeEventListener\("focus", back\);\s*document\.removeEventListener\("visibilitychange", back\);/);
   assert.match(p, /<PermissionList class="cua-ap-perms"/, "the shared rows");
   assert.match(p, /go\(settingsAt\("places", str\(props\.node\), "computer-use"\)\)/);
   assert.doesNotMatch(p, /"Node"|>Node</);
@@ -383,8 +396,22 @@ test("drawn, the part: what the agent means to do, on which Machine, the panel, 
 });
 
 test("drawn, the part: access missing lists the rows, the asked one marked, with the line for System Settings", () => {
+  // Not asked for yet: Allow, and macOS's own question says where.
   world("needs");
-  const t = text(lab.part(F.cuaAsk("open"), { live: true }));
+  let t = text(lab.part(F.cuaAsk("open"), { live: true }));
+  assert.match(t, /Accessibility .*Needed .*Allow/);
+  assert.doesNotMatch(t, /System Settings/);
+  // macOS 27.3 has no switch for Accessibility: its steps are offered in the row.
+  world("override");
+  assert.match(text(lab.part(F.cuaAsk("open"), { live: true })), /Accessibility .*Open System Settings .*How to allow it/);
+  // Allowed for some apps alone: Pill is in macOS's list, so one line says what is left, never the steps that add it.
+  world("some_apps");
+  t = text(lab.part(F.cuaAsk("open", []), { live: true }));
+  assert.match(t, /Accessibility .*Allowed for some apps only In System Settings, let Pill use all apps\. .*Needed .*Open System Settings/);
+  assert.doesNotMatch(t, /How to allow it|Click \+/);
+  world("asked");
+  t = text(lab.part(F.cuaAsk("open"), { live: true }));
+  assert.doesNotMatch(t, /How to allow it/);
   assert.match(t, /Computer use needs access on Mac Studio/);
   assert.match(t, /In System Settings on Mac Studio, turn on Pill\./);
   assert.match(t, /Accessibility .*Needed .*Open System Settings/);

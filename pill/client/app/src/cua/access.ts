@@ -4,7 +4,7 @@
 // Read from the machine's row (`cua`, the member's settings; `computer_use`, what the node reports) and whether it is
 // connected. Pure, so the tests read it with no page (test/cua-ask-ui.test.mjs).
 
-import { CUA_PERMISSIONS, CUA_WORDS, cuaSays, leadLine } from "../kit/permission";
+import { CUA_PERMISSIONS, CUA_WORDS, allAppsLine, cuaSays, leadLine, overrideSteps } from "../kit/permission";
 import type { Machine, PermissionSays, Press } from "../kit/permission";
 
 type Rec = Record<string, unknown>;
@@ -43,6 +43,18 @@ export function kitState(state: unknown): "granted" | "restart" | "denied" | "un
 export function reportedItems(n: Rec | null | undefined): Rec[] {
   const items = rec(rec(rec(n?.computer_use).permissions)).items;
   return Array.isArray(items) ? (items as unknown[]).map(rec).filter((p) => !!s(p.name)) : [];
+}
+
+/** What a Mac says beside its permissions: its macOS by number, the app they are listed under ("" where unsaid), and
+ *  whether Accessibility is allowed for some apps alone. */
+export function macOf(n: Rec | null | undefined): { macos: string; app: string; some: boolean } {
+  const cu = rec(n?.computer_use);
+  return { macos: s(rec(rec(cu.permissions).extra).macos), app: s(cu.host_app_name).trim(), some: someAppsOnly(n) };
+}
+
+/** Accessibility is allowed for some apps alone (macOS 27.3): said beside a row that is not granted. */
+export function someAppsOnly(n: Rec | null | undefined): boolean {
+  return s(rec(rec(rec(n?.computer_use).permissions).extra).accessibility) === "some_apps";
 }
 
 /** What went wrong last, as the machine says it (`computer_use.last_error`). */
@@ -217,8 +229,9 @@ export type AccessPress = "node.cua_permission_open" | "node.cua_permission_requ
  * The one press a permission's row offers, read from what the machine says it can do (its wire flags), never guessed
  * from the state's word: a grant the system has not asked for yet that the machine can raise is Allow. That is a row
  * the machine reports `asked: false` (macOS Automation before macOS has asked, `AutomationFact::NotAsked`: `denied`),
- * and an optional row it has not settled at all, `unknown` with `can_request` (macOS Automation when System Events could
- * not be read, `AutomationFact::Unknown`, whose wire has no `asked` key). Else its settings pane where the machine can
+ * an optional row it has not settled at all, `unknown` with `can_request` (macOS Automation when System Events could
+ * not be read, `AutomationFact::Unknown`, whose wire has no `asked` key), and Accessibility and Screen Recording while
+ * the machine says it has not asked for them (`askFirst`). Else its settings pane where the machine can
  * open one (Automation macOS refused, `asked: true`); else Allow where it can ask (Wayland's screen and input, required:
  * `denied` with `can_request`; while `unknown` it reads Checking, with no `can_request`). None for a row
  * that is granted, or waits for a restart (the panel's Restart applies it). A required row in any state the kit reads
@@ -232,7 +245,22 @@ export function permissionPress(p: Rec): AccessPress | null {
   if (ks === "granted" || ks === "restart") return null;
   // Required and not checked yet: it reads Checking, nothing to press yet.
   if (ks === "unknown" && p.required === true) return null;
-  if ((p.asked === false || ks === "unknown") && p.can_request === true) return "node.cua_permission_request";
+  return askFirst(p);
+}
+
+/**
+ * Ask, then open: the system's own question while the machine says it has not raised it; its settings after. On a fresh
+ * Mac only asking puts Pill in System Settings' list, so opening it first shows a list Pill is not in, and opening it
+ * over macOS's question hides that question. Once asked, macOS may show nothing again (Screen Recording's question comes
+ * once), so what is left is its settings.
+ *
+ * A required permission of a machine that never says whether it asked (a node from before it did) opens its settings, as
+ * it always has: asked again and again, macOS would show nothing from the second press on. An optional one not settled
+ * (Automation) is still asked for.
+ */
+export function askFirst(p: Rec): AccessPress | null {
+  const unasked = p.asked === false || (p.asked !== true && p.required !== true && kitState(p.state) === "unknown");
+  if (p.can_request === true && unasked) return "node.cua_permission_request";
   if (p.can_open_settings === true) return "node.cua_permission_open";
   if (p.can_request === true) return "node.cua_permission_request";
   return null;
@@ -269,7 +297,10 @@ export function permissionRow(p: Rec, m: Machine, on = true): PermissionRowSays 
   const kit = cuaSays({ id: kitId, state: kitState(p.state) }, m, on) ?? plainSays(p);
   const { press: _guessed, ...words } = kit;
   const press = words.word === CUA_WORDS.checking ? null : permissionPress(p);
-  const says: PermissionSays = press ? { ...words, press: pressWords(press, name, m) } : words;
+  // Where there is no switch to turn on (macOS 27.3), a row that can still be allowed says the steps instead; allowed
+  // for some apps alone, the one thing left.
+  const steps = !press ? [] : id === "accessibility" && m.some ? [allAppsLine(m.app ?? "")] : overrideSteps(id, m.macos, m.app ?? "");
+  const says: PermissionSays = press ? { ...words, ...(steps.length ? { steps } : {}), press: pressWords(press, name, m) } : words;
   return { id, name, says, press };
 }
 
@@ -293,10 +324,11 @@ export function accessRows(n: Rec | null | undefined, extra: readonly string[], 
 
 /**
  * The line under the rows' title (CU 6.3): only while a row opens System Settings, never for Allow alone. The app to
- * turn on, as the machine names it; with no name, where System Settings opens, and nothing on this computer.
+ * turn on, as the machine names it; with no name, where System Settings opens, and nothing on this computer. Not for a
+ * row with steps of its own (macOS 27.3): there is nothing to turn on for it.
  */
-export function accessLead(rows: ReadonlyArray<{ press: AccessPress | null }>, m: Machine, hostApp: string): string {
-  if (!rows.some((r) => r.press === "node.cua_permission_open")) return "";
+export function accessLead(rows: ReadonlyArray<{ press: AccessPress | null; says?: PermissionSays }>, m: Machine, hostApp: string): string {
+  if (!rows.some((r) => r.press === "node.cua_permission_open" && !r.says?.steps.length)) return "";
   const app = hostApp.trim();
   if (!app && m.here) return "";
   return leadLine(m, app || null);

@@ -932,6 +932,7 @@ fn mac_facts(screen_recording: bool) -> super::os_permissions::Facts {
         screen_recording: Some(screen_recording),
         automation: super::os_permissions::AutomationFact::NotAsked,
         full_disk_access: Some(false),
+        ..super::os_permissions::MacFacts::default()
     })
 }
 

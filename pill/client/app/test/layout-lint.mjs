@@ -35,6 +35,7 @@ import { LAYER as ACCOUNT_LAYER, signedOpenCode } from "./account-layer.mjs";
 import { cmd as hubCmd, hubRead } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 import { liveNode, missing as noLiveNode, withHubEnv } from "./integrations-live-node.mjs";
+import { reload as onMac, setRow as setMacRow, standIn as standInMac } from "./mac-layer.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -304,7 +305,7 @@ export function planUuxWrite(base, result, { grow = false, missingModes = [], pa
 }
 
 /** The flags that walk one area alone, of a demo of its own (main). */
-const ONE_AREA = ["--wave-b-only", "--terminal-only"];
+const ONE_AREA = ["--wave-b-only", "--terminal-only", "--permissions-only"];
 
 /** The UUX debt said, per rule, every run: its entries and views by width, and how many findings they took. */
 export function uuxSummary(debt, seen) {
@@ -812,7 +813,8 @@ const AUDIT_EXPR = `(() => {
           // Inspect (\`.ab-insp\`) is a layer only as the drawer laid over the page (absolute), never as the pane docked
           // beside it. An ask's or a notice's answer bar (\`.akb\`, \`.akn-foot\`, the secret bar \`.um-secret-bar\`) is one
           // only while docked sticky on its pane's foot, opaque over the questions that scroll under it; laid in the flow
-          // (a phone's static bar) nothing passes under it, and two controls in it still meet. The Desk's band while the
+          // (a phone's static bar) nothing passes under it, and two controls in it still meet. The rebuilt setup guide's
+          // foot (\`.ofl-acts\`) is the same: sticky on its page's foot, over the rows that scroll under it. The Desk's band while the
           // reader is scrolled away (\`.desk-band.over\`) is one only as laid over the thread's foot (absolute), opaque over
           // the turns that scroll under it; kept in its row (over an open Terminal, or at the end too) it is not.
           const FLOATING = ':popover-open, dialog[open], [role="dialog"], [role="alertdialog"], [data-slot=popover-content][data-open], [data-slot=menu-content][data-open], [data-slot=dialog-content][data-open], .u-toasts';
@@ -821,7 +823,7 @@ const AUDIT_EXPR = `(() => {
               if (e.matches(FLOATING)) return true;
               if (e.matches('.ab-insp')) return getComputedStyle(e).position === 'absolute';
               if (e.matches('.desk-band.over')) return getComputedStyle(e).position === 'absolute';
-              if (e.matches(':is(.akb, .akn-foot, .um-secret-bar)')) return getComputedStyle(e).position === 'sticky';
+              if (e.matches(':is(.akb, .akn-foot, .um-secret-bar, .ofl-acts)')) return getComputedStyle(e).position === 'sticky';
               return false;
             } catch { return false; }
           };
@@ -1037,7 +1039,8 @@ const FLOORS_EXPR = (phone) => `(() => {
   const disabled = (el) => !!el.closest(':disabled, [aria-disabled="true"], [data-disabled]');
   // Pill's own lockup, pictures, and third-party logos: an integration's brand mark in its own colours, on its Settings
   // tile (.um-int-ic) or beside a thread's action (svg.int-ic), is the vendor's, never a colour or a dot of Pill's.
-  const brand = (el) => !!el.closest('.wmk, svg.pg, img, picture, video, canvas, .pic, .um-int-ic, svg.int-ic');
+  // The setup guide's flat capsules (.ofl-flats) are the same picture as its canvas, where that cannot be drawn.
+  const brand = (el) => !!el.closest('.wmk, svg.pg, img, picture, video, canvas, .pic, .um-int-ic, svg.int-ic, .ofl-flats');
 
   // 1. Inner scrollers: no part of a screen scrolls sideways (the document's own overflow is the spacing lint's).
   for (const el of document.querySelectorAll('body *')) {
@@ -4325,6 +4328,53 @@ async function spacingViews(app, project, vp, findings, shot) {
 }
 
 /**
+ * The rebuilt setup guide's Permissions step (src/onboarding/flow/Permissions.tsx), on a Mac stood in (mac-layer.mjs), as
+ * a demo's hub runs on Linux: nothing allowed; macOS 27.3's steps, the longest the page gets; and what is on, some apps
+ * alone and Pill not answering. A Mac's window, so with a mouse: at 1440, and made narrow and short (760, 601 by 600);
+ * onboarding-permissions-browser.test.mjs has it at 390 and 360.
+ */
+async function permissionsWalk(findings) {
+  const J = JSON.stringify;
+  const app = guarded(await withHubEnv({ PILL_HUB_FEATURES: "onboarding_flow,onboarding_permissions" }, () => openApp({ hover: true, bare: true })), 10_000);
+  TOUCHED = false;
+  let n = 0;
+  const NAME = "Setup guide, Permissions";
+  const row = (id) => `.ofl-perms [data-id=${J(id)}]`;
+  try {
+    await stillCapsules(app);
+    await standInMac(app, { push: "prompt" });
+    for (const mode of modes) {
+      MODE = mode;
+      clearModeShots(mode, "10d-perm-");
+      for (const [w, h, tag] of [[1440, 900, "1440"], [760, 900, "760"], [601, 600, "601"]]) {
+        await setViewport(app, w, h);
+        const vp = vpOf(w, h);
+        const view = async (name, ready, shot, el) => {
+          if (!(await app.until(ready, 15_000).then(() => true, () => false))) return void missingView(findings, `${name} [${vp} ${MODE}]`, `never drew: ${await app.run("location.hash")}`, shotsDir && `10d-perm-${tag}-${shot}`);
+          await sleep(500);
+          n++;
+          await auditView(app, name, vp, findings, shotsDir && `10d-perm-${tag}-${shot}`, { hash: /^#\/onboarding\/permissions$/, el });
+        };
+        await app.run("localStorage.removeItem('pill.onboarding')");
+        await onMac(app, { query: mode === "paper" ? "?mode=paper" : "?mode=ink", hash: "#/onboarding/permissions" });
+        await view(NAME, "document.querySelectorAll('.ofl-perms .onb-btn').length === 4", "none", ".ofl-perms");
+        await setMacRow(app, { macos: "27.3" });
+        await app.run(`(document.querySelector(${J(`${row("full_disk_access")} button`)}).click(), true)`);
+        await view(`${NAME}, macOS 27.3`, "document.querySelectorAll('.ofl-perms .ofl-how li').length === 4", "steps", ".ofl-perms .ofl-how");
+        await setMacRow(app, { macos: "27.3", some: true, items: { screen_recording: "granted" } });
+        await app.run("window.__mac.set({ up: false })");
+        await view(`${NAME}, some on`, `!!document.querySelector('.ofl-perms [data-state=some]') && !!document.querySelector('.ofl-perms [data-state=on]') && !!document.querySelector('.ofl-wait')?.textContent.trim()`, "some", ".ofl-perms [data-state=some]");
+      }
+    }
+  } catch (e) {
+    findings.push({ view: NAME, rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+  } finally {
+    await app.close();
+  }
+  return n;
+}
+
+/**
  * The Terminal (`#/terminal`), on a demo of its own whose hub offers it (`feat:terminal`), a real `pill-node` beside the
  * stand-ins with a real shell to draw: none open, a shell and its output, Find, Split, one that ended, a finger's sheet
  * of terminals, and what leads to it (Home's menu, a phone's More), at a desktop's 1440 (a
@@ -4447,6 +4497,11 @@ async function main() {
   // The demo's hub is told to offer Inbox History, a project's folders by machine and folder access by name
   // (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted by its address offers it or not, and is walked as it is.
   if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  // --permissions-only: the setup guide's Permissions step alone (permissionsWalk).
+  if (args.includes("--permissions-only")) {
+    const findings = [];
+    return report(findings, await permissionsWalk(findings), { partial: true });
+  }
   // --terminal-only: the Terminal's walk alone (terminalWalk).
   if (args.includes("--terminal-only")) {
     const findings = [];
@@ -5259,6 +5314,7 @@ async function main() {
   if (!externalUrl) checked += await waveBWalk(findings);
   // The Terminal, on a demo of its own whose hub offers it.
   if (!externalUrl) checked += await terminalWalk(findings);
+  if (!externalUrl) checked += await permissionsWalk(findings);
   report(findings, checked);
 }
 

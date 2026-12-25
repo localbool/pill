@@ -23,6 +23,7 @@
 .ofl .onb-logo{margin-inline-end:20px;padding:8px 0;border-radius:999px}
 .ofl-steps{display:flex;align-items:center;gap:2px}
 .ofl-st{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:999px;color:var(--u-text-2);font:500 14px/20px var(--u-sans);text-decoration:none;transition:background-color .14s linear,color .14s linear}
+.ofl-st>.ofl-n{display:none}
 .ofl-st[aria-current=step]{background:var(--u-control-g);color:var(--u-text)}
 /* (a button's ink is under `.ofl`: the app's `.scr button{color:inherit}` outweighs one class) */
 .ofl .ofl-ib,.ofl .ofl-later{display:inline-flex;align-items:center;justify-content:center;height:36px;border:0;border-radius:999px;background:var(--u-control-g);color:var(--u-text);font:500 14px/20px var(--u-sans)}
@@ -89,6 +90,22 @@
 .ofl .onb-hr .onb-hx{margin-top:18px;padding-inline-end:6px}
 .ofl .ofl-more>.onb-lk{justify-self:start;font:500 14px/20px var(--u-sans)}
 .ofl .ofl-more [data-slot=collapsible-panel],.ofl .ofl-more>div{display:grid;gap:6px}
+
+/* ---------- what Pill may do on this Mac: a row as above, and what is left to do in System Settings under it ---------- */
+.ofl .ofl-perms{padding:0;list-style:none}
+/* its own 12.5: a row is 64 with or without what is left to do under it, so a press never nudges its words */
+.ofl .ofl-perms>.onb-hr{padding-block:12.5px}
+.ofl .ofl-perms .st2{text-wrap:balance}
+/* brought into sight by a press or by Tab, it stands clear of the bar over it and the button at the foot */
+.ofl .ofl-perms>.onb-hr,.ofl .ofl-perms .onb-btn{scroll-margin-block:calc(var(--ofl-bar) + 16px) 132px}
+.ofl .ofl-perms>.onb-hr>.onb-ic{width:24px;height:24px;color:var(--u-text)}
+.ofl .ofl-perms .ok{padding-inline-end:16px}
+.ofl .ofl-end{display:inline-flex;align-items:center;gap:12px;color:var(--u-text-2);font:500 13px/20px var(--u-sans)}
+.ofl .ofl-end>span:last-child{padding-inline-end:16px}
+.ofl .ofl-how{grid-column:2/-1;margin:10px 0 2px;padding:0;color:var(--u-text);font:500 13px/20px var(--u-sans);font-variant-numeric:tabular-nums;text-wrap:balance}
+.ofl ol.ofl-how{display:grid;gap:4px;padding-inline-start:14px;list-style:decimal}
+.ofl .ofl-wait{margin-top:14px;padding-inline-start:18px;color:var(--u-text-2);font:500 13px/18px var(--u-sans)}
+.ofl .ofl-wait:empty{margin:0}
 
 /* its one account: a button that says what it signs in with, and the other way in quiet beside it, on one line */
 .ofl .onb-hr.open:has(.acx-one) .onb-hx{margin-top:14px}
@@ -166,7 +183,7 @@
   /* what is only read or named stands at the foot, and the capsule has all that is left over it */
   .ofl-main:is([data-step=assistant],[data-step=ready])>.ofl-room{flex:1 1 0;height:auto;min-height:30vh}
   .ofl-main:is([data-step=assistant],[data-step=ready])>.ofl-pane{flex:none}
-  .ofl-main:is([data-step=harnesses],[data-step=devices],[data-step=agent])>.ofl-room{height:32vh}
+  .ofl-main:is([data-step=harnesses],[data-step=permissions],[data-step=devices],[data-step=agent])>.ofl-room{height:32vh}
   .ofl-pane{flex:1 0 auto;height:auto;padding-inline:var(--ofl-edge);overflow:visible;-webkit-mask-image:none;mask-image:none}
   .ofl-pane.big{flex:none}
   .ofl-body{min-height:0;padding-top:8px}
@@ -187,7 +204,7 @@
   .ofl-cp{width:100%;margin-top:22px}
   .ofl-name{margin-top:22px}
   .ofl-main>.ofl-room{height:30vh}
-  .ofl-main:is([data-step=harnesses],[data-step=devices],[data-step=agent])>.ofl-room{height:20vh}
+  .ofl-main:is([data-step=harnesses],[data-step=permissions],[data-step=devices],[data-step=agent])>.ofl-room{height:20vh}
   .ofl .ofl-acts{margin-top:auto;padding:28px 0 calc(16px + var(--u-safe-b,0px))}
   .ofl .ofl-acts .onb-btn{height:52px}
   .ofl .ofl-acts .onb-btn:is(.pri,:only-of-type){flex:1}
@@ -195,6 +212,9 @@
   .ofl-pane.big>.ofl-acts .onb-btn.pri{flex:none}
   .ofl-steps{flex:1;justify-content:center;gap:0}
   .ofl-st{padding:0 10px}
+  /* four steps do not fit beside Back and Later: the one it is on, and its count */
+  .ofl-steps[data-n="4"]>.ofl-st:not([aria-current=step]){display:none}
+  .ofl-steps[data-n="4"]>.ofl-st>.ofl-n{display:inline;color:var(--u-text-2)}
   .ofl-bar>.ofl-steps~.ofl-sp{display:none}
   .ofl-main:not([data-step=welcome])~.ofl-bar .ofl-later{background:none;padding:0 10px;color:var(--u-text-2)}
   .ofl-main:not([data-step=welcome])~.ofl-bar .ofl-ib{background:none}
@@ -239,6 +259,7 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
   .ofl .onb-seg>[data-slot=segmented-control-item][aria-checked=true]{background:Highlight;color:HighlightText}
   .ofl .ofl-st{forced-color-adjust:none;color:LinkText}
   .ofl .ofl-st[aria-current=step]{background:Highlight;color:HighlightText}
+  .ofl .ofl-st[aria-current=step]>.ofl-n{color:HighlightText}
   .ofl :is(.ofl-cp,.ofl-name){border:1px solid ButtonBorder}
   :root[data-kbd] .ofl :is(.ofl-cp,.ofl-name):has(>input:focus-visible){border-color:Highlight}
   .ofl .onb-hr>:is(.pg,.ic.pg){color:CanvasText}

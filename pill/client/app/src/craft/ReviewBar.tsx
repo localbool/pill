@@ -29,7 +29,7 @@ import { forgetVisit } from "../onboarding/host";
 
 import { reviewed } from "../onboarding/flow/ReviewFlow";
 import { flowOn } from "../onboarding/flow/on";
-import { sampleRelay, sampleSignIn } from "../onboarding/flow/sample";
+import { sampleAllow, sampleMac, sampleRelay, sampleSignIn } from "../onboarding/flow/sample";
 
 export { REVIEW };
 
@@ -145,7 +145,7 @@ function art(id: string, dark: boolean, px: number): string {
 export function ReviewBar(): JSX.Element {
   const [open, setOpen] = createSignal(false, { ownedWrite: true });
   if (new URLSearchParams(location.search).has("film")) {
-    (globalThis as { __film?: unknown }).__film = { ...film, setCrafted, playLaunch, running, shipOne, proposed, art, quickReview, allClear, connect, openPairing, pairPhone, finishSetup, files, setPlays, showAllClear, setSamplePaired, setSampleReady, onboarding: reviewed, openOnboarding, sampleSignIn, sampleRelay, flowOn };
+    (globalThis as { __film?: unknown }).__film = { ...film, setCrafted, playLaunch, running, shipOne, proposed, art, quickReview, allClear, connect, openPairing, pairPhone, finishSetup, files, setPlays, showAllClear, setSamplePaired, setSampleReady, onboarding: reviewed, openOnboarding, sampleSignIn, sampleRelay, sampleMac, sampleAllow, flowOn };
     return null;
   }
   const Act = (p: { name: string; on: () => void }) => (

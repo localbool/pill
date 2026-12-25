@@ -15,7 +15,7 @@ import { axis, clamp, mix, mul, smooth } from "../../craft/math";
 import type { Q } from "../../craft/math";
 
 /** The scenes, by the step each is of. */
-export type Act = "meet" | "name" | "power" | "phone" | "agent" | "ready";
+export type Act = "meet" | "name" | "power" | "mac" | "phone" | "agent" | "ready";
 /** The page as it is laid out now: its size, and the room the capsules have on it. */
 export interface Floor {
   w: number;
@@ -35,6 +35,8 @@ export interface Facts {
   inviting: boolean;
   /** How far the member's own agent has come, 0 to 1. */
   agent: number;
+  /** How many permissions this Mac has given; -1 until that is known. */
+  allowed: number;
 }
 interface Pose {
   x: number;
@@ -100,6 +102,12 @@ export class Body {
     this.roll.to = (Math.round(this.roll.x / TURN) + 1) * TURN;
     this.inked.to = words ? 1 : 0;
   }
+  /** Turns once about itself, its words as they are: something it can do now. */
+  turn(): void {
+    if (less()) return;
+    this.roll.to = (Math.round(this.roll.x / TURN) + 1) * TURN;
+    this.give.v -= 2;
+  }
   /** At once as it would come to rest. */
   rest(): void {
     this.print(this.says);
@@ -150,7 +158,7 @@ export class Take {
   /** The same one, on another device. */
   readonly twin = new Body(LOGO);
   floor: Floor = { w: 1, h: 1, room: { x: 0, y: 0, w: 1, h: 1 }, wide: true };
-  facts: Facts = { name: "", ready: false, paired: false, inviting: false, agent: 0 };
+  facts: Facts = { name: "", ready: false, paired: false, inviting: false, agent: 0, allowed: -1 };
   /** What all of them know. */
   told = "";
   /** Something was asked of it: whoever draws it is told. */
@@ -160,6 +168,8 @@ export class Take {
   private due: { in: number; f: () => void }[] = [];
   /** Still to be sent on: each goes at its own time, to the place that is right then, whatever is learned before it. */
   private readonly waiting = new Set<Body>();
+  /** On the way back to the first screen, not in for the first time: who still waits, waits off the page. */
+  private back = false;
   private laid = false;
   private flat = false;
   /** Where the pointer leans it. */
@@ -226,6 +236,8 @@ export class Take {
       const len = fit(wide ? 0.66 : 0.62, wide ? 0.8 : 1.4, 540);
       return { x: cx - len * 0.04, y: cy, len, tilt: wide ? 0.42 : 0.16, gap };
     }
+    // The cap on, whatever was skipped: nothing is broken without these. Between how the last holds it and the next.
+    if (act === "mac") return { x: cx, y: cy, len: fit(wide ? 0.66 : 0.62, wide ? 0.8 : 1.4, 540), tilt: wide ? 0.3 : 0.14, gap: 0 };
     if (act === "phone") {
       const two = this.facts.paired || this.facts.inviting;
       const len = fit(wide ? 0.62 : 0.6, 1.16, 500);
@@ -273,8 +285,18 @@ export class Take {
   private settle(now: boolean): void {
     this.bring(this.pill, this.place(this.act), now);
     this.twin.to(this.beside(), now);
-    this.others.forEach((b, i) => this.bring(b, this.field(i, this.act !== "meet"), now));
+    this.others.forEach((b, i) => {
+      // Still to be sent back in, and off the page: it waits there as the page is now, or its way in goes through the
+      // others. One still on its way out is seen, and goes back from where it is.
+      if (!now && this.back && this.waiting.has(b) && this.off(b)) return b.to(this.field(i, true), true);
+      this.bring(b, this.field(i, this.act !== "meet"), now);
+    });
     if (now && this.act !== "meet") this.pill.print(this.facts.name);
+  }
+  /** Not on the page anywhere, nor within `spare` of it. */
+  private off(b: Body, spare = 0): boolean {
+    const half = b.len.x / 2 + spare;
+    return b.x.x < -half || b.x.x > this.floor.w + half || b.y.x < -half || b.y.x > this.floor.h + half;
   }
   /** Nothing steps it: it is shown as it would come to rest. */
   still(): void {
@@ -331,6 +353,7 @@ export class Take {
     this.act = act;
     this.due = [];
     this.waiting.clear();
+    this.back = act === "meet";
     if (!this.laid) return;
     if (was === "meet") {
       // out along their own length, the outer rows first
@@ -370,6 +393,8 @@ export class Take {
       this.twin.roll.set(-TURN * 0.5);
       this.twin.roll.to = 0;
     }
+    // one turn, however many came at once; what was on already when this was first known is none
+    if (this.act === "mac" && was.allowed >= 0 && facts.allowed > was.allowed) this.pill.turn();
     this.bring(this.pill, this.place(this.act));
     this.twin.to(this.beside());
     if (less()) this.settle(true);
@@ -449,8 +474,7 @@ export class Take {
     const hand = { x: this.hx.x, y: this.hy.x };
     const caps: Cap[] = [];
     for (const b of [this.pill, this.twin, ...this.others]) {
-      const half = b.len.x / 2 + 40;
-      if (b.fade.x < 0.004 || b.x.x < -half || b.x.x > w + half || b.y.x < -half || b.y.x > h + half) continue;
+      if (b.fade.x < 0.004 || this.off(b, 40)) continue;
       caps.push({
         finish: b.finish,
         at: [(b.x.x - w / 2) / K, (h / 2 - b.y.x) / K, 0],

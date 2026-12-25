@@ -8,6 +8,7 @@ import { WELCOME_SEEN } from "./state";
 import { nameDirty, resetName, saveName } from "./name";
 import { setViaPick } from "./pick";
 import { openOnboarding } from "./parts";
+import { forgetResume } from "./live";
 
 export { openOnboarding };
 
@@ -22,9 +23,11 @@ export function sealedBefore(): boolean {
   return was;
 }
 
-/** What the guide held for this visit only (a typed name, a picked way, its end shown): forgotten once it closes. */
+/** What the guide held for this visit only (a typed name, a picked way, its end shown, where to come back to):
+ *  forgotten once it closes. */
 export function forgetVisit(): void {
   sealed = false;
+  forgetResume();
   resetName();
   setViaPick(null);
 }

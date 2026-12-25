@@ -5,7 +5,7 @@ use super::*;
 use pill_proto::cua::CuaPermissionState::*;
 
 fn mac(accessibility: bool, screen_recording: bool, automation: AutomationFact, fda: Option<bool>) -> Facts {
-    Facts::Macos(MacFacts { accessibility: Some(accessibility), screen_recording: Some(screen_recording), automation, full_disk_access: fda })
+    Facts::Macos(MacFacts { accessibility: Some(accessibility), screen_recording: Some(screen_recording), automation, full_disk_access: fda, ..MacFacts::default() })
 }
 
 fn row<'a>(rows: &'a [CuaPermission], name: &str) -> &'a CuaPermission {
@@ -300,7 +300,7 @@ fn not_known_is_no_change_of_a_grant() {
 
 #[test]
 fn a_failed_fresh_look_never_says_this_processs_screen_recording() {
-    let here = || MacFacts { accessibility: Some(true), screen_recording: Some(false), automation: AutomationFact::Granted, full_disk_access: None };
+    let here = || MacFacts { accessibility: Some(true), screen_recording: Some(false), automation: AutomationFact::Granted, full_disk_access: None, ..MacFacts::default() };
     let fresh = MacFacts { screen_recording: Some(true), ..here() };
     let mut kept = None;
     // Never a fresh answer yet: not known, never this process's stale `false`.
@@ -373,11 +373,11 @@ fn the_probe_for_a_node_honours_the_env_and_its_temp_folder() {
 
 #[test]
 fn a_fresh_look_that_times_out_never_falls_back_to_this_processs_own() {
-    let fresh = MacFacts { accessibility: Some(true), screen_recording: Some(true), automation: AutomationFact::Granted, full_disk_access: Some(true) };
+    let fresh = MacFacts { accessibility: Some(true), screen_recording: Some(true), automation: AutomationFact::Granted, full_disk_access: Some(true), ..MacFacts::default() };
     let called = std::cell::Cell::new(0);
     let here = || {
         called.set(called.get() + 1);
-        MacFacts { accessibility: Some(false), screen_recording: Some(false), automation: AutomationFact::Unknown, full_disk_access: Some(false) }
+        MacFacts { accessibility: Some(false), screen_recording: Some(false), automation: AutomationFact::Unknown, full_disk_access: Some(false), ..MacFacts::default() }
     };
     // Timed out with no look before: nothing known but the last fresh Screen Recording, and no look here.
     let mut kept = Some(true);
@@ -386,7 +386,7 @@ fn a_fresh_look_that_times_out_never_falls_back_to_this_processs_own() {
     assert_eq!(settled, MacFacts { screen_recording: Some(true), ..MacFacts::default() });
     assert_eq!(kept, Some(true));
     // Timed out after a look: that look stands, its Automation left to the probe's own record.
-    let last = MacFacts { accessibility: Some(true), screen_recording: Some(true), automation: AutomationFact::Denied, full_disk_access: Some(false) };
+    let last = MacFacts { accessibility: Some(true), screen_recording: Some(true), automation: AutomationFact::Denied, full_disk_access: Some(false), ..MacFacts::default() };
     assert_eq!(settle_fresh(FreshOutcome::TimedOut, here, &mut kept, Some(&last)), MacFacts { automation: AutomationFact::Unknown, ..last.clone() });
     assert_eq!(called.get(), 0);
     // Unavailable: this process's own look stands in, Screen Recording aside (as before).
@@ -406,7 +406,7 @@ fn a_grant_asked_for_since_the_last_look_survives_a_look_that_times_out() {
     // records Granted), then a fresh look times out.
     let mut automation = AutomationFact::Unknown;
     let mut kept = None;
-    let mut look = settle_fresh(FreshOutcome::Answered(MacFacts { accessibility: Some(true), screen_recording: Some(true), automation: AutomationFact::NotAsked, full_disk_access: None }), MacFacts::default, &mut kept, None);
+    let mut look = settle_fresh(FreshOutcome::Answered(MacFacts { accessibility: Some(true), screen_recording: Some(true), automation: AutomationFact::NotAsked, full_disk_access: None, ..MacFacts::default() }), MacFacts::default, &mut kept, None);
     keep_automation(&mut look, &mut automation);
     assert_eq!((look.automation, automation), (AutomationFact::NotAsked, AutomationFact::NotAsked));
     let last = look.clone();
@@ -546,4 +546,236 @@ fn a_pending_reap_starts_no_new_look_until_it_is_reaped() {
     assert_eq!((after, started.get()), (Some("answered"), 2));
     // A look that leaves nothing unreaped leaves the slot empty.
     assert!(!reap.lock().unwrap().is_pending());
+}
+
+// --- macOS 27.3's rules (`mac_rules`) ---
+
+use super::mac_rules::{accessibility_of, opens_after_asking, press, question_missing, settings_url, Accessibility, AskedLog, MacVersion, ASKED_FILE};
+use pill_proto::cua::permission::{ACCESSIBILITY, AUTOMATION, DESKTOP_SESSION, FULL_DISK_ACCESS, SCREEN_RECORDING};
+
+fn v(text: &str) -> Option<MacVersion> {
+    MacVersion::parse(text)
+}
+
+/// A folder of the test's own, removed with it.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("pill-os-permissions-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_macos_version_is_read_by_number() {
+    assert_eq!(v("27.3"), Some(MacVersion { major: 27, minor: 3 }));
+    assert_eq!(v("27.3.1\n"), v("27.3"), "the patch says nothing here");
+    assert_eq!(v("28"), Some(MacVersion { major: 28, minor: 0 }));
+    for (text, overrides) in [("11.7.10", false), ("26.4", false), ("27.0", false), ("27.2", false), ("27.2.9", false), ("27.3", true), ("27.4", true), ("27.10", true), ("28.0", true), ("28", true)] {
+        assert_eq!(v(text).unwrap().overrides(), overrides, "{text}");
+    }
+    assert!(v("27.10") > v("27.3"), "ten is after three");
+    for nothing in ["", " ", "macOS 27.3", "27.", "27.x", ".3", "-27.3", "+27.3", "99999999999.1"] {
+        assert_eq!(v(nothing), None, "{nothing:?}");
+    }
+    let text = serde_json::to_string(&v("27.3.1")).unwrap();
+    assert_eq!(text, "\"27.3\"");
+    assert_eq!(serde_json::from_str::<Option<MacVersion>>(&text).unwrap(), v("27.3"));
+}
+
+#[test]
+fn accessibility_counts_only_for_every_app() {
+    let of = |granted, some_apps| Accessibility { granted, some_apps };
+    // macOS has no such question (before 27.3, either symbol missing): its one answer.
+    assert_eq!(accessibility_of(true, None), of(true, false));
+    assert_eq!(accessibility_of(false, None), of(false, false));
+    // 27.3: every app, some, none.
+    assert_eq!(accessibility_of(true, Some(true)), of(true, false));
+    assert_eq!(accessibility_of(true, Some(false)), of(false, true));
+    assert_eq!(accessibility_of(false, Some(false)), of(false, false));
+}
+
+#[test]
+fn each_pane_has_its_address_on_each_side_of_27_3() {
+    let old = "x-apple.systempreferences:com.apple.preference.security?";
+    let new = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?";
+    for (name, anchor, moved) in [(ACCESSIBILITY, "Privacy_Accessibility", true), (FULL_DISK_ACCESS, "Privacy_AllFiles", true), (SCREEN_RECORDING, "Privacy_ScreenCapture", false), (AUTOMATION, "Privacy_Automation", false)] {
+        for before in [None, v("11.0"), v("26.4"), v("27.2")] {
+            assert_eq!(settings_url(name, before), Some(format!("{old}{anchor}").as_str()), "{name} on {before:?}");
+        }
+        for after in [v("27.3"), v("27.10"), v("28")] {
+            assert_eq!(settings_url(name, after), Some(format!("{}{anchor}", if moved { new } else { old }).as_str()), "{name} on {after:?}");
+        }
+    }
+    for macos in [None, v("27.3")] {
+        assert_eq!(settings_url(DESKTOP_SESSION, macos), None);
+        assert_eq!(settings_url("accessibility; rm -rf /", macos), None);
+    }
+}
+
+#[test]
+fn a_first_press_only_asks_unless_asking_shows_nothing() {
+    for (name, before, macos, opens) in [
+        (ACCESSIBILITY, false, None, false),
+        (ACCESSIBILITY, false, v("27.2"), false),
+        (ACCESSIBILITY, true, v("27.2"), true),
+        (ACCESSIBILITY, false, v("27.3"), true),
+        (ACCESSIBILITY, true, v("27.3"), true),
+        (SCREEN_RECORDING, false, None, false),
+        (SCREEN_RECORDING, false, v("27.3"), false),
+        (SCREEN_RECORDING, true, v("27.2"), true),
+        (SCREEN_RECORDING, true, v("27.3"), true),
+        (AUTOMATION, true, v("27.3"), false),
+        (FULL_DISK_ACCESS, true, v("27.3"), false),
+    ] {
+        assert_eq!(opens_after_asking(name, before, macos), opens, "{name}, asked before: {before}, on {macos:?}");
+    }
+}
+
+/// A stand-in Mac's press: what it did, in order.
+fn pressed(name: &str, macos: Option<MacVersion>, asked: &AskedLog, granted: bool) -> Vec<&'static str> {
+    let did = std::cell::RefCell::new(Vec::new());
+    let ask = || {
+        did.borrow_mut().push("asked");
+        granted
+    };
+    let open = || {
+        did.borrow_mut().push("opened");
+        Ok(())
+    };
+    press(name, macos, asked, ask, open).unwrap();
+    did.into_inner()
+}
+
+#[test]
+fn a_press_asks_then_opens_and_a_relaunch_remembers() {
+    let folder = Folder::new("press");
+    let first = AskedLog::open(&folder.0, "Pill");
+    assert!(!first.has(SCREEN_RECORDING));
+    assert_eq!(pressed(SCREEN_RECORDING, v("27.2"), &first, false), ["asked"], "macOS's own question is up: nothing over it");
+    assert_eq!(pressed(SCREEN_RECORDING, v("27.2"), &first, false), ["asked", "opened"], "macOS shows nothing a second time");
+    // The node starts again: the next press still shows something.
+    let again = AskedLog::open(&folder.0, "Pill");
+    assert!(again.has(SCREEN_RECORDING) && !again.has(ACCESSIBILITY));
+    assert_eq!(pressed(SCREEN_RECORDING, v("27.2"), &again, false), ["asked", "opened"]);
+    assert_eq!(pressed(ACCESSIBILITY, v("27.2"), &again, false), ["asked"], "each its own");
+    // 27.3 shows nothing for Accessibility: its page, from the first press.
+    let new = Folder::new("press-27-3");
+    let log = AskedLog::open(&new.0, "Pill");
+    assert_eq!(pressed(ACCESSIBILITY, v("27.3"), &log, false), ["asked", "opened"]);
+    // Granted as it was asked: nothing left to do.
+    assert_eq!(pressed(ACCESSIBILITY, v("27.3"), &log, true), ["asked"]);
+    // A pane that does not open is said, and the asking is kept.
+    let failed = press(SCREEN_RECORDING, None, &again, || false, || Err("System Settings did not open".into()));
+    assert_eq!(failed, Err("System Settings did not open".into()));
+}
+
+#[test]
+fn what_was_asked_is_kept_for_the_app_macos_asked_as() {
+    let folder = Folder::new("asked");
+    let log = AskedLog::open(&folder.0, "Pill Node");
+    log.note(ACCESSIBILITY);
+    log.note(ACCESSIBILITY);
+    assert_eq!(log.all().into_iter().collect::<Vec<_>>(), [ACCESSIBILITY]);
+    assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1, "the one file, nothing beside it");
+    assert!(AskedLog::open(&folder.0, "Pill Node").has(ACCESSIBILITY));
+    assert!(!AskedLog::open(&folder.0, "Pill").has(ACCESSIBILITY), "another app has not been asked");
+    for broken in ["", "{", "[]", "{\"host\":\"Pill Node\",\"asked\":3}"] {
+        std::fs::write(folder.0.join(ASKED_FILE), broken).unwrap();
+        assert!(AskedLog::open(&folder.0, "Pill Node").all().is_empty(), "{broken:?}");
+    }
+    // A folder that cannot be written: it holds for this run.
+    let nowhere = AskedLog::open(&folder.0.join("missing"), "Pill");
+    nowhere.note(SCREEN_RECORDING);
+    assert!(nowhere.has(SCREEN_RECORDING));
+}
+
+#[test]
+fn one_granted_is_known_as_asked_so_turning_it_off_leads_to_its_page() {
+    let folder = Folder::new("granted");
+    let log = AskedLog::open(&folder.0, "Pill");
+    log.note_granted(Some(false), None);
+    assert!(log.all().is_empty(), "denied or not known says nothing");
+    log.note_granted(Some(false), Some(true));
+    assert_eq!(log.all().into_iter().collect::<Vec<_>>(), [SCREEN_RECORDING]);
+    // Granted before this was kept, then turned off: the first press opens its page, after a restart too.
+    let again = AskedLog::open(&folder.0, "Pill");
+    assert_eq!(pressed(SCREEN_RECORDING, v("27.2"), &again, false), ["asked", "opened"]);
+    again.note_granted(Some(true), Some(true));
+    assert!(again.has(ACCESSIBILITY));
+}
+
+#[test]
+fn a_new_macos_without_its_new_question_is_told_apart() {
+    for macos in [None, v("26.4"), v("27.2")] {
+        assert!(!question_missing(macos, false), "{macos:?} never had it");
+    }
+    for macos in [v("27.3"), v("27.10"), v("28")] {
+        assert!(question_missing(macos, false) && !question_missing(macos, true), "{macos:?}");
+    }
+}
+
+fn mac_facts(change: impl FnOnce(&mut MacFacts)) -> Facts {
+    let mut facts = MacFacts { accessibility: Some(false), screen_recording: Some(false), automation: AutomationFact::NotAsked, full_disk_access: Some(false), ..MacFacts::default() };
+    change(&mut facts);
+    Facts::Macos(facts)
+}
+
+#[test]
+fn the_two_required_rows_say_whether_macos_was_asked() {
+    let rows = shape(&mac_facts(|_| {}), &ShapeContext::default());
+    assert_eq!((row(&rows, "accessibility").asked, row(&rows, "screen_recording").asked, row(&rows, "full_disk_access").asked), (Some(false), Some(false), None));
+    let rows = shape(&mac_facts(|mac| mac.asked = [SCREEN_RECORDING.to_owned()].into()), &ShapeContext::default());
+    assert_eq!((row(&rows, "accessibility").asked, row(&rows, "screen_recording").asked), (Some(false), Some(true)));
+    assert!(row(&rows, "screen_recording").can_request && row(&rows, "screen_recording").can_open_settings);
+    let granted = shape(&mac_facts(|mac| mac.screen_recording = Some(true)), &ShapeContext::default());
+    assert_eq!(row(&granted, "screen_recording").asked, Some(true), "granted: there is nothing left to ask");
+    // Asked is news: the hub hears of it.
+    let center = center_with(mac_facts(|_| {}));
+    assert!(center.observe(mac_facts(|mac| mac.asked = [SCREEN_RECORDING.to_owned()].into()), 5));
+}
+
+#[test]
+fn some_apps_alone_is_never_granted_and_says_so() {
+    let facts = mac_facts(|mac| {
+        mac.accessibility_some_apps = true;
+        mac.screen_recording = Some(true);
+        mac.macos = v("27.3");
+    });
+    let center = center_with(facts.clone());
+    // The driver asks macOS the old question, which says yes for one app: no stale entry, and no grant.
+    let driver = driver_says(&[("accessibility", Granted), ("screen_recording", Granted)]);
+    for now in [DriverNow::default(), DriverNow { started_at: Some(1) }] {
+        let report = center.report(&driver, &ShapeContext::default(), now);
+        let ax = row(&report.items, "accessibility");
+        assert_eq!((ax.state, ax.detail.as_deref(), ax.can_request, ax.can_open_settings), (Denied, Some(HINT_SOME_APPS), true, true));
+        assert!(!report.all_required_granted());
+        assert_eq!(report.extra, serde_json::json!({ "macos": "27.3", "accessibility": "some_apps" }));
+    }
+    let other_app = ShapeContext { attribution: Some("driver-daemon"), ..Default::default() };
+    assert_eq!(row(&shape(&facts, &other_app), "accessibility").detail.as_deref(), Some(HINT_ATTRIBUTION), "charged to another app comes first");
+    // All of them, later.
+    center.observe(mac_facts(|mac| (mac.accessibility, mac.screen_recording, mac.macos) = (Some(true), Some(true), v("27.3"))), 9);
+    let all = center.report(&driver, &ShapeContext::default(), DriverNow { started_at: Some(1) });
+    assert!(all.all_required_granted());
+    assert_eq!(all.extra, serde_json::json!({ "macos": "27.3" }));
+}
+
+#[test]
+fn a_mac_says_its_version_in_extra_and_nothing_when_it_is_not_known() {
+    let said = |facts| center_with(facts).report(&CuaPermissions::default(), &ShapeContext::default(), DriverNow::default()).extra;
+    assert_eq!(said(mac_facts(|mac| mac.macos = v("27.10.1"))), serde_json::json!({ "macos": "27.10" }));
+    assert_eq!(said(mac_facts(|_| {})), serde_json::Value::Null);
+    let facts = mac_facts(|mac| (mac.macos, mac.accessibility_some_apps, mac.asked) = (v("27.3"), true, [ACCESSIBILITY.to_owned()].into()));
+    let text = serde_json::to_string(&facts).unwrap();
+    assert_eq!(serde_json::from_str::<Facts>(&text).unwrap(), facts, "{text}");
 }

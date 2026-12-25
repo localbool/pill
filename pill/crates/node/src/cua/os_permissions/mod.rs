@@ -16,17 +16,31 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod mac_rules;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
+use mac_rules::MacVersion;
 use pill_proto::cua::{permission, CuaPermission, CuaPermissionState, CuaPermissions};
 use pill_proto::Millis;
 use serde::{Deserialize, Serialize};
+
+/// This Mac's version; None off macOS, and where it does not say.
+pub fn mac_version() -> Option<MacVersion> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::version()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
 
 /// How Automation of System Events stands (macOS).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,14 +60,25 @@ pub enum AutomationFact {
 /// What macOS says.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacFacts {
+    /// Granted for every app. One given for some apps alone is not.
     #[serde(default)]
     pub accessibility: Option<bool>,
+    /// Not granted for every app, but for some (macOS 27.3 and later).
+    #[serde(default)]
+    pub accessibility_some_apps: bool,
     #[serde(default)]
     pub screen_recording: Option<bool>,
     #[serde(default)]
     pub automation: AutomationFact,
     #[serde(default)]
     pub full_disk_access: Option<bool>,
+    /// Which macOS this is, when it says.
+    #[serde(default)]
+    pub macos: Option<MacVersion>,
+    /// Of Accessibility and Screen Recording, those this node has had macOS
+    /// ask for, on any run ([`mac_rules::AskedLog`]).
+    #[serde(default)]
+    pub asked: BTreeSet<String>,
 }
 
 /// What Windows says.
@@ -212,7 +237,7 @@ pub fn probe_for(raw: Option<&str>, data: &std::path::Path, exe: Option<&std::pa
     let setting = probe_setting(raw);
     let ephemeral = cfg!(target_os = "macos") && setting.is_none() && (crate::coalition::in_temp_dir(data) || exe.is_some_and(crate::coalition::in_temp_dir));
     if probe_wanted(setting, ephemeral) {
-        return platform_probe();
+        return platform_probe(data);
     }
     if ephemeral {
         tracing::info!(data = %data.display(), env = PROBE_ENV, "computer use: no look at the OS permissions for a throwaway node in a temp folder");
@@ -222,11 +247,14 @@ pub fn probe_for(raw: Option<&str>, data: &std::path::Path, exe: Option<&std::pa
     std::sync::Arc::new(NoProbe)
 }
 
-/// This machine's own probe.
-pub fn platform_probe() -> std::sync::Arc<dyn OsPermissionProbe> {
+/// This machine's own probe, for the node whose folder is `data`: where a
+/// Mac's keeps what macOS was asked for.
+pub fn platform_probe(data: &std::path::Path) -> std::sync::Arc<dyn OsPermissionProbe> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = data;
     #[cfg(target_os = "macos")]
     {
-        std::sync::Arc::new(macos_probe::MacProbe::new())
+        std::sync::Arc::new(macos_probe::MacProbe::new(data))
     }
     #[cfg(target_os = "windows")]
     {
@@ -254,6 +282,8 @@ pub const LINUX_NO_PORTAL: &str = "This desktop has no way to grant it";
 /// program (an older signature): only removing it and adding it again
 /// replaces it.
 pub const HINT_STALE: &str = "If it's already on in System Settings, remove it (−) and add it again (+)";
+/// Accessibility given for some apps alone (macOS 27.3 and later).
+pub const HINT_SOME_APPS: &str = "Allowed for some apps only";
 pub const HINT_ATTRIBUTION: &str = "macOS is checking another app for this. Restart computer use to fix it.";
 
 /// What macOS lists the node's permissions under, so the member is told
@@ -362,18 +392,25 @@ pub fn shape(facts: &Facts, context: &ShapeContext) -> Vec<CuaPermission> {
 
 fn shape_macos(mac: &MacFacts, context: &ShapeContext) -> Vec<CuaPermission> {
     let misattributed = context.misattributed();
-    let required = |name: &str, fact: Option<bool>| {
+    let required = |name: &str, fact: Option<bool>, some_apps: bool| {
         let state = state_of(fact, CuaPermissionState::Denied);
         // A grant the running driver cannot use is said in `report`, where
         // a restart that would apply it is known.
         let detail = if misattributed {
             Some(HINT_ATTRIBUTION.to_owned())
+        } else if some_apps && state == CuaPermissionState::Denied {
+            // Before the driver's word: it asks macOS the old question, which
+            // says yes for one app, so a stale entry would be said instead.
+            Some(HINT_SOME_APPS.to_owned())
         } else if state == CuaPermissionState::Denied && context.driver_state(name) == Some(CuaPermissionState::Granted) {
             Some(HINT_STALE.to_owned())
         } else {
             None
         };
-        CuaPermission { required: true, detail, can_request: state != CuaPermissionState::Granted, can_open_settings: true, ..CuaPermission::new(name, state) }
+        // Whether macOS was asked: the first press asks, a later one opens
+        // its settings (`cua/access.ts` `permissionPress`).
+        let asked = Some(state == CuaPermissionState::Granted || mac.asked.contains(name));
+        CuaPermission { required: true, detail, asked, can_request: state != CuaPermissionState::Granted, can_open_settings: true, ..CuaPermission::new(name, state) }
     };
     let automation = match mac.automation {
         AutomationFact::Granted => CuaPermission { asked: Some(true), can_open_settings: true, ..CuaPermission::new(permission::AUTOMATION, CuaPermissionState::Granted) },
@@ -384,12 +421,27 @@ fn shape_macos(mac: &MacFacts, context: &ShapeContext) -> Vec<CuaPermission> {
         AutomationFact::Unknown => CuaPermission { can_request: true, can_open_settings: true, ..CuaPermission::new(permission::AUTOMATION, CuaPermissionState::Unknown) },
     };
     vec![
-        required(permission::ACCESSIBILITY, mac.accessibility),
-        required(permission::SCREEN_RECORDING, mac.screen_recording),
+        required(permission::ACCESSIBILITY, mac.accessibility, mac.accessibility_some_apps),
+        required(permission::SCREEN_RECORDING, mac.screen_recording, false),
         automation,
         // Optional: it never counts against the machine.
         CuaPermission { can_open_settings: true, ..CuaPermission::new(permission::FULL_DISK_ACCESS, state_of(mac.full_disk_access, CuaPermissionState::Denied)) },
     ]
+}
+
+/// What a Mac says beside its rows (`CuaPermissions::extra`): its version
+/// (`macos`: `27.3`), which the steps in System Settings go by, and
+/// `accessibility: "some_apps"` for one given for some apps alone. Null
+/// when there is neither.
+fn mac_extra(mac: &MacFacts) -> serde_json::Value {
+    let mut extra = serde_json::Map::new();
+    if let Some(version) = mac.macos {
+        extra.insert("macos".into(), version.to_string().into());
+    }
+    if mac.accessibility_some_apps && mac.accessibility == Some(false) {
+        extra.insert(permission::ACCESSIBILITY.into(), "some_apps".into());
+    }
+    if extra.is_empty() { serde_json::Value::Null } else { extra.into() }
 }
 
 /// The permissions a running driver reads once, as it starts: a grant
@@ -524,6 +576,7 @@ impl PermissionCenter {
         }
         let extra = match facts {
             Facts::Linux(linux) => serde_json::json!({ "desktop": linux.desktop.word() }),
+            Facts::Macos(mac) => mac_extra(mac),
             _ => serde_json::Value::Null,
         };
         CuaPermissions { items, source: Some("native".into()), checked_at: seen.checked_at, extra }
@@ -766,6 +819,7 @@ pub fn print_facts(_: &[String]) -> i32 {
 
 #[cfg(target_os = "macos")]
 mod macos_probe {
+    use super::mac_rules::AskedLog;
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -788,11 +842,16 @@ mod macos_probe {
                 automation = macos::automation(macos::AUTOMATION_TARGET, false);
             }
         }
+        let accessibility = macos::accessibility();
         MacFacts {
-            accessibility: Some(macos::accessibility()),
+            accessibility: Some(accessibility.granted),
+            accessibility_some_apps: accessibility.some_apps,
             screen_recording: Some(macos::screen_recording()),
             automation: automation_fact(automation),
             full_disk_access: macos::full_disk_access(home.as_deref()),
+            macos: macos::version(),
+            // The node's own to say (`MacProbe::probe`).
+            asked: BTreeSet::new(),
         }
     }
 
@@ -823,12 +882,20 @@ mod macos_probe {
         state: Mutex<State>,
         /// A stopped fresh look still not reaped: no new one starts meanwhile.
         reap: Mutex<ReapSlot>,
+        /// What macOS was asked for, kept in the node's folder.
+        asked: AskedLog,
+    }
+
+    /// The name macOS lists `exe`'s permissions under.
+    fn listed_as(exe: &std::path::Path) -> Option<String> {
+        host_name(macos::host_app_name(exe), exe, std::env::var("TERM_PROGRAM").ok().as_deref())
     }
 
     impl MacProbe {
-        pub fn new() -> Self {
+        pub fn new(data: &std::path::Path) -> Self {
             let exe = std::env::current_exe().ok().map(|exe| std::fs::canonicalize(&exe).unwrap_or(exe));
-            Self { exe, state: Mutex::default(), reap: Mutex::default() }
+            let asked = AskedLog::open(data, &exe.as_deref().and_then(listed_as).unwrap_or_default());
+            Self { exe, state: Mutex::default(), reap: Mutex::default(), asked }
         }
 
         /// Asks a fresh `pill-node` (this program, spawned directly, so in
@@ -920,6 +987,11 @@ mod macos_probe {
             if !timed_out {
                 state.last = Some(mac.clone());
             }
+            // Known here whatever macOS answered: a look that timed out too.
+            mac.macos = macos::version();
+            macos::warn_without_all_apps_question();
+            self.asked.note_granted(mac.accessibility, mac.screen_recording);
+            mac.asked = self.asked.all();
             Facts::Macos(mac)
         }
 
@@ -930,10 +1002,11 @@ mod macos_probe {
         fn request(&self, permission: &str) -> Result<Asked, String> {
             match permission {
                 permission::ACCESSIBILITY => {
-                    macos::request_accessibility();
+                    let ask = || macos::request_accessibility().granted;
+                    mac_rules::press(permission, macos::version(), &self.asked, ask, || macos::open_settings(permission))?;
                 }
                 permission::SCREEN_RECORDING => {
-                    macos::request_screen_recording();
+                    mac_rules::press(permission, macos::version(), &self.asked, macos::request_screen_recording, || macos::open_settings(permission))?;
                 }
                 permission::AUTOMATION => {
                     if macos::automation(macos::AUTOMATION_TARGET, false) == macos::Automation::NotRunning {
@@ -960,8 +1033,7 @@ mod macos_probe {
         }
 
         fn host_app_name(&self) -> Option<String> {
-            let exe = self.exe.as_deref()?;
-            host_name(macos::host_app_name(exe), exe, std::env::var("TERM_PROGRAM").ok().as_deref())
+            listed_as(self.exe.as_deref()?)
         }
     }
 }

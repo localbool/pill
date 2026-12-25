@@ -188,6 +188,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // taken out. Read through `deliverables.signature_status`
     // ([`crate::reads::SIGNATURE_STATUS_READ`]).
     hidden("deliverable_signature_status", "DocuSign signature status pill and popover on Deliverables (NI-W6)"),
+    // A step of `onboarding_flow`, so drawn only where that is said too. The
+    // node says and asks for the same permissions whatever is said here.
+    hidden("onboarding_permissions", "The setup guide's Permissions step, on the Mac Pill runs on"),
 ];
 
 /// The features a hub says, and what it was told that names none.

@@ -10,7 +10,7 @@ import { setProgress } from "../live";
 import type { Setup } from "../live";
 import { HarnessRow, RouterSection, SUGGESTED, useHarnessList } from "../HarnessesStep";
 import type { RowItem } from "../HarnessesStep";
-import { I, openOnboarding } from "../parts";
+import { I } from "../parts";
 import { Pane } from "./parts";
 
 const rank = (id: string): number => {
@@ -21,7 +21,7 @@ const rank = (id: string): number => {
 /** How long a machine may take to say what it has before the two to start with are offered anyway. */
 const LOOK_MS = 1500;
 
-export function Connect(props: { s: Setup }): JSX.Element {
+export function Connect(props: { s: Setup; /** On to the step after this one. */ onNext: () => void }): JSX.Element {
   const s = props.s;
   const { items, open, toggle, added } = useHarnessList(s);
   const [more, setMore] = createSignal(false, { ownedWrite: true });
@@ -71,7 +71,7 @@ export function Connect(props: { s: Setup }): JSX.Element {
       lede="Your Claude, ChatGPT or Google plan, or an API key."
       acts={
         <>
-          <button type="button" class="onb-btn pri" aria-disabled={ok() ? undefined : "true"} aria-describedby={ok() ? undefined : "onb-why"} onClick={() => ok() && openOnboarding("devices")}>
+          <button type="button" class="onb-btn pri" aria-disabled={ok() ? undefined : "true"} aria-describedby={ok() ? undefined : "onb-why"} onClick={() => ok() && props.onNext()}>
             Continue
           </button>
           <Show when={!ok()}>
@@ -80,7 +80,7 @@ export function Connect(props: { s: Setup }): JSX.Element {
               class="onb-btn q"
               onClick={() => {
                 setProgress((p) => ({ ...p, skipped: { ...p.skipped, harnesses: true } }));
-                openOnboarding("devices");
+                props.onNext();
               }}
             >
               Skip for now

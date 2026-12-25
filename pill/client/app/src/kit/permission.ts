@@ -45,6 +45,11 @@ export interface Machine {
   name: string;
   os: string;
   here?: boolean;
+  /** Its macOS, by number (`27.3`), and the app its permissions are listed under, as it reports them. */
+  macos?: string;
+  app?: string;
+  /** Its Accessibility is allowed for some apps alone. */
+  some?: boolean;
 }
 
 const isMac = (os: string) => /^mac/i.test(os.trim()) || os.trim().toLowerCase() === "darwin";
@@ -186,5 +191,51 @@ export function leadLine(m: Machine, subject?: string | null): string {
   return m.here ? `In System Settings, turn on ${name}.` : `In System Settings on ${m.name}, turn on ${name}.`;
 }
 
+// ── What is pressed in System Settings, by macOS version ──
+
+/** The permissions the setup guide's Permissions step lists, easiest first, broadest last. */
+export type MacPermission = "notifications" | "screen_recording" | "accessibility" | "full_disk_access";
+
+/** Each by what it lets Pill do: macOS has renamed Accessibility twice in a year, and what it does has not changed. */
+export const MAC_PERMISSIONS: Readonly<Record<MacPermission, { name: string; line: string; icon: string }>> = {
+  notifications: { name: "Send notifications", line: "To tell you when an agent is waiting on you", icon: "i-bubble" },
+  screen_recording: { name: "See the screen", line: "To read what your apps show", icon: "i-eye" },
+  accessibility: { name: "Click and type", line: "To use your apps for you", icon: "i-pick" },
+  full_disk_access: { name: "Open protected files", line: "To reach Documents, Messages and Mail", icon: "i-folder" },
+};
+
+/**
+ * Whether this macOS (`27.3`) gives Accessibility and Full Disk Access by adding the app with +, with no switch to turn
+ * on (the node's `mac_rules::MacVersion::overrides`). By number, so 27.10 is after 27.3; one not known has the switch.
+ */
+export function addedByHand(macos: string | null | undefined): boolean {
+  const m = /^(\d+)(?:\.(\d+))?(?:\.\d+)*$/.exec((macos ?? "").trim());
+  if (!m) return false;
+  const [major, minor] = [Number(m[1]), Number(m[2] ?? 0)];
+  return major > 27 || (major === 27 && minor >= 3);
+}
+
+/** The steps in System Settings where there is no switch (macOS 27.3 and later), in order; none where there is one. */
+export function overrideSteps(id: string, macos: string | null | undefined, app: string): string[] {
+  if (!addedByHand(macos)) return [];
+  const it = app.trim() || "Pill";
+  if (id === "accessibility") return [`Click +, then ${it}.`, "Click Override System Protections.", "Click OK beside each item, then Allow."];
+  if (id === "full_disk_access") return ["Click Full Disk Access.", `Click +, then choose ${it} in Applications.`, "Click Bypass System Protections.", "Click OK beside each item, then Turn On."];
+  return [];
+}
+
+/** What is left where Accessibility is allowed for some apps alone: the app is in macOS's list by then, so it is not added. */
+export const allAppsLine = (app: string): string => `In System Settings, let ${app.trim() || "Pill"} use all apps.`;
+
+/** What is left to do once a permission was asked for: one sentence, or the steps in order. `as`: macOS was answered no
+ *  (`refused`), or allowed it for some apps alone (`some`). */
+export function macHow(id: MacPermission, macos: string | null | undefined, app: string, as?: "refused" | "some"): string[] {
+  const it = app.trim() || "Pill";
+  if (as === "some") return [allAppsLine(app)];
+  if (id === "notifications") return [as === "refused" ? `In System Settings, under Notifications, turn on ${it}.` : "Answer macOS at the top right of your screen."];
+  const steps = overrideSteps(id, macos, app);
+  return steps.length ? steps : [`In System Settings, turn on ${it}.`];
+}
+
 /** Every word a permission row can say on a machine that is not a Mac must not name macOS: a check for the tests. */
-export const MAC_WORDS = /\b(macOS|System Settings|Privacy & Security|Full Disk Access|Removable Volumes|Files and Folders)\b/;
+export const MAC_WORDS = /\b(macOS|System Settings|Privacy & Security|Full Disk Access|Removable Volumes|Files and Folders|Device Control and Data Access|System & App Protection Override|Override System Protections|Bypass System Protections|Choose Apps)\b/;

@@ -311,3 +311,23 @@ fn a_remote_thread_is_stopped_where_it_drives_and_remote_calls_are_a_setting() {
     assert_eq!(set[0].detail["remote_enabled"], false);
     assert!(!node(&w, &mac).cua.remote_enabled && node(&w, &mac).cua.enabled, "computer use stays on for the machine's own threads");
 }
+
+/// What a Mac says beside its rows (its macOS by number, Accessibility given
+/// for some apps alone) and whether macOS was asked for each reach the row
+/// as the node said them; more than a little of it is not kept.
+#[test]
+fn what_a_mac_says_beside_its_permissions_is_kept() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let report = |extra: serde_json::Value| {
+        let item = CuaPermission { required: true, asked: Some(true), can_request: true, can_open_settings: true, ..CuaPermission::new(permission::ACCESSIBILITY, CuaPermissionState::Denied) };
+        ComputerUseStatus { permissions: CuaPermissions { items: vec![item], source: Some("native".into()), checked_at: Some(1), extra }, ..status(true) }
+    };
+    let said = serde_json::json!({ "macos": "27.3", "accessibility": "some_apps" });
+    w.hub(Command::HubNodeCuaReported(NodeCuaReported { node: mac.clone(), report: report(said.clone()) })).unwrap();
+    let kept = node(&w, &mac).computer_use.unwrap().permissions;
+    assert_eq!(kept.extra, said);
+    assert_eq!(kept.get(permission::ACCESSIBILITY).unwrap().asked, Some(true));
+    w.hub(Command::HubNodeCuaReported(NodeCuaReported { node: mac.clone(), report: report(serde_json::json!({ "macos": "x".repeat(5000) })) })).unwrap();
+    assert_eq!(node(&w, &mac).computer_use.unwrap().permissions.extra, serde_json::Value::Null);
+}

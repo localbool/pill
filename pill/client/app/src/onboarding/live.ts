@@ -4,7 +4,7 @@
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
-import { send, the, useRows } from "../sync";
+import { send, status, the, useHealth, useRow, useRows } from "../sync";
 import { useModel } from "../model";
 import { ASSISTANT_NAME, harnessName, str } from "../ui";
 import { plainWords } from "../shell/refusals";
@@ -14,6 +14,15 @@ import { useAuthOf } from "../settings/Auth";
 import { connectionOf, relayWord, selfDevice, useRelayStatus } from "../settings/Devices";
 import { useSecond } from "../settings/Overlay";
 import { REVIEW, samplePaired } from "../kit/pieces";
+import { answerOf, useFresh } from "../cua/fresh";
+import { macOf } from "../cua/access";
+import { hasFeature } from "../features";
+import { getPlatform } from "../platform";
+import type { PermissionState } from "../platform/types";
+import { inDesktop } from "../shell/link";
+import { flowOn } from "./flow/on";
+import { lastSaid, listed, macRows, onMac } from "./flow/mac";
+import type { MacRow } from "./flow/mac";
 import { PROGRESS, freshProgress, readProgress } from "./state";
 import type { Done, Progress } from "./state";
 import { setCarried } from "./name";
@@ -44,6 +53,11 @@ export function setProgress(change: (p: Progress) => Progress): void {
     }
     return next;
   });
+}
+/** macOS may quit Pill to apply a permission: the guide opens at its step again (`resumeStep`). */
+export const keepResume = (): void => setProgress((p) => ({ ...p, resume: { step: "permissions", at: Date.now() } }));
+export function forgetResume(): void {
+  if (progress().resume) setProgress(({ resume: _, ...p }) => p);
 }
 /** The tour started over: its sample state and the steps passed, forgotten. */
 export const resetProgress = () => setProgress(() => freshProgress());
@@ -94,6 +108,91 @@ export interface Setup {
   cli: Accessor<HubCli | null>;
   /** The name of the computer the hub runs on, once read. */
   machine: Accessor<string>;
+  /** What Pill may do on this Mac. */
+  mac: MacSetup;
+}
+
+/** The Permissions step's side of setup: this Mac's rows, and what a press on one does. */
+export interface MacSetup {
+  /** Whether the step is in the guide (flow/mac.ts `listed`); undefined until that is known. */
+  listed: Accessor<boolean | undefined>;
+  /** The rows as they last stood. */
+  rows: Accessor<MacRow[]>;
+  /** The app macOS lists them under, and its version by number, as the machine says them. */
+  app: Accessor<string>;
+  macos: Accessor<string>;
+  /** Pill on this Mac answers now. */
+  answers: Accessor<boolean>;
+  /** Those pressed on this visit. */
+  pressed: Accessor<ReadonlySet<string>>;
+  /** Asks for one: "" once it was taken, else why not. */
+  press: (id: string) => Promise<string>;
+  /** Kept fresh while `on`, by the screen that shows them. */
+  watch: (on: Accessor<boolean>) => void;
+}
+
+/** This Mac's permissions, live. Its rows are the ones Settings, Places lists; the notifications are this app's own. */
+function useMac(): MacSetup {
+  // The screen's own width says nothing of the computer: a window made narrow is on the same Mac (`useThisComputer`
+  // takes one for a phone).
+  const here = inDesktop(location.origin, globalThis);
+  const mac = onMac(globalThis.navigator);
+  const app = getPlatform().kind === "desktop";
+  const workspaces = useRows("workspace", () => ({ kind: "workspace" }));
+  // Whether what is not in this device's copy is truly not there: before it has caught up, a row missing is only late.
+  const whole = () => !!status()?.caughtUp;
+  const localNode = createMemo(() => (workspaces()[0] ? str(workspaces()[0]!.local_node) : undefined));
+  const row = useRow("node", () => (here && mac ? localNode() || null : null));
+  // As it last stood: a machine starting again says nothing of its permissions until its first look ends.
+  const node = createMemo((was: Row | null | undefined) => lastSaid(was, row()) as Row | null | undefined);
+  const health = useHealth();
+  const [push, setPush] = createSignal<PermissionState | null | undefined>(app ? undefined : null, { ownedWrite: true });
+  const readPush = () => {
+    if (app && here && mac) void getPlatform().push.permission(false).then((p) => void setPush(p));
+  };
+  onSettled(readPush);
+  const offered = () => (status()?.features ? flowOn() && hasFeature("onboarding_permissions") : undefined);
+  const is = createMemo(() => listed({ offered: offered(), here, mac, localNode: localNode() || (whole() ? localNode() : undefined), node: node() ?? (whole() ? node() : undefined), push: push() }));
+  const rows = createMemo(() => macRows(node(), push()));
+  const answers = () => {
+    const places = (health()?.places as Row[] | undefined) ?? null;
+    return status()?.line === "open" && (!places || places.some((x) => x.kind === "node" && str(x.id) === localNode() && x.up === true));
+  };
+  const [pressed, setPressed] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+  let look: (within: number) => void = () => {};
+  const press = async (id: string): Promise<string> => {
+    const row = rows().find((r) => r.id === id);
+    if (!row?.press) return "";
+    setPressed((was) => new Set([...was, id]));
+    if (row.press === "notify") {
+      // Answered only when the person answers macOS: never waited for here.
+      void getPlatform().push.permission(true).then((p) => void setPush(p));
+      return "";
+    }
+    const fallback = row.press === "node.cua_permission_open" ? "Couldn't open System Settings" : "Couldn't ask macOS";
+    try {
+      const a = await answerOf(row.press, { node: localNode() ?? "", permission: id });
+      if (!a.ok) return plainWords(str(a.reason), fallback);
+      // macOS may quit Pill to apply it: this app alone, never a browser on the same Mac.
+      if (app) keepResume();
+      look(1000);
+      return "";
+    } catch {
+      return fallback;
+    }
+  };
+  const says = createMemo(() => macOf(node()));
+  return {
+    listed: is,
+    rows,
+    app: () => says().app || "Pill",
+    macos: () => says().macos,
+    answers,
+    pressed,
+    press,
+    // Each look starts a process on the Mac: none while this app's notifications are all that is left.
+    watch: (on) => void (look = useFresh({ on, node: () => localNode() ?? "", said: () => !!row()?.computer_use && rows().some((r) => r.id !== "notifications" && r.state !== "on"), also: readPush })),
+  };
 }
 
 /** What setup reads, live: every row it shows is the workspace's own. */
@@ -187,6 +286,7 @@ export function useSetup(): Setup {
     return c && (str(c.data) || str(c.bin)) ? { bin: str(c.bin) || null, data: str(c.data) || null } : null;
   };
   const machine = () => str((hub()?.machine as Row | undefined)?.name);
+  const mac = useMac();
   return {
     name,
     picture,
@@ -215,5 +315,6 @@ export function useSetup(): Setup {
     named,
     cli,
     machine,
+    mac,
   };
 }

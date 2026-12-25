@@ -1310,9 +1310,45 @@ pub async fn pill_hotkey_set_recording<R: Runtime>(app: AppHandle<R>, window: We
     Ok(broadcast(&app))
 }
 
+/// Whether a macOS version (`27.3.1`) gives Accessibility the 27.3 way: the
+/// node's rule (`cua/os_permissions/mac_rules.rs` `MacVersion::overrides`).
+/// By number, so 27.10 is after 27.3; one that cannot be read is an older one.
+fn overrides(version: Option<&str>) -> bool {
+    let mut parts = version.unwrap_or_default().trim().split('.').map(|part| part.parse::<u32>().ok());
+    let Some(Some(major)) = parts.next() else { return false };
+    let minor = match parts.next() {
+        Some(Some(minor)) => minor,
+        None => 0,
+        Some(None) => return false,
+    };
+    (major, minor) >= (27, 3)
+}
+
+/// This Mac's version (`kern.osproductversion`); none on another system.
+fn macos_version() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut text = [0u8; 32];
+        let mut len = text.len();
+        // SAFETY: a NUL-ended name, and a buffer with its own length, which the call never writes past.
+        let read = unsafe { libc::sysctlbyname(c"kern.osproductversion".as_ptr(), text.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if read != 0 {
+            return None;
+        }
+        Some(std::ffi::CStr::from_bytes_until_nul(&text).ok()?.to_str().ok()?.to_owned())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// Where the system's own settings for shortcuts and permissions open (macOS only): `keyboard` or `accessibility`.
-pub fn settings_url(pane: Option<&str>) -> Option<&'static str> {
+/// Accessibility's page has another address from macOS 27.3 (`macos`: this Mac's version), as the node's own table
+/// has it (`mac_rules::settings_url`).
+pub fn settings_url(pane: Option<&str>, macos: Option<&str>) -> Option<&'static str> {
     match pane.unwrap_or("accessibility") {
+        "accessibility" if overrides(macos) => Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"),
         "accessibility" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
         "keyboard" => Some("x-apple.systempreferences:com.apple.preference.keyboard?Shortcuts"),
         _ => None,
@@ -1322,7 +1358,7 @@ pub fn settings_url(pane: Option<&str>) -> Option<&'static str> {
 #[tauri::command]
 pub async fn pill_hotkey_open_permissions<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>, pane: Option<String>) -> Result<bool, String> {
     check(&app, &window, false)?;
-    let url = settings_url(pane.as_deref()).ok_or_else(|| "no such pane".to_owned())?;
+    let url = settings_url(pane.as_deref(), macos_version().as_deref()).ok_or_else(|| "no such pane".to_owned())?;
     if cfg!(target_os = "macos") {
         let Ok(mut child) = std::process::Command::new("open").arg(url).spawn() else { return Ok(false) };
         // Waited for off the main thread, so it never stays behind as a zombie.
@@ -1707,8 +1743,15 @@ mod tests {
 
     #[test]
     fn system_settings_panes_are_fixed() {
-        assert!(settings_url(None).unwrap().contains("Privacy_Accessibility"));
-        assert!(settings_url(Some("keyboard")).unwrap().contains("keyboard"));
-        assert_eq!(settings_url(Some("x; rm -rf /")), None);
+        for old in [None, Some("11.7.10"), Some("26.4"), Some("27.2.1"), Some("nonsense"), Some("27.x")] {
+            assert_eq!(settings_url(None, old), Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"), "{old:?}");
+        }
+        for new in ["27.3", "27.3.1", "27.10", "28", "28.0"] {
+            assert_eq!(settings_url(Some("accessibility"), Some(new)), Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"), "{new}");
+        }
+        for macos in [None, Some("27.3")] {
+            assert!(settings_url(Some("keyboard"), macos).unwrap().contains("keyboard"));
+            assert_eq!(settings_url(Some("x; rm -rf /"), macos), None);
+        }
     }
 }

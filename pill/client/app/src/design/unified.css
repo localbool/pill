@@ -3391,13 +3391,13 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
 }
 
 /* ── The permission row (rulings 17 and 18; the Settings chapter, "The permission row") ──────────────────────── */
-/* One grid; each row a subgrid, so every state word and every pill starts on one edge. Under 520px of its own list
+/* One grid; each row a subgrid, so every state word starts on one edge and every pill ends on one. Under 520px of its own list
    width (a container query, never a window one) the row stacks: the phone, a narrow column, a narrow Settings window. */
 .u-perms {
   container: u-perms / inline-size;
   min-width: 0;
 }
-.u-perm-lead {
+.u-perms > .u-perm-lead {
   margin: 0 0 8px;
   color: var(--u-text-2);
   font: var(--u-t-ui);
@@ -3407,7 +3407,7 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
   grid-template-columns: var(--u-ic) minmax(0, 1fr) max-content max-content;
   column-gap: 12px;
   margin: 0;
-  padding: 0 8px 0 12px;
+  padding: 0;
   list-style: none;
 }
 .u-perm-list:not(:has(.u-perm-a)) {
@@ -3428,7 +3428,7 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
   position: absolute;
   top: 0;
   left: calc(var(--u-ic) + 12px);
-  right: -8px;
+  right: 0;
   height: 1px;
   background: var(--u-rule);
 }
@@ -3464,9 +3464,9 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
 }
 .u-perm-a {
   grid-column: 4;
-  justify-self: start;
+  justify-self: end;
 }
-.u-perm-why {
+.u-perm > .u-perm-why {
   grid-column: 2 / -1;
   display: flex;
   align-items: flex-start;
@@ -3489,17 +3489,22 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
 .u-perm-how .u-fold-b {
   padding-inline-start: 0;
 }
-.u-perm-steps {
-  grid-column: 2 / -1;
-  margin: 6px 0 0;
-  padding-inline-start: 18px;
+.u-perm-how .u-perm-steps {
+  display: grid;
+  gap: 4px;
+  margin: 2px 0 0;
+  padding-inline-start: 14px;
   color: var(--u-text-2);
   font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
   list-style: decimal;
+  text-wrap: balance;
 }
 @container u-perms (max-width: 519.98px) {
-  .u-perm-list,
-  .u-perm-list:not(:has(.u-perm-a)) {
+  .u-perms > .u-perm-list {
+    --u-surf: var(--u-panel);
+    --u-step: var(--u-control);
+    --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
     grid-template-columns: var(--u-ic) minmax(0, 1fr) max-content;
     padding-inline: 16px;
     border-radius: var(--u-r-panel);
@@ -3521,6 +3526,7 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
   .u-perm-a {
     grid-column: 2 / -1;
     grid-row: 2;
+    justify-self: start;
     margin-top: 10px;
   }
   .u-perm-why,

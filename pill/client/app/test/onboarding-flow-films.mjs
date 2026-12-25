@@ -134,6 +134,15 @@ async function film(device, theme) {
     await wait(120);
     await roll(1500);
     await hold(500);
+    // What Pill may do on this Mac: a turn for each.
+    await press(PRI, 1500);
+    mark("allowed", 1400);
+    for (const id of ["notifications", "screen_recording"]) {
+      await app.run(`__film.sampleAllow(['${id}'])`);
+      await wait(120);
+      await roll(1200);
+    }
+    await hold(500);
     // A phone: a second one, with the same name.
     await press(PRI, 1500);
     await press(PRI, 100);

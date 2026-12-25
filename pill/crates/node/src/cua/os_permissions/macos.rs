@@ -10,8 +10,11 @@
 
 #![allow(non_upper_case_globals, dead_code)]
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use super::mac_rules::{self, Accessibility, MacVersion};
 
 type Boolean = u8;
 type CFTypeRef = *const c_void;
@@ -67,6 +70,90 @@ unsafe extern "C" {
     fn AEDeterminePermissionToAutomateTarget(target: *const AEDesc, event_class: u32, event_id: u32, ask_user_if_needed: Boolean) -> OSStatus;
 }
 
+// libSystem, which every program has.
+unsafe extern "C" {
+    fn sysctlbyname(name: *const c_char, old: *mut c_void, old_len: *mut usize, new: *mut c_void, new_len: usize) -> c_int;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+/// `dlfcn.h`'s `RTLD_DEFAULT`: every image this process has loaded.
+const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
+/// This Mac's version, read once (`kern.osproductversion`). None where it
+/// cannot be read: the older rules then.
+pub fn version() -> Option<MacVersion> {
+    static VERSION: OnceLock<Option<MacVersion>> = OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let mut text = [0u8; 32];
+        let mut len = text.len();
+        // SAFETY: a NUL-ended name, and a buffer with its own length, which
+        // the call never writes past.
+        let read = unsafe { sysctlbyname(c"kern.osproductversion".as_ptr(), text.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if read != 0 {
+            return None;
+        }
+        MacVersion::parse(CStr::from_bytes_until_nul(&text).ok()?.to_str().ok()?)
+    })
+}
+
+/// A string constant of the system's by its symbol, looked up as it runs:
+/// Pill runs from macOS 11, and is built with SDKs that do not have the
+/// newest ones. None where this macOS does not either.
+fn string_constant(symbol: &CStr) -> Option<CFStringRef> {
+    // SAFETY: a NUL-ended name. What comes back is the address of the
+    // `CFStringRef` global, not the string: both are checked before use, and
+    // a constant of the system's lives as long as the process.
+    unsafe {
+        let global = dlsym(RTLD_DEFAULT, symbol.as_ptr()).cast::<CFStringRef>();
+        if global.is_null() {
+            return None;
+        }
+        let string = *global;
+        (!string.is_null()).then_some(string)
+    }
+}
+
+/// The two constants the question for every app is asked with (macOS 27.3
+/// and later): the option's name, and its value. None where either is
+/// missing.
+fn all_apps_question() -> Option<(CFStringRef, CFStringRef)> {
+    Some((string_constant(c"kAXTrustedCheckOptionTargetBundleIdentifier")?, string_constant(c"kAXTrustedCheckTargetAllApplications")?))
+}
+
+/// Says in the log, once, that this macOS should have that question and
+/// does not. For the node's own process: the fresh one that looks
+/// (`pill-node cua-permissions`) has no log.
+pub fn warn_without_all_apps_question() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if mac_rules::question_missing(version(), all_apps_question().is_some()) {
+        SAID.call_once(|| {
+            let macos = version().map(|version| version.to_string()).unwrap_or_default();
+            tracing::warn!(macos, "computer use: this macOS does not have the question whether Accessibility holds for every app; one allowed for some apps alone reads as granted");
+        });
+    }
+}
+
+/// Whether Accessibility holds for every app (macOS 27.3 and later). None
+/// where macOS has no such question. Never asks the person.
+fn accessibility_for_all_apps() -> Option<bool> {
+    let (target, all_apps) = all_apps_question()?;
+    // SAFETY: a dictionary of two CF string keys, a CF boolean and a CF
+    // string, all the system's own constants, released after the call.
+    unsafe {
+        let keys = [target, kAXTrustedCheckOptionPrompt];
+        let values = [all_apps, kCFBooleanFalse];
+        let options = CFDictionaryCreate(std::ptr::null(), keys.as_ptr(), values.as_ptr(), 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        if options.is_null() {
+            // It could not be asked: not granted, rather than the old
+            // question's yes for a single app.
+            return Some(false);
+        }
+        let trusted = AXIsProcessTrustedWithOptions(options) != 0;
+        CFRelease(options);
+        Some(trusted)
+    }
+}
+
 /// `typeApplicationBundleID`: `'bund'`.
 const TYPE_BUNDLE_ID: DescType = u32::from_be_bytes(*b"bund");
 /// `typeWildCard`: `'****'`, any event of the target.
@@ -79,29 +166,30 @@ const PROC_NOT_FOUND: OSStatus = -600;
 /// to switch apps and read menus.
 pub const AUTOMATION_TARGET: &str = "com.apple.systemevents";
 
-/// Whether this process may use Accessibility (clicking, typing, reading
-/// windows). Never asks.
-pub fn accessibility() -> bool {
+/// How Accessibility (clicking, typing, reading windows) stands for this
+/// process: for every app, for some alone, or not. Never asks.
+pub fn accessibility() -> Accessibility {
     // SAFETY: no arguments; reads this process's grant.
-    unsafe { AXIsProcessTrusted() != 0 }
+    let trusted = unsafe { AXIsProcessTrusted() != 0 };
+    mac_rules::accessibility_of(trusted, accessibility_for_all_apps())
 }
 
 /// Raises macOS's own Accessibility question (its dialog points to System
-/// Settings) when it is not granted. Whether it is granted now.
-pub fn request_accessibility() -> bool {
+/// Settings) when it is not granted. From 27.3 macOS shows nothing: it puts
+/// the app in the list behind the + of its page. How it stands now.
+pub fn request_accessibility() -> Accessibility {
     // SAFETY: a dictionary of one CF key and one CF boolean, both the
     // system's own constants, released after the call.
     unsafe {
         let keys = [kAXTrustedCheckOptionPrompt as CFTypeRef];
         let values = [kCFBooleanTrue];
         let options = CFDictionaryCreate(std::ptr::null(), keys.as_ptr(), values.as_ptr(), 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        if options.is_null() {
-            return AXIsProcessTrusted() != 0;
+        if !options.is_null() {
+            AXIsProcessTrustedWithOptions(options);
+            CFRelease(options);
         }
-        let trusted = AXIsProcessTrustedWithOptions(options) != 0;
-        CFRelease(options);
-        trusted
     }
+    accessibility()
 }
 
 /// Whether this process may see the screen. Never asks. macOS reads a
@@ -229,20 +317,9 @@ fn full_disk_access_of(paths: &[PathBuf]) -> Option<bool> {
     None
 }
 
-/// The pane of System Settings for one permission.
-pub fn settings_url(permission: &str) -> Option<&'static str> {
-    Some(match permission {
-        "accessibility" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-        "screen_recording" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-        "automation" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
-        "full_disk_access" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
-        _ => return None,
-    })
-}
-
 /// Opens one permission's pane of System Settings.
 pub fn open_settings(permission: &str) -> Result<(), String> {
-    let url = settings_url(permission).ok_or_else(|| format!("macOS has no settings pane for `{permission}`"))?;
+    let url = mac_rules::settings_url(permission, version()).ok_or_else(|| format!("macOS has no settings pane for `{permission}`"))?;
     let status = std::process::Command::new("/usr/bin/open")
         .arg(url)
         .stdin(std::process::Stdio::null())
@@ -283,10 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn each_pane_is_its_own() {
-        assert!(settings_url("screen_recording").unwrap().ends_with("Privacy_ScreenCapture"));
-        assert!(settings_url("full_disk_access").unwrap().ends_with("Privacy_AllFiles"));
-        assert_eq!(settings_url("desktop_session"), None);
+    fn automations_answers_are_read_as_they_are() {
         assert_eq!(Automation::of(-1744), Automation::NotAsked);
         assert_eq!(Automation::of(-600), Automation::NotRunning);
         assert_eq!(std::mem::size_of::<AEDesc>(), 12, "AEDataModel.h's packing");
@@ -301,6 +375,15 @@ mod tests {
         for none in [None, Some(Path::new("")), Some(Path::new("relative/home"))] {
             assert_eq!(protected_paths(none), [PathBuf::from("/Library/Application Support/com.apple.TCC/TCC.db")], "{none:?}");
         }
+    }
+
+    #[test]
+    fn this_mac_says_its_version_and_only_a_new_one_has_the_new_question() {
+        let version = version().expect("a Mac says its version");
+        assert!(version.major >= 11, "{version}");
+        assert_eq!(accessibility_for_all_apps().is_some(), version.overrides(), "{version}");
+        assert!(string_constant(c"kPillNoSuchConstant").is_none());
+        assert!(string_constant(c"kAXTrustedCheckOptionPrompt").is_some(), "one every macOS has is found the same way");
     }
 
     /// Reads, never asks: safe on any Mac, prompted or not.

@@ -102,7 +102,7 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
       <i class="ofl-seat" aria-hidden="true" data-on={(turn(), take.vacant) ? "" : undefined} style={seat()} />
       <canvas ref={(el) => (cv = el)} class="ofl-cv" aria-hidden="true" data-u-pic="" data-on={how() === "drawn" ? "" : undefined} />
       <Show when={how() === "flat"}>
-        <div class="ofl-flats" aria-hidden="true">
+        <div class="ofl-flats" aria-hidden="true" data-contrast-skip="">
           <For each={bodies()}>{(b) => <Flat of={b} turn={turn} />}</For>
         </div>
       </Show>

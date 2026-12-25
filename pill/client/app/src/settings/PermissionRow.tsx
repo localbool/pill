@@ -8,7 +8,7 @@
 // optional detail (a path is in the code face), the state word alone, at most one grey pill that answers a press, and
 // after a failed press one line with a 16px fault mark. Needing a permission is never red.
 //
-// Layout: one grid, each row a subgrid, so every state word and every pill start on one edge. Under 520px of the
+// Layout: one grid, each row a subgrid, so every state word starts on one edge and every pill ends on one. Under 520px of the
 // list's own width (a container query, so a narrow desktop column and the phone get the same row) the list is one
 // panel, the word sits at the end of the name's line and the pill goes under the words.
 
@@ -29,6 +29,8 @@ export interface PermissionItem {
   /** One more line: a path (in the code face, `code`), or the system's own hint. */
   detail?: string;
   code?: boolean;
+  /** Its steps are offered here though the list is not Files' full form (macOS 27.3's, which has no switch). */
+  how?: boolean;
   /** Why the last press did not work, in plain words. */
   why?: string;
   /** What the pill does. Left out, the row has no pill even where its words offer one. */
@@ -48,6 +50,10 @@ export function PermissionRow(props: { item: PermissionItem; full?: boolean }): 
         <Show when={props.item.detail}>
           <span class={props.item.code ? "u-perm-d code" : "u-perm-d"}>{props.item.detail}</span>
         </Show>
+        {/* one thing left to do is no list: said as it is, never folded or numbered */}
+        <Show when={props.item.how && s().steps.length === 1}>
+          <span class="u-perm-d">{s().steps[0]}</span>
+        </Show>
       </span>
       <StateWord word={s().word} stands={s().stands} fault={props.full && s().fault} />
       <Show when={props.item.onPress && s().press}>
@@ -57,7 +63,7 @@ export function PermissionRow(props: { item: PermissionItem; full?: boolean }): 
           </span>
         )}
       </Show>
-      <Show when={props.full && s().steps.length > 0}>
+      <Show when={props.full ? s().steps.length > 0 : props.item.how && s().steps.length > 1}>
         <div class="u-perm-how">
           <Fold summary="How to allow it">
             <ol class="u-perm-steps">
