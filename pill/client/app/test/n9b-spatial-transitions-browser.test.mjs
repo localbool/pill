@@ -590,6 +590,40 @@ test("Inbox: a layout shift above the list (a banner put away, no scroll), then 
   }
 });
 
+test("Inbox come back to, nothing in it changed since: the first ask cleared, the rows under it come from where they were seen, never from the taller rows laid out before the list knew its width", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { cmd } = await import("./deliverables-seed.mjs");
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await app.until(`typeof __pill !== 'undefined' && !!__pill.nav`, 30_000);
+    const project = made(cmd(app.hub, "project.create", { name: "Warm inbox" }));
+    const thread = made(cmd(app.hub, "thread.create", { project, title: "Warm thread", harness: "claude-code" }));
+    for (const n of ["one", "two", "three", "four", "five", "six"]) cmd(app.hub, "ask.raise", { title: `Renew certificate ${n}`, blocking: false, context: "The certificate expires this week.", parts: [{ kind: "approve", action: `Renew ${n}`, does: "Once.", where: "prod", undo: "Restore the old one." }] }, thread);
+    const ROWS = `[...document.querySelectorAll('.main.akn [data-reflow] > li[data-ask-id]')]`;
+    const visits = [];
+    for (let visit = 1; visit <= 3; visit++) {
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+      await app.until(`!document.querySelector('.main.akn')`, 10_000);
+      await sleep(400);
+      await app.run(RECORD);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
+      await app.until(`${ROWS}.length === ${7 - visit}`, 20_000);
+      await sleep(900);
+      const { id, h } = await app.run(`(() => { const li = ${ROWS}[1]; return { id: li.dataset.askId, h: Math.round(li.getBoundingClientRect().height) }; })()`);
+      await app.run(RECORD);
+      cmd(app.hub, "ask.withdraw", { ask: id, note: "Renewed by hand." });
+      await app.until(`!document.querySelector('.main.akn li[data-ask-id=${id}]')`, 10_000);
+      await sleep(700);
+      const dys = (await app.run(SEEN)).anims.filter((a) => a.tag === "LI").map((a) => Number(/translate3d\(0, (-?[\d.]+)px/.exec(a.kf)?.[1] ?? NaN)).filter((y) => !Number.isNaN(y));
+      visits.push({ visit, h, dys });
+    }
+    console.log(`warm inbox: ${J(visits)}`);
+    for (const { visit, h, dys } of visits) assert.ok(dys.length >= 1 && dys.every((dy) => dy > 0 && dy <= h + 12), `visit ${visit}: each closes only the gap (${h}px): ${J(dys)}`);
+  } finally {
+    await app.close();
+  }
+});
+
 // ------------------------------------------------------------------------------------------------ follow-up (#46222)
 
 test("follow-up 2: the Side Panel moved without being resized (the window narrowed), then Expanded in place and back: it grows from, and shrinks onto, where it stands now; nothing left", { skip }, async (t) => {

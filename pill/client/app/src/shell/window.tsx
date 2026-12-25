@@ -209,6 +209,7 @@ export function Windowed(props: {
   // The rows above it changed height (drawn, read, measured, rewrapped): the view is scrolled by as much, so the row
   // read stays where it is on screen. Only what moved inside the list counts: what grows above the list, or the
   // reader's own scroll, is left as it is.
+  const peekedAt = () => !!list?.closest(".app[data-swb-peek] > .col");
   const hold = () => {
     const a = anchor;
     if (!a || !list || !scroller) return;
@@ -216,7 +217,9 @@ export function Windowed(props: {
     const lr = list.getBoundingClientRect();
     const now = li ? { index: index().get(a.key) ?? -1, offset: li.getBoundingClientRect().top - lr.top } : null;
     const d = anchorShift(a, now);
-    if (d) scroller.scrollTop += d;
+    // Peeked at under a swipe back, the column is being put back where it was left (`sidebarScroll.ts`), which is not
+    // where the last frame before it was hidden read from: that place alone says where it stands.
+    if (d && !peekedAt()) scroller.scrollTop += d;
     // Made up for once: where the row is now is where it is held from, so the next look never makes up for it again.
     if (now) Object.assign(a, { index: now.index, offset: now.offset, scrollTop: scroller.scrollTop });
   };
@@ -267,8 +270,9 @@ export function Windowed(props: {
       return;
     }
     let stale2 = false;
-    // Another width: names wrap otherwise, so every height is measured again (the rows in view hold still).
-    if (list.clientWidth !== width) {
+    // Another width: names wrap otherwise, so every height is measured again (the rows in view hold still). None at all
+    // (its column between hidden and laid out) is no width to measure at: the heights known stand.
+    if (list.clientWidth > 0 && list.clientWidth !== width) {
       if (width) {
         sizes.clear();
         guess = 0;

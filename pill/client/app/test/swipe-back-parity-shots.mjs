@@ -48,7 +48,7 @@ const MEASURE = `(() => {
     hash: location.hash,
     swb: a?.dataset.swbActive ?? null,
     peek: a?.dataset.swbPeek ?? null,
-    x: a?.style.getPropertyValue('--swb-x') || null,
+    x: a?.querySelector(':scope > [data-swb-pane]')?.style.transform || null,
     mark: m ? { label: m.querySelector('.u-swb-l')?.textContent ?? null, armed: 'armed' in m.dataset, box: r(m) } : null,
     col: col ? { display: getComputedStyle(col).display, top: Math.round(col.scrollTop) } : null,
     back,

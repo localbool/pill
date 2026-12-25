@@ -73,10 +73,11 @@ test("the screens that read their project read the one they are given, never the
   assert.equal(body("runs/Runs.tsx", "Runs").includes("routines.rows().filter((r) => listedRoutine(r, project()))"), true);
   assert.match(runs, /back=\{props\.project != null && phone\(\) \? \(\) => void goBack\(projectHome\(props\.project\)\) : undefined\}/);
   assert.equal(runs.split("href={addr(str(x().r.id), props.project)}").length, 3, "both row links");
-  // An outcome's groups and folds keep their state under the key their Outcome gives (its own id and project).
+  // An outcome's groups and folds keep their state under the key their Outcome gives (its own id and project), and its
+  // list its place under the same one.
   const oc = source("outcome/Outcome.tsx");
   assert.match(oc, /const ScreenKey = createContext<\(\) => string>\(placeKey\);\s*const screenKey = \(\): string => useContext\(ScreenKey\)\(\);/);
-  assert.match(oc, /const key = \(\) => \(isOther\(\) \? `\$\{project\(\) \?\? ""\}:\$\{props\.id\}` : props\.id\);\s*return \(\s*<ScreenKey value=\{key\}>/);
+  assert.match(oc, /const key = \(\) => \(isOther\(\) \? `\$\{project\(\) \?\? ""\}:\$\{props\.id\}` : props\.id\);\s*(?:\/\/[^\n]*\n\s*)*const kept = keepListScroll\(`outcome \$\{untrack\(key\)\}`\);\s*return \(\s*<ScreenKey value=\{key\}>/);
   assert.match(oc, /<Show when=\{project\(\)\}>\{\(p\) => <CheckIns project=\{p\(\)\}/);
   // The Inbox reads its project from its key once, never the place it is moved to.
   assert.match(source("asks/NeedsYou.tsx"), /const where = untrack\(\(\) => \(props\.project === undefined \? place\(\)\.project : props\.project\)\);/);

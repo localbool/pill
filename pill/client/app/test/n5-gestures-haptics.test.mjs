@@ -192,27 +192,101 @@ test("swipe back: the pane in front follows the finger 1:1 over the dimmed scree
   page.doc.fire("touchmove", touchEv("touchmove", 185, 400, 32));
   assert.equal(page.app.dataset.swbActive, "drag", "the app says a swipe is under way");
   assert.ok("swbPane" in page.pane.dataset, "the pane in front is marked");
-  assert.equal(page.app.style.props["--swb-x"], "175px", "1:1 with the finger");
-  assert.equal(page.app.style.props["--swb-t"], String(Math.round((175 / 390) * 1000) / 1000));
+  assert.equal(page.pane.style.props.transform, "translate3d(175px,0,0)", "1:1 with the finger");
   const scrim = page.app.children.find((c) => c.className === "u-swb-scrim");
+  const lift = page.app.children.find((c) => c.className === "u-swb-lift");
+  // The room clears as the pane goes; the lift moves with it, all but whole this far in.
+  assert.equal(scrim.style.props.opacity, String(Math.round((1 - 175 / 390) * 1000) / 1000));
+  assert.equal(lift.style.props.transform, "translate3d(175px,0,0)");
+  assert.equal(lift.style.props.opacity, String(SB.liftAt(175 / 390)));
+  assert.deepEqual([0, 0.5, 1].map(SB.liftAt), [1, 0.875, 0], "whole at home, crisp halfway, none by the time it is gone");
+  assert.deepEqual(page.app.style.props, {}, "nothing written on the app, which would style everything in it again");
   assert.ok(scrim && scrim.attrs["aria-hidden"] === "true", "a scrim dims what is behind");
   assert.equal(said.haptics, 1, "armed: one tap");
   page.doc.fire("touchend", touchEv("touchend", 185, 400, 48));
   assert.equal(said.back, 0, "Back waits for the spring");
   assert.equal(page.app.dataset.swbActive, "settle");
-  assert.equal(page.app.style.props["--swb-x"], "390px", "on to the edge");
-  assert.equal(page.app.style.props["--swb-ease"], SB.COMMIT_EASE);
-  const ms = Number(page.app.style.props["--swb-ms"].replace("ms", ""));
+  assert.equal(page.pane.style.props.transform, "translate3d(390px,0,0)", "on to the edge");
+  assert.equal(lift.style.props.opacity, "0", "its lift gone by then, so none is seen to go as the track comes off");
+  assert.match(lift.style.props.transition, /^transform \d+ms [^)]*\),opacity \d+ms /, "the two together");
+  const [, took, ease] = page.pane.style.props.transition.match(/^transform (\d+)ms (.*)$/);
+  assert.equal(ease, SB.COMMIT_EASE);
+  const ms = Number(took);
   assert.ok(ms >= SB.SPRING_MIN_MS && ms <= SB.SPRING_MAX_MS, `a spring's time: ${ms}`);
   page.pane.fire("transitionend", { target: page.pane, propertyName: "transform" });
   assert.equal(said.back, 1, "the spring's end goes back");
   assert.equal(page.app.dataset.swbActive, undefined, "and takes off all it put on the page");
   assert.equal(page.pane.dataset.swbPane, undefined);
-  assert.equal(page.app.style.props["--swb-x"], undefined);
-  assert.ok(!page.app.children.includes(scrim), "the scrim gone");
+  assert.deepEqual([page.app.style.props, page.pane.style.props], [{}, {}], "no style of its own left");
+  assert.ok(!page.app.children.includes(scrim) && !page.app.children.includes(lift), "the scrim and the lift gone");
   // Its fallback timer, late: nothing more.
   timers.at(-1)[1]();
   assert.equal(said.back, 1, "once");
+});
+
+/** A phone's page made up (390x844, or `box` in a window `wide`): its list, and a dock the peek brings up unless it is there. */
+function phoneDoc({ box = { left: 0, top: 0, width: 390, height: 844 }, wide = 390, docked = false, rtl = false } = {}) {
+  const page = shellDoc({ rtl });
+  const classed = (...names) => Object.assign(fakeEl(), { classList: { contains: (c) => names.includes(c) }, className: names.join(" ") });
+  const on = new Set(["app", "r27", "phn", ...(docked ? ["dock"] : [])]);
+  page.app.classList = { contains: (c) => on.has(c) };
+  page.app.insertBefore = (el, at) => (page.app.children.splice(page.app.children.indexOf(at), 0, el), (el.parentElement = page.app));
+  page.pane.getBoundingClientRect = () => ({ ...box, right: box.left + box.width, bottom: box.top + box.height });
+  page.doc.defaultView.innerWidth = wide;
+  const parts = Object.fromEntries(["sh", "rail", "col"].map((c) => [c, classed(c)]));
+  for (const el of Object.values(parts)) page.app.append(el);
+  const dock = classed("u-dock");
+  if (docked) page.app.append(dock);
+  // As the app does it: the dock drawn, and the frame saying so, in the peek's own turn.
+  const onPeek = (up) => {
+    if (docked) return;
+    if (up) (on.add("dock"), page.app.append(dock));
+  };
+  return { ...page, ...parts, dock, onPeek };
+}
+
+test("swipe back on a phone: the list's own dock comes in with it and is left clean; one both screens have stands still over the sheet", () => {
+  for (const docked of [false, true]) {
+    const page = phoneDoc({ docked });
+    const { said } = installOn(page, { peekSide: () => true, onPeek: page.onPeek });
+    page.doc.fire("touchstart", touchEv("touchstart", 10, 400, 0));
+    page.doc.fire("touchmove", touchEv("touchmove", 30, 400, 16));
+    page.doc.fire("touchmove", touchEv("touchmove", 205, 400, 32));
+    const plate = page.app.children.find((c) => c.className === "u-swb-plate");
+    assert.ok(page.app.children.indexOf(plate) < page.app.children.indexOf(page.pane), "the sheet is under the pane it carries");
+    assert.equal(plate.style.props.transform, "translate3d(195px,0,0)", "and goes with it");
+    assert.equal(page.app.dataset.swbDock, docked ? undefined : "under", "whose the dock is, read before the peek brings it up");
+    const drift = "translate3d(-46.8px,0,0)";
+    assert.deepEqual([page.sh, page.rail, page.col].map((e) => e.style.props.transform), [drift, drift, drift], "24% of the window at first, closing as the pane goes");
+    assert.equal(page.dock.style.props.transform, docked ? undefined : drift, "the list's dock in step with the list");
+    assert.deepEqual(page.app.style.props, {}, "nothing written on the app");
+    page.doc.fire("touchend", touchEv("touchend", 205, 400, 48));
+    assert.equal(page.dock.style.props.transform, docked ? undefined : "translate3d(0px,0,0)", "it springs home with the list");
+    page.pane.fire("transitionend", { target: page.pane, propertyName: "transform" });
+    assert.equal(said.back, 1);
+    // The dock and the list outlive the swipe.
+    assert.deepEqual([page.pane, page.sh, page.rail, page.col, page.dock].map((e) => e.style.props), [{}, {}, {}, {}, {}], "no style of the swipe's left on any of them");
+    assert.deepEqual(page.app.dataset, {}, "nor a word of it on the app");
+    assert.ok(!page.app.children.some((c) => /^u-swb/.test(c.className)), "nor a layer");
+  }
+});
+
+test("swipe back on a phone on its side: past a cutout the sheet still goes the window's whole width, so none of it is left at the edge", () => {
+  for (const rtl of [false, true]) {
+    const page = phoneDoc({ box: { left: 59, top: 0, width: 726, height: 390 }, wide: 844, rtl });
+    installOn(page, { peekSide: () => true, onPeek: page.onPeek });
+    const x = (n) => (rtl ? 844 - n : n);
+    page.doc.fire("touchstart", touchEv("touchstart", x(10), 200, 0));
+    page.doc.fire("touchmove", touchEv("touchmove", x(30), 200, 16));
+    page.doc.fire("touchmove", touchEv("touchmove", x(432), 200, 32));
+    const plate = page.app.children.find((c) => c.className === "u-swb-plate");
+    const lift = page.app.children.find((c) => c.className === "u-swb-lift");
+    const scrim = page.app.children.find((c) => c.className === "u-swb-scrim");
+    assert.equal(plate.style.props.transform, `translate3d(${rtl ? -422 : 422}px,0,0)`, "1:1 with the finger");
+    assert.equal(scrim.style.props.opacity, "0.5", "halfway over the window, not over the pane");
+    page.doc.fire("touchend", touchEv("touchend", x(432), 200, 48));
+    for (const el of [plate, page.pane, lift]) assert.equal(el.style.props.transform, `translate3d(${rtl ? -844 : 844}px,0,0)`);
+  }
 });
 
 test("swipe back: let go short, the pane springs home and nothing goes back; a spring's timer ends it should its transition never", () => {
@@ -223,8 +297,8 @@ test("swipe back: let go short, the pane springs home and nothing goes back; a s
   page.doc.fire("touchmove", touchEv("touchmove", 60, 400, 200));
   page.doc.fire("touchend", touchEv("touchend", 60, 400, 400));
   assert.equal(page.app.dataset.swbActive, "settle");
-  assert.equal(page.app.style.props["--swb-x"], "0px", "home");
-  assert.equal(page.app.style.props["--swb-ease"], SB.CANCEL_EASE);
+  assert.equal(page.pane.style.props.transform, "translate3d(0px,0,0)", "home");
+  assert.ok(page.pane.style.props.transition.endsWith(SB.CANCEL_EASE));
   timers.at(-1)[1]();
   assert.equal(said.back, 0);
   assert.equal(page.app.dataset.swbActive, undefined, "cleaned up by its timer");
@@ -266,8 +340,8 @@ test("swipe back: a Back that lands later (history.go, then hashchange) holds th
   page.pane.fire("transitionend", { target: page.pane, propertyName: "transform" });
   assert.equal(said.back, 1, "Back went out");
   assert.equal(page.app.dataset.swbActive, "hold", "the screen it leaves stays at the edge, never drawn back in place");
-  assert.equal(page.app.style.props["--swb-x"], "390px");
-  assert.equal(page.app.style.props["--swb-t"], "1");
+  assert.equal(page.pane.style.props.transform, "translate3d(390px,0,0)");
+  assert.equal(page.app.children.find((c) => c.className === "u-swb-scrim").style.props.opacity, "0");
   assert.ok("swbPane" in page.pane.dataset);
   // A second swipe while it is held: nothing.
   page.doc.fire("touchstart", touchEv("touchstart", 10, 400, 100));
@@ -372,7 +446,7 @@ test("swipe back: in a right-to-left page it comes in from the right edge, leftw
   page.doc.fire("touchstart", touchEv("touchstart", 380, 400, 100));
   page.doc.fire("touchmove", touchEv("touchmove", 360, 400, 116));
   page.doc.fire("touchmove", touchEv("touchmove", 200, 400, 132));
-  assert.equal(page.app.style.props["--swb-x"], "-180px", "the pane moves left");
+  assert.equal(page.pane.style.props.transform, "translate3d(-180px,0,0)", "the pane moves left");
   assert.ok("swbRtl" in page.app.dataset);
   const mark = page.body.children.find((c) => c.className === "u-swb");
   assert.ok("rtl" in mark.dataset, "its mark on the right");
@@ -438,20 +512,28 @@ test("swipe back: a strip marked data-scroll-x keeps the touch only scrolled awa
 
 test("swipe back's styles: the pane on the GPU, the phone's list peeking with a parallax under a scrim, right to left by the attribute, still under less motion", () => {
   const css = source("shell/swipe-back.css");
-  assert.match(css, /\[data-swb-pane\]\{[^}]*transform:translate3d\(var\(--swb-x,0px\),0,0\)/);
-  // The room and the lift a tap's Back has (transitions.css), clearing as the pane goes: never a text colour.
-  assert.match(css, /\.u-swb-scrim\{[^}]*background:var\(--_tx-room,var\(--u-scrim\)\);[^}]*opacity:calc\(1 - var\(--swb-t,0\)\)/);
-  assert.match(css, /\[data-swb-pane\]\{[^}]*box-shadow:var\(--_tx-lift,var\(--u-shadow-pop\)\)/, "the lift at its edge");
-  assert.match(css, /\.u-swb-plate\{position:fixed;inset:0;[^}]*background:var\(--ground\);box-shadow:var\(--_tx-lift\);[^}]*pointer-events:none\}/, "on a phone it rides on a sheet the size of the window");
+  // How far each part is goes on the part itself, once a frame (swipeBack.ts): no variable every element inherits.
+  assert.doesNotMatch(css + source("shell/swipeBack.ts"), /--_?swb-(x|t|ms|ease|from)\b/);
+  assert.match(css, /\[data-swb-pane\]\{[^}]*will-change:transform/);
+  // The room a tap's Back has (transitions.css), clearing as the pane goes: never a text colour.
+  assert.match(css, /\.u-swb-scrim\{[^}]*background:var\(--_tx-room,var\(--u-scrim\)\);[^}]*will-change:opacity/);
+  // On a phone it rides on a sheet the size of the window. The lift a tap's Back has too, on a strip of its own at the
+  // sheet's leading edge: never a shadow of the whole sheet, blurred each frame, nor one that cannot fade without it.
+  assert.match(css, /\.u-swb-plate\{position:fixed;inset:0;[^}]*background:var\(--ground\);will-change:transform;pointer-events:none\}/);
+  assert.doesNotMatch(css, /(?:\[data-swb-pane\]|\.u-swb-plate)\{[^}]*box-shadow/);
+  assert.match(css, /\.u-swb-lift\{[^}]*left:calc\(var\(--swb-le,0px\) - 48px\);\s*width:48px;[^}]*will-change:transform,opacity;\s*contain:strict;\s*pointer-events:none;/);
+  assert.match(css, /\.u-swb-lift::after\{[^}]*left:100%;[^}]*box-shadow:var\(--_tx-lift,var\(--u-shadow-pop\)\)\}/);
+  assert.match(css, /\[data-swb-rtl\]>\.u-swb-lift::after\{right:100%;left:auto\}/, "the other edge, right to left");
   assert.match(css, /\.bd \.app\.r27\.phn\.phn:not\(\.side\)\[data-swb-active\]\[data-swb-peek=side\]\{padding-right:calc\(12px \+ var\(--u-safe-r,0px\)\);padding-left:calc\(12px \+ var\(--u-safe-l,0px\)\)\}/, "the peek keeps the drawer's gutter, safe areas too");
   // The list is drawn under the pane only when it is where Back goes (#45371), each part with the layout it has: the rule
   // that hides it lets it be, and nothing here guesses at a display (the column is a grid; `block` moved every row 20px).
   assert.match(source("design/app.css"), /\.app\.r27\.phn:not\(\.side,\[data-tx-peek=side\],\[data-swb-peek=side\]\)>:is\(\.sh,\.rail,\.col\)\{display:none\}/);
   assert.doesNotMatch(css, />\.(?:sh|rail|col)[^{]*\{[^}]*display:(?!none)/, "never the list drawn for a Back elsewhere");
   // Over the dock (z-index 4) where only the list has it; under it where both screens do, as a tap's Back.
-  assert.match(css, /\.bd \.app\.r27:not\(\.dock\)\[data-swb-active\]\[data-swb-peek=side\]>:is\(\[data-swb-pane\],\.u-swb-plate\)\{z-index:5\}/);
-  assert.match(css, /\.bd \.app\.r27:not\(\.dock\)\[data-swb-active\]\[data-swb-peek=side\]>\.u-swb-scrim\{z-index:4\}/);
-  assert.match(source("shell/Dock.tsx"), /<Show when=\{dockOn\(\) \|\| \(phone\(\) && swipePeeking\(\)\)\}>/, "the list's dock comes in with it");
+  assert.match(css, /\.bd \.app\.r27\[data-swb-dock=under\]>:is\(\[data-swb-pane\],\.u-swb-plate,\.u-swb-lift\)\{z-index:5\}/);
+  assert.match(css, /\.bd \.app\.r27\[data-swb-dock=under\]>\.u-swb-scrim\{z-index:4\}/);
+  assert.match(css, /\[data-swb-active\]>\.u-dock\{pointer-events:none\}/, "the dock takes no touch until the swipe is over");
+  assert.match(source("shell/Dock.tsx"), /<Show when=\{dockOn\(\)\}>/, "the list's dock comes in with it (dockOn.ts)");
   assert.match(source("shell/dock.css"), /\.u-dock \{\s*position: fixed;\s*z-index: 4;/);
   // The pill saying where: a capsule on the panel tone, filled when armed, the pop shadow, no outline, cut at 180px.
   assert.match(css, /\.u-swb \{[^}]*border-radius: var\(--u-r-pill, 999px\);[^}]*background: var\(--u-panel\);[^}]*box-shadow: var\(--u-shadow-pop\);/);
@@ -460,8 +542,7 @@ test("swipe back's styles: the pane on the GPU, the phone's list peeking with a 
   assert.match(css, /\.u-swb\[data-armed\] \{\s*background: var\(--u-button\);/);
   assert.doesNotMatch(css.match(/\.u-swb[^-][^{]*\{[^}]*\}/g).join(""), /border:|outline:|inset 0 0 0 1px/, "no outline on the mark");
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{\s*\/\*[^*]*\*\/\s*\.u-swb:is\(\[dir=rtl\],\[dir=rtl\] \*\),\.u-swb\[data-rtl\]\{transform:translateX\(calc\(44px - min\(1, var\(--swb-p\) \* 2\) \* 56px\)\)\}/, "right to left, with less motion, the mark never grows");
-  assert.match(css, /\.app\.r27\.phn:not\(\.side\)\[data-swb-active\]>:is\(\.sh,\.rail,\.col\)\{[^}]*translate3d\(calc\(var\(--_swb-from\) \* \(1 - var\(--swb-t,0\)\)\),0,0\)/);
-  assert.match(css, /\[data-swb-active\]\{--_swb-from:-24vw\}/, "by the window's width, as a tap's Back");
+  assert.match(css, /\.app\.r27\.phn:not\(\.side\)\[data-swb-active\]>:is\(\.sh,\.rail,\.col\)\{[^}]*contain:layout style;[^}]*will-change:transform/);
   assert.match(css, /:is\(\[dir=rtl\],\[dir=rtl\] \*\)/);
   assert.doesNotMatch(css, /:dir\(/);
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^@]*\[data-swb-pane\][^}]*transform:none/);
@@ -518,7 +599,7 @@ test("swipe back to the list it came from (#45371): peeked (told as it is drawn,
   page.doc.fire("touchmove", touchEv("touchmove", 185, 400, 32));
   assert.equal(page.app.dataset.swbPeek, "side", "the list drawn under the pane");
   assert.equal(page.app.dataset.swbActive, "drag");
-  assert.equal(page.app.style.props["--swb-x"], "175px", "1:1 with the finger");
+  assert.equal(page.pane.style.props.transform, "translate3d(175px,0,0)", "1:1 with the finger");
   assert.equal(page.body.children.find((c) => c.className === "u-swb"), undefined, "no floating mark over the sliding pane");
   page.doc.fire("touchend", touchEv("touchend", 185, 400, 48));
   page.pane.fire("transitionend", { target: page.pane, propertyName: "transform" });
@@ -589,7 +670,9 @@ test("swipe back wiring (#45371): the shell peeks only for a Back to the phone's
   assert.match(app, /const sideShown = \(\) => !pop && \(!phone\(\) \|\| side\(\) \|\| peeking\(\)\);/, "the rail and column count as shown while peeked, so their scroll is put back");
   assert.match(app, /<BridgeRuntime side=\{side\} onPeek=\{\(on\) => \(setPeeking\(on\), flush\(\)\)\} \/>/);
   const keep = source("shell/sidebarScroll.ts");
-  assert.match(keep, /if \(el\.clientHeight \+ el\.clientWidth === 0\) \{\s*if \(performance\.now\(\) < r\.until\) frame = requestAnimationFrame\(settle\);\s*else stop\(\);\s*return;\s*\}/, "told a moment before it is laid out: put back on its first laid-out frame");
+  assert.match(keep, /new ResizeObserver\(put\)/, "told a moment before it is laid out: put back as it is, before that frame is painted");
+  assert.doesNotMatch(keep, /requestAnimationFrame\(/, "never its layout read each frame under a moving pane");
+  assert.match(keep, /if \(!el \|\| letGo \|\| !showing\?\.visible \|\| peeking\(\)\) return;/, "a list only peeked at is never kept as where it was left");
 });
 
 // ------------------------------------------------------------------------------------------------ a row swiped either way
@@ -1455,12 +1538,24 @@ test("on a phone under a finger: a row swiped right shows Pin and Unread; Unread
     const project = app.world.projects[0];
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     const LIST = ".col section[aria-label=Discussions]";
+    // The first row's thread, not running: a running one's new words weigh it new again by themselves the moment it is
+    // read, so its tray never offers Unread. It alone is waited for (others of the demo's run for as long as it does),
+    // and one queued behind them says nothing meanwhile.
+    const rests = async (id) => {
+      for (const end = Date.now() + 90_000, seen = []; ; await sleep(200)) {
+        const t = rows(app.hub, "thread").find((x) => x.id === id);
+        seen.push(!!t && t.state !== "running");
+        if (seen.slice(-5).filter(Boolean).length === 5) return true;
+        if (Date.now() > end) return false;
+      }
+    };
     const names = await app.until(`(() => { const l = [...document.querySelectorAll(${J(`${LIST} li.trw .row .one`)})].map((e) => e.textContent); return l.length >= 3 && l; })()`, 20_000);
     // The first row told and unread (never one still queued behind its model, with nothing said in it).
     const title = await app.until(`document.querySelector(${J(`${LIST} li.trw[data-reading=new] .row .one`)})?.textContent`, 10_000);
     const rowOf = `[...document.querySelectorAll(${J(`${LIST} li.trw`)})].find((l) => l.querySelector('.row .one')?.textContent === ${J(title)})`;
     const tid = rows(app.hub, "thread").find((t) => t.project === project && t.title === title)?.id;
     assert.ok(tid, "the row's thread");
+    assert.ok(await rests(tid), "the row's thread came to rest");
 
     // At rest the leading tray is never drawn, and a mouse-less screen reader still finds the trailing actions.
     assert.equal(await app.run(`getComputedStyle(${rowOf}.querySelector('.sw-lead')).display`), "none");
@@ -1530,14 +1625,15 @@ test("on a phone under a finger: a row swiped right shows Pin and Unread; Unread
       await sleep(16);
     }
     await sleep(60);
-    const mid = await app.run(`(() => { const a = document.querySelector('.app.r27'); const p = a.querySelector(':scope > [data-swb-pane]'); const c = a.querySelector(':scope > .col'); return { head: a.querySelectorAll(':scope > .sh > .sh-back').length, active: a.dataset.swbActive ?? null, peek: a.dataset.swbPeek ?? null, x: a.style.getPropertyValue('--swb-x'), t: Number(a.style.getPropertyValue('--swb-t')), transform: p && getComputedStyle(p).transform, col: c && getComputedStyle(c).display, top: c && c.scrollTop, mark: !!document.querySelector('.u-swb:not([data-out])'), z: p && getComputedStyle(p).zIndex, scrim: !!a.querySelector(':scope > .u-swb-scrim') }; })()`);
+    const mid = await app.run(`(() => { const a = document.querySelector('.app.r27'); const p = a.querySelector(':scope > [data-swb-pane]'); const c = a.querySelector(':scope > .col'); return { head: a.querySelectorAll(':scope > .sh > .sh-back').length, active: a.dataset.swbActive ?? null, peek: a.dataset.swbPeek ?? null, x: p && new DOMMatrix(getComputedStyle(p).transform).m41, own: a.getAttribute('style'), transform: p && getComputedStyle(p).transform, col: c && getComputedStyle(c).display, top: c && c.scrollTop, mark: !!document.querySelector('.u-swb:not([data-out])'), z: p && getComputedStyle(p).zIndex, scrim: !!a.querySelector(':scope > .u-swb-scrim') }; })()`);
     assert.equal(mid.active, "drag", J(mid));
     assert.equal(mid.peek, "side", `Back goes to the list: it peeks (${J(mid)})`);
     assert.ok(Math.abs(mid.top - scrolled) <= 1, `the list peeks where it was scrolled, not at its top: ${J({ scrolled, mid })}`);
     assert.equal(mid.mark, false, "no floating mark over the sliding pane");
     assert.equal(mid.head, 0, `the peeked list's head has no Back (#53300): ${J(mid)}`);
     assert.equal(mid.z, "5", "over the dock");
-    assert.equal(mid.x, "170px", "1:1 with the finger");
+    assert.equal(mid.x, 170, "1:1 with the finger");
+    assert.ok(!/--swb/.test(mid.own ?? ""), `nothing of the drag's on the app itself: ${J(mid)}`);
     assert.ok(mid.transform && mid.transform !== "none", `on the GPU: ${J(mid)}`);
     assert.equal(mid.col, "grid", "the list it came from peeks under it, laid out as it stands");
     assert.ok(mid.scrim, "dimmed");

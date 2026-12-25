@@ -72,7 +72,7 @@ test("one source for the health and the member: the foot, the dock and More read
   assert.match(foot, /= useHealthSummary\(\);/, "the foot reads the summary");
   // The dock reads it once, only while it is on screen (never on the desktop), and hands it to its sheet.
   const dock = source("shell/Dock.tsx");
-  assert.match(dock, /export function Dock\(\): JSX\.Element \{\s*return \(\s*<Show when=\{dockOn\(\) \|\| \(phone\(\) && swipePeeking\(\)\)\}>\s*<DockBar \/>\s*<\/Show>/, "read inside the shown dock");
+  assert.match(dock, /export function Dock\(\): JSX\.Element \{\s*return \(\s*<Show when=\{dockOn\(\)\}>\s*<DockBar \/>\s*<\/Show>/, "read inside the shown dock");
   assert.equal((dock.match(/useHealthSummary\(\)/g) ?? []).length, 1, "once");
   assert.ok(dock.indexOf("useHealthSummary()") > dock.indexOf("function DockBar()"), "in the shown dock's body");
   assert.match(dock, /<MoreSheet open=\{more\(\)\} onClose=\{\(\) => setMore\(false\)\} summary=\{summary\} signals=\{signals\} \/>/, "handed to More");

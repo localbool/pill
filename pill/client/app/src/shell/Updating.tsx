@@ -11,7 +11,8 @@
 //
 // Where it stands (UNIFIED_SPEC 7.1, slice S10): on the desktop at the top of the window, as shipped; on the phone with
 // the dock up, a row of its own 12px over the dock, where the other update notices stand, so nothing covers a page's
-// last row (`sync.css`, `data-at="dock"`); not while a flow's foot has put the dock away (K20, `dockOn.ts`).
+// last row (`sync.css`, `data-at="dock"`); not while a flow's foot has put the dock away (K20, `dockOn.ts`), nor over a
+// list only peeked at under a swipe back: it never moves under the finger.
 
 import { Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -19,7 +20,7 @@ import { status } from "../sync";
 import { elapsed } from "../fleet/progress";
 import { plainVersion } from "../fleet/words";
 import { stampReload } from "./WhatsNew";
-import { dockOn } from "./dockOn";
+import { dockSettled } from "./dockOn";
 import { freshReload } from "./freshReload";
 import { holdNow } from "./Update";
 import { isConnectOnly } from "../platform";
@@ -94,7 +95,7 @@ export function UpdatingHub(): JSX.Element {
     },
   );
   return (
-    <div class="uphr" role="status" aria-live="polite" data-at={dockOn() ? "dock" : undefined}>
+    <div class="uphr" role="status" aria-live="polite" data-at={dockSettled() ? "dock" : undefined}>
       <Show when={hubUpdating()}>
         <div class="uph" data-updating>
           <div class="uphc">

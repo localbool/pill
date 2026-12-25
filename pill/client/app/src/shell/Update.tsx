@@ -9,7 +9,7 @@ import { phase as dictation } from "../dictation/record";
 import { dismissToast, toast } from "../kit/Toast";
 import { MODAL, stampReload } from "./WhatsNew";
 import { releaseNotes } from "./whatsNewLogic";
-import { dockOn } from "./dockOn";
+import { dockSettled } from "./dockOn";
 import { announce } from "./Announcer";
 import { unsaved } from "./unsaved";
 import { isTypingActive } from "./typing";
@@ -189,8 +189,10 @@ export function UpdateBanner(): JSX.Element {
     return v;
   };
   // On the phone with the dock away, only a reload the app needs speaks; a flow's foot puts it away too (K20,
-  // `kit/PhoneFoot`). The leaf `dockOn.ts`, not `Dock.tsx`: that reaches the sidebar, which reaches this file.
-  const quiet = () => phone() && !dockOn();
+  // `kit/PhoneFoot`). A list only peeked at under a swipe back is not a dock up to stay: the notice waits for the swipe
+  // to land, never put up under the finger and taken away as it lets go. The leaf `dockOn.ts`, not `Dock.tsx`: that
+  // reaches the sidebar, which reaches this file.
+  const quiet = () => phone() && !dockSettled();
   /** The offer to say now: `ready <version>`, `available <version>`, or null. */
   const offer = () => (visible() ? `ready ${ready()}` : found() && !quiet() ? `available ${found()}` : null);
   /** Settings' Updates or a page of it is open (What's new, an earlier release's). */

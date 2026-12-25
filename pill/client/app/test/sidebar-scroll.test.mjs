@@ -19,7 +19,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 // ------------------------------------------------------------- no page
 
-const { ScrollMemory, shouldRestore, reached } = await load("shell/sidebarScroll", { "solid-js": "const createEffect = () => {}, onCleanup = () => {};" });
+const { ScrollMemory, shouldRestore, reached } = await load("shell/sidebarScroll", { "solid-js": "const createEffect = () => {}, onCleanup = () => {};", "./swipePeek": "const peeking = () => false;" });
 
 test("the scroll memory keeps a place per key, and never the 0 a hidden scroller says", () => {
   const m = new ScrollMemory();

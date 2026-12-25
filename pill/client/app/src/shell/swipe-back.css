@@ -83,26 +83,35 @@
 }
 .u-swb[data-label]::before{flex:none}
 
-/* The screen following the finger (shell/swipeBack.ts `trackPane`): the pane in front moves aside 1:1 (`--swb-x`, how
-   far; `--swb-t`, how far of its width, 0 to 1), drawn on the GPU, over the screen behind it, dimmed. Let go, it springs
-   (`data-swb-active=settle`) over `--swb-ms` with `--swb-ease`, on to the edge or home. Tokens only; nothing behind it
-   takes a touch while it moves. */
+/* The screen following the finger (shell/swipeBack.ts `trackPane`): the pane in front moves aside 1:1, drawn on the GPU,
+   over the screen behind it, dimmed. How far each part is, and its spring once let go, are written on the part itself
+   (`transform`, `opacity`, `transition`): never a variable on the app, which would style all of it again each frame.
+   Tokens only; nothing behind it takes a touch while it moves. */
 .bd .app.r27[data-swb-active]>[data-swb-pane]{
   position:relative;
   z-index:3;
   background:var(--ground);
-  box-shadow:var(--_tx-lift,var(--u-shadow-pop));
-  transform:translate3d(var(--swb-x,0px),0,0);
   will-change:transform;
 }
 /* On a phone the pane rides on a plate the size of the window (a tap's `.u-tx-plate`), so the status bar's strip and the
-   foot go with it; the plate has the lift. */
-.bd .app.r27.phn[data-swb-active]>[data-swb-pane]{box-shadow:none}
-.u-swb-plate{position:fixed;inset:0;z-index:3;background:var(--ground);box-shadow:var(--_tx-lift);transform:translate3d(var(--swb-x,0px),0,0);will-change:transform;pointer-events:none}
-.bd .app.r27[data-swb-active=settle]>.u-swb-plate{transition:transform var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1))}
-.bd .app.r27[data-swb-active=settle]>[data-swb-pane]{
-  transition:transform var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1));
+   foot go with it. */
+.u-swb-plate{position:fixed;inset:0;z-index:3;background:var(--ground);will-change:transform;pointer-events:none}
+/* The plate's lift on what it slides off, the one a tap's Back has (`--_tx-lift`, transitions.css): the shadow of a box
+   standing just past this strip, so the strip alone is drawn, once, and only moved and faded from then on. */
+.u-swb-lift{
+  position:fixed;
+  z-index:3;
+  top:var(--swb-lt,0px);
+  left:calc(var(--swb-le,0px) - 48px);
+  width:48px;
+  height:var(--swb-lh,100%);
+  will-change:transform,opacity;
+  contain:strict;
+  pointer-events:none;
 }
+.u-swb-lift::after{content:"";position:absolute;top:-48px;bottom:-48px;left:100%;width:96px;box-shadow:var(--_tx-lift,var(--u-shadow-pop))}
+.bd .app.r27[data-swb-rtl]>.u-swb-lift{left:var(--swb-le,0px)}
+.bd .app.r27[data-swb-rtl]>.u-swb-lift::after{right:100%;left:auto}
 /* The dimmed room behind the pane: the whole screen on a phone (over the list it goes back to); the pane's own place for
    a caller that tracks it beside a sidebar (the shell never does: a tablet or a desktop has the mark alone). */
 .u-swb-scrim{
@@ -113,49 +122,39 @@
   left:var(--swb-l,0px);
   width:var(--swb-w,100%);
   background:var(--_tx-room,var(--u-scrim));
-  opacity:calc(1 - var(--swb-t,0));
+  will-change:opacity;
   pointer-events:none;
-}
-.bd .app.r27[data-swb-active=settle]>.u-swb-scrim{
-  transition:opacity var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1));
 }
 .bd .app.r27.phn>.u-swb-scrim{left:0;width:100%}
 /* The phone's list under the pane (only when Back goes to it: `data-swb-peek=side`) keeps the drawer's own gutter
-   (app.css, and sidebar-ux.css's safe areas in landscape), so it lands where it peeked from. */
+   (app.css, and sidebar-ux.css's safe areas in landscape), so it lands where it peeked from. Its dock is up from the
+   peek's first frame (`dockOn.ts`), and the frame keeps the dock's room, as it does once landed. */
 .bd .app.r27.phn.phn:not(.side)[data-swb-active][data-swb-peek=side]{padding-right:calc(12px + var(--u-safe-r,0px));padding-left:calc(12px + var(--u-safe-l,0px))}
-/* And as it stands with its dock, which is drawn under the pane too: it ends above it (the dock's own room, which the root
-   says is none while the screen left has no dock), and its head leaves Search and New to it. */
-.bd .app.r27.phn.phn:not(.side,.dock)[data-swb-active][data-swb-peek=side]{padding-bottom:calc(64px + max(10px,var(--u-safe-b,0px)))}
-.bd .app.r27.phn[data-swb-peek=side]>.sh>.tn{display:none}
-/* Over the list it goes back to, the pane, its plate and the dimmed room ride above the dock (z-index 4, dock.css): the
-   dock is the list's alone, drawn under them and drifting with it (Dock.tsx). Where the screen left has the dock too
-   (`.dock`), it is both screens' and stands still over them, as under a tap's Back. */
-.bd .app.r27:not(.dock)[data-swb-active][data-swb-peek=side]>:is([data-swb-pane],.u-swb-plate){z-index:5}
-.bd .app.r27:not(.dock)[data-swb-active][data-swb-peek=side]>.u-swb-scrim{z-index:4}
-.bd .app.r27.phn:not(.side,.dock)[data-swb-active][data-swb-peek=side]>.u-dock{pointer-events:none;transform:translate3d(calc(var(--_swb-from) * (1 - var(--swb-t,0))),0,0)}
-.bd .app.r27.phn:not(.side,.dock)[data-swb-active=settle][data-swb-peek=side]>.u-dock{transition:transform var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1))}
-/* How far aside what is under the pane starts from: 24% of the window (`POP_PARALLAX`), from the side the pane leaves. */
-.bd .app.r27.phn[data-swb-active]{--_swb-from:-24vw}
-.bd .app.r27.phn[data-swb-active]:is([dir=rtl],[dir=rtl] *,[data-swb-rtl]){--_swb-from:24vw}
+/* Where the list alone has the dock (`data-swb-dock=under`, a swipe from a thread or an ask), the pane, its plate and the
+   dimmed room ride above it (z-index 4, dock.css), and it drifts in with the list. Where the screen left has it too, it is
+   both screens' and stands still over them, as under a tap's Back. Either way it takes no touch until the swipe is over. */
+.bd .app.r27[data-swb-dock=under]>:is([data-swb-pane],.u-swb-plate,.u-swb-lift){z-index:5}
+.bd .app.r27[data-swb-dock=under]>.u-swb-scrim{z-index:4}
+.bd .app.r27[data-swb-dock=under]>.u-dock{will-change:transform}
+.bd .app.r27[data-swb-active]>.u-dock{pointer-events:none}
 /* On the phone the pane is held in the box it had as the swipe began, out of the grid, so the list drawn under it never
    takes its rows. */
 .bd .app.r27.phn:not(.side)[data-swb-active]>[data-swb-pane]{position:fixed;top:var(--swb-pt,0px);left:var(--swb-pl,0px);width:var(--swb-pw,100%);height:var(--swb-ph,100%)}
 /* On the phone, the list behind the pane is drawn under it while it moves, coming in from a little way left as the pane
    goes (a parallax), as iOS's own back swipe shows the screen before: only when that list is where Back goes
-   (`data-swb-peek=side`, shell/swipeBack.ts `peekSide`), never under a Back to another screen. */
+   (`data-swb-peek=side`, shell/swipeBack.ts `peekSide`), never under a Back to another screen. Each part keeps the layout
+   it has once landed (app.css's rule that hides it leaves it be), so nothing moves as it lands. */
 .bd .app.r27.phn:not(.side)[data-swb-active]>:is(.sh,.rail,.col){
   position:relative;
   z-index:1;
+  contain:layout style;
+  will-change:transform;
   pointer-events:none;
-  transform:translate3d(calc(var(--_swb-from) * (1 - var(--swb-t,0))),0,0);
-}
-.bd .app.r27.phn:not(.side)[data-swb-active=settle]>:is(.sh,.rail,.col){
-  transition:transform var(--swb-ms,240ms) var(--swb-ease,cubic-bezier(0.22,1,0.36,1));
 }
 /* Less motion: nothing moves under the finger (swipeBack.ts never tracks then); should a track be left, it stands still. */
 @media (prefers-reduced-motion:reduce){
   /* The mark in a right-to-left page too: it comes in without growing. */
   .u-swb:is([dir=rtl],[dir=rtl] *),.u-swb[data-rtl]{transform:translateX(calc(44px - min(1, var(--swb-p) * 2) * 56px))}
-  .bd .app.r27[data-swb-active]>[data-swb-pane],.bd .app.r27.phn:not(.side)[data-swb-active]>:is(.sh,.rail,.col),.bd .app.r27.phn:not(.side,.dock)[data-swb-active][data-swb-peek=side]>.u-dock{transform:none;transition:none}
-  .u-swb-scrim,.u-swb-plate{display:none}
+  .bd .app.r27[data-swb-active]>:is([data-swb-pane],.sh,.rail,.col,.u-dock){transform:none!important;transition:none!important}
+  .u-swb-scrim,.u-swb-plate,.u-swb-lift{display:none}
 }

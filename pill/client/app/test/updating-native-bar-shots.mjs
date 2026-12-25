@@ -154,7 +154,7 @@ for (const [device, width, height, finger, safe] of [
         const f = await app.run(FIT);
         measures.push({ device, theme, state: "native-bar", ...f });
         check(`${theme} native bar: data-u-kb-bar="native", the dock away, its room 0`, f.mark === "native" && !f.dock && f.room === "0px", f);
-        // The overlay still says `data-at="dock"` (dockOn reads no keys): the stylesheet's gate alone moves the card.
+        // The overlay still says `data-at="dock"` (dockSettled reads no keys): the stylesheet's gate alone moves the card.
         check(`${theme} native bar: still data-at="dock" (the CSS gate is what moves it)`, f.at === "dock", f);
         check(`${theme} native bar: the card at the top (top < ${TOP_MAX})`, !!f.card && f.card.top >= 0 && f.card.top < TOP_MAX, f);
         check(`${theme} native bar: the card clear of the bar (bottom <= ${height - BAR})`, !!f.card && f.card.bottom <= height - BAR, f);

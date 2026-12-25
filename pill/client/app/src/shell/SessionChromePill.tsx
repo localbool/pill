@@ -21,6 +21,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { drawer, openThread, phone, place } from "../route";
 import { Ic } from "../ui";
 import { sidebarOff } from "./SidebarResize";
+import { swipePeeking } from "./swipePeek";
 import { FAILED_WORD, chromeSessions, chromeSummary, pendingWord, popRows } from "../thread/liveSession";
 import type { SessionRow } from "../thread/liveSession";
 import { stopAll, stopSession, useClock, useLiveSessions, usePending } from "../thread/LiveSessionPreview";
@@ -29,10 +30,13 @@ import "./session-chrome-pill.css";
 /** Where the one pill stands: the sidebar's foot, the phone's drawer, under a phone's thread head, or a screen's header. */
 export type ChromeAt = "side" | "drawer" | "thread" | "head";
 
-/** The one place the pill stands now, or none (a phone's screen other than the drawer and a thread). */
+/**
+ * The one place the pill stands now, or none (a phone's screen other than the drawer and a thread). A swipe back's peek
+ * at the drawer has it there already, as it stands once landed.
+ */
 export function chromeAt(): ChromeAt | null {
   if (phone()) {
-    if (drawer() || place().screen.kind === "none") return "drawer";
+    if (drawer() || swipePeeking() || place().screen.kind === "none") return "drawer";
     return place().screen.kind === "thread" ? "thread" : null;
   }
   return sidebarOff() ? "head" : "side";
@@ -180,11 +184,14 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
  */
 export function SessionChromeSlot(props: { at: "side" | "drawer" | "thread"; thread?: string }): JSX.Element {
   const mine = useSlot(props.at);
+  // The thread a swipe is taking away keeps its own until it is gone: taken out under the finger, all the thread's
+  // words would jump up by its height as the swipe begins.
+  const leaving = () => props.at === "thread" && phone() && swipePeeking();
   const all = useLiveSessions();
   // The paid cloud sessions alone (never a vault); under a phone's thread head, the other threads'.
   const live = createMemo(() => chromeSessions(props.at === "thread" && props.thread ? all().filter((s) => s.thread_id !== props.thread) : all()), { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) });
   return (
-    <Show when={mine() && live().length > 0}>
+    <Show when={(mine() || leaving()) && live().length > 0}>
       <ChromePill at={props.at} live={live} />
     </Show>
   );

@@ -11,17 +11,19 @@
 // (`MainViewController`): this is the one way, so one swipe never goes back twice. Its mark is drawn by `swipe-back.css`.
 //
 // Back on a phone to the list its drawer holds (`peekSide`): the screen follows the finger 1:1 (`trackPane`): the pane
-// in front (`.app.r27 > :is(.main, .th)`) moves aside with it (`--swb-x`, `--swb-t` on the app, a GPU `translate3d`), over
-// the list it goes back to, dimmed (`.sh`, `.rail`, `.col`, drawn under it with a parallax, `data-swb-peek="side"`, at the
-// place it was scrolled to: `onPeek`). A tablet or a desktop never peeks: its sidebar is on screen already, so it has the
-// mark and Back at once (the pane tracks there only for a caller that names no `peekSide`). Back to any other screen (a thread, the Inbox, an ask, a doc, another project) never shows the
-// list under it, which is not where Back goes: the edge's mark alone, a pill saying where (`label`), and Back at once
-// when let go. Let go, it springs on to the edge and goes back, or springs home, in a time read from the
-// finger's speed (`springDuration`). With less motion asked for (`prefers-reduced-motion: reduce`) nothing moves: the
-// mark alone, and Back at once. In a right-to-left page the swipe comes in from the right edge, leftward.
+// in front (`.app.r27 > :is(.main, .th)`) moves aside with it, on a sheet the size of the window, over the list it goes
+// back to, dimmed (`.sh`, `.rail`, `.col`, and the dock where only the list has it, drawn under it with a parallax,
+// `data-swb-peek="side"`, at the place it was scrolled to: `onPeek`). Each part's `transform` or `opacity` is written on
+// the part itself, once a frame: never a variable on the app, which every element in it would be styled again for. A
+// tablet or a desktop never peeks: its sidebar is on screen already, so it has the mark and Back at once (the pane tracks
+// there only for a caller that names no `peekSide`). Back to any other screen (a thread, the Inbox, an ask, a doc, another
+// project) never shows the list under it, which is not where Back goes: the edge's mark alone, a pill saying where
+// (`label`), and Back at once when let go. Let go, it springs on to the edge and goes back, or springs home, in a time
+// read from the finger's speed (`springDuration`). With less motion asked for (`prefers-reduced-motion: reduce`) nothing
+// moves: the mark alone, and Back at once. In a right-to-left page the swipe comes in from the right edge, leftward.
 
 import type { PlatformKind } from "../platform/types";
-import { cancelSpatialTransitions, clearSwipeBackCommit, markSwipeBackCommitted } from "./spatialTransition";
+import { POP_PARALLAX, cancelSpatialTransitions, clearSwipeBackCommit, markSwipeBackCommitted } from "./spatialTransition";
 
 /** How near the left edge a swipe may begin. */
 export const EDGE_PX = 40;
@@ -232,14 +234,31 @@ function isRtl(doc: Document): boolean {
   }
 }
 
-/** A pane following the finger: where it is drawn, how wide, and how to move it, spring it and put it back. */
+/** The list's parts under the pane: its head, the projects' row and the column. */
+const UNDER = ["sh", "rail", "col"];
+
+/**
+ * A pane following the finger: where it is drawn, how wide, and how to move it, spring it and put it back. What moves is
+ * found once, as the swipe begins; each frame writes `transform` and `opacity` on those alone, which the compositor
+ * takes with no style or layout of the page's.
+ */
 interface Track {
   app: HTMLElement;
   pane: HTMLElement;
   scrim: HTMLElement;
   /** The window-sized sheet the pane rides on, on a phone. */
   plate: HTMLElement | null;
+  /** The sheet's lift: a strip of shadow along its leading edge, moving with it and gone by the time it is. */
+  lift: HTMLElement;
+  /** What is under the pane, in step (a peek alone): the list, and the dock where only the list has it. */
+  under: HTMLElement[];
   width: number;
+  /** Right to left: the pane goes left. */
+  rtl: boolean;
+  /** How far the finger last put it, drawn or about to be. */
+  x: number;
+  /** A frame asked for and not drawn yet: gives it up. */
+  drop: (() => void) | null;
   /** Told the list under the pane is drawn (`true`) and put away again (`false`): only for a peek (`peekSide`). */
   onPeek?: (on: boolean) => void;
 }
@@ -264,15 +283,32 @@ function trackPane(doc: Document, rtl: boolean, onPeek?: (on: boolean) => void):
   // On a tablet the dimmed room is the pane's own: the sidebar beside it stays as it is.
   scrim.style.setProperty("--swb-l", `${box.left}px`);
   scrim.style.setProperty("--swb-w", `${box.width}px`);
-  app.append(scrim);
+  // On a phone the pane rides on a sheet the size of the window, so the status bar's strip and the foot go with it.
+  const onPhone = app.classList?.contains?.("phn") === true;
   let plate: HTMLElement | null = null;
-  if (app.classList?.contains?.("phn") && typeof app.insertBefore === "function") {
+  // The sheet's shadow is a strip of its own beside its leading edge: one of the whole sheet is a screenful blurred, and
+  // it could not fade without the sheet.
+  const lift = doc.createElement("div");
+  lift.className = "u-swb-lift";
+  lift.setAttribute("aria-hidden", "true");
+  if (!onPhone) {
+    lift.style.setProperty("--swb-lt", `${box.top}px`);
+    lift.style.setProperty("--swb-lh", `${box.height}px`);
+    lift.style.setProperty("--swb-le", `${rtl ? box.left + box.width : box.left}px`);
+  } else if (rtl) lift.style.setProperty("--swb-le", "100%");
+  app.append(scrim);
+  app.append(lift);
+  if (onPhone && typeof app.insertBefore === "function") {
     plate = doc.createElement("div");
     plate.className = "u-swb-plate";
     plate.setAttribute("aria-hidden", "true");
     app.insertBefore(plate, pane);
   }
   if (onPeek) app.dataset.swbPeek = "side";
+  // Read before the peek is told, which brings the list's dock up: a dock on screen now is both screens' and stands still
+  // over the sheet; else it is the list's alone, and comes in with it, under the sheet.
+  const own = !!onPeek && onPhone && !app.classList.contains("dock");
+  if (own) app.dataset.swbDock = "under";
   app.dataset.swbActive = "drag";
   if (rtl) app.dataset.swbRtl = "";
   // Its box as the swipe began, held while it moves: on a phone the list drawn under it would take rows of the grid the
@@ -291,29 +327,92 @@ function trackPane(doc: Document, rtl: boolean, onPeek?: (on: boolean) => void):
   } catch (err) {
     console.error("A swipe back's peek could not be told:", err);
   }
-  return { app, pane, scrim, plate, width: box.width, ...(onPeek ? { onPeek } : {}) };
+  const parts = own ? [...UNDER, "u-dock"] : UNDER;
+  const under = onPeek ? Array.from(app.children).filter((el): el is HTMLElement => parts.some((c) => el.classList?.contains(c))) : [];
+  // A sheet as wide as the window goes as far as the window is wide: on its side a phone's cutout leaves the pane narrower,
+  // and as far as its own width alone the sheet would stop short of the edge.
+  const width = plate ? doc.defaultView?.innerWidth || box.width : box.width;
+  const t: Track = { app, pane, scrim, plate, lift, under, width, rtl, x: 0, drop: null, ...(onPeek ? { onPeek } : {}) };
+  // Where it starts from, in the same turn: the list is never painted out of step with the pane.
+  drawTrack(t);
+  return t;
 }
 
-/** Puts the pane `x` px aside (toward the edge it leaves by). */
-function moveTrack(t: Track, x: number, rtl: boolean): void {
-  const at = Math.max(0, Math.min(t.width, x));
-  t.app.style.setProperty("--swb-x", `${rtl ? -at : at}px`);
-  t.app.style.setProperty("--swb-t", String(Math.round((at / t.width) * 1000) / 1000));
+/**
+ * How much of the sheet's lift is left with `gone` of its way behind it (0 home, 1 off the window): whole for most of the
+ * way, so its edge stays crisp under the finger, and none at the end, so nothing is seen to go as the track comes off.
+ */
+export const liftAt = (gone: number): number => Math.round((1 - gone ** 3) * 1000) / 1000;
+
+/** Draws the track where it is (`x`): the pane on its sheet 1:1, what is under it in step, the room clearing. */
+function drawTrack(t: Track): void {
+  const gone = t.x / t.width;
+  const way = t.rtl ? -1 : 1;
+  const px = (n: number) => `translate3d(${Math.round(n * 100) / 100 || 0}px,0,0)`;
+  const sheet = px(way * t.x);
+  for (const el of [t.plate, t.pane, t.lift]) el?.style.setProperty("transform", sheet);
+  t.lift.style.setProperty("opacity", String(liftAt(gone)));
+  t.scrim.style.setProperty("opacity", String(Math.round((1 - gone) * 1000) / 1000));
+  // The same distance for every part, whatever its own width, so the list and its dock move as one sheet.
+  const under = px(-way * POP_PARALLAX * (t.width - t.x));
+  for (const el of t.under) el.style.setProperty("transform", under);
 }
+
+/** Puts the pane `x` px aside (toward the edge it leaves by), at once. */
+function moveTrack(t: Track, x: number): void {
+  t.drop?.();
+  t.drop = null;
+  t.x = Math.max(0, Math.min(t.width, x));
+  drawTrack(t);
+}
+
+/** Puts the pane `x` px aside on the next frame: a finger heard more than once a frame is drawn once, where it is. */
+function followTrack(t: Track, x: number, view: Window | null): void {
+  if (typeof view?.requestAnimationFrame !== "function") return moveTrack(t, x);
+  t.x = Math.max(0, Math.min(t.width, x));
+  if (t.drop) return;
+  let off = false;
+  const id = view.requestAnimationFrame(() => {
+    if (off) return;
+    t.drop = null;
+    drawTrack(t);
+  });
+  t.drop = () => {
+    off = true;
+    view.cancelAnimationFrame?.(id);
+  };
+}
+
+/** What is drawn moves over `ms` with `ease` from now on (a spring), or at once (`null`). */
+function easeTrack(t: Track, spring: { ms: number; ease: string } | null): void {
+  const over = (props: string[]) => props.map((k) => `${k} ${spring!.ms}ms ${spring!.ease}`).join(",");
+  const put = (el: HTMLElement | null, ...props: string[]) => {
+    if (spring) el?.style.setProperty("transition", over(props));
+    else el?.style.removeProperty("transition");
+  };
+  for (const el of [t.pane, t.plate, ...t.under]) put(el, "transform");
+  put(t.lift, "transform", "opacity");
+  put(t.scrim, "opacity");
+}
+
+/** Whether the list the pane was over is the screen now: Back has landed on it. */
+const landedSide = (t: Track): boolean => !!t.onPeek && t.app.classList?.contains("side") === true;
 
 /** Takes off all a track put on the page, at once. */
 function dropTrack(t: Track): void {
+  t.drop?.();
+  t.drop = null;
   delete t.app.dataset.swbActive;
   delete t.app.dataset.swbPeek;
+  delete t.app.dataset.swbDock;
   delete t.app.dataset.swbRtl;
   delete t.pane.dataset.swbPane;
   for (const k of ["--swb-pt", "--swb-pl", "--swb-pw", "--swb-ph"]) t.pane.style.removeProperty(k);
-  t.app.style.removeProperty("--swb-x");
-  t.app.style.removeProperty("--swb-t");
-  t.app.style.removeProperty("--swb-ms");
-  t.app.style.removeProperty("--swb-ease");
+  // The dock and the list outlive the swipe: nothing of it is left on them.
+  for (const el of [t.pane, ...t.under]) for (const k of ["transition", "transform"]) el.style.removeProperty(k);
   t.scrim.remove();
   t.plate?.remove();
+  t.lift.remove();
   t.onPeek?.(false);
 }
 
@@ -479,6 +578,8 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       markSwipeBackCommitted();
       const went = opts.back();
       if (!went) clearSwipeBackCommit();
+      // Landed already (a Back that draws its screen in the same turn): nothing to hold, not a frame.
+      if (went && landedSide(t)) return dropTrack(t);
       if (went && loc && loc.hash === was && t.pane.isConnected !== false) return holdTrack(t, was);
       dropTrack(t);
     };
@@ -487,24 +588,27 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     };
     finishSpring = finish;
     t.app.dataset.swbActive = "settle";
-    t.app.style.setProperty("--swb-ms", `${ms}ms`);
-    t.app.style.setProperty("--swb-ease", commit ? COMMIT_EASE : CANCEL_EASE);
+    // Where the finger left it, drawn now should its frame still be to come, and read once, so the spring runs from
+    // there rather than jumping.
+    moveTrack(t, t.x);
     t.pane.addEventListener("transitionend", onEnd);
-    // Read once, so the spring runs from where the finger left it rather than jumping there.
     t.pane.getBoundingClientRect();
-    moveTrack(t, commit ? t.width : 0, rtl);
+    easeTrack(t, { ms, ease: commit ? COMMIT_EASE : CANCEL_EASE });
+    moveTrack(t, commit ? t.width : 0);
     after(ms + 60, finish);
   };
   /**
    * Holds a committed swipe's pane at the edge until the screen Back goes to has taken its place. The router puts that
-   * screen up before it asks the history to step (`route.ts` `stepBy`), so the pane leaves the page by the next frame and
-   * the hold is over, mostly well before the history lands. Where the pane is kept (a page of Settings to another), it is
-   * let go of a frame after the step's `hashchange`, or its `popstate` where the address is still `was` (a step that brings
-   * no `hashchange`); at `HOLD_MS` whatever comes. No swipe begins meanwhile.
+   * screen up before it asks the history to step (`route.ts` `stepBy`), drawn a moment after this turn: the list it was
+   * over is the screen (`.side`), or the pane leaves the page, by the next frame, before it is painted, and the hold is
+   * over, mostly well before the history lands. Where the pane is kept (a page of Settings to another), it is let go of a
+   * frame after the step's `hashchange`, or its `popstate` where the address is still `was` (a step that brings no
+   * `hashchange`); at `HOLD_MS` whatever comes. No swipe begins meanwhile.
    */
   const holdTrack = (t: Track, was: string | undefined) => {
     t.app.dataset.swbActive = "hold";
-    moveTrack(t, t.width, rtl);
+    easeTrack(t, null);
+    moveTrack(t, t.width);
     let done = false;
     const frame = (fn: () => void) => {
       if (typeof view?.requestAnimationFrame === "function") view.requestAnimationFrame(() => fn());
@@ -518,14 +622,14 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       view?.removeEventListener?.("popstate", popped);
       dropTrack(t);
     };
-    const landed = () => frame(end);
+    const landed = () => (landedSide(t) ? end() : frame(end));
     // A new address is the `hashchange`'s to land; the same one never brings one.
     const popped = () => {
-      if (view?.location?.hash === was) landed();
+      if (landedSide(t) || view?.location?.hash === was) landed();
     };
     const watch = () => {
       if (done) return;
-      if (t.pane.isConnected === false) return end();
+      if (t.pane.isConnected === false || landedSide(t)) return end();
       frame(watch);
     };
     held = end;
@@ -616,7 +720,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       armed = now;
       opts.haptic?.();
     }
-    if (track) moveTrack(track, dx, rtl);
+    if (track) followTrack(track, dx, view);
     draw();
   };
   const end = (e: TouchEvent) => {

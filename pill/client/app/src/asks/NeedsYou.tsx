@@ -34,6 +34,7 @@ import { askPageIds } from "./askReviewNotes";
 import { bulkSafe, makeAnchor, neverSwept, shiftRange, sweepEnd, sweepRange } from "./sweepApprove";
 import type { Anchor } from "./sweepApprove";
 import { createReflow } from "../shell/spatialTransition";
+import { keepListScroll } from "../shell/listScroll";
 import { SHOWN, clickStart, forgetRow, groupsOf, isFolded, moved, nearestIn, pressCounts, queueIds, rememberNotices, rememberQueue, rowToFocus, rowsUnmeasured, setFold, showWhole, shownWhole } from "./focusQueue";
 import type { Group } from "./focusQueue";
 import { ProjectTag } from "./Provenance";
@@ -68,6 +69,8 @@ import { pageAttribution, viaWords } from "../views/model";
 const behind = (a: Row) => Number(a.behind ?? 0);
 /** Most the Inbox waits for its first page of notices (a working set's older ones) before it counts what it holds. */
 const FIRST_PAGE_GRACE_MS = 4000;
+/** How long, at most, the wide list's first frame waits for its notices to be read, so its asks are never seen to jump. */
+const PARTS_WAIT_MS = 100;
 
 /** A group shows five rows and "Show N more"; the button never hides a single row, so a group of six shows whole. */
 const LEAST = 2;
@@ -821,6 +824,19 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     const t = setTimeout(() => setEmptySettled(true), EMPTY_SETTLE_MS);
     return () => clearTimeout(t);
   });
+  // The wide list stands its notices above its asks, and they are read a frame after them: drawn without them first, every
+  // ask would jump down as they come. So the list's first frame waits for them, unseen (never `visibility`, which would
+  // refuse the keyboard its row), for `PARTS_WAIT_MS` at most once it is painted: a first frame slow to lay out never uses
+  // the wait up by itself. The phone has them in a tab of their own.
+  const partsIn = createMemo((was?: boolean) => !!was || (noticesIn() && postersHeld()));
+  const [waited, setWaited] = createSignal(false, { ownedWrite: true });
+  onSettled(() => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    // The second frame's turn: the first has been painted by then.
+    let f = requestAnimationFrame(() => (f = requestAnimationFrame(() => (t = setTimeout(() => setWaited(true), PARTS_WAIT_MS)))));
+    return () => (cancelAnimationFrame(f), clearTimeout(t));
+  });
+  const comingIn = () => !partsIn() && !waited();
   const noticesReady = () => noticesCounted({ listed: listedIn(), postersIn: postersIn(), inScope: notices().length, settled: emptySettled() });
   // The plain notice open in its sheet, kept over the list (never inside the Notices group, which goes with the last
   // notice): one dismissed elsewhere (its own screen, another device) closes it for good.
@@ -900,13 +916,14 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   };
   // Back from an ask: the keyboard (focus alone, no cursor drawn) on its row, or, if it has left the list (answered,
   // withdrawn), on the row nearest where it stood, else on the list's heading, never nowhere. Taken once: the row is
-  // forgotten, so a later visit opens on nothing.
-  const backToRow = () => {
+  // forgotten, so a later visit opens on nothing. Opened afresh (the dock, the sidebar, Search, a link) the list is at its
+  // top, whatever ask was read before: the keyboard is on its heading.
+  const backToRow = (afresh = false) => {
     const back = untrack(rowToFocus);
     if (!back) return;
     forgetRow();
     const now = untrack(order);
-    const near = now.includes(back) ? back : nearestIn(back, now);
+    const near = afresh ? null : now.includes(back) ? back : nearestIn(back, now);
     if (near) reveal(near);
     else requestAnimationFrame(() => document.querySelector<HTMLElement>(".main.akn h1")?.focus({ preventScroll: true }));
   };
@@ -963,7 +980,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     },
     { defer: true },
   );
-  onSettled(backToRow);
+  onSettled(() => backToRow(!kept.back()));
   createEffect(
     () => order(),
     (o) => rememberQueue(o),
@@ -1037,11 +1054,14 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // The list in view: the desktop's or the phone's, and a crossing of 600px swaps one for the other, so the watch
   // follows the element itself (an effect on it, never the ref), letting the old one go.
   const [listEl, setListEl] = createSignal<HTMLDivElement | null>(null, { ownedWrite: true });
+  // Back from what was opened here finds the list where it was scrolled; opened afresh, it is at its top.
+  const kept = keepListScroll(`needs ${where ?? ""}`);
   // Out of sight (`away`) its rows stand nowhere: watched afresh once it is back, as a list just drawn.
   createEffect(() => (props.away ? null : listEl()), (list) => {
     if (!list) return;
     let tops = new Map<string, string>();
     let first = true;
+    let changed = false;
     let frame = 0;
     // Rows close the gap a cleared one left, and open one for a row put back with Undo (Wave N9b): played after the
     // guard's own read of where each row truly stands, in the same frame, before it is painted. Its scroller (the
@@ -1078,6 +1098,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     };
     const obs = new MutationObserver((records) => {
       if (!records.some(matters)) return;
+      changed = true;
       // Changed: every row waits until it is measured, then only those that moved go on waiting.
       rowsUnmeasured(true);
       // A scroll before the measure is the browser holding rows in view for the change, never a move of the member's.
@@ -1086,8 +1107,20 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     });
     obs.observe(list, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["aria-label"] });
     measure();
+    // Read once more when the first frame is painted: the list is told its width as that frame is laid out
+    // (`shell/viewport.ts`, `data-pw`), and its rows, taller until then, stand elsewhere. Kept from before, the first ask
+    // cleared would have the rows under it come from places nobody saw them in. A list changed meanwhile was read again
+    // for that, its rows that moved waiting as ever: it is left at that.
+    let after = requestAnimationFrame(() => {
+      after = requestAnimationFrame(() => {
+        if (changed) return;
+        first = true;
+        measure();
+      });
+    });
     return () => {
       obs.disconnect();
+      cancelAnimationFrame(after);
       if (frame) cancelAnimationFrame(frame);
       reflow.dispose();
       rowsUnmeasured(false);
@@ -1116,7 +1149,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           noticesBefore={noticesBefore}
           noticesLoaded={noticesReady()}
           clear={clear()}
-          listRef={(el: HTMLDivElement) => setListEl(el)}
+          listRef={(el: HTMLDivElement) => (setListEl(el), kept(el))}
         />
       }
     >
@@ -1168,7 +1201,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
         <Show when={clear() && !cleared()}>
           <AllClear alone={bare()} />
         </Show>
-        <div class="akn-l" ref={(el: HTMLDivElement) => setListEl(el)}>
+        <div class="akn-l" style={{ opacity: comingIn() ? "0" : undefined }} ref={(el: HTMLDivElement) => (setListEl(el), kept(el))}>
           <Show when={waits() + notices().length + requests().length > 0} fallback={<Show when={!cleared() && !clear()}><p class="nil">Nothing in your Inbox</p></Show>}>
             <div class="ng">
               <Show when={notices().length > 0}>

@@ -44,7 +44,7 @@ const measure = (li) => `(() => {
     o.leadDisplay = l.querySelector(':scope > .sw-lead') ? getComputedStyle(l.querySelector(':scope > .sw-lead')).display : 'none (no tray)';
   }
   const a = document.querySelector('.app.r27');
-  if (a?.dataset.swbActive) { const p = a.querySelector(':scope > [data-swb-pane]'); o.swb = { active: a.dataset.swbActive, x: a.style.getPropertyValue('--swb-x'), t: a.style.getPropertyValue('--swb-t'), pane: p && b(p), peek: [...a.querySelectorAll(':scope > :is(.sh,.rail,.col)')].map((e) => getComputedStyle(e).display) }; }
+  if (a?.dataset.swbActive) { const p = a.querySelector(':scope > [data-swb-pane]'); o.swb = { active: a.dataset.swbActive, x: p && p.style.transform, pane: p && b(p), peek: [...a.querySelectorAll(':scope > :is(.sh,.rail,.col)')].map((e) => getComputedStyle(e).display) }; }
   o.vw = innerWidth; o.mode = document.documentElement.dataset.mode;
   return o;
 })()`;

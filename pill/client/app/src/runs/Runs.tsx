@@ -35,6 +35,7 @@ import type { Choice } from "../thread/Picker";
 import { hubCheckIn } from "../thread/messageable";
 import { dragProps, refuseOurs } from "../attach/drag";
 import { ThreadActions, restore, settleSaid, snoozedUntil, wakeLabel } from "../shell/settle";
+import { keepListScroll } from "../shell/listScroll";
 import { closeSwipedRow, swipeable } from "../shell/swipe";
 import { wakeNow } from "../shell/wake";
 import { runsNow } from "../shell/grouping";
@@ -440,6 +441,8 @@ function RoutineList(props: { project: string | null; rows: Row[]; runs: Row[]; 
     e.preventDefault();
     go({ project: props.project, screen: { kind: "runs", id } });
   };
+  // Back from a routine finds the list where it was scrolled.
+  const kept = keepListScroll(`runs ${untrack(() => props.project) ?? ""}`);
   return (
     <Page
       title="Routines"
@@ -474,7 +477,7 @@ function RoutineList(props: { project: string | null; rows: Row[]; runs: Row[]; 
             <Show
               when={!phone()}
               fallback={
-                <ul class="u-list rl rt-phl" aria-labelledby="b-h">
+                <ul class="u-list rl rt-phl" aria-labelledby="b-h" ref={(el: HTMLUListElement) => kept(el)}>
                   <For each={rows()} keyed={(x) => str(x.r.id)}>
                     {(x) => (
                       <li>
@@ -497,7 +500,7 @@ function RoutineList(props: { project: string | null; rows: Row[]; runs: Row[]; 
                 <span>Watcher</span>
                 <span>Last run</span>
               </div>
-              <ul class="rl rt-list" data-watching={rows().some((x) => x.w.health) ? "" : undefined} aria-labelledby="b-h">
+              <ul class="rl rt-list" data-watching={rows().some((x) => x.w.health) ? "" : undefined} aria-labelledby="b-h" ref={(el: HTMLUListElement) => kept(el)}>
                 <For each={rows()} keyed={(x) => str(x.r.id)}>
                   {(x) => {
                     const w = () => x().w;

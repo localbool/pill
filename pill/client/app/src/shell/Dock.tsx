@@ -27,10 +27,10 @@ import { dockOn } from "./dockOn";
 import { swipePeeking } from "./swipePeek";
 import "./dock.css";
 
-/** What the dock does now: shown or not, and the place it marks. */
+/** What the dock does now: shown or not, and the place it marks: Home from the first frame of a swipe back to the list. */
 const state = () => dockState(place(), phone() && (drawer() || swipePeeking()));
 
-/** Whether the dock is on screen (`dockOn.ts`, the leaf the update notices read too). */
+/** Whether the dock is on screen (`dockOn.ts`, a leaf: what reads it need not reach this file). */
 export { dockOn };
 
 // The page's root says when the phone has no dock, so nothing keeps room for one. The one writer of `data-u-dock`:
@@ -48,12 +48,12 @@ if (typeof document !== "undefined") {
 }
 
 /**
- * On screen where the screen keeps it, and under a swipe back to the list, which has it (`swipePeek.ts`): it comes in with
- * the list, as a tap's Back brings it, rather than popping up as the swipe lands. The frame keeps no room for it until then.
+ * On screen where the screen keeps it, and under a swipe back to the list, which has it (`dockOn.ts`): it comes in with the
+ * list, as a tap's Back brings it, marked as it will be there, rather than popping up or changing as the swipe lands.
  */
 export function Dock(): JSX.Element {
   return (
-    <Show when={dockOn() || (phone() && swipePeeking())}>
+    <Show when={dockOn()}>
       <DockBar />
     </Show>
   );

@@ -1185,6 +1185,14 @@ function lapsed(): void {
 }
 /** The entry a root's step (`toRoot`) taken as dropped was going to: the screen shown is written over it, should it land yet. */
 let late: number | null = null;
+/**
+ * How many times a phone's root was opened by a press, each starting the stack again (`toRoot`). The entry written over
+ * keeps the browser's own name for it, so by that name alone a root opened afresh reads as one gone back to.
+ */
+let rootsOpened = 0;
+export function stackStarted(): number {
+  return rootsOpened;
+}
 /** The stack made of `at` alone, written over its first entry, which the browser stands on. */
 function onlyEntry(at: string): void {
   entries = [at];
@@ -1875,6 +1883,8 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   }
   if (next.project !== place().project) the().view(next.project);
   opts?.taken?.();
+  // Counted before the root is put up: its lists read it as they are made (`shell/listScroll.ts`).
+  if (root && !onto && at !== from) rootsOpened++;
   if (at !== from) {
     navigated(parse(from), next, onto || goingUp ? { back: true } : { replace: !!opts?.replace });
   }

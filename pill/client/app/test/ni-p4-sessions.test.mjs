@@ -364,7 +364,12 @@ test("a device is framed in its own shape, its picture and its stream in the one
 
 test("one chrome pill a viewport: the sidebar's foot, the drawer, a phone's thread head, or the active header", () => {
   const p = source("shell/SessionChromePill.tsx");
-  assert.match(p, /if \(phone\(\)\) \{\s*if \(drawer\(\) \|\| place\(\)\.screen\.kind === "none"\) return "drawer";\s*return place\(\)\.screen\.kind === "thread" \? "thread" : null;\s*\}\s*return sidebarOff\(\) \? "head" : "side";/);
+  assert.match(p, /if \(phone\(\)\) \{\s*if \(drawer\(\) \|\| swipePeeking\(\) \|\| place\(\)\.screen\.kind === "none"\) return "drawer";\s*return place\(\)\.screen\.kind === "thread" \? "thread" : null;\s*\}\s*return sidebarOff\(\) \? "head" : "side";/);
+  // Peeked at under a swipe back, the drawer has it as it will once landed; the thread leaving keeps its own till it is gone.
+  // Never under a push, whose list is held there too (`peeking`): the thread coming in has its own by its address.
+  assert.match(p, /const leaving = \(\) => props\.at === "thread" && phone\(\) && swipePeeking\(\);/);
+  assert.doesNotMatch(p, /[^e]peeking\(\)/);
+  assert.match(p, /<Show when=\{\(mine\(\) \|\| leaving\(\)\) && live\(\)\.length > 0\}>/);
   assert.match(p, /return \(\) => chromeAt\(\) === at && slots\(\)\.find\(\(x\) => x\.at === at\)\?\.token === token;/, "the first slot of the place chosen, alone");
   assert.match(p, /const on = createMemo\(\(\) => chromeAt\(\) === "head" && live\(\)\.length > 0\);/);
   // In a header: before the sync's words, else after its name block (the chats' `.iac-who` and `.ccwho`, a kit page's

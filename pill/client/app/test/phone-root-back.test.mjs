@@ -451,6 +451,32 @@ test("a root opened by a press is no step back (Usage keeps its choices for a re
   assert.ok(R.lastTraversalAt() >= now, "a Back is");
 });
 
+test("a root pressed starts the stack again, and says so (a list's kept place is the old stack's); Back to it, itself pressed, or its address said better do not; nor does a desktop", async () => {
+  const { R } = await opened("#/");
+  const ASK = P(null, { kind: "needs", ask: "ask_1" });
+  const n = () => R.stackStarted();
+  go(R, INBOX);
+  const was = n();
+  go(R, ASK);
+  back(R);
+  assert.deepEqual([location.hash, n()], [R.hashOf(INBOX), was], "Back to it");
+  go(R, INBOX);
+  R.replacePlace(INBOX);
+  flush();
+  assert.equal(n(), was, "the same screen still");
+  go(R, ASK);
+  R.go(INBOX, { replace: true });
+  flush();
+  assert.deepEqual([location.hash, n()], [R.hashOf(INBOX), was], "closed back onto it");
+  go(R, ASK, INBOX);
+  assert.deepEqual([location.hash, n()], [R.hashOf(INBOX), was + 1], "pressed from the ask");
+  go(R, HOME, INBOX);
+  assert.equal(n(), was + 3, "each root pressed");
+  const wide = (await opened("#/", { wide: true })).R;
+  go(wide, INBOX, ASK, INBOX);
+  assert.equal(wide.stackStarted(), 0);
+});
+
 test("closing a flow onto a root leaves nothing of it, nor of what came before", async () => {
   const { R } = await opened("#/");
   const models = R.settingsAt("models");

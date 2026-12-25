@@ -23,6 +23,7 @@ import { closeTo, go, goBack, isOtherOutcome, phone, place, setUpPlace, type Pla
 import { shownPlace, shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import { backLabelFor, liveNames } from "../shell/backLabel";
 import { wideBack, wideDetailBack } from "../shell/wideBack";
+import { keepListScroll } from "../shell/listScroll";
 import { Menu, MenuContent, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { link, paging, status, the, usePage, usePicks, useRow, useRows, useRowsLoaded, useRowsOf, workingSetActive } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
@@ -968,6 +969,8 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
     </button>
   );
   const key = () => (isOther() ? `${project() ?? ""}:${props.id}` : props.id);
+  // Back from a task or a thread opened here finds the list where it was scrolled.
+  const kept = keepListScroll(`outcome ${untrack(key)}`);
   return (
     <ScreenKey value={key}>
       <Switch>
@@ -995,7 +998,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
           </div>
         </Match>
         <Match when={phone()}>
-          <div class="main nar s10e">
+          <div class="main nar s10e" ref={(el: HTMLDivElement) => kept(el)}>
             <header class="pgh wrh">
               {/* Back to the screen it was opened from; with none (opened by its address), up to its parent outcome or its
                   project's page ("Other" included), written over its entry so the two never loop. */}
@@ -1073,7 +1076,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         <Match when={true}>
           {/* The list alone fills the pane from gutter to gutter: a list beside a task has no measure of its own (ruling 25). */}
           <div class="main s10e ocl">
-            <div class="mh omh">
+            <div class="mh omh" ref={(el: HTMLDivElement) => kept(el)}>
               {/* A desktop's or an iPad's Back, while the sidebar's own is not on screen (`wideBack`). */}
               <Show when={wideBack()}>
                 <button type="button" class="ib bk" aria-label={outcomeBack()} title={outcomeBack()} onClick={toUp}>

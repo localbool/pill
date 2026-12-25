@@ -250,16 +250,18 @@ test("S10: the update notices: View opens Updates in a toast of the kit's stack;
   assert.match(upd, /id: UPDATE_TOAST,[\s\S]*?duration: 0,\s*silent: true,/);
   assert.match(upd, /const offer = \(\) => \(visible\(\) \? `ready \$\{ready\(\)\}` : found\(\) && !quiet\(\) \? `available \$\{found\(\)\}` : null\);/);
   assert.doesNotMatch(upd, /class="updr"|class="upd"/, "no banner of its own");
-  // Both notices read the dock's one leaf, `dockOn` (`shell/dockOn.ts`): over the dock only while it shows, and quiet
-  // while a flow's foot has put it away (`footsUp() === 0`), never `Dock.tsx`, which reaches the sidebar.
-  assert.match(source("shell/dockOn.ts"), /export const dockOn = \(\): boolean => phone\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
+  // Both notices read the dock's one leaf (`shell/dockOn.ts`): over the dock only while it shows, and quiet while a flow's
+  // foot has put it away (`footsUp() === 0`), never `Dock.tsx`, which reaches the sidebar. The one offered waits for a dock
+  // up to stay (`dockSettled`): never put up over a list only peeked at under a finger, and taken away as it lets go.
+  assert.match(source("shell/dockOn.ts"), /export const dockSettled = \(\): boolean => phone\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
+  assert.match(source("shell/dockOn.ts"), /export const dockOn = \(\): boolean => dockSettled\(\) \|\| \(phone\(\) && swipePeeking\(\)\);/);
   const leafImports = [...source("shell/dockOn.ts").matchAll(/^import [^;]*? from "([^"]+)";$/gm)].map((m) => m[1]);
-  assert.deepEqual(leafImports, ["../route", "../kit/PhoneFoot", "./dock"], "a leaf: only these, nothing that reaches the sidebar");
-  assert.match(upd, /import \{ dockOn \} from "\.\/dockOn";/);
-  assert.match(upd, /const quiet = \(\) => phone\(\) && !dockOn\(\);/);
+  assert.deepEqual(leafImports, ["../route", "../kit/PhoneFoot", "./dock", "./swipePeek"], "a leaf: only these, nothing that reaches the sidebar");
+  assert.match(upd, /import \{ dockSettled \} from "\.\/dockOn";/);
+  assert.match(upd, /const quiet = \(\) => phone\(\) && !dockSettled\(\);/);
   const updating = source("shell/Updating.tsx");
-  assert.match(updating, /import \{ dockOn \} from "\.\/dockOn";/);
-  assert.match(updating, /data-at=\{dockOn\(\) \? "dock" : undefined\}/);
+  assert.match(updating, /import \{ dockSettled \} from "\.\/dockOn";/);
+  assert.match(updating, /data-at=\{dockSettled\(\) \? "dock" : undefined\}/);
   assert.doesNotMatch(upd + updating, /footsUp\(\)/, "the guard is written once, in the leaf");
   const css = source("shell/sync.css");
   assert.doesNotMatch(css, /\.updr|\.upd[^a-z-]/, "the banner's dock rules are gone with it");
