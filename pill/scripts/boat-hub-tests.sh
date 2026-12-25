@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs pill-hub's whole test suite (the unit tests of its library and of its
-# pill-hub bin, and every integration test file) in one command on one Linux build sandbox, with the
+# pill-hub bin, and every integration test binary) in one command on one Linux build sandbox, with the
 # disk it takes bounded: in a job_start sandbox of size large (8 CPUs, 16 GB,
 # 147 GB disk), `sandbox: { size: "large" }`.
 #
@@ -11,21 +11,22 @@
 # and with no debug info, and the integration tests timed out under the load
 # (some 130 false failures, hours to run). Said at the start below 12 GiB.
 #
-# Every file in crates/hub/tests/ is a test binary of its own, each linking
-# the whole hub: built at once (`cargo nextest run -p pill-hub`) they filled
-# the 79 GB disk as they linked (os error 28). Here they are built and run a
-# batch at a time, and each batch's test binaries are deleted once it has run
+# Every group in crates/hub/tests/ (a folder with a main.rs) and every file
+# beside them is a test binary of its own, each linking the whole hub: when
+# every test file was one, built at once (`cargo nextest run -p pill-hub`) they
+# filled the 79 GB disk as they linked (os error 28). Here they are built and
+# run a batch at a time, and each batch's test binaries are deleted once it has run
 # (pass or fail), so the disk holds the compiled dependencies and one batch.
 # What every batch shares (pill-hub's library, the pill-hub bin, the
 # dependencies' rlibs) is built once and kept.
 #
 #   --lib            the unit tests only: the library's and the pill-hub
 #                    bin's (src/main.rs, src/board_cli.rs), as one batch
-#   --tests          the integration test files only (both by default)
-#   --batch N        integration test files per batch (default 16, or
+#   --tests          the integration test binaries only (both by default)
+#   --batch N        integration test binaries per batch (default 16, or
 #                    PILL_HUB_TEST_BATCH)
-#   --shard I/N      only the I-th of N shards (1-based): the files are dealt
-#                    out in turn, and the unit tests go to shard 1
+#   --shard I/N      only the I-th of N shards (1-based): the binaries are
+#                    dealt out in turn, and the unit tests go to shard 1
 #   --keep           keep each batch's test binaries
 #   --list           print the batches and exit, building nothing
 #   -- ARGS          passed to every `cargo nextest run` (a filter: `-E ...`)
@@ -83,17 +84,25 @@ for n in "$batch" "$shard_i" "$shard_n"; do
 done
 if [ "$shard_i" -gt "$shard_n" ]; then echo "boat-hub-tests: shard $shard_i/$shard_n is past the last" >&2; exit 2; fi
 
-# The integration test files, as cargo names them (crates/hub/Cargo.toml
-# declares no [[test]] and keeps autotests on), in a stable order, dealt out
-# to this shard.
+# The integration test binaries, as cargo names them (crates/hub/Cargo.toml
+# declares no [[test]] and keeps autotests on): a file by its name, a group
+# (tests/<group>/main.rs) by its folder's; `common` is the module they share,
+# never one. In a stable order, dealt out to this shard.
 targets=$(
-  for f in crates/hub/tests/*.rs; do [ -f "$f" ] && basename "$f" .rs; done |
+  for f in crates/hub/tests/*.rs crates/hub/tests/*/main.rs; do
+    [ -f "$f" ] || continue
+    case "$f" in
+      crates/hub/tests/common/main.rs) ;;
+      */main.rs) basename "$(dirname "$f")" ;;
+      *) basename "$f" .rs ;;
+    esac
+  done |
     LC_ALL=C sort | awk -v i="$shard_i" -v n="$shard_n" '(NR - 1) % n == i - 1'
 )
 [ "$do_tests" = 1 ] || targets=
 [ "$do_lib" = 1 ] && [ "$shard_i" = 1 ] || do_lib=0
 
-# Batches: the unit tests (library and bin), then the files `batch` at a
+# Batches: the unit tests (library and bin), then the binaries `batch` at a
 # time, one line each.
 plan=$(
   if [ "$do_lib" = 1 ]; then echo "--lib --bins"; fi
@@ -105,10 +114,10 @@ plan=$(
   fi
 )
 batches=$(printf '%s' "$plan" | grep -c . || true)
-files=$(printf '%s' "$targets" | grep -c . || true)
+binaries=$(printf '%s' "$targets" | grep -c . || true)
 if [ "$list" = 1 ]; then
   printf '%s\n' "$plan" | awk 'NF { print NR ": " $0 }'
-  echo "boat-hub-tests: $batches batches, $files test files, lib $( [ "$do_lib" = 1 ] && echo yes || echo no ), shard $shard_i/$shard_n"
+  echo "boat-hub-tests: $batches batches, $binaries test binaries, lib $( [ "$do_lib" = 1 ] && echo yes || echo no ), shard $shard_i/$shard_n"
   exit 0
 fi
 if [ "$batches" = 0 ]; then echo "boat-hub-tests: nothing to run in shard $shard_i/$shard_n" >&2; exit 0; fi
@@ -173,7 +182,7 @@ mem > "$work/mem"
 sampler=$!
 
 say_disk "before"
-echo "boat-hub-tests: $batches batches, $files test files, lib $( [ "$do_lib" = 1 ] && echo yes || echo no ), shard $shard_i/$shard_n, CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset}, CARGO_PROFILE_TEST_DEBUG=${CARGO_PROFILE_TEST_DEBUG:-unset}"
+echo "boat-hub-tests: $batches batches, $binaries test binaries, lib $( [ "$do_lib" = 1 ] && echo yes || echo no ), shard $shard_i/$shard_n, CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset}, CARGO_PROFILE_TEST_DEBUG=${CARGO_PROFILE_TEST_DEBUG:-unset}"
 start=$(date +%s)
 n=0 failed=
 printf '%s\n' "$plan" > "$work/plan"

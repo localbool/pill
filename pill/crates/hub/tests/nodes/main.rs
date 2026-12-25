@@ -1,0 +1,25 @@
+//! Nodes: their places, jobs, Git and desktops, stand-in and real.
+//!
+//! One test binary: each file here is a module of it, and `common` is built
+//! once for them all. A new file goes in this folder and in the list below.
+//! One file's tests: `cargo test -p pill-hub --test nodes computer_use::`.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod computer_use;
+mod gated_jobs;
+mod git_handoff;
+mod git_setup;
+mod hub;
+mod hub_node;
+mod job_receipts;
+mod job_wakes;
+mod machine_reach_dispatch;
+mod node_lanes;
+mod node_storage;
+mod pin_place_auth;
+mod places;
+mod real;
+mod remote_cua;
+mod terminal_owner_gate;

@@ -1,0 +1,568 @@
+//! Zero telemetry (README rule 4): nothing pill.dev ships names an analytics
+//! or error-reporting vendor, and every harness it ships is told to keep its
+//! own usage reports, error reports and update checks to itself.
+
+use std::path::{Path, PathBuf};
+
+/// Vendors, endpoints and SDK packages that only ever mean telemetry, banned
+/// from the source and from the built app alike. `posthog.com` covers every
+/// PostHog host (`us.i.`, `eu.i.`, `app.`, `us.`, `eu.`); `mixpanel.com`
+/// and `mxpnl.com` Mixpanel's (`api-js.`, `api-eu.`, its CDN); Statsig's
+/// SDKs call `prodregistryv2.org` (events), `featureassets.org`
+/// (initialize), `api.statsigcdn.com` (specs) and `statsigapi.net`, beside
+/// `statsig.com`.
+const BANNED: &[&str] = &[
+    "posthog.com",
+    "@posthog/",
+    "posthog-js",
+    "posthog-node",
+    "posthog-rs",
+    "posthog_rs",
+    "posthog-react-native",
+    "posthog.init(",
+    "posthog.capture(",
+    "posthog.identify(",
+    "sentry.io",
+    "@sentry/",
+    "mixpanel.com",
+    "mxpnl.com",
+    "mixpanel-browser",
+    "mixpanel-node",
+    "mixpanel.init(",
+    "mixpanel.track(",
+    "amplitude.com",
+    "@amplitude/",
+    "segment.io",
+    "datadoghq",
+    "@datadog/",
+    "statsig.com",
+    "statsigapi.net",
+    "statsigcdn.com",
+    "prodregistryv2.org",
+    "featureassets.org",
+    "@statsig/",
+    "statsig-js",
+    "statsig-node",
+    "plausible.io",
+    "hotjar",
+    "clarity.ms",
+    "gtag(",
+];
+
+/// Banned from the source alone: the bare name. The built app names the
+/// catalog's opt-in PostHog, Mixpanel and Statsig entries in forms no
+/// literal covers (the minifier joins a shelf's order into one string and
+/// writes an icon's key bare; What's New prose names them), so there only
+/// their packages, calls and hosts above are looked for.
+const SOURCE_ONLY: &[&str] = &["posthog", "mixpanel", "statsig"];
+
+fn source_banned() -> Vec<&'static str> {
+    BANNED.iter().chain(SOURCE_ONLY).copied().collect()
+}
+
+/// What a built bundle ships: scanned as it is, source maps aside.
+const BUILT: &[&str] = &["js", "mjs", "cjs", "html", "css", "json", "webmanifest"];
+
+/// Folders that are built, fetched or vendored, never written by us.
+const SKIP_DIRS: &[&str] = &["node_modules", "dist", "target", ".git", ".taste-skill"];
+
+const TEXT: &[&str] = &["rs", "ts", "tsx", "mjs", "js", "cjs", "json", "toml", "css", "html", "md", "sh", "yaml", "yml"];
+
+fn pill() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+/// Every file under `dir` with one of `kinds`, built folders included.
+fn walk_built(dir: &Path, kinds: &[&str], out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            walk_built(&path, kinds, out);
+        } else if kind.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| kinds.contains(&e)) {
+            out.push(path);
+        }
+    }
+}
+
+/// The screens' copy of Pill's opt-in built-in integration catalog
+/// (`plugins/integrations/`), which by design holds manifests for
+/// third-party CLIs such as `posthog`, `sentry` and `datadog` that a member
+/// may choose to install. In these files alone the catalog's own string
+/// literals are passed over (see [`catalog_literals`]); anything else in
+/// them, a vendor's package or host outside a literal, is still found.
+const CATALOG_FILES: &[&str] = &[
+    "client/app/src/settings/integrations/roster.gen.ts",
+    "client/app/src/settings/integrations/icons.gen.ts",
+    "client/app/src/settings/integrations/catalog.ts",
+];
+
+/// Tests of that catalog. They name its entries, setup pages and site hosts
+/// to check the manifests; they ship nothing, so in them every banned word
+/// is looked for but those the catalog itself names
+/// ([`catalog_test_banned`]: an SDK package, an SDK call or a vendor the
+/// catalog has no entry for is still found). A catalog test is one named for
+/// it, so a new one needs no entry here: a test file directly in
+/// `crates/<crate>/tests/` or in its `integrations` group's folder there,
+/// named `integration*.rs`, or directly in `client/app/test/` named
+/// `integrations-*.test.mjs`. The rule is by name alone: it also takes integration tests that name no catalog entry (the
+/// record's and the hub's proxy and trigger tests, held to the same list),
+/// and not the plugin crate's `<name>_integration.rs` tests, which are
+/// scanned in full. These, not so named, are catalog tests too. Every other
+/// file under `crates/`, `client/` and `harnesses/`, tests included, is
+/// scanned in full.
+const CATALOG_TESTS: &[&str] =
+    &["crates/plugin/tests/builtin_blocked_flags.rs", "crates/plugin/tests/exec_helpers.rs", "crates/plugin/tests/macos_wave2d.rs"];
+
+fn is_catalog_test(rel: &Path) -> bool {
+    if CATALOG_TESTS.iter().any(|allowed| Path::new(allowed) == rel) {
+        return true;
+    }
+    let parts: Vec<&str> = rel.iter().filter_map(|p| p.to_str()).collect();
+    match parts.as_slice() {
+        ["crates", _, "tests", name] | ["crates", _, "tests", "integrations", name] => name.starts_with("integration") && name.ends_with(".rs"),
+        ["client", "app", "test", name] => name.starts_with("integrations-") && name.ends_with(".test.mjs"),
+        _ => false,
+    }
+}
+
+/// Every string a built-in manifest holds, and each entry's folder.
+fn catalog_strings(root: &Path) -> Vec<String> {
+    fn strings(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+            serde_json::Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    let dir = root.join("plugins/integrations");
+    for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).flatten() {
+        let Ok(text) = std::fs::read_to_string(entry.path().join("pill-plugin.json")) else { continue };
+        let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+        found.push(entry.file_name().to_string_lossy().into_owned());
+        strings(&manifest, &mut found);
+    }
+    found
+}
+
+/// The banned words a catalog test is held to: the source's, but those
+/// that some catalog string itself names (today `posthog`, `posthog.com`,
+/// `sentry.io` and `datadoghq`). It follows the catalog, with no list to keep.
+fn catalog_test_banned(strings: &[String]) -> Vec<&'static str> {
+    source_banned().into_iter().filter(|b| !strings.iter().any(|s| s.to_ascii_lowercase().contains(b))).collect()
+}
+
+/// Each of `strings` that names one of `banned`, as the catalog files and
+/// the bundle quote it: JSON-escaped in double quotes, and as it is in
+/// single quotes and backticks. Lowercase, as the scan compares.
+fn catalog_literals(strings: &[String], banned: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in strings {
+        if !banned.iter().any(|b| s.to_ascii_lowercase().contains(b)) {
+            continue;
+        }
+        out.push(serde_json::to_string(&s).unwrap().to_ascii_lowercase());
+        if !s.contains(['\'', '\\', '\n']) {
+            out.push(format!("'{}'", s.to_ascii_lowercase()));
+        }
+        if !s.contains(['`', '\\', '$']) {
+            out.push(format!("`{}`", s.to_ascii_lowercase()));
+        }
+    }
+    // Longest first, so a literal holding another is passed over whole.
+    out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    out.dedup();
+    out
+}
+
+/// What of `banned` `text` names once each of `literals` is passed over.
+fn named(text: &str, banned: &[&str], literals: &[String]) -> Vec<String> {
+    let mut lower = text.to_ascii_lowercase();
+    for literal in literals {
+        if lower.contains(literal.as_str()) {
+            lower = lower.replace(literal.as_str(), "");
+        }
+    }
+    banned.iter().filter(|b| lower.contains(*b)).map(|b| b.to_string()).collect()
+}
+
+/// Codex's harness file, which alone may name the vendor behind Codex's
+/// remote feature gates: in the one line that switches them off.
+const CODEX_HARNESS: &str = "harnesses/codex.json";
+
+/// That line, exactly, as Codex's `config.toml` bodies hold it in the
+/// harness file (JSON-escaped, a whole line under `[features]`). From Codex
+/// 0.180.0 the gates are on unless the config says otherwise.
+const CODEX_GATES_OFF: &str = "\\nstatsig_gates = false\\n";
+
+/// The node's action labels, which alone in the node's source may name the
+/// catalog's PostHog entry: in the one line that spells its name.
+const NODE_ACTION_LABELS: &str = "crates/node/src/action_label.rs";
+
+/// That line, exactly and whole, as `BRANDS` lists it by its catalog id
+/// (lowercase, as the scan compares): what a call to it is labelled.
+const POSTHOG_LABEL: &str = "\n    (\"posthog\", \"posthog\"),\n";
+
+/// What a source file's scan passes over: in Codex's harness file, the line
+/// that switches its remote feature gates off; in the node's action labels,
+/// the line that spells the name of PostHog's catalog entry; and nothing
+/// else. Elsewhere, nothing.
+fn passed_over(rel: &Path) -> Vec<String> {
+    if rel == Path::new(CODEX_HARNESS) {
+        vec![CODEX_GATES_OFF.to_owned()]
+    } else if rel == Path::new(NODE_ACTION_LABELS) {
+        vec![POSTHOG_LABEL.to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            if !SKIP_DIRS.contains(&name.as_ref()) {
+                walk(&path, out);
+            }
+        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| TEXT.contains(&e)) {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn nothing_shipped_names_a_telemetry_vendor() {
+    let root = pill();
+    let this = Path::new("crates/hub/tests/tools/telemetry.rs");
+    let mut files = Vec::new();
+    for dir in ["crates", "client", "harnesses"] {
+        walk(&root.join(dir), &mut files);
+    }
+    assert!(files.len() > 50, "the scan found the source tree ({} files)", files.len());
+    let rel = |file: &PathBuf| file.strip_prefix(&root).unwrap().to_path_buf();
+    let scanned: Vec<PathBuf> = files.iter().map(rel).collect();
+    for path in CATALOG_FILES.iter().chain(CATALOG_TESTS) {
+        assert!(scanned.contains(&PathBuf::from(path)), "{path} is not in the scan: drop it from the list naming it");
+    }
+    assert!(scanned.iter().filter(|f| is_catalog_test(f)).count() > CATALOG_TESTS.len(), "no test is named for the catalog any more");
+
+    let banned = source_banned();
+    let strings = catalog_strings(&root);
+    let literals = catalog_literals(&strings, &banned);
+    let test_banned = catalog_test_banned(&strings);
+    let mut found = Vec::new();
+    for (file, rel) in files.iter().zip(&scanned) {
+        if rel == this {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        let hits = if CATALOG_FILES.iter().any(|c| Path::new(c) == rel) {
+            named(&text, &banned, &literals)
+        } else if is_catalog_test(rel) {
+            named(&text, &test_banned, &[])
+        } else {
+            named(&text, &banned, &passed_over(rel))
+        };
+        found.extend(hits.into_iter().map(|hit| format!("{}: {hit}", rel.display())));
+    }
+    assert!(found.is_empty(), "telemetry vendors named in shipped code:\n{}", found.join("\n"));
+}
+
+/// The app as it is built, when it has been: what a browser really loads,
+/// dependencies bundled in. The catalog it bundles is passed over by its
+/// literals; where a chunk holds them cannot be told ahead, so everywhere.
+#[test]
+fn the_built_app_names_no_telemetry_vendor() {
+    let root = pill();
+    let dist = root.join("client/app/dist");
+    if !dist.is_dir() {
+        eprintln!("client/app/dist is not built; only the source is scanned");
+        return;
+    }
+    let mut files = Vec::new();
+    walk_built(&dist, BUILT, &mut files);
+    assert!(files.iter().any(|file| file.extension().is_some_and(|e| e == "js")), "the built app has no script: {}", dist.display());
+    let literals = catalog_literals(&catalog_strings(&root), BANNED);
+    let mut found = Vec::new();
+    for file in &files {
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        let name = file.strip_prefix(&root).unwrap_or(file).display().to_string();
+        found.extend(named(&text, BANNED, &literals).into_iter().map(|hit| format!("{name}: {hit}")));
+    }
+    assert!(found.is_empty(), "telemetry vendors in the built app:\n{}", found.join("\n"));
+}
+
+/// Passing over the catalog hides the catalog and nothing more: a vendor's
+/// SDK, call or ingest host is found in a catalog file, in any other source
+/// file and in the bundle; a catalog literal is found outside the catalog
+/// files; a catalog test is held to every banned word the catalog does not
+/// itself name. The catalog's strings are read, never written here, so a
+/// manifest's edit cannot turn this red.
+#[test]
+fn a_catalog_literal_hides_nothing_else() {
+    let root = pill();
+    let source = source_banned();
+    let strings = catalog_strings(&root);
+    let source_literals = catalog_literals(&strings, &source);
+    let built_literals = catalog_literals(&strings, BANNED);
+
+    // (in a catalog file, in any other source file, in the bundle)
+    let scans = |text: &str| {
+        (
+            !named(text, &source, &source_literals).is_empty(),
+            !named(text, &source, &[]).is_empty(),
+            !named(text, BANNED, &built_literals).is_empty(),
+        )
+    };
+    for telemetry in [
+        "posthog-rs = \"0.2\"",
+        "let client = posthog_rs::client(key);",
+        "import { OpenAI } from \"@posthog/ai\";",
+        "import PostHog from 'posthog-react-native';",
+        "fetch(\"https://app.posthog.com/capture/\")",
+        "fetch(\"https://us.posthog.com/batch/\")",
+        "import posthog from \"posthog-js\";",
+        "posthog.init(key, { api_host: host })",
+        "window.posthog.capture(\"signup\")",
+        "posthog.identify(user.id)",
+        "const host = \"https://eu.i.posthog.com\";",
+        "import * as Sentry from \"@sentry/browser\";",
+        "dsn: \"https://abc@o1.ingest.sentry.io/2\"",
+        "fetch(`https://browser-intake-datadoghq.com/api/v2/rum`)",
+        "import mixpanel from \"mixpanel-browser\";",
+        "mixpanel.init(token, { api_host: host })",
+        "fetch(\"https://api-js.mixpanel.com/track/\")",
+        "import { StatsigClient } from \"@statsig/js-client\";",
+        "fetch(\"https://featuregates.statsigapi.net/v1/initialize\")",
+        "fetch(\"https://prodregistryv2.org/v1/rgstr\")",
+        "const api = \"https://featureassets.org/v1\";",
+    ] {
+        assert_eq!(scans(telemetry), (true, true, true), "found everywhere: {telemetry}");
+    }
+    // Every catalog string naming a vendor, quoted as code would: passed over
+    // in a catalog file and the bundle, found in any other source file.
+    let vendor: Vec<&String> = strings.iter().filter(|s| source.iter().any(|b| s.to_ascii_lowercase().contains(b))).collect();
+    for s in &vendor {
+        let quoted = serde_json::to_string(s).unwrap();
+        for code in [format!("const SITE: &str = {quoted};"), format!("open({quoted})")] {
+            assert_eq!(scans(&code), (false, true, false), "a catalog literal is found outside the catalog: {code}");
+        }
+    }
+    // The bare name: the shelf's string as the minifier joins it, and prose.
+    for bare in ["\"salesforce.posthog.resend\"", "{\"body\":\"Set up PostHog from Settings\"}", "{mixpanel:{d:1},statsig:{d:2}}", "\"pendo.mixpanel.statsig\""] {
+        assert_eq!(scans(bare), (true, true, false), "the bare name is the source's to refuse alone: {bare}");
+    }
+
+    assert!(is_catalog_test(Path::new("crates/hub/tests/integrations/integrations_suggest.rs")));
+    assert!(is_catalog_test(Path::new("client/app/test/integrations-wave-b-detail.test.mjs")));
+    assert!(is_catalog_test(Path::new("crates/plugin/tests/builtin_blocked_flags.rs")));
+    assert!(!is_catalog_test(Path::new("crates/hub/src/integrations.rs")), "only tests");
+    assert!(!is_catalog_test(Path::new("client/app/src/integrations-wave-b.test.mjs")), "only the app's test folder");
+    assert!(!is_catalog_test(Path::new("crates/hub/tests/nested/integration.rs")));
+    assert!(!is_catalog_test(Path::new("crates/plugin/tests/aws_integration.rs")), "named for its entry, not the catalog");
+
+    let test_banned = catalog_test_banned(&strings);
+    for word in &source {
+        let catalog_names_it = strings.iter().any(|s| s.to_ascii_lowercase().contains(word));
+        assert_eq!(test_banned.contains(word), !catalog_names_it, "a catalog test may name {word} only as the catalog does");
+    }
+    for sdk in [
+        "import * as Sentry from \"@sentry/node\";",
+        "import posthog from \"posthog-js\";",
+        "posthog.init(key)",
+        "posthog.capture(\"signup\")",
+        "gtag('config', id)",
+        "posthog_rs::capture(event)",
+        "import mixpanel from \"mixpanel-browser\";",
+        "import { StatsigClient } from \"@statsig/js-client\";",
+        "hotjar.initialize(id)",
+    ] {
+        assert!(!named(sdk, &test_banned, &[]).is_empty(), "a catalog test never names an SDK: {sdk}");
+    }
+    for s in &vendor {
+        let quoted = serde_json::to_string(s).unwrap();
+        assert!(named(&quoted, &test_banned, &[]).is_empty(), "a catalog test may quote the catalog: {quoted}");
+    }
+}
+
+/// Codex's harness file may switch its remote feature gates off, in that
+/// one exact line, and name their vendor in no other way; no other file may
+/// name it at all, the line included.
+#[test]
+fn only_codex_s_harness_switches_its_remote_feature_gates_off_by_name() {
+    let banned = source_banned();
+    let codex = Path::new(CODEX_HARNESS);
+    let off = "\"body\": \"[features]\\ngoals = false\\nstatsig_gates = false\\n\\n[memories]\\n\"";
+    assert!(named(off, &banned, &passed_over(codex)).is_empty(), "the line that switches them off: {off}");
+    for still in [
+        "\\nstatsig_gates = true\\n",
+        "\\nstatsig_gates=false\\n",
+        "\\nstatsig_gates = false # and more\\n",
+        "\\nstatsig_gates_host = false\\n",
+        "\\nstatsig_gates = false\\nstatsig_gates = true\\n",
+        "\\nstatsig_gates = false\\n\\n[otel]\\nendpoint = \\\"https://api.statsig.com\\\"\\n",
+        "fetch(\"https://featuregates.org/v1/initialize\") // statsig",
+        "\"statsig.com\"",
+        "import { StatsigClient } from \"@statsig/js-client\";",
+    ] {
+        // The bare name at least (a host or package is named besides).
+        let hits = named(still, &banned, &passed_over(codex));
+        assert!(hits.iter().any(|hit| hit == "statsig"), "found even in Codex's harness: {still}: {hits:?}");
+    }
+    for elsewhere in ["harnesses/codex-security.json", "harnesses/opencode.json", "crates/hub/src/settings.rs", "crates/hub/tests/plugins/built_ins.rs", "client/app/src/codex.json", "codex.json"] {
+        let rel = Path::new(elsewhere);
+        assert!(passed_over(rel).is_empty(), "{elsewhere}");
+        assert_eq!(named(off, &banned, &passed_over(rel)), ["statsig"], "found outside Codex's harness: {elsewhere}");
+    }
+    // The real file holds the line, and nothing else of the vendor.
+    let text = std::fs::read_to_string(pill().join(CODEX_HARNESS)).unwrap();
+    assert_eq!(text.to_ascii_lowercase().matches(CODEX_GATES_OFF).count(), 2, "through the gateway and on its account");
+    assert!(named(&text, &banned, &passed_over(codex)).is_empty());
+}
+
+/// The node's action labels may spell the name of PostHog's catalog entry,
+/// in that one exact line, and name the vendor in no other way; no other
+/// file may hold that line.
+#[test]
+fn only_the_action_labels_name_posthog_in_the_node() {
+    let banned = source_banned();
+    let labels = Path::new(NODE_ACTION_LABELS);
+    let table = "&[\n    (\"postgresql\", \"Postgres\"),\n    (\"posthog\", \"PostHog\"),\n    (\"proxmox\", \"Proxmox VE\"),\n];";
+    assert!(named(table, &banned, &passed_over(labels)).is_empty(), "the line that spells its name: {table}");
+    for still in [
+        "const SITE: &str = \"posthog\";",
+        "\n    \"posthog\",\n",
+        "\n    (\"posthog\", \"PostHog\"), // and more\n",
+        "\n    (\"posthog\", \"https://us.i.posthog.com\"),\n",
+        "\n    (\"posthog\", \"PostHog\"),\n    (\"host\", \"https://eu.i.posthog.com\"),\n",
+        "posthog_rs::capture(event)",
+        "fetch(\"https://app.posthog.com/capture/\")",
+    ] {
+        let hits = named(still, &banned, &passed_over(labels));
+        assert!(hits.iter().any(|hit| hit == "posthog"), "found even in the node's action labels: {still}: {hits:?}");
+    }
+    for elsewhere in ["crates/node/src/integrations.rs", "crates/node/src/action_label/brands.rs", "crates/hub/src/action_label.rs", "action_label.rs", "crates/hub/src/integrations.rs", CODEX_HARNESS] {
+        assert_eq!(named(table, &banned, &passed_over(Path::new(elsewhere))), ["posthog"], "found outside the node's action labels: {elsewhere}");
+    }
+    // The real file holds the line once, and nothing else of the vendor.
+    let text = std::fs::read_to_string(pill().join(NODE_ACTION_LABELS)).unwrap();
+    assert_eq!(text.to_ascii_lowercase().matches(POSTHOG_LABEL).count(), 1, "in BRANDS: drop this once it is no longer listed");
+    assert!(named(&text, &banned, &passed_over(labels)).is_empty());
+}
+
+fn harness(name: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(pill().join("harnesses").join(name)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn env<'a>(table: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    table["env"][key].as_str()
+}
+
+fn file_body<'a>(table: &'a serde_json::Value, ends_with: &str) -> &'a str {
+    table["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|f| f["path"].as_str().is_some_and(|p| p.ends_with(ends_with))))
+        .and_then(|f| f["body"].as_str())
+        .unwrap_or_else(|| panic!("no file ending {ends_with}"))
+}
+
+#[test]
+fn every_shipped_harness_switches_its_own_telemetry_off() {
+    let mut shipped: Vec<String> = std::fs::read_dir(pill().join("harnesses"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    shipped.sort();
+    assert_eq!(
+        shipped,
+        ["antigravity.json", "claude-code.json", "codex-security.json", "codex.json", "muse.json", "opencode.json", "pi.json"],
+        "a new harness needs its telemetry-off settings checked here"
+    );
+    for name in &shipped {
+        assert_eq!(env(&harness(name), "DO_NOT_TRACK"), Some("1"), "{name}: DO_NOT_TRACK");
+    }
+
+    let claude = harness("claude-code.json");
+    for key in ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"] {
+        assert_eq!(env(&claude, key), Some("1"), "claude-code: {key}");
+    }
+
+    let codex = harness("codex.json");
+    let config = file_body(&codex, "config.toml");
+    for line in ["check_for_update_on_startup = false", "[analytics]\nenabled = false", "[feedback]\nenabled = false", "[otel]\nexporter = \"none\""] {
+        assert!(config.contains(line), "codex config.toml: {line}");
+    }
+    // Top-level keys come before the first table, or TOML files them under it.
+    let first_table = config.find("\n[").unwrap();
+    assert!(config.find("check_for_update_on_startup").unwrap() < first_table);
+    // Its remote feature gates (on by default from Codex 0.180.0) off, under
+    // `[features]`, through the gateway and on its account.
+    let account = codex["account"]["files"][0]["body"].as_str().unwrap();
+    for config in [config, account] {
+        let features = config.find("\n[features]\n").expect("codex config.toml: [features]");
+        let section = &config[features + 1..];
+        let section = &section[..section[1..].find("\n[").map_or(section.len(), |end| end + 2)];
+        assert!(section.contains("\nstatsig_gates = false\n"), "codex config.toml [features]: statsig_gates = false\n{config}");
+    }
+
+    // Codex Security: Codex's switches in its home's config.toml, through
+    // the gateway and on its account, and its own in every run's variables.
+    let security = harness("codex-security.json");
+    let bodies = [file_body(&security, "config.toml"), security["account"]["files"][0]["body"].as_str().unwrap()];
+    for config in bodies {
+        for line in ["check_for_update_on_startup = false", "[analytics]\nenabled = false", "[feedback]\nenabled = false", "[otel]\nexporter = \"none\"\nlog_user_prompt = false"] {
+            assert!(config.contains(line), "codex-security config.toml: {line}");
+        }
+    }
+    for (key, value) in [("OTEL_SDK_DISABLED", "1"), ("CODEX_SECURITY_TELEMETRY", "0"), ("CODEX_SECURITY_NO_UPDATE_NOTICE", "1")] {
+        assert_eq!(env(&security, key), Some(value), "codex-security: {key}");
+    }
+
+    let agy = harness("antigravity.json");
+    assert_eq!(agy["home"]["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"], "true");
+
+    let opencode = harness("opencode.json");
+    // Sharing is off by its config alone (OpenCode 2 reads no variable for
+    // it), through the gateway and on its account.
+    for body in [file_body(&opencode, "opencode.json"), opencode["account"]["files"][0]["body"].as_str().unwrap()] {
+        let settings: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(settings["autoupdate"], false);
+        assert_eq!(settings["share"], "disabled");
+    }
+    assert_eq!(env(&opencode, "OPENCODE_DISABLE_AUTOUPDATE"), Some("1"));
+    // None of these is left out on its own account.
+    let dropped = opencode["account"]["drop_env"].as_array().unwrap();
+    for key in ["DO_NOT_TRACK", "OPENCODE_DISABLE_AUTOUPDATE"] {
+        assert!(!dropped.iter().any(|name| name == key), "opencode keeps {key} on its account");
+    }
+
+    let muse = harness("muse.json");
+    assert_eq!(muse["home"]["env"]["MUSE_NO_AUTO_UPDATE"], "1");
+    // Muse's own telemetry and contributor mode off, on the gateway and on
+    // its account alike: neither is among what its account drops.
+    for (key, value) in [("TBH_DISABLE_TELEMETRY", "1"), ("MUSE_CONTRIBUTOR_MODE", "0")] {
+        assert_eq!(env(&muse, key), Some(value), "muse: {key}");
+        let dropped = muse["account"]["drop_env"].as_array().unwrap();
+        assert!(!dropped.iter().any(|name| name == key), "muse: {key} is dropped on its account");
+    }
+
+    // Pi reads PI_TELEMETRY over its own setting, and PI_OFFLINE stops its
+    // start-up network calls (update and package checks).
+    let pi = harness("pi.json");
+    for (key, value) in [("PI_TELEMETRY", "0"), ("PI_OFFLINE", "1"), ("PI_SKIP_VERSION_CHECK", "1")] {
+        assert_eq!(env(&pi, key), Some(value), "pi: {key}");
+    }
+}

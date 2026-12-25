@@ -3007,11 +3007,17 @@ test("C-leaf grouped test binaries: a file of tests/<group>/ runs --test <group>
   const step = plan(["tests/wiki/pages.rs"]);
   assert.equal(step[0].name, "rust: clippy pill-record", "clippy stays whole");
   assert.match(step[1].cmd, /cargo nextest run --locked -p pill-record --test test_inventory --test wiki --no-tests=pass; else cargo test --locked -p pill-record --test test_inventory --test wiki; fi$/);
-  // Each target once, over two groups and a top-level target; a top-level one alone needs no inventory.
+  // Each target once, over two groups and a top-level target.
   assert.deepEqual(tests(["tests/wiki/pages.rs", "tests/wiki/links.rs", "tests/board/posts.rs", "tests/sized.rs"]), scoped("board", "sized", "test_inventory", "wiki"));
-  assert.deepEqual(tests(["tests/sized.rs"]), scoped("sized"));
+  // A top-level one, changed, added or deleted: the inventory too, which names the files that may be binaries of their own.
+  assert.deepEqual(tests(["tests/sized.rs"]), scoped("sized", "test_inventory"));
+  assert.deepEqual(tests(["tests/stray.rs"], { ...tree, [`${record}/tests/stray.rs`]: "" }), scoped("stray", "test_inventory"), "added beside the groups");
+  assert.deepEqual(tests(["tests/sized.rs"], without(`${record}/tests/sized.rs`)), scoped("test_inventory"), "deleted, though the inventory names it");
+  assert.deepEqual(tests(["tests/sized.rs", "tests/wiki/sized.rs"], { ...without(`${record}/tests/sized.rs`), [`${record}/tests/wiki/sized.rs`]: "" }), scoped("test_inventory", "wiki"), "moved into a group");
+  assert.deepEqual(tests(["tests/test_inventory.rs"]), scoped("test_inventory"));
   assert.deepEqual(tests(["tests/test_inventory.rs", "tests/wiki/main.rs"]), scoped("test_inventory", "wiki"));
-  // A crate with no inventory: the group alone.
+  // A crate with no inventory: the group, or the top-level target, alone.
+  assert.deepEqual(tests(["tests/sized.rs"], without(`${record}/tests/test_inventory.rs`)), scoped("sized"));
   assert.deepEqual(tests(["tests/wiki/pages.rs"], without(`${record}/tests/test_inventory.rs`)), scoped("wiki"));
 
   // Every group builds tests/common/, changed or deleted; a fixture, a group's data file, a folder that is no group's
@@ -5109,7 +5115,8 @@ test("#33453 Step 4 P2-1 lane A compiles no Rust: a runtime-read file plans the 
     "pill/crates/hub/src/sidebar_page_smoke.rs": "",
     "pill/crates/hub/src/custom_plugins.rs": "",
     "pill/crates/hub/src/integrations.rs": "",
-    "pill/crates/hub/tests/integrations_proxy.rs": "",
+    "pill/crates/hub/tests/integrations/main.rs": "",
+    "pill/crates/hub/tests/integrations/integrations_proxy.rs": "",
     "pill/crates/plugin/Cargo.toml": '[package]\nname = "pill-plugin"\n',
     "pill/crates/plugin/src/lib.rs": "",
     "pill/crates/plugin/tests/schema_validation.rs": "",
@@ -5126,7 +5133,7 @@ test("#33453 Step 4 P2-1 lane A compiles no Rust: a runtime-read file plans the 
   assert.deepEqual(names(perplexity, "A"), ["integrations: offline audit", "pill/scripts: compiled-in drift guard"]);
   for (const lane of ["B", "C", "C-leaf", undefined]) {
     assert.deepEqual(rust(route, lane), ["rust: reads pill-hub (--lib sidebar_page_smoke::)"], String(lane));
-    assert.deepEqual(rust(perplexity, lane), ["rust: reads pill-hub (--test integrations_proxy)", "rust: reads pill-hub (--lib custom_plugins:: integrations::)", "rust: reads pill-plugin (--test schema_validation)"], String(lane));
+    assert.deepEqual(rust(perplexity, lane), ["rust: reads pill-hub (--test integrations)", "rust: reads pill-hub (--lib custom_plugins:: integrations::)", "rust: reads pill-plugin (--test schema_validation)"], String(lane));
     assert.ok(names(route, lane).includes("pill/scripts: compiled-in drift guard"), String(lane));
   }
   // Its own Rust still plans on lane A (a .rs change is no runtime read): only RUNTIME_READS' steps are off.
@@ -5412,7 +5419,7 @@ test("#33453 R1-M1 runtimeReadTarget: a reader's test target, bin, or lib module
     const { crate, dir, ...rest } = got;
     return { name: crate.name, dir, ...rest };
   };
-  assert.deepEqual(t("pill/crates/hub/tests/channels.rs"), { name: "pill-hub", dir: "pill/crates/hub", test: "channels" });
+  assert.deepEqual(t("pill/crates/hub/tests/gateway.rs"), { name: "pill-hub", dir: "pill/crates/hub", test: "gateway" });
   assert.deepEqual(t("pill/crates/hub/src/sidebar_page_smoke.rs"), { name: "pill-hub", dir: "pill/crates/hub", lib: "sidebar_page_smoke::" });
   assert.deepEqual(t("pill/crates/hub/src/usage/tests.rs"), { name: "pill-hub", dir: "pill/crates/hub", lib: "usage::tests::" });
   assert.deepEqual(t("pill/crates/hub/src/usage/mod.rs"), { name: "pill-hub", dir: "pill/crates/hub", lib: "usage::" });
@@ -5436,9 +5443,13 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
     "pill/crates/hub/src/sidebar_page_smoke.rs": "",
     "pill/crates/hub/src/custom_plugins.rs": "",
     "pill/crates/hub/src/integrations.rs": "",
-    "pill/crates/hub/tests/integrations_proxy.rs": "",
-    "pill/crates/hub/tests/channels.rs": "",
-    "pill/crates/hub/tests/places.rs": "",
+    "pill/crates/hub/tests/integrations/main.rs": "",
+    "pill/crates/hub/tests/integrations/integrations_proxy.rs": "",
+    "pill/crates/hub/tests/channels/main.rs": "",
+    "pill/crates/hub/tests/channels/channels.rs": "",
+    "pill/crates/hub/tests/nodes/main.rs": "",
+    "pill/crates/hub/tests/nodes/places.rs": "",
+    "pill/crates/hub/tests/oauth_broker_cli.rs": "",
     "pill/crates/plugin/Cargo.toml": '[package]\nname = "pill-plugin"\n',
     "pill/crates/plugin/src/lib.rs": "",
     "pill/crates/plugin/src/bin/pill-linq.rs": "",
@@ -5461,7 +5472,7 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
   // One manifest read by name: its readers' test targets and lib modules, two steps, one per crate kind.
   const perplexity = plan(["pill/plugins/integrations/perplexity/pill-plugin.json"]);
   assert.deepEqual(perplexity.map((s) => s.name).filter((n) => n.startsWith("rust:")), [
-    "rust: reads pill-hub (--test integrations_proxy)",
+    "rust: reads pill-hub (--test integrations)",
     "rust: reads pill-hub (--lib custom_plugins:: integrations::)",
     "rust: reads pill-plugin (--test schema_validation)",
   ]);
@@ -5474,16 +5485,17 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
     "pill/scripts: compiled-in drift guard",
     "rust: clippy pill-plugin",
     "rust: tests pill-plugin",
-    "rust: reads pill-hub (--test channels --test places)",
+    "rust: reads pill-hub (--test channels --test nodes)",
   ]);
   // A crate whose whole suite runs already reads no more; a C-leaf scoped one runs each target once.
   assert.deepEqual(names(["pill/crates/hub/src/lib.rs", "pill/client/app/src/route.ts"]).filter((n) => n.startsWith("rust:")), ["rust: clippy pill-hub", "rust: tests pill-hub"]);
-  assert.deepEqual(names(["pill/crates/hub/tests/channels.rs", "pill/crates/plugin/tests/fixtures/webhook-channel/x.json"], { lane: "C-leaf" }), [
+  // (oauth_broker_cli.rs, changed here, also reads QuickBooks' manifest.)
+  assert.deepEqual(names(["pill/crates/hub/tests/oauth_broker_cli.rs", "pill/crates/plugin/tests/fixtures/webhook-channel/x.json", "pill/plugins/integrations/quickbooks/pill-plugin.json"], { lane: "C-leaf" }), [
     "pill/scripts: compiled-in drift guard",
     "rust: clippy pill-hub,pill-plugin",
     "rust: tests pill-plugin",
-    "rust: tests pill-hub (--test channels)",
-    "rust: reads pill-hub (--test places)",
+    "rust: tests pill-hub (--test oauth_broker_cli)",
+    "rust: reads pill-hub (--test channels --test nodes)",
   ]);
   // A reader gone from the tree reads nothing (viewHost.ts's reader, sidebar_page_bridge.rs, is not in it here).
   assert.deepEqual(names(["pill/client/app/src/views/viewHost.ts"]), ["pill/client/app: build", "pill/scripts: compiled-in drift guard"]);
@@ -5530,7 +5542,7 @@ test("a RUNTIME_READS reader in a grouped test binary runs as --test <group>, li
 
 test("#33453 R1-M1 RUNTIME_READS and RUNTIME_READS_LEFT_TO_CI: well formed; runtimeReadersOf by file and folder", () => {
   assert.deepEqual(runtimeReadersOf("pill/client/app/src/sidebar-pages/frame.ts"), ["pill/crates/hub/src/sidebar_page_smoke.rs", "pill/crates/hub/tests/sidebar_page_smoke.rs"]);
-  assert.ok(runtimeReadersOf("pill/crates/plugin/tests/fixtures/webhook-channel/bin/run.mjs").includes("pill/crates/hub/tests/channels.rs"), "a folder entry names what is in it");
+  assert.ok(runtimeReadersOf("pill/crates/plugin/tests/fixtures/webhook-channel/bin/run.mjs").includes("pill/crates/hub/tests/channels/channels.rs"), "a folder entry names what is in it");
   assert.deepEqual(runtimeReadersOf("pill/client/app/src/route.tsx"), [], "an exact path is exact");
   for (const [path, srcs] of RUNTIME_READS) {
     assert.ok(!path.startsWith("/") && !path.includes(".."), path);

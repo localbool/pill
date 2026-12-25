@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests of pill/scripts/boat-hub-tests.sh, offline: a copy of it in a
-# temporary pill/ with three fake hub test files, and a fake cargo that
+# temporary pill/ with three fake hub test binaries (two files, and a group's
+# folder between them), and a fake cargo that
 # "builds" each asked-for test binary (the library's and the pill-hub bin's
-# unit tests, and each file's) beside the pill-hub bin itself, and "runs"
+# unit tests, and each of those) beside the pill-hub bin itself, and "runs"
 # them. Checks the batches and shards it plans (the unit tests as
 # `--lib --bins`), that each batch's test binaries are there when nextest
 # runs and deleted after (the bin itself kept), that a failing or unbuildable
@@ -38,8 +39,12 @@ says() { # <name> <file> <text>
 pill="$tmp/pill"
 mkdir -p "$pill/scripts" "$pill/crates/hub/tests/common" "$tmp/bin"
 cp "$here/boat-hub-tests.sh" "$here/boat-rust-env.sh" "$pill/scripts/"
-for t in alpha beta gamma; do : > "$pill/crates/hub/tests/$t.rs"; done
-: > "$pill/crates/hub/tests/common/mod.rs"
+# alpha and gamma are files, beta a group of two; `common` (whatever is in it),
+# a folder with no main.rs and a group's own subfolder are no binary.
+mkdir -p "$pill/crates/hub/tests/beta/nested" "$pill/crates/hub/tests/fixtures"
+for t in alpha gamma beta/main beta/one beta/two beta/nested/main common/mod common/main fixtures/made; do
+  : > "$pill/crates/hub/tests/$t.rs"
+done
 
 # The fake cargo. `test --no-run`: makes a test binary deps/<name>-<16 hex>
 # for each --test, for --lib (pill_hub-0123…) and for --bins (the bin's unit
@@ -107,12 +112,13 @@ for sh in "${shells[@]}"; do
   # The plan.
   run "$sh" list -- --list --batch 2
   same "$sh: --list exits 0" "$(cat "$tmp/list.rc")" 0
-  same "$sh: --list plans the unit tests (lib and bin), then the files two at a time" "$(grep -v '^boat-hub-tests' "$tmp/list.out")" \
+  same "$sh: --list plans the unit tests (lib and bin), then the files and the group two at a time" "$(grep -v '^boat-hub-tests' "$tmp/list.out")" \
     "1: --lib --bins
 2: --test alpha --test beta
 3: --test gamma"
+  says "$sh: --list counts them" "$tmp/list.out" "boat-hub-tests: 3 batches, 3 test binaries, lib yes, shard 1/1"
   run "$sh" shard -- --list --shard 2/2
-  same "$sh: shard 2/2 deals out the second file, no lib" "$(grep -v '^boat-hub-tests' "$tmp/shard.out")" "1: --test beta"
+  same "$sh: shard 2/2 deals out the second, the group, no lib" "$(grep -v '^boat-hub-tests' "$tmp/shard.out")" "1: --test beta"
   run "$sh" shard1 -- --list --shard=1/2 --tests
   same "$sh: shard 1/2 --tests" "$(grep -v '^boat-hub-tests' "$tmp/shard1.out")" "1: --test alpha --test gamma"
   run "$sh" libonly -- --list --lib

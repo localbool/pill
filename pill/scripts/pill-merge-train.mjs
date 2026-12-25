@@ -517,7 +517,7 @@ const CORE_PATHS = [
  * C-leaf: something, and none of it in a core server/wire crate outside its
  * `tests/`, a workspace manifest or lockfile, or a toolchain setting. Integration manifests,
  * pill-plugin, office, tear-host, the clients, scripts, docs and the tests of
- * pill-hub and pill-record (`pill/crates/hub/tests/integrations_suggest.rs`)
+ * pill-hub and pill-record (`pill/crates/hub/tests/integrations/integrations_suggest.rs`)
  * are leaf.
  */
 export function isLeafCandidate(files) {
@@ -1379,9 +1379,10 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  * own sources runs just those targets, not its whole suite: `--test <name>`
  * for `<crate>/tests/<name>.rs` (as pill-hub's integrations_suggest.rs), and
  * `--test <group>` for a file of a grouped binary's, `<crate>/tests/<group>/`
- * with a `main.rs` in it (as pill-record's). A grouped file, changed or
+ * with a `main.rs` in it (as pill-record's). Either, changed, added or
  * deleted, also runs the crate's `tests/test_inventory.rs` when it has one:
- * it alone tells that a group's `main.rs` lists every file beside it. Its
+ * it alone tells that a group's `main.rs` lists every file beside it, and
+ * that a file directly in `tests/` is one meant to be a binary of its own. Its
  * clippy (`--all-targets`) is unchanged, and any other change to it (its
  * `src/` above all, `tests/common/`, which every group builds, or a fixture)
  * runs the whole suite as on every lane.
@@ -1633,7 +1634,7 @@ export function planVerification(files, fs, plan = {}) {
         return null; // a folder with no main.rs: a helper of who knows which targets, or a group that lost its own
       } // else a deleted target, or a group deleted whole: nothing of it to run
       const inventory = `${dir}/tests/test_inventory.rs`;
-      if (folder && fs.exists(inventory)) {
+      if (fs.exists(inventory)) {
         const target = runtimeReadTarget(inventory, fs);
         if (!target?.test) return null;
         targets.add(target.test);
@@ -1806,15 +1807,15 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/client/sync/test/usage-ticks.json", ["pill/crates/hub/src/usage/tests.rs"]],
   ["pill/crates/hub/src/sandboxes.rs", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/crates/node/src/node.rs", ["crates/harness/tests/harness_contracts.rs"]],
-  ["pill/crates/plugin/tests/fixtures/spec2/", ["pill/crates/hub/tests/released_files.rs", "pill/crates/hub/tests/sendblue_spec2.rs", "pill/crates/hub/tests/staged_reads.rs"]],
-  ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channel_actions.rs", "pill/crates/hub/tests/channel_cards.rs", "pill/crates/hub/tests/channel_check.rs", "pill/crates/hub/tests/channel_files.rs", "pill/crates/hub/tests/channel_location.rs", "pill/crates/hub/tests/channel_react.rs", "pill/crates/hub/tests/channel_send.rs", "pill/crates/hub/tests/channel_steer.rs", "pill/crates/hub/tests/channels.rs", "pill/crates/hub/tests/pair_finish_lane.rs", "pill/crates/hub/tests/places.rs", "pill/crates/hub/tests/startup_gate.rs"]],
+  ["pill/crates/plugin/tests/fixtures/spec2/", ["pill/crates/hub/tests/channels/released_files.rs", "pill/crates/hub/tests/channels/sendblue_spec2.rs", "pill/crates/hub/tests/channels/staged_reads.rs"]],
+  ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channels/channel_actions.rs", "pill/crates/hub/tests/channels/channel_cards.rs", "pill/crates/hub/tests/channels/channel_check.rs", "pill/crates/hub/tests/channels/channel_files.rs", "pill/crates/hub/tests/channels/channel_location.rs", "pill/crates/hub/tests/channels/channel_react.rs", "pill/crates/hub/tests/channels/channel_send.rs", "pill/crates/hub/tests/channels/channel_steer.rs", "pill/crates/hub/tests/channels/channels.rs", "pill/crates/hub/tests/channels/pair_finish_lane.rs", "pill/crates/hub/tests/nodes/places.rs", "pill/crates/hub/tests/restarts/startup_gate.rs"]],
   ["pill/desktop/Info.plist", ["pill/crates/node/src/update.rs"]],
   ["pill/packaging/macos-node/Info.plist", ["pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
   ["pill/packaging/macos-node/en.lproj/InfoPlist.strings", ["pill/crates/node/src/update.rs"]],
-  ["pill/plugins/integrations/agent-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs"]],
-  ["pill/plugins/integrations/apple-calendar/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs"]],
-  ["pill/plugins/integrations/apple-notes/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs"]],
-  ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs", "pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/aws_integration.rs", "pill/crates/plugin/tests/macos_pkg.rs"]],
+  ["pill/plugins/integrations/agent-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/apple-calendar/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/apple-notes/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/aws_integration.rs", "pill/crates/plugin/tests/macos_pkg.rs"]],
   ["pill/plugins/integrations/betterleaks/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/bigcapital/pill-plugin.json", ["pill/crates/plugin/tests/bigcapital_books.rs"]],
   ["pill/plugins/integrations/browser-use-cloud/pill-plugin.json", ["pill/crates/hub/tests/retention_e2e.rs"]],
@@ -1825,34 +1826,34 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/dropbox/", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
   ["pill/plugins/integrations/elevenlabs/", ["pill/crates/plugin/tests/elevenlabs.rs"]],
   ["pill/plugins/integrations/emails/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs"]],
-  ["pill/plugins/integrations/ffmpeg/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/ffmpeg/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/flighty/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/google-analytics/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs"]],
-  ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs"]],
-  ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/quickbooks/pill-plugin.json", ["pill/crates/hub/tests/oauth_broker_cli.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/replicate/AUDIT.md", ["pill/crates/plugin/tests/macos_wave2d.rs"]],
   ["pill/plugins/integrations/run-cloud/", ["pill/crates/proto/tests/integration_sessions.rs"]],
   // Read to say it is not there yet: whatever lands in it is that test's.
   ["pill/plugins/integrations/safe-docx/", ["pill/crates/plugin/tests/legal_core_builtins.rs"]],
-  ["pill/plugins/integrations/splunk/pill-plugin.json", ["pill/crates/hub/tests/splunk_remote_mcp.rs"]],
+  ["pill/plugins/integrations/splunk/pill-plugin.json", ["pill/crates/hub/tests/integrations/splunk_remote_mcp.rs"]],
   ["pill/plugins/integrations/stripe-link/", ["pill/crates/plugin/tests/stripe_link.rs"]],
-  ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs", "pill/crates/plugin/tests/integration_manifest.rs"]],
-  ["pill/plugins/integrations/todoist/pill-plugin.json", ["pill/crates/hub/tests/integrations_suggest.rs"]],
-  ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/integration_manifest.rs"]],
+  ["pill/plugins/integrations/todoist/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_suggest.rs"]],
+  ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/wacli/", ["pill/crates/plugin/tests/tier_runtime.rs"]],
   ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/plugin/tests/a3b2_profiles.rs"]],
   ["pill/plugins/integrations/zendesk/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/integrations/zoho-cliq/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/linq/", ["pill/crates/plugin/src/bin/pill-linq.rs"]],
   ["pill/plugins/photon/", ["pill/crates/plugin/src/bin/pill-photon.rs"]],
-  ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/replies.rs"]],
+  ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/channels/replies.rs"]],
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
   ["pill/plugins/template-integration/icon.svg", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations_proxy.rs", "pill/crates/hub/tests/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/audit-integrations.mjs", ["pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/harness-smoke-install.sh", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs"]],
@@ -1873,9 +1874,9 @@ export const RUNTIME_READS_LEFT_TO_CI = Object.freeze([
   ["pill/plugins/integrations", "*", "the built-in integrations, read whole"],
   // A root joined with a computed path or walked whole: no one file to plan it for.
   ["", ["crates/harness/tests/harness_contracts.rs", "crates/harness/tests/harness_smoke_live.rs", "pill/crates/node/tests/brand_guard.rs"], "the repository, walked or joined with a computed path"],
-  ["pill", ["pill/crates/hub/tests/telemetry.rs", "pill/crates/plugin/tests/schema_validation.rs"], "pill/, walked or joined with a computed path"],
+  ["pill", ["pill/crates/hub/tests/tools/telemetry.rs", "pill/crates/plugin/tests/schema_validation.rs"], "pill/, walked or joined with a computed path"],
   // Git-ignored build output, scanned when built: nothing in the tree to plan.
-  ["pill/client/app/dist", ["pill/crates/hub/tests/telemetry.rs"], "the app's build output, scanned only when built"],
+  ["pill/client/app/dist", ["pill/crates/hub/tests/tools/telemetry.rs"], "the app's build output, scanned only when built"],
 ]);
 
 /**

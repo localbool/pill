@@ -50,8 +50,8 @@ dev() {
 dev "cargo test: pill-link-crypto, pill-link-client (vendored)" cargo test --locked -p pill-link-crypto -p pill-link-client
 dev "cargo test: pill-hub attachments, relay, file_stream, front (lib)" cargo test --locked -p pill-hub --lib -- attachments:: relay:: file_stream:: front::
 dev "cargo test: pill-proto client (features)" cargo test --locked -p pill-proto --lib -- client::
-dev "cargo test: pill-hub tests/relay.rs" cargo test --locked -p pill-hub --test relay
-dev "cargo test: pill-hub tests/e2e.rs" cargo test --locked -p pill-hub --test e2e
+dev "cargo test: pill-hub tests/link/relay.rs" cargo test --locked -p pill-hub --test link relay::
+dev "cargo test: pill-hub tests/link/e2e.rs" cargo test --locked -p pill-hub --test link e2e::
 dev "cargo test: binary line frames (pill-proto client::, pill-sync codec:: raw:: feed::)" \
   cargo test --locked -p pill-proto -p pill-sync --lib -- client:: codec:: raw:: feed::
 dev "cargo test: pill-record tests/deliverables/inline_chips.rs" cargo test --locked -p pill-record --test deliverables inline_chips::

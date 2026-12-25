@@ -64,4 +64,4 @@ start, which keeps the hub clean.
 From this folder: `npm ci && npm run check && npm test`. From `pill/`:
 `docker build --platform linux/amd64 -f deploy/review-hub/Dockerfile -t pill-review-hub .`, then
 `docker run --rm -p 8080:8080 -e PILL_HUB_REVIEW_TOKEN=pd_… pill-review-hub` and open `http://localhost:8080`.
-Rust: `cargo nextest run -p pill-record --test places -E 'test(/^places::/)'` and `cargo nextest run -p pill-hub --test places`.
+Rust: `cargo nextest run -p pill-record --test places -E 'test(/^places::/)'` and `cargo nextest run -p pill-hub --test nodes -E 'test(/^places::/)'`.
