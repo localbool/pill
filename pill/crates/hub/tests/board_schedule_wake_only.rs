@@ -99,6 +99,50 @@ async fn a_wake_that_posts_nowhere_lists_for_the_member_and_threads_and_board_wi
     assert_eq!(ids(&shown), [id.as_str()], "{shown}");
 }
 
+/// Wave 21A: many schedules on one board. A thread reads its own first,
+/// under the cap, told how many were left off and of `mine: true`; the
+/// member reads every one, as the record orders them, and nothing more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_reads_its_own_schedules_first_under_the_cap_and_the_member_reads_all() {
+    let scratch = Scratch::new("board-schedules-capped");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node_id: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(NODE_KEY) }));
+    member.harness("a-harness");
+    let (project, _) = member.project_with("Spring launch", json!({ "harness": "a-harness" }));
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), NODE_KEY).await;
+    let (me, _) = worker(&mut member, &mut node, &project, "Follower").await;
+    let (peer, _) = worker(&mut member, &mut node, &project, "Peer").await;
+
+    // The caller's is the oldest, and the last to go off.
+    let set = tool(&mut node, "s0", &me, "board_schedule", json!({ "body": "mine", "wake_only": true, "in": 9000 })).await;
+    let own = set["output"]["board"]["row"].as_str().unwrap_or_else(|| panic!("no schedule id: {set}")).to_owned();
+    for n in 1..=12 {
+        tool(&mut node, &format!("s{n}"), &peer, "board_schedule", json!({ "body": "w".repeat(600), "wake_only": true, "in": 300 + n })).await;
+    }
+
+    let seen = tool(&mut node, "r1", &me, "board_schedules", json!({})).await;
+    let kept = ids(&seen);
+    assert_eq!(kept[0], own, "{seen}");
+    assert!(seen.to_string().len() <= pill_hub::projection::AGENT_READ_BYTE_CAP, "{} B", seen.to_string().len());
+    assert_eq!((seen["total"].as_u64(), seen["remaining"].as_u64()), (Some(13), Some(13 - kept.len() as u64)), "{seen}");
+    assert!(seen["note"].as_str().is_some_and(|note| note.contains("`mine: true`")), "{seen}");
+    let mine = tool(&mut node, "r2", &me, "board_schedules", json!({ "mine": true })).await;
+    assert_eq!(ids(&mine), [own.as_str()], "{mine}");
+    assert!(["total", "remaining", "note"].iter().all(|key| mine.get(*key).is_none()), "{mine}");
+
+    let all = member.get("read", json!({ "name": "board.schedules", "args": { "project": project } }));
+    let listed = ids(&all);
+    assert_eq!((listed.len(), listed.last()), (13, Some(&own)), "{all}");
+    assert!(["total", "remaining", "note"].iter().all(|key| all.get(*key).is_none()), "{all}");
+}
+
 /// `pill-hub board schedule --wake-only <body>`: a thread sets a wake that
 /// posts nowhere from its shell, and its answer names the CLI's cancel.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

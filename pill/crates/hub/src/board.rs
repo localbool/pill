@@ -1407,6 +1407,44 @@ fn page_for_a_thread(out: &mut Value, asked: &BoardReadArgs, moved: &[Option<u64
 /// The most characters of its own words a thread's search says back.
 const SEARCH_QUERY_CHARS: usize = 200;
 
+/// A board's leases, schedules or watches (`out[key]`) as a thread reads
+/// them: its own first, then the newest, and the answer held near
+/// [`crate::projection::AGENT_READ_BYTE_CAP`] bytes, at least one row kept.
+/// Only an answer cut short says so: `total`, `remaining`, and a `note`
+/// naming `mine: true` unless it asked that already.
+fn own_first_for_a_thread(out: &mut Value, key: &str, me: &ThreadId, mine: bool) {
+    use crate::projection::{self, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
+    let whose = match key {
+        "leases" => "holder",
+        "schedules" => "by",
+        _ => "thread",
+    };
+    let Some(Value::Array(rows)) = out.get_mut(key) else { return };
+    // A lease has no id: its task's seq tells two of one moment apart.
+    rows.sort_by(|a, b| {
+        let order = |row: &Value| (row[whose].as_str() != Some(me.as_str()), std::cmp::Reverse(row["at"].as_i64()), row["seq"].as_u64());
+        order(a).cmp(&order(b)).then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+    if projection::json_bytes(out) <= AGENT_READ_BYTE_CAP {
+        return;
+    }
+    let rows = match out.get_mut(key).map(Value::take) {
+        Some(Value::Array(rows)) => rows,
+        _ => return,
+    };
+    let total = rows.len();
+    out[key] = json!([]);
+    let overhead = projection::json_bytes(out) + NOTE_RESERVE;
+    let (kept, dropped) = projection::cap_json_array(rows, AGENT_READ_BYTE_CAP, overhead);
+    out[key] = json!(kept);
+    if dropped > 0 {
+        out["total"] = json!(total);
+        out["remaining"] = json!(dropped);
+        let or_mine = if mine { "" } else { "; pass `mine: true` for your own alone" };
+        out["note"] = json!(format!("{dropped} more {key} left off to keep this under {AGENT_READ_BYTE_CAP} B{or_mine}"));
+    }
+}
+
 /// A board search as a thread's page, the member's left whole: each hit
 /// lean ([`lean_post`]) and brief ([`crate::projection::brief_board_post`]),
 /// and the page held near [`crate::projection::AGENT_READ_BYTE_CAP`] bytes,
@@ -2022,7 +2060,11 @@ async fn read_here(record: &Record, with: &crate::registry::ReadWith<'_>, actor:
                 .await
                 .map_err(store_err)?;
             let key = name.trim_start_matches("board.");
-            Ok(json!({ "rev": rev, "project": who.project, "now": now, key: rows }))
+            let mut out = json!({ "rev": rev, "project": who.project, "now": now, key: rows });
+            if let Some(me) = &who.thread {
+                own_first_for_a_thread(&mut out, key, me, asked.mine);
+            }
+            Ok(out)
         }
         "board.stats" => {
             let asked: BoardStatsArgs = crate::tool_args::from_args(args).map_err(shape)?;
@@ -3100,6 +3142,49 @@ async fn pill_router_probe(record: &Record, with: &crate::registry::ReadWith<'_>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wave 21A: a thread's leases, schedules and watches come its own
+    /// first, then the newest, held under the cap; only a cut answer says
+    /// `total`, `remaining` and a note, which names `mine: true` unless it
+    /// was asked already.
+    #[test]
+    fn a_threads_leases_schedules_and_watches_come_its_own_first_under_the_cap() {
+        let cap = crate::projection::AGENT_READ_BYTE_CAP;
+        let me: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        for (key, whose) in [("leases", "holder"), ("schedules", "by"), ("watches", "thread")] {
+            // Two of the caller's among the oldest; each moment held twice.
+            let row = |n: usize| {
+                let by = if n == 1 || n == 4 { me.as_str() } else { "thr_other" };
+                let mut row = json!({ whose: by, "at": n / 2, "words": "w".repeat(200) });
+                if key == "leases" { row["seq"] = json!(100 - n) } else { row["id"] = json!(format!("row_{:02}", 100 - n)) }
+                row
+            };
+            let answer = |count: usize| json!({ "rev": 1, "project": "prj_1", "now": 9, key: (0..count).map(row).collect::<Vec<_>>() });
+            let order = |out: &Value| out[key].as_array().unwrap().iter().map(|row| 100 - row["seq"].as_u64().unwrap_or_else(|| row["id"].as_str().unwrap()[4..].parse().unwrap())).collect::<Vec<u64>>();
+            // All of it fits: sorted, and nothing else said.
+            let mut few = answer(8);
+            own_first_for_a_thread(&mut few, key, &me, false);
+            assert_eq!(order(&few), [4, 1, 7, 6, 5, 3, 2, 0], "{key}");
+            assert_eq!(few.as_object().unwrap().len(), 4, "{few}");
+            for mine in [false, true] {
+                let mut cut = answer(60);
+                own_first_for_a_thread(&mut cut, key, &me, mine);
+                assert!(cut.to_string().len() <= cap, "{key}: {} B", cut.to_string().len());
+                let kept = order(&cut);
+                assert_eq!(kept[..4], [4, 1, 59, 58], "{key}");
+                assert_eq!((cut["total"].as_u64(), cut["remaining"].as_u64()), (Some(60), Some(60 - kept.len() as u64)), "{key}");
+                let note = cut["note"].as_str().unwrap();
+                assert!(note.starts_with(&format!("{} more {key} left off", 60 - kept.len())), "{note}");
+                assert_eq!(note.contains("`mine: true`"), !mine, "{note}");
+            }
+        }
+        // One row past the cap by itself is still given, and nothing is
+        // said of more.
+        let mut one = json!({ "rev": 1, "schedules": [{ "id": "a", "by": me, "at": 1, "body": "b".repeat(2 * cap) }] });
+        let sent = one.clone();
+        own_first_for_a_thread(&mut one, "schedules", &me, false);
+        assert_eq!(one, sent);
+    }
 
     /// A search's page keeps its newest hit however large, says where the
     /// next page starts, and never its own words at length.

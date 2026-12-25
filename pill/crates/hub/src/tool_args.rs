@@ -347,7 +347,11 @@ fn item_schema<'a>(branch: &'a Value, index: usize, out: &mut Vec<&'a Value>) {
 
 /// `args` read as `T`, an error naming where in them it went wrong.
 pub(crate) fn from_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, serde_json::Error> {
+    let sent = holds_null_list(&args).then(|| args.clone());
     serde_path_to_error::deserialize(args).map_err(|err| {
+        if let Some(why) = sent.and_then(|sent| null_listed::<T>(err.path(), sent)) {
+            return <serde_json::Error as serde::de::Error>::custom(why);
+        }
         let at = at(err.path());
         let err = err.into_inner();
         match at {
@@ -386,6 +390,49 @@ fn said<E: std::fmt::Display>(err: serde_path_to_error::Error<E>) -> String {
     }
 }
 
+/// Whether a `[null]` is anywhere in `args`: only then are they kept to say
+/// so ([`null_listed`]).
+fn holds_null_list(args: &Value) -> bool {
+    match args {
+        Value::Array(items) => matches!(items.as_slice(), [Value::Null]) || items.iter().any(holds_null_list),
+        Value::Object(map) => map.values().any(holds_null_list),
+        _ => false,
+    }
+}
+
+/// What to say of `[null]` sent where one value goes (`parent`, `holder`):
+/// serde reads a struct or a tagged enum from a list too, so its own words
+/// name the `null` in it (`parent[0]: invalid type: null`), never that no
+/// list goes there. `path` is where reading `args` as `T` failed: the
+/// `null`, or (a value buffered first, a plain id) the field itself. None
+/// where a list does go (`labels: [null]`): an empty one reads there.
+fn null_listed<T: serde::de::DeserializeOwned>(path: &serde_path_to_error::Path, mut args: Value) -> Option<String> {
+    use serde_path_to_error::Segment;
+    let segments: Vec<&Segment> = path.iter().collect();
+    let whole = at(path)?;
+    let within = match segments.split_last() {
+        Some((Segment::Seq { index: 0 }, field)) => whole.strip_suffix("[0]").map(|said| (field, said)),
+        _ => None,
+    };
+    let (field, said) = [within, Some((segments.as_slice(), whole.as_str()))]
+        .into_iter()
+        .flatten()
+        .find(|(field, said)| !said.is_empty() && value_at(&mut args, field).is_some_and(|value| matches!(value.as_array().map(Vec::as_slice), Some([Value::Null]))))?;
+    *value_at(&mut args, field)? = Value::Array(Vec::new());
+    let refused = serde_path_to_error::deserialize::<_, T>(args).err()?;
+    (at(refused.path())? == said).then(|| format!("`{said}`: pass a single value (or object) or omit it, not `[null]`"))
+}
+
+/// The value in `args` a path names, where every step of it is known.
+fn value_at<'a>(args: &'a mut Value, path: &[&serde_path_to_error::Segment]) -> Option<&'a mut Value> {
+    use serde_path_to_error::Segment;
+    path.iter().try_fold(args, |value, segment| match segment {
+        Segment::Seq { index } => value.get_mut(*index),
+        Segment::Map { key } => value.get_mut(key.as_str()),
+        Segment::Enum { .. } | Segment::Unknown => None,
+    })
+}
+
 /// Reads a command's arguments by their own type, an error with its path.
 struct WithPath;
 
@@ -393,7 +440,8 @@ impl pill_proto::ReadArgs for WithPath {
     type Error = String;
 
     fn read<T: serde::de::DeserializeOwned>(&mut self, args: Value) -> Result<T, String> {
-        serde_path_to_error::deserialize(args).map_err(said)
+        let sent = holds_null_list(&args).then(|| args.clone());
+        serde_path_to_error::deserialize(args).map_err(|err| sent.and_then(|sent| null_listed::<T>(err.path(), sent)).unwrap_or_else(|| said(err)))
     }
 }
 
@@ -403,6 +451,9 @@ impl pill_proto::ReadArgs for WithPath {
 /// does not explain (no `title`, say) is the ask's own.
 fn ask_raise(args: &Value) -> Result<pill_proto::command::AskRaise, String> {
     serde_path_to_error::deserialize(args).map_err(|err| {
+        if let Some(why) = null_listed::<pill_proto::command::AskRaise>(err.path(), args.clone()) {
+            return why;
+        }
         if at(err.path()).is_none() {
             if let Err(brief) = serde_path_to_error::deserialize::<_, pill_proto::ask::Brief>(args) {
                 if at(brief.path()).is_some() {
@@ -1703,6 +1754,39 @@ mod tests {
         assert!(schemas.contains_key(crate::consult::TOOL));
         let call = json!({ "channel": "c", "body": "b", "labels": { "k": "v" }, "attachments": [{ "name": "a" }], "data": { "x": [1] } });
         assert_eq!(read("board_post", call.clone()), call);
+    }
+
+    /// Wave 21A: `[null]` where one value goes is refused saying so, and
+    /// never read as nothing; where a list goes, serde's own words stand.
+    #[test]
+    fn a_null_in_a_list_where_one_value_goes_is_refused_saying_so() {
+        let hint = |field: &str| format!("`{field}`: pass a single value (or object) or omit it, not `[null]`");
+        for (name, tool, args, field) in [
+            ("thread.create", "thread_create", json!({ "title": "t", "parent": [null] }), "parent"),
+            ("item.file", "item_file", json!({ "title": "t", "project": "prj_01M97EWDP5QCEZDEZM20FGYDE0", "holder": [null] }), "holder"),
+            ("outcome.create", "outcome_create", json!({ "title": "t", "project": "prj_01M97EWDP5QCEZDEZM20FGYDE0", "parent": [null] }), "parent"),
+        ] {
+            assert_eq!(super::command(name, read(tool, args)).unwrap_err(), hint(field), "{name}");
+        }
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Asked {
+            #[serde(default)]
+            parent: Option<pill_proto::ThreadParent>,
+            #[serde(default)]
+            holders: Vec<pill_proto::Holder>,
+            #[serde(default)]
+            labels: Vec<String>,
+        }
+        let refused = |args: Value| from_args::<Asked>(args).unwrap_err().to_string();
+        assert_eq!(refused(json!({ "parent": [null] })), hint("parent"));
+        assert_eq!(refused(json!({ "holders": [{ "kind": "none" }, [null]] })), hint("holders[1]"));
+        // A list's own null, and a list of more than a null.
+        for (args, at) in [(json!({ "labels": [null] }), "labels[0]: invalid type: null"), (json!({ "holders": [null] }), "holders[0]: "), (json!({ "parent": [null, "helper"] }), "parent[0]: invalid type: null")] {
+            let said = refused(args.clone());
+            assert!(said.starts_with(at) && !said.contains("single value"), "{args}: {said}");
+        }
+        assert!(from_args::<Asked>(json!({ "parent": null, "labels": ["a"] })).is_ok());
     }
 
     /// B114: an `ask_raise` refused for its arguments says where in them

@@ -523,6 +523,49 @@ const BRIEF_TIMELINE_MOST: usize = 8;
 /// `next_from_seq`).
 const CUT_THREAD_RESERVE: usize = 80;
 
+/// What a `recall.read` says of a thread beside its pieces, which a thread
+/// may name in `fields`.
+const THREAD_META_KEYS: &[&str] = &["timeline", "work_history"];
+
+/// The most a capped `recall.read` spends on all but its pieces: half the
+/// cap, so the pieces have the rest.
+const THREADS_META_BYTES: usize = crate::projection::AGENT_READ_BYTE_CAP / 2;
+
+/// Trims a page whose pieces are taken out to [`THREADS_META_BYTES`], as
+/// far as its timelines and work histories go: the oldest timeline entries
+/// first (off the longest timeline, the last thread's of equal ones, one
+/// always left), then the work
+/// histories, then the timelines, each from the last thread back.
+/// `timeline_more` counts every entry left off.
+fn shrink_threads_meta(out: &mut Value) {
+    let over = |out: &Value| crate::projection::json_bytes(out) > THREADS_META_BYTES;
+    let entries = |thread: &Value| thread["timeline"].as_array().map_or(0, Vec::len);
+    let count = out["threads"].as_array().map_or(0, Vec::len);
+    while over(out) {
+        let Some(longest) = (0..count).max_by_key(|at| entries(&out["threads"][*at])).filter(|at| entries(&out["threads"][*at]) > 1) else { break };
+        let thread = &mut out["threads"][longest];
+        if let Some(Value::Array(timeline)) = thread.get_mut("timeline") {
+            timeline.remove(0);
+        }
+        thread["timeline_more"] = json!(thread["timeline_more"].as_u64().unwrap_or(0) + 1);
+    }
+    for key in ["work_history", "timeline"] {
+        for at in (0..count).rev() {
+            if !over(out) {
+                return;
+            }
+            let thread = &mut out["threads"][at];
+            let left_off = if key == "timeline" { entries(thread) as u64 } else { 0 };
+            if let Value::Object(map) = thread {
+                map.remove(key);
+            }
+            if left_off > 0 {
+                thread["timeline_more"] = json!(thread["timeline_more"].as_u64().unwrap_or(0) + left_off);
+            }
+        }
+    }
+}
+
 /// A `recall.read` of threads as a thread's page (Hill-Climb Wave 3):
 /// `brief` unless it asks `full` or names `fields`, only the `fields` of
 /// each piece it names, and (for a thread, or a member asking `brief`) the
@@ -540,16 +583,25 @@ const CUT_THREAD_RESERVE: usize = 80;
 /// whose pieces were cut says the right `next_from_seq`; a one-thread read
 /// says it at the top too.
 ///
+/// A thread's page is trimmed so whatever its view, and (as a member's
+/// brief one) keeps what is beside the pieces within
+/// [`THREADS_META_BYTES`] ([`shrink_threads_meta`]).
+///
 /// `fields` are held to a piece's keys ([`PIECE_KEYS`], by
-/// [`crate::projection::check_fields`]), the page's pieces or none.
+/// [`crate::projection::check_fields`]), the page's pieces or none. A
+/// thread may name [`THREAD_META_KEYS`] too: those are kept on a read on
+/// from a piece as well, and naming them alone picks nothing of a piece.
 fn recall_threads_page(out: &mut Value, view: Option<pill_proto::reads::ReadView>, fields: &[String], agent: bool, continuing: bool) -> Result<(), String> {
     use crate::projection::{self, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
     use pill_proto::reads::ReadView;
+    let (meta, of_pieces): (Vec<String>, Vec<String>) = fields.iter().cloned().partition(|field| agent && THREAD_META_KEYS.contains(&field.trim()));
+    let fields = of_pieces.as_slice();
     let picked = projection::has_fields(fields);
     if !agent && view.is_none() && !picked {
         return Ok(());
     }
     let view = projection::effective_view(view, agent, picked, false);
+    let cap = agent || view == ReadView::Brief;
     let checked = if picked { projection::check_fields(fields, &piece_keys(), view)? } else { projection::FieldsCheck::default() };
     let Some(Value::Array(threads)) = out.get_mut("threads") else {
         checked.say(out);
@@ -561,30 +613,30 @@ fn recall_threads_page(out: &mut Value, view: Option<pill_proto::reads::ReadView
     // their seq.
     let mut pieces: Vec<(usize, Option<u64>, Value)> = Vec::new();
     for (at, thread) in threads.iter_mut().enumerate() {
-        if view == ReadView::Brief {
+        if cap {
             if let Value::Object(map) = thread {
                 if continuing {
-                    map.remove("timeline");
-                    map.remove("work_history");
-                } else {
-                    if let Some(Value::Object(history)) = map.get_mut("work_history") {
-                        history.remove("history");
+                    for key in THREAD_META_KEYS.iter().filter(|key| !meta.iter().any(|named| named.trim() == **key)) {
+                        map.remove(*key);
                     }
-                    let mut earlier = 0;
-                    if let Some(Value::Array(timeline)) = map.get_mut("timeline") {
-                        if timeline.len() > timeline_most {
-                            earlier = timeline.len() - timeline_most;
-                            timeline.drain(..earlier);
+                }
+                if let Some(Value::Object(history)) = map.get_mut("work_history") {
+                    history.remove("history");
+                }
+                let mut earlier = 0;
+                if let Some(Value::Array(timeline)) = map.get_mut("timeline") {
+                    if timeline.len() > timeline_most {
+                        earlier = timeline.len() - timeline_most;
+                        timeline.drain(..earlier);
+                    }
+                    for entry in timeline.iter_mut() {
+                        if let Some(desc) = entry.get("short_desc").and_then(Value::as_str).map(str::to_owned) {
+                            entry["short_desc"] = json!(projection::truncate_utf8_chars(&desc, 160).0);
                         }
-                        for entry in timeline.iter_mut() {
-                            if let Some(desc) = entry.get("short_desc").and_then(Value::as_str).map(str::to_owned) {
-                                entry["short_desc"] = json!(projection::truncate_utf8_chars(&desc, 160).0);
-                            }
-                        }
                     }
-                    if earlier > 0 {
-                        map.insert("timeline_more".into(), json!(earlier));
-                    }
+                }
+                if earlier > 0 {
+                    map.insert("timeline_more".into(), json!(earlier));
                 }
             }
         }
@@ -603,7 +655,9 @@ fn recall_threads_page(out: &mut Value, view: Option<pill_proto::reads::ReadView
     }
     out["view"] = json!(view);
     checked.mark(out);
-    let cap = agent || view == ReadView::Brief;
+    if cap {
+        shrink_threads_meta(out);
+    }
     let overhead = projection::json_bytes(out) + NOTE_RESERVE + CUT_THREAD_RESERVE * count + checked.note_bytes();
     let mut owners: Vec<usize> = Vec::with_capacity(pieces.len());
     let mut seqs: Vec<Option<u64>> = Vec::with_capacity(pieces.len());
@@ -6895,6 +6949,76 @@ mod tests {
         recall_threads_page(&mut picked, None, &["entry".to_owned()], true, false).unwrap();
         let kept = picked["threads"][0]["transcript"].as_array().unwrap().len() as u64;
         assert!(kept < 20 && picked["next_from_seq"] == kept + 1, "{picked}");
+    }
+
+    /// Wave 21A: whatever the view, a thread's page never holds the work
+    /// history's revisions, and keeps what is beside its pieces within half
+    /// the cap: the oldest timeline entries go first, then the work
+    /// histories, then the timelines, each entry left off counted. A
+    /// member's full read is as it was, byte for byte.
+    #[test]
+    fn a_threads_recall_keeps_its_timeline_and_work_history_within_half_the_cap() {
+        use pill_proto::reads::ReadView;
+        let cap = crate::projection::AGENT_READ_BYTE_CAP;
+        let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<String>>();
+        let thread = |n: usize, focus: usize| {
+            let timeline: Vec<Value> = (0..60).map(|k| json!({ "seq": k, "at": k, "title": format!("Step {k} {}", "t".repeat(60)), "short_desc": "d".repeat(180) })).collect();
+            let transcript: Vec<Value> = (1..=20u64).map(|seq| json!({ "thread": format!("thr_{n}"), "seq": seq, "at": seq, "entry": { "kind": "text", "text": "w".repeat(200) }, "source": "label" })).collect();
+            let current = json!({ "title": "t", "focus_paths": vec!["p".repeat(100); focus] });
+            json!({ "thread": format!("thr_{n}"), "timeline": timeline, "work_history": { "current": current, "lineage": { "root": "thr_0" }, "history": timeline }, "transcript": transcript })
+        };
+        let meta_bytes = |out: &Value| {
+            let mut bare = out.clone();
+            bare["threads"].as_array_mut().unwrap().iter_mut().for_each(|thread| thread["transcript"] = json!([]));
+            crate::projection::json_bytes(&bare)
+        };
+        for (view, fields) in [(Some(ReadView::Full), names(&[])), (None, names(&["timeline", "work_history"])), (Some(ReadView::Full), names(&["timeline", "work_history"])), (None, names(&["seq", "entry", "timeline"]))] {
+            let case = format!("view={view:?} fields={fields:?}");
+            let mut out = json!({ "threads": [thread(1, 2)] });
+            recall_threads_page(&mut out, view, &fields, true, false).unwrap();
+            let one = &out["threads"][0];
+            assert!(one["work_history"]["lineage"].is_object() && one["work_history"].get("history").is_none(), "{case}: {out}");
+            // The newest entries, every one left off counted.
+            let timeline = one["timeline"].as_array().unwrap();
+            assert!((1..BRIEF_TIMELINE_MOST).contains(&timeline.len()), "{case}: {out}");
+            assert_eq!((timeline.last().unwrap()["seq"].as_u64(), one["timeline_more"].as_u64()), (Some(59), Some(60 - timeline.len() as u64)), "{case}: {out}");
+            // Within half the cap, beside what the cut page says of itself.
+            assert!(meta_bytes(&out) <= cap / 2 + crate::projection::NOTE_RESERVE + CUT_THREAD_RESERVE, "{case}: {} B", meta_bytes(&out));
+            assert!(crate::projection::json_bytes(&json!([one["timeline"], one["work_history"]])) <= cap / 2, "{case}: {out}");
+            assert!(out.to_string().len() <= cap && !one["transcript"].as_array().unwrap().is_empty(), "{case}: {} B", out.to_string().len());
+            assert!(out.get("unknown_fields").is_none(), "{case}: {out}");
+        }
+        // Each step in turn: a work history too large beside one entry goes
+        // before that entry; with many threads the timelines go too.
+        let mut large = json!({ "threads": [thread(1, 20)] });
+        recall_threads_page(&mut large, Some(ReadView::Full), &[], true, false).unwrap();
+        let one = &large["threads"][0];
+        assert_eq!((one.get("work_history"), one["timeline"].as_array().unwrap().len(), one["timeline_more"].as_u64()), (None, 1, Some(59)), "{large}");
+        let mut many = json!({ "threads": (0..14).map(|n| thread(n, 0)).collect::<Vec<_>>() });
+        recall_threads_page(&mut many, Some(ReadView::Full), &[], true, false).unwrap();
+        let (first, last) = (&many["threads"][0], &many["threads"][13]);
+        assert!(first["timeline"].is_array() && last.get("timeline").is_none() && last["timeline_more"] == 60, "{many}");
+        assert!(many["threads"].as_array().unwrap().iter().all(|thread| thread.get("work_history").is_none()), "{many}");
+        // Read on from a piece: neither, unless named.
+        let mut on = json!({ "threads": [thread(1, 2)] });
+        recall_threads_page(&mut on, Some(ReadView::Full), &[], true, true).unwrap();
+        assert!(on["threads"][0].get("timeline").is_none() && on["threads"][0].get("work_history").is_none(), "{on}");
+        let mut named = json!({ "threads": [thread(1, 2)] });
+        recall_threads_page(&mut named, None, &names(&["timeline"]), true, true).unwrap();
+        assert!(named["threads"][0]["timeline"].is_array() && named["threads"][0].get("work_history").is_none(), "{named}");
+        assert!(named.to_string().len() <= cap, "{} B", named.to_string().len());
+        // A member's: the full read as it was, and `fields` a piece's alone.
+        let sent = json!({ "threads": [thread(1, 20), thread(2, 20)] });
+        for continuing in [false, true] {
+            let mut whole = sent.clone();
+            recall_threads_page(&mut whole, None, &[], false, continuing).unwrap();
+            assert_eq!(whole.to_string(), sent.to_string());
+            recall_threads_page(&mut whole, Some(ReadView::Full), &[], false, continuing).unwrap();
+            let mut as_was = sent.clone();
+            as_was["view"] = json!("full");
+            assert_eq!(whole.to_string(), as_was.to_string());
+        }
+        assert!(recall_threads_page(&mut sent.clone(), None, &names(&["timeline"]), false, false).unwrap_err().contains("`timeline` is no key"));
     }
 
     #[test]
