@@ -1046,6 +1046,24 @@ test("a request waiting from a handle someone holds already: Add to them, You, o
     assert.ok(!(await has('[data-act="add-to"]')) && !(await has('[data-act="approve"]')));
     for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
 
+    step("an SMS from your own number: said, as anyone can send one, and a switch lets them in");
+    await fresh(app, { opts: { stale: true, sms: true }, tab: "requests", sel: asId("arq", 6) });
+    await app.until(`!!document.querySelector('.asx .adp [data-sec="holder"]')`);
+    assert.match(await adp('[data-sec="holder"]'), /This came by SMS from your number\. Anyone can send an SMS in your name/);
+    assert.ok(await has('[data-act="add-to"]'));
+    await go(app, "requests", asId("arq", 5));
+    await app.until(`document.querySelector('.asx .adp [data-sec="holder"]')?.innerText.includes("from Sam's number")`);
+    assert.match(await adp('[data-sec="holder"]'), /add it only if they wrote it\. Their next ones are let in too\./);
+    assert.ok(await has('[data-act="add-to"]'));
+    await go(app, "requests", "new-senders");
+    const SMS = `document.querySelector('.asx .adp [role=switch][aria-label="SMS from my number"]')`;
+    assert.equal(await app.run(`${SMS}.getAttribute('aria-checked')`), "false");
+    await app.run(`${SMS}.click()`);
+    await app.until(`${SMS}.getAttribute('aria-checked') === 'true'`);
+    const { name, args } = await lastSent(app);
+    assert.deepEqual([name, args.policy.owner_sms, args.policy.mode, args.policy.bundle_ms], ["assistant.policy.set_unknown", true, "notify_owner_line", 600_000]);
+    for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
+
     step("a sender no one holds: Approve as before, nothing said of a holder");
     await go(app, "requests", asId("arq", 1));
     assert.ok(!(await has('[data-sec="holder"]')));

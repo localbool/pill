@@ -4551,6 +4551,8 @@ mod tests {
         assert_eq!(sms.transport, Some(Transport::Basic));
         let downgraded = message(json!({ "content": "hi", "number": "+15550000001", "message_handle": "z", "was_downgraded": true, "service": "iMessage" }));
         assert_eq!(downgraded.transport, Some(Transport::Basic));
+        let unsaid = message(json!({ "content": "hi", "number": "+15550000001", "message_handle": "w" }));
+        assert_eq!(unsaid.transport, Some(Transport::Basic));
         assert!(matches!(read_of(json!({ "content": "x", "number": "+15550000001", "message_type": "call_log" })), Read::Nothing(_)));
     }
 

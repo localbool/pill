@@ -3659,4 +3659,26 @@ mod whose_files_tests {
         // A Fine-tuned contact with no capabilities set says no auto-reply.
         assert!(!pill_proto::Capabilities::default().auto_reply);
     }
+
+    #[test]
+    fn an_sms_that_proves_no_sender_is_held() {
+        let known = |tier: Tier, sms: bool| {
+            let mut c = person("ctc_01JD00000000000000000000E1", "Eve", at(Some("phone"), "+15550000003"), tier, None);
+            c.access.as_mut().unwrap().sms = sms;
+            c
+        };
+        let (off, on) = (UnknownPolicy::default(), UnknownPolicy { owner_sms: true, ..UnknownPolicy::default() });
+        let by = |transport: Transport, received: ChannelReceived| ChannelReceived { transport: Some(transport), ..received };
+        let sms = by(Transport::Basic, direct("+15550000003"));
+        for (tier, let_in, held) in [(Tier::Trusted, false, true), (Tier::Trusted, true, false), (Tier::Custom, false, true), (Tier::ReadOnly, false, false)] {
+            let eve = known(tier, let_in);
+            assert_eq!(held_as_sms(&sms, std::slice::from_ref(&eve), eve.id.as_str(), &off), held, "{tier:?}, let in {let_in}");
+        }
+        let owner = crate::attachments::OWNER;
+        assert!(held_as_sms(&sms, &[], owner, &off) && !held_as_sms(&sms, &[], owner, &on));
+        let eve = [known(Tier::Trusted, false)];
+        for heard in [by(Transport::Rich, direct("+15550000003")), direct("+15550000003"), by(Transport::Basic, in_group("+15550000003", GROUP_KEY))] {
+            assert!(!held_as_sms(&heard, &eve, eve[0].id.as_str(), &off), "{:?}", heard.transport);
+        }
+    }
 }

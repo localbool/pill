@@ -43,6 +43,8 @@ export interface FixtureOptions {
   /** Requests left waiting from before their handle was someone's: Sam's, yours, the blocked one's, an address-book
    * contact's with no access yet, and a group's that shares your handle. */
   stale?: boolean;
+  /** The ones from your handle and Sam's came by SMS. */
+  sms?: boolean;
   /**
    * Contact wikis' groups: Weekend plans, a Trusted group on Telegram (you, Omar and Ali: it reads and writes all three
    * wikis), and Building chat, a Read-only one (the same three: it reads Omar's alone, the one Read-only among them).
@@ -405,7 +407,7 @@ function build(opts: FixtureOptions): Fixture {
               conversation: { kind: "direct" },
               from: { kind: "phone", address: x.from },
               state: "waiting",
-              held: [held(x.text, x.at, x.from)],
+              held: [{ ...held(x.text, x.at, x.from), ...(opts.sms && x.n !== 7 ? { transport: "basic" } : {}) }],
               first_seen: x.at,
               last_seen: x.at,
             }))

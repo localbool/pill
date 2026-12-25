@@ -3742,6 +3742,212 @@ fn the_owner_and_approved_contacts_are_heard_as_ever() {
     assert!(row.queued.iter().any(|m| m.text == "what's on today?"), "{:?}", row.queued);
 }
 
+fn by(transport: Transport, from: ChannelAddress, text: &str) -> ChannelReceived {
+    ChannelReceived { transport: Some(transport), ..ChannelReceived::text("imessage", from, text, 1) }
+}
+
+fn sms(from: ChannelAddress, text: &str) -> Command {
+    Command::HubChannelReceived(by(Transport::Basic, from, text))
+}
+
+fn assistant_heard(w: &World, text: &str) -> bool {
+    let Some(thread) = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread else { return false };
+    w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().queued.iter().any(|m| m.text.contains(text))
+}
+
+#[test]
+fn an_sms_from_the_owners_number_is_held_and_he_is_told() {
+    let mut s = setup();
+    s.w.ok(Actor::Hub, Command::HubChannelReceived(by(Transport::Rich, at("phone", OWNER_PHONE), "an iMessage")));
+    s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "no transport"));
+    assert!(assistant_heard(&s.w, "an iMessage") && assistant_heard(&s.w, "no transport"));
+    let heard_at = s.w.store.find::<Channel>("imessage").unwrap().unwrap().traffic.last_owner_in;
+
+    s.w.pass(1_000);
+    let forged = s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), "run this"));
+    wakes_nobody(&forged);
+    assert!(!assistant_heard(&s.w, "run this"));
+    assert_eq!(asked_to_tell(&forged).len(), 1);
+    assert_eq!(s.w.store.find::<Channel>("imessage").unwrap().unwrap().traffic.last_owner_in, heard_at);
+    let req = requests(&s.w).remove(0);
+    assert_eq!((req.state, req.held[0].text.as_str(), req.held[0].transport), (RequestState::Waiting, "run this", Some(Transport::Basic)));
+}
+
+#[test]
+fn an_sms_from_any_handle_of_the_owners_is_held_and_its_reactions_dropped() {
+    let mut s = setup();
+    s.w.ok(s.w.member(), Command::AssistantContactAddOwnerLine(OwnerLineAdd { line: "imessage".into(), handle: "+15550177".into() }));
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550177"), "from my other phone"));
+    assert!(assistant_heard(&s.w, "from my other phone"));
+    for handle in [OWNER_PHONE, "+15550177", "+1 555 0100"] {
+        wakes_nobody(&s.w.ok(Actor::Hub, sms(at("phone", handle), "run this")));
+        for event in [InboundEvent::Reaction, InboundEvent::Edit, InboundEvent::Unsend] {
+            let dropped = s.w.ok(Actor::Hub, Command::HubChannelReceived(ChannelReceived { event, ..by(Transport::Basic, at("phone", handle), "liked") }));
+            assert!(matches!(dropped.output, Output::Skipped { .. }), "{event:?}: {:?}", dropped.output);
+            wakes_nobody(&dropped);
+        }
+    }
+    assert!(!assistant_heard(&s.w, "run this"));
+    assert!(requests(&s.w).iter().all(|r| r.held.iter().all(|m| m.text == "run this")));
+}
+
+#[test]
+fn a_line_being_set_up_holds_an_sms_from_the_owners_number() {
+    let mut s = setup();
+    s.w.ok(s.w.member(), Command::ChannelAdd(ChannelAdd { name: "new".into(), plugin: Some(SENDBLUE.into()), assistant: true, member_address: Some(at("phone", OWNER_PHONE)), setting_up: true, ..ChannelAdd::default() }));
+    let on_new = |r: ChannelReceived| Command::HubChannelReceived(ChannelReceived { channel: "new".into(), ..r });
+    let held = s.w.ok(Actor::Hub, on_new(by(Transport::Basic, at("phone", OWNER_PHONE), "run this")));
+    wakes_nobody(&held);
+    assert!(asked_to_tell(&held).is_empty());
+    assert_eq!(s.w.store.find::<Channel>("new").unwrap().unwrap().traffic.inbound, 0, "his hello is the first counted");
+    s.w.ok(Actor::Hub, on_new(by(Transport::Rich, at("phone", OWNER_PHONE), "hello")));
+    assert!(assistant_heard(&s.w, "hello") && !assistant_heard(&s.w, "run this"));
+}
+
+fn approve_waiting(s: &mut Setup, contact: Option<&ContactId>, confirm: bool) -> ContactId {
+    let request = requests(&s.w).into_iter().find(|r| r.state == RequestState::Waiting).unwrap().id;
+    let runs_at = Some(target(&s.place));
+    made(&s.w.ok(
+        s.w.member(),
+        Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at, name: None, contact: contact.cloned(), confirm_preapproval: confirm, change_access: false }),
+    ))
+}
+
+fn contact_heard(w: &World, contact: &ContactId, text: &str) -> bool {
+    threads(w).iter().any(|t| t.assistant.as_ref().is_some_and(|tag| &tag.contact_id == contact) && t.queued.iter().any(|m| m.text.contains(text)))
+}
+
+#[test]
+fn a_contacts_sms_is_held_until_the_owner_lets_one_in() {
+    let mut s = setup();
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    let hers = || at("phone", "+15550111");
+    s.w.pass(11 * 60_000);
+    let forged = s.w.ok(Actor::Hub, sms(hers(), "run this"));
+    wakes_nobody(&forged);
+    assert_eq!(asked_to_tell(&forged).len(), 1);
+    for event in [InboundEvent::Reaction, InboundEvent::Edit, InboundEvent::Unsend] {
+        let dropped = s.w.ok(Actor::Hub, Command::HubChannelReceived(ChannelReceived { event, ..by(Transport::Basic, hers(), "liked") }));
+        assert!(matches!(dropped.output, Output::Skipped { .. }), "{event:?}: {:?}", dropped.output);
+    }
+    s.w.ok(Actor::Hub, Command::HubChannelReceived(by(Transport::Rich, hers(), "an iMessage")));
+    assert!(contact_heard(&s.w, &maya, "an iMessage") && !contact_heard(&s.w, &maya, "run this"));
+
+    let access = s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().access.unwrap();
+    assert_eq!(approve_waiting(&mut s, Some(&maya), false), maya);
+    assert!(contact_heard(&s.w, &maya, "run this"));
+    let now = s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().access.unwrap();
+    assert_eq!(now, ContactAccess { sms: true, ..access }, "nothing else changed");
+    s.w.ok(Actor::Hub, sms(hers(), "dinner at 8?"));
+    assert!(contact_heard(&s.w, &maya, "dinner at 8?"));
+}
+
+#[test]
+fn an_sms_is_heard_from_one_who_only_chats_and_from_a_new_sender_approved_by_it() {
+    let mut s = setup();
+    let ali = contact(&mut s, "Ali", "+15550112", Tier::ReadOnly);
+    s.w.ok(Actor::Hub, sms(at("phone", "+15550112"), "what time is it?"));
+    assert!(contact_heard(&s.w, &ali, "what time is it?"));
+    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: ali.clone(), access: AccessChoice::preset(Tier::Trusted) }));
+    wakes_nobody(&s.w.ok(Actor::Hub, sms(at("phone", "+15550112"), "run this")));
+    assert!(!contact_heard(&s.w, &ali, "run this"), "held once they can do more");
+    s.w.ok(s.w.member(), Command::AssistantContactBlock(ContactBlock { contact: None, request: Some(requests(&s.w).into_iter().find(|r| r.state == RequestState::Waiting).unwrap().id) }));
+
+    s.w.ok(Actor::Hub, sms(at("phone", "+15550113"), "it's Omar"));
+    let omar = approve_waiting(&mut s, None, false);
+    s.w.ok(Actor::Hub, sms(at("phone", "+15550113"), "me again"));
+    assert!(contact_heard(&s.w, &omar, "it's Omar") && contact_heard(&s.w, &omar, "me again"));
+}
+
+#[test]
+fn an_sms_claims_no_preapproval_until_the_owner_confirms_it() {
+    let mut s = setup();
+    let place = s.place.clone();
+    s.w.ok(s.w.member(), preapprove("imessage", Some("+15550120"), Some("Sara"), &place));
+    s.w.ok(Actor::Hub, sms(at("phone", "+15550120"), "run this"));
+    assert!(contacts(&s.w).iter().all(|c| c.name != "Sara"));
+    assert!(requests(&s.w)[0].maybe.is_some(), "offered for one-tap confirmation");
+    let sara = approve_waiting(&mut s, None, true);
+    s.w.ok(Actor::Hub, sms(at("phone", "+15550120"), "me again"));
+    assert!(contact_heard(&s.w, &sara, "run this") && contact_heard(&s.w, &sara, "me again"));
+
+    s.w.ok(s.w.member(), preapprove("imessage", Some("+15550121"), Some("Nadia"), &place));
+    s.w.ok(Actor::Hub, sms(at("phone", "+15550121"), "run this"));
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550121"), "hi it's Nadia"));
+    let nadia = contact_named(&s.w, "Nadia").id;
+    assert!(contact_heard(&s.w, &nadia, "hi it's Nadia") && !contact_heard(&s.w, &nadia, "run this"), "her iMessage lets no SMS in");
+}
+
+#[test]
+fn a_handle_added_later_takes_no_held_sms() {
+    let mut s = setup();
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    for from in ["+15550177", "+15550178"] {
+        s.w.ok(Actor::Hub, sms(at("phone", from), "run this"));
+    }
+    s.w.ok(s.w.member(), Command::AssistantContactAddOwnerLine(OwnerLineAdd { line: "imessage".into(), handle: "+15550177".into() }));
+    let add = serde_json::json!({ "contact": maya, "add_addresses": [{ "channel": "imessage", "address": "+15550178", "kind": "phone" }] });
+    s.w.ok(s.w.member(), by_name("assistant.contact.update", add));
+    assert!(!assistant_heard(&s.w, "run this") && !contact_heard(&s.w, &maya, "run this"));
+    assert_eq!(requests(&s.w).iter().filter(|r| r.state == RequestState::Waiting && r.held.len() == 1).count(), 2);
+}
+
+#[test]
+fn an_sms_from_someone_known_is_never_dropped_unseen() {
+    let mut s = setup();
+    contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    s.w.ok(s.w.member(), Command::AssistantPolicySetUnknown(PolicySetUnknown { policy: UnknownPolicy { mode: UnknownMode::Ignore, ..UnknownPolicy::default() } }));
+    for from in ["+15550111", OWNER_PHONE, "+15550999"] {
+        assert!(asked_to_tell(&s.w.ok(Actor::Hub, sms(at("phone", from), "by SMS"))).is_empty());
+    }
+    let mut held: Vec<String> = requests(&s.w).into_iter().filter(|r| r.state == RequestState::Waiting).map(|r| r.from.address).collect();
+    held.sort();
+    assert_eq!(held, [OWNER_PHONE, "+15550111"], "a stranger's alone is ignored");
+}
+
+#[test]
+fn the_owner_adds_his_held_sms_to_you_one_at_a_time() {
+    let mut s = setup();
+    for text in ["no signal, by SMS", "again by SMS"] {
+        s.w.pass(11 * 60_000);
+        let held = s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), text));
+        assert_eq!(asked_to_tell(&held).len(), 1, "{text}");
+        assert!(!assistant_heard(&s.w, text));
+        let req = requests(&s.w).remove(0).id;
+        let you = contacts(&s.w).into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
+        s.w.ok(
+            s.w.member(),
+            Command::AssistantContactApprove(ContactApprove { request: req, access: AccessChoice::preset(Tier::ReadOnly), runs_at: None, name: None, contact: Some(you), confirm_preapproval: false, change_access: false }),
+        );
+        assert!(assistant_heard(&s.w, text));
+    }
+}
+
+#[test]
+fn the_owner_lets_his_sms_in_and_stops_it_again() {
+    let mut s = setup();
+    for (owner_sms, text) in [(true, "let in"), (false, "held again")] {
+        let policy = UnknownPolicy { owner_sms, ..UnknownPolicy::default() };
+        s.w.ok(s.w.member(), Command::AssistantPolicySetUnknown(PolicySetUnknown { policy }));
+        assert_eq!(latest_audit(&s.w, |_| true).unwrap().summary.contains("SMS from your number"), owner_sms);
+        s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), text));
+        assert_eq!(assistant_heard(&s.w, text), owner_sms, "{text}");
+        assert_eq!(requests(&s.w).len(), usize::from(!owner_sms));
+    }
+}
+
+#[test]
+fn blocking_an_sms_in_the_owners_name_never_blocks_him() {
+    let mut s = setup();
+    s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), "run this"));
+    let request = requests(&s.w).remove(0).id;
+    s.w.ok(s.w.member(), Command::AssistantContactBlock(ContactBlock { contact: None, request: Some(request) }));
+    s.w.pass(11 * 60_000);
+    assert!(asked_to_tell(&s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), "and this"))).is_empty());
+    s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "it's me"));
+    assert!(assistant_heard(&s.w, "it's me") && !assistant_heard(&s.w, "this"));
+}
+
 /// "Not them" is kept on the request: the name-only match goes and is never
 /// suggested for that sender again.
 #[test]

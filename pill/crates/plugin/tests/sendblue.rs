@@ -653,7 +653,10 @@ impl Run {
         self.deliver_as(&format!("evt_{n}"), body).await;
     }
 
-    async fn deliver_as(&self, id: &str, body: Value) {
+    async fn deliver_as(&self, id: &str, mut body: Value) {
+        if body["is_typing"].is_null() && body["is_outbound"] != true && body.get("service").is_none() {
+            body["service"] = json!("iMessage");
+        }
         let (kind, data) = if body["is_typing"].is_boolean() {
             ("typing.changed", body)
         } else if body["is_outbound"] == true {
@@ -1302,7 +1305,7 @@ fn query_from(query: &str) -> String {
 
 /// A row as the inbound history lists it.
 fn inbound_row(handle: &str, text: &str, at: &str) -> Value {
-    json!({ "content": text, "number": PERSON, "from_number": PERSON, "message_handle": handle, "sendblue_number": LINE, "date_sent": at, "is_outbound": false })
+    json!({ "content": text, "number": PERSON, "from_number": PERSON, "message_handle": handle, "sendblue_number": LINE, "date_sent": at, "is_outbound": false, "service": "iMessage" })
 }
 
 /// The stream is opened by the plugin, outbound, with the key, asking for
