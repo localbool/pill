@@ -179,7 +179,7 @@ test("every screen-reader utility, found by its shape, is held at its placing bo
   }
   // Every exemption still names a rule (none stale), and the utilities the app has are all found anchored.
   assert.deepEqual([...EXEMPT.keys()].filter((k) => !exempt.has(k)), [], "every EXEMPT entry still names a rule");
-  for (const u of [".u-sr", ".rlc-sr", ".dla-vh", ".dlv-vh", ".limg-sr", ".onb .onb-vh"]) {
+  for (const u of [".u-sr", ".rlc-sr", ".wdc-sr", ".dla-vh", ".dlv-vh", ".limg-sr", ".onb .onb-vh"]) {
     assert.ok(anchored.some((k) => k.endsWith(` :: ${u}`)), `${u} anchored: ${JSON.stringify(anchored)}`);
   }
   assert.equal(anchored.filter((k) => k.endsWith(" :: .u-sr")).length, 2, "both `.u-sr` (unified.css, the sidebar pages' kit)");

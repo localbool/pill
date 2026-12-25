@@ -855,6 +855,7 @@ test("P1-1: Sheet: an address change says `onAway` where given, else `onClose`; 
     "@ui-sdk/solid/alert-dialog": 'const AlertDialog = "AlertDialog", AlertDialogBackdrop = "AlertDialogBackdrop", AlertDialogContent = "AlertDialogContent", AlertDialogDescription = "AlertDialogDescription", AlertDialogTitle = "AlertDialogTitle";',
     "@ui-sdk/solid/dialog": 'const Dialog = "Dialog", DialogBackdrop = "DialogBackdrop", DialogClose = "DialogClose", DialogContent = "DialogContent", DialogTitle = "DialogTitle";',
     "../settings/Overlay": "const refocus = () => {};",
+    "../shell/focusBack": "const raisesKeyboard = () => false;",
     "../ui": 'const Ic = "Ic";',
     "./Button": 'const Btn = "Btn";',
     "./Field": "const fieldId = (p) => `${p}-1`;",

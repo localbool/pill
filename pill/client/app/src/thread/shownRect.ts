@@ -4,7 +4,7 @@
 // back to the turn's start and pulled the menu off the words it is about.
 
 /** The app's screen-reader utilities: words that are never drawn. */
-export const UNSEEN = ".sr, .u-sr, .rlc-sr, .dla-vh, .onb-vh, .dlv-vh, .limg-sr";
+export const UNSEEN = ".sr, .u-sr, .rlc-sr, .wdc-sr, .dla-vh, .onb-vh, .dlv-vh, .limg-sr";
 
 /** What is drawn as a whole beside the words (a chip's icon, a picture): counted with them. */
 const drawn = (el: Element) => el instanceof SVGSVGElement || el instanceof HTMLImageElement || el instanceof HTMLCanvasElement || el instanceof HTMLVideoElement;
