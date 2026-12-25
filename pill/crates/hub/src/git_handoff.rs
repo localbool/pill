@@ -2270,10 +2270,16 @@ pub(crate) fn caller_from_store(store: &pill_record::SqliteStore, thread: &Threa
     Ok(Ok(Caller { project, policy, denied, capped, parent, claimed_items: claimed, lineage, reads_only }))
 }
 
-/// The machine a thread runs on, if it takes handoffs.
-fn node_of(way: &WayIn, thread: &ThreadId) -> Result<(NodeId, Arc<crate::files::Files>), String> {
+/// The machine a thread runs on, if it takes handoffs. An Agent-Managed
+/// server that does not take its work (it left that project) is none, and
+/// is never named, connected or away.
+async fn node_of(way: &WayIn, thread: &ThreadId) -> Result<(NodeId, Arc<crate::files::Files>), String> {
     let files = way.files.get().cloned().ok_or("this hub reaches no machines yet")?;
-    let node = way.transcripts.view(thread).and_then(|view| view.runner()).ok_or_else(|| format!("thread {thread} is on no machine yet: send it a message first"))?;
+    let on_none = || format!("thread {thread} is on no machine yet: send it a message first");
+    let node = way.transcripts.view(thread).and_then(|view| view.runner()).ok_or_else(on_none)?;
+    if crate::runner::server_refuses(&way.record, thread, &node).await {
+        return Err(on_none());
+    }
     if !files.takes_git_handoff(&node) {
         return Err(format!("{} is away or runs a pill.dev from before branch handoffs: update it, then retry", files.node_name(&node)));
     }
@@ -2849,7 +2855,7 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
         if crate::file_write::actor_in_vm(&way.record, &Actor::Thread { thread: thread.clone() }).await? {
             return Err(VM_HANDS_OVER_NOTHING.into());
         }
-        let (node, files) = node_of(way, thread)?;
+        let (node, files) = node_of(way, thread).await?;
         takes_refs = files.takes_git_fetch_refs(&node);
         Some(WayNode { files, node })
     };

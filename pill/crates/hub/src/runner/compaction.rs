@@ -282,12 +282,15 @@ impl Runner {
 
     /// A thread settled or parked (`thread.archived`, `thread.parked`) while
     /// a standalone compaction of it runs: its node is told to stop it, and
-    /// it is let go of. One attached to a turn ends with that turn.
-    pub(super) fn stop_standalone_compaction(&mut self, thread: &ThreadId) {
+    /// it is let go of. One attached to a turn ends with that turn. An
+    /// Agent-Managed server that does not take its work is told nothing.
+    pub(super) async fn stop_standalone_compaction(&mut self, thread: &ThreadId) {
         let Some(compacting) = self.compacting.get(thread).filter(|compacting| compacting.turn.is_none()).cloned() else { return };
         self.compacting.remove(thread);
-        let id = format!("interrupt:{thread}:standalone:{}", compacting.message);
-        self.transcripts.send_after(&compacting.node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        if !server_refuses(&self.record, thread, &compacting.node).await {
+            let id = format!("interrupt:{thread}:standalone:{}", compacting.message);
+            self.transcripts.send_after(&compacting.node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        }
         self.busy.remove(thread);
         self.handed.remove(thread);
         self.handed_over.remove(thread);
@@ -438,6 +441,10 @@ impl Runner {
         let let_go = self.compacting_let_go.get(thread).is_some_and(|gone| seq > gone.after_seq);
         let names_one = self.transcripts.view(thread).is_some_and(|view| sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE));
         if !names_one && !let_go {
+            return;
+        }
+        // Never held again on a server its thread left: no end would come.
+        if self.leave_refusing_server(thread).await {
             return;
         }
         let Some(row) = self.thread(thread).await else { return };
@@ -642,7 +649,21 @@ impl Runner {
     /// never began holds nothing on: let go now, the record's turn counted
     /// as compacted, and its message runs.
     pub(super) async fn on_compact_due(&mut self, thread: &ThreadId, message: &str) {
-        let Some(compacting) = self.compacting.get(thread).filter(|compacting| compacting.message == message) else { return };
+        let Some(node) = self.compacting.get(thread).filter(|compacting| compacting.message == message).map(|compacting| compacting.node.clone()) else { return };
+        // An Agent-Managed server that does not take its thread's work is
+        // told nothing, and its end is not heard: let go of now. Where the
+        // record cannot say, it is looked at again a little later.
+        let (of, on) = (thread.clone(), node.clone());
+        match self.record.read_fast(move |store| server_refuses_in(store, &of, &on)).await {
+            Ok(false) => {}
+            Ok(true) => {
+                self.leave_refusing_server(thread).await;
+                self.compaction_left(thread, &node);
+                return Box::pin(self.dispatch(thread, None, false)).await;
+            }
+            Err(_) => return self.later(WORD_SETTLE, Msg::CompactDue { thread: thread.clone(), message: message.to_owned() }),
+        }
+        let Some(compacting) = self.compacting.get(thread) else { return };
         eprintln!("pill-hub: thread {thread}'s compaction ran past {} seconds; it is stopped", self.config.compact_deadline_ms / 1000);
         let id = format!("interrupt:{thread}:over:{message}");
         self.transcripts.send_after(&compacting.node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
@@ -690,6 +711,28 @@ impl Runner {
                 self.handed.remove(&thread);
             }
         }
+    }
+
+    /// `thread` left `node`, an Agent-Managed server
+    /// ([`Runner::lives_on_no_machine`]): a compaction of the hub's own held
+    /// there, or that it is said to hold, is let go of. No end of it is heard
+    /// from there any more, so the thread's next turn would wait behind it
+    /// until its deadline; and the server is told nothing, not even to stop.
+    /// Whether a turn of the record's waited behind it, still to be sent.
+    pub(super) fn compaction_left(&mut self, thread: &ThreadId, node: &NodeId) -> bool {
+        self.compacting_let_go.remove(thread);
+        self.carried_away.remove(thread);
+        if self.transcripts.view(thread).is_some_and(|view| sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE)) {
+            self.transcripts.set(thread, Meta::Sent(String::new()));
+        }
+        if !self.compacting.get(thread).is_some_and(|compacting| compacting.node == *node) {
+            return false;
+        }
+        let left = self.compacting.remove(thread).expect("held");
+        self.busy.remove(thread);
+        self.handed.remove(thread);
+        self.handed_over.remove(thread);
+        left.turn.is_some()
     }
 
     /// `node` came back without a compaction of the hub's own it was handed
@@ -759,8 +802,10 @@ impl Runner {
         self.lost_compactions.insert(thread.clone(), view.started_seq);
         self.transcripts.set(thread, Meta::Cut(view.started_seq));
         self.transcripts.set(thread, Meta::Sent(String::new()));
-        let id = format!("interrupt:{thread}:away:{}", view.started_seq);
-        self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        if !server_refuses(&self.record, thread, node).await {
+            let id = format!("interrupt:{thread}:away:{}", view.started_seq);
+            self.transcripts.send_after(node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        }
         // Pieces its node wrote before are told as it comes back, and one
         // being written as this is set shows the turn open once more: closed
         // again until none does, or the turn waiting behind it would be

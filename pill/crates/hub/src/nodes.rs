@@ -18,9 +18,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use pill_proto::remote_cua::CuaRpcReply;
+use pill_proto::skills_mcp::{mcp_request_id, mcp_rpc_error, McpProxyReply, MCP_ACCESS_DENIED};
 use pill_proto::version::{intersect_features, negotiate, Range};
 use pill_proto::wire::{
-    tool_catalog_hash, Ack, Carries, Heartbeat, Hello, HubFrame, JobOut, JobOutKind, NodeFrame, ToolCatalog, ToolsRef, Welcome, HELD_CATALOGS_MAX, TOOL_CATALOG_FEATURE,
+    tool_catalog_hash, Ack, Carries, Heartbeat, Hello, HubFrame, JobOut, JobOutKind, NodeFrame, ToolCatalog, ToolResult, ToolsRef, Welcome, HELD_CATALOGS_MAX, TOOL_CATALOG_FEATURE,
     TOOL_CATALOG_MISSING, known_features, THREAD_BASES_FEATURE, WIRE_MIN_VERSION, WIRE_VERSION,
 };
 use pill_proto::{Millis, NodeId, ThreadId};
@@ -4596,6 +4598,54 @@ impl Inner {
         };
     }
 
+    /// Whether `node` is an Agent-Managed server that the record says takes
+    /// no work of `thread`'s ([`crate::runner::server_refuses_in`]): it was
+    /// never its project's, or left it. Asked of the record as each frame
+    /// comes, never of what the hub notes: a piece being written as a thread
+    /// leaves may note the server as its machine again, and the first piece
+    /// of a thread that never ran would. An error where the record cannot be
+    /// read, which is no refusal: what was sent may be the server's to send.
+    /// Any other machine refuses none, and nothing is read for it.
+    async fn server_refuses(&self, node: &NodeId, thread: &ThreadId) -> Result<bool, crate::record::RecordError> {
+        if !self.managed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(node) {
+            return Ok(false);
+        }
+        let record = self.record.get().ok_or(crate::record::RecordError::Stopped)?;
+        let (of, on) = (thread.clone(), node.clone());
+        record.read_fast(move |store| crate::runner::server_refuses_in(store, &of, &on)).await
+    }
+
+    /// Takes nothing of `frame`, of a thread whose work the record says
+    /// `node`, an Agent-Managed server, does not take, or (`unread`) that it
+    /// could not be asked of. A piece is acknowledged where it is refused,
+    /// as one of a dropped thread is, or it would be sent again on every
+    /// reconnect; never where the record was not read, as it may be a
+    /// thread's of the server's own project: the next piece then shows a
+    /// gap, and the server sends it again. A call is answered, either way,
+    /// as one of a thread that does not live there.
+    fn turn_away(&self, node: &NodeId, frame: NodeFrame, unread: bool) {
+        match frame {
+            NodeFrame::Entry(piece) if !unread => {
+                self.outbox.ack(node, piece.thread, piece.seq);
+            }
+            NodeFrame::ToolCall(call) => {
+                // Under the id every answer to the call goes under.
+                let id = format!("tool-result:{}:{}", call.thread, call.call);
+                let error = Some("that thread does not live on this node".to_owned());
+                self.outbox.send(node, &HubFrame::ToolResult(ToolResult { id, call: call.call, thread: call.thread, content: String::new(), error, images: Vec::new() }));
+            }
+            NodeFrame::CuaRpcReq(req) => {
+                self.outbox.send(node, &HubFrame::CuaRpcReply(CuaRpcReply::failed(req.req_id, crate::mcp_proxy::NOT_HERE)));
+            }
+            NodeFrame::McpProxyReq(req) if crate::mcp_proxy::expects_reply(&req.message) && self.mcp.get().is_some_and(|mcp| mcp.speaks(node)) => {
+                let why = crate::mcp_proxy::NOT_HERE;
+                let message = mcp_rpc_error(mcp_request_id(&req.message), MCP_ACCESS_DENIED, why);
+                self.outbox.send(node, &HubFrame::McpProxyReply(McpProxyReply { call_id: req.call_id, session_id: req.session_id, message: Some(message), error: Some(why.into()) }));
+            }
+            _ => {}
+        }
+    }
+
     /// A node's welcome let in: whose it was noted to be with its line is
     /// what a later one turned away puts back. Not once another connection
     /// has taken its place, whose own welcome says it.
@@ -4898,6 +4948,22 @@ impl Inner {
             }
             if let NodeFrame::Usage(usage) = &mut frame {
                 usage.events.retain(|event| event.thread.as_deref().and_then(|t| ThreadId::parse(t).ok()).is_some_and(|t| owns(&t)));
+            }
+        }
+        // What an Agent-Managed server writes into a thread, or calls as one,
+        // is taken only while the record has it take the thread's work.
+        let as_thread = match &frame {
+            NodeFrame::Entry(piece) => Some(&piece.thread),
+            NodeFrame::ToolCall(call) => Some(&call.thread),
+            NodeFrame::McpProxyReq(req) => Some(&req.thread),
+            NodeFrame::CuaRpcReq(req) => Some(&req.thread),
+            _ => None,
+        };
+        if let Some(thread) = as_thread {
+            let refuses = self.server_refuses(node, thread).await;
+            if !matches!(refuses, Ok(false)) {
+                self.turn_away(node, frame, refuses.is_err());
+                return None;
             }
         }
         match frame {
@@ -11378,6 +11444,22 @@ mod silent_cut_tests {
             let files = files.clone();
             async move { files.agent_read(record, Some(way), &actor, tool, serde_json::json!({ "node": name, "path": "/srv/site/a.md" })).await.unwrap_err() }
         };
+        // Two places in the record, away and naming no node, one with the
+        // server's name. (Renamed there: a server joins under a name no
+        // place has, and a place may be added under it after.)
+        let mut places = Vec::new();
+        for (n, name) in [SERVER, NO_ONES].into_iter().enumerate() {
+            let made = applied(&world, &format!("place-{n}"), "place.add", serde_json::json!({ "name": format!("Spare {n}"), "where": "away", "at_once": 1, "when_full": { "then": "queue" } })).await;
+            let Output::Created { row } = made else { panic!("{made:?}") };
+            let raw = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
+            raw.busy_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_place SET body = json_set(body, '$.name', ?1) WHERE id = ?2", [name, row.id.as_str()]).unwrap(), 1);
+            places.push(row.id);
+        }
+        let revealed = |actor: Actor, place: String| {
+            let files = files.clone();
+            async move { files.agent_read(record, Some(way), &actor, "files.reveal", serde_json::json!({ "place": place, "path": "/srv/site/a.md" })).await.unwrap_err() }
+        };
         // With no machine connected, then with the studio.
         for connected in [false, true] {
             if connected {
@@ -11396,6 +11478,12 @@ mod silent_cut_tests {
                 assert_eq!(said(files.node_resolved(record, actor, None, Some(&server)).await), files.node_resolved(record, actor, None, Some(&no_ones)).await);
                 assert_eq!(said(files.node_named_for(record, actor, None, Some(&server)).await), files.node_named_for(record, actor, None, Some(&no_ones)).await);
             }
+            // Shown by a place of the server's name: as by one no machine
+            // is named after, and never that a server is away.
+            let (server, no_ones) = (revealed(home.clone(), places[0].clone()).await, revealed(home.clone(), places[1].clone()).await);
+            assert_eq!(server.replace(SERVER, NO_ONES), no_ones, "connected: {connected}");
+            assert!(!server.contains("offline") && !server.contains("away"), "{server}");
+            assert_eq!(revealed(Actor::Hub, places[0].clone()).await, format!("{SERVER} is offline"), "the premise: it is found by that name");
             // Its own project's thread, and the hub, are told it is away.
             for actor in [&ours, &Actor::Hub] {
                 assert_eq!(by_name(actor.clone(), "files.read_from_node", SERVER).await, format!("{SERVER} is away"));
@@ -11408,6 +11496,94 @@ mod silent_cut_tests {
         let studio = pill_proto::Node { id: world.node.clone(), agent_managed: None, ..server.clone() };
         world.hub.keys.mirror(&[server, studio], &[]);
         assert_eq!(files.node_resolved(record, &other, Some(SERVER), None).await, Ok(world.node.clone()));
+        world.end().await;
+    }
+
+    /// A thread the hub still notes on a server that no longer takes its
+    /// work (it moved before the hub let go of one) reads no diff there and
+    /// hands no branch off: it is told, as anyone who asks for its diff is,
+    /// that it is on no machine, connected or away, never which, and the
+    /// server is asked nothing. Nor does another project's thread read the
+    /// diff of one that does run there. Its own project's is read, and told
+    /// it is away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_thread_noted_on_a_server_it_left_reads_no_diff_and_hands_off_no_branch_there() {
+        use crate::transcripts::Meta;
+        use pill_proto::wire::{ChangesFrame, GitBundleExported};
+        let world = World::start("server-stale-view").await;
+        let walled = Walled::start(&world).await;
+        walled.cross(&world).await;
+        for thread in [&walled.ours, &walled.other, &walled.straddler] {
+            world.hub.transcripts.set(thread, Meta::Node(walled.amn.clone()));
+        }
+        let (record, way, files) = (&world.hub.record, &world.hub.way, world.nodes.inner.files.clone());
+        let as_thread = |thread: &ThreadId| Actor::Thread { thread: thread.clone() };
+        let me = Actor::Member { member: world.owner.clone() };
+        let changes = |actor: Actor, of: &ThreadId| {
+            let args = serde_json::json!({ "thread": of });
+            async move {
+                let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(way), stores: None, decider: None, outbox: None };
+                crate::reads::read(record, &with, &actor, "thread.changes", args).await
+            }
+        };
+        let publish = |thread: &ThreadId| {
+            let thread = thread.clone();
+            async move { crate::git_handoff::call(way, &thread, "branch_publish", &serde_json::json!({})).await.1 }
+        };
+        let on_none = |thread: &ThreadId| format!("thread {thread} is on no machine yet");
+
+        let mut sent = walled.up(&world, 1).await;
+        files.note_features(&walled.amn, &[pill_proto::wire::GIT_HANDOFF_FEATURE.to_owned()], false);
+        for connected in [true, false] {
+            if !connected {
+                assert!(world.nodes.inner.outbox.take(&walled.amn, 1));
+            }
+            for left in [&walled.other, &walled.straddler] {
+                for actor in [as_thread(left), me.clone()] {
+                    assert_eq!(changes(actor.clone(), left).await, Err(on_none(left)), "connected: {connected}, {actor:?}");
+                }
+                assert_eq!(publish(left).await, Some(format!("{}: send it a message first", on_none(left))), "connected: {connected}");
+            }
+            // One that does run there, asked of by another project's thread.
+            assert_eq!(changes(as_thread(&walled.other), &walled.ours).await, Err(on_none(&walled.ours)), "connected: {connected}");
+            while let Ok(out) = sent.try_recv() {
+                if let Out::Frame(text) = out {
+                    let frame: HubFrame = serde_json::from_str(&text).unwrap();
+                    assert!(!matches!(frame, HubFrame::ReadChanges(_) | HubFrame::GitBundleExport(_)), "asked of it: {text}");
+                }
+            }
+            if !connected {
+                let away = changes(as_thread(&walled.ours), &walled.ours).await.unwrap_err();
+                assert_eq!(away, crate::files::MACHINE_WENT_AWAY, "its own is told as ever");
+                let old = publish(&walled.ours).await.unwrap();
+                assert!(old.starts_with(&format!("{SERVER} is away or runs")), "{old}");
+                continue;
+            }
+            // Its own project's thread, and the member of it: read there.
+            let answers = async {
+                let (own, members, published) = (changes(as_thread(&walled.ours), &walled.ours).await, changes(me.clone(), &walled.ours).await, publish(&walled.ours).await);
+                (own.unwrap(), members.unwrap(), published.unwrap())
+            };
+            tokio::pin!(answers);
+            let (own, members, published) = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let out = tokio::select! {
+                        done = &mut answers => return done,
+                        out = sent.recv() => out.expect("its line is open"),
+                    };
+                    let Out::Frame(text) = out else { continue };
+                    match serde_json::from_str::<HubFrame>(&text).unwrap() {
+                        HubFrame::ReadChanges(read) => files.answered(&walled.amn, NodeFrame::Changes(ChangesFrame { branch: Some("site".into()), ..ChangesFrame::to(read.id, read.thread) })),
+                        HubFrame::GitBundleExport(order) => files.answered(&walled.amn, NodeFrame::GitBundleExported(GitBundleExported { id: order.id, error: Some("nothing to hand off".into()), ..Default::default() })),
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("answered in time");
+            assert_eq!((own["branch"].as_str(), members["branch"].as_str()), (Some("site"), Some("site")));
+            assert!(published.contains("nothing to hand off"), "asked of the server: {published}");
+        }
         world.end().await;
     }
 
@@ -11488,7 +11664,7 @@ mod silent_cut_tests {
         let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, change_access: false };
         record.apply(Envelope::new("contact-approve", me, Command::AssistantContactApprove(approve))).await.unwrap();
         let talk = record.read(|store| Ok(store.all::<Thread>()?.into_iter().find(Thread::contact_conversation).expect("her conversation").id)).await.unwrap();
-        let maya = Actor::Thread { thread: talk };
+        let maya = Actor::Thread { thread: talk.clone() };
 
         let files = &world.nodes.inner.files;
         let mut sent = walled.up(&world, 1).await;
@@ -11497,6 +11673,14 @@ mod silent_cut_tests {
                 assert!(world.nodes.inner.outbox.take(&walled.amn, 1));
             }
             assert_eq!(files.reachable_for(record, &maya, &walled.amn).await, Err(MACHINE_GONE), "connected: {connected}");
+            // Nor is anything asked there for her conversation, should the
+            // hub note it on the server.
+            assert!(crate::runner::server_refuses(record, &talk, &walled.amn).await, "connected: {connected}");
+            assert!(!crate::runner::server_refuses(record, &talk, &world.node).await, "a machine is no server");
+            world.hub.transcripts.set(&talk, crate::transcripts::Meta::Node(walled.amn.clone()));
+            let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&world.hub.way), stores: None, decider: None, outbox: None };
+            let changes = crate::reads::read(record, &with, &Actor::Member { member: world.owner.clone() }, "thread.changes", serde_json::json!({ "thread": talk })).await;
+            assert_eq!(changes, Err(format!("thread {talk} is on no machine yet")), "connected: {connected}");
             assert!(matches!(walled.deliverable_read(&world, &maya).await, Err(ByteSourceError::Refused(_))), "connected: {connected}");
         }
         asked_nothing(&mut sent);

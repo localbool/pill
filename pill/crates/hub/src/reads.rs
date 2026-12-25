@@ -1827,7 +1827,14 @@ async fn answer_thread_changes(record: &Record, with: &ReadWith<'_>, sight: Box<
     if let Some(base) = &asked.base {
         pill_proto::reads::check_base_ref(base)?;
     }
-    let node = way.transcripts.view(&thread).and_then(|view| view.runner()).ok_or_else(|| format!("thread {thread} is on no machine yet"))?;
+    let on_none = || format!("thread {thread} is on no machine yet");
+    let node = way.transcripts.view(&thread).and_then(|view| view.runner()).ok_or_else(on_none)?;
+    // An Agent-Managed server that does not take the thread's work
+    // (it left that project), or the caller's, is asked nothing and
+    // never named, connected or away.
+    if withheld_server(record, &sight, &thread, &node).await {
+        return Err(on_none());
+    }
     let files = way.files.get().ok_or("this hub reads no files yet")?;
     let changes = files.changes_at(&node, thread.clone(), asked.scope, asked.base, asked.turn_seq).await?;
     if let Some(folder) = &changes.not_git {
@@ -1877,7 +1884,12 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
     // A steer's files cannot be put back on their own; a thread on no
     // machine (a Home thread, one never run) has no folder: either
     // way its conversation alone is rewound.
-    let runner = way.transcripts.view(&thread).and_then(|view| view.runner());
+    // Nor is one on an Agent-Managed server that does not take its
+    // work, or the caller's: asked nothing and never named.
+    let runner = match way.transcripts.view(&thread).and_then(|view| view.runner()) {
+        Some(node) if withheld_server(record, &sight, &thread, &node).await => None,
+        runner => runner,
+    };
     let (files, unavailable) = match runner {
         _ if target.steer => (pill_proto::wire::RewindFrame::to(String::new(), thread.clone()), Some("steer")),
         Some(node) => {
@@ -2775,6 +2787,18 @@ async fn seen_thread(record: &Record, sight: &Sight, thread: &ThreadId) -> Resul
         Some(row) if sight.sees_thread(&row) => Ok(row),
         _ => Err(format!("thread {thread} does not exist")),
     }
+}
+
+/// Whether `node`, where `thread` is noted, is an Agent-Managed server that
+/// does not take its work, or that of the thread that asks
+/// ([`crate::runner::server_refuses`]): read as no machine then.
+async fn withheld_server(record: &Record, sight: &Sight, thread: &ThreadId, node: &pill_proto::NodeId) -> bool {
+    for of in std::iter::once(thread).chain(sight.thread.as_ref().map(|me| &me.id).filter(|me| *me != thread)) {
+        if crate::runner::server_refuses(record, of, node).await {
+            return true;
+        }
+    }
+    false
 }
 
 /// The usage dashboard, kept for a thread to the projects it sees: in a

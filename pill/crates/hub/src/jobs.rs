@@ -675,6 +675,11 @@ fn remote_now(store: &pill_record::SqliteStore, thread: &Thread, node: &NodeId) 
     Ok(Remote { name: Some(row.name), refused })
 }
 
+/// Why a job that needs its thread's machine never ran: the thread is on
+/// none, or on an Agent-Managed server that does not take its work (it left
+/// that project), which is never named.
+const ON_NO_MACHINE: &str = "This thread isn't on a machine yet: start it once first";
+
 /// Why a job given secrets is never sent to a node from before
 /// [`pill_proto::wire::JOB_ENV_FEATURE`].
 pub const JOB_ENV_OLD_NODE: &str = "Its machine runs a Pill node from before jobs could be given secrets, so it never ran: update that machine's Pill node, then start the job again";
@@ -3184,13 +3189,20 @@ impl Jobs {
     /// woken under a turn: taken before any. `Err(None)` once the job's
     /// stop is asked; a wake under way then runs on alone, its pin let go
     /// as it ends. `quiet`: nothing said of the wake or the wait (a parked
-    /// hand-over, tried again and again).
+    /// hand-over, tried again and again). [`ON_NO_MACHINE`], for good: an
+    /// Agent-Managed server that no longer takes the thread's work.
     #[allow(clippy::too_many_arguments)]
     async fn ensure_delivery_link(self: &Arc<Self>, row: &Job, node: &NodeId, route: &LinkRoute, purpose_sandbox: &str, purpose_node: &str, quiet: bool, stop: &mut watch::Receiver<bool>) -> Result<(NodeId, Option<crate::sandbox_links::TransferGuard>), Option<String>> {
         if *stop.borrow() {
             return Err(None);
         }
         let link = route.link(node);
+        // Noted as the job began, perhaps long ago (a wait for a turn, its
+        // command's run, a restart): its thread may have left the project of
+        // the Agent-Managed server it was on since.
+        if crate::runner::server_refuses(&self.record, &row.thread, link).await {
+            return Err(Some(ON_NO_MACHINE.into()));
+        }
         // The sandbox it is asked of now, and its wake.
         let (at, waking) = match route {
             LinkRoute::Machine => (None, None),
@@ -4785,6 +4797,23 @@ impl Jobs {
             self.fail(&job, None, SANDBOX_THREAD_GONE).await;
             return;
         }
+        // Its thread's machine, where the job needs one. An Agent-Managed
+        // server that does not take the thread's work is none, whatever the
+        // hub last noted: it fails before a secret is read, or anything is
+        // packed or sent. (A sandbox job looks again before each use of it.)
+        let needs_machine = row.node.is_none() && row.sandbox.as_ref().is_none_or(JobSandbox::on_machine);
+        let runner = if needs_machine { self.transcripts.view(&row.thread).and_then(|view| view.runner()) } else { None };
+        if let Some(on) = &runner {
+            if crate::runner::server_refuses(&self.record, &row.thread, on).await {
+                if row.sandbox.is_some() && self.inner().stops.contains_key(&job) {
+                    return;
+                }
+                self.unstage_by(&leased_by);
+                self.keep(&job, None);
+                self.fail(&job, None, ON_NO_MACHINE).await;
+                return;
+            }
+        }
         // Its secrets, read now, right before it runs: one it may not be
         // given fails it by name, before anything runs anywhere. A job for
         // a thread in an Isolated VM never runs on its machine (the node
@@ -4848,14 +4877,14 @@ impl Jobs {
                 }
                 Some(target.clone())
             }
-            None => self.transcripts.view(&row.thread).and_then(|view| view.runner()),
+            None => runner,
         };
         let Some(node) = node else {
             // Never handed its secrets: its unlocks go back before its
             // thread is told, here and at each failure below.
             drop(unlocks);
             self.keep(&job, None);
-            self.fail(&job, None, "This thread isn't on a machine yet: start it once first").await;
+            self.fail(&job, None, ON_NO_MACHINE).await;
             return;
         };
         // A place it names never sends it elsewhere: it runs on the
@@ -4921,6 +4950,12 @@ impl Jobs {
                 self.fail(&job, None, &not_given(why)).await;
                 return;
             }
+            // Nor is one spent for a machine its thread left meanwhile.
+            if !is_remote && crate::runner::server_refuses(&self.record, &row.thread, &node).await {
+                drop(unlocks);
+                self.fail(&job, None, ON_NO_MACHINE).await;
+                return;
+            }
             match Box::pin(self.take_staged_leases(&row.thread, &leased_by, &leased)).await {
                 Ok(mut taken) => {
                     hidden.extend(leased_forms(&taken));
@@ -4938,6 +4973,12 @@ impl Jobs {
             if let Some(out) = self.inner().jobs.get_mut(&job) {
                 out.scrub = Some(Box::new(Scrub { stdout: Redactor::new(&hidden), stderr: Redactor::new(&hidden), hidden, blind: false }));
             }
+        }
+        // Its thread may have moved off that machine as its secrets were read.
+        if !is_remote && crate::runner::server_refuses(&self.record, &row.thread, &node).await {
+            drop(unlocks);
+            self.fail(&job, None, ON_NO_MACHINE).await;
+            return;
         }
         let env = secret_env.into_iter().collect();
         let order = HubFrame::RunJob(RunJob { job: job.clone(), thread: row.thread.clone(), command: row.command.clone(), isolated, env, folder: row.folder.clone(), remote: is_remote });
@@ -5464,8 +5505,11 @@ impl Jobs {
         // anything, asks for a provider or says it runs anywhere.
         let node = if asked.on_machine() {
             let Some(node) = self.transcripts.view(&row.thread).and_then(|view| view.runner()) else {
-                return JobEnd::failed("This thread isn't on a machine yet: start it once first".into());
+                return JobEnd::failed(ON_NO_MACHINE.into());
             };
+            if crate::runner::server_refuses(&self.record, &row.thread, &node).await {
+                return JobEnd::failed(ON_NO_MACHINE.into());
+            }
             Some(node)
         } else {
             None
@@ -6398,7 +6442,7 @@ impl Jobs {
         let mut to: Option<(LinkRoute, PullFor)> = None;
         let mut made: Option<(Option<String>, crate::sandboxes::PulledArchive)> = None;
         let failed = |why: String| {
-            let again = !crate::sandbox_links::transfer_wake_is_final(&why);
+            let again = why != ON_NO_MACHINE && !crate::sandbox_links::transfer_wake_is_final(&why);
             let passes = again && delivery_waits_out(&why, false);
             (why, again, passes)
         };
@@ -6546,8 +6590,14 @@ impl Jobs {
         };
         // Removed however it went, once every try is done, where the last
         // one went: the pieces, the archive and any folder it was being
-        // unpacked into. Its sandbox kept awake until then.
-        if let Some((at, pin)) = last {
+        // unpacked into. Its sandbox kept awake until then. Not on an
+        // Agent-Managed server its thread has left: it is sent nothing more.
+        let went = last.as_ref().map(|(at, _)| at.clone());
+        let left = match went {
+            Some(at) => crate::runner::server_refuses(&self.record, &row.thread, &at).await,
+            None => false,
+        };
+        if let Some((at, pin)) = last.filter(|_| !left) {
             let clean = pull_clean_line(&archive);
             let (jobs, thread) = (self.clone(), row.thread.clone());
             tokio::spawn(async move {
@@ -6618,6 +6668,10 @@ impl Jobs {
         let isolated = handing.isolated;
         // Its turn on the thread's machine, held until it is unpacked there.
         let _turn = self.deliver_turn(node, &row.id, handing.size, stop).await?;
+        // Its thread may have moved off that machine as it waited.
+        if crate::runner::server_refuses(&self.record, &row.thread, node).await {
+            return Err(Some(ON_NO_MACHINE.into()));
+        }
         // Each piece read from the hub's disk as its turn comes, never the
         // whole archive in memory. Once one fails no other is begun; those
         // under way end on their own, so none is let go of half way.
@@ -6951,7 +7005,7 @@ impl Jobs {
             let (why, again, changed) = match ready {
                 Err(None) => return Err(None),
                 Err(Some(why)) => {
-                    let again = !crate::sandbox_links::transfer_wake_is_final(&why);
+                    let again = why != ON_NO_MACHINE && !crate::sandbox_links::transfer_wake_is_final(&why);
                     (why, again, None)
                 }
                 Ok((at, pin)) => {
@@ -6961,6 +7015,10 @@ impl Jobs {
                     // through the wait. Stopped while it waits, its machine
                     // is asked nothing at all, a removal included.
                     let turn = self.pack_turn(&at, &row.id, stop).await?;
+                    // Its thread may have moved off that machine as it waited.
+                    if crate::runner::server_refuses(&self.record, &row.thread, &at).await {
+                        return Err(Some(ON_NO_MACHINE.into()));
+                    }
                     let sent_on = self.outbox.connection(&at);
                     let archive = upload_archive(&row.id, attempt);
                     let got = self.fetch_folder_once(row, &at, asked, isolated, &archive, turn, to, hide, stop).await;
@@ -9663,6 +9721,178 @@ mod tests {
         let sent = run_jobs_sent(&mut mac_rx);
         assert!(sent.iter().any(|r| r.job == own && r.thread == thread), "sent to its own machine: {sent:?}");
         assert_eq!(w.state(&own).await, JobState::Queued, "waits on its machine to start it");
+    }
+
+    // ---------------------- a thread's Agent-Managed server (itm_01MAGPJX)
+
+    /// A project's Agent-Managed server, connected on a line read here.
+    struct Server {
+        shop: String,
+        other: String,
+        node: NodeId,
+        rx: mpsc::Receiver<Line>,
+    }
+
+    impl World {
+        async fn server(&mut self) -> Server {
+            let (shop, other) = (self.made("project.create", json!({ "name": "Shop" })).await, self.made("project.create", json!({ "name": "Other" })).await);
+            let ops = self.made("thread.create", json!({ "title": "Ops", "project": shop })).await;
+            self.set("integration.connect", json!({ "integration_id": "hetzner-cloud", "tier": "open_source_cli" })).await;
+            self.set("integration.profile_add", json!({ "integration_id": "hetzner-cloud", "name": "Work", "account_label": "ops", "capability_tier": "admin" })).await;
+            let digest = crate::keys::digest("a join token of its own");
+            let attach = json!({
+                "integration_id": "hetzner-cloud", "profile": "work", "label": "Staging web", "purpose": "Serve the staging site",
+                "transport": "outbound_join", "thread": ops, "integration_name": "Hetzner Cloud", "digest": digest,
+            });
+            self.set("agent_node.attach", attach).await;
+            let joined = pill_proto::command::NodeJoined { digest, id: None, name: "ubuntu-4gb".into(), os: "Ubuntu 24.04".into(), public_key: crate::keys::digest("the server's own key") };
+            let node: NodeId = match self.record.hub("joined", Command::HubNodeJoined(joined)).await.unwrap().output {
+                pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+                other => panic!("{other:?}"),
+            };
+            let (line, rx) = self.outbox.line();
+            self.outbox.put(&node, 1, line);
+            Server { shop, other, node, rx }
+        }
+
+        /// A thread of `project` the hub notes on `node`.
+        async fn noted_on(&mut self, project: &str, node: &NodeId) -> ThreadId {
+            let thread: ThreadId = IdGen::new().id(9);
+            self.made("thread.create", json!({ "id": thread, "title": "Build", "project": project })).await;
+            let piece = EntryFrame { thread: thread.clone(), seq: 1, at: 1, block: 1, open: false, entry: Some(EntryBody::Text { text: "hi".into() }), detail: None, turn: None, ask: None, retract: false };
+            let _ = self.transcripts.take(node, &piece);
+            assert_eq!(self.transcripts.view(&thread).and_then(|view| view.runner()).as_ref(), Some(node), "the premise");
+            thread
+        }
+    }
+
+    /// A job of a thread the hub still notes on another project's
+    /// Agent-Managed server is never sent there, connected or away: it fails
+    /// as a thread's on no machine does, before its secrets are read, never
+    /// naming the server. Its own project's is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_never_reaches_a_server_that_does_not_take_its_threads_work() {
+        let mut w = World::new("job-server-left").await;
+        let mut server = w.server().await;
+        let jobs = w.jobs(Duration::from_secs(5));
+        let keys = w.keys();
+        keys.put_hub_secret("sandbox:boat.dev", "hub-owned-value-0123456789", 1).unwrap();
+        jobs.use_keys(keys);
+        let left = w.noted_on(&server.other, &server.node).await;
+        for connected in [true, false] {
+            if !connected {
+                assert!(w.outbox.take(&server.node, 1));
+            }
+            // Read, the secret would fail it by its name instead.
+            for secrets in [json!({}), json!({ "K": "sandbox:boat.dev" })] {
+                let job = JobId::parse(&w.made("job.start", json!({ "thread": left, "command": "make", "secrets": secrets })).await).unwrap();
+                jobs.start(job.clone()).await;
+                let row = w.row(&job).await;
+                assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(ON_NO_MACHINE)), "connected: {connected}, {secrets}");
+                assert!(!all_text(&jobs, &job).contains("Staging web"));
+            }
+            assert!(run_jobs_sent(&mut server.rx).is_empty(), "sent nothing, connected: {connected}");
+        }
+        // A secret lease it was given is not spent, and is held for it no
+        // more: another job of the thread may use it.
+        let lent = crate::integrations::vault_lease::lent::Lent::new("server-left", &left, &["a leased value"]).await;
+        let (row, _) = w.leased_job(&jobs, &lent, None).await;
+        assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(ON_NO_MACHINE)));
+        assert_eq!(lent.statuses().await, vec![Some(pill_proto::SecretLeaseStatus::Active)], "nothing spent");
+        assert!(!jobs.holds_lease(&lent.leases[0].lease_id), "nor held");
+        lent.end();
+        let (line, rx) = w.outbox.line();
+        w.outbox.put(&server.node, 2, line);
+        server.rx = rx;
+        let ours = w.noted_on(&server.shop, &server.node).await;
+        let job = JobId::parse(&w.made("job.start", json!({ "thread": ours, "command": "make" })).await).unwrap();
+        jobs.start(job.clone()).await;
+        assert!(run_jobs_sent(&mut server.rx).iter().any(|run| run.job == job && run.thread == ours), "its own project's is sent");
+    }
+
+    /// So it is for a sandbox job that sends a folder from its thread's
+    /// machine or brings files back to it: nothing is packed, no sandbox is
+    /// made. One of the server's own project packs there; and one whose
+    /// thread left that project while its command ran brings nothing back.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_job_packs_and_brings_back_nothing_on_a_server_its_thread_left() {
+        let mut w = World::new("sandbox-server-left").await;
+        let mut server = w.server().await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let to = machine.folder.join("landed");
+        let pull = json!({ "upload": false, "pull": { "paths": ["dist"], "to": to } });
+        let left = w.noted_on(&server.other, &server.node).await;
+        for connected in [false, true] {
+            if !connected {
+                assert!(w.outbox.take(&server.node, 1));
+            } else {
+                let (line, rx) = w.outbox.line();
+                w.outbox.put(&server.node, 2, line);
+                server.rx = rx;
+            }
+            for sandbox in [json!({}), pull.clone()] {
+                let job = w.sandbox_job_of(&left, "true", sandbox.clone()).await;
+                jobs.start(job.clone()).await;
+                let row = w.ended(&job).await;
+                assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(ON_NO_MACHINE)), "connected: {connected}, {sandbox}");
+                assert!(!all_text(&jobs, &job).contains("Staging web"));
+            }
+        }
+        assert!(run_jobs_sent(&mut server.rx).is_empty() && lines(&plugin.join("made")).is_empty(), "nothing packed, nothing made");
+
+        // Its command running as its thread leaves the server's project.
+        let ours = w.noted_on(&server.shop, &server.node).await;
+        let gate = w.dir.join("left-gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job_of(&ours, &format!("mkdir -p dist && echo built > dist/app.txt && {}", held_while(&gate)), pull).await;
+        jobs.start(job.clone()).await;
+        until_state(&w, &job, JobState::Running).await;
+        w.set("thread.move", json!({ "thread": ours, "project": server.other })).await;
+        std::fs::remove_file(&gate).unwrap();
+        let row = w.ended(&job).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(0)), "{row:?}");
+        assert!(row.log.as_deref().unwrap_or_default().ends_with(ON_NO_MACHINE), "{row:?}");
+        assert!(!all_text(&jobs, &job).contains("trying again"), "failed for good: {}", all_text(&jobs, &job));
+        assert!(run_jobs_sent(&mut server.rx).is_empty() && !to.exists(), "nothing brought back there");
+
+        // The server's own project's: packed there.
+        let ours = w.noted_on(&server.shop, &server.node).await;
+        let job = w.sandbox_job_of(&ours, "true", json!({})).await;
+        jobs.start(job.clone()).await;
+        let mut packs = Vec::new();
+        for _ in 0..400 {
+            packs.extend(run_jobs_sent(&mut server.rx));
+            if !packs.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(packs.iter().any(|run| run.thread == ours && run.command.contains("pill-pack")), "{packs:?}");
+        jobs.stop(&job);
+    }
+
+    /// Its thread leaving the server's project while what a job brought
+    /// back waits for its turn there: once the turn comes the server is sent
+    /// nothing, no piece of it and no line that removes one either.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pull_waiting_its_turn_on_a_server_its_thread_leaves_sends_nothing_there() {
+        let mut w = World::new("pull-server-left").await;
+        let mut server = w.server().await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let ours = w.noted_on(&server.shop, &server.node).await;
+        let (row, asked) = pulled_for(&jobs, &ours, &machine.folder.join("landed"));
+        let gate = jobs.pull_gate(&server.node, PullLane::Small);
+        let turns = gate.sem.clone().acquire_many_owned(PullLane::Small.turns() as u32).await.unwrap();
+        let handing = delivering(&jobs, &row, &server.node, &asked);
+        until("it waits for its turn", || all_text(&jobs, &row.id).contains("waiting for a machine transfer slot")).await;
+        w.set("thread.move", json!({ "thread": ours, "project": server.other })).await;
+        drop(turns);
+        assert_eq!(handing.await.unwrap(), Err(Some(ON_NO_MACHINE.to_owned())));
+        assert!(!all_text(&jobs, &row.id).contains("trying again"), "for good: {}", all_text(&jobs, &row.id));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(run_jobs_sent(&mut server.rx).is_empty(), "sent nothing");
     }
 
     impl World {

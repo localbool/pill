@@ -987,6 +987,10 @@ fn hub_move_to(ctx: &mut Ctx, dest: &MoveDest, a: &HubMoveTo) -> R<Output> {
             if row.revoked {
                 return invalid(format!("{} is revoked", row.name));
             }
+            // As `hub_local_node` holds it.
+            if row.agent_managed.is_some() {
+                return invalid(format!("{} is an Agent-Managed server: the hub moves to a machine of the workspace's own", row.name));
+            }
             if workspace.local_node.as_ref() == Some(node) {
                 return invalid(format!("the hub is on {} already", row.name));
             }
@@ -1168,6 +1172,10 @@ pub(crate) fn hub_local_node(ctx: &mut Ctx, a: &HubLocalNode) -> R<Output> {
     let node: Node = ctx.need(a.node.as_str())?;
     if node.revoked {
         return invalid(format!("{} is revoked", node.name));
+    }
+    // One project's server is never the machine every thread may run on.
+    if node.agent_managed.is_some() {
+        return invalid(format!("{} is an Agent-Managed server, never the hub's own machine", node.name));
     }
     let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
     let mut changed = false;

@@ -3283,6 +3283,316 @@ async fn a_row_written_with_no_events_is_still_asked_for_by_a_reconcile() {
     stopped(hub, dir).await;
 }
 
+/// `itm_01MAGPJX00J6BJY9TABT2JWGJR`: a move's event frees a thread of the
+/// machine it lived on, where it last ran noted first for one from before
+/// that was kept. Taken up only after the thread was placed again (its row
+/// names the machine it is noted on), it takes nothing back; nor does one
+/// that let go of no machine (`node: false`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
+    use crate::transcripts::Host;
+    let (hub, _owner, dir, _) = hub_with_threads("let-go", 1).await;
+    let thread = hub.record.read(|store| Ok(store.all::<Thread>()?.into_iter().find(|row| row.title == "Isolated 0").expect("its thread").id)).await.unwrap();
+    let lives = node('A');
+    hub.transcripts.set(&thread, Meta::Node(lives.clone()));
+    let names = |node: Option<&NodeId>| {
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.node', ?1) WHERE id = ?2", rusqlite::params![node.map(NodeId::as_str), thread.as_str()]).unwrap(), 1);
+    };
+    let moved = |node: bool| {
+        let detail = serde_json::json!({ "let_go": [{ "thread": thread, "node": node, "target": true, "paths": 0 }] });
+        let row = pill_proto::RowRef::new(RowKind::Thread, thread.as_str());
+        tell(&hub, Msg::Events(vec![Event { seq: 1, rev: hub.record.revision(), at: 0, actor: Actor::Hub, cause: Cause::Tick, kind: EventKind::ThreadMoved, row, detail }]));
+    };
+    let view = || hub.transcripts.view(&thread).unwrap();
+    assert_eq!((view().node, view().last_host), (Some(lives.clone()), None), "the premise: a thread from before `last_host`");
+
+    // Placed again since: its row names the machine too.
+    names(Some(&lives));
+    moved(true);
+    hub.settle().await;
+    assert_eq!(view().node, Some(lives.clone()), "placed again since the move");
+    // No machine let go of.
+    names(None);
+    moved(false);
+    hub.settle().await;
+    assert_eq!(view().node, Some(lives.clone()), "only a target or folders were let go of");
+
+    moved(true);
+    hub.settle().await;
+    assert_eq!((view().node, view().last_host), (None, Some(Host::Node(lives.clone()))));
+    assert!(view().host_changed(&Host::Node(node('B'))), "its next machine makes it, its conversation carried");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A turn stopped as it was being prepared, its thread noted on an
+/// Agent-Managed server: the server is sent the stop only where it takes the
+/// thread's work. It does not for one that moved out of its project (then
+/// let go of, once the row names no machine), nor where the record could not
+/// be read (then nothing is let go of).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_stopped_unsent_tells_no_server_that_does_not_take_its_work() {
+    let (hub, owner, dir) = hub_that_runs("stop-server").await;
+    let apply = |id: String, name: &str, args: serde_json::Value| {
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+        let (record, envelope) = (hub.record.clone(), pill_proto::Envelope::new(id, owner.clone(), command));
+        async move { record.apply(envelope).await.unwrap().output }
+    };
+    let made = |output: Output| match output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let shop = made(apply("shop".into(), "project.create", serde_json::json!({ "name": "Shop" })).await);
+    let other = made(apply("other".into(), "project.create", serde_json::json!({ "name": "Other" })).await);
+    let ops = made(apply("ops".into(), "thread.create", serde_json::json!({ "title": "Ops", "project": shop })).await);
+    let digest = crate::keys::digest("a join token of its own");
+    apply("connect".into(), "integration.connect", serde_json::json!({ "integration_id": "hetzner-cloud", "tier": "open_source_cli" })).await;
+    apply("profile".into(), "integration.profile_add", serde_json::json!({ "integration_id": "hetzner-cloud", "name": "Work", "account_label": "ops", "capability_tier": "admin" })).await;
+    let attach = serde_json::json!({
+        "integration_id": "hetzner-cloud", "profile": "work", "label": "Staging web", "purpose": "Serve the staging site",
+        "transport": "outbound_join", "thread": ops, "integration_name": "Hetzner Cloud", "digest": digest,
+    });
+    apply("attach".into(), "agent_node.attach", attach).await;
+    let joined = pill_proto::command::NodeJoined { digest, id: None, name: "ubuntu-4gb".into(), os: "Ubuntu 24.04".into(), public_key: crate::keys::digest("the server's own key") };
+    let server: NodeId = made(hub.record.hub("joined", Command::HubNodeJoined(joined)).await.unwrap().output).parse().unwrap();
+    let nodes = hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap();
+    hub.keys.mirror(&nodes, &[]);
+    let node = StandIn::attach(&hub, server.clone(), 1);
+    hub.settle().await;
+
+    // Of which project, whether its row still names the server, whether the
+    // record is read, and then: whether it is told, and still noted there.
+    for (n, (project, named, read, told, noted)) in [(&shop, false, true, true, true), (&other, false, true, false, false), (&other, true, true, false, true), (&shop, false, false, false, true)].into_iter().enumerate() {
+        let thread: ThreadId = made(apply(format!("thread-{n}"), "thread.create", serde_json::json!({ "title": format!("Halted {n}"), "project": project })).await).parse().unwrap();
+        hub.transcripts.set(&thread, Meta::Node(server.clone()));
+        let gate = dispatch::prep_gate::hold(&thread);
+        say(&hub, &owner, &thread, "begin").await;
+        reading(&gate, 1).await;
+        if named {
+            let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+            raw.busy_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.node', ?1) WHERE id = ?2", [server.as_str(), thread.as_str()]).unwrap(), 1);
+        }
+        if !read {
+            dispatch::prep_gate::unreadable(&thread, 1);
+        }
+        apply(format!("stop-{n}"), "thread.interrupt", serde_json::json!({ "thread": thread })).await;
+        within("its turn ends", || async { (row_of(&hub, &thread).await.state != ThreadState::Running).then_some(()) }).await;
+        gate.release();
+        node.caught_up(&hub).await;
+        assert_eq!(dispatch::prep_gate::unreadable_left(&thread), 0, "case {n}: the look that failed was the stop's");
+        assert_eq!(node.told(&thread), if told { vec!["stop"] } else { Vec::new() }, "case {n}");
+        assert_eq!(hub.transcripts.view(&thread).and_then(|view| view.node).is_some(), noted, "case {n}");
+    }
+    stopped(hub, dir).await;
+}
+
+/// Two projects and the first one's Agent-Managed server, connected: the
+/// projects, and the server's end of its line.
+async fn a_projects_server(hub: &crate::Hub, owner: &Actor) -> (String, String, StandIn) {
+    let apply = |id: &str, name: &str, args: serde_json::Value| {
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+        let (record, envelope) = (hub.record.clone(), pill_proto::Envelope::new(id, owner.clone(), command));
+        async move {
+            match record.apply(envelope).await.unwrap().output {
+                Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        }
+    };
+    let shop = apply("shop", "project.create", serde_json::json!({ "name": "Shop" })).await;
+    let other = apply("other", "project.create", serde_json::json!({ "name": "Other" })).await;
+    let ops = apply("ops", "thread.create", serde_json::json!({ "title": "Ops", "project": shop })).await;
+    let digest = crate::keys::digest("a join token of its own");
+    apply("connect", "integration.connect", serde_json::json!({ "integration_id": "hetzner-cloud", "tier": "open_source_cli" })).await;
+    apply("profile", "integration.profile_add", serde_json::json!({ "integration_id": "hetzner-cloud", "name": "Work", "account_label": "ops", "capability_tier": "admin" })).await;
+    let attach = serde_json::json!({
+        "integration_id": "hetzner-cloud", "profile": "work", "label": "Staging web", "purpose": "Serve the staging site",
+        "transport": "outbound_join", "thread": ops, "integration_name": "Hetzner Cloud", "digest": digest,
+    });
+    apply("attach", "agent_node.attach", attach).await;
+    let joined = pill_proto::command::NodeJoined { digest, id: None, name: "ubuntu-4gb".into(), os: "Ubuntu 24.04".into(), public_key: crate::keys::digest("the server's own key") };
+    let server: NodeId = match hub.record.hub("joined", Command::HubNodeJoined(joined)).await.unwrap().output {
+        Output::Created { row } => row.id.parse().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let nodes = hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap();
+    hub.keys.mirror(&nodes, &[]);
+    let node = StandIn::attach(hub, server, 1);
+    hub.settle().await;
+    (shop, other, node)
+}
+
+/// A thread of `project` idle after a turn on its `server` (its pieces 1
+/// and 2), and when that turn ended.
+async fn idle_on_a_server(hub: &crate::Hub, owner: &Actor, server: &StandIn, project: &str, title: &str) -> (ThreadId, i64) {
+    let create = serde_json::from_value(serde_json::json!({ "title": title, "project": project, "target": format!("node:{}", server.node) })).unwrap();
+    let thread: ThreadId = match hub.record.apply(pill_proto::Envelope::new(format!("make-{title}"), owner.clone(), Command::ThreadCreate(create))).await.unwrap().output {
+        Output::Created { row } => row.id.parse().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    say(hub, owner, &thread, "first").await;
+    let first = server.started(&thread, 1).await;
+    let made = server.frames.lock().unwrap().iter().find_map(|frame| match frame {
+        HubFrame::CreateThread(create) if create.thread == thread => Some(create.id.clone()),
+        _ => None,
+    });
+    server.answers(hub, &made.expect("made there first"), None);
+    server.answers(hub, &first, None);
+    marks(hub, server, &thread, 1, begun()).await;
+    marks(hub, server, &thread, 2, done()).await;
+    let last = within("its first turn is over", || async { row_of(hub, &thread).await.last_turn }).await;
+    hub.settle().await;
+    (thread, last.at)
+}
+
+/// The record as it is once `thread` left for `project`, the hub yet to hear
+/// of it.
+fn left_unheard(hub: &crate::Hub, thread: &ThreadId, project: &str) {
+    let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_remove(json_set(body, '$.project', ?1), '$.node', '$.target') WHERE id = ?2", [project, thread.as_str()]).unwrap(), 1);
+}
+
+/// `itm_01MAGPJX00J6BJY9TABT2JWGJR`: a thread that leaves its server's
+/// project as an idle compaction is made ready for it, after it was let
+/// through once, is not sent there; one that stays is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_compaction_made_as_its_thread_leaves_the_server_is_never_sent() {
+    let (hub, owner, dir) = hub_that_runs_in("server-compaction-race", "claude-code").await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    for leaves in [true, false] {
+        let (thread, at) = idle_on_a_server(&hub, &owner, &server, &shop, &format!("Leaves {leaves}")).await;
+        let (made, go) = hub.nodes.outbox().pause_at("compaction:made");
+        hub.compact_standalone(&thread, at, None);
+        tokio::time::timeout(SOON, made.notified()).await.expect("it is made ready");
+        if leaves {
+            owner_does(&hub, &owner, "thread.move", serde_json::json!({ "thread": thread, "project": other })).await;
+        }
+        go.notify_one();
+        server.caught_up(&hub).await;
+        assert_eq!(server.starts(&thread).len(), if leaves { 1 } else { 2 }, "leaves: {leaves}");
+        assert_eq!(hub.transcripts.view(&thread).unwrap().node.is_none(), leaves);
+    }
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAGPJX00J6BJY9TABT2JWGJR`: nothing that ends an idle compaction
+/// under way on a server (its deadline, its thread archived, the server back
+/// without it) stops it on one its thread has left, though the hub is yet to
+/// hear of the move. The server of its own project is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compactions_end_tells_no_server_its_thread_left() {
+    let (hub, owner, dir) = hub_that_runs_in("server-compaction-stops", "claude-code").await;
+    let (shop, other, mut server) = a_projects_server(&hub, &owner).await;
+    let mut conn = 1;
+    for how in ["deadline", "archived", "back without it"] {
+        for left in [true, false] {
+            let (thread, at) = idle_on_a_server(&hub, &owner, &server, &shop, &format!("{how}, left: {left}")).await;
+            hub.compact_standalone(&thread, at, None);
+            server.started(&thread, 2).await;
+            let compact = server.last_start(&thread).unwrap();
+            assert!(compact.compact.is_some(), "the premise: {}", compact.message.text);
+            server.answers(&hub, &compact.id, None);
+            marks(&hub, &server, &thread, 3, begun()).await;
+            server.caught_up(&hub).await;
+            if left {
+                left_unheard(&hub, &thread, &other);
+            }
+            let mut since = server.frames.lock().unwrap().len();
+            match how {
+                "deadline" => tell(&hub, Msg::CompactDue { thread: thread.clone(), message: compact.message.id.clone() }),
+                "archived" => owner_does(&hub, &owner, "thread.archive", serde_json::json!({ "thread": thread })).await,
+                _ => {
+                    conn += 1;
+                    server = StandIn::attach(&hub, server.node.clone(), conn);
+                    since = 0;
+                }
+            }
+            server.caught_up(&hub).await;
+            let told: Vec<String> = server.frames.lock().unwrap()[since..]
+                .iter()
+                .filter(|frame| match frame {
+                    HubFrame::Interrupt(order) => order.thread == thread,
+                    HubFrame::StartTurn(start) => start.thread == thread,
+                    _ => false,
+                })
+                .map(|frame| format!("{frame:?}"))
+                .collect();
+            assert_eq!(told.is_empty(), left, "{how}, left: {left}: {told:?}");
+        }
+    }
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAGPJX00J6BJY9TABT2JWGJR`: a compaction still held on a server its
+/// thread left holds no turn back, though the thread is noted on no machine:
+/// its next one runs on another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_held_on_a_server_its_thread_is_not_noted_on_holds_no_turn() {
+    let (hub, owner, dir) = hub_that_runs_in("server-compaction-unnoted", "claude-code").await;
+    let (shop, other, server) = a_projects_server(&hub, &owner).await;
+    let (thread, at) = idle_on_a_server(&hub, &owner, &server, &shop, "Held, not noted").await;
+    hub.compact_standalone(&thread, at, None);
+    server.started(&thread, 2).await;
+    left_unheard(&hub, &thread, &other);
+    hub.transcripts.set(&thread, Meta::NoNode);
+    let studio = StandIn::connect(&hub, &owner, 1).await;
+    say(&hub, &owner, &thread, "second").await;
+    studio.started(&thread, 1).await;
+    assert!(studio.last_start(&thread).unwrap().compact.is_none(), "its own words");
+    assert_eq!(server.starts(&thread).len(), 2, "nothing more is sent to the server");
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MAGPJX00J6BJY9TABT2JWGJR`: an idle compaction a hub that stopped
+/// too soon still notes on a server its thread left is never held again,
+/// neither as its start is heard nor by a reconcile that comes before the
+/// server is taken up: it is let go of, with the turn it shows open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_noted_on_a_server_its_thread_left_is_never_held_again() {
+    let (hub, owner, dir) = hub_that_runs_in("server-compaction-stale", "claude-code").await;
+    let (shop, other, mut server) = a_projects_server(&hub, &owner).await;
+    let mut conn = 1;
+    for how in ["its start", "a reconcile"] {
+        for left in [true, false] {
+            let (thread, _) = idle_on_a_server(&hub, &owner, &server, &shop, &format!("{how}, left: {left}")).await;
+            hub.transcripts.set(&thread, Meta::Sent("compact-9-1".into()));
+            if how == "its start" {
+                if left {
+                    left_unheard(&hub, &thread, &other);
+                }
+                marks(&hub, &server, &thread, 3, begun()).await;
+                server.caught_up(&hub).await;
+            } else {
+                // Back on a line it has not said hello on: its start, heard
+                // before the thread left, settles nothing.
+                conn += 1;
+                let (line, _unread) = hub.nodes.outbox().line();
+                hub.nodes.outbox().put(&server.node, conn, line);
+                marks(&hub, &server, &thread, 3, begun()).await;
+                hub.settle().await;
+                let view = hub.transcripts.view(&thread).unwrap();
+                assert!(view.node.is_some() && view.turn_open && !view.sent.is_empty(), "the premise: {view:?}");
+                if left {
+                    left_unheard(&hub, &thread, &other);
+                }
+                reconciled(&hub, || tell(&hub, Msg::Reconcile { node: None, conn: None })).await;
+            }
+            let view = hub.transcripts.view(&thread).unwrap();
+            assert_eq!((view.node.is_none(), view.turn_open, view.sent.is_empty()), (left, !left, left), "{how}, left: {left}, {view:?}");
+            if how == "a reconcile" {
+                conn += 1;
+                server = StandIn::attach(&hub, server.node.clone(), conn);
+                server.caught_up(&hub).await;
+            }
+        }
+    }
+    stopped(hub, dir).await;
+}
+
 // ------------------ a compaction over, its message's turn being prepared
 
 /// `node` writes piece `seq` of `thread`: a turn of it begun, or ended.

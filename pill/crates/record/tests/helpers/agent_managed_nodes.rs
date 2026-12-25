@@ -838,3 +838,24 @@ fn a_move_off_a_server_is_held_to_where_the_thread_runs_then() {
         assert_eq!((row.project.as_ref(), &row.node, &row.target), (Some(&other), &None, &None), "lived there {lived}");
     }
 }
+
+/// The hub's own machine is never one project's server: named as the node
+/// the hub runs beside itself, it is refused and nothing changes; a machine
+/// is taken.
+#[test]
+fn a_server_is_never_the_hubs_own_machine() {
+    let mut w = World::new();
+    let shop = w.project("Shop");
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let before = (workspace(&w), w.store.all::<Place>().unwrap());
+    let refused = w.hub(Command::HubLocalNode(HubLocalNode { node: id.clone() })).unwrap_err();
+    assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("Agent-Managed server")), "{refused:?}");
+    // Nor does the hub move to one.
+    let refused = w.refused(w.member(), Command::WorkspaceMoveHub(HubMoveTo { dest: Some(MoveDest::Node { node: id.clone() }), digest: digest(30), ..Default::default() }));
+    assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("Agent-Managed server")), "{refused:?}");
+    assert_eq!((workspace(&w), w.store.all::<Place>().unwrap()), before, "nothing changed");
+    let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(20) })));
+    w.hub(Command::HubLocalNode(HubLocalNode { node: studio.clone() })).unwrap();
+    assert_eq!(workspace(&w).local_node, Some(studio));
+}

@@ -2767,8 +2767,19 @@ impl WayIn {
             )));
         }
         // A thread on no machine (a Home thread, one never run) has no
-        // folder and nothing held: its conversation alone is rewound.
-        let Some(node) = self.transcripts.view(&row.id).and_then(|view| view.runner()) else {
+        // folder and nothing held: its conversation alone is rewound. An
+        // Agent-Managed server that does not take its work (it left that
+        // project) is none: it is sent nothing and never named. Where the
+        // record cannot say, the rewind is refused, never taken without its
+        // files.
+        let mut runner = self.transcripts.view(&row.id).and_then(|view| view.runner());
+        if let Some(on) = runner.clone() {
+            let of = row.id.clone();
+            if self.record.read_fast(move |store| crate::runner::server_refuses_in(store, &of, &on)).await.map_err(failed)? {
+                runner = None;
+            }
+        }
+        let Some(node) = runner else {
             let turns_without = if rewind.restore_files { target.turns_to_drop } else { 0 };
             rewind.files = Some(pill_proto::command::RewoundFiles { turns_without_checkpoints: turns_without, ..Default::default() });
             return Ok(Some(Box::new(held)));

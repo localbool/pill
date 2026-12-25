@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod agent_managed_moves;
 mod computer_use;
 mod gated_jobs;
 mod git_handoff;

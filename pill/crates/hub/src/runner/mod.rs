@@ -96,6 +96,34 @@ use recovery::*;
 fn runs_thread(transcripts: &Transcripts, links: Option<&crate::sandbox_links::SandboxLinks>, thread: &ThreadId, node: &NodeId) -> bool {
     links.and_then(|l| l.binding(thread)).is_some_and(|b| &b.link == node) || transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(node)
 }
+
+/// Whether `node` is an Agent-Managed server that refuses `row`'s work
+/// (`reaching`): one of another project's, or any to a contact's
+/// conversation ([`pill_proto::AgentManagedNode::admits`]). Any other
+/// machine is none.
+fn server_turns_away(node: &pill_proto::Node, row: &Thread, reaching: &pill_proto::Reaching) -> bool {
+    node.agent_managed.as_ref().is_some_and(|managed| row.contact_conversation() || managed.admits(Some(reaching), &node.name).is_err())
+}
+
+/// [`server_turns_away`] as the record stands now, connected or not. What
+/// the hub last noted runs a thread ([`ThreadView::runner`]) may still name
+/// the server of a project it has left, so whoever sends there for the
+/// thread asks this first, and says of one that refuses it what it says of
+/// a thread on no machine: never the server's name, nor that it is away. A
+/// sandbox's link has no row, and is none; a thread no longer there is
+/// refused by every server.
+pub(crate) fn server_refuses_in(store: &SqliteStore, thread: &ThreadId, node: &NodeId) -> Result<bool, StoreError> {
+    let Some(node) = store.find::<pill_proto::Node>(node.as_str())?.filter(|node| node.agent_managed.is_some()) else { return Ok(false) };
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(true) };
+    Ok(server_turns_away(&node, &row, &crate::reach::reaching(store, &row)?))
+}
+
+/// [`server_refuses_in`], read now. Fails closed: a record that cannot be
+/// read refuses.
+pub(crate) async fn server_refuses(record: &Record, thread: &ThreadId, node: &NodeId) -> bool {
+    let (of, on) = (thread.clone(), node.clone());
+    record.read_fast(move |store| server_refuses_in(store, &of, &on)).await.unwrap_or(true)
+}
 use compaction::*;
 pub use lifecycle::{PreparedChange, PreparedStaleWork, StaleBatch, StaleFlight, StaleWorkPause};
 pub use context::{
@@ -3146,6 +3174,7 @@ impl Runner {
                     self.stale_work.moved(&thread);
                     self.project_pulse_sent.remove(&thread);
                     self.project_pulse_before.remove(&thread);
+                    Box::pin(self.servers_let_go(&event.detail)).await;
                 }
                 // Brought back, it holds no background work in the record.
                 (EventKind::ThreadUnarchived, Some(thread)) => {

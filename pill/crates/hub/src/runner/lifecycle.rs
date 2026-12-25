@@ -876,6 +876,20 @@ impl Runner {
         }
     }
 
+    /// A turn's start in `thread`, which no machine runs: the thread left
+    /// the server it began on. The record is not asked to let it in (asked of
+    /// no machine, it would run the thread's turn nowhere), and it is closed,
+    /// as its end is never taken. A turn of the record's own, held back while
+    /// that one showed open, is looked at again.
+    async fn begun_nowhere(&mut self, thread: &ThreadId) {
+        if self.transcripts.view(thread).is_some_and(|view| view.turn_open) {
+            self.close_left_turn(thread);
+        }
+        if self.thread(thread).await.is_some_and(|row| row.state == ThreadState::Running) {
+            Box::pin(self.dispatch(thread, None, false)).await;
+        }
+    }
+
     async fn take_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
         // A mark held behind a probe, of a compaction turn of the hub's own
         // (one a restart or a lost connection forgot, held again first).
@@ -930,9 +944,13 @@ impl Runner {
                 if over {
                     return;
                 }
-                if let Some(node) = self.transcripts.view(&thread).and_then(|view| view.runner()) {
-                    self.busy.insert(thread.clone(), node);
-                }
+                // Begun on a server as its thread left it: let go of there,
+                // so no machine runs it now.
+                self.leave_refusing_server(&thread).await;
+                let Some(node) = self.transcripts.view(&thread).and_then(|view| view.runner()) else {
+                    return Box::pin(self.begun_nowhere(&thread)).await;
+                };
+                self.busy.insert(thread.clone(), node);
                 let Some(row) = self.thread(&thread).await else { return };
                 // The message handed for it goes with the turn that began.
                 if let Some(flight) = self.in_flight.get_mut(&thread).filter(|flight| flight.turn.is_none()) {
@@ -3911,7 +3929,13 @@ impl Runner {
         if !view.turn_open && row.rev > heard && matches!(row.state, ThreadState::Warm | ThreadState::Asleep | ThreadState::Parked) {
             return Some(row.rev);
         }
-        let view = self.past_lost_compaction(&row.id, view);
+        let mut view = self.past_lost_compaction(&row.id, view);
+        // A compaction of the hub's own said to be held by an Agent-Managed
+        // server its thread left (the hub stopped before it let go of one)
+        // is never held again: nothing of it is heard any more.
+        if sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE) && self.leave_refusing_server(&row.id).await {
+            view = self.transcripts.view(&row.id).unwrap_or_default();
+        }
         // Its start seen is of a turn over for the record.
         if row.state != ThreadState::Running {
             self.started_turn.remove(&row.id);

@@ -175,6 +175,16 @@ impl Runner {
     /// on a provider's pool sandbox that may not run its work now
     /// (`SqliteStore::pool_helper_refused`).
     pub(super) async fn given_leave(&mut self, node: &NodeId, thread: &ThreadId) -> Result<(), String> {
+        // An Agent-Managed server that does not take its work is given
+        // neither its token nor the thread: one that waited in the queue may
+        // have left the server's project, or the thread over it, since. Noted
+        // there from an earlier run (a move frees only a thread whose row
+        // names the server, which a run its harness starts may not), it is
+        // let go of now.
+        if server_refuses(&self.record, thread, node).await {
+            self.leave_refusing_server(thread).await;
+            return Err("it no longer runs on the machine that asked to start it".into());
+        }
         if !self.outbox.is_sandbox_link(node) {
             pool_leave(&self.record, node, thread, self.clock.now()).await?;
         }

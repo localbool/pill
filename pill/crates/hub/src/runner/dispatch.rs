@@ -2403,7 +2403,13 @@ impl Runner {
             }
         }
         self.clear_resume_wait(thread);
-        let view = self.transcripts.view(thread).unwrap_or_default();
+        let mut view = self.transcripts.view(thread).unwrap_or_default();
+        // Open on a server its thread left (a piece being written as it did
+        // showed it so again): let go of, or nothing would ever close it. So
+        // is a compaction held there, whose end is not heard either.
+        if (view.turn_open || self.compacting.contains_key(thread)) && self.leave_refusing_server(thread).await {
+            view = self.transcripts.view(thread).unwrap_or_default();
+        }
         // A turn that was cut runs again first.
         let Some(message) = self.again.get(thread).cloned().or_else(|| row.queued.first().cloned()) else {
             // Started with nothing to say to it. When the hub is looking
@@ -2989,7 +2995,7 @@ impl Runner {
     pub(super) async fn stop_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: Option<&str>) {
         let stopped_carry_on = format!("{AGAIN}stopped");
         let message = message.unwrap_or(&stopped_carry_on);
-        let sent = self.let_go_unsent(thread, turn, message);
+        let sent = self.let_go_unsent(thread, turn, message).await;
         let of = turn.and_then(|turn| pill_proto::TurnId::parse(turn).ok());
         self.unsend_other(thread, of.as_ref(), message);
         Box::pin(self.stopped_before_it_began(thread, turn, message, message.starts_with(AGAIN))).await;
@@ -3004,12 +3010,15 @@ impl Runner {
     /// What a turn stopped with nothing of it sent leaves of earlier ones
     /// and of its own waits, let go of. What its node is said to hold is
     /// given back, the caller's to forget.
-    fn let_go_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) -> String {
+    async fn let_go_unsent(&mut self, thread: &ThreadId, turn: Option<&str>, message: &str) -> String {
+        // Never a stop to another project's server: with nothing of the
+        // turn sent, there is none of it there to end.
+        let withheld = self.leave_refusing_server(thread).await;
         if !self.tokens.revoke_draining(thread).is_empty() {
             self.ask_again(thread);
         }
         self.drain_cap_refused.remove(thread);
-        if let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()).filter(|node| self.outbox.connected(node)) {
+        if let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()).filter(|node| !withheld && self.outbox.connected(node)) {
             let id = format!("interrupt:{thread}:unsent:{}", turn.unwrap_or(message));
             self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
         }
@@ -3028,7 +3037,7 @@ impl Runner {
     /// ([`Runner::prep_turn_ended`]).
     pub(super) async fn stop_rewound(&mut self, thread: &ThreadId, seq: u64) {
         let Some((turn, message)) = self.chunked.preps.kept(thread).map(|(key, _)| (key.turn.as_ref().map(ToString::to_string), key.message.clone())) else { return };
-        let sent = self.let_go_unsent(thread, turn.as_deref(), &message);
+        let sent = self.let_go_unsent(thread, turn.as_deref(), &message).await;
         // What an earlier turn was handed is not this one's.
         if !sent.is_empty() {
             self.transcripts.set(thread, Meta::Sent(String::new()));
@@ -3062,9 +3071,24 @@ impl Runner {
     /// ([`prep_access`]). Where that moved as it was placed, no turn is sent,
     /// nor its opening noted, and it is given back too.
     async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, gives_back: bool) -> Option<GivenBack> {
-        let Due { row, view, message, handed } = due;
+        let Due { row, mut view, message, handed } = due;
         // Its row is the one read last, never the one it was prepared from.
         let Ready { row: _, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
+        // Noted on an Agent-Managed server its row no longer names and that
+        // refuses its work (it moved before the hub let go of one here, or
+        // as it stopped): it lives on no machine, so it is placed afresh,
+        // never refused by that server's name.
+        let left = row.node.is_none() && view.node.as_ref().and_then(|lives| machines.nodes.iter().find(|n| &n.id == lives)).is_some_and(|n| server_turns_away(n, &row, &machines.reaching));
+        if left {
+            Box::pin(self.lives_on_no_machine(thread)).await;
+            view.last_host = view.prev_host();
+            view.node = None;
+            // Nor is a compaction let go of with it noted as handed again,
+            // should the turn not be sent after all ([`GivenBack`]).
+            if sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE) {
+                view.sent.clear();
+            }
+        }
         // A target the thread, its project or the workspace names decides
         // where it runs, and whether in its node's Isolated VM. Without
         // one: where the places send it.
@@ -5072,6 +5096,113 @@ impl Runner {
         self.refused.remove(thread)
     }
 
+    /// `thread` lives on no machine now: its next turn is placed as a new
+    /// thread's is. Where it last ran is noted first for one from before
+    /// that was kept ([`ThreadView::last_host`]), which read as the machine
+    /// it lived on: else its next machine, taken for the one that has it,
+    /// would be handed a turn of a thread it never made.
+    ///
+    /// Nothing the server says of it is heard from here on, so what it said
+    /// last is let go of now, as when a thread is placed somewhere new: work
+    /// held in the background there (which kept its token served, and the
+    /// record's row held), and slots still draining. Its token goes too, as
+    /// when its node is unpaired: the server has a copy, which would be
+    /// served again, with its new project's reach, once a turn of it runs
+    /// anywhere. It is given another as that turn is sent.
+    ///
+    /// A turn still shown open there, one the server began by itself that
+    /// the record kept out, is closed here, as its end is taken from the
+    /// server no more: left open, it would hold back every turn after it.
+    /// Nor is the refusal of it kept, so a thread that waits in the queue
+    /// for that end is weighed again now ([`Runner::reweigh_after_refusal`]).
+    ///
+    /// Nor is a compaction of the hub's own there waited for
+    /// ([`Runner::compaction_left`]). Whether a turn of the record's waited
+    /// behind one, for the caller to dispatch.
+    async fn lives_on_no_machine(&mut self, thread: &ThreadId) -> bool {
+        let Some(view) = self.transcripts.view(thread) else { return false };
+        let Some(node) = view.node else { return false };
+        let waited = self.compaction_left(thread, &node);
+        if self.busy.get(thread) == Some(&node) {
+            self.busy.remove(thread);
+        }
+        if view.last_host.is_none() {
+            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Node(node)));
+        }
+        self.transcripts.set(thread, Meta::NoNode);
+        if view.turn_open {
+            self.close_left_turn(thread);
+        }
+        self.tokens.clear_holds_work_for([thread]);
+        self.slots_moved_away(thread);
+        if let Err(why) = self.tokens.forget(thread) {
+            eprintln!("pill-hub: the token thread {thread} had on the server it left is no longer taken, but was not dropped from disk: {why}");
+        }
+        self.ask_again(thread);
+        self.holds_work_clear_deferred.remove(thread);
+        let at = format!("left-server:{}:{}", self.record.revision(), self.clock.now());
+        self.tell_holds_work(thread, false, false, &at).await;
+        let refused = self.refused_begun.get(thread).map(|refused| refused.started);
+        if let Some(started) = refused.max(view.turn_open.then_some(view.started_seq)) {
+            Box::pin(self.reweigh_after_refusal(thread, started)).await;
+        }
+        waited
+    }
+
+    /// Closes the turn `thread` shows open on a machine it no longer lives
+    /// on, as one interrupted: nothing more of it is taken. It was none of
+    /// the record's, which has no turn of it to end.
+    pub(super) fn close_left_turn(&mut self, thread: &ThreadId) {
+        self.transcripts.set(thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("the thread left the machine this turn ran on".into()) });
+    }
+
+    /// What a move let go of on an Agent-Managed server (`let_go` of
+    /// `thread.moved`): the thread moved, and each helper under it, that
+    /// lived there lives on no machine now, and what it was refused for is
+    /// let go, so its next turn is placed afresh where its project runs.
+    /// One placed again since the move (this event taken up behind that
+    /// turn) keeps the machine it has: its row names that one too.
+    pub(super) async fn servers_let_go(&mut self, moved: &serde_json::Value) {
+        for freed in moved["let_go"].as_array().into_iter().flatten().filter(|freed| freed["node"] == true) {
+            let Some(thread) = freed["thread"].as_str().and_then(|id| ThreadId::parse(id).ok()) else { continue };
+            let lives = self.transcripts.view(&thread).and_then(|view| view.node);
+            let placed_since = lives.is_some() && self.thread(&thread).await.and_then(|row| row.node) == lives;
+            let waited = !placed_since && self.lives_on_no_machine(&thread).await;
+            self.unrefuse(&thread);
+            if waited {
+                Box::pin(self.dispatch(&thread, None, false)).await;
+            }
+        }
+    }
+
+    /// Before an order is sent for `thread` to the machine it is noted to
+    /// live on: whether none may be, the machine an Agent-Managed server
+    /// that refuses its work ([`server_refuses_in`]). Fails closed: a record
+    /// that cannot be read, or has no such thread, sends none. The server is
+    /// let go of only where the record says the thread left it: its row
+    /// there, and naming no machine. Noted on none, one a compaction of it
+    /// is still held on is asked of.
+    pub(super) async fn leave_refusing_server(&mut self, thread: &ThreadId) -> bool {
+        let noted = self.transcripts.view(thread).and_then(|view| view.node);
+        let Some(node) = noted.or_else(|| self.compacting.get(thread).map(|compacting| compacting.node.clone())) else { return false };
+        let (of, held_on) = (thread.clone(), node.clone());
+        let read = self
+            .record
+            .read_fast(move |store| {
+                let refuses = server_refuses_in(store, &of, &node)?;
+                Ok((refuses, refuses && store.find::<Thread>(of.as_str())?.is_some_and(|row| row.node.is_none())))
+            })
+            .await;
+        #[cfg(test)]
+        let read = if prep_gate::fails(thread) { Err(crate::record::RecordError::Store("refused for a test".into())) } else { read };
+        let (refuses, left) = read.unwrap_or((true, false));
+        if left {
+            self.lives_on_no_machine(thread).await;
+            self.compaction_left(thread, &held_on);
+        }
+        refuses
+    }
+
     /// A turn placed where the record refuses it (`hub::placement_gate`):
     /// nothing waits for it any more, and it ends failed with why, its
     /// message still queued, refused until something changes.
@@ -5766,7 +5897,7 @@ impl Runner {
         self.grants.forget_thread(thread.as_str());
         // A standalone compaction of it is stopped; nothing more is looked
         // at for it until a turn of it ends again.
-        self.stop_standalone_compaction(thread);
+        self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
         let Some(view) = self.transcripts.view(thread) else { return };
@@ -5859,7 +5990,7 @@ impl Runner {
         self.grants.forget_thread(thread.as_str());
         // A standalone compaction of it is stopped; nothing more is looked
         // at for it until a turn of it ends again.
-        self.stop_standalone_compaction(thread);
+        self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
         let Some(view) = self.transcripts.view(thread) else { return };
@@ -7345,6 +7476,15 @@ impl Runner {
             compact: Some(compact_turn_for(&harness, instructions)),
         };
         stamp_fingerprint(&mut start);
+        #[cfg(test)]
+        self.outbox.paused("compaction:made").await;
+        // An idle thread may have moved while its sign-in, skills and MCP
+        // servers were read (a running one's move is refused): asked again,
+        // with nothing left to wait for before it is sent.
+        if standalone && server_refuses(&self.record, thread, &node).await {
+            self.leave_refusing_server(thread).await;
+            return false;
+        }
         // Handed in the message's place: what the node is said to hold is
         // this turn's, so the message is handed afresh once it ends.
         self.handed.insert(thread.clone(), (node.clone(), connection, message.clone(), turn_key));
@@ -7470,6 +7610,13 @@ impl Runner {
             if uses_gateway_auth(&harness, &routing, &accounts) {
                 return false;
             }
+        }
+        // An Agent-Managed server that does not take its work (it left that
+        // project since its last turn) is given neither its token nor its
+        // session to compact, and is let go of.
+        if server_refuses(&self.record, thread, &node).await {
+            self.leave_refusing_server(thread).await;
+            return false;
         }
         let Ok(token) = self.tokens.for_thread(thread, now) else { return false };
         let host_access = host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some());
