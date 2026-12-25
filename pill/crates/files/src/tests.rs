@@ -1050,6 +1050,14 @@ fn a_sign_in_linked_into_a_threads_own_folder_is_walled_from_every_agent() {
         std::os::unix::fs::symlink(&data, &alias).unwrap();
         let aliased = alias.join("threads").join(WALL_OPEN);
         assert!(walls.hides_open_entry(&aliased.join(".pill-overlays")) && !walls.hides_open_entry(&aliased.join("notes.txt")));
+        // One that is no folder is as walled as a read of it is.
+        let other = data.join("threads").join(WALL_OPEN).join(".pill-overlays");
+        let (aside, file) = (other.with_file_name("aside"), aliased.join(".pill-overlays"));
+        std::fs::rename(&other, &aside).unwrap();
+        std::fs::write(&other, "a made-up sign-in").unwrap();
+        assert!(walls.hides_open_entry(&file) && walled_read(&file, Some(&walls)).error.is_some());
+        std::fs::remove_file(&other).unwrap();
+        std::fs::rename(&aside, &other).unwrap();
         let elsewhere = root.join("elsewhere").join(".pill-overlays");
         std::fs::create_dir_all(&elsewhere).unwrap();
         assert!(!walls.hides_open_entry(&elsewhere));

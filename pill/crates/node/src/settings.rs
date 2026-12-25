@@ -1308,8 +1308,9 @@ fn link_codex_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &Paths,
             } else if name == "auth.json" {
                 // Codex wrote a sign-in of its own over the link (one that
                 // replaces a link rather than write where it leads): kept
-                // as the shared one where it is the newer and no lease of
-                // the hub's is held, else let go; either way linked again.
+                // as the shared one where it is the newer, no grant of the
+                // hub's is held and it is none taken back, else let go;
+                // either way linked again.
                 adopt_account_token(paths, &harness.harness, "auth.json", &at)?;
             } else {
                 // A lock file Codex made in place of the link: the shared
@@ -1582,8 +1583,7 @@ pub(crate) fn sign_in_links(paths: &Paths, home: &std::path::Path, shared: &std:
 
 /// Which sign-in of the harness's `home` the file `shared` is, by its path
 /// there; none where it is no sign-in.
-#[cfg(any(windows, test))]
-fn sign_in_of(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBuf> {
+pub(crate) fn sign_in_of(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBuf> {
     // The home's own path too: a grant's note keeps the path it was written
     // under.
     let (within, shared) = (any_case_parts(home), any_case_parts(shared));
@@ -1592,9 +1592,28 @@ fn sign_in_of(home: &std::path::Path, shared: &std::path::Path) -> Option<PathBu
 }
 
 /// `path` a part at a time, in lower case: Windows opens one file by a name
-/// in any letters, its folders apart by `\` or `/`.
+/// in any letters (not ASCII's alone), its folders apart by `\` or `/`, its
+/// drive or share named plainly or as the system resolves it (`\\?\C:\`,
+/// `\\?\UNC\server\share`).
 pub(crate) fn any_case_parts(path: &std::path::Path) -> Vec<std::ffi::OsString> {
-    path.components().map(|part| part.as_os_str().to_ascii_lowercase()).collect()
+    use std::path::{Component, Prefix};
+    let folded = |part: &std::ffi::OsStr| part.to_str().map_or_else(|| part.to_ascii_lowercase(), |part| part.to_lowercase().into());
+    path.components()
+        .map(|part| match part {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => format!("{}:", char::from(drive.to_ascii_lowercase())).into(),
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                    let mut named = std::ffi::OsString::from(r"\\");
+                    named.push(folded(server));
+                    named.push(r"\");
+                    named.push(folded(share));
+                    named
+                }
+                _ => folded(prefix.as_os_str()),
+            },
+            part => folded(part.as_os_str()),
+        })
+        .collect()
 }
 
 /// Where the home of `home`'s runs on their own account has its link to the
@@ -1666,6 +1685,20 @@ pub(crate) fn none_left_of_before(paths: &Paths, home: &std::path::Path, shared:
     }
 }
 
+/// Once a sign-in was taken back and `shared` put back (or away), a link to
+/// the one taken back still in a home ([`none_left_of_before`],
+/// [`unlink_shared`]): looked for again, and pointed at `shared` as it is
+/// now, or taken away where there is none. `shared` itself, by now the
+/// person's own to change, is never written nor taken away. An error where
+/// one is left still. Windows' alone. Under the grants' write lock.
+pub(crate) fn clear_old_links(paths: &Paths, home: &std::path::Path, shared: &std::path::Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(shared) {
+        Ok(_) => replace_shared(paths, home, shared, || Ok(())).and_then(|()| none_left_of_before(paths, home, shared)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => unlink_shared(paths, home, shared),
+        Err(err) => Err(format!("{}: {err}", shared.display())),
+    }
+}
+
 /// A sign-in agy wrote of its own at `at` (a file, where a link to the
 /// grants' shared one of `harness`, `<home>/.gemini/antigravity-acp/acp_token.json`,
 /// was: in its account's mode home, or a thread's own home over it), as it
@@ -1678,13 +1711,15 @@ pub(crate) fn adopt_antigravity_token(paths: &Paths, harness: &str, at: &std::pa
 
 /// A sign-in a harness wrote of its own at `at` (a file, where a link to
 /// the grants' shared one of `harness`, `<home>/<shared_rel>`, was), as
-/// agy does when it renews the sign-in it reads (B126 P2-2) and an older
-/// Codex might in place of its `auth.json` link. Moved onto the shared one
-/// (0600) where it is the newer (or there is none) and no lease of the
-/// hub's is held ([`crate::grants::holds_leased_grant`]: a lease is the
-/// hub's to renew, never the harness's) and no copy of one taken back may
-/// be left ([`crate::grants::copies_left`]); else let go. Under the grants'
-/// write lock, so no grant lands between the look and the move: taken
+/// agy does when it renews the sign-in it reads (B126 P2-2), an older
+/// Codex might in place of its `auth.json` link, and Muse does with a key
+/// it mints. Moved onto the shared one (0600) where it is the newer (or
+/// there is none) and no grant only the hub renews is held
+/// ([`crate::grants::holds_non_renewable_grant`]), nor may a copy of one
+/// taken back be left ([`crate::grants::copies_left`], looked for once more
+/// first), nor is it a copy of the hub's, by its own words or as one taken
+/// back before ([`crate::grants::is_taken_back`]); else let go.
+/// Under the grants' write lock, so no grant lands between the look and the move: taken
 /// after [`write_mode_home`]'s own, never the other way round. Nothing to
 /// do where `at` is not a file, or is in the shared one's own folder. Gives whether
 /// it was kept. Blocking.
@@ -1699,16 +1734,34 @@ pub(crate) fn adopt_account_token(paths: &Paths, harness: &str, shared_rel: &str
         return Ok(false);
     }
     crate::grants::with_write_lock(|| {
+        // Copies and links a take-back left: tried again, so one let go
+        // since holds back no sign-in of the harness's own. `at` may go
+        // with them: looked at only now.
+        crate::grants::retry_pending_cleanup(paths, harness);
+        // The node's own link, by now: a hard link is told from a file of
+        // the harness's own only while no grant can be written.
+        #[cfg(windows)]
+        if !mode_links::is_own(at, &shared)? {
+            return Ok(false);
+        }
         let meta = match std::fs::symlink_metadata(at) {
             Ok(meta) if meta.is_file() => meta,
             Ok(_) => return Ok(false),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(err) => return Err(format!("{}: {err}", at.display())),
         };
-        // A copy of a lease of the hub's (Antigravity's, which it never
-        // renews): never the shared sign-in, whatever is held now.
-        if shared_rel.ends_with(ANTIGRAVITY_TOKEN) && std::fs::read_to_string(at).is_ok_and(|text| is_lease_copy(&text)) {
-            tracing::info!(at = %at.display(), "a copy of a lease of the hub's left over the harness's link: let go");
+        // A copy of a grant of the hub's its harness never renews
+        // (Antigravity's lease, Codex's): never the shared sign-in, whatever
+        // is held now. Muse's own words for a key say nothing of whose it is:
+        // it, and Codex's, are known by what was taken back too.
+        let hubs: Option<fn(&str) -> bool> = match shared_rel {
+            rel if rel.ends_with(ANTIGRAVITY_TOKEN) => Some(is_lease_copy),
+            rel if rel == CODEX_SIGN_IN[0] => Some(crate::grants::is_codex_grant_copy),
+            _ => None,
+        };
+        let text = std::fs::read_to_string(at).unwrap_or_default();
+        if hubs.is_some_and(|hubs| hubs(&text)) || crate::grants::is_taken_back(paths, harness, &text) {
+            tracing::info!(at = %at.display(), "a copy of a grant of the hub's left over the harness's link: let go");
             remove_entry(at)?;
             return Ok(false);
         }
@@ -1722,8 +1775,8 @@ pub(crate) fn adopt_account_token(paths: &Paths, harness: &str, shared_rel: &str
             (_, None) => true,
             (None, Some(_)) => false,
         };
-        if !newer || crate::grants::holds_leased_grant(paths, harness) || crate::grants::copies_left(paths, harness) {
-            tracing::info!(at = %at.display(), "a sign-in the harness wrote of its own over its link, older than the shared one, under a lease of the hub's or maybe one taken back: let go");
+        if !newer || crate::grants::holds_non_renewable_grant(paths, harness) || crate::grants::copies_left(paths, harness) {
+            tracing::info!(at = %at.display(), "a sign-in the harness wrote of its own over its link, older than the shared one, under a grant only the hub renews or maybe one taken back: let go");
             remove_entry(at)?;
             return Ok(false);
         }
@@ -1734,7 +1787,12 @@ pub(crate) fn adopt_account_token(paths: &Paths, harness: &str, shared_rel: &str
             // Another disk: written beside the shared one and moved onto it.
             let body = std::fs::read_to_string(at).map_err(|err| format!("{}: {err}", at.display()))?;
             crate::grants::write_private(paths, &home, &shared, &body)?;
-            remove_entry(at)?;
+            // Kept by now: on Windows one still open here is let go by a
+            // later run, never a reason to refuse this one.
+            match remove_entry(at) {
+                Err(why) if cfg!(windows) => tracing::info!("a sign-in kept as the shared one is still open where it was written: left there for now: {why}"),
+                removed => removed?,
+            }
         }
         tracing::info!(at = %at.display(), to = %shared.display(), "a sign-in the harness renewed over its link: kept as the shared one");
         Ok(true)
@@ -4685,6 +4743,20 @@ mod tests {
             assert_eq!(account_link(&home, &other), None, "{}", other.display());
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One folder by any of Windows' names for it: in other letters than
+    /// ASCII's too, its drive or share as the system resolves it.
+    #[test]
+    fn a_path_is_known_by_its_parts_in_any_letters() {
+        let same = |a: &str, b: &str| any_case_parts(Path::new(a)) == any_case_parts(Path::new(b));
+        assert!(same("/homes/\u{c9}l\u{e8}ne/AUTH.json", "/homes/\u{e9}l\u{c8}ne/auth.json"));
+        assert!(!same("/homes/a/auth.json", "/homes/b/auth.json"));
+        #[cfg(windows)]
+        {
+            assert!(same(r"\\?\C:\Users\a", r"c:\users\A") && same(r"\\?\UNC\Server\Share\a", r"\\server\share\A"));
+            assert!(!same(r"\\?\C:\a", r"D:\a") && !same(r"\\server\one\a", r"\\server\two\a"));
+        }
     }
 
     /// A mode's home that cannot be looked at is said, never taken for one

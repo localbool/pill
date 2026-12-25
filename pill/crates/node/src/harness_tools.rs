@@ -3462,7 +3462,7 @@ pub fn hub_skill_dir_apart(settings: &Settings, harness: &str) -> PathBuf {
 /// configuration's `skills` the thread's, all else the shared home's.
 const GEMINI_OVERLAY: &str = "gemini-home";
 /// A thread's own configuration folder for Muse, likewise.
-const XDG_OVERLAY: &str = "xdg-config";
+pub(crate) const XDG_OVERLAY: &str = "xdg-config";
 /// Every overlay, with where its skills are in it.
 const OVERLAYS: [(&str, &str); 2] = [(GEMINI_OVERLAY, "config/skills"), (XDG_OVERLAY, "muse/skills")];
 
@@ -3620,13 +3620,22 @@ fn home_above(paths: &Paths, path: &Path) -> Option<PathBuf> {
 /// A file the harness wrote anew in an overlay (`at`) where the
 /// node's link to `to` in the shared home was: moved onto `to` when newer
 /// than it (or `to` is not there), as written through the link it would
-/// have been; else let go. Under the grants' write lock, and a sign-in
-/// (Muse's) given to every other home that links it
-/// ([`crate::settings::replace_shared`]). Looked at again once the lock is
-/// held: nothing to do where it is no longer such a file. Blocking.
+/// have been; else let go. A sign-in (Muse's) only as
+/// [`crate::settings::adopt_account_token`] keeps one: never a copy of a
+/// grant of the hub's, held or taken back. Under the grants' write lock.
+/// Looked at again once the lock is held: nothing to do where it is no
+/// longer such a file. Blocking.
 fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
     use pill_platform::storage::{OsStorage, PrivateStorage};
-    let home = home_above(paths, to).unwrap_or_else(|| paths.homes());
+    let home = home_above(paths, to);
+    // It takes the write lock itself: before this does.
+    if let Some(home) = &home
+        && let Some(sign_in) = crate::settings::sign_in_of(home, to)
+    {
+        let named = |part: Option<&OsStr>| part.and_then(OsStr::to_str).map(str::to_owned).ok_or_else(|| format!("{}: not a harness's sign-in by its name", to.display()));
+        return crate::settings::adopt_account_token(paths, &named(home.file_name())?, &named(Some(sign_in.as_os_str()))?, at).map(drop);
+    }
+    let home = home.unwrap_or_else(|| paths.homes());
     crate::grants::with_write_lock(|| {
         #[cfg(windows)]
         if !crate::settings::mode_links::is_own(at, to)? {
@@ -3678,15 +3687,19 @@ fn adopt(paths: &Paths, at: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-/// `from` copied to `to`, for this person alone whatever `from` allows: a
-/// sign-in may be in it. One left at `to` by a node stopped part way goes.
+/// `from` copied to `to`, for this person alone whatever `from` allows (a
+/// secret may be in it), and on the disk before this returns: it is moved
+/// onto its place next. One left at `to` by a node stopped part way goes.
 fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
     use pill_platform::storage::{OsStorage, PrivateStorage};
     match std::fs::remove_file(to) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
         _ => {}
     }
-    std::io::copy(&mut std::fs::File::open(from)?, &mut OsStorage.create_file_private(to)?).map(drop)
+    let mut from = std::fs::File::open(from)?;
+    let mut out = OsStorage.create_file_private(to)?;
+    std::io::copy(&mut from, &mut out)?;
+    out.sync_all()
 }
 
 /// What a run of `harness` for a thread whose working folder is shared is
@@ -3990,7 +4003,7 @@ pub const CODEX_OVERLAYS: &str = "codex-overlays";
 /// hands what Codex made in another harness's or mode's home apart (its
 /// first-run files, an account's sign-in) to its own mode's home (m1).
 /// `None` for a harness that is not one folder's name.
-fn codex_overlay_slot(harness: &str, mode: crate::grants::RunAuth) -> Option<String> {
+pub(crate) fn codex_overlay_slot(harness: &str, mode: crate::grants::RunAuth) -> Option<String> {
     let slot = format!("{harness}-{}", mode.as_str());
     (plain_name(harness) && plain_name(&slot)).then_some(slot)
 }
@@ -10281,6 +10294,43 @@ model = "gpt-5.6-terra"
         adopt(&paths, &at, &to).unwrap();
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "a made-up key");
         OsStorage.check_private(&to).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key Muse wrote in a thread's own folder is never kept as the shared
+    /// one while a grant of the hub's is held, nor is it moved there as the
+    /// folder is taken away; its lock is no sign-in, and is moved as before.
+    #[test]
+    fn a_muse_key_in_a_threads_folder_is_never_kept_over_the_hubs() {
+        use pill_proto::wire::{GrantFile, GrantWrite, HarnessGrant};
+        let dir = scratch("adopt-muse");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let xdg = paths.harness_home("muse").unwrap().join("xdg/config");
+        let (shared, apart) = (xdg.join("muse"), muse_overlay_dir(&paths, "thr_a").join("muse"));
+        let hubs = "{\"providers\":{\"meta\":{\"api_key\":\"mk-hub\"}}}";
+        let grant = |revoked: bool| HarnessGrant {
+            harness: "muse".into(),
+            account: "Muse".into(),
+            version: 1,
+            expires_at: None,
+            files: vec![GrantFile { path: format!("{{home}}/{}", crate::grants::MUSE_AUTH), write: GrantWrite::Whole { body: hubs.into() } }],
+            revoked,
+        };
+        crate::grants::apply(&paths, &Settings::default(), &grant(false)).unwrap();
+        crate::test_files::set_file_modified(&shared.join("auth.json"), std::time::SystemTime::now() - Duration::from_secs(60));
+        std::fs::create_dir_all(&apart).unwrap();
+        for name in ["auth.json", ".auth.json.lock"] {
+            std::fs::write(apart.join(name), "a made-up key").unwrap();
+        }
+        clear_muse_overlay(&paths, "thr_a", Some(&xdg)).unwrap();
+        assert_eq!(std::fs::read_to_string(shared.join("auth.json")).unwrap(), hubs);
+        assert_eq!(std::fs::read_to_string(shared.join(".auth.json.lock")).unwrap(), "a made-up key");
+        // Taken back: none is held, and one Muse writes is its own again.
+        crate::grants::apply(&paths, &Settings::default(), &grant(true)).unwrap();
+        std::fs::create_dir_all(&apart).unwrap();
+        std::fs::write(apart.join("auth.json"), "a made-up key").unwrap();
+        clear_muse_overlay(&paths, "thr_a", Some(&xdg)).unwrap();
+        assert_eq!(std::fs::read_to_string(shared.join("auth.json")).unwrap(), "a made-up key");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

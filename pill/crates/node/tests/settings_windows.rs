@@ -213,16 +213,18 @@ fn a_sign_in_is_renewed_and_taken_back_in_the_accounts_home_too() {
         // Written in place by the harness.
         std::fs::write(world.at(), token("in place")).unwrap();
         assert_eq!(read(&world.shared()), token("in place"));
-        // Put over the link: a newer one is kept, an older one let go.
+        // Put over the link: a newer one is kept (never over Codex's, which
+        // only the hub renews), an older one let go.
+        let kept = token(if sign_in == "auth.json" { "in place" } else { "renewed" });
         aged(&world.shared(), 60);
         put_over(&world.at(), &token("renewed"), 0);
         world.prepare(RunAuth::Account);
         world.assert_linked();
-        assert_eq!(read(&world.shared()), token("renewed"));
+        assert_eq!(read(&world.shared()), kept);
         put_over(&world.at(), &token("stale"), 600);
         world.prepare(RunAuth::Account);
         world.assert_linked();
-        assert_eq!(read(&world.at()), token("renewed"));
+        assert_eq!(read(&world.at()), kept);
         // Taken back: gone under both names, and it stays gone.
         grants::apply(&world.paths, &world.settings, &world.grant("", 4, true)).unwrap();
         assert!(!world.shared().exists() && !world.at().exists(), "{sign_in}");

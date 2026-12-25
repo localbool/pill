@@ -1828,7 +1828,7 @@ impl Walls {
         #[cfg(any(unix, windows))]
         {
             #[cfg(unix)]
-            let id = |path: &Path| path.symlink_metadata().ok().filter(|meta| meta.is_dir()).map(|meta| identity(&meta));
+            let id = |path: &Path| path.symlink_metadata().ok().filter(|meta| !meta.file_type().is_symlink()).map(|meta| identity(&meta));
             #[cfg(windows)]
             let id = |path: &Path| pill_platform::sealed_root::FileIdentity::of_path_unless_link(path).ok().flatten();
             let Some(own) = path.parent() else { return false };

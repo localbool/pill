@@ -233,11 +233,12 @@ fn a_codex_sign_in_is_renewed_and_taken_back_in_a_home_apart_too() {
         assert_eq!(read(&a), token(&format!("hub {version}")));
         assert!(!there(&api), "never a gateway run's");
     }
-    // Renewed by Codex in one home: kept, and the other has it at once.
+    // Written anew by Codex in one home: let go, as only the hub renews its
+    // own, and linked again.
     aged(&world.shared(), 60);
     put_over(&a, &token("renewed"), 0);
     world.codex_run(RunAuth::Account, "thr_a", true);
-    assert_eq!((read(&world.shared()), read(&b)), (token("renewed"), token("renewed")));
+    assert_eq!((read(&world.shared()), read(&b)), (token("hub 2"), token("hub 2")));
     assert!(one_file(&a, &world.shared()));
     // Taken back: under no name, and it stays gone.
     world.grant(None, 3);
@@ -374,11 +375,11 @@ fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
         assert_eq!(read(&a), key);
     }
     assert_walled(&world, "thr_a", &a);
-    // Written anew by Muse in one: kept, and the other has it at once.
+    // Written anew by Muse in one: let go while the hub's is held.
     aged(&world.shared(), 60);
     put_over(&b, "renewed", 0);
     clashes();
-    assert_eq!((read(&world.shared()), read(&a)), ("renewed".to_owned(), "renewed".to_owned()));
+    assert_eq!((read(&world.shared()), read(&a), read(&b)), ("{\"key\":2}".to_owned(), "{\"key\":2}".to_owned(), "{\"key\":2}".to_owned()));
     // Taken back: under no name, and it stays gone.
     world.grant(None, 3);
     for _ in 0..2 {
@@ -386,6 +387,15 @@ fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
         shares();
         clashes();
     }
+    // Written by Muse in one with no grant: kept, and the other has it at
+    // once; signed out, it is in neither.
+    std::fs::write(&b, "minted").unwrap();
+    clashes();
+    assert_eq!((read(&world.shared()), read(&a)), ("minted".to_owned(), "minted".to_owned()));
+    std::fs::remove_file(world.shared()).unwrap();
+    shares();
+    clashes();
+    assert!(!there(&world.shared()) && !there(&a) && !there(&b));
     // Signed in, then out, in a clean root: likewise.
     let clean = || CleanConfig::for_muse(&mut BTreeMap::from([("XDG_CONFIG_HOME".to_owned(), xdg.to_string_lossy().into_owned())])).unwrap().unwrap();
     let root = clean();
