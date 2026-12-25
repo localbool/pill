@@ -967,6 +967,18 @@ impl ActiveWork {
             ActiveWork::WaitingOnPeer => "waits on a peer's answer",
         }
     }
+
+    /// The same in a word or two, as the digest marks a discussion with it
+    /// (`(at work: helpers running)`).
+    pub(crate) fn mark(self) -> &'static str {
+        match self {
+            ActiveWork::Running => "turn under way",
+            ActiveWork::HoldsWork => "background work running",
+            ActiveWork::LiveJob => "job running",
+            ActiveWork::ActiveHelper => "helpers running",
+            ActiveWork::WaitingOnPeer => "waiting on a peer",
+        }
+    }
 }
 
 /// A queued or running job's filter, the thread bound to `?1`: one it

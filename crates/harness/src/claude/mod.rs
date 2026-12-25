@@ -1644,7 +1644,7 @@ impl ClaudeHarness {
                 stderr_tail.wait_closed().await;
                 Err(HarnessError::Protocol(format!(
                     "{} before answering the initialize control request",
-                    crate::crash_message("claude", status, &stderr_tail)
+                    crash_message(status, &stderr_tail)
                 )))
             }
             Ok(Err(error)) => Err(error),
@@ -2299,6 +2299,35 @@ async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin, tail: crate::Std
         tail.push(&line);
     }
     tail.close();
+}
+
+/// How the CLI's own launch notice about a model id it has no entry for
+/// starts. It says so on healthy runs too, for any model that is not one of
+/// its own, and it is never why a process was killed.
+const UNKNOWN_MODEL_NOTICE: &str = "[claude-code:unrecognized_model]";
+
+/// [`crate::crash_message`] for the CLI. A signal that ended it is the whole
+/// reason, so [`UNKNOWN_MODEL_NOTICE`] is left out beside one, and every
+/// other line kept. On any other end the notice stays: with an exit code it
+/// may be the only clue there is. The log has it either way ([`read_stderr`]).
+fn crash_message(status: Option<std::process::ExitStatus>, stderr: &crate::StderrTail) -> String {
+    let killed = killed_by_signal(status);
+    let said = stderr.snapshot_of(|line| !(killed && line.starts_with(UNKNOWN_MODEL_NOTICE)));
+    crate::crash_message_of("claude", status, said)
+}
+
+/// Whether a signal ended the process. Windows has none.
+fn killed_by_signal(status: Option<std::process::ExitStatus>) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.is_some_and(|status| status.signal().is_some())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
 }
 
 /// One launched CLI process and its stdio.
@@ -4079,7 +4108,7 @@ async fn run_session(session: Session) {
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
                     result: None,
-                    error: Some(crate::crash_message("claude", status, &stderr_tail)),
+                    error: Some(crash_message(status, &stderr_tail)),
                     session_id: norm.session_id.clone(),
                 }))
                 .await;
@@ -4388,6 +4417,47 @@ fn updated_input_with_answers(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// C4: the CLI's own launch notice about a model id it does not know is
+    /// never said as why a signal killed it; every other line still is, and
+    /// the notice stays wherever an exit code (or nothing) says how it ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_kill_never_blames_the_unknown_model_notice() {
+        use std::os::unix::process::ExitStatusExt;
+        // As Claude Code 2.1.355 wrote it.
+        const NOTICE: &str = r#"[claude-code:unrecognized_model] {"model":"Opus 5.5","query_source":"sdk"}"#;
+        let tail = |lines: &[&str]| {
+            let tail = crate::StderrTail::default();
+            lines.iter().for_each(|line| tail.push(line));
+            tail
+        };
+        let killed = |signal: i32| Some(std::process::ExitStatus::from_raw(signal));
+        let exited = |code: i32| Some(std::process::ExitStatus::from_raw(code << 8));
+
+        assert_eq!(crash_message(killed(9), &tail(&[NOTICE])), "claude exited unexpectedly (killed by signal 9)");
+        assert_eq!(crash_message(killed(15), &tail(&[NOTICE, NOTICE])), "claude exited unexpectedly (killed by signal 15)");
+        // Real words beside it are kept, in order.
+        assert_eq!(
+            crash_message(killed(9), &tail(&["FATAL ERROR: heap out of memory", NOTICE, "Aborting"])),
+            "claude exited unexpectedly (killed by signal 9): FATAL ERROR: heap out of memory\nAborting"
+        );
+        // Only the notice itself: a line that merely names it is a real one.
+        let quoting = format!("while handling {NOTICE}");
+        assert_eq!(crash_message(killed(9), &tail(&[&quoting])), format!("claude exited unexpectedly (killed by signal 9): {quoting}"));
+        // A long tail is cut from its front: never into a piece of the notice.
+        let long = format!("{NOTICE} {}", "x".repeat(600));
+        let real = "y".repeat(690);
+        assert_eq!(
+            crash_message(killed(9), &tail(&[&long, &real, &real])),
+            format!("claude exited unexpectedly (killed by signal 9): {real}\n{real}")
+        );
+        // An exit code, or an end nothing told: it may be the only clue.
+        assert_eq!(crash_message(exited(1), &tail(&[NOTICE])), format!("claude exited unexpectedly (exit code 1): {NOTICE}"));
+        assert_eq!(crash_message(exited(137), &tail(&[NOTICE])), format!("claude exited unexpectedly (exit code 137): {NOTICE}"));
+        assert_eq!(crash_message(None, &tail(&[NOTICE])), format!("claude exited unexpectedly (still running): {NOTICE}"));
+        assert_eq!(crash_message(killed(9), &tail(&[])), "claude exited unexpectedly (killed by signal 9)");
+    }
 
     /// A tool of a server the host marked pre-approved is never asked about,
     /// in any mode; a built-in edit or command still is.

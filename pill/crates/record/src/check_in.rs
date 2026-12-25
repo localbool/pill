@@ -94,6 +94,9 @@ pub const HORIZON_QUIET_MS: Millis = 24 * 60 * 60 * 1000;
 pub const HORIZON_SPREAD_MS: Millis = 2 * 60 * 60 * 1000;
 /// The most member discussions the digest names.
 const MEMBER_DISCUSSIONS_MOST: usize = 6;
+/// The most discussions still at work a project keeps for its next check-in
+/// ([`Project::check_in_at_work`]).
+const AT_WORK_MOST: usize = 32;
 /// The most lanes the digest names.
 const LANES_MOST: usize = 12;
 /// Claimed items in one lane the policy does not limit past which the
@@ -712,8 +715,9 @@ pub struct CheckInDigest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub friction: Vec<String>,
     /// The project's discussions a member wrote in since the last periodic
-    /// check-in, newest first (at most [`MEMBER_DISCUSSIONS_MOST`]), each
-    /// named with its id; hidden check-ins and Wiki reviews aside, and only
+    /// check-in (at most [`MEMBER_DISCUSSIONS_MOST`]), the settled first,
+    /// then those marked `(at work: …)`, each newest first and named with
+    /// its id; hidden check-ins and Wiki reviews aside, and only
     /// those the project's work and the caller see. Left out while there
     /// are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -722,6 +726,13 @@ pub struct CheckInDigest {
     /// [`MEMBER_DISCUSSIONS_MOST`], the rest is `+N more`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub member_discussions_count: usize,
+    /// The threads of `member_discussions`, in its order; not on the wire.
+    #[serde(skip)]
+    pub(crate) discussion_ids: Vec<ThreadId>,
+    /// Those the project keeps whatever the digest has room to say
+    /// ([`CheckInDigest::carried_after`]); not on the wire.
+    #[serde(skip)]
+    pub(crate) discussions_at_work: Vec<ThreadId>,
     /// A Horizon check is due: how long since the last one (else since the
     /// last check-in or beat). Left out on every other check-in, and, read
     /// as `project.check_in_state`, while no periodic check-in would open
@@ -2883,7 +2894,7 @@ fn digest_inner(
     laps.end("outcomes_ready");
     // A project's first check-in reads the last day's, as the board's
     // recent posts do.
-    let (member_discussions, member_discussions_count) = member_discussions(ctx, id, since_at.unwrap_or_else(|| ctx.now.saturating_sub(DAY_MS)), caller)?;
+    let discussions = member_discussions(ctx, id, since_at.unwrap_or_else(|| ctx.now.saturating_sub(DAY_MS)), &project.check_in_at_work, caller)?;
     laps.end("discussions");
     let board_activity = match board_gate {
         Some(gate) => board_activity(ctx, id, since, gate, &mut seen)?,
@@ -2946,8 +2957,10 @@ fn digest_inner(
         release_item_states,
         scorecards: project.check_in_scorecards.iter().rev().take(SCORECARDS_SHOWN).rev().cloned().collect(),
         friction,
-        member_discussions,
-        member_discussions_count,
+        member_discussions: discussions.named,
+        member_discussions_count: discussions.count,
+        discussion_ids: discussions.ids,
+        discussions_at_work: discussions.at_work,
         // The periodic check-in opening sets its own (the row's was just
         // stamped, so this reads nothing there).
         horizon_check: match horizon_due_since(project, ctx.now) {
@@ -3333,6 +3346,21 @@ pub(crate) fn horizon_due_since(project: &Project, now: Millis) -> Option<Millis
     }
 }
 
+/// What the digest says of a project's member discussions ([`member_discussions`]).
+#[derive(Default)]
+struct MemberDiscussions {
+    /// Those it names, at most [`MEMBER_DISCUSSIONS_MOST`], as it says them:
+    /// the settled first, then those still at work, marked.
+    named: Vec<String>,
+    /// The threads of `named`, in its order.
+    ids: Vec<ThreadId>,
+    /// How many there are, named or not.
+    count: usize,
+    /// Those the next check-in names again whatever this one has room to say
+    /// ([`CheckInDigest::carried_after`]).
+    at_work: Vec<ThreadId>,
+}
+
 /// The project's discussions a member wrote in after `since`, newest
 /// first, at most [`MEMBER_DISCUSSIONS_MOST`] named, and how many there
 /// are: when a member last wrote (`last_member_at`, which a member's turn
@@ -3343,25 +3371,45 @@ pub(crate) fn horizon_due_since(project: &Project, now: Millis) -> Option<Millis
 /// aside, and only those the project's work sees (never across a sealed
 /// wall) and the caller does. Rows are read among those written since
 /// (`hub::written_floor`), filtered on their JSON in SQL.
-fn member_discussions(ctx: &Ctx, project: &ProjectId, since: Millis, caller: Option<&dyn Fn(&ThreadId) -> bool>) -> R<(Vec<String>, usize)> {
-    let threads = ctx.list::<Thread>(
+///
+/// One with work of its own still under way (a lead waiting on its helpers,
+/// `check_in_ops::thread_active_work`) is marked (`(at work: helpers
+/// running)`), so a check-in leaves it until it settles, and named after
+/// every settled one, so those a check-in is to leave never keep one it is
+/// to read out of the names. Its work ending moves no `last_member_at`, so
+/// those the last check-in named so (`carried`) are named again until one
+/// has said them settled.
+fn member_discussions(ctx: &Ctx, project: &ProjectId, since: Millis, carried: &[ThreadId], caller: Option<&dyn Fn(&ThreadId) -> bool>) -> R<MemberDiscussions> {
+    let mut threads = ctx.list::<Thread>(
         "project = ? AND rev > ? \
          AND COALESCE(json_extract(body, '$.last_member_at'), json_extract(body, '$.joined_at'), 0) > ? \
          AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
          OR json_extract(body, '$.origin.why') = ?))",
         &[Sql::Text(project.to_string()), Sql::Integer(hub::written_floor(ctx, since)?), Sql::Integer(since), Sql::Text(WIKI_REVIEW_WHY.to_owned())],
     )?;
+    for id in carried {
+        if !threads.iter().any(|t| &t.id == id) {
+            threads.extend(ctx.get::<Thread>(id.as_str())?.filter(|t| t.project.as_ref() == Some(project)));
+        }
+    }
     if threads.is_empty() {
-        return Ok((Vec::new(), 0));
+        return Ok(MemberDiscussions::default());
     }
     let wiki_last = ctx.get::<WikiReviewSchedule>(project.as_str())?.and_then(|s| s.last_thread);
     let work = crate::reduce::sight::Viewer::work(ctx, Some(project))?;
+    let mut at_work: Vec<ThreadId> = Vec::new();
     let mut seen: Vec<Thread> = Vec::with_capacity(threads.len());
     for thread in threads {
         // A member's turn under way, or a member's message waiting: said
         // once it ends. A thread said to run with no turn runs nothing.
         let in_flight = (thread.state == ThreadState::Running && thread.turn.is_some() && hub::members_turn(&thread)) || thread.queued.iter().any(|m| matches!(m.by, Actor::Member { .. }));
-        if in_flight || hub::is_wiki_review(&thread, wiki_last.as_ref()) || caller.is_some_and(|sees| !sees(&thread.id)) || !work.sees_other(ctx, &thread)? {
+        if hub::is_wiki_review(&thread, wiki_last.as_ref()) || caller.is_some_and(|sees| !sees(&thread.id)) || !work.sees_other(ctx, &thread)? {
+            continue;
+        }
+        if in_flight {
+            if carried.contains(&thread.id) {
+                at_work.push(thread.id.clone());
+            }
             continue;
         }
         seen.push(thread);
@@ -3369,7 +3417,57 @@ fn member_discussions(ctx: &Ctx, project: &ProjectId, since: Millis, caller: Opt
     let at = |t: &Thread| t.last_member_at.or(t.joined_at).unwrap_or(0);
     seen.sort_by(|a, b| at(b).cmp(&at(a)).then_with(|| b.id.cmp(&a.id)));
     let count = seen.len();
-    Ok((seen.iter().take(MEMBER_DISCUSSIONS_MOST).map(|t| named(&t.title, t.id.as_str())).collect(), count))
+    // Only the newest are weighed, and every one carried: never each of a
+    // busy project's.
+    let (mut settled, mut busy) = (Vec::new(), Vec::new());
+    for (n, thread) in seen.iter().enumerate() {
+        if n >= AT_WORK_MOST && !carried.contains(&thread.id) {
+            continue;
+        }
+        // Said to run with no turn, it runs nothing.
+        let ghost = thread.state == ThreadState::Running && thread.turn.is_none();
+        let active = if ghost { None } else { crate::check_in_ops::thread_active_work(ctx, thread)? };
+        match active {
+            None => settled.push((thread, String::new())),
+            Some(work) => {
+                at_work.push(thread.id.clone());
+                busy.push((thread, format!(" (at work: {})", work.mark())));
+            }
+        }
+    }
+    // One carried and settled that there is no room to name was never said
+    // settled.
+    at_work.extend(settled.iter().skip(MEMBER_DISCUSSIONS_MOST).map(|(thread, _)| &thread.id).filter(|id| carried.contains(id)).cloned());
+    let (named, ids) = settled.iter().chain(&busy).take(MEMBER_DISCUSSIONS_MOST).map(|(thread, mark)| (format!("{}{mark}", named(&thread.title, thread.id.as_str())), thread.id.clone())).unzip();
+    Ok(MemberDiscussions { named, ids, count, at_work })
+}
+
+impl CheckInDigest {
+    /// The discussions the project keeps for its next check-in
+    /// ([`Project::check_in_at_work`]) once this digest was told as `text`:
+    /// those still at work, and those `text` had no room to name, cut to
+    /// [`DIGEST_MOST_BYTES`]. What it says is read off the discussions' own
+    /// line: another section may name the same thread. At most
+    /// [`AT_WORK_MOST`], those already `carried` first, so newer ones never
+    /// push out one no check-in has said settled.
+    pub(crate) fn carried_after(&self, text: &str, carried: &[ThreadId]) -> Vec<ThreadId> {
+        // The line as it is with its first `n` entries left: `fit_lines` takes
+        // them off its end.
+        let says = |n: &usize| {
+            let line = Line::of(MEMBER_DISCUSSIONS_LABEL, self.member_discussions[..*n].to_vec(), self.member_discussions_count).render();
+            text.lines().any(|told| told == line)
+        };
+        let said = (1..=self.member_discussions.len()).rev().find(says).unwrap_or(0);
+        let mut kept: Vec<ThreadId> = Vec::new();
+        for id in self.discussions_at_work.iter().chain(self.discussion_ids.iter().skip(said)) {
+            if !kept.contains(id) {
+                kept.push(id.clone());
+            }
+        }
+        kept.sort_by_key(|id| !carried.contains(id));
+        kept.truncate(AT_WORK_MOST);
+        kept
+    }
 }
 
 /// What a check-in carrying a Horizon check is told, `elapsed` since the
@@ -4418,6 +4516,15 @@ pub(crate) fn opened_row(ctx: &Ctx, mut row: Project, count_down: bool, horizon:
     // check-ins pass (a retried one too); a declined one never expires.
     let now = ctx.now;
     row.check_in_ledger.efficiency_marks.retain(|mark| mark.expires_at.is_none_or(|at| at > now));
+    // A retry names what the failed one was to, as well as what it kept:
+    // the former first, as the failed one may have said them settled to
+    // nobody, while what it found itself is found again.
+    if let (false, Some(pending)) = (count_down, &row.periodic_pending) {
+        let mut kept = pending.at_work.clone();
+        kept.extend(row.check_in_at_work.iter().filter(|id| !pending.at_work.contains(id)).cloned());
+        kept.truncate(AT_WORK_MOST);
+        row.check_in_at_work = kept;
+    }
     row.last_check_in_rev = Some(ctx.rev);
     row.last_check_in_at = Some(ctx.now);
     let pruned = row.check_in_ledger != before;
@@ -5987,13 +6094,98 @@ mod member_discussion_tests {
                 row.queued.clear();
                 row.last_member_at = Some(500);
                 ctx.put(&mut row)?;
-                let (named, count) = super::member_discussions(ctx, &project, 0, None)?;
-                assert_eq!((named, count), (vec![format!("Venue `{thread}`")], 1), "a turn of nothing is not under way");
+                let found = super::member_discussions(ctx, &project, 0, &[], None)?;
+                assert_eq!((found.named, found.count), (vec![format!("Venue `{thread}`")], 1), "a turn of nothing is not under way");
                 // A member's turn that runs is under way: said once it ends.
                 row.turn = Some("trn_01JD0000000000000000000001".parse().unwrap());
                 ctx.put(&mut row)?;
-                let (named, count) = super::member_discussions(ctx, &project, 0, None)?;
-                assert!(named.is_empty() && count == 0, "{named:?}");
+                let found = super::member_discussions(ctx, &project, 0, &[], None)?;
+                assert!(found.named.is_empty() && found.count == 0, "{:?}", found.named);
+                assert!(found.at_work.is_empty(), "never carried before: its turn's end names it");
+                // Carried before, it is kept; but never one the reader no
+                // longer sees, which would only take a place.
+                let carried = [thread.clone()];
+                let found = super::member_discussions(ctx, &project, 0, &carried, None)?;
+                assert_eq!((found.count, found.at_work.as_slice()), (0, carried.as_slice()));
+                let unseen = |_: &ThreadId| false;
+                let found = super::member_discussions(ctx, &project, 0, &carried, Some(&unseen))?;
+                assert!(found.count == 0 && found.at_work.is_empty(), "{:?}", found.at_work);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn threads(n: usize) -> Vec<ThreadId> {
+        let mut ids = IdGen::new();
+        (0..n).map(|_| ids.id(1)).collect()
+    }
+
+    /// What the digest had no room to say is carried, read off the
+    /// discussions' own line: another section saying the same words is no
+    /// check-in told that a discussion settled.
+    #[test]
+    fn a_discussion_the_digest_cut_is_carried_whatever_another_section_says() {
+        use super::{render, CheckInDigest, DIGEST_MOST_BYTES};
+        let ids = threads(6);
+        let digest_of = |words: usize| {
+            let named: Vec<String> = ids.iter().map(|id| format!("{} `{id}`", "x".repeat(words))).collect();
+            CheckInDigest { friction: vec![named[5].clone()], member_discussions: named, member_discussions_count: 6, discussion_ids: ids.clone(), discussions_at_work: vec![ids[1].clone()], ..CheckInDigest::default() }
+        };
+        let roomy = digest_of(20);
+        let text = render(&roomy);
+        assert!(roomy.member_discussions.iter().all(|entry| text.contains(entry)), "the premise: all said: {text}");
+        assert_eq!(roomy.carried_after(&text, &ids), [ids[1].clone()], "only the one still at work");
+
+        let tight = digest_of(1_100);
+        let text = render(&tight);
+        assert!(text.len() <= DIGEST_MOST_BYTES, "{}", text.len());
+        let line = text.lines().find(|l| l.starts_with(&format!("  {}: ", super::MEMBER_DISCUSSIONS_LABEL))).expect("their line");
+        let said = tight.member_discussions.iter().filter(|entry| line.contains(entry.as_str())).count();
+        assert!((2..6).contains(&said), "the premise: some cut, the one at work said: {said}");
+        assert!(text.contains(&tight.member_discussions[5]), "the premise: another section says the last");
+        let expected: Vec<ThreadId> = std::iter::once(&ids[1]).chain(&ids[said..]).cloned().collect();
+        assert_eq!(tight.carried_after(&text, &[]), expected);
+        // Told nothing at all: all are carried.
+        assert_eq!(tight.carried_after("", &ids), [&ids[1], &ids[0], &ids[2], &ids[3], &ids[4], &ids[5]].map(Clone::clone));
+    }
+
+    /// At most [`super::AT_WORK_MOST`] are carried, and a burst of newer ones
+    /// at work never pushes out one carried already.
+    #[test]
+    fn a_burst_of_newer_discussions_never_pushes_out_one_carried() {
+        let ids = threads(43);
+        let (fresh, carried) = ids.split_at(40);
+        let digest = super::CheckInDigest { discussions_at_work: ids.clone(), ..Default::default() };
+        let kept = digest.carried_after("", carried);
+        assert_eq!(kept.len(), super::AT_WORK_MOST);
+        assert_eq!((&kept[..3], &kept[3..]), (carried, &fresh[..super::AT_WORK_MOST - 3]));
+    }
+
+    /// A retry carries what the failed check-in was to name, first, and what
+    /// that one kept, together no more than a check-in carries.
+    #[test]
+    fn a_retry_carries_no_more_than_a_check_in_does() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let member = Actor::Member { member: owner };
+        let create: Command = serde_json::from_value(json!({ "name": "project.create", "args": { "name": "Office" } })).unwrap();
+        let project = match store.apply(&Envelope::new("c1".to_owned(), member.clone(), create), 1).unwrap().output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let most = super::AT_WORK_MOST;
+        let ids = threads(2 * most + 1);
+        store
+            .in_test_ctx(member, |ctx| {
+                let opened = |ctx: &crate::ctx::Ctx, kept: &[ThreadId], failed: &[ThreadId], count_down: bool| -> crate::ctx::R<Vec<ThreadId>> {
+                    let mut row: Project = ctx.need(&project)?;
+                    row.check_in_at_work = kept.to_vec();
+                    row.periodic_pending = Some(PendingPeriodic { thread: ids[2 * most].clone(), since: None, since_at: None, failed: true, horizon_due: false, horizon_since: None, at_work: failed.to_vec() });
+                    super::opened_row(ctx, row, count_down, true).map(|(row, _, _)| row.check_in_at_work)
+                };
+                assert_eq!(opened(ctx, &ids[1..3], &ids[..2], false)?, &ids[..3], "each once");
+                assert_eq!(opened(ctx, &ids[most..2 * most], &ids[..most], false)?, &ids[..most], "cut to the most, the older first");
+                assert_eq!(opened(ctx, &ids[1..3], &ids[..2], true)?, &ids[1..3], "no retry: as it was");
                 Ok(())
             })
             .unwrap();

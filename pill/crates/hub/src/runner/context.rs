@@ -372,6 +372,7 @@ pub(super) fn held_as_row(store: &SqliteStore, offered: &impl prompt::Offers, ro
     let tools = Exposed::held(offered, &caller_of_row(store, row)?);
     let tools = if crate::tools::thread_flags(store, &row.id)?.wiki_review { tools.held_to_wiki_review() } else { tools };
     let tools = if crate::file_write::runs_in_vm(store, row)? { tools.held_to_vm() } else { tools };
+    let tools = if row.project.is_some() && on_its_only_machine(store, row)? { tools.on_its_only_machine() } else { tools };
     Ok(if reads_only_of(store, row)? { tools.held_to_reads_only() } else { tools })
 }
 
@@ -515,11 +516,13 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
             texts.push(told);
         }
     }
-    // Every thread of the owner's is told what Pill is and what a person
-    // can do in it, in words that never change. A contact's conversation
+    // Every thread of the owner's is told what Pill is, in words that never
+    // change: outside projects, what a person can do in it too; in one, a
+    // sentence, its brief having said the rest (a straddler is told no
+    // brief, so it is told what Home is). A contact's conversation
     // and a wiki review are not.
     if !contacts && !reviews_wiki {
-        texts.push(prompt::PILL_IDENTITY_RULE.to_owned());
+        texts.push(if row.project.is_some() && !walled { prompt::PROJECT_PILL_IDENTITY_RULE } else { prompt::PILL_IDENTITY_RULE }.to_owned());
     }
     // Every thread of the owner's is told how it uses integrations, and
     // the ones it is offered: what is said changes only when one is made,
@@ -905,13 +908,37 @@ pub(super) fn exposed_for(store: &SqliteStore, offered: &impl prompt::Offers, th
     let flags = crate::tools::thread_flags(store, thread)?;
     let tools = if flags.routine { tools.held_to_workspace_routine() } else { tools };
     let tools = if flags.wiki_review { tools.held_to_wiki_review() } else { tools };
-    let (reads_only, in_vm) = match store.find::<Thread>(thread.as_str())? {
-        Some(row) => (reads_only_of(store, &row)?, crate::file_write::runs_in_vm(store, &row)?),
+    let (reads_only, in_vm, only_machine) = match store.find::<Thread>(thread.as_str())? {
+        // Only a project's brief says a word of other machines' files.
+        Some(row) => (reads_only_of(store, &row)?, crate::file_write::runs_in_vm(store, &row)?, row.project.is_some() && on_its_only_machine(store, &row)?),
         // No longer there: the narrowest list, as the hub holds it.
-        None => (true, true),
+        None => (true, true, false),
     };
     let tools = if in_vm { tools.held_to_vm() } else { tools };
+    let tools = if only_machine { tools.on_its_only_machine() } else { tools };
     Ok(if reads_only { tools.held_to_reads_only() } else { tools })
+}
+
+/// Whether the files tools show a thread no machine but the one it runs on
+/// (B2-D): it runs in no cloud sandbox, and every machine it reaches is the
+/// one it lives on (at most one, while it lives on none yet). The owner's
+/// are counted as [`machines_reached`] tells a sandbox's thread of them, so
+/// one still joining never moves what is said for a turn; an Agent-Managed
+/// server its project's work reaches counts beside them.
+pub(super) fn on_its_only_machine(store: &SqliteStore, row: &Thread) -> Result<bool, StoreError> {
+    let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
+    let nodes = store.all::<pill_proto::Node>()?;
+    let lives_in_sandbox = row.node.as_ref().is_some_and(|on| nodes.iter().any(|node| &node.id == on && node.sandbox.is_some()));
+    if lives_in_sandbox || runs_in_sandbox(store, row, workspace.as_ref())? {
+        return Ok(false);
+    }
+    let covered = crate::targets::machines_reached(store, row)?;
+    let mut reached: Vec<String> = nodes.iter().filter(|node| node.agent_managed.is_some() && covered.contains(&node.id)).map(|node| node.id.to_string()).collect();
+    reached.extend(machines_reached(store, row, workspace.as_ref().and_then(|w| w.local_node.as_ref()))?.into_iter().map(|(_, id)| id));
+    Ok(match &row.node {
+        Some(on) => reached.iter().all(|id| id == on.as_str()),
+        None => reached.len() <= 1,
+    })
 }
 
 /// Whether a thread is the owner's own assistant thread as the record
@@ -989,13 +1016,11 @@ pub(super) fn project_brief(store: &SqliteStore, row: &Thread, tools: &Exposed) 
     // project's index: never every wiki's pages, bodies and all (a turn's
     // start reads this on the short-read readers, `ready_bounded`).
     let playbooks = store.wiki_playbook_slugs(project)?;
-    // Open work is told how it informs other projects; sealed work only
-    // when its compartment holds another project it sees. A straddler,
-    // which sees none, is never told it: `opening_held` already withholds
-    // this whole brief from it, so the `sees_thread` check here is defense
-    // in depth for any other caller.
-    let reaching = crate::reach::reaching(store, row)?;
-    let walled = !pill_proto::sees_thread(&reaching, &reaching) || (reaching.sealed() && other_projects_seen(store, row)?.is_empty());
+    // Told how it informs other projects only while it sees one: open work
+    // once the workspace has a second project, sealed work once its
+    // compartment does (B2-A). A straddler sees none, and `opening_held`
+    // already withholds this whole brief from it.
+    let walled = other_projects_seen(store, row)?.is_empty();
     Ok(Some(project_brief_text_for(&roles, &playbooks, seat, walled, tools)))
 }
 

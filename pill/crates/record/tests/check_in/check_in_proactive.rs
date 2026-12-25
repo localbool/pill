@@ -797,6 +797,315 @@ fn a_member_turn_under_way_is_named_once_it_ends() {
     assert!(!text.contains(MEMBERS), "not again: {text}");
 }
 
+/// The digest's line of member discussions, if it says one.
+fn members_said(text: &str) -> Option<&str> {
+    text.lines().find(|l| l.starts_with(MEMBERS))
+}
+
+/// A discussion a member wrote in whose own turn is over, with a helper of
+/// it at work: a lead waiting on the work it handed out.
+fn lead_waiting(w: &mut World, project: &ProjectId, title: &str) -> (ThreadId, ThreadId) {
+    let lead = w.discussion(project, title);
+    let helper = helper_of(w, &lead, project, &format!("{title}'s helper"));
+    send(w, &lead, "Ship the four items");
+    drain(w, project);
+    w.ok(World::agent(&lead), Command::ThreadSend(ThreadText { thread: helper.clone(), text: "Take the first".into(), mentions: Vec::new(), execution_target: None }));
+    run(w, &helper);
+    assert_eq!(thread_row(w, &helper).state, ThreadState::Running, "the premise: its helper runs");
+    assert_ne!(thread_row(w, &lead).state, ThreadState::Running, "the premise: its own turn is over");
+    (lead, helper)
+}
+
+/// The helper finishes and the lead takes its answer in, a turn that is no
+/// member's: all the lead waited on is done.
+fn lead_settles(w: &mut World, lead: &ThreadId, helper: &ThreadId) {
+    end(w, helper, HowEnded::Completed);
+    let wrote = thread_row(w, lead).last_member_at;
+    // The answer starts it by itself, unless it waits for room.
+    if thread_row(w, lead).state != ThreadState::Running {
+        w.hub(wants(lead)).unwrap();
+    }
+    for message in thread_row(w, lead).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: lead.clone(), message: message.id })).unwrap();
+    }
+    assert_eq!(thread_row(w, lead).state, ThreadState::Running, "the premise: it takes the answer in");
+    assert!(!matches!(thread_row(w, lead).turn_by, Some(Actor::Member { .. })), "the premise: no member's turn");
+    end(w, lead, HowEnded::Completed);
+    assert_eq!(thread_row(w, lead).last_member_at, wrote, "the premise: no word of the member's since");
+}
+
+/// A lead whose helpers still run is named, never left out, and marked at
+/// work so the check-in leaves it alone; the member's word does not move as
+/// they finish, so it is named again at every check-in until one has said
+/// it settled, and then no more.
+#[test]
+fn a_lead_waiting_on_its_helpers_is_marked_at_work_and_named_until_said_settled() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    w.pass(MINUTE);
+    let (lead, helper) = lead_waiting(&mut w, &launch, "Ledger");
+    let marked = format!("{MEMBERS}Ledger `{lead}` (at work: helpers running)");
+    let settled = format!("{MEMBERS}Ledger `{lead}`");
+
+    // Read between check-ins (`project.check_in_state`): marked there too.
+    let (state, _) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    assert_eq!((state.member_discussions, state.member_discussions_count), (vec![format!("Ledger `{lead}` (at work: helpers running)")], 1));
+    for n in 2..=3 {
+        w.now = START + n * 10 * MINUTE;
+        let (id, text) = beat_opens(&mut w, &launch);
+        assert_eq!(members_said(&text), Some(marked.as_str()), "check-in {n}: {text}");
+        run(&mut w, &id);
+        end(&mut w, &id, HowEnded::Completed);
+        assert_eq!(project_row(&w, &launch).check_in_at_work, std::slice::from_ref(&lead));
+    }
+
+    w.pass(MINUTE);
+    lead_settles(&mut w, &lead, &helper);
+    drain(&mut w, &launch);
+    w.now = START + 40 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert_eq!(members_said(&text), Some(settled.as_str()), "still found, no longer marked: {text}");
+    assert!(project_row(&w, &launch).check_in_at_work.is_empty());
+    w.now = START + 50 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert_eq!(members_said(&text), None, "said once: {text}");
+}
+
+/// The check-in that named a lead settled failed before Hive took it in:
+/// its retry names it again.
+#[test]
+fn a_retried_check_in_names_again_the_lead_the_failed_one_named_settled() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    w.pass(MINUTE);
+    let (lead, helper) = lead_waiting(&mut w, &launch, "Ledger");
+    w.now = START + 20 * MINUTE;
+    let (id, _) = beat_opens(&mut w, &launch);
+    run(&mut w, &id);
+    end(&mut w, &id, HowEnded::Completed);
+    lead_settles(&mut w, &lead, &helper);
+    drain(&mut w, &launch);
+
+    let settled = format!("{MEMBERS}Ledger `{lead}`");
+    w.now = START + 30 * MINUTE;
+    let (failing, text) = beat_opens(&mut w, &launch);
+    assert_eq!(members_said(&text), Some(settled.as_str()), "{text}");
+    run(&mut w, &failing);
+    end(&mut w, &failing, HowEnded::Failed);
+    w.now = START + 40 * MINUTE;
+    let (retry, text) = beat_opens(&mut w, &launch);
+    assert_ne!(retry, failing);
+    assert_eq!(members_said(&text), Some(settled.as_str()), "said again: {text}");
+    run(&mut w, &retry);
+    end(&mut w, &retry, HowEnded::Completed);
+    drain(&mut w, &launch);
+    w.now = START + 50 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert_eq!(members_said(&text), None, "taken in: {text}");
+}
+
+/// A lead settled in a stretch so busy it falls past the six named is kept
+/// until a check-in has room to name it.
+#[test]
+fn a_settled_lead_past_the_six_named_is_named_at_the_next_check_in() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let topics: Vec<ThreadId> = (1..=6).map(|n| w.discussion(&launch, &format!("Topic {n}"))).collect();
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    w.pass(MINUTE);
+    let (lead, helper) = lead_waiting(&mut w, &launch, "Ledger");
+    w.now = START + 20 * MINUTE;
+    beat_settles(&mut w, &launch);
+    lead_settles(&mut w, &lead, &helper);
+    for topic in &topics {
+        w.pass(SECOND);
+        send(&mut w, topic, "What's the plan?");
+    }
+    drain(&mut w, &launch);
+    w.now = START + 30 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert!(members_said(&text).is_some_and(|said| said.ends_with("; +1 more") && !said.contains(lead.as_str())), "{text}");
+    assert_eq!(project_row(&w, &launch).check_in_at_work, std::slice::from_ref(&lead), "kept");
+    w.now = START + 40 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert_eq!(members_said(&text), Some(format!("{MEMBERS}Ledger `{lead}`").as_str()), "{text}");
+}
+
+/// Leads still at work never keep a settled one out of the six named: it
+/// comes first, however much newer they are, and those not named are kept.
+#[test]
+fn a_settled_lead_is_named_ahead_of_newer_ones_still_at_work() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    w.pass(MINUTE);
+    let (lead, helper) = lead_waiting(&mut w, &launch, "Ledger");
+    w.now = START + 20 * MINUTE;
+    beat_settles(&mut w, &launch);
+    lead_settles(&mut w, &lead, &helper);
+    let mut newer: Vec<(usize, ThreadId)> = Vec::new();
+    for n in 1..=6 {
+        w.pass(SECOND);
+        newer.push((n, lead_waiting(&mut w, &launch, &format!("Lead {n}")).0));
+    }
+    newer.reverse();
+    let marked: Vec<String> = newer.iter().map(|(n, id)| format!("Lead {n} `{id}` (at work: helpers running)")).collect();
+    let at_work: Vec<ThreadId> = newer.into_iter().map(|(_, id)| id).collect();
+    w.now = START + 30 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert_eq!(members_said(&text), Some(format!("{MEMBERS}Ledger `{lead}`; {}; +1 more", marked[..5].join("; ")).as_str()), "{text}");
+    assert_eq!(project_row(&w, &launch).check_in_at_work, at_work, "every one at work, the settled one said");
+    w.now = START + 40 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert_eq!(members_said(&text), Some(format!("{MEMBERS}{}", marked.join("; ")).as_str()), "{text}");
+}
+
+/// A digest past its most gives up its longest lines' last entries: a
+/// settled lead cut so was never said settled, so the next check-in with
+/// room for it names it.
+#[test]
+fn a_settled_lead_the_full_digest_cuts_is_named_at_the_next_check_in() {
+    let mut w = World::new();
+    let (launch, workhorse) = busy(&mut w, "Spring launch");
+    // Four bytes a character: six such names, ten such items and sixteen
+    // such commitments are well past the digest's most.
+    let long = |n: usize, chars: usize| format!("{n} {}", "\u{1F4E6}".repeat(chars));
+    let outcome = w.outcome(&launch, "The big list");
+    let hive = w.hive(&launch);
+    for n in 0..10 {
+        w.file(World::agent(&hive), held_for(&outcome, &long(n, 66), &workhorse));
+    }
+    let topics: Vec<ThreadId> = (0..5).map(|n| w.discussion(&launch, &long(n, 66))).collect();
+    drain(&mut w, &launch);
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    w.pass(MINUTE);
+    let (lead, helper) = lead_waiting(&mut w, &launch, &long(9, 60));
+    w.now = START + 20 * MINUTE;
+    beat_settles(&mut w, &launch);
+    assert!(project_row(&w, &launch).check_in_at_work.contains(&lead), "the premise: carried");
+    lead_settles(&mut w, &lead, &helper);
+    for topic in &topics {
+        w.pass(SECOND);
+        send(&mut w, topic, "What's the plan?");
+    }
+    let commit = |w: &mut World, commitments: Vec<String>| {
+        w.ok(w.member(), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { project: Some(launch.clone()), commitments: Some(commitments), ..Default::default() }));
+    };
+    commit(&mut w, (10..26).map(|n| long(n, 110)).collect());
+    drain(&mut w, &launch);
+
+    w.now = START + 30 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    let said = members_said(&text).expect("their line");
+    assert!(!said.contains(lead.as_str()) && said.contains(" more"), "the premise: cut for room: {text}");
+    let kept = project_row(&w, &launch).check_in_at_work;
+    assert!(kept.contains(&lead), "never said settled: kept: {kept:?}");
+    for topic in &topics {
+        assert_eq!(kept.contains(topic), !said.contains(topic.as_str()), "{topic}: named or kept: {text}");
+    }
+
+    commit(&mut w, Vec::new());
+    w.now = START + 40 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert!(members_said(&text).is_some_and(|said| said.contains(&format!("`{lead}`")) && !said.contains("at work")), "room for it now: {text}");
+    assert!(project_row(&w, &launch).check_in_at_work.is_empty());
+}
+
+/// A carried lead a member writes in again is left out while that turn
+/// runs, as any is, and kept: cut short, that turn moves no word of the
+/// member's, so nothing else would name it.
+#[test]
+fn a_carried_lead_in_a_members_turn_is_kept_until_it_can_be_named() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    w.pass(MINUTE);
+    let (lead, helper) = lead_waiting(&mut w, &launch, "Ledger");
+    w.now = START + 20 * MINUTE;
+    beat_settles(&mut w, &launch);
+    lead_settles(&mut w, &lead, &helper);
+    w.pass(MINUTE);
+    send(&mut w, &lead, "And the fifth?");
+    if thread_row(&w, &lead).state != ThreadState::Running {
+        w.hub(wants(&lead)).unwrap();
+    }
+    for message in thread_row(&w, &lead).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: lead.clone(), message: message.id })).unwrap();
+    }
+    let row = thread_row(&w, &lead);
+    assert!(row.state == ThreadState::Running && matches!(row.turn_by, Some(Actor::Member { .. })), "the premise: the member's turn runs: {row:?}");
+
+    w.now = START + 30 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert_eq!(members_said(&text), None, "under way: {text}");
+    assert_eq!(project_row(&w, &launch).check_in_at_work, std::slice::from_ref(&lead), "kept");
+    w.pass(MINUTE);
+    end(&mut w, &lead, HowEnded::Interrupted);
+    drain(&mut w, &launch);
+    assert_eq!(thread_row(&w, &lead).last_member_at, row.last_member_at, "the premise: a turn cut short is no later word");
+    w.now = START + 40 * MINUTE;
+    let text = beat_settles(&mut w, &launch);
+    assert_eq!(members_said(&text), Some(format!("{MEMBERS}Ledger `{lead}`").as_str()), "{text}");
+    assert!(project_row(&w, &launch).check_in_at_work.is_empty());
+}
+
+/// A carried lead moved behind a sealed wall is never named outside it, nor
+/// kept by the project it left.
+#[test]
+fn a_carried_lead_moved_behind_a_sealed_wall_is_named_and_kept_no_more() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    w.pass(MINUTE);
+    let (lead, helper) = lead_waiting(&mut w, &launch, "Ledger");
+    w.now = START + 20 * MINUTE;
+    beat_settles(&mut w, &launch);
+    assert_eq!(project_row(&w, &launch).check_in_at_work, std::slice::from_ref(&lead), "the premise: carried");
+    lead_settles(&mut w, &lead, &helper);
+    drain(&mut w, &launch);
+    let vault = w.project("Client A");
+    seal(&mut w, &vault, "Client A's");
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: lead.clone(), project: Some(vault.clone()) }));
+    let before = check_ins(&w, &launch).len();
+    w.now = START + 30 * MINUTE;
+    w.tick();
+    let opened = check_ins(&w, &launch);
+    assert_eq!(opened.len(), before + 1, "the premise: a check-in opened");
+    let text = told_text(opened.last().unwrap());
+    assert!(text.contains(DIGEST_HEAD) && !text.contains(lead.as_str()), "{text}");
+    assert!(project_row(&w, &launch).check_in_at_work.is_empty(), "nor kept");
+}
+
+/// A lead still at work moved out of the project is named there no more.
+#[test]
+fn a_lead_at_work_moved_to_another_project_is_named_there_no_more() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    w.pass(MINUTE);
+    let (lead, helper) = lead_waiting(&mut w, &launch, "Ledger");
+    w.now = START + 20 * MINUTE;
+    beat_settles(&mut w, &launch);
+    assert_eq!(project_row(&w, &launch).check_in_at_work, std::slice::from_ref(&lead), "the premise: carried");
+    lead_settles(&mut w, &lead, &helper);
+    drain(&mut w, &launch);
+    let other = w.project("Autumn launch");
+    let named = |w: &World| w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap().0.member_discussions;
+    assert_eq!(named(&w), [format!("Ledger `{lead}`")]);
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: lead.clone(), project: Some(other.clone()) }));
+    assert!(named(&w).is_empty(), "{:?}", named(&w));
+}
+
 // ------------------------------------------------------------- byte budgets
 
 /// The standing line stays one bounded line; a digest with no Horizon
@@ -815,7 +1124,7 @@ fn a_check_in_with_nothing_new_to_say_costs_no_more() {
     let (digest, text) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
     assert!(!text.contains(HORIZON) && !text.contains(MEMBERS), "{text}");
     let json = serde_json::to_value(&digest).unwrap();
-    for key in ["horizon_check", "member_discussions", "member_discussions_count"] {
+    for key in ["horizon_check", "member_discussions", "member_discussions_count", "discussions_at_work"] {
         assert!(json.get(key).is_none(), "{key}: {json}");
     }
 }

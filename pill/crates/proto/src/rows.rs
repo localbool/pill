@@ -2017,6 +2017,14 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub periodic_pending: Option<PendingPeriodic>,
+    /// The discussions the last periodic check-in named while work of
+    /// theirs was still under way (a lead waiting on its helpers), so it was
+    /// told not to read them yet, or had no room to name: the next one names
+    /// them again, however long ago a member wrote there, until one names
+    /// each settled. Kept by the hub, never told to a thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub check_in_at_work: Vec<ThreadId>,
     /// How the hub runs the project's check-ins and dispatch: lane WIP
     /// limits, the most it starts at once, the idle-claim nudge and
     /// reclaim, stale items and micro check-ins
@@ -2201,6 +2209,10 @@ pub struct PendingPeriodic {
     /// last check-in or beat).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizon_since: Option<Millis>,
+    /// The project's [`Project::check_in_at_work`] it opened with: a retry
+    /// names those again too, as Hive never saw them settled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at_work: Vec<ThreadId>,
 }
 
 /// What the hub's micro check-ins remember of a project.

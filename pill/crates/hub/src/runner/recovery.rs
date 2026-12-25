@@ -2982,6 +2982,7 @@ mod tests {
     fn an_unplanned_crash_is_told_from_what_no_fresh_process_changes() {
         for crash in [
             "Claude exited unexpectedly (killed by signal 9)",
+            "claude exited unexpectedly (killed by signal 9)",
             "Codex exited unexpectedly (exit code 137): out of memory",
             "Claude exited unexpectedly (exit code 1): boom",
             "harness stream ended without Done",
@@ -3114,7 +3115,7 @@ mod tests {
     /// hub's crash line; words that say out of memory still do.
     #[test]
     fn a_plain_sigkill_is_never_said_to_be_out_of_memory() {
-        for sigkill in ["Claude exited unexpectedly (killed by signal 9)", "exit status 137", "Codex exited unexpectedly (exit code 137)", "killed by SIGKILL"] {
+        for sigkill in ["Claude exited unexpectedly (killed by signal 9)", "claude exited unexpectedly (killed by signal 9)", "exit status 137", "Codex exited unexpectedly (exit code 137)", "killed by SIGKILL"] {
             assert!(is_unplanned_crash(sigkill), "{sigkill}");
             assert!(!is_oom_crash(sigkill), "{sigkill}");
             assert!(is_sigkill_crash(sigkill), "{sigkill}");

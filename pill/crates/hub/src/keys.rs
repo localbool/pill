@@ -1251,6 +1251,33 @@ impl Keys {
         Ok(Some(version))
     }
 
+    /// Whether any secret is kept that is not the hub's own: one whose name
+    /// is not `reserved`, that the hub did not choose the name of
+    /// ([`Keys::hub_owns`]) and that holds no sign-in
+    /// ([`Keys::holds_sign_in`]). One read, ended at the first found; only a
+    /// secret kept before what it holds was noted is looked at on its own.
+    pub(crate) fn keeps_any_not_hubs(&self, reserved: impl Fn(&str) -> bool) -> bool {
+        let mut unnoted: Vec<String> = Vec::new();
+        {
+            let conn = self.conn();
+            let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT s.name, CASE s.vault_sealed WHEN 0 THEN m.held ELSE 0 END FROM secret s LEFT JOIN secret_meta m ON m.name = s.name WHERE NOT EXISTS (SELECT 1 FROM hub_secret h WHERE h.name = s.name)",
+            ) else {
+                return false;
+            };
+            let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))) else { return false };
+            for (name, held) in rows.flatten() {
+                match held {
+                    _ if reserved(&name) => {}
+                    Some(0) => return true,
+                    Some(_) => {}
+                    None => unnoted.push(name),
+                }
+            }
+        }
+        unnoted.iter().any(|name| !self.holds_sign_in(name))
+    }
+
     /// Whether the secret kept under `name` is one the hub chose the name
     /// of and kept itself ([`Keys::put_hub_secret`]).
     pub(crate) fn hub_owns(&self, name: &str) -> bool {

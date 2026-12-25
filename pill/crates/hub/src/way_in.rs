@@ -10383,6 +10383,14 @@ pub(crate) fn hub_keeps(keys: &Keys, name: &str) -> bool {
     hub_keeps_name(keys, name) || keys.holds_sign_in(name)
 }
 
+/// Whether anything kept is the owner's own rather than the hub's
+/// ([`hub_keeps`]): a card, a login, a key given on a form. What the hub keeps
+/// for itself alone (a channel's token, a provider's key) is no vault entry.
+pub(crate) fn vault_in_use(keys: &Keys) -> bool {
+    // `hub_keeps` said of all of them at once: read on every turn.
+    keys.keeps_any_not_hubs(|name| hub_reserved_name(name) || staged_setup_secret(name))
+}
+
 /// A sandbox provider's max job size, GPU ceiling and macOS are set by a
 /// member alone: anyone else's `sandbox_provider.update` naming one is refused,
 /// before any ask is raised for it.
@@ -12733,6 +12741,31 @@ mod account_credentials {
             assert!(hub_reserved(name) && hub_reserved_name(name), "{name:?}");
         }
         assert!(!hub_reserved("vault_source") && !hub_reserved("1p/work/github"));
+    }
+
+    /// B2-B: the vault is in use once the owner keeps something of their own
+    /// there, never for what the hub keeps for itself, and not once it goes.
+    #[test]
+    fn the_vault_is_in_use_only_for_what_the_owner_keeps() {
+        let dir = std::env::temp_dir().join(format!("pill-vault-in-use-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), crate::keys::Kek::random().unwrap()).unwrap();
+        assert!(!vault_in_use(&keys), "nothing kept");
+        keys.put_hub_secret("a-channels-token", "hub-kept", 1).unwrap();
+        keys.put_hub_secret("staging:key:r12", "sk-staged", 1).unwrap();
+        keys.put_secret(&format!("{}r9", pill_proto::INTEGRATION_SETUP_SECRET_PREFIX), "staged", 1).unwrap();
+        keys.put_secret("someones-sign-in", &crate::signed_in::Held::token("tok-held".into()).to_secret(), 1).unwrap();
+        assert!(hub_keeps(&keys, "someones-sign-in"), "the premise: a sign-in is the hub's");
+        assert!(!vault_in_use(&keys), "all the hub's own");
+        // Told as each name read alone says (`hub_keeps`).
+        assert!(keys.secret_names().iter().all(|(name, _)| hub_keeps(&keys, name) || staged_setup_secret(name)));
+        keys.put_secret("team-key", "the owner's", 1).unwrap();
+        assert!(vault_in_use(&keys));
+        keys.drop_secret("team-key").unwrap();
+        assert!(!vault_in_use(&keys));
+        drop(keys);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

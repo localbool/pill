@@ -2584,7 +2584,14 @@ fn a_project_thread_is_told_its_roles_the_rules_page_the_playbooks_and_the_node_
     assert!(brief.contains("follow the project's fixed wiki page `rules`"), "{brief}");
     assert!(brief.contains("Ask before") && brief.contains("when unasked"), "the Rules page covers what to ask first: {brief}");
     assert!(brief.contains("`playbooks/`") && brief.contains("`playbooks/build-and-review`"), "{brief}");
-    assert!(brief.contains("files_list_on_node") && brief.contains("files_read_from_node"), "{brief}");
+    // No machine but its own: where uploads are, alone; with two paired,
+    // every files tool (B2-D).
+    assert!(brief.contains(prompt::ONLY_MACHINE_FILES_RULE) && !brief.contains("files_list_on_node"), "{brief}");
+    for (name, key) in [("Studio", "5a"), ("Laptop", "5b")] {
+        send(&mut store, Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{}", key.repeat(32)) }));
+    }
+    let paired = opening_of(&store, &row(&store, &inside), None, now).unwrap();
+    assert!(paired.rules.iter().any(|rule| rule.starts_with("Roles in this project.") && rule.contains(prompt::NODE_FILES_RULE)), "{:?}", paired.rules);
     // Its only playbook archived, the project is told no playbooks rule.
     send(&mut store, Command::WikiArchive(pill_proto::WikiOnPage { contact: None, project: Some(project.clone()), slug: "playbooks/build-and-review".into() }));
     let archived = opening_of(&store, &row(&store, &inside), None, now).unwrap();
@@ -2629,7 +2636,7 @@ fn every_seat_is_told_its_deliverables_and_rich_notice_delivery_within_its_tools
     let writes = ["`deliverable_register`", "`deliverable_patch`", "`deliverable_propose`", "`deliverable_propose` for review", "`deliverable_note_update`"];
     let delivers = ["`notice_post`", "`deliverable_pin`", "Sign-off asks iterate", "post Inbox notices", "finished requests or major milestones", "UI images", "Withdraw notices feedback or newer work outdates", "`notice_withdraw`"];
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
-        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false };
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
         for (kind, row) in every_kind(&mut w) {
             let prompt = prompt_of(&w, &row, &offered);
             let has = |words: &str| prompt.contains(words);

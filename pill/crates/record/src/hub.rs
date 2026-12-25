@@ -8149,7 +8149,8 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// to move work rather than audit it, in a fixed order (answer what waits
 /// on Hive, owner asks in plain words with options and a recommendation;
 /// ship what is ready (commitments and member discussions too, unfiled or
-/// recurring needs captured, a named discussion's member messages read);
+/// recurring needs captured, work already running never as a commitment, a
+/// settled named discussion's member messages read, one at work left);
 /// recover stuck work, healthy claims left alone, a nudge never repeated,
 /// a stalled or split outcome settled on one keeper that is moving; fill
 /// free role capacity in one batch, small fixes to the same files as one
@@ -8166,7 +8167,7 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// and asked. It ends the turn when nothing needs it, so a check-in that
 /// finds nothing costs little. Said as a condition: under "What
 /// happened:" a bare statement would read as the hub's finding.
-pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), raising an ask for every owner decision or action, never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, commitments or routines; read member messages (`thread_member_messages`) only for a discussion named here or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer and never re-nudge a nudged claim; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); respect lane WIP limits (start nothing new in a full lane); (5) failed routines: fix and re-enable each, turn it off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale and duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
+pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), raising an ask for every owner decision or action, never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (never a commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer and never re-nudge a nudged claim; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); respect lane WIP limits (start nothing new in a full lane); (5) failed routines: fix and re-enable each, turn it off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale and duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
 
 /// How every check-in's line starts, whatever its wording.
 const CHECK_IN_HEAD: &str = "Check-in: ";
@@ -9507,8 +9508,8 @@ fn dispatch_with(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines:
         let opened = open_periodic_now(ctx, project, retried.as_ref())?;
         let row: Project = ctx.need(project.id.as_str())?;
         let ready = ready_now(ctx, &project.id)?;
-        let told = periodic_digest(ctx, &row, &opened, &ready, None)?;
-        return Ok(Dispatched::Opened(open_periodic_thread(ctx, project, &opened, &told, lines, &ready)?));
+        let (told, at_work) = periodic_digest(ctx, &row, &opened, &ready, None)?;
+        return Ok(Dispatched::Opened(open_periodic_thread(ctx, project, &opened, (&told, at_work), lines, &ready)?));
     }
     if let Some(at) = last_check_in_at(ctx, &project.id)? {
         if ctx.now.saturating_sub(at) < DISPATCH_COOLDOWN_MS {
@@ -9575,9 +9576,10 @@ fn open_periodic_now(ctx: &mut Ctx, project: &Project, retried: Option<&PendingP
 
 /// What a periodic check-in is told of its project before its standing
 /// line: the digest, or, where it could not be counted, what is ready, then
-/// the Horizon check it opened with. Reads only. `row` is the project as
-/// the check-in opening leaves it.
-fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPeriodic, ready: &[Item], counted: Option<&HashSet<ItemId>>) -> R<Vec<String>> {
+/// the Horizon check it opened with; and the discussions the next one names
+/// again (`Project::check_in_at_work` once it opens). Reads only. `row` is
+/// the project as the check-in opening leaves it.
+fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPeriodic, ready: &[Item], counted: Option<&HashSet<ItemId>>) -> R<(Vec<String>, Vec<ThreadId>)> {
     // Its Horizon check is the one this check-in opened with: the row's own
     // was stamped just now.
     let horizon = opened.horizon_since.map(|at| ctx.now.saturating_sub(at));
@@ -9591,24 +9593,27 @@ fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPer
     Ok(match crate::check_in::digest_with_ready(ctx, row, opened.since, opened.since_at, None, Some(&gate), None, Some(ready), counted, true) {
         Ok(mut digest) => {
             digest.horizon_check = horizon;
-            vec![crate::check_in::render(&digest)]
+            let text = crate::check_in::render(&digest);
+            let at_work = digest.carried_after(&text, &row.check_in_at_work);
+            (vec![text], at_work)
         }
         Err(why) => {
             eprintln!("pill-record: the check-in digest of {} was not counted ({why:?}); telling what is ready instead", row.id);
             let mut told: Vec<String> = ready_summary(ctx, &row.id, ready)?.into_iter().collect();
             told.extend(horizon.map(|elapsed| crate::check_in::horizon_line(elapsed).trim_start().to_owned()));
-            told
+            (told, row.check_in_at_work.clone())
         }
     })
 }
 
 /// Opens the project's periodic check-in, told `told` ([`periodic_digest`])
-/// then `lines`, and keeps what a retry of it would open from.
-fn open_periodic_thread(ctx: &mut Ctx, project: &Project, opened: &crate::check_in::OpenedPeriodic, told: &[String], lines: &[&str], ready: &[Item]) -> R<ThreadId> {
+/// then `lines`, and keeps what a retry of it would open from, and the
+/// discussions the next one names again.
+fn open_periodic_thread(ctx: &mut Ctx, project: &Project, opened: &crate::check_in::OpenedPeriodic, (told, at_work): (&[String], Vec<ThreadId>), lines: &[&str], ready: &[Item]) -> R<ThreadId> {
     let told: Vec<&str> = told.iter().map(String::as_str).chain(lines.iter().copied()).collect();
     let thread = open_check_in_shown(ctx, project, &told, ready)?;
     let mut row: Project = ctx.need(project.id.as_str())?;
-    row.periodic_pending = Some(PendingPeriodic { thread: thread.clone(), since: opened.since, since_at: opened.since_at, failed: false, horizon_due: opened.horizon_since.is_some(), horizon_since: opened.horizon_since });
+    row.periodic_pending = Some(PendingPeriodic { thread: thread.clone(), since: opened.since, since_at: opened.since_at, failed: false, horizon_due: opened.horizon_since.is_some(), horizon_since: opened.horizon_since, at_work: std::mem::replace(&mut row.check_in_at_work, at_work) });
     ctx.put(&mut row)?;
     Ok(thread)
 }
@@ -10458,6 +10463,8 @@ pub struct PreparedCheckIn {
     rules: Option<crate::check_in::DigestRulesPage>,
     retried: Option<PendingPeriodic>,
     told: Vec<String>,
+    /// The discussions the next one names again ([`periodic_digest`]).
+    at_work: Vec<ThreadId>,
     /// The ready items it names, each at the revision it was read at.
     ready: Vec<(ItemId, Revision)>,
 }
@@ -10501,7 +10508,7 @@ pub(crate) fn prepare_check_in(ctx: &Ctx, project: &ProjectId, rev: Revision) ->
         None => (opened, crate::check_in_ops::stalled_to_count(ctx, &row).map(|items| items.into_iter().map(|item| item.id).collect()).unwrap_or_default()),
     };
     let ready = ready_now(ctx, project)?;
-    let told = periodic_digest(ctx, &row, &opened, &ready, Some(&counted))?;
+    let (told, at_work) = periodic_digest(ctx, &row, &opened, &ready, Some(&counted))?;
     Ok(Some(PreparedCheckIn {
         rev,
         at: ctx.now,
@@ -10511,6 +10518,7 @@ pub(crate) fn prepare_check_in(ctx: &Ctx, project: &ProjectId, rev: Revision) ->
         rules: crate::check_in::rules_page(ctx, project)?,
         retried,
         told,
+        at_work,
         ready: ready.iter().take(MAX_SHOWN).map(|item| (item.id.clone(), item.rev)).collect(),
     }))
 }
@@ -10607,7 +10615,7 @@ fn open_prepared(ctx: &mut Ctx, project: &Project, prepared: PreparedCheckIn) ->
     row.last_check_in_rev = Some(prepared.rev);
     row.last_check_in_at = Some(prepared.at);
     ctx.put(&mut row)?;
-    let thread = open_periodic_thread(ctx, project, &opened, &prepared.told, &[CHECK_IN_LINE], &ready)?;
+    let thread = open_periodic_thread(ctx, project, &opened, (&prepared.told, prepared.at_work), &[CHECK_IN_LINE], &ready)?;
     if pending {
         mark_pending(ctx, &project.id)?;
     }

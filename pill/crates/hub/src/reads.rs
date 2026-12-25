@@ -5448,6 +5448,12 @@ impl<'a> Seer<'a> {
                 fields.remove("check_in_shown");
             }
         }
+        // The discussions its check-ins found at work: the hub's own
+        // bookkeeping, named to Hive by the digest as far as it sees them.
+        fields.remove("check_in_at_work");
+        if let Some(pending) = fields.get_mut("periodic_pending").and_then(Value::as_object_mut) {
+            pending.remove("at_work");
+        }
         // The items closed lately its next close burst counts: a record from
         // before, or an item moved since, may keep one the caller does not
         // see.
@@ -9265,7 +9271,12 @@ mod tests {
         project["check_in_shown"] = json!([far]);
         let told = Seer::new(&sight, &about).see(RowCollection::Projects, project.clone()).unwrap();
         assert!(told.get("check_in_shown").is_none(), "{told}");
-        assert_eq!(Seer::new(&member_sight, &about).see(RowCollection::Projects, project).unwrap()["check_in_shown"], json!([far]));
+        assert_eq!(Seer::new(&member_sight, &about).see(RowCollection::Projects, project.clone()).unwrap()["check_in_shown"], json!([far]));
+        // The discussions its check-ins found at work: told to no thread.
+        project["check_in_at_work"] = json!(["thr_a"]);
+        project["periodic_pending"] = json!({ "thread": "thr_b", "at_work": ["thr_a"] });
+        let told = Seer::new(&sight, &about).see(RowCollection::Projects, project).unwrap();
+        assert!(told.get("check_in_at_work").is_none() && told["periodic_pending"] == json!({ "thread": "thr_b" }), "{told}");
     }
 
     /// [`seen_among`] reads only the rows it is given (`About::named`), so

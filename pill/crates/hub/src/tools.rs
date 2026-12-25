@@ -6786,6 +6786,12 @@ impl Tools {
         crate::vault_unlock::offered(&self.way.places.config, &self.way.keys)
     }
 
+    /// Whether the vault holds anything a thread could be told of
+    /// ([`crate::way_in::vault_in_use`]).
+    pub(crate) fn vault_in_use(&self) -> bool {
+        crate::way_in::vault_in_use(&self.way.keys)
+    }
+
     /// What a thread's channels do beyond words. Unread: nothing more.
     async fn channel_actions_of(&self, thread: &ThreadId, caller: &AssistantCaller) -> ChannelActions {
         let (id, caller) = (thread.clone(), caller.clone());

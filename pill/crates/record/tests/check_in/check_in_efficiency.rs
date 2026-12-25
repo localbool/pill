@@ -500,6 +500,58 @@ fn heavy_check_in_does_not_block_member_send() {
     b.done();
 }
 
+/// A lead said to be at work by a check-in prepared beside the writer is
+/// kept as that digest said it: its helper done before the check-in opened,
+/// the next one still names it, settled.
+#[test]
+fn a_prepared_check_in_keeps_the_lead_it_said_was_at_work() {
+    let row = |w: &World, thread: &ThreadId| w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    let mut b = Beside::new("at-work");
+    let (project, _, _) = launch_with_role(&mut b.w);
+    b.w.outcome(&project, "The posters");
+    b.w.tick();
+    let lead = b.w.discussion(&project, "Ledger");
+    let mut create = new_thread(Some(&project), "Ledger's helper");
+    create.parent = Some(ThreadParent { thread: lead.clone(), parent_as: ParentAs::Helper });
+    let helper = made(&b.w.ok(b.w.member(), Command::ThreadCreate(create)));
+    let send = |thread: &ThreadId, text: &str| Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None });
+    b.w.ok(b.w.member(), send(&lead, "Ship the four items"));
+    drain(&mut b.w, &project);
+    b.w.ok(World::agent(&lead), send(&helper, "Take the first"));
+    b.w.hub(Command::HubTurnWanted(TurnWanted { thread: helper.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    for message in row(&b.w, &helper).queued {
+        b.w.hub(Command::HubQueuedSent(QueuedOne { thread: helper.clone(), message: message.id })).unwrap();
+    }
+    b.due(&project);
+    b.prepare(&project);
+    // Done after the digest was counted and before it was told.
+    let turn = row(&b.w, &helper).turn;
+    b.w.hub(Command::HubTurnEnd(TurnEnd { thread: helper.clone(), turn, how: HowEnded::Completed, reason: None })).unwrap();
+    b.w.tick();
+    let text = told_text(&b.w, &project);
+    let named = format!("Ledger `{lead}`");
+    assert!(text.contains(&format!("{named} (at work: helpers running)")), "as it was counted: {text}");
+    assert_eq!(project_row(&b.w, &project).check_in_at_work, std::slice::from_ref(&lead));
+
+    // Taken in, and the lead its helper's answer, then the next: settled
+    // now, and said so.
+    for thread in [check_in_thread(&b.w, &project).id, lead.clone()] {
+        b.w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        for message in row(&b.w, &thread).queued {
+            b.w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+        }
+        let turn = row(&b.w, &thread).turn;
+        b.w.hub(Command::HubTurnEnd(TurnEnd { thread, turn, how: HowEnded::Completed, reason: None })).unwrap();
+    }
+    b.due(&project);
+    b.prepare(&project);
+    b.w.tick();
+    let text = told_text(&b.w, &project);
+    assert!(text.contains(&named) && !text.contains("(at work:"), "{text}");
+    assert!(project_row(&b.w, &project).check_in_at_work.is_empty());
+    b.done();
+}
+
 /// A check-in prepared opens only while all it was counted from stands: a
 /// project paused opens none, one whose policy, ledger or wall changed is
 /// prepared again, and says what is so then.

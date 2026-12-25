@@ -1483,14 +1483,20 @@ impl StderrTail {
 
     /// The captured tail as one display string, `None` when nothing arrived.
     pub(crate) fn snapshot(&self) -> Option<String> {
+        self.snapshot_of(|_| true)
+    }
+
+    /// [`Self::snapshot`] of the lines `keep` keeps, each read whole.
+    pub(crate) fn snapshot_of(&self, keep: impl Fn(&str) -> bool) -> Option<String> {
         let tail = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if tail.is_empty() {
+        let kept: Vec<&str> = tail.iter().map(String::as_str).filter(|line| keep(line)).collect();
+        if kept.is_empty() {
             return None;
         }
-        let mut joined = tail.iter().cloned().collect::<Vec<_>>().join("\n");
+        let mut joined = kept.join("\n");
         let mut start = joined.len().saturating_sub(Self::KEEP_BYTES * 2);
         while !joined.is_char_boundary(start) {
             start += 1;
@@ -1748,8 +1754,17 @@ pub(crate) fn crash_message(
     status: Option<std::process::ExitStatus>,
     stderr: &StderrTail,
 ) -> String {
+    crash_message_of(name, status, stderr.snapshot())
+}
+
+/// [`crash_message`] with the stderr lines to say already picked.
+pub(crate) fn crash_message_of(
+    name: &str,
+    status: Option<std::process::ExitStatus>,
+    said: Option<String>,
+) -> String {
     let status = describe_exit(status);
-    match stderr.snapshot() {
+    match said {
         Some(tail) => format!(
             "{name} exited unexpectedly ({status}): {}",
             redact_secrets(&tail)
