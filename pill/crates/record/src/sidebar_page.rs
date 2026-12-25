@@ -32,9 +32,9 @@ use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::ctx::{self, invalid, no, not_allowed, Stop, R};
+use crate::ctx::{self, invalid, no, not_allowed, Ctx, Stop, R};
 use crate::outward::{contacts, outside_sees, sees_project, sees_projectless};
-use crate::reduce::deliverable;
+use crate::reduce::{containment, deliverable};
 
 /// Who is asking, as sidebar pages tell callers apart.
 pub(crate) enum Caller {
@@ -404,12 +404,15 @@ pub(crate) fn node_owners(conn: &Connection, node: &NodeId) -> R<Vec<MemberId>> 
 /// for a member ([`speaks_for`]) and that member owns the node. A node from
 /// before `paired_by` was kept counts as the owners' only in a workspace of
 /// one member; with more, it is approved explicitly alone. Never for a
-/// thread inside an Isolated VM: the action is a program on the machine
-/// outside it, so its owner approves each one himself.
-pub(crate) fn publisher_owns(conn: &Connection, actor: &Actor, node: &NodeId) -> R<bool> {
+/// thread kept off the bare machine (an Isolated VM, a cloud sandbox, an
+/// Agent-Managed server), but for the sandbox or server it lives on: the
+/// action is a program outside it, so its owner approves each one himself.
+pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool> {
+    let conn = ctx.conn;
     if let Actor::Thread { thread } = actor {
         let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
-        if crate::reduce::integrations::runs_in_vm(conn, &row)? {
+        let its_own = row.node.as_ref() == Some(node) && ctx::get::<Node>(conn, node.as_str())?.is_some_and(|n| !n.is_machine());
+        if !its_own && containment::kept(ctx, &row)?.is_some() {
             return Ok(false);
         }
     }

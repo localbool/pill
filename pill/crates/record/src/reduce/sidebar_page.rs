@@ -178,7 +178,8 @@ fn asks_before_commands(ctx: &Ctx) -> R<bool> {
 /// The closures a publish approves by itself: each action on a node the
 /// publisher owns, as `publisher_owns` holds it (the owner, or a thread of
 /// theirs, the workspace asking nothing first). An action for another
-/// member's node waits for that owner's `sidebar_page.action_approve`.
+/// member's node, or from a thread kept off the machine, waits for that
+/// owner's `sidebar_page.action_approve`.
 fn approve_own(ctx: &mut Ctx, page: &mut SidebarPage, actions: &[SidebarPageAction]) -> R<()> {
     let Some(member) = speaks_for(ctx.conn, &ctx.actor)? else { return Ok(()) };
     for action in actions {
@@ -186,7 +187,7 @@ fn approve_own(ctx: &mut Ctx, page: &mut SidebarPage, actions: &[SidebarPageActi
         if action.closure_sha256.is_empty() {
             continue;
         }
-        if publisher_owns(ctx.conn, &ctx.actor, node)? {
+        if publisher_owns(ctx, &ctx.actor, node)? {
             page.approve(SidebarPageApproval { closure_sha256: action.closure_sha256.clone(), node: node.clone(), by: member.clone(), at: ctx.now });
         }
     }
