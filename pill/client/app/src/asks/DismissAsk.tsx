@@ -400,6 +400,8 @@ export function dismissMenuArgs(p: MoreArgs, from: HTMLElement | null): Dismissi
 export function AskMoreMenu(props: MoreArgs & {
   /** The settled thread "Restore thread" brings back: a Settled row's menu only. */
   restore?: string;
+  /** From a phone's bar (the ask's own page): a sheet from the foot, as the kit's menus are there, never under a toast. */
+  sheet?: boolean;
   /** Its accessible name: "More" by default. */
   label?: string;
   class?: string;
@@ -413,9 +415,12 @@ export function AskMoreMenu(props: MoreArgs & {
     props.onOpen?.();
     openDismiss(dismissMenuArgs(props, trigger ?? null));
   };
+  const sheet = () => !!props.sheet && phone();
+  const line = () => (sheet() ? "u-menu-i" : "mi");
   return (
     <Show when={str(props.ask.state) === "open"}>
       <Menu
+        presentation={sheet() ? "sheet" : "popover"}
         onAction={(v) => {
           if (v === "dismiss") requestAnimationFrame(open);
           else if (v === "popout") void openInNewWindow(askPopoutTarget(str(props.ask.id), str(props.ask.project) || str(props.thread?.project) || null, str(props.ask.title)));
@@ -430,20 +435,20 @@ export function AskMoreMenu(props: MoreArgs & {
         <MenuTrigger class={`ib akd-more ${props.class ?? ""}`.trim()} aria-label={props.label ?? "More"} title="More" ref={(el: HTMLElement) => (trigger = el)}>
           <Ic i="i-more" class="ic s" />
         </MenuTrigger>
-        <MenuContent class="pop upop akd-menu" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
+        <MenuContent class={sheet() ? "u-menu u-menu-sheet u-on-float akd-menu" : "pop upop akd-menu"} side="bottom" align="end" sideOffset={4} collisionPadding={8}>
           <Show when={props.restore}>
-            <MenuItem class="mi" value="restore">
+            <MenuItem class={line()} value="restore">
               <span>Restore thread</span>
             </MenuItem>
           </Show>
           {/* Its own window (Wave N3): never on a phone, nor in its own pop-out. */}
           <Show when={offersPopout(`ask:${str(props.ask.id)}`)}>
-            <MenuItem class="mi" value="popout">
+            <MenuItem class={line()} value="popout">
               <span>Open in new window</span>
               <span class="mt num">{popoutShortcutLabel()}</span>
             </MenuItem>
           </Show>
-          <MenuItem class={props.restore ? "mi sep" : "mi"} value="dismiss">
+          <MenuItem class={props.restore ? `${line()} sep` : line()} value="dismiss">
             <span>Dismiss ask</span>
           </MenuItem>
         </MenuContent>

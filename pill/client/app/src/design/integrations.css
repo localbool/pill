@@ -1785,9 +1785,6 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
 .bd .app.phn ul.al.akrl > li.akr.um-int-rq > .ar.akr > .akr-at {
   align-self: start;
 }
-.um-int-rqp .akv-m > .ask-src {
-  flex: none;
-}
 /* The page's choice: each answer and what it does under it, its radio on the question's start edge. No box. */
 .um-int-rqp .um-int-q {
   display: grid;

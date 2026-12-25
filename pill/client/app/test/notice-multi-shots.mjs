@@ -98,7 +98,7 @@ const ROW = (id) => `(() => {
 const FOCUS = `(() => {
   const f = document.querySelector('.akn-focus');
   if (!f) return null;
-  const facts = [...f.querySelectorAll('.akn-facts dt')].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
+  const facts = [...f.querySelectorAll('.akv-m > .akv-fact')].map((e) => e.textContent.trim());
   return {
     files: f.querySelectorAll('.akn-file').length,
     surfaces: f.querySelectorAll('.akn-file section.dlv').length,
@@ -183,7 +183,7 @@ try {
       const lazy = measured[`${tag}-focus-lazy`];
       check(`${tag} focus: the first file drawn, each waiting slot a file's room`, Array.isArray(lazy) && lazy[0]?.drawn && lazy.every((f) => f.drawn || (f.waiting && f.h >= 280)), lazy);
       check(`${tag} focus links`, J(focus?.links) === J([[LINKS[0].url, LINKS[0].title], [LINKS[1].url, "example.com"]]), focus?.links);
-      check(`${tag} focus facts`, (focus?.facts ?? []).some(([k, v]) => k === "Files" && v === "3"), focus?.facts);
+      check(`${tag} focus facts`, (focus?.facts ?? []).includes("3 files"), focus?.facts);
       check(`${tag} focus fits`, (focus?.overflow ?? 1) <= 0, focus);
       await shot(`${tag}-2a-focus`);
       await tryStep(`${tag} focus second file`, async () => {

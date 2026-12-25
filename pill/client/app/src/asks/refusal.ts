@@ -84,7 +84,7 @@ export function refusalWords(reason: string): string {
   if (r.includes("upload at least one file")) return "Upload a file.";
   if (r.includes("this upload takes one file")) return "Only one file is needed.";
   const files = /(?:upload|uploads) at most (\d+)(?: different)? files/.exec(r);
-  if (files) return `Too many files — upload at most ${files[1]}.`;
+  if (files) return `Too many files. Upload at most ${files[1]}.`;
   if (r.includes("duplicate file")) return "The same file is in there twice. Remove one.";
   if (r.includes("no file") && (r.includes("is kept") || r.includes("attachment.upload"))) return "One of the files is no longer available. Upload it again.";
   if (r.includes("a `file` part takes")) return "Upload a file, or answer in words.";

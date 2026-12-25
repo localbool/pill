@@ -20,7 +20,7 @@ const step = (what) => console.log(`step: ${what}`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The words slowSend.ts says (kept in step with it by composer-hive-target-slow-send.test.mjs).
-const STILL_SENDING = "Taking longer than usual — still sending…";
+const STILL_SENDING = "Taking longer than usual. Still sending…";
 const UNREACHED = "Can't reach the hub. Your message is kept.";
 
 const CHIP = `document.querySelector('.comp .pkc.plc')`;

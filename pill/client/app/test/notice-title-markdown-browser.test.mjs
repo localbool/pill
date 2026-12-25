@@ -39,13 +39,15 @@ const DEVICES = [
 
 /** The head as drawn: its title's words and boxes, the link in it, the chip's and More's boxes. */
 const HEAD = `(() => {
-  const h = document.querySelector('.akn-focus .akn-h');
+  const h = document.querySelector('.akn-focus');
   const t = h?.querySelector('.akv-t');
   if (!h || !t) return null;
   const R = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; };
   // The title's own boxes: its text's lines, never the h1's room (which may reach past its words).
   const range = document.createRange(); range.selectNodeContents(t);
-  const lines = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0).map((r) => ({ l: r.left, r: r.right, t: r.top, b: r.bottom }));
+  // What of it shows: one line, cut at the title's own box.
+  const box = t.getBoundingClientRect();
+  const lines = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0 && r.left < box.right).map((r) => ({ l: r.left, r: Math.min(r.right, box.right), t: r.top, b: r.bottom }));
   const a = t.querySelector('a');
   const words = document.querySelector('.akn-focus .akn-words');
   return {
@@ -98,7 +100,7 @@ test("Notice Focus heads a bold or linked title in its words, its link live, its
     };
     const openNotice = async (id) => {
       await app.run(`__pill.go({ project: null, screen: { kind: "needs", notice: ${J(id)} } })`);
-      await app.until(`!!document.querySelector('.akn-focus .akn-h .akv-t') && !!document.querySelector('.akn-focus section.dlv')`, 30_000);
+      await app.until(`!!document.querySelector('.akn-focus .akv-t') && !!document.querySelector('.akn-focus section.dlv')`, 30_000);
       await sleep(600);
     };
     const checkHead = (h, tag, { words, link }) => {
@@ -108,7 +110,10 @@ test("Notice Focus heads a bold or linked title in its words, its link live, its
       if (link) {
         assert.deepEqual(h.link, link, `${tag}: the link is live in the head: ${J(h.html)}`);
       } else assert.equal(h.link, null, `${tag}: no link`);
-      assert.ok(h.lines.length > 0, `${tag}: the title has its lines`);
+      assert.ok(h.lines.length > 0, `${tag}: the title has its line`);
+      // By its words' own boxes: on a phone the title's is a finger's 44px, pressed to read it whole.
+      const tall = Math.max(...h.lines.map((l) => l.b)) - Math.min(...h.lines.map((l) => l.t));
+      assert.ok(h.lines.length > 0 && tall <= 32, `${tag}: one line, however long: ${J({ tall, title: h.title, lines: h.lines })}`);
       for (const box of h.lines) {
         assert.ok(!overlaps(box, h.chip), `${tag}: the title never runs under Delivered: ${J({ box, chip: h.chip })}`);
         assert.ok(!overlaps(box, h.ways), `${tag}: the title never runs under More: ${J({ box, ways: h.ways })}`);

@@ -2061,7 +2061,7 @@ test("N6 P2-4: staged files that can't be read back are counted, so the share sa
 
 test("N6 M9 + M10: a paused In-app chat says its files weren't added; only the right mic starts a Shortcut's dictation", () => {
   const chat = readFileSync(resolve(HERE, "../chat/InAppChat.tsx"), "utf8");
-  assert.match(chat, /if \(got\.files\.length && paused\(\)\) toast\(\{ text: "In-app chat is paused — attachments weren't added\.", tone: "neutral" \}\);/);
+  assert.match(chat, /if \(got\.files\.length && paused\(\)\) toast\(\{ text: "In-app chat is paused\. Attachments weren't added\.", tone: "neutral" \}\);/);
   assert.match(chat, /<VoiceButton id=\{voice\.mic\} class="iac-mic" quiet handoff="in-app"/);
   assert.doesNotMatch(readFileSync(resolve(HERE, "../thread/SelectionMenu.tsx"), "utf8"), /handoff=/, "a selection's mic asks for no hand-off");
   const mic = readFileSync(resolve(HERE, "../dictation/VoiceButton.tsx"), "utf8");

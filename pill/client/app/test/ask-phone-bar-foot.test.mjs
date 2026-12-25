@@ -454,8 +454,8 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
         }
       });
 
-      // N2: a short Notice Focus. The Dock stays (a notice is no focused flow, shell/dock.ts); the foot stands on the
-      // pane's foot, above the Dock, where a tall notice's sticky foot stands, never mid-screen.
+      // N2: a short Notice Focus. Its foot is the ask's bar: the Dock steps aside for it (shell/dock.ts), and it stands
+      // on the screen's foot, edge to edge, never mid-screen.
       const npane = `.main.akv.akn-focus[data-notice="${notice}"]`;
       await one(`${tag} notice focus`, async () => {
         await go(s.project, { kind: "needs", notice }, `!!document.querySelector(${J(`${npane} .akn-foot .akn-actions .btn`)})`);
@@ -465,13 +465,15 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           await keep("notice-focus");
           const w = `${tag} notice focus: ${J(m)}`;
           assert.ok(m.phone, `${w}: the phone frame`);
-          assert.ok(Math.abs(m.paneBottom - m.frameFoot) <= 0.5, `${w}: the pane fills the frame, down to the Dock's room`);
-          assert.ok(Math.abs(m.bottom - m.paneFoot) <= 0.5, `${w}: the foot on the pane's foot, where a tall notice's sticky foot stands`);
+          assert.equal(m.dock, "off", `${w}: an open notice hides the dock`);
+          assert.ok(Math.abs(m.paneBottom - m.frameFoot) <= 0.5, `${w}: the pane fills the frame`);
+          assert.ok(Math.abs(m.bottom - m.inner) <= 0.5 && Math.abs(m.bottom - m.paneBottom) <= 0.5, `${w}: the foot on the screen's foot`);
+          assert.ok(m.left <= 0.5 && Math.abs(m.right - m.vw) <= 0.5, `${w}: edge to edge`);
           assert.ok(m.clear >= 23.5, `${w}: the words at least the ask's 24px clear of the foot`);
           assert.ok(m.overTop && m.onBar, `${w}: the foot covers nothing above it`);
-          // Back from here names the ask just left ("Ask"), the shortest name it has: still a finger's 44px each way.
-          const back = await app.run(`(() => { const b = document.querySelector(${J(`${npane} .akv-nav > .akv-bk`)}); const r = b?.getBoundingClientRect(); return b && { name: b.textContent.trim(), w: r.width, h: r.height }; })()`);
-          assert.equal(back?.name, "Ask", `${tag} notice focus: Back names the ask: ${J(back)}`);
+          // Back is the page bar's icon, as an ask's: named for the ask just left, a finger's 44px each way.
+          const back = await app.run(`(() => { const b = document.querySelector(${J(`${npane} .pgh > .akv-bk`)}); const r = b?.getBoundingClientRect(); return b && { name: b.getAttribute('aria-label'), w: r.width, h: r.height }; })()`);
+          assert.equal(back?.name, "Back to Ask", `${tag} notice focus: Back names the ask: ${J(back)}`);
           assert.ok(back.w >= 43.5 && back.h >= 43.5, `${tag} notice focus: Back a finger's 44px: ${J(back)}`);
           await lintHolds("notice focus");
         }
@@ -494,7 +496,7 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           const w = `${tag} notice focus, the keyboard up: ${J(m)}`;
           assert.ok(m.phone && m.kb, `${w}: the phone frame, the keys up`);
           assert.ok(Math.abs(m.paneBottom - m.frameFoot) <= 0.5, `${w}: the pane fills the frame`);
-          assert.ok(Math.abs(m.bottom - m.paneFoot) <= 0.5, `${w}: the foot on the pane's foot`);
+          assert.ok(Math.abs(m.bottom - m.paneBottom) <= 0.5, `${w}: the foot on the pane's foot`);
           assert.ok(m.bottom <= height - KEYS + 0.5, `${w}: the foot above the keys`);
           assert.ok(m.clear >= 23.5, `${w}: the words at least the ask's 24px clear of the foot`);
           assert.ok(m.overTop && m.onBar, `${w}: the foot covers nothing above it`);

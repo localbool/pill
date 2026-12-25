@@ -106,14 +106,16 @@ export function OpenSource(props: { ask: Row; inThread?: boolean; class?: string
         <button
           type="button"
           class={props.class ?? "btn aks-o"}
-          aria-label={props.bare ? o().label : undefined}
-          title={props.bare ? o().label : undefined}
+          aria-label={o().label}
+          title={o().label}
           onPointerEnter={warmIt}
           onPointerDown={warmIt}
           onClick={() => leaveAsk(o().to)}
         >
           <Ic i={o().label === "Open thread" ? "i-open" : o().label === "Open task" ? "i-check" : "i-clock"} class={props.bare ? undefined : "ic s"} />
-          <Show when={!props.bare}>{o().label}</Show>
+          <Show when={!props.bare}>
+            <span class="akv-al">{o().label}</span>
+          </Show>
         </button>
       )}
     </Show>

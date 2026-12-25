@@ -626,6 +626,19 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   const [late, setLate] = createSignal(false, { ownedWrite: true });
   const timer = setTimeout(() => setLate(true), 1500);
   onCleanup(() => clearTimeout(timer));
+  /** Open thread, in the title's row as every ask's (`AskView.tsx`). */
+  const actions = () => (
+    <Show when={str(q.row()?.thread)}>
+      {(t) => (
+        <span class="akv-acts" role="group" aria-label="This ask">
+          <button type="button" class="btn ask-src" aria-label="Open thread" title="Open thread" onClick={() => openThread(t(), q.projectId() || null)}>
+            <Ic i="i-open" class="ic s" />
+            <span class="akv-al">Open thread</span>
+          </button>
+        </span>
+      )}
+    </Show>
+  );
   return (
     <div class="main nar akv um-int-rqp" data-ask={props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
       <Show
@@ -646,9 +659,10 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
           <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={back}>
             <Ic i="i-back" />
           </button>
-          <h1 class="tt who one akv-t" tabindex="-1">
+          <h1 class="tt who one akv-t" tabindex="-1" title={q.row() ? q.title() : undefined}>
             <bdi>{q.row() ? q.title() : "Ask"}</bdi>
           </h1>
+          {actions()}
         </header>
       </Show>
       <Show
@@ -666,19 +680,16 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
           <article class="akv-a" aria-labelledby={`${group}-t`}>
             <header class="akv-h">
               <Show when={!phone()}>
-                <h1 class="tt akv-t" id={`${group}-t`} tabindex="-1">
-                  <bdi>{q.title()}</bdi>
-                </h1>
+                <div class="akv-tr">
+                  <h1 class="tt akv-t" id={`${group}-t`} tabindex="-1" title={q.title()}>
+                    <bdi>{q.title()}</bdi>
+                  </h1>
+                  {actions()}
+                </div>
               </Show>
               <div class="akv-m">
                 <ProjectTag project={q.projectId() || null} />
                 <span class="q akv-from">{[q.who(), str(q.thread()?.title) ? `in ${str(q.thread()?.title)}` : ""].filter(Boolean).join(", ")}</span>
-                <span class="akv-gap" />
-                <Show when={str(r().thread)}>
-                  <button type="button" class={open() ? "btn ask-src" : "lk ask-src"} onClick={() => openThread(str(r().thread), q.projectId() || null)}>
-                    Open thread
-                  </button>
-                </Show>
               </div>
             </header>
             <div class="akv-b">

@@ -37,7 +37,6 @@
   .bd .app ul.al.akrl>li.akr:not(.akd-st):is(:hover,:focus-within)>.ra>.akr-pop{opacity:1}
 }
 
-/* A closed or answered ask's Open in new window (asks/AskView.tsx), with its meta line's buttons. */
-.akv-m>.akv-pop{flex:none;color:var(--u-text-2)}
-.akv-m>.akv-pop:hover{color:var(--u-text)}
-@media (any-hover:none),(pointer:coarse){.akv-m>.akv-pop{min-width:44px;min-height:44px}}
+/* A closed or answered ask's Open in new window (asks/AskView.tsx), at its title's row's end (a finger's 44px: asks-focus.css). */
+.akv-acts>.akv-pop{flex:none;color:var(--u-text-2)}
+.akv-acts>.akv-pop:hover{color:var(--u-text)}

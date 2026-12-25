@@ -27,7 +27,7 @@ const PAL = {
   },
   light: {
     bg: BRAND.paper2, fg: BRAND.ink, muted: BRAND.graphite, key: '#33352F', string: '#285E37', number: '#2B5986', name: '#185D58',
-    added: '#1E7A43', deleted: '#B42D4B', modified: '#2B5986', renamed: '#7A6512', hover: BRAND.paper, line: '#D6D6D0',
+    added: '#1A6B3A', deleted: '#B42D4B', modified: '#2B5986', renamed: '#7A6512', hover: BRAND.paper, line: '#D6D6D0',
   },
 };
 
@@ -123,7 +123,7 @@ export const PILL_TREE_VARS = {
   '--trees-icon-vermilion': 'light-dark(#B42D4B, #EB5A78)',
   '--trees-icon-red': 'light-dark(#B42D4B, #EB5A78)',
   '--trees-icon-yellow': 'light-dark(#7A6512, #D9C77A)',
-  '--trees-icon-green': 'light-dark(#1E7A43, #3DB06C)',
+  '--trees-icon-green': 'light-dark(#1A6B3A, #3DB06C)',
   '--trees-icon-teal': 'light-dark(#185D58, #86C7C0)',
   '--trees-icon-cyan': 'light-dark(#185D58, #86C7C0)',
   '--trees-icon-blue': 'light-dark(#2B5986, #9CC0E4)',

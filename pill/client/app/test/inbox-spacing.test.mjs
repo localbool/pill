@@ -332,21 +332,14 @@ test("A2: on the phone the bar's buttons keep 9c's 64x44 floor and pad a wrapped
   outweighs(".bd .phn .akb-acts>:is(.btn,.lk)", ".phn :is(.ib,.btn,.lk,.ln,.fold,.fw,.mi,.ck)", board, "9c");
 });
 
-test("A3: from 700px of ask, the action column is bounded, so a long label never runs past the bar", () => {
-  const wide = atBlock(focus, "@container akask (min-width:700px)");
-  assert.ok(wide, "the 700px block");
-  const row = rules(wide.body).find(([s]) => s === ".bd .akb-row");
-  assert.ok(row, ".bd .akb-row inside it");
-  const d = declList(row[1]);
-  for (const decl of ["grid-template-columns:minmax(200px,1fr) minmax(0,auto)", "align-items:end", "gap:12px"]) assert.ok(d.includes(decl), decl);
-  assert.ok(!/minmax\((?:200px|calc\(204px \+ var\(--u-tap\)\)),1fr\) auto[;}]/.test(focus), "the unbounded auto track is gone");
-  // A field with Attach beside it keeps 200px of words: the button and its 4px gap add to the floor. A script's
-  // approval comment has no Attach, so it keeps 200px.
-  const clip = rules(wide.body).find(([s]) => s === ".bd .akb-row:has(>.akf-w .akna-clip)");
-  assert.ok(clip, ".bd .akb-row:has(>.akf-w .akna-clip) inside it");
-  assert.ok(declList(clip[1]).includes("grid-template-columns:minmax(calc(204px + var(--u-tap)),1fr) minmax(0,auto)"), "the floor adds Attach");
-  // Under 700px, one column.
+test("A3: the comment has the bar's row and the buttons the middle of the next, at every width, so a long label never runs past the bar", () => {
+  assert.ok(!focus.includes("@container akask (min-width:700px)"), "no width puts the buttons back beside the comment");
   assert.ok(topDecls(focus, ".bd .akb-row").some((x) => declList(x).includes("grid-template-columns:minmax(0,1fr)")));
+  const acts = topDecls(focus, ".bd .akb-acts").map(declList).flat();
+  for (const decl of ["flex-wrap:wrap", "justify-content:center", "min-width:0", "max-width:100%"]) assert.ok(acts.includes(decl), decl);
+  // The notice's foot and a pinned file's answers, the same.
+  const view = strip(read("asks/ask-view.css"));
+  for (const sel of [".akn-actions", ".akp-answers"]) assert.ok(has(view, sel, "justify-content:center"), sel);
 });
 
 // Every at-rule block whose prelude is `prelude`, in source order.
@@ -515,21 +508,20 @@ test("comments: the rows' and headings' notes say what holds at any width", () =
   assert.ok(raw.includes(".fw>.ic{justify-self:start}") && raw.includes("owner note 64"));
 });
 
-test("the answer bar's field, Attach, mic and buttons share one centre line, and a finger's mic is 44px like its neighbours", () => {
+test("the comment is one borderless box: its words, Attach and the mic on one centre line, a finger's 44px each", () => {
   const note = strip(read("design/asks-note-attach.css"));
-  const last = (css, prelude) => atBlock(css.slice(css.lastIndexOf(prelude)), prelude);
   const inBlock = (block, sel, decl) => rules(block.body).some(([s, d]) => s === sel && declList(d).includes(decl));
-  // One line of field is 44px: a 1px border, 9px padding, 24px of line (--u-t-read), 9px, 1px.
-  assert.ok(has(focus, ".bd .akf>textarea", "padding:9px 14px") && has(focus, ".bd .akf>textarea", "min-height:44px"), "the field's single line is 44px");
-  assert.ok(!/\.bd \.akf>textarea\{[^}]*padding:10px 14px/.test(focus), "no 46px field left over");
-  // A mouse: Attach, the mic and, beside the field, the buttons (32px) all rise 6px to the field's centre line.
+  // One line of field is 44px at least; no outline of its own, its box a tone.
+  assert.ok(has(focus, ".bd .akf>textarea", "min-height:44px") && has(focus, ".bd .akf>textarea", "border:0") && has(focus, ".bd .akf>textarea", "background:transparent"));
+  // The box and its tones are said once, in ask-view.css: the words, Attach and the mic inside it.
+  const view = strip(read("asks/ask-view.css"));
+  assert.ok(has(view, ".bd .akv .akf-r", "background:var(--u-control-g)") && has(view, ".bd .akv .akf-r", "border-radius:var(--u-r-window)"), "the box holds the words, Attach and the mic");
+  assert.ok(!declsOf(note, ".bd .akf-r").some((d) => /background/.test(d)), "no second tone for it");
+  // A mouse: Attach and the mic (32px) rise 6px to the field's centre line.
   assert.ok(has(note, ".bd .akf-r>:is(.akna-clip,.vb)", "margin-block-end:6px"), "Attach and the mic, 6px up together");
   assert.ok(!declsOf(note, ".bd .akf-r>.akna-clip").length, "never Attach alone");
-  const wide = atBlock(focus, "@container akask (min-width:700px)");
-  assert.ok(inBlock(wide, ".bd .akb-row:has(>.akf-w)>.akb-acts", "margin-block-end:6px"), "the buttons beside the field, 6px up");
-  assert.ok(!has(focus, ".bd .akb-row>.akb-acts", "margin-block-end:6px"), "a bar with no field (data-alone, multi-part) adds no margin");
-  // A finger: every control 44px (the mic too), so nothing is lifted. Under the same query as the bar's 44px buttons
-  // (asks-focus.css), so a tablet's mic and Send never disagree; the phone's own rules outweigh the wide bar's.
+  assert.ok(!/\.akb-row:has\(>\.akf-w\)>\.akb-acts/.test(focus), "the buttons stand under the field, never lifted to it");
+  // A finger: every control 44px (the mic too), so nothing is lifted.
   const coarse = "@media (any-hover:none),(pointer:coarse)";
   const noteCoarse = atBlock(note, coarse);
   assert.ok(noteCoarse, "asks-note-attach.css: the any-hover:none / coarse block");
@@ -540,18 +532,9 @@ test("the answer bar's field, Attach, mic and buttons share one centre line, and
   assert.ok(inBlock(noteCoarse, ".bd :is(.akna-clip,.akna-o)", "min-height:44px"), "a finger's Attach");
   assert.ok(inBlock(noteCoarse, ".bd .akf-r>:is(.akna-clip,.vb)", "margin-block-end:0"), "a finger's Attach and mic, not lifted");
   assert.ok(has(note, ".bd .phn .akf-r>:is(.akna-clip,.vb)", "margin-block-end:0"), "the phone's, not lifted");
-  const focusCoarse = last(focus, coarse);
-  assert.ok(inBlock(focusCoarse, ".bd .akb-acts>:is(.btn,.lk)", "min-height:44px"), "the block of the bar's 44px buttons");
-  assert.ok(inBlock(focusCoarse, ".bd .akb-row:has(>.akf-w)>.akb-acts", "margin-block-end:0"), "a finger's buttons, not lifted");
-  assert.ok(focus.lastIndexOf(coarse) > focus.indexOf("@container akask (min-width:700px)"), "the finger's reset comes after the wide bar's lift (same weight)");
-  // Where those 44s stand beside a mouse's --u-tap (no hover, a fine pointer), the comment's floor adds 44s: its 200px
-  // of words kept (a test's headless Chrome at 1440 is one).
-  const floor = atBlock(focusCoarse.body, "@container akask (min-width:700px)");
-  assert.ok(floor, "the finger's wide-bar floor");
-  assert.ok(inBlock(floor, ".bd .akb-row:has(>.akf-w .akna-clip),.bd .akb-row:has(>.akf-w>.akf-r>.vb)", "grid-template-columns:minmax(calc(204px + 44px),1fr) minmax(0,auto)"), "one 44 and its gap");
-  assert.ok(inBlock(floor, ".bd .akb-row:has(>.akf-w .akna-clip):has(>.akf-w>.akf-r>.vb)", "grid-template-columns:minmax(calc(208px + 2 * 44px),1fr) minmax(0,auto)"), "two 44s and their gaps");
-  assert.ok(has(focus, ".bd .phn .akb-row:has(>.akf-w)>.akb-acts", "margin-block-end:0"), "the phone's buttons, not lifted");
-  assert.ok(cmp(spec(".bd .phn .akb-row:has(>.akf-w)>.akb-acts"), spec(".bd .akb-row:has(>.akf-w)>.akb-acts")) > 0, "the phone's reset outweighs the wide bar's lift");
+  const focusCoarse = atBlock(focus.slice(focus.lastIndexOf(coarse)), coarse);
+  assert.ok(inBlock(focusCoarse, ".bd .akb-acts>:is(.btn,.lk)", "min-height:44px"), "the bar's 44px buttons");
+  assert.ok(inBlock(focusCoarse, ".bd .akv-nav>:is(.akv-bk.akv-bk,.akv-x),.bd .akv-acts>:is(.btn,.ib)", "min-height:44px"), "Back, Close and the title's actions");
   // The mic's 44px outweighs 9c's 32px icon button and the phone's own.
   outweighs(".bd :is(.akf-r,.anote)>.vb>.ib", ".ib", board, "9c");
   outweighs(".bd :is(.akf-r,.anote)>.vb>.ib", ".phn .ib", board, "9c");

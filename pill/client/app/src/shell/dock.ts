@@ -53,7 +53,7 @@ export function dockTab(p: Place): DockTab {
 
 /**
  * Whether the dock shows (ruling 9): everywhere but a focused flow with its own actions at the foot. The thread and a
- * new one (the composer), the In-app chat (its own composer) and the open ask (its answer bar) hide it, and so does the channel setup wizard (section 7.7,
+ * new one (the composer), the In-app chat (its own composer), the open ask (its answer bar) and an open notice (its foot) hide it, and so does the channel setup wizard (section 7.7,
  * W8), on every step of it: `#/assistant/lines/add`, a service's `add-<service>`, a plugin's `add:<plugin>` and a
  * half-made channel's `setup/<channel>` (and the older `setup:<channel>`). The chat keeps it: its foot is read-only. A
  * screen pushed from a list keeps it under it.
@@ -69,7 +69,7 @@ export function dockShown(p: Place): boolean {
   if (s.kind === "view" || s.kind === "deliverable") return false;
   // The Terminal's touch keys (Esc, Tab, Ctrl, the arrows) own the foot, docked over the keyboard.
   if (s.kind === "terminal") return terminalAway(s);
-  if (s.kind === "needs" && s.ask) return false;
+  if (s.kind === "needs" && (s.ask || s.notice)) return false;
   if (s.kind === "assistant" && s.tab === "lines" && (s.add || /^(add[-:]|setup[/:])/.test(s.sel ?? ""))) return false;
   return true;
 }

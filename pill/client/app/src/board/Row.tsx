@@ -105,7 +105,8 @@ export function Labels(props: { b: BoardCtx; m: Row; still?: boolean }): JSX.Ele
   // The claim's own keys are the lease block's to show, not pills.
   const kvs = () =>
     Object.entries(labelsOf(props.m))
-      .filter(([k]) => !k.startsWith("claim."))
+      // Nor is a record's own id (`sched: bsc_01…`) anything to read.
+      .filter(([k, v]) => !k.startsWith("claim.") && !/^[a-z]{2,4}_[0-9A-HJKMNP-TV-Z]{20,}$/.test(String(v)))
       .map(([k, v]) => `${k}=${v}`);
   const on = (kv: string) => props.b.activeLabels().includes(kv);
   return (

@@ -21,20 +21,22 @@ const J = JSON.stringify;
 describe("Notice Focus's head (source)", () => {
   const view = code(read("asks/NoticeView.tsx"));
   const css = code(read("asks/ask-view.css"));
-  const head = view.slice(view.indexOf('<header class="akv-h akn-h">'), view.indexOf("</header>"));
+  const head = view.slice(view.indexOf("const ways = () => ("), view.indexOf('<div class="main nar akv akn-focus"'));
 
-  test("one kit Menu with the More icon, never the two pill buttons", () => {
+  test("Open thread in the title's row, then one kit Menu with the More icon", () => {
     assert.match(view, /import \{ Menu, type MenuLine \} from "\.\.\/kit\/Menu";/);
     assert.match(head, /<Show when=\{menuItems\(\)\.length > 0\}>\s*<span class="akn-ways">\s*<Menu label="Notice actions" trigger=\{<Ic i="i-more" class="u-ic" \/>\} align="end" items=\{menuItems\(\)\} onSelect=\{onMenuSelect\} \/>\s*<\/span>\s*<\/Show>/);
-    assert.doesNotMatch(head, /class="btn quiet"/, "no pill buttons in the head");
-    assert.doesNotMatch(head, />\s*(Open thread|Open in Files)\s*</, "the ways out are the menu's lines");
+    assert.match(head, /<Show when=\{fromThread\(\)\}>\s*\{\(t\) => \(\s*<button type="button" class="btn ask-src" aria-label="Open thread" title="Open thread" onClick=\{\(\) => openThread\(t\(\)\)\}>/);
+    assert.ok(head.indexOf('class="btn ask-src"') < head.indexOf('class="akn-ways"'), "Open thread first, More last");
+    // The same row on every frame: the phone's bar, the title's row elsewhere.
+    assert.match(view, /<header class="pgh">[^]*?\{head\(\)\}\s*\{ways\(\)\}\s*<\/header>/);
+    assert.match(view, /<div class="akv-tr">\s*\{head\(\)\}\s*\{ways\(\)\}\s*<\/div>/);
   });
 
   test("its lines, in order, each only where it applies; a notice of several files names none of them", () => {
     const memo = view.slice(view.indexOf("const menuItems = createMemo<MenuLine[]>"), view.indexOf("const onMenuSelect"));
     const at = (s) => memo.indexOf(s);
-    assert.ok(at('if (fromThread()) items.push({ value: "thread", label: "Open thread", icon: "i-open" })') > 0);
-    assert.ok(at("const one = sole();") > at('value: "thread"'));
+    assert.equal(at('value: "thread"'), -1, "Open thread is a button of its own, never a line of More too");
     assert.ok(at("if (!one) return items;") > at("const one = sole();"));
     assert.ok(at('if (inFilesOf(one.deliverable)) items.push({ value: "files", label: "Open in Files", icon: "i-folder" })') > at("if (!one) return items;"));
     assert.ok(at('if (sp) items.push({ value: "pin-sidebar", label: sp.pinned ? "Unpin from sidebar" : "Pin to sidebar", icon: "i-pin", disabled: sp.disabled })') > at('value: "files"'));
@@ -78,8 +80,8 @@ describe("Notice Focus's head (source)", () => {
   });
 
   test("the More button stays at the head's end at every width, a finger's 44 on a coarse pointer", () => {
-    assert.match(css, /\.akn-ways\{display:inline-flex;flex:none;align-items:center;margin-inline-start:auto\}/);
-    assert.doesNotMatch(css, /\.akn-ways\{[^}]*flex-basis:100%/, "never dropped to a line of its own");
+    assert.match(css, /\.akn-ways\{display:inline-flex;flex:none;align-items:center\}/);
+    assert.match(css, /\.bd \.akv-tr>\.akv-t\{flex:1 1 auto;min-width:0\}/, "the title gives way, never the actions");
     assert.match(css, /@media \(pointer:coarse\)\{[^@]*\.akn-ways \.u-ib\{width:44px;height:44px\}/);
   });
 });
@@ -103,15 +105,18 @@ const LINES = `[...document.querySelectorAll('.u-menu .u-menu-i')]`;
 const LABELS = `${LINES}.map((m) => (m.querySelector('.u-menu-l')?.firstChild?.textContent ?? m.textContent).trim())`;
 const pickLine = (label) => `(() => { const m = ${LINES}.find((m) => (m.querySelector('.u-menu-l')?.firstChild?.textContent ?? m.textContent).trim() === ${J(label)}); if (!m) return false; m.click(); return true; })()`;
 const HEAD_FACTS = `(() => {
-  const h = document.querySelector('.akn-focus .akn-h');
+  // The title's row: the phone's bar, the head's own row elsewhere.
+  const h = document.querySelector('.akn-focus > .pgh, .akn-focus .akv-tr');
   const b = document.querySelector(${J(TRIGGER)});
   const t = h?.querySelector('.akv-t');
-  const c = h?.querySelector('.akn-chip');
+  const c = document.querySelector('.akn-focus .akn-chip');
   if (!h || !b) return null;
   const R = (e) => { const r = e.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height) }; };
+  // Its words, apart from the box a finger presses (44px on a phone): how many lines it takes.
+  const words = document.createRange(); if (t) words.selectNodeContents(t);
   const cx = b.getBoundingClientRect();
   const hit = document.elementFromPoint(cx.left + cx.width / 2, cx.top + cx.height / 2);
-  return { head: R(h), button: R(b), title: t ? R(t) : null, chip: c ? R(c) : null, hit: !!hit && b.contains(hit), coarse: matchMedia('(pointer: coarse)').matches, pills: h.querySelectorAll('.akn-ways .btn').length };
+  return { head: R(h), button: R(b), title: t ? { ...R(t), lines: Math.round(words.getBoundingClientRect().height) } : null, chip: c ? R(c) : null, hit: !!hit && b.contains(hit), coarse: matchMedia('(pointer: coarse)').matches, pills: h.querySelectorAll('.akn-ways .btn').length };
 })()`;
 const overlaps = (a, b) => !!a && !!b && a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
 
@@ -204,7 +209,7 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
       await sleep(300);
     };
 
-    // 1. From Home's Inbox: the head holds one More, its lines Open thread then Pin to sidebar (the file is no machine's,
+    // 1. From Home's Inbox: the head holds Open thread and one More, its line Pin to sidebar (the file is no machine's,
     //    so no Open in Files); the embedded file's own More, in the column, never pins it too.
     await openNotice(world.notice, null);
     const facts = await app.run(HEAD_FACTS);
@@ -219,7 +224,7 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     }
     await shot("desktop-dark-closed");
     await openMenu();
-    assert.deepEqual(await app.run(LABELS), ["Open thread", "Pin to sidebar"]);
+    assert.deepEqual(await app.run(LABELS), ["Pin to sidebar"]);
     await shot("desktop-dark-menu-open");
 
     // 2. Pin to sidebar: on the notice's project's sidebar, never Home's, though the Inbox was Home's.
@@ -231,11 +236,12 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     await app.until(`!![...document.querySelectorAll('.u-toast-item')].find((t) => t.textContent.includes('Pinned to sidebar'))`, 10_000);
 
     // 3. The menu reads Unpin from sidebar now.
-    await menuReads(["Open thread", "Unpin from sidebar"]);
+    await menuReads(["Unpin from sidebar"]);
     await shot("desktop-dark-pinned-menu");
 
     // 4. Open thread goes into the notice's project.
-    assert.ok(await app.run(pickLine("Open thread")));
+    await closeMenu();
+    assert.ok(await app.run(`(() => { const b = document.querySelector('.akn-focus .akv-acts .ask-src'); b?.click(); return !!b; })()`), "Open thread in the title's row");
     await app.until(`location.hash.includes(${J(world.thread)})`, 10_000);
     assert.ok(await app.run(`location.hash.includes(${J(encodeURIComponent(project))})`), `in the notice's project: ${await app.run("location.hash")}`);
 
@@ -281,17 +287,18 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     for (const { by, id, file } of unnamed) {
       const filePins = () => pinsOf(file);
       await openNotice(id, null);
-      await menuReads(["Open thread", "Pin to sidebar"], `by ${by}`);
+      await menuReads(["Pin to sidebar"], `by ${by}`);
       assert.ok(await app.run(pickLine("Pin to sidebar")));
       await untilHub(() => filePins().some((r) => r.status === "pinned"), `the file pinned from the notice by ${by}`, 20_000, filePins);
       assert.deepEqual(filePins().map((r) => r.project ?? null), [project], `by ${by}: on its thread's project, not Home: ${J(filePins())}`);
-      await menuReads(["Open thread", "Unpin from sidebar"], `by ${by}`);
-      assert.ok(await app.run(pickLine("Open thread")));
+      await menuReads(["Unpin from sidebar"], `by ${by}`);
+      await closeMenu();
+      assert.ok(await app.run(`(() => { const b = document.querySelector('.akn-focus .akv-acts .ask-src'); b?.click(); return !!b; })()`), `by ${by}: Open thread in the title's row`);
       await app.until(`location.hash.includes(${J(world.thread)})`, 10_000);
       assert.ok(await app.run(`location.hash.includes(${J(encodeURIComponent(project))})`), `by ${by}: Open thread in its thread's project: ${await app.run("location.hash")}`);
       // Unpinned again from the head, so the sidebar is as it was.
       await openNotice(id, null);
-      await menuReads(["Open thread", "Unpin from sidebar"], `by ${by}`);
+      await menuReads(["Unpin from sidebar"], `by ${by}`);
       assert.ok(await app.run(pickLine("Unpin from sidebar")));
       await untilHub(() => filePins().every((r) => r.status !== "pinned"), `unpinned from the notice by ${by}`, 20_000, filePins);
     }
@@ -320,7 +327,9 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
           const at = `${d.name} ${theme}${tag}: ${J(f)}`;
           assert.ok(f.hit, `the More takes its own press: ${at}`);
           assert.ok(!overlaps(f.button, f.title) && !overlaps(f.button, f.chip), `nothing under the More: ${at}`);
-          assert.ok(f.head.r - f.button.r <= 1, `at the head's end: ${at}`);
+          assert.ok(f.head.r - f.button.r <= 6, `at the row's end (a phone's bar keeps 6px): ${at}`);
+          assert.ok(f.title.lines > 0 && f.title.lines <= 32, `the title on one line, however long: ${at}`);
+          if (d.name === "phone") assert.ok(f.title.h >= 44, `a finger's 44 to read it whole: ${at}`);
           if (d.touch) {
             assert.ok(f.coarse, `a coarse pointer: ${at}`);
             assert.ok(f.button.w >= 44 && f.button.h >= 44, `a finger's 44: ${at}`);
@@ -328,7 +337,7 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
           if (tag) continue;
           if (theme !== "dark" || d.name !== "desktop") await shot(`${d.name}-${theme}-closed`);
           await openMenu();
-          assert.deepEqual(await app.run(LABELS), ["Open thread", "Unpin from sidebar"], at);
+          assert.deepEqual(await app.run(LABELS), ["Unpin from sidebar"], at);
           if (d.touch) {
             const rowsH = await app.run(`${LINES}.map((m) => Math.round(m.getBoundingClientRect().height))`);
             assert.ok(rowsH.every((h) => h >= 44), `the menu's rows are a finger's 44: ${J(rowsH)}`);

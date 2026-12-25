@@ -94,7 +94,7 @@ const openAll = `(async () => {
 const origin = (scope) => `(() => { const p = ${scope}?.querySelector('.ask-from'); const q = p?.cloneNode(true); q?.querySelectorAll('.akp').forEach((e) => e.remove()); return p ? { text: q.textContent.replace(/\\s+/g, ' ').trim(), links: [...p.querySelectorAll('a[href]')].map((b) => b.textContent.trim()), hrefs: [...p.querySelectorAll('a[href]')].map((b) => b.getAttribute('href')) } : null; })()`;
 const noOverflow = `(() => { const d = document.documentElement; return d.scrollWidth <= innerWidth + 1; })()`;
 /** Every element of `scope` that runs past its sides. */
-const past = (scope) => `(() => { const c = ${scope}; const r = c.getBoundingClientRect(); return [...c.querySelectorAll('*')].filter((e) => { const b = e.getBoundingClientRect(); return b.width && (b.right > r.right + 0.5 || b.left < r.left - 0.5); }).map((e) => e.tagName + '.' + e.className); })()`;
+const past = (scope) => `(() => { const c = ${scope}; const r = c.getBoundingClientRect(); return [...c.querySelectorAll('*')].filter((e) => { if (e.matches('.akv-t:not([data-whole]) *') && getComputedStyle(e.closest('.akv-t')).overflowX === 'hidden') return false; const b = e.getBoundingClientRect(); return b.width && (b.right > r.right + 0.5 || b.left < r.left - 0.5); }).map((e) => e.tagName + '.' + e.className); })()`;
 
 /** Needs you at Home (every project's asks), with the row of `title` opened: the ask fills the column. */
 async function openCard(app, title) {
@@ -178,7 +178,7 @@ for (const [width, height] of [
       assert.deepEqual(from.links, [threadTitle, itemTitle], "the thread and the task each open");
       assert.deepEqual(from.hrefs, [inProject, `#/p/${project}/o/${outcome.id}/i/${item}`], "real addresses, for a new tab");
       assert.equal(await app.run(`!!${card(T.project)}.querySelector('.ask-from .akp .akp-i')`), true, "its project, by its icon");
-      const acts = await app.run(`(() => { const c = ${card(T.project)}; const s = c.querySelector('.akv-m .ask-src'); const d = c.querySelector('.akv-m .dsb'); const r = s?.getBoundingClientRect(); return { src: s?.textContent.trim(), type: s?.getAttribute('type'), after: !!s && !!d && !!(d.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING), pri: [...c.querySelectorAll('.akb .acts > .btn')].map((b) => b.textContent.trim()), h: r?.height ?? 0 }; })()`);
+      const acts = await app.run(`(() => { const c = ${card(T.project)}; const s = c.querySelector('.akv-acts .ask-src'); const d = c.querySelector('.akv-acts .dsb'); const r = s?.getBoundingClientRect(); return { src: s?.textContent.trim(), type: s?.getAttribute('type'), after: !!s && !!d && !!(d.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING), pri: [...c.querySelectorAll('.akb .acts > .btn')].map((b) => b.textContent.trim()), h: r?.height ?? 0 }; })()`);
       assert.equal(acts.src, "Open thread");
       assert.equal(acts.type, "button");
       assert.ok(acts.after, `Open thread right after Discuss: ${J(acts)}`);
@@ -240,7 +240,7 @@ for (const [width, height] of [
       assert.deepEqual(await app.run(past(card(T.big))), [], "nothing runs past the ask");
       assert.equal(await app.run(noOverflow), true, "the page does not scroll sideways");
       if (SHOTS) await app.shot(join(SHOTS, `ask-${width}.png`));
-      await app.run(`${card(T.big)}.querySelector('.akv-m .ask-src').click()`);
+      await app.run(`${card(T.big)}.querySelector('.akv-acts .ask-src').click()`);
       await app.until(`location.hash === ${J(inProject)}`, 15_000);
 
       step(`${tag} Read it all, from inside its own thread: the ask's own screen, whose Back is that thread`);
@@ -259,14 +259,14 @@ for (const [width, height] of [
 
       step(`${tag} a recommended ask is a row like any other; opened, Open thread goes to its thread`);
       await openCard(app, T.rec);
-      await app.until(`${card(T.rec)}?.querySelector('.akv-m .ask-src')?.textContent.trim() === 'Open thread'`, 15_000);
-      await app.run(`${card(T.rec)}.querySelector('.akv-m .ask-src').click()`);
+      await app.until(`${card(T.rec)}?.querySelector('.akv-acts .ask-src')?.textContent.trim() === 'Open thread'`, 15_000);
+      await app.run(`${card(T.rec)}.querySelector('.akv-acts .ask-src').click()`);
       await app.until(`location.hash === ${J(inProject)}`, 15_000);
 
       step(`${tag} a Home thread's recommended ask: Open thread goes Home`);
       await openCard(app, T.homeRec);
-      await app.until(`!!${card(T.homeRec)}?.querySelector('.akv-m .ask-src')`, 15_000);
-      await app.run(`${card(T.homeRec)}.querySelector('.akv-m .ask-src').click()`);
+      await app.until(`!!${card(T.homeRec)}?.querySelector('.akv-acts .ask-src')`, 15_000);
+      await app.run(`${card(T.homeRec)}.querySelector('.akv-acts .ask-src').click()`);
       await app.until(`location.hash === ${J(atHome)}`, 15_000);
     } finally {
       await app.close();
@@ -296,8 +296,8 @@ test("at 700: the open ask's header keeps Open thread beside Discuss, and the ti
     assert.ok(id, "raised");
     await openCard(app, title);
     // In Focus the ask fills the column at 700 too: its header keeps Open thread in words beside Discuss.
-    await app.until(`!!${card(title)}?.querySelector('.akv-m .ask-src')`, 15_000);
-    const head = await app.run(`(() => { const v = ${card(title)}; const m = v.querySelector('.akv-m'); return { words: v.querySelector('.akv-m .ask-src').textContent.trim(), order: [...m.querySelectorAll('button')].map((b) => b.textContent.trim() || b.getAttribute('aria-label')), title: v.querySelector('h1').getBoundingClientRect().width }; })()`);
+    await app.until(`!!${card(title)}?.querySelector('.akv-acts .ask-src')`, 15_000);
+    const head = await app.run(`(() => { const v = ${card(title)}; const m = v.querySelector('.akv-acts'); return { words: v.querySelector('.akv-acts .ask-src').textContent.trim(), order: [...m.querySelectorAll('button')].map((b) => b.textContent.trim() || b.getAttribute('aria-label')), title: v.querySelector('h1').getBoundingClientRect().width }; })()`);
     assert.equal(head.words, "Open thread", J(head));
     // More (Dismiss ask) ends the row, after Open thread.
     assert.deepEqual(head.order, ["Discuss", "Open thread", "More"], J(head));
@@ -305,7 +305,7 @@ test("at 700: the open ask's header keeps Open thread beside Discuss, and the ti
     assert.deepEqual(await app.run(past(card(title))), [], "nothing runs past the ask");
     assert.equal(await app.run(noOverflow), true, "the page does not scroll sideways");
     if (SHOTS) await app.shot(join(SHOTS, "ask-700.png"));
-    await app.run(`${card(title)}.querySelector('.akv-m .ask-src').click()`);
+    await app.run(`${card(title)}.querySelector('.akv-acts .ask-src').click()`);
     await app.until(`location.hash === ${J(`#/p/${project}/t/${thread}`)}`, 15_000);
   } finally {
     await app.close();

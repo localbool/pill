@@ -236,7 +236,7 @@ test("pinned files: no flash, live pins, no remount, Notice Focus, Try again and
       await hook({ delay: 0, fail: 0 });
     });
 
-    await t.test("Measured: the label at its table's top; over it in one column", async () => {
+    await t.test("Measured: the label over its table, at every width", async () => {
       const ask = raise(`Measured ${Date.now().toString(36)}`, { figures: [{ label: "p50 latency", value: "182 ms" }, { label: "p95 latency", value: "412 ms", note: "EU relay" }, { label: "Error rate", value: "0.4%" }] });
       await hook({ delay: 0, fail: 0 });
       await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "needs", ask: ${J(ask)} } })`);
@@ -249,18 +249,11 @@ test("pinned files: no flash, live pins, no remount, Notice Focus, Try again and
         const ask = r.closest(".akv-a")?.getBoundingClientRect().width ?? 0;
         return { ask, dtTop: dt.top, dtBottom: dt.bottom, dtLeft: dt.left, boxTop: box.top, boxBottom: box.bottom, boxLeft: box.left, cellTop: cell.top, cellBottom: cell.bottom };
       })()`;
-      // As wide as the ask is (its container query): over 620px the label beside the table, on its first line; at
-      // 620px or less, over it, at its left, never overlapping it.
+      // Over it, at its left, never overlapping it, however wide the ask is.
       const holds = (m, where) => {
         step(`measured, ${where}: ${J(m)}`);
-        if (m.ask > 620) {
-          assert.ok(m.dtLeft < m.boxLeft, `${where}: label beside the table (${J(m)})`);
-          assert.ok(m.dtTop >= m.boxTop - 1 && m.dtTop <= m.cellBottom, `${where}: the label on the table's first line, not under it (${J(m)})`);
-          assert.ok(m.dtBottom < m.boxBottom, `${where}: never below the table (${J(m)})`);
-        } else {
-          assert.ok(m.dtBottom <= m.boxTop + 1, `${where}: the label over the table (${J(m)})`);
-          assert.ok(Math.abs(m.dtLeft - m.boxLeft) <= 1, `${where}: at the table's left (${J(m)})`);
-        }
+        assert.ok(m.dtBottom <= m.boxTop + 1, `${where}: the label over the table (${J(m)})`);
+        assert.ok(Math.abs(m.dtLeft - m.boxLeft) <= 1, `${where}: at the table's left (${J(m)})`);
       };
       await app.until(`!!(${MEASURE})`, 20_000);
       await sleep(300);

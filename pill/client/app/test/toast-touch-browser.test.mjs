@@ -16,9 +16,12 @@
 //    Quick review, answered at its own pace: the toast each answer leaves stands clear of Previous, Next, Snooze and Exit
 //    (the stepper's Previous and Next on an ask opened from the list), each pressed with it up, at 1440 and on an iPad on
 //    its side; the phone's Snooze and Exit too. An iPad's Back is the sidebar's (`.sh-back`), the only one on screen
-//    (#38479). On an iPad upright (834) there is room for Previous, and Next's centre in Quick review; it says so.
-// 4. Notice Focus on the phone (390x844): a toast with no action ("Sent to thread") keeps the phone's top and never drops
-//    onto its title or Delivered chip, More taking its tap (Review 1, M1).
+//    (#38479). On an iPad upright (834) there is room for Previous, and Next's centre in Quick review; it says so. On
+//    the phone the title and its actions are the bar and the stepper stands under it with where the ask came from, so an
+//    answer's toast stands over the stepper for its few seconds, and it says so: Back takes its press.
+// 4. Notice Focus on the phone (390x844): a toast with no action ("Sent to thread") keeps the phone's top, over the bar
+//    (Back, the title, Open thread) as on every page, and never drops onto the two lines under it: where the notice came
+//    from, its Delivered chip and when, whose link takes its tap (Review 1, M1).
 //
 // Runs on a real hub and a headless Chrome (CHROME=…). PILL_SHOTS=<folder> keeps a picture of each state in Ink and
 // Paper, and the same with each button's measured press drawn over it (`-hits`), for the UI Quality Gate.
@@ -339,7 +342,7 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
         step(`${tag}: the ask open`);
         await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "needs", ask: ${J(s.ask)} } })`);
         const VIEW = `document.querySelector(${J(`.main.akv[data-ask="${s.ask}"]`)})`;
-        await app.until(`!!${VIEW}?.querySelector('.akv-h') && !!${VIEW}?.querySelector('.akv-m .akd-more')`, 20_000);
+        await app.until(`!!${VIEW}?.querySelector('.akv-h') && !!${VIEW}?.querySelector('.akv-acts .akd-more')`, 20_000);
         await mode(app, m);
         await sleep(400);
         for (const [key, t] of OVER_ASK) {
@@ -350,7 +353,7 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
           const at = await app.run(`(() => { ${R}
             const card = document.querySelector('.u-toast-item[data-toast=${J(t.id)}]:not([data-leaving]) .u-toast-card');
             const v = ${VIEW};
-            const heads = [...v.querySelectorAll('.akv-bk, .akv-x, .akv-t, .akv-sp, .akv-m .akd-more, .akv-m .dsb, .akv-m .ask-src')].filter((e) => e.getClientRects().length).map((e) => {
+            const heads = [...v.querySelectorAll('.akv-bk, .akv-x, .akv-t, .akv-sp, .akv-acts .akd-more, .akv-acts .dsb, .akv-acts .ask-src')].filter((e) => e.getClientRects().length).map((e) => {
               const r = R(e), hit = document.elementFromPoint(r.left + r.w / 2, r.top + r.h / 2);
               return { cls: String(e.className), label: (e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 20), ...r, hit: !!hit && e.contains(hit) };
             });
@@ -367,7 +370,8 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
           if (phone) assert.ok(Math.abs(at.card.left - side) <= 1, `${tag} ${key}: the phone's whole width: ${J(at.card)}`);
           else assert.ok(at.card.w <= 356.5, `${tag} ${key}: a card in the corner, never a band: ${J(at.card)}`);
           assert.ok(at.card.top < at.headFoot, `${tag} ${key}: never dropped under the ask's head row (${at.headFoot}): ${J(at.card)}`);
-          // The rest of the head takes its press; on the phone, an answer's toast leaves Back and the stepper theirs.
+          // The rest of the head takes its press; on the phone, an answer's toast leaves Back its own. Opened by its address,
+          // this ask has no stepper: one opened from the list has it on the line under the bar, under that toast (below).
           assert.ok(at.heads.some((h) => /akd-more/.test(h.cls)), `${tag}: More drawn: ${J(at.heads)}`);
           for (const h of at.heads.filter((x) => !meets(at.card, x))) assert.ok(h.hit, `${tag} ${key}: ${h.cls} (${h.label}) takes a tap with the toast up: ${J(h)}`);
           // What it may stand over for its few seconds: the ask's own head, and on the phone Back under a toast with no
@@ -413,7 +417,8 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
 }
 
 /**
- * Where Quick review and the stepper are pressed under an answer's toast. `clear`: whether all their controls are.
+ * Where Quick review and the stepper are pressed under an answer's toast. `clear`: whether all their controls are;
+ * `stepperUnder`: the stepper alone is not (a phone's, on the line under its bar).
  * `leave`: the way out of an ask opened from the list: Close beside the Inbox's list, the sidebar's Back on an iPad, the
  * phone's own Back. Quick review has no list beside it (`App.tsx`, `inboxSplit`): off the phone, the sidebar's Back.
  */
@@ -421,7 +426,7 @@ const QUEUE_VIEWS = [
   { name: "desktop", width: 1440, height: 900, clear: true, leave: "akv-x" },
   { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, clear: true, leave: "sh-back" },
   { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, clear: false, leave: "sh-back" },
-  { name: "phone", width: 390, height: 844, touch: true, clear: true, leave: "akv-bk" },
+  { name: "phone", width: 390, height: 844, touch: true, clear: true, leave: "akv-bk", stepperUnder: true },
 ];
 /** A real press at a point: a mouse's click, or a finger's tap. */
 async function pressAt(app, touch, { x, y }) {
@@ -456,8 +461,8 @@ const ROW = `(() => { ${R}
 /** The toast an answer leaves, held up past its seven seconds, so each press below is made with it there. */
 const HOLD_TOAST = raise({ id: "asks-undo", text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-ask", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
 
-for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUEUE_VIEWS) {
-  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${clear ? "leaves Quick review's controls and the stepper their presses" : "leaves Back and Previous their presses, Quick review's end under it"}`, { timeout: 300_000 }, async (t) => {
+for (const { name, width, height, touch = false, safe = 0, clear, leave, stepperUnder = false } of QUEUE_VIEWS) {
+  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${stepperUnder ? "leaves Quick review's controls and Back their presses, the stepper under it" : clear ? "leaves Quick review's controls and the stepper their presses" : "leaves Back and Previous their presses, Quick review's end under it"}`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, hover: !touch, scale: 1, signal: t.signal });
     try {
       if (touch) await finger(app, width, height);
@@ -545,11 +550,21 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUE
         await app.run(`(document.querySelector('.main :is(.akrl, .mbi-l) > li[data-ask-id] > .ar').click(), true)`);
         await app.until(`!!document.querySelector('.main.akv .akv-sp') && !!document.querySelector('.main.akv .akb .btn.pri')`, 20_000);
         await answer();
-        const row = await holds("stepper", clear ? ["leave", "prev", "next"] : ["leave", "prev"]);
+        const row = await holds("stepper", stepperUnder ? ["leave"] : clear ? ["leave", "prev", "next"] : ["leave", "prev"]);
+        if (stepperUnder) {
+          for (const k of ["prev", "next"]) assert.ok(row.at[k] && meets(row.card, row.at[k]), `${tag}: ${k} under the toast on the phone, as said: ${J(row)}`);
+          // It goes, and the stepper is there to press.
+          await app.run(CLEAR);
+          await app.until(NONE, 5_000);
+          const free = await app.run(ROW);
+          assert.ok(free.at.prev.hit && free.at.next.hit, `${tag}: the stepper takes its presses once the toast has gone: ${J(free)}`);
+        }
         if (!clear) assert.ok(meets(row.card, row.at.next) && !row.at.next.hit, `${tag}: Next under the toast on an iPad upright, as said: ${J(row)}`);
         const from = await app.run(SHOWN_ASK);
         if (clear) {
-          await press(row.at.next.off ? "prev" : "next");
+          const to = row.at.next.off ? "prev" : "next";
+          if (stepperUnder) await pressAt(app, touch, (await app.run(ROW)).at[to]);
+          else await press(to);
           await app.until(`${SHOWN_ASK} !== ${J(from)}`, 10_000);
         }
         await app.run(CLEAR);
@@ -563,7 +578,7 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave } of QUE
 
 // ------------------------------------------------------------------ 4. Notice Focus on the phone
 
-test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no action keeps the top, clear of its title and More", { timeout: 300_000 }, async (t) => {
+test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no action keeps the phone's top, clear of where it came from and its Delivered chip", { timeout: 300_000 }, async (t) => {
   const app = await openApp({ width: 390, height: 844, hover: false, scale: 1, signal: t.signal });
   try {
     await finger(app, 390, 844);
@@ -599,7 +614,7 @@ test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no a
       const at = await app.run(`(() => { ${R}
         const card = document.querySelector('.u-toast-item[data-toast="tt-sent"]:not([data-leaving]) .u-toast-card');
         const v = ${VIEW};
-        const heads = [...v.querySelectorAll('.akv-bk, .akv-t, .akn-chip, .akn-ways button')].filter((e) => e.getClientRects().length).map((e) => {
+        const heads = [...v.querySelectorAll('.akv-bk, .akv-t, .akv-acts button, .akv-m > *, .akv-from a')].filter((e) => e.getClientRects().length).map((e) => {
           const r = R(e), hit = document.elementFromPoint(r.left + r.w / 2, r.top + r.h / 2);
           return { cls: String(e.className), label: (e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 24), ...r, hit: !!hit && e.contains(hit) };
         });
@@ -608,12 +623,15 @@ test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no a
       const over = at.heads.filter((h) => meets(at.card, h)).map((h) => h.label || h.cls);
       console.log(`  notice ${J({ ...at, over })}`);
       assert.ok(at.card, `${tag}: the toast drawn`);
-      // The phone's top, over Back for its few words, as on every page.
+      // The phone's top, over its bar (Back, the title, Open thread) for its few words, as on every page.
       assert.ok(at.card.top < 40, `${tag}: the toast at the phone's top: ${J(at)}`);
-      // The title and its Delivered chip stay wholly clear; More (a 44px target whose top 8px the toast's foot meets, as
-      // on main) takes a tap at its centre, as each of them does.
-      for (const h of at.heads.filter((x) => !/akv-bk/.test(x.cls))) {
-        if (/akv-t|akn-chip/.test(h.cls)) assert.ok(!meets(at.card, h), `${tag}: the toast over ${h.label || h.cls}: ${J({ card: at.card, h })}`);
+      // The two lines under the bar stay wholly clear, and each takes a tap at its centre.
+      const lines = at.heads.filter((x) => /akn-chip|akv-from|akv-fact|ask-from-l/.test(x.cls));
+      for (const c of ["akn-chip", "akv-from", "akv-fact", "ask-from-l"]) assert.ok(lines.some((h) => h.cls.includes(c)), `${tag}: ${c} measured: ${J(at.heads)}`);
+      for (const h of lines) {
+        // The thread's link reaches 12px past its words for a finger: its words are what must stay in sight.
+        const seen = /ask-from-l/.test(h.cls) ? { ...h, top: h.top + 12, bottom: h.bottom - 12 } : h;
+        assert.ok(!meets(at.card, seen), `${tag}: the toast over ${h.label || h.cls}: ${J({ card: at.card, h })}`);
         assert.ok(h.hit, `${tag}: ${h.label || h.cls} takes a tap with the toast up: ${J(h)}`);
       }
       await shoot(app, `toast-touch-notice-390-${m}-sent`);

@@ -129,7 +129,7 @@ test("subscribe: how it stands now, then each change of this provider in this sc
 test("the sheet's words say View, its fields are typed as passwords, and nothing is kept in browser storage", async () => {
   const words = Object.values(AUTH_COPY).join("\n");
   assert.ok(words.includes("This View only") && words.includes("All your Views"));
-  assert.equal(AUTH_COPY.note, "Sign in once — your credentials stay encrypted on your Pill Hub and are never readable by this View's code.");
+  assert.equal(AUTH_COPY.note, "Sign in once. Your credentials stay encrypted on your Pill Hub and are never readable by this View's code.");
   assert.ok(!/sidebar page|\bpage\b/i.test(words), words);
   assert.deepEqual([scopeWords("page"), scopeWords("workspace")], ["This View only", "All your Views"]);
   for (const [kind, fields] of Object.entries(AUTH_FIELDS)) {

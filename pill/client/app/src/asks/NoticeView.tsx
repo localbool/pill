@@ -27,7 +27,7 @@ import { canMessageThread } from "../thread/messageable";
 import { PAGE_LIMIT, seekPages } from "../paging";
 import type { Row } from "@pill/sync";
 import { discussBrief, go, goBack, phone, place, previousPlace } from "../route";
-import { detailBack } from "../shell/wideBack";
+import { wideDetailBack } from "../shell/wideBack";
 import { backLabelFor, liveNames } from "../shell/backLabel";
 import { toast } from "../kit/Toast";
 import { Confirm } from "../kit/Sheet";
@@ -56,6 +56,8 @@ import { KEEP_LIVE, PinFrame } from "./PinFrame";
 import { PINS_SLOW_MS, livePinOf, noticePinModel, noticePinsWords, pinsExpected, pinsShown, samePin, type NoticePinModel } from "./askPin";
 import { PinsFailed, PinsWait } from "./PinsWait";
 import { noticeLead } from "./rowAnswer";
+import { To } from "./AskOrigin";
+import { ProjectTag } from "./Provenance";
 import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCommentBox";
 import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
@@ -377,8 +379,6 @@ export function NoticeView(props: { id: string }): JSX.Element {
    * that of its thread (who posted it, else the one it is about). Null for a notice of Home.
    */
   const originProject = () => str(notice()?.project) || str(thread()?.project) || null;
-  /** Its project's row, read at Home alone: in the project's own Inbox its name is on the screen already. */
-  const homeProject = useRow("project", () => (place().project ? null : originProject()));
   /** The thread the notice came from, in the notice's own project (from Home's Inbox too), as its sheet opens it. */
   const openThread = (t: string) => go({ project: originProject() || place().project, screen: { kind: "thread", id: t } }, { via: "jump" });
   const openInFiles = (f: { node: string; path: string }) => go({ project: null, screen: { kind: "files", node: f.node, path: f.path } }, { via: "jump" });
@@ -405,12 +405,11 @@ export function NoticeView(props: { id: string }): JSX.Element {
     void toggleDeliverablePin(views, id, pinScope(id), pinned).finally(() => void pinning.delete(id));
   };
   /**
-   * The head's More: Open thread, then, for a notice of one file, Open in Files and Pin to sidebar. A notice of several
+   * The head's More, beside Open thread: for a notice of one file, Open in Files and Pin to sidebar. A notice of several
    * keeps those two on each file's own bar, never one in the head that could mean any of them.
    */
   const menuItems = createMemo<MenuLine[]>(() => {
     const items: MenuLine[] = [];
-    if (fromThread()) items.push({ value: "thread", label: "Open thread", icon: "i-open" });
     const one = sole();
     if (!one) return items;
     if (inFilesOf(one.deliverable)) items.push({ value: "files", label: "Open in Files", icon: "i-folder" });
@@ -419,11 +418,9 @@ export function NoticeView(props: { id: string }): JSX.Element {
     return items;
   });
   const onMenuSelect = (value: string) => {
-    const t = fromThread();
     const one = sole();
     const f = one ? inFilesOf(one.deliverable) : null;
-    if (value === "thread" && t) openThread(t);
-    else if (value === "files" && f) openInFiles(f);
+    if (value === "files" && f) openInFiles(f);
     else if (value === "pin-sidebar" && one) {
       const sp = sidebarPin(one.deliverable);
       if (sp) toggleSidebarPin(one.deliverable, !sp.pinned);
@@ -613,8 +610,65 @@ export function NoticeView(props: { id: string }): JSX.Element {
       </div>
     </>
   );
+  /** The title is one line, cut with an ellipsis; pressed (never on a link in it), it shows whole, as an ask's does. */
+  const [whole, setWhole] = createSignal(false, { ownedWrite: true });
+  createEffect(
+    () => props.id,
+    () => void setWhole(false),
+  );
+  /** Its first line as it was written, as its row in the list has it. */
+  const heading = () => parts().title || (notice() ? noticeLead(notice()!) : "Notice");
+  const head = () => (
+    <h1
+      id={`akn-${props.id}-h`}
+      class="tt who one akv-t"
+      tabindex="-1"
+      title={heading()}
+      data-whole={whole() ? "" : undefined}
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest("a")) setWhole((w) => !w);
+      }}
+    >
+      {/* A title line with a link is drawn as its markdown, so the link opens from the head (as the sheet's); its plain
+          words until the renderer is here. No words at all: "Notice" (`noticeLead`). */}
+      <Show when={parts().titleMd} fallback={<bdi>{heading()}</bdi>}>
+        {(md) => <Words text={md()} plain={parts().title} id={`akn-${props.id}-t`} class="akn-tw" />}
+      </Show>
+    </h1>
+  );
+  /** What is done with the notice besides its foot, in its title's row as an ask's is: Open thread, then More. */
+  const ways = () => (
+    <Show when={notice()}>
+      <span class="akv-acts" role="group" aria-label="This notice">
+        <Show when={fromThread()}>
+          {(t) => (
+            <button type="button" class="btn ask-src" aria-label="Open thread" title="Open thread" onClick={() => openThread(t())}>
+              <Ic i="i-open" class="ic s" />
+              <span class="akv-al">Open thread</span>
+            </button>
+          )}
+        </Show>
+        <Show when={menuItems().length > 0}>
+          <span class="akn-ways">
+            <Menu label="Notice actions" trigger={<Ic i="i-more" class="u-ic" />} align="end" items={menuItems()} onSelect={onMenuSelect} />
+          </span>
+        </Show>
+      </span>
+    </Show>
+  );
   return (
     <div class="main nar akv akn-focus" data-notice={props.id}>
+      {/* A phone's bar, whatever there is to show under it: the dock is away on a notice (shell/dock.ts), so Back is the way
+          out of one still read, or not found. */}
+      <Show when={phone()}>
+        <header class="pgh">
+          <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={toInbox}>
+            <Ic i="i-back" />
+          </button>
+          {head()}
+          {ways()}
+        </header>
+      </Show>
       {/* Drawn once the notice is read: its files' block says on its own when they are still read (`pinState`). */}
       <Show
         when={notice() !== undefined}
@@ -637,11 +691,11 @@ export function NoticeView(props: { id: string }): JSX.Element {
           }
         >
           {(n) => (
-            <article class="akv-a" aria-labelledby={`akn-${props.id}-h`}>
-              {/* Beside the Inbox's list it closes; beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, no Back
-                  of its own (#38479). */}
-              <Show when={inboxBeside() || detailBack()}>
+            <>
+              {/* Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, no Back of its own (#38479). */}
+              <Show when={inboxBeside() || wideDetailBack()}>
                 <nav class="akv-nav" aria-label="Back">
+                  {/* Beside the Inbox's list there is nothing to go back to: it closes. */}
                   <Show
                     when={!inboxBeside()}
                     fallback={
@@ -667,40 +721,38 @@ export function NoticeView(props: { id: string }): JSX.Element {
                   </span>
                 </nav>
               </Show>
+            <article class="akv-a" aria-labelledby={`akn-${props.id}-h`}>
               <header class="akv-h akn-h">
-                <h1 id={`akn-${props.id}-h`} class="tt akv-t" tabindex="-1">
-                  {/* A title line with a link is drawn as its markdown, so the link opens from the head (as the sheet's); its plain
-                      words until the renderer is here. No words at all: "Notice" (`noticeLead`). */}
-                  <Show when={parts().titleMd} fallback={<bdi>{parts().title || noticeLead(n())}</bdi>}>
-                    {(md) => <Words text={md()} plain={parts().title} id={`akn-${props.id}-t`} class="akn-tw" />}
+                <Show when={!phone()}>
+                  <div class="akv-tr">
+                    {head()}
+                    {ways()}
+                  </div>
+                </Show>
+                {/* Where it came from and when, as an ask says who asked: its project, its thread, how many files. */}
+                <div class="akv-m">
+                  <span class="akn-chip">Delivered</span>
+                  <Show when={past()}>
+                    <span class="akn-chip akn-past">Dismissed</span>
                   </Show>
-                </h1>
-                <span class="akn-chip">Delivered</span>
-                <Show when={past()}>
-                  <span class="akn-chip akn-past">Dismissed</span>
-                </Show>
-                <Show when={menuItems().length > 0}>
-                  <span class="akn-ways">
-                    <Menu label="Notice actions" trigger={<Ic i="i-more" class="u-ic" />} align="end" items={menuItems()} onSelect={onMenuSelect} />
+                  <Show when={originProject() || fromThread()}>
+                    <p class="q akv-from ask-from">
+                      <ProjectTag project={originProject()} />
+                      <Show when={fromThread()}>
+                        {(t) => <To to={{ project: originProject() || place().project, screen: { kind: "thread", id: t() } }}>{str(thread()?.title) || "Thread"}</To>}
+                      </Show>
+                    </p>
+                  </Show>
+                  <Show when={many()}>
+                    <span class="q num akv-fact">
+                      <bdi>{pins()!.length} files</bdi>
+                    </span>
+                  </Show>
+                  <span class="q num akv-fact">
+                    <bdi>{ago(Number(n().at ?? 0) || null)}</bdi>
                   </span>
-                </Show>
+                </div>
               </header>
-              <dl class="akn-facts">
-                <Show when={str(homeProject()?.name)}>
-                  <dt>Project</dt>
-                  <dd>{str(homeProject()?.name)}</dd>
-                </Show>
-                <Show when={fromThread()}>
-                  <dt>Thread</dt>
-                  <dd>{str(thread()?.title) || "Thread"}</dd>
-                </Show>
-                <Show when={many()}>
-                  <dt>Files</dt>
-                  <dd class="num">{pins()!.length}</dd>
-                </Show>
-                <dt>When</dt>
-                <dd>{ago(Number(n().at ?? 0) || null)}</dd>
-              </dl>
               <Show when={parts().body}>
                 {(body) => (
                   <div class="akn-words">
@@ -777,6 +829,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                 </Portal>
               </Show>
             </article>
+            </>
           )}
         </Show>
       </Show>

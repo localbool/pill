@@ -442,6 +442,11 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
   );
 }
 
+/** What is decided by reading a few words and pressing: its question, facts and options stand on a surface of their own. */
+const CARDED = new Set(["choice", "pick", "approve", "sign_off", "spend", "text", "model"]);
+/** Whether a part's question is drawn on that surface: never one that shows something with surfaces of its own (blocks). */
+export const carded = (part: Row): boolean => CARDED.has(str((part.spec as Row | undefined)?.kind)) && !(Array.isArray(part.blocks) && part.blocks.length > 0);
+
 /** One question of the open ask, to answer. */
 export function Question(props: {
   ask: Row;
@@ -526,7 +531,7 @@ export function Question(props: {
   /** A proposed rule or role: the question is its card's head, and Edit stands at the end of its line. */
   const card = createMemo(() => cardKind(props.ask, props.part) !== null);
   return (
-    <section class={{ "akv-pt": true, akq: true, "akq-new": props.fresh }} data-part={pid()} data-rq-opt-target={props.rqOptTarget ? "" : undefined} aria-labelledby={hid()}>
+    <section class={{ "akv-pt": true, akq: true, "akq-new": props.fresh, "akq-card": carded(props.part) }} data-part={pid()} data-rq-opt-target={props.rqOptTarget ? "" : undefined} aria-labelledby={hid()}>
       <h2 class="akq-h" id={hid()} tabindex="-1">
         <Show when={props.n !== null}>
           <span class="n num">{props.n}</span>
@@ -665,17 +670,14 @@ export function Question(props: {
   );
 }
 
-/** The bar's one line of what happens next, for a one-question ask: the option picked's consequence, where a draft goes. */
+/** The bar's one line of what happens next, for a one-question ask: notes that go back, where a draft goes. */
 export function nextLine(q: QState): string {
   const s = spec(q.part);
   const k = kindOf(q.part);
   if (q.skipped) return "";
   if (q.sendsNotes) return NOTES_NEXT;
-  if (q.value?.kind === "chosen") {
-    const ids = (q.value.options as string[] | undefined) ?? [];
-    const c = choicesOf(q.part).find((x) => x.id === ids[0]);
-    return ids.length === 1 ? (c?.consequence ?? "") : "";
-  }
+  // What a picked option does is said under it, where it was picked, never again over the button that names it.
+  if (q.value?.kind === "chosen") return "";
   // A part a yes or a no answers, with notes of the member's: the no first, sending them back.
   if (q.notes > 0 && VERDICTS.has(k)) return NOTES_NEXT;
   // An approval's Does is said once, in its lead (PartLead), never again over the bar.

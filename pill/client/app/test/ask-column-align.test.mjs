@@ -1,11 +1,13 @@
 // An ask's own screen reads down one line: the question and what it is answered with (a pre-flight's card, its options)
-// start and end where the Why above them does (itm_01MAFS30W4DS78B92S51W8T4CG: 634.5 against 638.5 at 1440). A question
+// start where the Why above them does (itm_01MAFS30W4DS78B92S51W8T4CG: 634.5 against 638.5 at 1440), and end where the
+// ask's column does (the Why's words stop at a reading measure). A question read in words and options stands on a
+// surface of its own (`.akq-card`): the surface is what is measured. A question
 // is `.akv-pt.akq`, two classes from two sheets of one weight (asks/ask-view.css, design/asks-focus.css), so what both
 // say goes to the sheet the build puts last, and a new lazy screen is enough to swap them. So two things are held here:
 // where the column stands, in every frame an ask is read in; and that the two sheets, put on in either order, draw the
-// ask the same. And in its head, where the column is wide enough for one row, who asked stands on the middle of the
-// controls beside it, a mouse's 32px or a finger's 44, and so does what comes before it: a closed ask's badge, a category
-// word, a request's project. PILL_SHOTS=<folder> keeps a picture of each.
+// ask the same. And in its head, off the phone, the title stands on the middle of the controls beside it, a mouse's 32px
+// or a finger's 44; and under it who asked, on the middle of what comes before it: a closed ask's badge, a category word,
+// a request's project. PILL_SHOTS=<folder> keeps a picture of each.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -29,22 +31,23 @@ const ROW = (id) => `document.querySelector(${J(`.main.akn li[data-ask-id="${id}
 /** The two sheets as written, for the order check. */
 const SHEETS = ["../src/asks/ask-view.css", "../src/design/asks-focus.css"].map((f) => readFileSync(resolve(here, f), "utf8"));
 
-/** Where the Why, each question's body and a card in it stand: `[left, right]`, CSS px. */
+/** Where the Why, the ask's column, each question (its surface, else its body) and a card in it stand: `[left, right]`, CSS px. */
 const COLUMN = (id) => `(() => {
   const v = ${VIEW(id)}, x = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.right]; };
   const why = [...v.querySelectorAll('.akl-r')].find((r) => /why/i.test(r.querySelector('dt')?.textContent ?? ''))?.querySelector('dd');
-  return { list: !!document.querySelector('.main.akn'), why: why ? x(why) : null, bodies: [...v.querySelectorAll('.akq > .akq-b')].map(x), cards: [...v.querySelectorAll('.akq .nip-pf')].map(x) };
+  return { list: !!document.querySelector('.main.akn'), why: why ? x(why) : null, column: x(v.querySelector('.akl')), bodies: [...v.querySelectorAll('.akq')].map((q) => x(q.matches('.akq-card') ? q : q.querySelector(':scope > .akq-b'))), cards: [...v.querySelectorAll('.akq .nip-pf')].map(x) };
 })()`;
 
 /**
- * The head's one row, where the column has room for it (over 720px, ask-view.css): the middles of who asked (the project's
- * name, `.akp-n`, never its tile's letter) and of all that shares its row, CSS px. Null where they stand on lines of their
- * own. `before` puts the two things only other asks have before it into this row while it is read: a category word (an ask
- * Pill raises itself) and a project's name (an integration's access request, whose head is this same row).
+ * The head's two rows, off the phone (there the title's row is the page's bar): each row's own middle (`on`: the title's,
+ * and who asked, the project's name `.akp-n`, never its tile's letter) and the middles of all that shares it, CSS px. Null
+ * on the phone. `before` puts the two things only other asks have before who asked into its row while it is read: a
+ * category word (an ask Pill raises itself) and a project's name (an integration's access request, whose head is this same
+ * row).
  */
 const HEAD = (id, before = false) => `(() => {
-  const v = ${VIEW(id)}, h = v.querySelector('.akv-h'), m = h.querySelector('.akv-m'), from = m.querySelector(':scope > .akv-from');
-  if (h.clientWidth <= 720) return null;
+  const v = ${VIEW(id)}, t = v.querySelector('.akv-h > .akv-tr'), m = v.querySelector('.akv-h > .akv-m'), from = m?.querySelector(':scope > .akv-from');
+  if (!t) return null;
   const mid = (e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; };
   const put = [];
   if (${before}) {
@@ -54,14 +57,13 @@ const HEAD = (id, before = false) => `(() => {
     put.push(word, from.querySelector('.akp').cloneNode(true));
     for (const e of put) m.insertBefore(e, from);
   }
-  const at = {};
-  for (const [what, sel] of [['Discuss', '.dsb'], ['Open thread', '.ask-src'], ['the badge', '.akv-st'], ['the category word', '.ntc'], ["a request's project", '.akp > .akp-n']]) {
-    const e = m.querySelector(':scope > ' + sel);
-    if (e) at[what] = mid(e);
-  }
-  const name = mid(from.querySelector('.akp-n'));
+  const row = (on, all) => ({ on: mid(on), at: Object.fromEntries(all.filter(([, e]) => e).map(([what, e]) => [what, mid(e)])) });
+  const got = {
+    title: row(t.querySelector('h1'), [['Discuss', t.querySelector('.akv-acts > .dsb')], ['Open thread', t.querySelector('.akv-acts > .ask-src')]]),
+    'who asked': row(from.querySelector('.akp-n'), [['the badge', m.querySelector(':scope > .akv-st')], ['the category word', m.querySelector(':scope > .ntc')], ["a request's project", m.querySelector(':scope > .akp > .akp-n')]]),
+  };
   put.forEach((e) => e.remove());
-  return { name, at };
+  return got;
 })()`;
 
 /** What differs in any computed style on the ask between the two sheets put on last in one order and in the other. */
@@ -142,11 +144,12 @@ for (const finger of [false, true]) {
       const shot = async (name) => {
         if (SHOTS) writeFileSync(join(SHOTS, `ask-column-${name}.png`), Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
       };
-      /** Everything on the head's row, on who asked's own middle; the things `wants` names were there to be read. */
+      /** Everything on a row of the head, on that row's own middle; the things `wants` names were there to be read. */
       const headOnOneLine = (at, head, wants) => {
-        for (const w of wants) assert.ok(typeof head.at[w] === "number", `${at}: ${w} drawn: ${J(head)}`);
-        console.log(`${at}: head: who asked ${head.name}, ${Object.entries(head.at).map(([k, y]) => `${k} ${y}`).join(", ")}`);
-        for (const [what, y] of Object.entries(head.at)) if (Math.abs(y - head.name) > 0.75) wrong.push(`${at}: ${what} on ${y}, who asked on ${head.name}`);
+        const all = Object.assign({}, ...Object.values(head).map((r) => r.at));
+        for (const w of wants) assert.ok(typeof all[w] === "number", `${at}: ${w} drawn: ${J(head)}`);
+        console.log(`${at}: head: ${J(head)}`);
+        for (const [row, r] of Object.entries(head)) for (const [what, y] of Object.entries(r.at)) if (Math.abs(y - r.on) > 0.75) wrong.push(`${at}: ${what} on ${y}, ${row} on ${r.on}`);
       };
       for (const f of FRAMES.filter((x) => !!x.finger === finger)) {
         await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.width <= 600 });
@@ -166,7 +169,7 @@ for (const finger of [false, true]) {
             assert.equal(c.list, f.name === "desktop-beside-the-list", `${at}: beside the list or not, as the frame says`);
             assert.ok(c.why && c.bodies.length && (name !== "card" || c.cards.length === 1), `${at}: drawn: ${J(c)}`);
             console.log(`${at}: why ${c.why.join("..")} question ${c.bodies[0].join("..")}${c.cards.length ? ` card ${c.cards[0].join("..")}` : ""}`);
-            for (const [what, xs] of [["a question", c.bodies], ["a card", c.cards]]) for (const x of xs) if (Math.abs(x[0] - c.why[0]) > 0.1 || Math.abs(x[1] - c.why[1]) > 0.1) wrong.push(`${at}: ${what} at ${x.join("..")}, the Why at ${c.why.join("..")}`);
+            for (const [what, xs] of [["a question", c.bodies], ["a card", c.cards]]) for (const x of xs) if (Math.abs(x[0] - c.why[0]) > 0.1 || Math.abs(x[1] - c.column[1]) > 0.1) wrong.push(`${at}: ${what} at ${x.join("..")}, the Why at ${c.why.join("..")} in a column at ${c.column.join("..")}`);
             const head = await app.run(HEAD(id));
             if (head) {
               rowed.add(f.name);
@@ -176,11 +179,11 @@ for (const finger of [false, true]) {
             await shot(`${f.name}-${mode}-${name}`);
             read++;
           }
-          // The answered ask, where the head is one row.
+          // The answered ask, off the phone.
           if (rowed.has(f.name)) {
             const at = `${f.name} ${mode} answered`;
             await fromThread(closed);
-            await app.until(`!!${VIEW(closed)}?.querySelector('.akv-m > .akv-st') && !!${VIEW(closed)}.querySelector('.akv-m > .ask-src') && !!${VIEW(closed)}.querySelector('.akv-from .akp-n')`, 20_000);
+            await app.until(`!!${VIEW(closed)}?.querySelector('.akv-m > .akv-st') && !!${VIEW(closed)}.querySelector('.akv-acts > .ask-src') && !!${VIEW(closed)}.querySelector('.akv-from .akp-n')`, 20_000);
             await settled();
             headOnOneLine(at, await app.run(HEAD(closed)), ["the badge", "Open thread"]);
             headOnOneLine(`${at}, with what other asks have`, await app.run(HEAD(closed, true)), ["the badge", "the category word", "a request's project", "Open thread"]);
@@ -189,7 +192,7 @@ for (const finger of [false, true]) {
         }
       }
       assert.equal(read, FRAMES.filter((x) => !!x.finger === finger).length * 2 * 3, "every ask read in every frame, Dark and Light");
-      assert.deepEqual([...rowed], finger ? ["ipad-landscape"] : ["desktop", "desktop-narrow"], "the head read in every frame that has it on one row");
+      assert.deepEqual([...rowed], finger ? ["ipad", "ipad-landscape"] : ["desktop", "desktop-beside-the-list", "desktop-narrow"], "the head read in every frame but the phone's");
       assert.deepEqual(wrong, []);
     } finally {
       await app.close();

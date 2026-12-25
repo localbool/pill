@@ -328,7 +328,7 @@ export function InAppChat(): JSX.Element {
     if (!got) return;
     if (got.text) setText((t) => appendDraft(t, got.text));
     // Paused, the chat takes no files (its attach is off): said, never silently dropped.
-    if (got.files.length && paused()) toast({ text: "In-app chat is paused — attachments weren't added.", tone: "neutral" });
+    if (got.files.length && paused()) toast({ text: "In-app chat is paused. Attachments weren't added.", tone: "neutral" });
     else if (got.files.length) attach(got.files);
     requestAnimationFrame(() => field?.focus());
   };

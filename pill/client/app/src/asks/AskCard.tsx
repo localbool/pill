@@ -1190,7 +1190,7 @@ export function Rewritten(props: { ask: string; part: Row }): JSX.Element {
     <Show when={!props.part.answer && heldOf(props.ask, id()).changed}>
       {/* Only the words are a live region: Dismiss, in one, would never be made inert behind a modal. */}
       <p class="apchg">
-        <span role="status">This part was updated — check your answer.</span>
+        <span role="status">This part was updated. Check your answer.</span>
         <button type="button" class="ib" aria-label="Dismiss" onClick={() => dismissChanged(props.ask, id(), Number(props.part.updated_rev ?? 0))}>
           <Ic i="i-x" class="ic s" />
         </button>

@@ -283,8 +283,9 @@ test("Notice Focus, its toast, its brief and its comment read the notice as its 
   assert.match(view, /import \{ noticeSheetParts \} from "\.\/mobileInbox";/);
   assert.match(view, /export function noticeBody\(text: string\): string \{\s*return noticeSheetParts\(text\)\.body;\s*\}/);
   assert.match(view, /const parts = createMemo\(\(\) => noticeSheetParts\(str\(notice\(\)\?\.text\)\)\);/);
-  const h1 = view.slice(view.indexOf('<h1 id={`akn-${props.id}-h`} class="tt akv-t"'), view.indexOf("</h1>", view.indexOf('class="tt akv-t"')));
-  assert.match(h1, /<Show when=\{parts\(\)\.titleMd\} fallback=\{<bdi>\{parts\(\)\.title \|\| noticeLead\(n\(\)\)\}<\/bdi>\}>\s*\{\(md\) => <Words text=\{md\(\)\} plain=\{parts\(\)\.title\} id=\{`akn-\$\{props\.id\}-t`\} class="akn-tw" \/>\}\s*<\/Show>/);
+  assert.match(view, /const heading = \(\) => parts\(\)\.title \|\| \(notice\(\) \? noticeLead\(notice\(\)!\) : "Notice"\);/);
+  const h1 = view.slice(view.indexOf("<h1"), view.indexOf("</h1>"));
+  assert.match(h1, /<Show when=\{parts\(\)\.titleMd\} fallback=\{<bdi>\{heading\(\)\}<\/bdi>\}>\s*\{\(md\) => <Words text=\{md\(\)\} plain=\{parts\(\)\.title\} id=\{`akn-\$\{props\.id\}-t`\} class="akn-tw" \/>\}\s*<\/Show>/);
   assert.doesNotMatch(h1, /noticeTitle\(/, "the head never reads the raw first line");
   // M4: until the renderer is here, a linked head stands as its plain words, never its raw markdown (the sheet's too).
   const sheet = code(read("asks/NoticeDetailSheet.tsx"));
@@ -306,10 +307,12 @@ test("Notice Focus, its toast, its brief and its comment read the notice as its 
   assert.match(row, /const \{ title, preview \} = noticePreviewParts\(text\);/);
 });
 
-test("a head drawn from its markdown keeps the head's own type and wraps in its own room (stylesheet)", () => {
+test("a head drawn from its markdown keeps the head's own type and its one line, cut with an ellipsis (stylesheet)", () => {
   const css = code(read("asks/ask-view.css"));
-  assert.match(css, /\.akn-tw,\.akn-tw :is\(p,h1,h2,h3\)\{margin:0;font:inherit;color:inherit;min-width:0;overflow-wrap:anywhere\}/);
-  // The title keeps its room beside the chip and More (as before).
-  assert.match(css, /\.akn-h>\.akv-t\{flex:0 1 auto;min-width:0\}/);
-  assert.match(css, /\.akn-ways\{display:inline-flex;flex:none;align-items:center;margin-inline-start:auto\}/);
+  assert.match(css, /\.akn-tw,\.akn-tw :is\(p,h1,h2,h3\)\{display:inline;margin:0;font:inherit;color:inherit\}/);
+  // An ask's title and a notice's, by one rule: a block (a flex box draws no ellipsis), one line, whole once pressed.
+  assert.match(css, /\.bd \.akv \.akv-t\{display:block\}/);
+  assert.match(css, /\.bd \.akv \.akv-t:not\(\[data-whole\]\)\{overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);
+  assert.match(css, /\.bd \.akv \.akv-t\[data-whole\]\{white-space:normal;/);
+  assert.match(css, /\.akn-ways\{display:inline-flex;flex:none;align-items:center\}/);
 });

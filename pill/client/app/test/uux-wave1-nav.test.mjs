@@ -191,7 +191,7 @@ test("S3: the dock stays under a pushed screen and steps aside for a focused flo
   const P = (project, screen) => ({ project, screen });
   for (const p of [P(null, { kind: "none" }), P("prj_a", { kind: "none" }), P(null, { kind: "needs" }), P("prj_a", { kind: "outcome", id: "o" }), P("prj_a", { kind: "wiki", slug: "x" }), P(null, { kind: "chat", channel: "c", contact: "k" }), P(null, { kind: "runs" }), P("prj_a", { kind: "agent-discussions" })])
     assert.equal(dockShown(p), true, JSON.stringify(p));
-  for (const p of [P("prj_a", { kind: "thread", id: "t" }), P(null, { kind: "new" }), P(null, { kind: "needs", ask: "a" })])
+  for (const p of [P("prj_a", { kind: "thread", id: "t" }), P(null, { kind: "new" }), P(null, { kind: "needs", ask: "a" }), P(null, { kind: "needs", notice: "n" })])
     assert.equal(dockShown(p), false, JSON.stringify(p));
   // The channel setup wizard reads its address now (U4-A W8): the dock steps aside for every step of it.
   assert.equal(dockShown(P(null, { kind: "assistant", tab: "lines", add: true })), false, "hidden while a channel is added");

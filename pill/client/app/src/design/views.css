@@ -844,28 +844,6 @@ html[data-u-at="phone"] .vw-unavail-page > .u-bar {
   color: var(--u-text-2);
   font: var(--u-t-small, inherit);
 }
-/* On the ask's screen the origin of a View's ask takes the row's room, one line cut short with an ellipsis, so Discuss
-   and More stay together at the row's end instead of More wrapping onto a line of its own. On a column of 560px or less
-   it takes a line of its own above them instead (ask-view.css). Under a finger its box holds its links' 15px reach over
-   and under the line, given back in margin (ask-view.css), so the clip never cuts a tap short. */
-.bd .akv-m > .ask-from-view {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.bd .akv-m:has(> .ask-from-view) > .akv-gap {
-  display: none;
-}
-.bd .akv-m > .ask-from-view .ask-from-v {
-  white-space: nowrap;
-}
-.bd .akv-m > .ask-from-view .ask-from-note {
-  white-space: normal;
-  text-wrap: pretty;
-}
-
 /* ── The pane: a View's page fills it and its own body scrolls (as Usage's, `usage2.css`) ────────────────────── */
 .bd .app.r27 > .main.vw-host {
   display: grid;

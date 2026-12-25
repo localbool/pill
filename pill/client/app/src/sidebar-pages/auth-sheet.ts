@@ -13,7 +13,7 @@ import type { AuthConnectOpts, AuthKind, AuthScope, AuthScopeOpts, AuthStatus, H
 
 /** The sheet's words. */
 export const AUTH_COPY = {
-  note: "Sign in once — your credentials stay encrypted on your Pill Hub and are never readable by this View's code.",
+  note: "Sign in once. Your credentials stay encrypted on your Pill Hub and are never readable by this View's code.",
   page: "This View only",
   workspace: "All your Views",
   keptFor: "Kept for",

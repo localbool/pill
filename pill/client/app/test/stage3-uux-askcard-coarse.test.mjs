@@ -50,9 +50,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const CALLER = "Client address in the dashboard";
 const ASK_TITLE = "Restart the dashboard proxy on dev";
 const AA = 4.5;
-// The head's column at or under which a View's origin takes a row of its own (ask-view.css), and a long View title and
-// task: on the tablet's 477px row both read whole, where beside Discuss, Open thread and More the task was cut to "T…".
-const VIEW_WRAP = 560;
+// A long View title and task: on the tablet's 477px row, theirs alone under the title's, both read whole.
 const LONG_VIEW = "Bugs untouched for 90 days";
 const LONG_TASK = "Triage the stale bugs";
 
@@ -368,9 +366,8 @@ const ATT_CARD = (afterExpr, keep = false) => `(async () => {
 /**
  * R2 and N2: a View's ask on its own screen, its origin's line (one line, cut short with an ellipsis: views.css) drawn
  * in place of the seeded origin in the head's row, `view` its View's title and `task` its task's, led by the project's
- * tag (`.akp`) cloned from the seeded origin, as AskView draws it (`tag`). On a column wider than 560px it stays in the
- * row beside Discuss, Open thread and More, centred on them; on one of 560px or less (a phone's, a tablet's beside the
- * sidebar: the head's container query, ask-view.css) it takes a row of its own and they wrap under it. Each link's part
+ * tag (`.akp`) cloned from the seeded origin, as AskView draws it (`tag`). Discuss, Open thread
+ * and More stand over it, in the title's own row, at every width (ask-view.css). Each link's part
  * the clip leaves is probed: it reaches 21px over and under its words' middle, though the line clips; a link the
  * ellipsis hides whole is said, not probed, and `whole` says one the clip leaves uncut. The row's controls take their
  * own taps.
@@ -416,15 +413,16 @@ const VIEW_ORIGIN = (keep = false, view = "Open bugs", task = "Triage the stale 
       return { el: name(el), middle: on(r.top + r.height / 2), edge: on(r.top + 6), mid: r.top + r.height / 2, top: r.top };
     });
     const lineMid = (words.top + words.bottom) / 2;
-    // N2: the column the row is in (the container its width is asked of, ask-view.css), and whether the line stands on
-    // a row of its own, every control under its words, and how far under them the first of those starts.
+    // The column the row is in (the container its width is asked of, ask-view.css), and whether the title's actions stand
+    // over the line, in the title's own row.
     const head = row.closest('.akv-h');
     const hs = head ? getComputedStyle(head) : null;
     const column = head ? Math.round(head.clientWidth - parseFloat(hs.paddingLeft) - parseFloat(hs.paddingRight)) : null;
-    const ownRow = controls.length > 0 && controls.every((c) => c.top >= words.bottom);
+    const acts = [...document.querySelectorAll('.main.akv .akv-acts :is(.dsb, .ask-src, .akd-more)')].filter((e) => e.getBoundingClientRect().width > 0);
+    const outside = acts.length >= 3 && acts.every((e) => e.getBoundingClientRect().bottom <= words.top + 6);
     const rr = row.getBoundingClientRect();
     return {
-      column, ownRow, full: Math.abs(fr.width - rr.width) <= 1, tag: !!tag,
+      column, outside, tag: !!tag,
       // The line's own width against its box's: how much room is left (or short) before the ellipsis cuts.
       need: fx.scrollWidth, room: fx.clientWidth,
       under: controls.length ? Math.round((Math.min(...controls.map((c) => c.top)) - words.bottom) * 10) / 10 : null,
@@ -871,15 +869,14 @@ for (const cell of CELLS) {
           const t = await app.run(TARGETS(ASK_VIEW));
           record[`inbox-targets-${mode}`] = t;
           for (const l of t.links) assert.ok(l.h >= 43.5 && l.above && l.below && l.middle, `${tag} ${mode} Inbox: the origin's link ${J(l)}`);
-          // Its thread and its task: two links, the task's grown 29px down over the head's own row (Discuss, Open thread,
-          // More), which take a tap on their middle and 6px under their top all the same.
-          assert.ok(t.links.length >= 2, `${tag} ${mode} Inbox: the origin's two links ${J(t.links)}`);
-          const hits = await app.run(HITS(ASK_VIEW, ".akv-m :is(.dsb, .ask-src, .akd-more)", "top"));
+          // Its thread (its task is the ask's own title, never named twice), reaching over and under its line; the
+          // title's row over it (Discuss, Open thread, More) takes a tap on its middle and 6px under its top all the same.
+          assert.ok(t.links.length >= 1, `${tag} ${mode} Inbox: the origin's link ${J(t.links)}`);
+          const hits = await app.run(HITS(ASK_VIEW, ".akv-acts :is(.dsb, .ask-src, .akd-more)", "top"));
           record[`inbox-hits-${mode}`] = hits;
           assert.ok(hits.controls.length >= 3, `${tag} ${mode} Inbox: Discuss, Open thread and More drawn ${J(hits)}`);
           for (const h of hits.controls) assert.ok(h.middle && h.edge, `${tag} ${mode} Inbox: ${h.text} ${J(h)}`);
           for (const l of hits.links) assert.ok(l.own && l.h >= 43.5, `${tag} ${mode} Inbox: the origin's link on its own words ${J(l)}`);
-          assert.ok(hits.links.some((l) => /29px$/.test(l.pad)), `${tag} ${mode} Inbox: the task's link grown 29px down ${J(hits.links)}`);
         }
         assert.equal((await app.run(CLEARANCE)).overflow, "", `${tag} ${mode} Inbox: nothing wider than the screen`);
         await foot(width, tag, mode);
@@ -895,23 +892,10 @@ for (const cell of CELLS) {
           record[`inbox-view-origin${cell === tag ? "" : `-${w}`}${suffix}-${mode}`] = vo;
           assert.ok(vo, `${what}: the View origin fixture drawn`);
           assert.ok(vo.tag, `${what}: the project's tag leads the View line, as AskView draws it ${J(vo)}`);
-          assert.match(vo.clip, /^hidden nowrap$/, `${what}: the View's line still one line cut short ${J(vo)}`);
-          assert.ok(vo.controls.length >= 3, `${what}: Discuss, Open thread and More beside the View line ${J(vo)}`);
-          for (const c of vo.controls) assert.ok(c.middle && c.edge, `${what}: the row's control beside the View line ${J(c)}`);
-          // Never vacuous: the phone's and the portrait tablet's columns are narrow, the landscape tablet's and the
-          // desktop's wide.
+          // The title's row holds the actions at every width: the View line has the row under it to itself.
           assert.ok(Number.isFinite(vo.column), `${what}: the head's column measured ${J(vo)}`);
-          assert.equal(vo.column <= VIEW_WRAP, w < 1000, `${what}: the column ${vo.column}px against ${VIEW_WRAP}px ${J(vo)}`);
-          if (vo.column <= VIEW_WRAP) {
-            assert.ok(vo.ownRow && vo.full, `${what}: the View line on a row of its own ${J(vo)}`);
-            if (!suffix || w === 834) assert.ok(vo.links.length === 2 && vo.links.every((l) => !l.clipped), `${what}: neither of the View line's links cut off whole ${J(vo.links)}`);
-            if (coarse) assert.ok(vo.under >= 12.5 && vo.under <= 20, `${what}: the controls 13px under the View line ${J(vo)}`);
-          } else {
-            assert.ok(!vo.ownRow, `${what}: the View line in the row beside its controls ${J(vo)}`);
-            assert.ok(vo.offCentre !== null && vo.offCentre <= 2, `${what}: the View line centred on its row ${J(vo)}`);
-          }
-          // The portrait tablet's row (477px): the View's title and its task both whole, neither cut by the ellipsis.
-          if (w === 834) assert.ok(vo.links.every((l) => l.whole), `${what}: the View's title and its task read whole ${J(vo.links)} in ${J({ need: vo.need, room: vo.room })}`);
+          assert.ok(vo.outside, `${what}: Discuss, Open thread and More over the View line, in the title's row ${J(vo)}`);
+          if (!suffix || w >= 834) assert.ok(vo.links.length === 2 && vo.links.every((l) => !l.clipped), `${what}: neither of the View line's links cut off whole ${J(vo.links)}`);
           if (coarse) {
             assert.ok(vo.outer <= 24, `${what}: the line's own room unchanged by its reach ${J(vo)}`);
             assert.ok(vo.links.some((l) => !l.clipped), `${what}: a View line's link left to probe ${J(vo)}`);
@@ -963,7 +947,7 @@ for (const cell of CELLS) {
       const NFOOT = ":scope > .akv-a > .akn-foot";
       const feet = async (w, cell, mode) => {
         // A secret-only ask: its bar on the pane's edge, docked (sticky, square at its foot) beyond the phone; the
-        // ask centred and its part the two-column grid a wide ask reads in; 19px or more of the secret's 20px gap over
+        // ask centred; 19px or more of the secret's 20px gap over
         // the bar at a tall ask's end.
         await reach("the secret-only ask on its own screen", `__pill.go({ project: ${J(project)}, screen: { kind: "needs", ask: ${J(secret)} } })`, `!!document.querySelector(${J(`${SPANE} .um-secret-stick > .um-secret-bar`)})`);
         await pause(300);
@@ -978,7 +962,6 @@ for (const cell of CELLS) {
           assert.deepEqual(s0.radius.map(parseFloat), [0, 0], `${what}: the bar square at its foot ${J(s0)}`);
           assert.ok(Math.abs(s0.askCenter) <= 2, `${what}: the ask centred in the pane ${J(s0)}`);
         }
-        if (w > 1000) assert.ok(s0.grid && s0.grid[1] >= s0.grid[0] + 100, `${what}: the part's two columns kept ${J(s0)}`);
         // Tall in its own box (a long field): the bar docked within its part, on the pane's edge all the way down.
         const s1 = await app.run(EDGE(SPANE, SBAR, "edge", 1600, true));
         record[`secret-foot-tall-${w}-${mode}`] = s1;
@@ -998,19 +981,19 @@ for (const cell of CELLS) {
         await app.run(`(${DROP_FX}, document.querySelector(${J(SPANE)}).scrollTop = 0, true)`);
         await pause(150);
         await shot(`${cell}-${mode}-inbox-secret`);
-        // Notice Focus: its foot on the pane's padding (where its sticky foot docks over a tall notice), centred, the
+        // Notice Focus: its foot on the pane's edge, as the ask's bar (docked over a tall notice), centred, the
         // notice's own gap over it at a tall notice's end: 24px, a phone's 16 (its column is short, ask-view.css).
         await reach("the notice on its own screen (Notice Focus)", `__pill.go({ project: ${J(project)}, screen: { kind: "needs", notice: ${J(notice)} } })`, `!!document.querySelector(${J(`${NPANE} .akn-foot .akn-actions .btn`)})`);
         await pause(300);
         what = `${cell} ${mode} Notice Focus`;
-        const n0 = await app.run(EDGE(NPANE, NFOOT, "content"));
+        const n0 = await app.run(EDGE(NPANE, NFOOT, "edge"));
         record[`notice-foot-${w}-${mode}`] = n0;
         assert.ok(n0, `${what}: its foot drawn`);
         assert.equal(n0.main, "flex", `${what}: the pane a column ${J(n0)}`);
-        assert.ok(Math.abs(n0.at[0].flush) <= 1 && n0.over <= 1, `${what}: a short notice's foot on the pane's padding, nothing to scroll ${J(n0)}`);
+        assert.ok(Math.abs(n0.at[0].flush) <= 1 && n0.over <= 1, `${what}: a short notice's foot on the pane's edge, nothing to scroll ${J(n0)}`);
         assert.equal(n0.position, "sticky", `${what}: the foot docked ${J(n0)}`);
         if (w > 600) assert.ok(Math.abs(n0.center) <= 2, `${what}: the foot centred in the pane ${J(n0)}`);
-        const n1 = await app.run(EDGE(NPANE, NFOOT, "content", 1600, true));
+        const n1 = await app.run(EDGE(NPANE, NFOOT, "edge", 1600, true));
         record[`notice-foot-tall-${w}-${mode}`] = n1;
         assert.ok(n1 && n1.at.length === 3 && n1.over > 200, `${what} (tall): it scrolls ${J(n1)}`);
         for (const p of n1.at) assert.ok(Math.abs(p.flush) <= 1, `${what} (tall): the foot on the pane's padding at ${p.top} ${J(n1)}`);

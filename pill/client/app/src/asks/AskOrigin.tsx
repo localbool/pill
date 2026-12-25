@@ -17,7 +17,7 @@ import "./ask-origin.css";
  * A link in the line: a real address (a new tab, a copied link), the app's own way there on a plain click. A link, not
  * a button, as it goes somewhere and reads as words in the line (a button is never inline in Chrome).
  */
-function To(props: { to: Place; onNear?: () => void; children: JSX.Element }): JSX.Element {
+export function To(props: { to: Place; onNear?: () => void; children: JSX.Element }): JSX.Element {
   return (
     <a
       class="ask-from-l"
@@ -70,7 +70,7 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
           )}
         </Show>
         <Show when={!viaPage() && o().who}>
-          <span>{o().who}</span>
+          <span class="ask-from-w">{o().who}</span>
         </Show>
         <Show when={!viaPage() && o().thread && src()}>
           {(s) => (
@@ -82,9 +82,9 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
             </>
           )}
         </Show>
-        <Show when={o().item}>
+        <Show when={o().item && o().item!.trim() !== str(props.ask.title).trim()}>
           <span>{o().who || o().thread || viaPage() ? ", about " : ""}</span>
-          <Show when={task()} fallback={<span>{o().item}</span>}>
+          <Show when={task()} fallback={<span class="ask-from-i">{o().item}</span>}>
             {(t) => <To to={t()}>{o().item}</To>}
           </Show>
         </Show>

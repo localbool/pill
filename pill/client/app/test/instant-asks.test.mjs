@@ -142,10 +142,19 @@ async function openFromList(app, project, first) {
   await app.until(`!!${view(first)}?.querySelector('.akb .btn.pri') && __pillFocus.openedFromList() === ${J(first)}`, 20_000);
   await pressable(app, `ask:${first}`);
 }
-async function askToDismiss(app, id) {
+/** More, then Dismiss ask. `byKey`: More opened from the keyboard, as it is reached while the last ask's toast stands over
+ *  the title's row in the corner (as test/ask-dismiss.test.mjs does); it says so, and fails once it is no longer under it. */
+async function askToDismiss(app, id, { byKey = false } = {}) {
   await app.until(`!!${view(id)}?.querySelector('.akd-more')`, 20_000);
   await app.until(`!!document.activeElement?.closest?.('.main.akv')`, 10_000);
-  await click(app, await app.run(centre(`${view(id)}.querySelector('.akd-more')`)));
+  if (byKey) {
+    const under = await app.run(`(() => { const m = ${view(id)}.querySelector('.akd-more').getBoundingClientRect(), t = ${TOAST}?.querySelector('.u-toast-card')?.getBoundingClientRect(); return { more: [m.left, m.top, m.right, m.bottom], toast: t && [t.left, t.top, t.right, t.bottom], over: !!t && t.left < m.right && m.left < t.right && t.top < m.bottom && m.top < t.bottom }; })()`);
+    assert.ok(under.over, `More under the last ask's toast: ${J(under)}`);
+    await app.run(`(${view(id)}.querySelector('.akd-more').focus(), true)`);
+    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+  } else await click(app, await app.run(centre(`${view(id)}.querySelector('.akd-more')`)));
   await app.until(`!!${ITEM}`, 10_000);
   await click(app, await app.run(centre(ITEM)));
   await app.until(dialogOpen, 10_000);
@@ -177,7 +186,7 @@ test("Dismiss ask: the window closes, the toast says so and the next ask opens b
 
     step("answered elsewhere meanwhile: moved on at once, then the hub's refusal is said as a fault");
     await pressable(app, `ask:${second}`);
-    await askToDismiss(app, second);
+    await askToDismiss(app, second, { byKey: true });
     assert.ok(cmd(app.hub, "ask.answer", { ask: second, part: "go", value: { kind: "yes" } }).ok !== false);
     await click(app, await app.run(centre(`${DIALOG}.querySelector('.akd-go')`)));
     await app.until(`!${dialogOpen} && ${toastText}.startsWith('Dismissed “')`, 5_000);

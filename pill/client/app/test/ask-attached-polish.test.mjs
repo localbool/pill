@@ -25,17 +25,11 @@ const block = (src, head) => {
   assert.fail(`${head} is never closed`);
 };
 
-test("N1: the Attached label 18px in beside a captionless first row, 12px beside a captioned one or a picture", () => {
+test("N1: the Attached label stands over its rows, as every part's label does, 8px clear of them", () => {
   const focus = css("design/asks-focus.css");
-  const capt = ".bd .akl>.akl-r:has(>dd>.akl-at>.lge-item:first-child>.q,>dd>.akl-at>.lge-media:first-child)>dt.akl-atk";
-  const wide = focus.slice(0, focus.indexOf("@container akask (max-width:620px)"));
-  assert.ok(wide.includes(".bd .akl>.akl-r:has(>dd>.akl-at)>dt.akl-atk{padding-top:18px}"), "18px by default");
-  assert.ok(wide.includes(`${capt}{padding-top:12px}`), "12px for a caption or a picture");
-  assert.ok(!wide.includes(".bd .akl>.akl-r:has(>dd>.akl-at)>dt.akl-atk{padding-top:12px}"), "no fixed 12px left over");
-  // Under 620px the label stands above its rows: both rules, at their own specificity, set back to 0 there.
-  const narrow = block(focus, "@container akask (max-width:620px)");
-  assert.ok(narrow.includes(".bd .akl>.akl-r:has(>dd>.akl-at)>dt.akl-atk{padding-top:0}"));
-  assert.ok(narrow.includes(`${capt}{padding-top:0}`));
+  assert.ok(focus.includes(".bd .akl>.akl-r{display:grid;grid-template-columns:minmax(0,1fr);row-gap:4px;min-width:0}"), "one edge: a label over its words");
+  assert.ok(focus.includes(".bd .akl>.akl-r:has(>dd>.akl-at){row-gap:8px}"));
+  assert.ok(!focus.includes("akl-atk{padding-top"), "no offset left over from the label column");
 });
 
 test("N2: a picture row's keyboard focus tints the row as every other row's does, never an outline", () => {
@@ -130,12 +124,12 @@ test("#24394 P2-2: a secret ask's own sticky bar docks as the page's bar does, n
   );
   assert.ok(!/\.um-secret-stick>\.um-secret-bar\{[^}]*margin-bottom/.test(secret.replace(/\.akv-b:last-child[^{]*\{[^}]*\}/g, "")), "never a bare end margin over a following box");
   assert.ok(secret.includes(".bd .phn .akv .um-secret-stick>.um-secret-bar{position:static;}"), "the phone's bar stays in flow");
-  // Light keeps Dark's three steps, as the page's own bar does (ask-view.css): the panel tray, its field the control.
+  // Light keeps Dark's steps, as the page's own bar does (ask-view.css): the tray a step past the panel, its field the control.
   assert.ok(
-    secret.includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .um-secret-wrap:not(.um-secret-inl)>.um-secret-bar{background:var(--u-panel);--step:var(--u-control);}'),
+    secret.includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .um-secret-wrap:not(.um-secret-inl)>.um-secret-bar{background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-control);}'),
     "the Light tray stands off the ground",
   );
-  assert.ok(css("asks/ask-view.css").includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .akb{background:var(--u-panel);--step:var(--u-control)}'), "the page's own bar, the same");
+  assert.ok(css("asks/ask-view.css").includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-control)}'), "the page's own bar, the same");
 });
 
 test("#47112 Note-G: a picture and a recording or clip each ask again whether it plays once read again, never stuck on why", () => {

@@ -220,17 +220,9 @@ describe("the place and the error themselves", () => {
 describe("the ledger's Measured label", () => {
   const css = read("design/asks-focus.css");
 
-  test("a row whose value is a table stands its label at the table's top, not on its synthesized bottom baseline", () => {
-    assert.match(css, /\.bd \.akl>\.akl-r:has\(>dd>\.fg-w\)\{align-items:start\}/);
-    assert.match(css, /\.bd \.akl>\.akl-r:has\(>dd>\.fg-w\)>dt\.akl-fgk\{padding-top:6px\}/);
-    // The label's own class ends the rule, never a bare `dt` right of a `:has()` (css-has-perf.test.mjs).
-    assert.match(read("asks/Ledger.tsx"), /<dt class="akl-fgk">Measured<\/dt>/);
-  });
-
-  test("one column (under 620px of ask): the label over the table, with no padding", () => {
-    const at = css.indexOf("@container akask (max-width:620px){");
-    assert.ok(at > 0);
-    const block = css.slice(at, css.indexOf("\n}", at));
-    assert.match(block, /\.bd \.akl>\.akl-r:has\(>dd>\.fg-w\)>dt\.akl-fgk\{padding-top:0\}/);
+  test("the label stands over the table at every width, as every label of the story over its words", () => {
+    assert.match(css, /\.bd \.akl>\.akl-r\{display:grid;grid-template-columns:minmax\(0,1fr\);row-gap:4px;min-width:0\}/);
+    assert.doesNotMatch(css, /--lab|akl-fgk/, "no label column, so no offset of its own");
+    assert.match(read("asks/Ledger.tsx"), /<dt>Measured<\/dt>/);
   });
 });

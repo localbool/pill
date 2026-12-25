@@ -1567,7 +1567,7 @@ segmented control hang by their own) */
   }}
 .pz-d{
   --diffs-scrollbar-gutter-measured: var(--diffs-scrollbar-gutter-fallback);
-  --diffs-dark:#F4F4F1;--diffs-dark-bg:#1D1E1B;--diffs-dark-addition-color:#3DB06C;--diffs-dark-deletion-color:#EB5A78;--diffs-dark-modified-color:#7FAEDB;--diffs-light:#121311;--diffs-light-bg:#E7E7E2;--diffs-light-addition-color:#1E7A43;--diffs-light-deletion-color:#B42D4B;--diffs-light-modified-color:#2B5986;
+  --diffs-dark:#F4F4F1;--diffs-dark-bg:#1D1E1B;--diffs-dark-addition-color:#3DB06C;--diffs-dark-deletion-color:#EB5A78;--diffs-dark-modified-color:#7FAEDB;--diffs-light:#121311;--diffs-light-bg:#E7E7E2;--diffs-light-addition-color:#1A6B3A;--diffs-light-deletion-color:#B42D4B;--diffs-light-modified-color:#2B5986;
   }
 
 /* @end-pierre-lib */

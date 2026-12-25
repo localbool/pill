@@ -14,17 +14,18 @@
 /* Two links in the line may wrap one under the other, 20px apart: grown both ways, the second's box would lie over the
    first's words. So each grows away from the other, all 29px of it: the first up, the second down. On one line they
    still do not meet. The pairs: its thread then its task, or the View it was raised from (inside `.ask-from-v`) then
-   its task. Not on the ask's own screen's View line (`.akv-from.ask-from-view`, views.css): one line that never wraps,
-   so the two never stack and each keeps 15px both ways (its clip box holds that reach, ask-view.css). */
-.phn .ask-from:has(.ask-from-l~.ask-from-l)>.ask-from-l:first-of-type,
-.phn .ask-from:not(.akv-from.ask-from-view):has(>.ask-from-v .ask-from-l):has(>.ask-from-l)>.ask-from-v .ask-from-l{padding-block:29px 0}
-.phn .ask-from:has(.ask-from-l~.ask-from-l)>.ask-from-l:last-of-type,
-.phn .ask-from:not(.akv-from.ask-from-view):has(>.ask-from-v .ask-from-l):has(>.ask-from-l)>.ask-from-l{padding-block:0 29px}
+   its task. Not on the ask's own screen (`.akv-from`): one line that never wraps, so the two never
+   stack and each keeps its reach both ways (ask-view.css). Grown apart there, the thread stood under the line and the
+   task over it. */
+.phn .ask-from:not(.akv-from):has(.ask-from-l~.ask-from-l)>.ask-from-l:first-of-type,
+.phn .ask-from:not(.akv-from):has(>.ask-from-v .ask-from-l):has(>.ask-from-l)>.ask-from-v .ask-from-l{padding-block:29px 0}
+.phn .ask-from:not(.akv-from):has(.ask-from-l~.ask-from-l)>.ask-from-l:last-of-type,
+.phn .ask-from:not(.akv-from):has(>.ask-from-v .ask-from-l):has(>.ask-from-l)>.ask-from-l{padding-block:0 29px}
 @media (pointer:coarse){
-  .bd .ask-from:has(.ask-from-l~.ask-from-l)>.ask-from-l:first-of-type,
-  .bd .ask-from:not(.akv-from.ask-from-view):has(>.ask-from-v .ask-from-l):has(>.ask-from-l)>.ask-from-v .ask-from-l{padding-block:29px 0}
-  .bd .ask-from:has(.ask-from-l~.ask-from-l)>.ask-from-l:last-of-type,
-  .bd .ask-from:not(.akv-from.ask-from-view):has(>.ask-from-v .ask-from-l):has(>.ask-from-l)>.ask-from-l{padding-block:0 29px}
+  .bd .ask-from:not(.akv-from):has(.ask-from-l~.ask-from-l)>.ask-from-l:first-of-type,
+  .bd .ask-from:not(.akv-from):has(>.ask-from-v .ask-from-l):has(>.ask-from-l)>.ask-from-v .ask-from-l{padding-block:29px 0}
+  .bd .ask-from:not(.akv-from):has(.ask-from-l~.ask-from-l)>.ask-from-l:last-of-type,
+  .bd .ask-from:not(.akv-from):has(>.ask-from-v .ask-from-l):has(>.ask-from-l)>.ask-from-l{padding-block:0 29px}
 }
 /* That reach lies over what stands next to the line: the card's head (the title's toggle, Read aloud, its kind, More,
    Minimise) above it, Show changes, Read it all and the lead's links below it. Each stands over the reach, so a tap on

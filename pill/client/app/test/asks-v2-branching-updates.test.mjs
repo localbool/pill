@@ -223,7 +223,7 @@ for (const [width, height] of [
       });
       assert.ok(rewrote.ok !== false, J(rewrote).slice(0, 400));
       await app.until(`!!${k}.querySelector('.aop-o input[value="salad"]') && !!${partWith(k, "What food?")}?.querySelector('.apchg')`, 15_000);
-      assert.equal(await app.run(`${partWith(k, "What food?")}.querySelector('.apchg').textContent.trim()`), "This part was updated — check your answer.");
+      assert.equal(await app.run(`${partWith(k, "What food?")}.querySelector('.apchg').textContent.trim()`), "This part was updated. Check your answer.");
       assert.equal(await app.run(`[...${k}.querySelectorAll('.aop-o input')].some((i) => i.checked)`), false, "the pick of an option it no longer offers is dropped");
       assert.equal(await app.run(`${diet}.value`), "Two vegetarians", "an untouched part keeps its words");
       assert.equal(await app.run(`!!${partWith(k, "Any dietary needs?")}.querySelector('.apchg')`), false, "and says nothing");

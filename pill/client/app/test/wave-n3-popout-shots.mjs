@@ -219,7 +219,7 @@ try {
       try {
         await open(routes.ask, mode);
         await wait(has(".main.akv"));
-        const opened = (await press(".akv-m .akd-more")) && (await wait("!!document.querySelector('[role=menu]')", 5_000));
+        const opened = (await press(".akv-acts .akd-more")) && (await wait("!!document.querySelector('[role=menu]')", 5_000));
         await shoot(tag, (m) => [...(opened ? [] : ["its More menu did not open"]), ...(phone ? (m.menuPopout ? ["the phone's menu offers Open in new window"] : []) : m.menuPopout ? [] : ["its More menu has no Open in new window"])]);
         await escape();
       } catch (e) {

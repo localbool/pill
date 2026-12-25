@@ -6,7 +6,7 @@
 export const UNREACHED = "Can't reach the hub. Your message is kept.";
 
 /** A send still on its way over an open line: nothing is wrong yet. */
-export const STILL_SENDING = "Taking longer than usual — still sending…";
+export const STILL_SENDING = "Taking longer than usual. Still sending…";
 
 /** How long a send goes unanswered before anything is said. */
 export const SLOW_MS = 10_000;

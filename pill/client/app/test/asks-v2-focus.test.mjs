@@ -338,9 +338,9 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     await app.until(`location.hash.endsWith(${J(`/inbox/${s.venue}`)}) && !!${part(s.venue, "rain")}`);
 
     step("Open thread, then the browser's Back: the ask again, with what was typed kept");
-    await app.until(`!!${view(s.venue)}.querySelector('.akv-m .ask-src')`);
-    assert.equal(await app.run(`${view(s.venue)}.querySelector('.akv-m .ask-src').textContent.trim()`), "Open thread");
-    await app.run(`${view(s.venue)}.querySelector('.akv-m .ask-src').click()`);
+    await app.until(`!!${view(s.venue)}.querySelector('.akv-acts .ask-src')`);
+    assert.equal(await app.run(`${view(s.venue)}.querySelector('.akv-acts .ask-src').textContent.trim()`), "Open thread");
+    await app.run(`${view(s.venue)}.querySelector('.akv-acts .ask-src').click()`);
     await app.until(`location.hash === ${J(`#/p/${s.project}/t/${s.thread}`)}`, 10_000);
     await app.run(`history.back(), true`);
     await app.until(`location.hash === ${J(`#/p/${s.project}/inbox/${s.venue}`)} && ${part(s.venue, "rain")}?.querySelector('textarea')?.value === 'Move under the trees'`, 15_000);
@@ -769,10 +769,9 @@ for (const [width, height] of [
         await app.run(`(() => { const b = ${view(s.venue)}.querySelector('.akb'); if (getComputedStyle(b).position === 'static') b.scrollIntoView({ block: 'end' }); return true; })()`);
         const bar = await app.run(`(() => { const b = ${view(s.venue)}.querySelector('.akb').getBoundingClientRect(); return { bottom: Math.round(b.bottom), inner: window.innerHeight, left: b.left, right: b.right, w: document.documentElement.clientWidth }; })()`);
         assert.ok(bar.bottom <= bar.inner + 1 && bar.left >= -0.5 && bar.right <= bar.w + 0.5, `${tag}: the bar in view at the foot: ${J(bar)}`);
-        // Under 620px of ask, the ledger is one column: each label above its words.
+        // The story on one edge at every width: each label above its words.
         const oneCol = await app.run(`(() => { const r = ${view(s.venue)}.querySelector('.akl > .akl-r'); const dt = r.querySelector('dt').getBoundingClientRect(); const dd = r.querySelector('dd').getBoundingClientRect(); return dd.top >= dt.bottom - 1; })()`);
-        const askWidth = await app.run(`${view(s.venue)}.querySelector('.akv-a').getBoundingClientRect().width`);
-        assert.equal(oneCol, askWidth < 620, `${tag}: the ledger is one column only under 620px (${askWidth}px)`);
+        assert.equal(oneCol, true, `${tag}: a label stands over its words`);
         await app.run(`(${view(s.venue)}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
         await app.until(`!!${li(s.venue)} && !${view(s.venue)}`, 10_000);
       }
@@ -878,7 +877,7 @@ test("Focus at 834 under a finger: the open ask's bar, read-back and stepper are
     await sleep(300);
     const look = await app.run(`(() => {
       const v = ${view(s.venue)};
-      const els = [...v.querySelectorAll('.akv-nav > .akv-bk, .akv-sp > .ib, .akv-m > :is(.btn,.lk,.ib), .akv-m .akd-more, .akb .akb-acts > :is(.btn,.lk), .akb .akb-rb > .akb-i')].filter((e) => e.getClientRects().length);
+      const els = [...v.querySelectorAll('.akv-nav > .akv-bk, .akv-sp > .ib, .akv-acts > :is(.btn,.ib), .akv-acts .akd-more, .akb .akb-acts > :is(.btn,.lk), .akb .akb-rb > .akb-i')].filter((e) => e.getClientRects().length);
       return els.map((e) => {
         e.scrollIntoView({ block: 'nearest' });
         const r = e.getBoundingClientRect();
@@ -1015,7 +1014,7 @@ for (const [width, height] of [
   [834, 1194],
   [390, 844],
 ]) {
-  test(`The answer bar at ${width}, in Dark and Light: a long option and its long consequence keep the bar flush with the ask`, async (t) => {
+  test(`The answer bar at ${width}, in Dark and Light: a long option keeps the bar flush with the ask, its button in the middle`, async (t) => {
     const app = await openApp({ width, height, signal: t.signal });
     const lint = lintChecks();
     const phone = width <= 600;
@@ -1104,7 +1103,7 @@ for (const [width, height] of [
           assert.deepEqual(issues.filter((x) => /akv|akq|akl|akb|akf/.test(J(x))), [], `${tag} ${where}: layout-lint`);
         };
 
-        step(`${tag} the long option picked, its long consequence on the bar`);
+        step(`${tag} the long option picked: its words whole on the bar's button`);
         await open(s.long);
         await app.run(pickIn(s.long, "p", LONG_PICK.slice(0, 40)));
         await app.until(`${view(s.long)}.querySelector('.akb .btn.pri')?.textContent.trim() === ${J(LONG_PICK)}`, 10_000);
@@ -1112,8 +1111,8 @@ for (const [width, height] of [
         const long = await holds(s.long, "the long option");
         assert.equal(long.pri.text, LONG_PICK, `${tag}: the button reads the whole option`);
         assert.ok(long.btnH.length >= 1);
-        assert.ok(long.next && long.next.ellipsis && long.next.cut, `${tag}: the consequence on one line, ending in an ellipsis: ${J(long.next)}`);
-        assert.ok(long.next.r <= long.bar.r + 0.5, `${tag}: the consequence inside the bar`);
+        assert.equal(long.next, null, `${tag}: the consequence stands under its option, never again over the bar's button`);
+        assert.ok(Math.abs((long.pri.l + long.pri.r) / 2 - (long.bar.l + long.bar.r) / 2) <= 30, `${tag}: the button in the bar's middle: ${J([long.pri, long.bar])}`);
         if (!phone && width >= 1440) assert.ok(long.ta && long.ta.w >= 196, `${tag}: the comment keeps its room beside the button: ${J(long.ta)}`);
         await lintHolds("the long option");
         await keep("long-option");

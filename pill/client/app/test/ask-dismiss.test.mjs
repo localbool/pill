@@ -392,7 +392,7 @@ test("an open blocking ask: Escape keeps it; Dismiss ask withdraws it with its n
     step("opened by its address: More ends the head row; its menu holds Dismiss ask");
     await app.run(`location.hash = ${J(`#/p/${project}/needs/${blocking}`)}; true`);
     await app.until(`!!${view(blocking)}?.querySelector('.akv-a .aop')`, 20_000);
-    const head = await app.run(`(() => { const m = ${view(blocking)}.querySelector('.akv-m'); const b = m.querySelector('.akd-more'); const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), last: [...m.querySelectorAll('button')].at(-1) === b, size: [Math.round(r.width), Math.round(r.height)], inside: r.right <= m.getBoundingClientRect().right + 1 }; })()`);
+    const head = await app.run(`(() => { const m = ${view(blocking)}.querySelector('.akv-acts'); const b = m.querySelector('.akd-more'); const r = b.getBoundingClientRect(); return { label: b.getAttribute('aria-label'), last: [...m.querySelectorAll('button')].at(-1) === b, size: [Math.round(r.width), Math.round(r.height)], inside: r.right <= m.getBoundingClientRect().right + 1 }; })()`);
     assert.deepEqual(head, { label: "More", last: true, size: [32, 32], inside: true }, J(head));
     assert.deepEqual(await app.run(bareControls), [], "a bare control on the ask's screen");
 

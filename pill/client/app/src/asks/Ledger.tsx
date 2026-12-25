@@ -31,6 +31,8 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
   const project = () => str(props.ask.project) || undefined;
   const updates = createMemo(() => [...((props.ask.updates as Row[] | undefined) ?? [])].reverse());
   const update = () => updates()[0];
+  /** The questions' index: from three on, since two stand in view under each other as they are. */
+  const indexed = () => props.questions.length > 2;
   const when = (at: unknown) => ((t) => (t === "now" ? "Just now" : `${t} ago`))(ago(Number(at)));
   // The index comes after Why, so the member knows why before what is asked; with no Why, first.
   const why = () => sections().filter((s) => s.label === "Why");
@@ -42,7 +44,7 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
     </div>
   );
   return (
-    <Show when={update() || sections().length || props.questions.length > 1}>
+    <Show when={update() || sections().length || indexed()}>
       <dl class="akl" aria-label="About this ask">
         <Show when={update()}>
           {(u) =>
@@ -76,7 +78,7 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
           }
         </Show>
         <For each={why()}>{(s, i) => row(s.label, <Words text={s.text} id={`${props.id}-why-${i()}`} class="akm akl-w" hubImages project={project()} noteTo={props.noteTo ?? null} />)}</For>
-        <Show when={props.questions.length > 1}>
+        <Show when={indexed()}>
           {row(
             `${props.questions.length} questions`,
             <ol class="akl-qi">
@@ -112,8 +114,7 @@ export function Backing(props: { ask: Row; id: string; thread: string | null; on
       <dl class="akl akl-bk" aria-label="What it rests on">
         <Show when={figures().length}>
           <div class="akl-r">
-            {/* Its own class: the label's padding rules end on it, never on a bare `dt` right of a `:has()` (css-has-perf.test.mjs). */}
-            <dt class="akl-fgk">Measured</dt>
+            <dt>Measured</dt>
             <dd>
               <Figures figures={figures()} caption="Measured" class="akl-fg" />
             </dd>

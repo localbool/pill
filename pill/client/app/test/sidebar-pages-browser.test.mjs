@@ -618,7 +618,7 @@ test("8. pill.auth opens the host's sheet outside the View: the value goes to th
   await sheet.waitFor({ timeout: 4000 });
   assert.equal(await sheet.locator("h2").textContent(), "Sign in to GitHub");
   const text = await sheet.textContent();
-  assert.ok(text.includes("Sign in once — your credentials stay encrypted on your Pill Hub and are never readable by this View's code."), text);
+  assert.ok(text.includes("Sign in once. Your credentials stay encrypted on your Pill Hub and are never readable by this View's code."), text);
   assert.ok(text.includes("This View only") && !/sidebar page/i.test(text), text);
   const token = page.locator("dialog.pa-sheet input[name=access_token]");
   assert.equal(await token.getAttribute("type"), "password");

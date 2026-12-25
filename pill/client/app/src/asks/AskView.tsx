@@ -61,7 +61,7 @@ import { notesGoing, notesLanded } from "./pageNotes";
 import { optionLabel, stagedValue } from "./rowAnswer";
 import { dictatingIn } from "../dictation/voiceHost";
 import { cardKind } from "./proposalFacts";
-import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, headingOf, missingOf, spendAmount, stateOf } from "./Questions";
+import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestComposer, VERDICTS, carded, headingOf, missingOf, spendAmount, stateOf } from "./Questions";
 import type { Missing, QState } from "./Questions";
 import { Backing, Ledger } from "./Ledger";
 import { OpenSource, ProjectTag, useSource } from "./Provenance";
@@ -80,6 +80,7 @@ import { clickStart, groupsOf, moved, nextAfter, openedFromList, pressCounts, pr
 import { aboutAsk } from "./askToast";
 import { createMenuController } from "@ui-sdk/solid/menu";
 import { RQ_ARROWS, RQ_COMPOSITES, RQ_CONTROLS, RQ_OWN_KEYS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, openRequestField, recordQueueAction, reviewQueue, reviewQueuePosition, unrecordQueueAction } from "./reviewQueue";
+import { titleOf } from "./askTitle";
 import type { QueueAction } from "./reviewQueue";
 import { ReviewQueueBar, ReviewQueueKeys } from "./ReviewQueueBar";
 import type { About } from "./askToast";
@@ -130,7 +131,7 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
   const opts = () => options(props.part);
   const chosen = createMemo(() => chosenOf(props.part));
   return (
-    <section class="akv-pt akq" data-part={pid()} aria-labelledby={`${props.id}-h`}>
+    <section class={{ "akv-pt": true, akq: true, "akq-card": carded(props.part) }} data-part={pid()} aria-labelledby={`${props.id}-h`}>
       <h2 class="akq-h" id={`${props.id}-h`} tabindex="-1">
         <Show when={props.n !== null}>
           <span class="n num">{props.n}</span>
@@ -1471,9 +1472,48 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const pinnedCount = createMemo(() => pinsExpected(live()?.pinned_deliverables_count));
   const pinsRev = createMemo(() => Number(live()?.pins_rev ?? 0) || undefined);
   const pinVerdict = () => qs().length === 1 && JUDGED.has(str(spec(qs()[0]!.part).kind));
+  /** What a pinned file is asked about reads before the file, and its answers right under the file: also once answered. */
+  const askedFirst = () => pinned() && shown().length === 1 && JUDGED.has(str(spec(shown()[0]!).kind));
   /** Shows something to judge: its own blocks, or a part that is a page, a draft, a change or an approval. */
   const judge = createMemo(() => (Array.isArray(ask()?.blocks) && (ask()!.blocks as unknown[]).length > 0) || shown().some((p) => JUDGED.has(str(spec(p).kind))));
   const backing = () => <Backing ask={ask()!} id={`akv-${props.id}-bg`} thread={threadId()} onPage={setPage} to={noteTo()} />;
+
+  /**
+   * What is done with the ask besides answering it, in its title's row at every width: Discuss, Open thread (else its
+   * task, else its routine; Back returns here), Snooze beside the Inbox's list, then More (Dismiss ask, on any open ask,
+   * never while an answer settles) or, once it is closed, its own window. Their words show where the row has the room
+   * (`.akv-al`, ask-view.css). Drawn once and reading the ask as it stands: a sync of it never closes a menu open here.
+   */
+  const actions = () => (
+    <span class="akv-acts" role="group" aria-label="This ask">
+      <Show when={answerable()}>
+        <button type="button" class="btn dsb" aria-label="Discuss" title="Discuss" onClick={() => discuss(props.id, project())}>
+          <Ic i="i-bubble" class="ic s" />
+          <span class="akv-al">Discuss</span>
+        </button>
+      </Show>
+      <OpenSource ask={ask()!} class="btn ask-src" />
+      {/* Beside the Inbox's list, whose rows leave it to the open ask: Snooze, never while an answer settles. */}
+      <Show when={inboxBeside() && open() && !got.settling() && threadId()}>
+        {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label="Snooze" name={str(src.thread()?.title) || undefined} onSnoozed={snoozedBeside} />}
+      </Show>
+      <Show when={open() && !got.settling()}>
+        <AskMoreMenu ask={ask()!} thread={src.thread()} role={src.role()} onDone={dismissed} focuses={queued} sheet />
+      </Show>
+      <Show when={!open() && offersPopout(`ask:${props.id}`)}>
+        <button type="button" class="ib akv-pop" aria-label="Open in new window" title="Open in new window" onClick={() => void openInNewWindow(askPopoutTarget(props.id, project(), str(ask()?.title)))}>
+          <Ic i="i-open-app" class="ic s" />
+        </button>
+      </Show>
+    </span>
+  );
+  /** The title is one line, cut with an ellipsis; pressed, it shows whole, and once more it is one line again. */
+  const [whole, setWhole] = createSignal(false, { ownedWrite: true });
+  createEffect(
+    () => props.id,
+    () => void setWhole(false),
+  );
+  const headed = () => (ask() && titleOf(ask()!)) || "Ask";
 
   const body = () => (
     <Show
@@ -1743,10 +1783,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         fallback={
           <Show when={phone()} fallback={<SyncChromeStatus />}>
             <header class="pgh">
-              <h1 class="tt who one akv-t" id={ask() ? hid : undefined} tabindex="-1">
-                <bdi>{str(ask()?.title) || "Ask"}</bdi>
+              <h1 class="tt who one akv-t" id={ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
+                <bdi>{headed()}</bdi>
               </h1>
               <SyncChromeStatus />
+              <Show when={ask()}>{actions()}</Show>
             </header>
           </Show>
         }
@@ -1785,12 +1826,14 @@ function AskOfRecord(props: { id: string }): JSX.Element {
           <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={back}>
             <Ic i="i-back" />
           </button>
-          <h1 class="tt who one akv-t" id={phone() && ask() ? hid : undefined} tabindex="-1">
-            <bdi>{str(ask()?.title) || "Ask"}</bdi>
+          <h1 class="tt who one akv-t" id={phone() && ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
+            <bdi>{headed()}</bdi>
           </h1>
           <SyncChromeStatus />
-          {stepper()}
-          {queueBar()}
+          {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under it. */}
+          <Show when={rqOn()} fallback={<Show when={ask()}>{actions()}</Show>}>
+            {queueBar()}
+          </Show>
         </header>
       </Show>
       </Show>
@@ -1805,37 +1848,23 @@ function AskOfRecord(props: { id: string }): JSX.Element {
               <article class="akv-a" aria-labelledby={hid}>
                 <header class="akv-h">
                   <Show when={!phone()}>
-                    <h1 class="tt akv-t" id={hid} tabindex="-1">
-                      <bdi>{str(a().title)}</bdi>
-                    </h1>
+                    <div class="akv-tr">
+                      <h1 class="tt akv-t" id={hid} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
+                        <bdi>{headed()}</bdi>
+                      </h1>
+                      {actions()}
+                    </div>
                   </Show>
                   <div class="akv-m">
                     {badge()}
                     {/* The record's own asks: a quiet word for what it is about. */}
                     <Show when={categoryOf(a())}>{(c) => <span class="ntc">{c()}</span>}</Show>
                     <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} class="q akv-from" tag={<ProjectTag project={project()} />} />
-                    <span class="akv-gap" />
-                    <Show when={answerable()}>
-                      <button type="button" class="btn dsb" onClick={() => discuss(props.id, project())}>
-                        <Ic i="i-bubble" class="ic s" />
-                        Discuss
-                      </button>
-                    </Show>
-                    {/* Open thread (else its task, else its routine), beside Discuss: Back returns here. */}
-                    <OpenSource ask={a()} class={answerable() ? "btn ask-src" : "lk ask-src"} />
-                    {/* Beside the Inbox's list, whose rows leave it to the open ask: Snooze, never while an answer settles. */}
-                    <Show when={inboxBeside() && open() && !got.settling() && threadId()}>
-                      {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label="Snooze" name={str(src.thread()?.title) || undefined} onSnoozed={snoozedBeside} />}
-                    </Show>
-                    {/* More: Dismiss ask, on any open ask (one only read here too), never while an answer settles. */}
-                    <Show when={open() && !got.settling()}>
-                      <AskMoreMenu ask={a()} thread={src.thread()} role={src.role()} onDone={dismissed} focuses={queued} />
-                    </Show>
-                    {/* A closed or answered ask has no More: its own window (Wave N3) is a button of its own here. */}
-                    <Show when={!open() && offersPopout(`ask:${props.id}`)}>
-                      <button type="button" class="ib akv-pop" aria-label="Open in new window" title="Open in new window" onClick={() => void openInNewWindow(askPopoutTarget(props.id, project(), str(a().title)))}>
-                        <Ic i="i-open" class="ic s" />
-                      </button>
+                    {/* A phone keeps the stepper here, its title's row being the actions' (and theirs while the queue runs). */}
+                    <Show when={phone()}>
+                      <Show when={rqOn()} fallback={stepper()}>
+                        {actions()}
+                      </Show>
                     </Show>
                   </div>
                   {/* An update its asker made while it was open here: one line, and nothing moves until it is looked at. */}
@@ -1867,7 +1896,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </div>
                 </Show>
                 {/* Busy while it settles: the body alone, so the line above it and the box saying why are read out. */}
-                <div class="akv-b" aria-busy={got.settling() ? "true" : undefined}>
+                <div class="akv-b" data-asked-first={askedFirst() ? "" : undefined} aria-busy={got.settling() ? "true" : undefined}>
                   {body()}
                 </div>
                 <Show when={answerable() && !page() && script() && qs().length === 1}>

@@ -375,8 +375,8 @@ test("a file answer's refusals, in plain words", async () => {
   const cases = [
     ["the answer to part p1: upload at least one file", "Upload a file."],
     ["the answer to part p1: this upload takes one file", "Only one file is needed."],
-    ["the answer to part p1: upload at most 24 files", "Too many files — upload at most 24."],
-    ["one answer uploads at most 256 different files", "Too many files — upload at most 256."],
+    ["the answer to part p1: upload at most 24 files", "Too many files. Upload at most 24."],
+    ["one answer uploads at most 256 different files", "Too many files. Upload at most 256."],
     ["the answer to part p1: duplicate file in upload", "The same file is in there twice. Remove one."],
     ["no file `att_01JQ4ZK3G5M8N2P6R9S7T1V3W5` is kept on the hub: upload it with `attachment.upload` and name the id it gives", "One of the files is no longer available. Upload it again."],
     ["this hub keeps no files", "This hub can't take files."],

@@ -311,14 +311,23 @@ test("a Quick review whose last ask is taken back is complete, and says no All c
 const DONE = `document.querySelector('.main.akn .rq-done-h')?.textContent.trim()`;
 const TOKENS = `[...document.querySelectorAll('.main.akn .rq-done-t > li')].map((l) => l.textContent.trim())`;
 /** The ask's own Snooze, in its header beside the list; and a Quick review's, on its bar. The first time either offers. */
-const HEADER = `document.querySelector('.main.akv .akv-m .akv-sz')`;
+const HEADER = `document.querySelector('.main.akv .akv-acts .akv-sz')`;
 const BAR = `document.querySelector('.main.akv .rq-snz')`;
 /** Everything the page animates by this wave's own hand has ended (All clear breathes out for over a second). */
 const atRest = (app) => app.until(`(() => { const l = ${LEFT}; return !l.pictures && !l.running; })()`, 5000);
-const snoozeBy = async (app, B) => {
+/** `under`: the last snooze's toast stands over it, in the corner where the title's actions end their row: opened from the
+ *  keyboard then, as it is reached while the toast is up (as test/inbox-split.test.mjs does). Pressed anywhere else. */
+const snoozeBy = async (app, B, { under = false } = {}) => {
   await app.until(`!!${B}`, 15_000);
   await sleep(700);
-  await press(app, B);
+  const at = await app.run(`(() => { const b = ${B}, r = b.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { clear: b.contains(e), toast: !!e?.closest('.u-toast-item') }; })()`);
+  assert.deepEqual(at, { clear: !under, toast: under }, "what stands over Snooze");
+  if (under) {
+    await app.run(`(${B}.focus(), true)`);
+    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+  } else await press(app, B);
   await app.until(`!!document.querySelector('.snz .mi')`, 5000);
   await sleep(250);
   await app.run(`[...document.querySelectorAll('.snz .mi')].find((x) => !/Unsnooze/.test(x.textContent)).click()`);
@@ -372,7 +381,7 @@ test("outside a review the header's Snooze hands over to the next ask, and the l
     await app.until(`${SHOWN} !== null && ${SHOWN} !== ${J(first)}`, 10_000);
     assert.ok(await app.run(`window.__leaving`) > 0, "handed over, not cut");
     await app.until(`!document.querySelector('[data-u-leave]')`, 4000);
-    await snoozeBy(app, HEADER);
+    await snoozeBy(app, HEADER, { under: true });
     await app.until(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim() === 'All clear'`, 10_000);
     await atRest(app);
     assert.equal(await app.run(`document.querySelector('.main.akn .aclr .rq-done-h')?.textContent.trim()`), "All clear", "and it stays");

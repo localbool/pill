@@ -114,7 +114,7 @@ test("UX-47: AgentMessage reads a peer's answer for its folded line and opens it
 
 // ── UX-32: an approval's Does said once ─────────────────────────────────────────────────────────────────────────────
 
-test("UX-32: nextLine never repeats an approval's Does; a chosen option's consequence, notes and a draft's recipient stay", async () => {
+test("UX-32: nextLine never repeats an approval's Does nor a chosen option's consequence, both said over the bar; notes and a draft's recipient stay", async () => {
   const N = await load("asks/askReviewNotes");
   const QK = await load("asks/quick");
   const Qs = await loadTsx("asks/Questions", { "../ui": { str, cap }, "./askReviewNotes": N, "./quick": QK });
@@ -126,7 +126,7 @@ test("UX-32: nextLine never repeats an approval's Does; a chosen option's conseq
   assert.equal(Qs.nextLine(q(part("approve", { does }), { sendsNotes: true })), N.NOTES_NEXT);
   assert.equal(Qs.nextLine(q(part("approve", { does }), { skipped: true })), "");
   const choice = part("choice", { options: [{ id: "a", label: "Ship", consequence: "It goes out tonight." }, { id: "b", label: "Hold" }] });
-  assert.equal(Qs.nextLine(q(choice, { value: { kind: "chosen", options: ["a"] } })), "It goes out tonight.", "a chosen option's consequence");
+  assert.equal(Qs.nextLine(q(choice, { value: { kind: "chosen", options: ["a"] } })), "", "a chosen option's consequence is under the option");
   assert.equal(Qs.nextLine(q(choice, { value: { kind: "chosen", options: ["a", "b"] } })), "");
   assert.equal(Qs.nextLine(q(part("draft", { recipient: "Sam" }))), "Goes to Sam as it reads now.", "a draft's recipient");
   assert.equal(Qs.nextLine(q(part("draft", {}))), "");
