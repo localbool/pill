@@ -1744,6 +1744,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["crates/proto/src/agent.rs", ["pill/crates/hub"]],
   ["crates/harness/src/acp/mod.rs", ["pill/crates/hub"]],
   ["crates/harness/src/muse/normalize.rs", ["pill/crates/node"]],
+  ["crates/harness/src/pi/mod.rs", ["pill/crates/hub"]],
   ["crates/harness/tests/fixtures/", ["crates/engine", "crates/voice-media"]],
   // zeron-harness checks a PDF with pill-files' own inspector (#[path], MM-2).
   ["pill/crates/files/src/pdf_facts.rs", ["crates/harness"]],
@@ -1801,7 +1802,7 @@ export const RUNTIME_READS = Object.freeze([
   // The stub-vs-bridge parity test joins the folder with types.ts and bridge.ts (#38183).
   ["pill/client/app/src/sidebar-pages/", ["pill/crates/hub/src/sidebar_page_smoke.rs"]],
   ["pill/client/app/src/sidebar-pages/frame.ts", ["pill/crates/hub/src/sidebar_page_smoke.rs", "pill/crates/hub/tests/sidebar_page_smoke.rs"]],
-  ["pill/client/app/src/views/viewHost.ts", ["pill/crates/hub/src/sidebar_page_bridge.rs"]],
+  ["pill/client/app/src/views/viewHost.ts", ["pill/crates/hub/src/sidebar_page_bridge.rs", "pill/crates/hub/src/sidebar_pages.rs"]],
   ["pill/client/sync/test/usage-ticks.json", ["pill/crates/hub/src/usage/tests.rs"]],
   ["pill/crates/hub/src/sandboxes.rs", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/crates/node/src/node.rs", ["crates/harness/tests/harness_contracts.rs"]],
