@@ -22,11 +22,11 @@ const REDPILL = "0.1.1-redpill.48+abc123";
 const skip = !process.env.CHROME && "CHROME is not set";
 
 /** The app on a demo hub started with `env` more. */
-async function appOn(env) {
+async function appOn(t, env) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J(env);
   try {
-    return await openApp({ width: 1440, height: 900, restartable: true });
+    return await openApp({ width: 1440, height: 900, restartable: true, signal: t.signal });
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -93,8 +93,8 @@ async function openedCold(app, version) {
   assert.deepEqual(await seen(app), { cards: 0, held: 2, tokens: 0, words: true, reads: [] }, "a quiet place for each, no bare token, nothing asked");
 }
 
-test("a thread's words that name a card: as written on Stable, a quiet place before any welcome, the card on Redpill", { skip, timeout: 240_000 }, async () => {
-  const app = await appOn({});
+test("a thread's words that name a card: as written on Stable, a quiet place before any welcome, the card on Redpill", { skip, timeout: 240_000 }, async (t) => {
+  const app = await appOn(t, {});
   try {
     const thread = await seed(app);
     const plain = { cards: 0, held: 0, tokens: 2, words: true, reads: [] };
@@ -122,8 +122,8 @@ test("a thread's words that name a card: as written on Stable, a quiet place bef
   }
 });
 
-test("a Stable hub told to by name (PILL_HUB_FEATURES) draws the card", { skip, timeout: 120_000 }, async () => {
-  const app = await appOn({ PILL_HUB_FEATURES: "pill_link_cards" });
+test("a Stable hub told to by name (PILL_HUB_FEATURES) draws the card", { skip, timeout: 120_000 }, async (t) => {
+  const app = await appOn(t, { PILL_HUB_FEATURES: "pill_link_cards" });
   try {
     const thread = await seed(app);
     await open(app, thread);

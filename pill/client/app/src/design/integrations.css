@@ -2208,10 +2208,10 @@ html[data-u-at="phone"] .us-sec > .um-int-setup-guide {
 }
 /* The guide's steps are the sheet's one numbered list: the form's own pages under it are said by name alone, as under
    #57526's guide. */
-.um-int-setup-guide:has(.um-int-setup-guide-x) ~ .um-int-inputs > .um-int-steps > li {
+.um-int-setup-guide-steps ~ .um-int-inputs > .um-int-steps > li {
   grid-template-columns: minmax(0, 1fr);
 }
-.um-int-setup-guide:has(.um-int-setup-guide-x) ~ .um-int-inputs > .um-int-steps > li::before {
+.um-int-setup-guide-steps ~ .um-int-inputs > .um-int-steps > li::before {
   content: none;
 }
 /* A finger's 44px with a 36px face, as Details' toggle is drawn; the 4px over and under the face are given back here,

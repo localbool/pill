@@ -14,11 +14,11 @@ const FILLER = 110;
 const REDPILL = "0.1.1-redpill.46+abc123";
 
 /** The app on a demo hub that offers what Redpill does, unless `env` says otherwise. */
-async function appOn(opts, env = { PILL_HUB_REDPILL: "1" }) {
+async function appOn(t, opts = {}, env = { PILL_HUB_REDPILL: "1" }) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J(env);
   try {
-    return await openApp({ bare: true, width: 1440, height: 900, hover: true, ...opts });
+    return await openApp({ bare: true, width: 1440, height: 900, hover: true, ...opts, signal: t.signal });
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -45,8 +45,8 @@ const finger = async (app) => {
   await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "any-hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }] });
 };
 
-test("pages and deliverables in one list: searched, narrowed and read to its end on the hub", { timeout: 420_000 }, async () => {
-  const app = await appOn();
+test("pages and deliverables in one list: searched, narrowed and read to its end on the hub", { timeout: 420_000 }, async (t) => {
+  const app = await appOn(t);
   try {
     const [launch, quiet] = seeded(app);
     // The oldest two, one of each, then more than a page of others over them.
@@ -202,8 +202,8 @@ test("pages and deliverables in one list: searched, narrowed and read to its end
   }
 });
 
-test("opened cold at its address, over a page of rows: Load more is there each time, and each row says its thread", { timeout: 420_000 }, async () => {
-  const app = await appOn();
+test("opened cold at its address, over a page of rows: Load more is there each time, and each row says its thread", { timeout: 420_000 }, async (t) => {
+  const app = await appOn(t);
   try {
     const [launch, quiet] = seeded(app);
     // More threads elsewhere than a working set holds of a project not on screen: the oldest are not on this device.
@@ -233,8 +233,8 @@ test("opened cold at its address, over a page of rows: Load more is there each t
   }
 });
 
-test("a hub updated under the open screen: Stable keeps the list as it was, Redpill reads all of it on, and one that reads no pages is asked for none", { timeout: 420_000 }, async () => {
-  const app = await appOn({ restartable: true }, {});
+test("a hub updated under the open screen: Stable keeps the list as it was, Redpill reads all of it on, and one that reads no pages is asked for none", { timeout: 420_000 }, async (t) => {
+  const app = await appOn(t, { restartable: true }, {});
   try {
     const [launch] = seeded(app);
     for (let i = 0; i < FILLER; i++) page(app, launch, `Status note ${i}`);
@@ -280,8 +280,8 @@ test("a hub updated under the open screen: Stable keeps the list as it was, Redp
   }
 });
 
-test("the kinds offered for the first time as a second one is delivered: who reads further down stays there", { timeout: 240_000 }, async () => {
-  const app = await appOn();
+test("the kinds offered for the first time as a second one is delivered: who reads further down stays there", { timeout: 240_000 }, async (t) => {
+  const app = await appOn(t);
   try {
     const [launch] = seeded(app);
     for (let i = 0; i < 60; i++) page(app, launch, `Status note ${i}`);
@@ -304,8 +304,8 @@ test("the kinds offered for the first time as a second one is delivered: who rea
 });
 
 for (const [device, width, height] of [["iPad", 834, 1194], ["phone", 390, 844]]) {
-  test(`${device}: the kinds fade where there are more, the chosen one is in view, and rows stand even`, { timeout: 240_000 }, async () => {
-    const app = await appOn({ width, height, hover: false });
+  test(`${device}: the kinds fade where there are more, the chosen one is in view, and rows stand even`, { timeout: 240_000 }, async (t) => {
+    const app = await appOn(t, { width, height, hover: false });
     try {
       await finger(app);
       const [launch] = seeded(app);

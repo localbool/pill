@@ -102,12 +102,12 @@ const ROOM = `(() => {
   return { pills: f.length, ...least };
 })()`;
 
-test("full screen's Note, held while the page's own note box is open, is drawn held", { skip: !existsSync(HUB) && "needs target/release/pill-hub", timeout: 300_000 }, async () => {
+test("full screen's Note, held while the page's own note box is open, is drawn held", { skip: !existsSync(HUB) && "needs target/release/pill-hub", timeout: 300_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const { cmd, rows } = await import("./deliverables-seed.mjs");
   const shots = process.env.NOTE_HELD_SHOTS || mkdtempSync(join(tmpdir(), "note-held-shots-"));
   mkdirSync(shots, { recursive: true });
-  const app = await openApp({ width: 1440, height: 900, hover: true });
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   await app.listen();
   const sessions = new Map();
   try {

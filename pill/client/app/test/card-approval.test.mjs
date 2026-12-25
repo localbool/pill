@@ -257,8 +257,8 @@ test("in the live app: a share's own terms and password in Inbox, sent by Enter 
   }
 });
 
-test("in the live app: a change to a link that is out says so in Inbox, in its thread and in the chat, and Decline says it stays out", { timeout: 180_000 }, async () => {
-  const app = await openApp({ width: 1440, height: 900 });
+test("in the live app: a change to a link that is out says so in Inbox, in its thread and in the chat, and Decline says it stays out", { timeout: 180_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     const member = await app.run(`__pill.the().status.member`);
     const made = await app.run(`__pill.the().send("thread.create", { title: "Assistant", harness: "claude-code" }).answer`);

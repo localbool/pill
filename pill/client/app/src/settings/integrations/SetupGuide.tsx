@@ -73,7 +73,7 @@ export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]
     return href === link() ? "" : href;
   };
   return (
-    <div class="um-int-setup-guide">
+    <div class={steps().length ? "um-int-setup-guide um-int-setup-guide-steps" : "um-int-setup-guide"}>
       <Show when={props.entry.setupNote}>{(n) => <p class="um-int-setup-guide-n">{n()}</p>}</Show>
       <Show when={steps().length || link()}>
         <div class="um-int-setup-guide-a">

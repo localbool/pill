@@ -366,7 +366,7 @@ test("the guide's look: flat, soft, pills, and a finger's 44px", () => {
   assert.doesNotMatch(own, /box-shadow|border: |1px/, "no outline, no shadow");
   assert.match(own, /@media \(pointer: coarse\) \{[\s\S]*min-height: 44px;\s*margin-block: -4px;/, "44px to a finger, the panel's padding even");
   assert.match(own, /\.um-int-setup-guide-n,\s*\.um-int-setup-guide-x > \.um-int-steps \{\s*max-width: 76ch;/, "the line and the steps end on one edge");
-  assert.match(own, /\.um-int-setup-guide:has\(\.um-int-setup-guide-x\) ~ \.um-int-inputs > \.um-int-steps > li::before \{\s*content: none;/, "one numbered list on a sheet");
+  assert.match(own, /\.um-int-setup-guide-steps ~ \.um-int-inputs > \.um-int-steps > li::before \{\s*content: none;/, "one numbered list on a sheet");
 });
 
 // ------------------------------------------------------------------ Sign-in: a fact a row

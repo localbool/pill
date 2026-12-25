@@ -141,8 +141,8 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
 // Offline, the bar is the pane's top row and a toast that stays stands under it: neither ever between the title and the
 // box, nor on them; and the composition stays where it stood.
 for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["laptop", 1280, 720, false], ["short", 1000, 480, false], ["iPad", 1194, 834, true], ["iPad upright", 834, 1194, true]]) {
-  test(`${name}: offline, New discussion keeps its title over its box, the bar at the pane's top, a toast that stays clear of both`, { timeout: 180_000 }, async () => {
-    const app = await openApp({ width, height, hover: !finger });
+  test(`${name}: offline, New discussion keeps its title over its box, the bar at the pane's top, a toast that stays clear of both`, { timeout: 180_000 }, async (t) => {
+    const app = await openApp({ width, height, hover: !finger, signal: t.signal });
     try {
       if (finger) {
         await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
