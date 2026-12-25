@@ -26,6 +26,11 @@
 //!   that card's link down as it is answered (`cards::kept_in_app`). One
 //!   whose yes let a link out keeps when he gave it (`opened_at`), so that
 //!   yes taken back, or changed to a *Decline*, takes the link down with it.
+//!   One about a card still to be made keeps a digest of that card's content
+//!   (`content`), so another new card of the same title is not taken for it;
+//!   and one whose *Always* was carried out keeps which answer said it
+//!   (`always_given`), so an *Always* pressed again later, which turned
+//!   nothing on, is not taken for one that did.
 //! - **The member's last word on a card** (`card_word`): *kept*, once an
 //!   answer kept it in Pill, till it is public again; or *shared*, as the
 //!   member put its link out in the app or said yes to it, at the time he
@@ -143,6 +148,17 @@ pub struct Approval {
     pub password: Option<ApprovedPassword>,
     /// None on one kept before they were.
     pub asked: Option<AskedTerms>,
+    /// Of a card still to be made: the digest of its content. None on one
+    /// about a card there is already, and on one kept before these were.
+    pub content: Option<String>,
+}
+
+/// An approval of the same thread and terms as another, not spent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub ask: AskId,
+    /// [`Approval::content`].
+    pub content: Option<String>,
 }
 
 /// What of the member's a write of a card goes on ([`Store::put_over`]).
@@ -278,7 +294,7 @@ fn let_go_expired(conn: &Connection, writing: &CardId, mut total: u64, most: u64
 fn approval_columns_missing(conn: &Connection) -> rusqlite::Result<Vec<&'static str>> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('card_approval')")?;
     let has = stmt.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let wanted = ["password_hash TEXT", "password_command TEXT", "asked TEXT", "card TEXT", "retired TEXT", "opened_at INTEGER"];
+    let wanted = ["password_hash TEXT", "password_command TEXT", "asked TEXT", "card TEXT", "retired TEXT", "opened_at INTEGER", "content TEXT", "always_given INTEGER"];
     Ok(wanted.into_iter().filter(|column| !has.iter().any(|name| column.split(' ').next() == Some(name.as_str()))).collect())
 }
 
@@ -547,13 +563,15 @@ impl Store {
     }
 
     /// Keeps an approval ask the gate raised. `card`: the card there is
-    /// already that it asked about; none for one still to be made.
-    pub fn record_approval(&self, ask: &AskId, thread: &ThreadId, terms: &str, asked: &AskedTerms, card: Option<&CardId>, now: Millis) -> Result<(), String> {
+    /// already that it asked about; none for one still to be made, whose
+    /// `content` is told instead ([`Approval::content`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_approval(&self, ask: &AskId, thread: &ThreadId, terms: &str, asked: &AskedTerms, card: Option<&CardId>, content: Option<&str>, now: Millis) -> Result<(), String> {
         let asked = serde_json::to_string(asked).map_err(|err| err.to_string())?;
         self.conn()
             .execute(
-                "INSERT OR IGNORE INTO card_approval (ask, thread, terms_sha256, used_by, created_at, asked, card) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
-                params![ask.as_str(), thread.as_str(), terms, now, asked, card.map(CardId::as_str)],
+                "INSERT OR IGNORE INTO card_approval (ask, thread, terms_sha256, used_by, created_at, asked, card, content) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7)",
+                params![ask.as_str(), thread.as_str(), terms, now, asked, card.map(CardId::as_str), content],
             )
             .map(|_| ())
             .map_err(sql)
@@ -665,18 +683,18 @@ impl Store {
         self.conn().execute("DELETE FROM card_approval WHERE ask = ?1 AND used_by IS NULL", [ask.as_str()]).map(|_| ()).map_err(sql)
     }
 
-    const APPROVAL: &'static str = "SELECT ask, thread, terms_sha256, used_by, created_at, password_hash, password_command, asked, retired, opened_at FROM card_approval";
+    const APPROVAL: &'static str = "SELECT ask, thread, terms_sha256, used_by, created_at, password_hash, password_command, asked, retired, opened_at, content FROM card_approval";
 
     fn approvals_where(&self, cond: &str, params: impl rusqlite::Params) -> Result<Vec<Approval>, String> {
-        type Raw = (String, String, String, Option<String>, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>);
+        type Raw = (String, String, String, Option<String>, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
         let conn = self.conn();
         let mut found = conn.prepare(&format!("{} WHERE {cond}", Self::APPROVAL)).map_err(sql)?;
         let raw: Vec<Raw> = found
-            .query_map(params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?)))
+            .query_map(params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?)))
             .map_err(sql)?
             .collect::<Result<_, _>>()
             .map_err(sql)?;
-        let read = |(ask, thread, terms, used_by, created_at, hash, command, asked, retired, opened_at): Raw| {
+        let read = |(ask, thread, terms, used_by, created_at, hash, command, asked, retired, opened_at, content): Raw| {
             Some(Approval {
                 ask: AskId::parse(&ask).ok()?,
                 thread: ThreadId::parse(&thread).ok()?,
@@ -688,6 +706,7 @@ impl Store {
                 // One with no command matches no answer: never dropped.
                 password: hash.map(|hash| ApprovedPassword { hash, command: command.unwrap_or_default() }),
                 asked: asked.and_then(|a| serde_json::from_str(&a).ok()),
+                content,
             })
         };
         Ok(raw.into_iter().filter_map(read).collect())
@@ -706,28 +725,39 @@ impl Store {
 
     /// A thread's approvals for these terms, not spent, that hold no
     /// password, oldest first.
-    pub fn bare_approvals(&self, thread: &ThreadId, terms: &str) -> Result<Vec<AskId>, String> {
-        self.asks_where("SELECT ask FROM card_approval WHERE thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND password_hash IS NULL ORDER BY created_at, ask", [thread.as_str(), terms])
+    pub fn bare_approvals(&self, thread: &ThreadId, terms: &str) -> Result<Vec<Waiting>, String> {
+        self.waiting_where("SELECT ask, content FROM card_approval WHERE thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND password_hash IS NULL ORDER BY created_at, ask", [thread.as_str(), terms])
     }
 
     /// A thread's other approvals for these terms than `but`, not spent,
     /// with a password on them or not, oldest first.
-    pub fn others_waiting(&self, thread: &ThreadId, terms: &str, but: &AskId) -> Result<Vec<AskId>, String> {
-        self.asks_where("SELECT ask FROM card_approval WHERE thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND ask <> ?3 ORDER BY created_at, ask", params![thread.as_str(), terms, but.as_str()])
+    pub fn others_waiting(&self, thread: &ThreadId, terms: &str, but: &AskId) -> Result<Vec<Waiting>, String> {
+        self.waiting_where("SELECT ask, content FROM card_approval WHERE thread = ?1 AND terms_sha256 = ?2 AND used_by IS NULL AND ask <> ?3 ORDER BY created_at, ask", params![thread.as_str(), terms, but.as_str()])
     }
 
-    /// The approvals spent on the cards of `project` (none: of no project),
-    /// but those retired, which opened nothing: whose *Always* may be why
-    /// the scope's blanket approval is on.
-    pub fn spent_in(&self, project: Option<&ProjectId>) -> Result<Vec<AskId>, String> {
-        self.asks_where("SELECT a.ask FROM card_approval a JOIN card c ON c.id = a.used_by WHERE c.project IS ?1 AND a.retired IS NULL ORDER BY a.created_at, a.ask", params![project.map(ProjectId::as_str)])
+    /// Keeps that the *Always* an approval was answered with was carried
+    /// out: `given`, the answer's place in the record's history. None: it
+    /// was not, after all.
+    pub fn mark_always(&self, ask: &AskId, given: Option<u64>) -> Result<(), String> {
+        self.conn().execute("UPDATE card_approval SET always_given = ?1 WHERE ask = ?2", params![given.map(|seq| seq as i64), ask.as_str()]).map(|_| ()).map_err(sql)
     }
 
-    fn asks_where(&self, query: &str, params: impl rusqlite::Params) -> Result<Vec<AskId>, String> {
+    /// The approvals spent on the cards of `project` (none: of no project)
+    /// whose *Always* was carried out, each with the answer that said it
+    /// ([`Store::mark_always`]): any may be why the scope's blanket approval
+    /// is on, while that is its answer still.
+    pub fn always_in(&self, project: Option<&ProjectId>) -> Result<Vec<(AskId, u64)>, String> {
+        let conn = self.conn();
+        let mut found = conn.prepare("SELECT a.ask, a.always_given FROM card_approval a JOIN card c ON c.id = a.used_by WHERE c.project IS ?1 AND a.always_given IS NOT NULL ORDER BY a.created_at, a.ask").map_err(sql)?;
+        let asks = found.query_map(params![project.map(ProjectId::as_str)], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
+        Ok(asks.iter().filter_map(|(ask, given)| Some((AskId::parse(ask).ok()?, u64::try_from(*given).ok()?))).collect())
+    }
+
+    fn waiting_where(&self, query: &str, params: impl rusqlite::Params) -> Result<Vec<Waiting>, String> {
         let conn = self.conn();
         let mut found = conn.prepare(query).map_err(sql)?;
-        let asks = found.query_map(params, |row| row.get::<_, String>(0)).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
-        Ok(asks.iter().filter_map(|ask| AskId::parse(ask).ok()).collect())
+        let asks = found.query_map(params, |row| Ok((row.get::<_, String>(0)?, row.get(1)?))).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
+        Ok(asks.into_iter().filter_map(|(ask, content)| Some(Waiting { ask: AskId::parse(&ask).ok()?, content })).collect())
     }
 
     fn card_of(body: String) -> Option<Card> {
@@ -1203,12 +1233,12 @@ mod tests {
         // One kept since does, till it is spent.
         let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
         let c = card(1, None, 5);
-        store.record_approval(&ask(2), &thread, "digest", &asked, Some(&c.id), 6).unwrap();
+        store.record_approval(&ask(2), &thread, "digest", &asked, Some(&c.id), None, 6).unwrap();
         assert_eq!((store.asks_about(&ask(2)).unwrap(), store.asked_about_cards().unwrap()), (Some(c.id.clone()), vec![ask(2)]));
         store.spend_approval(&ask(2), &c.id).unwrap();
         assert_eq!((store.asks_about(&ask(2)).unwrap(), store.asked_about_cards().unwrap()), (Some(c.id.clone()), Vec::new()));
         // Over, not used: said so. One that names no card is left as it is.
-        store.record_approval(&ask(3), &thread, "digest", &asked, Some(&c.id), 7).unwrap();
+        store.record_approval(&ask(3), &thread, "digest", &asked, Some(&c.id), None, 7).unwrap();
         for n in 1..=3 {
             store.retire_approval(&ask(n)).unwrap();
         }
@@ -1227,7 +1257,7 @@ mod tests {
         let (out, other) = (card(1, None, 10), card(2, None, 10));
         for (n, about) in [(1, &out), (2, &out), (3, &other)] {
             store.put(about, Some(&[])).unwrap();
-            store.record_approval(&ask(n), &thread, "digest", &asked, Some(&about.id), i64::from(n)).unwrap();
+            store.record_approval(&ask(n), &thread, "digest", &asked, Some(&about.id), None, i64::from(n)).unwrap();
         }
         // Kept with one answer: the card's others are spent with it, no
         // other card's.
@@ -1255,7 +1285,7 @@ mod tests {
         };
         yes(2, &ask(3), 50);
         assert!(store.shared_since(&other.id, 49).unwrap() && !store.shared_since(&other.id, 50).unwrap());
-        store.record_approval(&ask(4), &thread, "digest", &asked, Some(&other.id), 4).unwrap();
+        store.record_approval(&ask(4), &thread, "digest", &asked, Some(&other.id), None, 4).unwrap();
         yes(3, &ask(4), 45);
         assert!(store.shared_since(&other.id, 49).unwrap());
         // What each let a link out on; one spent beside another, on none.
@@ -1279,8 +1309,9 @@ mod tests {
         let ask = AskId::parse("ask_01JD0000000000000000000001").unwrap();
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
         let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: Some(PasswordBy::Agent), replaces_yours: false, preview_hidden: true, already_public: false };
-        store.record_approval(&ask, &thread, "digest", &asked, None, 5).unwrap();
-        assert_eq!(store.approval(&ask).unwrap().unwrap().asked, Some(asked));
+        store.record_approval(&ask, &thread, "digest", &asked, None, Some("one"), 5).unwrap();
+        let kept = store.approval(&ask).unwrap().unwrap();
+        assert_eq!((kept.asked, kept.content.as_deref()), (Some(asked), Some("one")));
         assert_eq!(store.approval(&ask).unwrap().unwrap().used_by, None);
         let c = card(1, None, 10);
         store.put_checked(&c, None, Some(&[]), Some(&ask)).unwrap();
@@ -1299,27 +1330,30 @@ mod tests {
         let more: Vec<AskId> = (2..=4).map(|n| AskId::parse(&format!("ask_01JD000000000000000000000{n}")).unwrap()).collect();
         let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
         for (ask, terms, at) in [(&more[0], "digest", 7), (&more[1], "digest", 6), (&more[2], "other", 5)] {
-            store.record_approval(ask, &thread, terms, &asked, None, at).unwrap();
+            store.record_approval(ask, &thread, terms, &asked, None, Some(if at == 7 { "two" } else { "one" }), at).unwrap();
         }
-        assert_eq!(store.bare_approvals(&thread, "digest").unwrap(), [more[1].clone(), more[0].clone()], "oldest first, none spent");
+        let waiting = |n: usize, content: &str| Waiting { ask: more[n].clone(), content: Some(content.into()) };
+        assert_eq!(store.bare_approvals(&thread, "digest").unwrap(), [waiting(1, "one"), waiting(0, "two")], "oldest first, none spent, each with its content");
         assert!(store.set_approval_password(&more[0], &ApprovedPassword { hash: "$argon2id$one".into(), command: "c1".into() }).unwrap());
-        assert_eq!(store.bare_approvals(&thread, "digest").unwrap(), [more[1].clone()], "one with a password is honoured, never passed over");
-        assert_eq!(store.others_waiting(&thread, "digest", &ask).unwrap(), [more[1].clone(), more[0].clone()], "with a password or not, for these terms alone");
-        assert_eq!(store.others_waiting(&thread, "digest", &more[1]).unwrap(), [more[0].clone()]);
+        assert_eq!(store.bare_approvals(&thread, "digest").unwrap(), [waiting(1, "one")], "one with a password is honoured, never passed over");
+        assert_eq!(store.others_waiting(&thread, "digest", &ask).unwrap(), [waiting(1, "one"), waiting(0, "two")], "with a password or not, for these terms alone");
+        assert_eq!(store.others_waiting(&thread, "digest", &more[1]).unwrap(), [waiting(0, "two")]);
         store.put_over(&other, None, Some(&[]), Word { over: &[more[1].clone(), ask.clone()], ..Word::default() }).unwrap();
         assert_eq!(store.approval(&more[1]).unwrap().unwrap().used_by, Some(other.id.clone()));
         assert_eq!(store.approval(&ask).unwrap().unwrap().used_by, Some(c.id), "spent once");
-        // Those spent in a scope: on its cards alone, and none retired.
+        // Those whose *Always* was carried out in a scope: on its cards
+        // alone, with the answer that said it; none only spent there.
         let atlas = ProjectId::parse("prj_01JD0000000000000000000001").unwrap();
-        assert_eq!(store.spent_in(None).unwrap(), [ask.clone(), more[1].clone()]);
-        assert_eq!(store.spent_in(Some(&atlas)).unwrap(), Vec::<AskId>::new());
+        assert_eq!(store.always_in(None).unwrap(), [], "spent alone turned nothing on");
+        store.mark_always(&ask, Some(3)).unwrap();
+        store.mark_always(&more[1], Some(8)).unwrap();
+        store.mark_always(&more[0], Some(9)).unwrap();
+        assert_eq!(store.always_in(None).unwrap(), [(ask.clone(), 3), (more[1].clone(), 8)], "none not spent");
+        assert_eq!(store.always_in(Some(&atlas)).unwrap(), []);
         store.put(&Card { project: Some(atlas.clone()), ..other.clone() }, None).unwrap();
-        assert_eq!((store.spent_in(None).unwrap(), store.spent_in(Some(&atlas)).unwrap()), (vec![ask.clone()], vec![more[1].clone()]));
-        store.record_approval(&more[2], &thread, "again", &asked, Some(&other.id), 9).unwrap();
-        let over = AskId::parse("ask_01JD0000000000000000000008").unwrap();
-        store.record_approval(&over, &thread, "over", &asked, Some(&other.id), 9).unwrap();
-        store.retire_approval(&over).unwrap();
-        assert_eq!(store.spent_in(Some(&atlas)).unwrap(), [more[1].clone()], "neither one not spent nor one retired");
+        assert_eq!((store.always_in(None).unwrap(), store.always_in(Some(&atlas)).unwrap()), (vec![(ask.clone(), 3)], vec![(more[1].clone(), 8)]));
+        store.mark_always(&more[1], None).unwrap();
+        assert_eq!(store.always_in(Some(&atlas)).unwrap(), [], "not carried out, after all");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

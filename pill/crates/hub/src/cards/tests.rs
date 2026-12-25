@@ -817,7 +817,7 @@ async fn an_action_past_the_rate_is_refused_before_it_is_checked() {
 #[test]
 fn an_answer_says_how_to_place_a_card_only_with_cards_on() {
     let made = card(1, stat("Weight"));
-    let answer = |on: bool| -> serde_json::Value { serde_json::from_str(&made_answer(&made, None, NOW, None, None, on)).unwrap() };
+    let answer = |on: bool| -> serde_json::Value { serde_json::from_str(&made_answer(&made, None, NOW, None, &[], on)).unwrap() };
     let off = answer(false);
     assert!(off.get("show").is_none() && !off.to_string().contains("[[pill:card:"), "{off}");
     let mut on = answer(true);

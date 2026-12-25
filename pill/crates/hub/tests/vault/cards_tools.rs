@@ -663,11 +663,102 @@ async fn undoing_one_always_leaves_another_that_stands() {
     wait("its own link, down", SOON, || (!is_public(&s, &first)).then_some(()));
     heard().await;
     assert!(blanket_on(&s, &atlas).await, "the second stands");
+    // #72218: *Always* again on the first, used already. The second turned
+    // on what was on, so it is still the first that the scope's history
+    // names: pressed again, it stands no more than any other would.
+    answer(&s, &given[0].1, "always").await;
+    heard().await;
     take_back(&s, &given[1].1).await;
     blanket_turns(&s, &atlas, false).await;
     used(2).await.unwrap();
     assert!(blanket_on(&s, &atlas).await, "the third, given before and used now");
     take_back(&s, &given[2].1).await;
+    blanket_turns(&s, &atlas, false).await;
+}
+
+/// #65677 Minor 1: an *Always* pressed again on an ask used before turns
+/// nothing on, so it is none that blanket approval stands on: undoing a later
+/// one turns it off. So for one undone, and for an *Allow once* changed to
+/// *Always* after it was used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_pressed_on_a_used_ask_never_holds_blanket_approval_on() {
+    let s = start("cards-always-again").await;
+    for first in ["always", "allow_once"] {
+        let atlas = project(&s, first).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let early = asked(&s, &worker, "card_create", stat("Early")).await;
+        answer(&s, &early, first).await;
+        let made = call(&s, &worker, "card_create", merge(stat("Early"), json!({ "approval": early }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(blanket_on(&s, &atlas).await, first == "always", "{first}");
+        take_back(&s, &early).await;
+        blanket_turns(&s, &atlas, false).await;
+        wait("its link, down", SOON, || (!is_public(&s, &card)).then_some(()));
+        answer(&s, &early, "always").await;
+        heard().await;
+        assert!(!blanket_on(&s, &atlas).await, "{first}: used already, it turns nothing on");
+        let later = asked(&s, &worker, "card_create", stat("Later")).await;
+        answer(&s, &later, "always").await;
+        call(&s, &worker, "card_create", merge(stat("Later"), json!({ "approval": later }))).await.unwrap();
+        assert!(blanket_on(&s, &atlas).await, "{first}");
+        take_back(&s, &later).await;
+        blanket_turns(&s, &atlas, false).await;
+        asked(&s, &worker, "card_create", stat("Next")).await;
+    }
+}
+
+/// #72218: the *Always* that turned blanket approval on before its answer
+/// was marked stands as it did: the first start that knows of marks turns
+/// nothing off, and undoing it still does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_from_before_marks_were_kept_still_stands() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-always-unmarked", clock.clone()).await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let ask = asked(&s, &worker, "card_create", stat("Early")).await;
+    answer(&s, &ask, "always").await;
+    call(&s, &worker, "card_create", merge(stat("Early"), json!({ "approval": ask }))).await.unwrap();
+    let Started { _scratch, hub, owner } = s;
+    let config = (*hub.config).clone();
+    hub.stop().await;
+    let cards = pill_hub::cards::Cards::open(&config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
+    assert_eq!(cards.store().always_in(Some(&atlas)).unwrap().len(), 1, "the premise: it was marked");
+    cards.store().mark_always(&AskId::parse(&ask).unwrap(), None).unwrap();
+    drop(cards);
+    let hub = Hub::start(config, clock).await.unwrap();
+    let s = Started { _scratch, hub, owner };
+    heard().await;
+    assert!(blanket_on(&s, &atlas).await, "as he left it");
+    take_back(&s, &ask).await;
+    blanket_turns(&s, &atlas, false).await;
+}
+
+/// #65677 Minor 1: one given beside a *Keep in-app only* while blanket
+/// approval was on already was carried out all the same, though it changed
+/// nothing: it holds it on once the one that turned it on is undone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_beside_a_keep_in_app_holds_blanket_approval_that_was_on() {
+    let s = start("cards-always-beside-on").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let inside = call(&s, &worker, "card_create", json!({ "title": "Payroll", "template": "stat", "data": { "value": 1 } })).await.unwrap();
+    let out = json!({ "card": inside["card"]["id"], "visibility": "public_link" });
+    let turns_on = asked(&s, &worker, "card_create", stat("Plan")).await;
+    let beside = asked(&s, &worker, "card_update", out.clone()).await;
+    let keep = asked(&s, &worker, "card_update", merge(out, json!({ "expires_in_days": 30 }))).await;
+    answer(&s, &turns_on, "always").await;
+    answer(&s, &beside, "always").await;
+    call(&s, &worker, "card_create", merge(stat("Plan"), json!({ "approval": turns_on }))).await.unwrap();
+    assert!(blanket_on(&s, &atlas).await);
+    answer(&s, &keep, "in_app_only").await;
+    let carried = AskId::parse(&beside).unwrap();
+    let cards = pill_hub::cards::Cards::open(&s.hub.config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
+    wait("it, carried out", SOON, || cards.store().always_in(Some(&atlas)).unwrap().iter().any(|(ask, _)| *ask == carried).then_some(()));
+    take_back(&s, &turns_on).await;
+    heard().await;
+    assert!(blanket_on(&s, &atlas).await, "the other stands");
+    take_back(&s, &beside).await;
     blanket_turns(&s, &atlas, false).await;
 }
 
@@ -704,6 +795,174 @@ async fn an_older_yes_leaves_no_newer_ask_for_the_same_share() {
         assert_eq!(ask_row(&s, &newer).await.state, AskState::Withdrawn, "{tool}");
         assert!(spent(&s, &newer).await, "{tool}: it opens nothing");
         assert_eq!(ask_row(&s, &other).await.state, AskState::Open, "{tool}: other terms");
+    }
+}
+
+/// #65677 Minor 2: two new cards of the same title and kind, on the same
+/// terms, are two shares. The one that goes out, on its own yes or on blanket
+/// approval, withdraws what else was asked about it and leaves the other's
+/// ask, which still opens the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_card_never_withdraws_the_ask_of_another_with_its_title() {
+    use pill_proto::ask::AskState;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-same-title", clock.clone()).await;
+    let numbers = |value: u32| json!({ "title": "Status", "template": "stat", "data": { "value": value }, "visibility": "public_link" });
+    let page = |words: &str| json!({ "title": "Status", "html": format!("<p>{words}</p>"), "visibility": "public_link" });
+    for (kind, one, two) in [("stat", numbers(1), numbers(2)), ("page", page("Atlas"), page("Borealis"))] {
+        for on_blanket in [false, true] {
+            let atlas = project(&s, &format!("{kind} {on_blanket}")).await;
+            let worker = thread(&s, Some(&atlas), "Worker").await;
+            let mut asks = Vec::new();
+            for share in [&one, &two, &one] {
+                asks.push(asked(&s, &worker, "card_create", share.clone()).await);
+                clock.advance(ASKED_ANEW);
+            }
+            let [first, other, again] = &asks[..] else { panic!("{asks:?}") };
+            assert!(first != other && other != again && first != again, "three asks");
+            let share = if on_blanket {
+                blanket(&s, &atlas).await;
+                one.clone()
+            } else {
+                answer(&s, first, "allow_once").await;
+                merge(one.clone(), json!({ "approval": first }))
+            };
+            let made = call(&s, &worker, "card_create", share).await.unwrap();
+            assert_eq!(made["card"]["visibility"], "public_link", "{made}");
+            assert!(made["note"].as_str().unwrap().contains("was withdrawn"), "{made}");
+            assert_eq!(ask_row(&s, again).await.state, AskState::Withdrawn, "{kind}: its own");
+            assert_eq!(ask_row(&s, other).await.state, AskState::Open, "{kind}, blanket {on_blanket}: another card's");
+            assert!(!spent(&s, other).await);
+            answer(&s, other, "allow_once").await;
+            let second = call(&s, &worker, "card_create", merge(two.clone(), json!({ "approval": other }))).await.unwrap();
+            assert!(second["card"]["visibility"] == "public_link" && second["card"]["id"] != made["card"]["id"], "{second}");
+            assert!(!second.to_string().contains("withdrawn"), "nothing else waited: {second}");
+        }
+    }
+}
+
+/// The ask a call names is for its card, whatever the card shows by now: made
+/// from newer data on blanket approval, or on another ask's yes, it leaves
+/// none of its own to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_named_with_newer_data_is_withdrawn_with_its_like() {
+    use pill_proto::ask::AskState;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-named-newer", clock.clone()).await;
+    let weight = |value: u32| json!({ "title": "Weight", "template": "stat", "data": { "value": value }, "visibility": "public_link" });
+    for how in ["blanket", "yes"] {
+        let atlas = project(&s, how).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let mut asks = Vec::new();
+        for value in [81, 81, 60] {
+            asks.push(asked(&s, &worker, "card_create", weight(value)).await);
+            clock.advance(ASKED_ANEW);
+        }
+        if how == "blanket" {
+            blanket(&s, &atlas).await;
+        } else {
+            answer(&s, &asks[0], "allow_once").await;
+        }
+        let made = call(&s, &worker, "card_create", merge(weight(80), json!({ "approval": asks[0] }))).await.unwrap();
+        assert!(made["card"]["visibility"] == "public_link" && made["note"].as_str().unwrap().contains("was withdrawn"), "{made}");
+        assert_eq!(ask_row(&s, &asks[0]).await.state, if how == "blanket" { AskState::Withdrawn } else { AskState::Answered });
+        assert_eq!(ask_row(&s, &asks[1]).await.state, AskState::Withdrawn, "{how}: asked of the same card as the one named");
+        assert_eq!(ask_row(&s, &asks[2]).await.state, AskState::Open, "{how}: another card's");
+        assert!(spent(&s, &asks[0]).await && spent(&s, &asks[1]).await && !spent(&s, &asks[2]).await, "{how}");
+    }
+}
+
+/// #65677 Minor 2: an ask withdrawn is told beside what else is said of the
+/// card: the member's own password on it, or that he kept it in Pill.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_withdrawn_is_told_beside_any_other_note() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-withdrawn-told", clock.clone()).await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let inside = call(&s, &worker, "card_create", json!({ "title": "Payroll", "template": "stat", "data": { "value": 1 } })).await.unwrap();
+    let out = json!({ "card": inside["card"]["id"], "visibility": "public_link" });
+    let guarded = "set this link's password";
+    for (tool, share, says) in [("card_create", stat("Guarded"), guarded), ("card_update", out, guarded), ("card_create", stat("Inside"), "chose to keep it in Pill")] {
+        let older = asked(&s, &worker, tool, share.clone()).await;
+        clock.advance(ASKED_ANEW);
+        let newer = asked(&s, &worker, tool, share.clone()).await;
+        assert_ne!(older, newer);
+        if says == guarded {
+            approve(&s, &older, "allow_once", "open sesame").await.unwrap();
+        } else {
+            answer(&s, &older, "in_app_only").await;
+        }
+        let made = call(&s, &worker, tool, merge(share, json!({ "approval": older }))).await.unwrap();
+        let note = made["note"].as_str().unwrap();
+        assert!(note.contains(says) && note.contains("was withdrawn"), "{tool}: {made}");
+        assert_eq!(ask_row(&s, &newer).await.state, pill_proto::ask::AskState::Withdrawn);
+    }
+}
+
+/// #72218 Minor 1: an ask on a new card's very terms left open, as it asked
+/// about other content, is named to the agent, who alone knows whether it was
+/// for this card: on blanket approval, on his word, and on a yes, beside
+/// whatever else is told. One answered waits no more, and is not named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_left_open_for_other_content_is_named() {
+    use pill_proto::ask::AskState;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-left-open", clock.clone()).await;
+    let page = |words: &str| json!({ "title": "Status", "html": format!("<p>{words}</p>"), "visibility": "public_link" });
+    let note = |made: &Value| made["note"].as_str().unwrap_or_default().to_owned();
+    // The asks of each page, in order; another is never a retry of the last.
+    let asks_of = |thread: ThreadId, pages: Vec<Value>| {
+        let (s, clock) = (&s, clock.clone());
+        async move {
+            let mut asks = Vec::new();
+            for page in pages {
+                asks.push(asked(s, &thread, "card_create", page).await);
+                clock.advance(ASKED_ANEW);
+            }
+            asks
+        }
+    };
+
+    // On blanket approval, the page written anew: each still open is named.
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let asks = asks_of(worker.clone(), vec![page("one"), page("two"), page("three")]).await;
+    answer(&s, &asks[2], "allow_once").await;
+    blanket(&s, &atlas).await;
+    let made = call(&s, &worker, "card_create", page("four")).await.unwrap();
+    let said = note(&made);
+    assert!(said.contains(&format!("{}, {}", asks[0], asks[1])) && said.contains("`ask_withdraw`") && !said.contains(&asks[2]), "{made}");
+    assert!(!said.contains("was withdrawn"), "{made}");
+    for ask in &asks[..2] {
+        assert_eq!(ask_row(&s, ask).await.state, AskState::Open);
+    }
+    // The agent withdraws one: the other alone is named after it.
+    apply(&s.hub, Actor::Thread { thread: worker.clone() }, "ask.withdraw", json!({ "ask": asks[0] })).await;
+    let made = call(&s, &worker, "card_create", page("five")).await.unwrap();
+    assert!(note(&made).contains(&asks[1]) && !note(&made).contains(&asks[0]), "{made}");
+
+    // On his word in his own turn.
+    let home = thread(&s, None, "Home worker").await;
+    let asks = asks_of(home.clone(), vec![page("one")]).await;
+    members_turn(&s, &home).await;
+    let made = call(&s, &home, "card_create", merge(page("two"), json!({ "explicit_user_request": true }))).await.unwrap();
+    assert!(made["card"]["visibility"] == "public_link" && note(&made).contains(&asks[0]), "{made}");
+
+    // On a yes: beside the ask withdrawn, and his password or his no link.
+    for (name, says) in [("Guarded", "set this link's password"), ("Inside", "chose to keep it in Pill")] {
+        let scope = project(&s, name).await;
+        let worker = thread(&s, Some(&scope), "Worker").await;
+        let asks = asks_of(worker.clone(), vec![page("one"), page("one"), page("two")]).await;
+        if name == "Guarded" {
+            approve(&s, &asks[0], "allow_once", "open sesame").await.unwrap();
+        } else {
+            answer(&s, &asks[0], "in_app_only").await;
+        }
+        let made = call(&s, &worker, "card_create", merge(page("one"), json!({ "approval": asks[0] }))).await.unwrap();
+        let said = note(&made);
+        assert!(said.contains(says) && said.contains("was withdrawn") && said.contains(&asks[2]) && !said.contains(&asks[1]), "{name}: {made}");
+        assert_eq!((ask_row(&s, &asks[1]).await.state, ask_row(&s, &asks[2]).await.state), (AskState::Withdrawn, AskState::Open), "{name}");
     }
 }
 
@@ -968,7 +1227,7 @@ async fn an_answer_not_carried_out_takes_the_link_down_at_the_next_start() {
     let asked = pill_hub::cards::store::AskedTerms { title: "Payroll".into(), kind: "stat".into(), expires_in_days: None, password: None, replaces_yours: false, preview_hidden: false, already_public: false };
     let cards = pill_hub::cards::Cards::open(&config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
     for (ask, about) in asks.iter().zip([&card, &shared, &shared, &allowed, &used]) {
-        cards.store().record_approval(ask, &worker, "digest", &asked, Some(&CardId::parse(about).unwrap()), T0).unwrap();
+        cards.store().record_approval(ask, &worker, "digest", &asked, Some(&CardId::parse(about).unwrap()), None, T0).unwrap();
     }
     // Its link was out on this very ask, before the answer was changed.
     cards.store().spend_approval(&asks[4], &CardId::parse(&used).unwrap()).unwrap();
@@ -1043,7 +1302,7 @@ async fn a_yes_taken_back_as_the_hub_stopped_is_carried_out_at_the_next_start() 
     for (n, (card, ask)) in links.iter().enumerate() {
         let id = CardId::parse(card).unwrap();
         // One that made its card named none as it was asked.
-        cards.store().record_approval(ask, &worker, "digest", &asked, (n >= 2).then_some(&id), T0).unwrap();
+        cards.store().record_approval(ask, &worker, "digest", &asked, (n >= 2).then_some(&id), None, T0).unwrap();
         if n < 4 {
             let out = cards.store().get(&id).unwrap().unwrap();
             let read = out.version;
