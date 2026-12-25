@@ -53,7 +53,7 @@ use pill_plugin::protocol::{ConversationRef, Health, HealthState, Membership, Pa
 use pill_plugin::rpc::Process;
 use pill_proto::command::{ChannelReceived, Command, HealthChecked, PluginInstall};
 use pill_proto::{
-    Address, AssistantAttached, AssistantRequest, AttachmentClass, AttachmentMeta, Channel, ChannelAddress, ChannelRule, Contact, Conversation, InboundPart, LineCounted, Needs, Output, Plugin, PluginOffers,
+    Address, AssistantAttached, AssistantRequest, AttachmentClass, AttachmentMeta, Channel, ChannelAddress, ChannelRule, Contact, Conversation, EventKind, InboundPart, LineCounted, Needs, Output, Plugin, PluginOffers,
     PluginPermissions, PluginSource, RequestId, RequestRevealed, RunsAt, Tier, Transport,
 };
 use serde_json::{json, Value};
@@ -74,9 +74,40 @@ const BACKFILL_EVERY: Duration = Duration::from_secs(10 * 60);
 /// How long a webhook for a channel that is not running waits for a shared
 /// reader to look the channel up, before it is told to post again.
 const HOOK_READ_WAIT: Duration = Duration::from_millis(200);
+/// What the record says that [`Inner::follow_assistant`] acts on.
+const ASSISTANT_KINDS: [EventKind; 3] = [EventKind::AssistantRevealAsked, EventKind::AssistantRequestReleased, EventKind::AssistantSendersWaiting];
+/// The most of those events it reads at once.
+const ASSISTANT_PAGE: usize = 500;
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How far [`Inner::follow_assistant`] has read the record.
+struct AssistantAt {
+    /// Every event of [`ASSISTANT_KINDS`] before this revision, and of this
+    /// one those up to `after_seq` (all of them, where it is none).
+    since: pill_proto::Revision,
+    after_seq: Option<u64>,
+}
+
+impl AssistantAt {
+    /// The next events to act on, at most `limit`, and whether more wait. It
+    /// moves on past what it gives, and once nothing waits to `now`, the
+    /// revision the record was said to be at. A read that fails moves
+    /// nothing.
+    async fn next(&mut self, record: &Record, now: pill_proto::Revision, limit: usize) -> Result<(Vec<pill_proto::Event>, bool), crate::record::RecordError> {
+        let (since, after_seq) = (self.since, self.after_seq);
+        let (events, more) = record.read(move |store| store.events_since_kinds_page(since, after_seq, &ASSISTANT_KINDS, limit)).await?;
+        if let Some(last) = events.last() {
+            (self.since, self.after_seq) = (last.rev, Some(last.seq));
+        }
+        if !more {
+            // The whole of `since` was read with it.
+            (self.since, self.after_seq) = (self.since.max(now), None);
+        }
+        Ok((events, more))
+    }
 }
 
 /// The host's narrow way into the record.
@@ -456,9 +487,8 @@ impl Inner {
     /// and fetches each once. Files revealed while the hub was away are found
     /// on the request rows at start.
     async fn follow_assistant(self: Arc<Self>) {
-        use pill_record::RecordStore as _;
         let mut follow = self.record.follow();
-        let mut since = self.began;
+        let mut at = AssistantAt { since: self.began, after_seq: None };
         // What came since the book was made is read at once.
         follow.mark_changed();
         self.reveal_waiting().await;
@@ -469,31 +499,36 @@ impl Inner {
                 return;
             }
             let now = *follow.borrow_and_update();
-            let from = since;
-            let Ok(events) = self.record.read(move |store| store.events_since(from)).await else { continue };
-            since = now.max(events.iter().map(|event| event.rev).max().unwrap_or(now));
-            for event in events {
-                match event.kind.as_str() {
-                    "assistant.reveal_asked" => {
-                        let detail = &event.detail;
-                        let (Some(request), Some(message)) = (detail["request"].as_str(), detail["message"].as_str()) else { continue };
-                        let part = detail["part"].as_u64().unwrap_or(0) as usize;
-                        let inner = self.clone();
-                        let (request, message) = (request.to_owned(), message.to_owned());
-                        tokio::spawn(async move { inner.reveal(&request, &message, part).await });
-                    }
-                    "assistant.request_released" => {
-                        let inner = self.clone();
-                        let detail = event.detail.clone();
-                        tokio::spawn(async move { inner.released(&detail).await });
-                    }
-                    "assistant.senders_waiting" => {
-                        let inner = self.clone();
-                        tokio::spawn(async move { inner.tell_owner(event.rev, &event.detail).await });
-                    }
-                    _ => {}
+            let mut more = true;
+            while more {
+                // Not read: from the same place at the next change.
+                let Ok((events, left)) = at.next(&self.record, now, ASSISTANT_PAGE).await else { break };
+                more = left;
+                for event in events {
+                    self.assistant_event(event);
                 }
             }
+        }
+    }
+
+    /// Does what one of [`ASSISTANT_KINDS`] asks, in a task of its own.
+    fn assistant_event(self: &Arc<Self>, event: pill_proto::Event) {
+        let inner = self.clone();
+        match event.kind {
+            EventKind::AssistantRevealAsked => {
+                let detail = &event.detail;
+                let (Some(request), Some(message)) = (detail["request"].as_str(), detail["message"].as_str()) else { return };
+                let part = detail["part"].as_u64().unwrap_or(0) as usize;
+                let (request, message) = (request.to_owned(), message.to_owned());
+                tokio::spawn(async move { inner.reveal(&request, &message, part).await });
+            }
+            EventKind::AssistantRequestReleased => {
+                tokio::spawn(async move { inner.released(&event.detail).await });
+            }
+            EventKind::AssistantSendersWaiting => {
+                tokio::spawn(async move { inner.tell_owner(event.rev, &event.detail).await });
+            }
+            _ => {}
         }
     }
 
@@ -1090,12 +1125,12 @@ impl Sink for ToRecord {
 pub async fn said_how_it_went(record: &Record, send: &str, channel: &str, thread: Option<pill_proto::ThreadId>, to: Option<&ChannelAddress>, ids: Vec<String>, sent: Result<usize, (usize, Vec<String>, String, bool)>) {
     let (key, command, went) = match sent {
         Ok(count) => (
-            format!("channel-delivered:{send}"),
+            pill_record::channel_delivered_command(send),
             Command::HubChannelDelivered(pill_proto::command::ChannelDelivered { channel: channel.to_owned(), thread, send: send.to_owned(), sent: count as u32, to: to.cloned(), ids, previews: Vec::new() }),
             count,
         ),
         Err((count, unsent, why, uncertain)) => (
-            format!("channel-send-failed:{send}"),
+            pill_record::channel_send_failed_command(send),
             Command::HubChannelSendFailed(pill_proto::command::ChannelSendFailed {
                 channel: channel.to_owned(),
                 thread,
@@ -2550,6 +2585,52 @@ mod tests {
                 pill_proto::Cause::Tick => None,
             })
             .collect()
+    }
+
+    /// The follower of the assistant's events reads them alone, a page at a
+    /// time: many under one revision are each given once, in order, across
+    /// pages, with none of the noise between them, and then only what is new.
+    #[tokio::test]
+    async fn the_assistants_events_are_drained_a_page_at_a_time() {
+        let (record, _owner, _transcripts) = a_line("assistant-drain").await;
+        let began = record.revision();
+        let add = |rev: u64, kinds: &[&str]| {
+            let path = std::env::temp_dir().join(format!("pill-hub-channels-assistant-drain-{}", std::process::id())).join("record.db");
+            let raw = rusqlite::Connection::open(path).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            for (n, kind) in kinds.iter().enumerate() {
+                raw.execute(
+                    "INSERT INTO events (seq, rev, at, actor, cause, kind, row_kind, row_id, detail) VALUES ((SELECT MAX(seq) + 1 FROM events), ?1, 1, '{\"kind\":\"hub\"}', NULL, ?2, 'assistant_request', ?3, '{}')",
+                    rusqlite::params![rev as i64, kind, format!("{rev}.{n}")],
+                )
+                .unwrap();
+            }
+        };
+        let (reveal, release, waiting, noise) = ("assistant.reveal_asked", "assistant.request_released", "assistant.senders_waiting", "item.renewed");
+        add(began.0 + 1, &[noise, reveal, noise, release, waiting, noise, reveal, release]);
+        add(began.0 + 2, &[noise, noise, noise]);
+        add(began.0 + 3, &[waiting, noise]);
+
+        let mut at = AssistantAt { since: began, after_seq: None };
+        let now = pill_proto::Revision(began.0 + 3);
+        let (mut pages, mut given) = (Vec::new(), Vec::new());
+        loop {
+            let (events, more) = at.next(&record, now, 2).await.unwrap();
+            pages.push(events.len());
+            given.extend(events.into_iter().map(|event| event.row.id));
+            if !more {
+                break;
+            }
+        }
+        let of = |rev: u64, n: usize| format!("{}.{n}", began.0 + rev);
+        assert_eq!(given, [of(1, 1), of(1, 3), of(1, 4), of(1, 6), of(1, 7), of(3, 0)]);
+        assert_eq!(pages, [2, 2, 2]);
+        assert_eq!((at.since, at.after_seq), (now, None));
+        // Nothing new: nothing given again. Then what is new alone.
+        assert!(at.next(&record, now, 2).await.unwrap().0.is_empty());
+        add(began.0 + 4, &[noise, release]);
+        let (events, more) = at.next(&record, pill_proto::Revision(began.0 + 4), 2).await.unwrap();
+        assert_eq!((events.len(), events[0].kind, more), (1, EventKind::AssistantRequestReleased, false));
     }
 
     /// Who is told to pick a model, and when: the owner, on the line he

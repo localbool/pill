@@ -33,6 +33,20 @@
 //!
 //! and its answer, `{"ok":true,"result":{…}}` or
 //! `{"ok":false,"error":"…","rejected":{…}}`.
+//!
+//! What grows with the record is read a page at a time, never whole: a
+//! workspace's history alone is gigabytes, and one answer holding it all
+//! has taken the hub down. `events`, `rows`, `changes` and `follow` take a
+//! `limit` ([`SOCKET_DEFAULT_LIMIT`] left out, [`SOCKET_MAX_LIMIT`] at the
+//! most) and say `has_more`, with where the next page starts:
+//!
+//! - `events`: beside `result`, `next_rev` and `next_seq`, sent back as
+//!   `rev` and `after_seq`.
+//! - `rows`: beside `result`, `next_after`, sent back as `after`.
+//! - `changes`: in `result`, `rev`, sent back as `rev`; `head_rev` is where
+//!   the record is.
+//! - `follow`: nothing to send back. Each page is a line of its own, one
+//!   after another, until the caller has everything.
 
 use std::net::SocketAddr;
 #[cfg(unix)]
@@ -69,6 +83,11 @@ use crate::transcripts::Transcripts;
 const FOLLOW_EVERY: Duration = Duration::from_millis(100);
 /// The most pieces one request for a thread's list returns.
 const MOST_PIECES: usize = 10_000;
+/// How many events, rows or changes one answer holds when `limit` is left
+/// out.
+pub(crate) const SOCKET_DEFAULT_LIMIT: usize = 1_000;
+/// The most events, rows or changes one answer may be asked for.
+pub(crate) const SOCKET_MAX_LIMIT: usize = 5_000;
 
 /// Who a caller says it is, and what it shows for it.
 #[derive(Deserialize)]
@@ -257,8 +276,17 @@ impl Socket {
                 continue;
             }
             if verb == "follow" {
+                let (rev, limit) = match revision_of(&request).and_then(|rev| Ok((rev, limit_of(&request)?))) {
+                    Ok(asked) => asked,
+                    Err(why) => {
+                        if send(&mut write, &no(why)).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                };
                 // The connection is the feed's from here on.
-                self.follow(&request, &mut lines, &mut write).await;
+                self.follow(&request, rev, limit, &mut lines, &mut write).await;
                 return;
             }
             let answer = self.answer(actor, &request).await;
@@ -372,23 +400,72 @@ impl Socket {
                 let Some(kind) = request["kind"].as_str().and_then(RowKind::parse) else {
                     return no("`kind` is not a kind of row");
                 };
-                match self.record.read(move |store| store.rows(kind)).await {
-                    Ok(rows) => ok(rows.into_iter().map(|row| self.current(row)).collect::<Vec<_>>()),
+                let limit = match limit_of(request) {
+                    Ok(limit) => limit,
+                    Err(why) => return no(why),
+                };
+                let after = match &request["after"] {
+                    Value::Null => None,
+                    Value::String(id) => Some(id.clone()),
+                    _ => return no("`after` is a row's id: the last page's `next_after`"),
+                };
+                match self.record.read(move |store| store.rows_page(kind, after.as_deref(), limit)).await {
+                    Ok((rows, more)) => {
+                        let next = rows.last().filter(|_| more).map(AnyRow::key);
+                        let mut answer = ok(rows.into_iter().map(|row| self.current(row)).collect::<Vec<_>>());
+                        answer["has_more"] = json!(more);
+                        if let Some(next) = next {
+                            answer["next_after"] = json!(next);
+                        }
+                        answer
+                    }
                     Err(err) => no(err.to_string()),
                 }
             }
             "changes" => {
-                let rev = revision_of(request);
-                let collections = collections_of(request);
-                match self.changes(rev, collections, false).await {
-                    Ok((rev, changes, _)) => ok(json!({ "rev": rev, "changes": changes })),
+                let limit = match limit_of(request) {
+                    Ok(limit) => limit,
+                    Err(why) => return no(why),
+                };
+                let rev = match revision_of(request) {
+                    Ok(rev) => rev,
+                    Err(why) => return no(why),
+                };
+                match self.page(FeedAt::from(rev), collections_of(request), false, limit).await {
+                    Ok(page) => ok(json!({ "rev": page.changes_to, "changes": page.changes, "has_more": page.more_changes, "head_rev": page.head })),
                     Err(err) => no(err),
                 }
             }
             "events" => {
-                let rev = revision_of(request);
-                match self.record.read(move |store| store.events_since(rev)).await {
-                    Ok(events) => ok(events),
+                let limit = match limit_of(request) {
+                    Ok(limit) => limit,
+                    Err(why) => return no(why),
+                };
+                let after_seq = match &request["after_seq"] {
+                    Value::Null => None,
+                    given => match given.as_u64() {
+                        Some(seq) => Some(seq),
+                        None => return no("`after_seq` is an event's `seq`, a whole number: the last page's `next_seq`, with its `next_rev` as `rev`"),
+                    },
+                };
+                if after_seq.is_some() && request["rev"].is_null() {
+                    return no("`after_seq` needs the `rev` of the same event: the last page's `next_rev`");
+                }
+                let rev = match revision_of(request) {
+                    Ok(rev) => rev,
+                    Err(why) => return no(why),
+                };
+                match self.record.read(move |store| store.events_since_page(rev, after_seq, limit)).await {
+                    Ok((events, more)) => {
+                        let next = events.last().filter(|_| more).map(|last| (last.rev, last.seq));
+                        let mut answer = ok(events);
+                        answer["has_more"] = json!(more);
+                        if let Some((rev, seq)) = next {
+                            answer["next_rev"] = json!(rev);
+                            answer["next_seq"] = json!(seq);
+                        }
+                        answer
+                    }
                     Err(err) => no(err.to_string()),
                 }
             }
@@ -917,63 +994,72 @@ impl Socket {
 
     // ------------------------------------------------------------------- feed
 
-    async fn changes(
-        &self,
-        rev: Revision,
-        collections: Vec<SyncCollection>,
-        events: bool,
-    ) -> Result<(Revision, Vec<Change>, Vec<pill_proto::Event>), String> {
-        let read = self
+    /// The next page of the feed from `at`: at most `limit` changes and,
+    /// with `events`, at most `limit` events, read together.
+    async fn page(&self, at: FeedAt, collections: Vec<SyncCollection>, events: bool, limit: usize) -> Result<Page, String> {
+        let mut page = self
             .record
             .read(move |store| {
-                let mut changes = Vec::new();
-                for collection in collections {
-                    changes.extend(store.changes_since(collection, rev)?);
-                }
-                let events = if events { store.events_since(rev)? } else { Vec::new() };
-                Ok((store.revision(), changes, events))
+                let head = store.revision();
+                let (changes_to, changes, more_changes) = store.changes_since_page(&collections, at.changes, limit)?;
+                let (events, more_events) = if events { store.events_since_page(at.events, at.after_seq, limit)? } else { (Vec::new(), false) };
+                Ok(Page { head, changes_to, changes, more_changes, events, more_events })
             })
             .await
             .map_err(|err| err.to_string())?;
-        let (now, changes, events) = read;
-        let changes = changes
+        page.changes = page
+            .changes
             .into_iter()
             .map(|change| match change {
                 Change::Put { row } => Change::Put { row: self.current(row) },
                 gone => gone,
             })
             .collect();
-        Ok((now, changes, events))
+        Ok(page)
     }
 
     /// Sends what changed after `rev`, and then each further change as it
-    /// happens, until the caller hangs up.
-    async fn follow<R, W>(&self, request: &Value, lines: &mut tokio::io::Lines<BufReader<R>>, write: &mut W)
+    /// happens, until the caller hangs up. A caller far behind is caught up
+    /// a page at a time, each its own line and sent before the next is read:
+    /// one that reads slowly, or has gone, holds no more than a page.
+    ///
+    /// Changes and events run out at their own pace, so each keeps its own
+    /// place. A line's `rev` is the revision everything up to has been sent:
+    /// a caller that follows again from it misses nothing.
+    async fn follow<R, W>(&self, request: &Value, rev: Revision, limit: usize, lines: &mut tokio::io::Lines<BufReader<R>>, write: &mut W)
     where
         R: AsyncRead + Unpin + Send,
         W: AsyncWrite + Unpin + Send,
     {
-        let mut rev = revision_of(request);
+        let mut head = rev;
+        let mut at = FeedAt::from(rev);
         let collections = collections_of(request);
         let events = request["events"].as_bool().unwrap_or(false);
         let mut watch = self.record.follow();
         let mut first = true;
+        // Whether the last page left something behind it.
+        let mut more = false;
         loop {
-            if first || self.record.revision() != rev {
-                let Ok((now, changes, appended)) = self.changes(rev, collections.clone(), events).await else {
+            if first || more || self.record.revision() != head {
+                let Ok(page) = self.page(at, collections.clone(), events, limit).await else {
                     return;
                 };
-                if first || now != rev {
-                    let mut line = json!({ "ok": true, "rev": now, "changes": changes });
+                let was_more = std::mem::replace(&mut more, page.more_changes || page.more_events);
+                at = page.next();
+                if first || was_more || page.head != head {
+                    let mut line = json!({ "ok": true, "rev": page.whole_to(), "changes": page.changes, "has_more": more });
                     if events {
-                        line["events"] = json!(appended);
+                        line["events"] = json!(page.events);
                     }
                     if send(write, &line).await.is_err() {
                         return;
                     }
                 }
-                rev = now;
+                head = page.head;
                 first = false;
+                if more {
+                    continue;
+                }
             }
             tokio::select! {
                 changed = watch.changed() => {
@@ -989,6 +1075,56 @@ impl Socket {
                     }
                 }
             }
+        }
+    }
+}
+
+/// How far a follower has been sent the feed.
+#[derive(Clone, Copy)]
+struct FeedAt {
+    /// Every change up to here.
+    changes: Revision,
+    /// Every event before this revision, and of this one those up to
+    /// `after_seq` (all of them, where it is none).
+    events: Revision,
+    after_seq: Option<u64>,
+}
+
+impl From<Revision> for FeedAt {
+    fn from(rev: Revision) -> FeedAt {
+        FeedAt { changes: rev, events: rev, after_seq: None }
+    }
+}
+
+/// One page of the feed.
+struct Page {
+    /// The record's revision as it was read.
+    head: Revision,
+    /// The revision `changes` are whole up to.
+    changes_to: Revision,
+    changes: Vec<Change>,
+    more_changes: bool,
+    events: Vec<pill_proto::Event>,
+    more_events: bool,
+}
+
+impl Page {
+    /// Where the page after this one starts. With no events left, that is the
+    /// record's revision, even for a caller that asked from past it (its
+    /// record was put back to an earlier one).
+    fn next(&self) -> FeedAt {
+        match self.events.last().filter(|_| self.more_events) {
+            Some(last) => FeedAt { changes: self.changes_to, events: last.rev, after_seq: Some(last.seq) },
+            None => FeedAt { changes: self.changes_to, events: self.head, after_seq: None },
+        }
+    }
+
+    /// The revision that all of the feed up to has been sent, once this page
+    /// has: the last event's own may have more of its events to come.
+    fn whole_to(&self) -> Revision {
+        match self.events.last().filter(|_| self.more_events) {
+            Some(last) => self.changes_to.min(Revision(last.rev.0.saturating_sub(1))),
+            None => self.changes_to,
         }
     }
 }
@@ -1012,8 +1148,27 @@ fn next_call() -> u64 {
     CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-fn revision_of(request: &Value) -> Revision {
-    Revision(request["rev"].as_u64().unwrap_or(0))
+/// The revision a request asks from: the record's start when left out. One
+/// that is no revision is refused, not read as the start: a caller that sent
+/// a page's `next_rev` back as a string would be given the first page for
+/// ever.
+fn revision_of(request: &Value) -> Result<Revision, String> {
+    match &request["rev"] {
+        Value::Null => Ok(Revision::ZERO),
+        given => given.as_u64().map(Revision).ok_or_else(|| "`rev` is a revision, a whole number from 0 (0 when left out)".to_owned()),
+    }
+}
+
+/// How many events, rows or changes a request asks for at most.
+fn limit_of(request: &Value) -> Result<usize, String> {
+    match &request["limit"] {
+        Value::Null => Ok(SOCKET_DEFAULT_LIMIT),
+        given => given
+            .as_u64()
+            .and_then(|limit| usize::try_from(limit).ok())
+            .filter(|limit| (1..=SOCKET_MAX_LIMIT).contains(limit))
+            .ok_or_else(|| format!("`limit` is a whole number in 1..={SOCKET_MAX_LIMIT} ({SOCKET_DEFAULT_LIMIT} when left out): read what is past it a page at a time")),
+    }
 }
 
 fn collections_of(request: &Value) -> Vec<SyncCollection> {
@@ -1089,6 +1244,30 @@ fn dashboard_of(request: &Value, now: pill_proto::Millis) -> Result<Option<crate
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_is_a_whole_number_the_hub_can_hold() {
+        assert_eq!(limit_of(&json!({})), Ok(SOCKET_DEFAULT_LIMIT));
+        assert_eq!(limit_of(&json!({ "limit": null })), Ok(SOCKET_DEFAULT_LIMIT));
+        for limit in [1, SOCKET_DEFAULT_LIMIT, SOCKET_MAX_LIMIT] {
+            assert_eq!(limit_of(&json!({ "limit": limit })), Ok(limit));
+        }
+        for limit in [json!(0), json!(-1), json!(SOCKET_MAX_LIMIT + 1), json!(u64::MAX), json!(1.5), json!("10"), json!(true), json!([1])] {
+            let why = limit_of(&json!({ "limit": limit })).expect_err("refused");
+            assert!(why.contains("1..=5000"), "{limit}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_revision_is_a_whole_number_or_left_out() {
+        assert_eq!(revision_of(&json!({})), Ok(Revision::ZERO));
+        assert_eq!(revision_of(&json!({ "rev": null })), Ok(Revision::ZERO));
+        assert_eq!(revision_of(&json!({ "rev": 0 })), Ok(Revision::ZERO));
+        assert_eq!(revision_of(&json!({ "rev": 7 })), Ok(Revision(7)));
+        for rev in [json!("7"), json!(-1), json!(1.5), json!(true), json!([7]), json!({})] {
+            assert!(revision_of(&json!({ "rev": rev })).is_err(), "{rev}");
+        }
+    }
 
     fn missing() -> Rejected {
         Rejected::not_found(RowRef::new(RowKind::Connection, "con_01M9A5T4XQ0S44Q5BAK8ENDVZC"))

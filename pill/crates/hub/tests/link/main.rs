@@ -19,3 +19,4 @@ mod pill_json_cors;
 mod relay;
 mod resource_wait;
 mod shadow_hub;
+mod socket_paging;

@@ -68,7 +68,7 @@ export class RealHub {
 
   /** The hub's own program, as a person at a terminal runs it. */
   cli(args: string[]): any {
-    return JSON.parse(execFileSync(HUB, [...args, "--data", this.data], { env: clean() }).toString());
+    return JSON.parse(execFileSync(HUB, [...args, "--data", this.data], { env: clean(), maxBuffer: 1 << 28 }).toString());
   }
 
   /** A command of the record, as the owner at the terminal. Throws if refused. */
@@ -78,10 +78,16 @@ export class RealHub {
     return answer;
   }
 
+  /** Every row of a kind, page by page. */
   rows(kind: string): Row[] {
-    const answer = this.cli(["get", "rows", JSON.stringify({ kind })]);
-    assert.equal(answer.ok, true, JSON.stringify(answer));
-    return (answer.result as Array<{ kind: string; row: Row }>).map((r) => r.row);
+    const all: Row[] = [];
+    for (let after: string | null = null; ; ) {
+      const answer: any = this.cli(["get", "rows", JSON.stringify({ kind, limit: 5000, ...(after !== null ? { after } : {}) })]);
+      assert.equal(answer.ok, true, JSON.stringify(answer));
+      for (const r of answer.result as Array<{ kind: string; row: Row }>) all.push(r.row);
+      if (!answer.has_more) return all;
+      after = answer.next_after as string;
+    }
   }
 
   /** A device paired by the hub's program: its id and the token it shows. */

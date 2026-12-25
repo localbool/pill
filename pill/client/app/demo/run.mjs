@@ -188,7 +188,7 @@ function clean(extra = {}) {
 }
 function cli(args) {
   try {
-    return JSON.parse(execFileSync(HUB, [...args, "--data", DATA], { env: clean(), stdio: ["ignore", "pipe", "pipe"] }).toString());
+    return JSON.parse(execFileSync(HUB, [...args, "--data", DATA], { env: clean(), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 }).toString());
   } catch (e) {
     // Ctrl-C reaches the command and the hub too: stopped here, not seeded on against a hub that is gone.
     if (e.signal === "SIGINT") stop();
@@ -206,9 +206,20 @@ function cmd(name, args, quiet = false, as = null) {
   return out;
 }
 const made = (out) => out?.result?.output?.row?.id ?? out?.output?.row?.id ?? out?.result?.row?.id ?? out?.row?.id ?? null;
+/** Every row of a kind, page by page: `--threads 1000` alone is more than one answer holds. */
 const rows = (kind) => {
-  const out = cli(["get", "rows", JSON.stringify({ kind })]);
-  return out.ok ? out.result.map((r) => r.row) : [];
+  const all = [];
+  for (let after = null; ; ) {
+    const out = cli(["get", "rows", JSON.stringify({ kind, limit: 5000, ...(after !== null ? { after } : {}) })]);
+    if (!out.ok) {
+      // Some of them are never given as all.
+      if (after !== null) throw new Error(`get rows ${kind}, after ${after}: ${JSON.stringify(out).slice(0, 400)}`);
+      return [];
+    }
+    for (const r of out.result) all.push(r.row);
+    if (!out.has_more) return all;
+    after = out.next_after;
+  }
 };
 
 // ------------------------------------------------------------------ the hub

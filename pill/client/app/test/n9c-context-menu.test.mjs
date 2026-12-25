@@ -9,6 +9,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hubEvents } from "./hub-events.mjs";
 import { load } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -2149,7 +2150,7 @@ test("the demo on a folder it keeps: a Home server left paused or off is never t
   const home = JSON.parse(readFileSync(join(dir, "home-node.json"), "utf8")).node;
   const homeRow = () => rows(hub, "node").find((r) => r.id === home);
   /** Each state the hub set the Home server to since `rev`, in order. */
-  const setSince = (rev) => get("events", { rev }).filter((e) => e.kind === "node.state_set" && e.row.id === home).map((e) => e.detail.state);
+  const setSince = (rev) => hubEvents(hub, rev).filter((e) => e.kind === "node.state_set" && e.row.id === home).map((e) => e.detail.state);
   assert.deepEqual([homeRow().state ?? "running", setSince(0)], ["running", ["paused", "running"]], "a new folder's");
   for (const [name, state, want] of [["node.pause", "paused", []], ["node.turn_off", "off", []], ["node.resume", "running", ["paused", "running"]]]) {
     cmd(hub, name, { node: home });

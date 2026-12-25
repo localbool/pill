@@ -928,6 +928,13 @@ pill-hub plugin test <path to pill-sandbox-NAME> [--live [--yes]]   (its secrets
 
 The hub's folder: --data <folder> or PILL_HUB_DATA.
 
+`get events`, `get rows` and `get changes` answer a page at a time: at most
+`limit` of them (1000; 5000 at most), events and changes the oldest first.
+Where `has_more` is true, ask again from where the page ended:
+  events    {\"rev\": <next_rev>, \"after_seq\": <next_seq>}
+  rows      {\"kind\": <kind>, \"after\": <next_after>}
+  changes   {\"rev\": <the page's rev>}
+
 With --as-thread, cmd and read are that thread's tool calls: only its tools
 answer, and a blocking thread.ask_peer waits for the peer's answer.
 

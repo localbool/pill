@@ -28,6 +28,39 @@ pub(crate) fn rows(conn: &Connection, kind: RowKind) -> R<Vec<AnyRow>> {
     Ok(out)
 }
 
+/// What a page of a kind's rows is read with, after a row's id (`?1`) or
+/// from the first, at most `?2` of them. The unary `+` keeps SQLite from
+/// reading them down an index on `gone` and sorting them by `id` after: the
+/// table is walked in its own order, from the id on.
+pub(crate) fn rows_page_sql(kind: RowKind, after_id: bool) -> String {
+    let after = if after_id { " AND id > ?1" } else { "" };
+    format!("SELECT body FROM {} WHERE +gone = 0{after} ORDER BY id LIMIT ?2", schema::table(kind))
+}
+
+/// At most `limit` rows of one kind in `id` order, those after `after_id`
+/// where given, and whether more follow. A `limit` of 0 asks for nothing.
+pub(crate) fn rows_page(conn: &Connection, kind: RowKind, after_id: Option<&str>, limit: usize) -> R<(Vec<AnyRow>, bool)> {
+    if limit == 0 {
+        return Ok((Vec::new(), false));
+    }
+    let mut stmt = conn.prepare_cached(&rows_page_sql(kind, after_id.is_some()))?;
+    let mut found = stmt.query(rusqlite::params![after_id, one_past(limit)])?;
+    let mut out = Vec::new();
+    while let Some(row) = found.next()? {
+        if out.len() == limit {
+            return Ok((out, true));
+        }
+        let body: String = row.get(0)?;
+        out.push(AnyRow::from_json(kind, &body)?);
+    }
+    Ok((out, false))
+}
+
+/// One more than a page holds, as a `LIMIT`: whether there is another.
+fn one_past(limit: usize) -> i64 {
+    i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1)
+}
+
 /// Whether an item is still owed: read for each item link and pull
 /// request the feed weighs.
 pub(crate) const ITEM_OWED: &str =
@@ -260,33 +293,105 @@ pub(crate) fn changes_since(
             "SELECT id, rev, gone, body FROM {} WHERE rev > ? ORDER BY rev, id",
             schema::table(*kind)
         );
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let mut found = stmt.query([rev.0 as i64])?;
-        while let Some(row) = found.next()? {
-            let id: String = row.get(0)?;
-            let at = Revision(row.get::<_, i64>(1)? as u64);
-            let gone: i64 = row.get(2)?;
-            if gone != 0 {
-                changes.push(Change::Gone {
-                    row: RowRef::new(*kind, id),
-                    rev: at,
-                });
-                continue;
-            }
-            let body: String = row.get(3)?;
-            let any = AnyRow::from_json(*kind, &body)?;
-            if belongs(conn, &any)? {
-                changes.push(Change::Put { row: any });
-            } else {
-                changes.push(Change::Gone {
-                    row: RowRef::new(*kind, id),
-                    rev: at,
-                });
-            }
-        }
+        read_changes(conn, *kind, &sql, &[rev.0 as i64], &mut changes)?;
     }
     changes.sort_by_key(|change| change.rev());
     Ok(changes)
+}
+
+/// The changes `sql` gives (`id, rev, gone, body` of one kind's table), each
+/// as its collection has it now: put, or gone from it.
+fn read_changes(conn: &Connection, kind: RowKind, sql: &str, params: &[i64], changes: &mut Vec<Change>) -> R<()> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut found = stmt.query(rusqlite::params_from_iter(params))?;
+    while let Some(row) = found.next()? {
+        let id: String = row.get(0)?;
+        let at = Revision(row.get::<_, i64>(1)? as u64);
+        let gone: i64 = row.get(2)?;
+        if gone != 0 {
+            changes.push(Change::Gone {
+                row: RowRef::new(kind, id),
+                rev: at,
+            });
+            continue;
+        }
+        let body: String = row.get(3)?;
+        let any = AnyRow::from_json(kind, &body)?;
+        if belongs(conn, &any)? {
+            changes.push(Change::Put { row: any });
+        } else {
+            changes.push(Change::Gone {
+                row: RowRef::new(kind, id),
+                rev: at,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// What a page of one kind's changes is read with: where the page ends (the
+/// revisions of the first `?2` rows after `?1`), the rows between the two
+/// (`?1` and `?2`), and whether any row is past it (`?1`).
+pub(crate) struct ChangesPageSql {
+    pub revs: String,
+    pub rows: String,
+    pub past: String,
+}
+
+pub(crate) fn changes_page_sql(kind: RowKind) -> ChangesPageSql {
+    let table = schema::table(kind);
+    ChangesPageSql {
+        revs: format!("SELECT rev FROM {table} WHERE rev > ?1 ORDER BY rev LIMIT ?2"),
+        rows: format!("SELECT id, rev, gone, body FROM {table} WHERE rev > ?1 AND rev <= ?2 ORDER BY rev, id"),
+        past: format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE rev > ?1)"),
+    }
+}
+
+/// The first changes of these collections after `rev`, oldest first, and,
+/// where more follow, the revision they are whole up to (`None`: these are
+/// all of them). See `SqliteStore::changes_since_page` for where it stops.
+///
+/// Where the page ends is found first, from the tables' indexes on `rev`
+/// alone, so no more rows are read than it gives, however many kinds of row
+/// the collections hold. A collection named twice is read once.
+pub(crate) fn changes_since_page(
+    conn: &Connection,
+    collections: &[SyncCollection],
+    rev: Revision,
+    limit: usize,
+) -> R<(Option<Revision>, Vec<Change>)> {
+    let mut kinds: Vec<RowKind> = Vec::new();
+    for kind in collections.iter().flat_map(|collection| collection.kinds()) {
+        if !kinds.contains(kind) {
+            kinds.push(*kind);
+        }
+    }
+    let after = i64::try_from(rev.0).unwrap_or(i64::MAX);
+    // The revisions of the oldest changes, one past the limit.
+    let mut revs: Vec<i64> = Vec::new();
+    for kind in &kinds {
+        let mut stmt = conn.prepare_cached(&changes_page_sql(*kind).revs)?;
+        for found in stmt.query_map([after, one_past(limit)], |row| row.get::<_, i64>(0))? {
+            revs.push(found?);
+        }
+        revs.sort_unstable();
+        revs.truncate(limit.saturating_add(1));
+    }
+    // The last revision that fits whole; else the first one, alone. None when
+    // there is no more than the limit.
+    let upto = revs.get(limit).map(|past| revs[..limit].iter().rev().find(|at| *at < past).copied().unwrap_or(*past));
+    let mut changes = Vec::new();
+    let mut more = false;
+    for kind in &kinds {
+        let sql = changes_page_sql(*kind);
+        read_changes(conn, *kind, &sql.rows, &[after, upto.unwrap_or(i64::MAX)], &mut changes)?;
+        if let (Some(upto), false) = (upto, more) {
+            // Not so only when that one revision was the last.
+            more = conn.prepare_cached(&sql.past)?.query_row([upto], |row| row.get(0))?;
+        }
+    }
+    changes.sort_by_key(|change| change.rev());
+    Ok((upto.filter(|_| more).map(|upto| Revision(upto as u64)), changes))
 }
 
 #[cfg(test)]

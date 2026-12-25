@@ -23,6 +23,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { bareControls } from "./controls.mjs";
+import { hubEvents } from "./hub-events.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -79,8 +80,7 @@ function raise(hub, thread, title, blocking, context = CONTEXT) {
 const askRow = (hub, id) => rows(hub, "ask").find((a) => a.id === id);
 /** The hub's events of `thread` that wake it with a message: one queued for its next turn, or one steered into its turn. */
 const wakes = (hub, thread) =>
-  JSON.parse(execFileSync(HUB, ["get", "events", JSON.stringify({ rev: 0 }), "--data", hub]).toString())
-    .result.filter((e) => (e.kind === "thread.message_queued" || e.kind === "thread.steered") && e.row?.id === thread);
+  hubEvents(hub).filter((e) => (e.kind === "thread.message_queued" || e.kind === "thread.steered") && e.row?.id === thread);
 const threadRow = (hub, id) => rows(hub, "thread").find((t) => t.id === id);
 
 /** In Needs you: the copy's open asks are what its list draws (a group shows its first few until "Show all"). */

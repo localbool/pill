@@ -17,10 +17,11 @@ import { execFileSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { hubEvents } from "./hub-events.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
-const events = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "events", JSON.stringify({ rev: 0 }), "--data", hub]).toString()).result.filter((e) => e.kind === kind);
+const events = (hub, kind) => hubEvents(hub).filter((e) => e.kind === kind);
 const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, JSON.stringify(args), "--data", hub]).toString());
 const step = (what) => console.log(`step: ${what}`);
 const text = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].map(e => e.textContent.trim())`;

@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { hubEvents } from "./hub-events.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -1480,7 +1481,7 @@ test("Devices: the QR at once on a tailnet, pairing by its link on a second scre
       await app.until(`!!${code} && ${code} !== ${J(link)}`, 15_000).catch(async (e) => {
         const shown = await app.run(`${PAGE}.textContent`);
         const tokens = (ws(app.hub).enrollments ?? []).filter((t) => t.kind === "device").map((t) => ({ id: t.id, uses: t.uses, revoked: !!t.revoked }));
-        const events = JSON.parse(execFileSync(HUB, ["get", "events", "{}", "--data", app.hub]).toString()).result.filter((v) => /token|pairing/.test(JSON.stringify(v.kind)));
+        const events = hubEvents(app.hub).filter((v) => /token|pairing/.test(JSON.stringify(v.kind)));
         throw new Error(`${e.message}\nshown: ${shown}\ntokens: ${J(tokens)}\nevents: ${J(events).slice(0, 6000)}`);
       });
       const next = await app.run(code);

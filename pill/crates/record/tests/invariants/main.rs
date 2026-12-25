@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod bounded_reads;
 mod events_since_plan;
 mod invariants;
 mod open;

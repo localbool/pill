@@ -777,12 +777,21 @@ impl Client {
         }
     }
 
-    /// A query that must be answered.
+    /// A query that must be answered. `rows` with no `limit` of its own is
+    /// every row of the kind, however many pages that takes.
     pub fn get(&mut self, what: &str, mut request: Value) -> Value {
         request["do"] = json!(what);
-        let answer = self.ask(request);
+        let every = what == "rows" && request["limit"].is_null();
+        let mut answer = self.ask(request.clone());
         assert_eq!(answer["ok"], true, "`{what}`: {answer}");
-        answer["result"].clone()
+        let mut result = answer["result"].take();
+        while every && answer["has_more"] == true {
+            request["after"] = answer["next_after"].clone();
+            answer = self.ask(request.clone());
+            assert_eq!(answer["ok"], true, "`{what}`: {answer}");
+            result.as_array_mut().expect("rows").append(answer["result"].as_array_mut().expect("rows"));
+        }
+        result
     }
 
     /// A query: `Ok` with its answer, or `Err` with the whole refusal.
@@ -819,7 +828,18 @@ impl Client {
 
     /// The whole history, as plain values.
     pub fn events(&mut self) -> Vec<Value> {
-        self.get("events", json!({ "rev": 0 })).as_array().cloned().unwrap_or_default()
+        let mut all: Vec<Value> = Vec::new();
+        let mut request = json!({ "do": "events", "rev": 0, "limit": 5000 });
+        loop {
+            let answer = self.ask(request.clone());
+            assert_eq!(answer["ok"], true, "`events`: {answer}");
+            all.extend(answer["result"].as_array().cloned().unwrap_or_default());
+            if answer["has_more"] != true {
+                return all;
+            }
+            request["rev"] = answer["next_rev"].clone();
+            request["after_seq"] = answer["next_seq"].clone();
+        }
     }
 
     /// What a thread's harness has asked, as the record holds each ask.

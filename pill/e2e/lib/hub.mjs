@@ -159,9 +159,22 @@ export async function startHub(sandbox, { bins, data = sandbox.hubData, bundledN
     cmd: (name, args = {}, extra = []) => cli(["cmd", name, JSON.stringify(args), ...extra]),
     read: (name, args = {}) => cli(["read", name, JSON.stringify(args)]),
     get: (what, req = {}) => cli(["get", what, JSON.stringify(req)]),
+    /**
+     * Every row of a kind, page by page (`has_more`, `next_after`). None when the hub does not answer (a lane polls
+     * while it starts); one that stops answering part way throws: some of the rows are never given as all.
+     */
     async rows(kind) {
-      const out = await cli(["get", "rows", JSON.stringify({ kind })]);
-      return out.ok ? out.result.map((r) => r.row) : [];
+      const all = [];
+      for (let after = null; ; ) {
+        const out = await cli(["get", "rows", JSON.stringify({ kind, limit: 5000, ...(after !== null ? { after } : {}) })]);
+        if (!out.ok) {
+          if (after !== null) throw new Error(`get rows ${kind}, after ${after}: ${JSON.stringify(out).slice(0, 600)}`);
+          return [];
+        }
+        for (const r of out.result) all.push(r.row);
+        if (!out.has_more) return all;
+        after = out.next_after;
+      }
     },
     pair: (name) => cli(["pair", name]),
     /** Keeps a secret in the hub's store; the value goes on standard input, never on a command line. */
@@ -317,10 +330,22 @@ export async function waitTranscript(hub, thread, test = (t) => t.length > 0, ms
   throw new Error(`the transcript of ${thread} did not get there in ${ms} ms: ${JSON.stringify(last?.error ?? entries.slice(-5)).slice(0, 600)}`);
 }
 
-/** The record's events since `rev` (`get events`), each `{ seq, rev, kind, row, detail, ... }`. */
+/**
+ * The record's events since `rev` (`get events`), all of them, page by page, each `{ seq, rev, kind, row, detail, ... }`.
+ * None when the hub does not answer; one that stops answering part way throws, as `rows` does.
+ */
 export async function eventsSince(hub, rev = 0) {
-  const out = await hub.get("events", { rev });
-  return out?.ok && Array.isArray(out.result) ? out.result : [];
+  const all = [];
+  for (let at = { rev }; ; ) {
+    const out = await hub.get("events", { ...at, limit: 5000 });
+    if (!out?.ok || !Array.isArray(out.result)) {
+      if (at.after_seq !== undefined) throw new Error(`get events, after ${JSON.stringify(at)}: ${JSON.stringify(out).slice(0, 600)}`);
+      return [];
+    }
+    for (const event of out.result) all.push(event);
+    if (!out.has_more) return all;
+    at = { rev: out.next_rev, after_seq: out.next_seq };
+  }
 }
 
 // --------------------------------------------------------- the command socket

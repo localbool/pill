@@ -341,7 +341,7 @@ class Stack {
   /** Same, without blocking the stack's event loop (the engines keep running). */
   cliAsync(args: string[]): Promise<any> {
     return new Promise((done, fail) => {
-      execFile(HUB_BIN, [...args, "--data", this.data], { env: this.hubEnv(), timeout: 20_000 }, (err, stdout) => {
+      execFile(HUB_BIN, [...args, "--data", this.data], { env: this.hubEnv(), timeout: 20_000, maxBuffer: 1 << 28 }, (err, stdout) => {
         if (err && !stdout) return fail(err);
         try {
           done(JSON.parse(String(stdout)));
@@ -586,10 +586,16 @@ class Stack {
     return answer;
   }
 
+  /** Every row of a kind, page by page. */
   private async rows(kind: string): Promise<Row[]> {
-    const answer = await this.cliAsync(["get", "rows", JSON.stringify({ kind })]);
-    if (!answer.ok) throw new Error(`get rows ${kind}: ${JSON.stringify(answer)}`);
-    return (answer.result as Array<{ kind: string; row: Row }>).map((r) => r.row);
+    const all: Row[] = [];
+    for (let after: string | null = null; ; ) {
+      const answer: any = await this.cliAsync(["get", "rows", JSON.stringify({ kind, limit: 5000, ...(after !== null ? { after } : {}) })]);
+      if (!answer.ok) throw new Error(`get rows ${kind}: ${JSON.stringify(answer)}`);
+      for (const r of answer.result as Array<{ kind: string; row: Row }>) all.push(r.row);
+      if (!answer.has_more) return all;
+      after = answer.next_after as string;
+    }
   }
 
   // --- actions ----------------------------------------------------------------------------------------------------

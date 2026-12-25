@@ -3741,6 +3741,110 @@ impl SqliteStore {
         EVENTS_SINCE_SQL
     }
 
+    /// The SQL a page of the history is read with ([`Self::events_since_page`]
+    /// and, with `kinds`, [`Self::events_since_kinds_page`]): for tests of how
+    /// SQLite reads it.
+    pub fn events_page_sql(after_seq: bool, kinds: Option<&[EventKind]>) -> String {
+        events_page_sql(after_seq, kinds)
+    }
+
+    /// The SQL [`Self::events_since_kinds_recent`] reads with: for tests of
+    /// how SQLite reads it.
+    pub fn events_recent_sql(kinds: &[EventKind]) -> String {
+        events_recent_sql(kinds)
+    }
+
+    /// The SQL [`Self::find_channel_delivery_event`] reads with: for tests of
+    /// how SQLite reads it.
+    pub fn channel_delivery_sql() -> &'static str {
+        CHANNEL_DELIVERY_SQL
+    }
+
+    /// The SQL [`Self::rows_page`] reads a kind with: for tests of how SQLite
+    /// reads it.
+    pub fn rows_page_sql(kind: RowKind, after_id: bool) -> String {
+        feed::rows_page_sql(kind, after_id)
+    }
+
+    /// The SQL [`Self::changes_since_page`] reads a kind with (where the page
+    /// ends, its rows, whether any is past it): for tests of how SQLite reads
+    /// it.
+    pub fn changes_page_sql(kind: RowKind) -> [String; 3] {
+        let sql = feed::changes_page_sql(kind);
+        [sql.revs, sql.rows, sql.past]
+    }
+
+    /// At most `limit` events of the history, oldest first, and whether more
+    /// follow: those after `rev`, or, with `after_seq`, those after that event
+    /// of `rev`. The next page is asked for by the last event's `rev` and
+    /// `seq`: a revision's many events may be split between two pages, with
+    /// none dropped or given twice. A `limit` of 0 asks for nothing: no
+    /// events, and no word of whether any follow (as in every read here that
+    /// takes one).
+    pub fn events_since_page(&self, rev: Revision, after_seq: Option<u64>, limit: usize) -> Result<(Vec<Event>, bool), StoreError> {
+        Ok(read_events_page(&self.conn, rev, after_seq, None, limit)?)
+    }
+
+    /// [`Self::events_since_page`] of these kinds of event alone: the others
+    /// are passed over in SQLite, and never made into events. Of no kinds,
+    /// there are none.
+    pub fn events_since_kinds_page(&self, rev: Revision, after_seq: Option<u64>, kinds: &[EventKind], limit: usize) -> Result<(Vec<Event>, bool), StoreError> {
+        Ok(read_events_page(&self.conn, rev, after_seq, Some(kinds), limit)?)
+    }
+
+    /// The newest `limit` events of these kinds after `rev`, oldest first,
+    /// and whether there were older ones left out. Where none were, exactly
+    /// the events of these kinds that `events_since` gives.
+    pub fn events_since_kinds_recent(&self, rev: Revision, kinds: &[EventKind], limit: usize) -> Result<(Vec<Event>, bool), StoreError> {
+        if kinds.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        let (mut events, more) = events_up_to(&self.conn, &events_recent_sql(kinds), &[Sql::Integer(cursor(rev.0))], limit)?;
+        events.reverse();
+        Ok((events, more))
+    }
+
+    /// What became of a channel send after `since`: the first
+    /// `channel.delivered` or `channel.send_failed` that names it. Looked up
+    /// by the ids of the two commands the hub says it with, so one with no
+    /// outcome is known as fast as one with.
+    pub fn find_channel_delivery_event(&self, since: Revision, send_id: &str) -> Result<Option<Event>, StoreError> {
+        let params = [
+            Sql::Text(channel_delivered_command(send_id)),
+            Sql::Text(channel_send_failed_command(send_id)),
+            Sql::Integer(cursor(since.0)),
+            Sql::Text(send_id.to_owned()),
+        ];
+        Ok(collect_events(&self.conn, CHANNEL_DELIVERY_SQL, &params)?.into_iter().next())
+    }
+
+    /// At most `limit` rows of one kind in `id` order, after `after_id` where
+    /// given, and whether more follow.
+    pub fn rows_page(&self, kind: RowKind, after_id: Option<&str>, limit: usize) -> Result<(Vec<AnyRow>, bool), StoreError> {
+        Ok(feed::rows_page(&self.conn, kind, after_id, limit)?)
+    }
+
+    /// What changed in these collections after `rev`, oldest first, at most
+    /// `limit` changes: with the revision they are whole up to (ask again
+    /// from it), and whether more follow. Where none do, that revision is
+    /// the record's.
+    ///
+    /// The cursor is a revision alone, so a page never ends inside one: it
+    /// stops short of a revision that does not fit whole. Only a single
+    /// revision of more than `limit` changes is given past the limit, by
+    /// itself, as the next page would otherwise never come. A `limit` of 0
+    /// asks for nothing, and goes nowhere.
+    pub fn changes_since_page(&self, collections: &[SyncCollection], rev: Revision, limit: usize) -> Result<(Revision, Vec<Change>, bool), StoreError> {
+        if limit == 0 {
+            return Ok((rev, Vec::new(), false));
+        }
+        // Read before the rows: outside a snapshot, one that changes between
+        // the two is given again, never passed over.
+        let now = self.revision();
+        let (upto, changes) = feed::changes_since_page(&self.conn, collections, rev, limit)?;
+        Ok((upto.unwrap_or(now), changes, upto.is_some()))
+    }
+
     /// The channels of these projects' boards made or posted in after
     /// `rev`, each with its project.
     pub fn board_touched(
@@ -4947,6 +5051,90 @@ pub(crate) fn read_events_since_where(conn: &Connection, rev: Revision, cond: &s
     collect_events(conn, &events_since_where_sql(cond), &all)
 }
 
+/// A cursor's revision or `seq` as SQLite holds it: one past what an
+/// `INTEGER` reaches is after every event, never (wrapped round) before.
+fn cursor(at: u64) -> i64 {
+    i64::try_from(at).unwrap_or(i64::MAX)
+}
+
+/// `kind IN (...)` of these kinds of event, by their own fixed names.
+fn of_kinds(kinds: &[EventKind]) -> String {
+    let named: Vec<String> = kinds.iter().map(|kind| format!("'{}'", kind.as_str())).collect();
+    format!("kind IN ({})", named.join(", "))
+}
+
+/// What a page of the history is read with, oldest first: the events after a
+/// revision (`?1`), or, `after_seq`, those after one event of it (`?1` its
+/// revision, `?2` its `seq`): the rest of that revision's, then every later
+/// one's. Of `kinds` alone, when given. The range is an explicit lower bound
+/// on `rev` beside the tie-breaker `OR`, so it is walked down `events_rev`
+/// in the index's own order: nothing is sorted, and a reader that stops
+/// early has read no further than where it stopped.
+pub(crate) fn events_page_sql(after_seq: bool, kinds: Option<&[EventKind]>) -> String {
+    let from = if after_seq { "rev >= ?1 AND (rev > ?1 OR seq > ?2)" } else { "rev > ?1" };
+    let of = kinds.map(|kinds| format!(" AND {}", of_kinds(kinds))).unwrap_or_default();
+    format!("SELECT seq, rev, at, actor, cause, kind, row_kind, row_id, detail FROM events WHERE {from}{of} ORDER BY rev, seq")
+}
+
+/// What the newest events of `kinds` after a revision (`?1`) are read with,
+/// newest first: `events_rev` walked backwards.
+pub(crate) fn events_recent_sql(kinds: &[EventKind]) -> String {
+    format!(
+        "SELECT seq, rev, at, actor, cause, kind, row_kind, row_id, detail FROM events WHERE rev > ?1 AND {} ORDER BY rev DESC, seq DESC",
+        of_kinds(kinds)
+    )
+}
+
+/// The id of the hub's command that says a channel send went out: the cause
+/// of its `channel.delivered`, which [`SqliteStore::find_channel_delivery_event`]
+/// finds it by.
+pub fn channel_delivered_command(send: &str) -> String {
+    format!("channel-delivered:{send}")
+}
+
+/// [`channel_delivered_command`] of a send that did not all go out: the
+/// cause of its `channel.send_failed`.
+pub fn channel_send_failed_command(send: &str) -> String {
+    format!("channel-send-failed:{send}")
+}
+
+/// What became of one send (`?4`) after a revision (`?3`): the first event
+/// that says so, by the two commands that can have made it (`?1`, `?2`).
+/// `events_cause` gives the few events of those alone; the unary `+` keeps
+/// SQLite from walking every event after the revision instead.
+pub(crate) const CHANNEL_DELIVERY_SQL: &str =
+    "SELECT seq, rev, at, actor, cause, kind, row_kind, row_id, detail FROM events WHERE cause IN (?1, ?2) AND +rev > ?3 \
+     AND kind IN ('channel.delivered', 'channel.send_failed') AND json_extract(detail, '$.send') = ?4 \
+     ORDER BY seq LIMIT 1";
+
+/// The first `limit` events `sql` gives, and whether it has another. Read
+/// one past the limit, a row at a time, and stopped there.
+///
+/// It counts the events it could read, not the rows: one of a kind this
+/// build does not know (a newer hub wrote it, then was rolled back) is
+/// passed over, as in every read of the history. A `LIMIT` in the SQL would
+/// count those too, and a page they filled would say nothing came after it.
+fn events_up_to(conn: &Connection, sql: &str, params: &[Sql], limit: usize) -> R<(Vec<Event>, bool)> {
+    if limit == 0 {
+        return Ok((Vec::new(), false));
+    }
+    let mut events = collect_events_up_to(conn, sql, params, limit.saturating_add(1))?;
+    let more = events.len() > limit;
+    events.truncate(limit);
+    Ok((events, more))
+}
+
+/// A page of the history, oldest first ([`events_page_sql`]).
+fn read_events_page(conn: &Connection, rev: Revision, after_seq: Option<u64>, kinds: Option<&[EventKind]>, limit: usize) -> R<(Vec<Event>, bool)> {
+    // `kind IN ()` holds for none, yet walks every event to say so.
+    if kinds.is_some_and(<[EventKind]>::is_empty) {
+        return Ok((Vec::new(), false));
+    }
+    let mut params = vec![Sql::Integer(cursor(rev.0))];
+    params.extend(after_seq.map(|seq| Sql::Integer(cursor(seq))));
+    events_up_to(conn, &events_page_sql(after_seq.is_some(), kinds), &params, limit)
+}
+
 /// The events that hold `cond`, oldest first. For a condition of equalities
 /// on an index's columns (`cause`, `rev`, `row_kind` and `row_id`), whose
 /// rows that index keeps in `seq` order; a range of revisions is read with
@@ -4998,10 +5186,16 @@ mod rev_range_tests {
 }
 
 fn collect_events(conn: &Connection, sql: &str, params: &[Sql]) -> R<Vec<Event>> {
+    collect_events_up_to(conn, sql, params, usize::MAX)
+}
+
+/// The first `most` events `sql` gives: no row is read once they are had.
+fn collect_events_up_to(conn: &Connection, sql: &str, params: &[Sql], most: usize) -> R<Vec<Event>> {
     let mut stmt = conn.prepare_cached(sql)?;
     let mut rows = stmt.query(params_from_iter(params.iter()))?;
     let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
+    while out.len() < most {
+        let Some(row) = rows.next()? else { break };
         let actor: String = row.get(3)?;
         let cause: Option<String> = row.get(4)?;
         let kind: String = row.get(5)?;

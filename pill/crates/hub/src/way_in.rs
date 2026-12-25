@@ -8040,7 +8040,7 @@ impl WayIn {
         let thread = actor.thread().cloned();
         let (key, command) = match sent {
             Ok(ids) => (
-                format!("channel-delivered:{id}"),
+                pill_record::channel_delivered_command(id),
                 Command::HubChannelDelivered(pill_proto::command::ChannelDelivered {
                     channel: channel.to_owned(),
                     thread,
@@ -8053,7 +8053,7 @@ impl WayIn {
                 }),
             ),
             Err(failed) => (
-                format!("channel-send-failed:{id}"),
+                pill_record::channel_send_failed_command(id),
                 Command::HubChannelSendFailed(pill_proto::command::ChannelSendFailed {
                     channel: channel.to_owned(),
                     thread,
@@ -8103,11 +8103,8 @@ impl WayIn {
             return Err(Rejected::Conflict { reason: format!("it is going out on {channel} now; it is not sent twice") });
         }
         let since = pill_proto::Revision(applied.revision.0.saturating_sub(1));
-        use pill_record::RecordStore as _;
-        let events = self.record.read(move |store| store.events_since(since)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-        let became = events.iter().find(|event| {
-            matches!(event.kind, pill_proto::EventKind::ChannelDelivered | pill_proto::EventKind::ChannelSendFailed) && event.detail["send"] == json!(id)
-        });
+        let send = id.to_owned();
+        let became = self.record.read(move |store| store.find_channel_delivery_event(since, &send)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         match became {
             Some(event) if event.kind == pill_proto::EventKind::ChannelDelivered => {
                 // Answered as the first time: with the ids it went out as.

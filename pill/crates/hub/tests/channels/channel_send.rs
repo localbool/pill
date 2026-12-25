@@ -314,6 +314,11 @@ async fn only_what_a_thread_sends_with_channel_send_reaches_a_channel() {
     assert_eq!(delivered, 3);
     assert!(asked_on_line(&hub.data).is_empty(), "no ask was ever put to him on his line");
 
+    // Much else happens after them, other sends' outcomes among it.
+    for n in 0..40 {
+        client.created("project.create", json!({ "name": format!("Unrelated {n}") }));
+    }
+
     // The hub restarts and the node sends its calls again: each is answered
     // by what became of it, and nothing goes out twice.
     node.close().await;
