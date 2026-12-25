@@ -699,10 +699,10 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     return s.ids.every((id) => held.has(id));
   });
   // The notices are counted once they, the first page and their posting threads have loaded (a notice posted with a
-  // thread alone takes its project from that thread, a step after the notices load); a poster that never comes
-  // (deleted) holds the count up for 1.5s at most. Keyed on memos: `noticesLoaded` reads the sync status, which every
-  // post moves, and an effect never compares, so keyed on it the graces would start over with each command sent or
-  // answered.
+  // thread alone takes its project from that thread, a step after the notices load); a poster the copy does not hold
+  // (deleted) is answered for like any other, and one never answered for holds the count up for 1.5s at most. Keyed on
+  // memos: `noticesLoaded` reads the sync status, which every post moves, and an effect never compares, so keyed on it
+  // the graces would start over with each command sent or answered.
   const noticesIn = createMemo(noticesLoaded);
   const [pageGrace, setPageGrace] = createSignal(false, { ownedWrite: true });
   createEffect(noticesIn, (loaded) => {
@@ -836,6 +836,8 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   createEffect(() => clear() && !cleared(), (on, was) => {
     if (on && !was) announce("All clear");
   });
+  /** The Inbox says it is cleared, by All clear or by the queue's own panel. */
+  const saysClear = () => clear() || !!cleared();
   /** Nothing else is listed: All clear has the pane to itself. */
   const bare = () => waits() + notices().length + requests().length + snoozed().length + settled().length === 0;
   // The ask just answered leaves over the list as it comes (`kit/handoff.ts`).
@@ -907,7 +909,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     if (!at) {
       inSight = null;
       if (was && stoodThen) backToNotice(was, stoodThen);
-      else if (was) backToRow();
+      else if (was) backToRow(untrack(saysClear));
       return;
     }
     stoodThen = screen.notice ? [...document.querySelectorAll<HTMLElement>(".main.akn li.akno")].map((l) => l.dataset.noticeId!) : null;
@@ -923,7 +925,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     },
     { defer: true },
   );
-  onSettled(() => backToRow(!kept.back()));
+  onSettled(() => backToRow(untrack(saysClear) || !kept.back()));
   createEffect(
     () => order(),
     (o) => rememberQueue(o),
@@ -996,6 +998,11 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // before a press on their tick counts: measured after each change to the list, against where each row stood.
   // Back from what was opened here finds the list where it was scrolled; opened afresh, it is at its top.
   const kept = keepListScroll(`needs ${where ?? ""}`);
+  // All clear, or a cleared queue's panel, stands above the rows: as it comes, on the list come back to or on the one
+  // here all along, the list is at its top, wherever it was scrolled.
+  createEffect(saysClear, (on, was) => {
+    if (on && !was) kept.drop();
+  });
   // Out of sight (`away`) its rows stand nowhere: watched afresh once it is back, as a list just drawn.
   createEffect(() => (props.away ? null : listEl()), (list) => {
     if (!list) return;

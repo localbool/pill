@@ -9,6 +9,7 @@ import type { OnboardingStep } from "./onboarding/data";
 import { docked, isRoot } from "./shell/dock";
 import { isMobileViewport } from "./thread/deskState";
 import { parentOf as folderOf } from "./files/explorer";
+import { entryShown } from "./shell/historyEntry";
 import { holdReload } from "./shell/unsaved";
 import { classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir } from "./shell/spatialTransition";
 
@@ -1156,6 +1157,7 @@ function stepBy(by: number, left = false): void {
   stepping = { to, timer: setTimeout(lapsed, 1500), left: left || draws, by, on: cursor + by };
   if (draws) {
     // Stamped before the screen is put up, as a popstate stamps it: Usage and Inbox History read it as they mount.
+    pressedSince = false;
     traversedAt = Date.now();
     putUp(parse(to), by);
   }
@@ -1185,14 +1187,32 @@ function lapsed(): void {
 }
 /** The entry a root's step (`toRoot`) taken as dropped was going to: the screen shown is written over it, should it land yet. */
 let late: number | null = null;
-/**
- * How many times a phone's root was opened by a press, each starting the stack again (`toRoot`). The entry written over
- * keeps the browser's own name for it, so by that name alone a root opened afresh reads as one gone back to.
- */
+/** How many times a phone's root was opened by a press, each starting the stack again (`toRoot`). */
 let rootsOpened = 0;
 export function stackStarted(): number {
   return rootsOpened;
 }
+/**
+ * How many times a press wrote another screen over each entry (a phone's root over the stack's first, a `replace` over
+ * the shown one), by the browser's own name for it (`entryShown`). The entry keeps that name, so by the name alone a
+ * screen opened afresh on it reads as one gone back to. By name, never by index: an entry of a stack let go is given
+ * another index as the browser comes back to it (`synced`). `replacePlace` stays on its screen, and is not counted.
+ */
+const writtenOver = new Map<string, number>();
+export function timesWrittenOver(entry: string): number {
+  return writtenOver.get(entry) ?? 0;
+}
+/** Whether the screen up was opened by a press since the browser last stepped through its history (`lastTraversalAt`). */
+let pressedSince = false;
+export function pressedSinceStep(): boolean {
+  return pressedSince;
+}
+/**
+ * How far the stack's first entry is from the shown one, for a root to be written over it (`toRoot`). 0, the shown one
+ * itself, where the browser no longer has the first: it keeps fewer entries than the stack (50, in Chromium), and would
+ * drop the step.
+ */
+const toFirst = (): number => (cursor - base >= history.length ? 0 : base - cursor);
 /** The stack made of `at` alone, written over its first entry, which the browser stands on. */
 function onlyEntry(at: string): void {
   entries = [at];
@@ -1209,12 +1229,11 @@ function toRoot(at: string): void {
     onlyEntry(at);
     return told();
   }
-  // The browser keeps fewer entries than the stack (50, in Chromium), so it no longer has the first: it would drop the step.
-  if (cursor - base >= history.length) {
+  const by = toFirst();
+  if (by === 0) {
     freshStack(at);
     return told();
   }
-  const by = base - cursor;
   stepping = { to: entryAt(base)!, timer: setTimeout(lapsed, 1500), left: true, then: at, by, on: base, reset: true };
   cursor = base;
   told();
@@ -1355,6 +1374,7 @@ function applyLocation(pop: boolean, e?: Event): void {
     // (`toRoot`) is a press, never a Back.
     if (!stepping?.reset) traversedAt = Date.now();
     uaTransition = Boolean((e as (PopStateEvent & { hasUAVisualTransition?: boolean }) | undefined)?.hasUAVisualTransition);
+    if (!stepping?.reset) pressedSince = false;
     was = traversedFrom = restoring ? restoring.home : cursor;
     clearTimeout(appStepTimer);
     appStepTo = stepping ? stepping.to : null;
@@ -1883,8 +1903,17 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   }
   if (next.project !== place().project) the().view(next.project);
   opts?.taken?.();
-  // Counted before the root is put up: its lists read it as they are made (`shell/listScroll.ts`).
-  if (root && !onto && at !== from) rootsOpened++;
+  // Said before the screen is put up: its lists, and Usage, read it as they are made (`shell/listScroll.ts`).
+  if (onto) {
+    // A step back, as any other: its own popstate comes only once the screen is up.
+    pressedSince = false;
+    traversedAt = Date.now();
+  } else if (at !== from) {
+    pressedSince = true;
+    if (root) rootsOpened++;
+    const over = root || opts?.replace ? entryShown(root ? toFirst() : 0) : null;
+    if (over) writtenOver.set(over, timesWrittenOver(over) + 1);
+  }
   if (at !== from) {
     navigated(parse(from), next, onto || goingUp ? { back: true } : { replace: !!opts?.replace });
   }

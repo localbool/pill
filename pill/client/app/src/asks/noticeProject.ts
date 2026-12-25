@@ -6,7 +6,7 @@
 import { createMemo } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
-import { useRowsOf } from "../sync";
+import { useRowsSettled } from "../sync";
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -26,12 +26,13 @@ export function noticeProjectOf(n: Row, threadProject: ReadonlyMap<string, strin
 }
 
 /**
- * `noticeProjectOf` for these notices, their threads read from the device's copy (`projectOf`), and whether
- * every one of those threads is in it yet (`postersIn`).
+ * `noticeProjectOf` for these notices, the threads it asks (none for a notice that names its project) read from the
+ * device's copy (`projectOf`), and whether the copy has answered for every one of them (`postersIn`): a thread it does not
+ * hold (deleted) is answered for too, and its notice is Home's.
  */
 export function useNoticeProject(notices: Accessor<readonly Row[]>): { projectOf: (n: Row) => string; postersIn: () => boolean } {
-  const keys = createMemo(() => noticeThreadsOf(notices()), { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
-  const posters = useRowsOf("thread", keys);
+  const keys = createMemo(() => noticeThreadsOf(notices().filter((n) => !text(n.project))), { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
+  const { rows: posters, settled } = useRowsSettled("thread", keys);
   const threadProject = createMemo(() => new Map(posters().map((t) => [text(t.id), text(t.project)])));
-  return { projectOf: (n) => noticeProjectOf(n, threadProject()), postersIn: () => posters().length >= keys().length };
+  return { projectOf: (n) => noticeProjectOf(n, threadProject()), postersIn: settled };
 }

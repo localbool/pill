@@ -461,8 +461,6 @@ test("a root pressed starts the stack again, and says so (a list's kept place is
   back(R);
   assert.deepEqual([location.hash, n()], [R.hashOf(INBOX), was], "Back to it");
   go(R, INBOX);
-  R.replacePlace(INBOX);
-  flush();
   assert.equal(n(), was, "the same screen still");
   go(R, ASK);
   R.go(INBOX, { replace: true });
@@ -472,9 +470,45 @@ test("a root pressed starts the stack again, and says so (a list's kept place is
   assert.deepEqual([location.hash, n()], [R.hashOf(INBOX), was + 1], "pressed from the ask");
   go(R, HOME, INBOX);
   assert.equal(n(), was + 3, "each root pressed");
+  // Files says which machine it shows, another root's address: written over the entry, no root opened.
+  const FILES = P(null, { kind: "files" });
+  const MACHINE = P(null, { kind: "files", node: "nod_1" });
+  go(R, FILES);
+  assert.equal(n(), was + 4);
+  writes.length = 0;
+  R.replacePlace(MACHINE);
+  flush();
+  assert.deepEqual([writes, R.place(), n(), R.pressedSinceStep()], [[["replace", R.hashOf(MACHINE)]], MACHINE, was + 4, true], "its address said better");
   const wide = (await opened("#/", { wide: true })).R;
   go(wide, INBOX, ASK, INBOX);
   assert.equal(wide.stackStarted(), 0);
+});
+
+test("closed onto the entry behind it was opened from: a step back, said so before its screen is up and long before the browser lands it (no Navigation API)", async () => {
+  for (const wide of [false, true]) {
+    const { R } = await opened("#/", { wide });
+    const OUT = P("prj_1", { kind: "outcome", id: "out_1" });
+    const TASK = P("prj_1", { ...OUT.screen, item: "itm_1" });
+    go(R, LIST, OUT, TASK);
+    assert.deepEqual([R.lastTraversalAt(), R.pressedSinceStep()], [0, true]);
+    slow = true;
+    const now = Date.now();
+    let seen;
+    // Told right before the screen is set.
+    R.onNavTransition(() => (seen = [R.lastTraversalAt() >= now, R.pressedSinceStep()]));
+    R.go(OUT, { replace: true });
+    flush();
+    assert.deepEqual([seen, R.place(), asked, R.stepInFlight()], [[true, false], OUT, [-1], true]);
+    land();
+    assert.deepEqual([location.hash, R.stepInFlight()], [R.hashOf(OUT), false]);
+    slow = false;
+    // Written over an entry with something else behind it, it is no step.
+    go(R, TA, TASK);
+    const last = R.lastTraversalAt();
+    R.go(OUT, { replace: true });
+    flush();
+    assert.deepEqual([R.lastTraversalAt(), R.pressedSinceStep()], [last, true]);
+  }
 });
 
 test("closing a flow onto a root leaves nothing of it, nor of what came before", async () => {

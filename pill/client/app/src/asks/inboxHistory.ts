@@ -315,17 +315,7 @@ export const RESTORE_WINDOW_MS = 1500;
 /** Whether the list mounts as a step back to it (`stepped`: the router's `lastTraversalAt`), so it shows as it was left. */
 export const steppedBack = (stepped: number, now: number = Date.now()): boolean => stepped > 0 && now - stepped >= 0 && now - stepped < RESTORE_WINDOW_MS;
 
-/**
- * The browser's own name for the history entry on screen (its Navigation API), where it has one. `ahead`: how many entries
- * the screen is from the one the browser still stands on, a Back's screen put up before the history lands (`stepAhead`).
- */
-export const entryShown = (ahead = 0): string | null => {
-  type Entry = { key?: string; index?: number };
-  const nav = (globalThis as { navigation?: { currentEntry?: Entry | null; entries?: () => Entry[] } }).navigation;
-  const at = nav?.currentEntry;
-  if (!ahead) return at?.key ?? null;
-  return nav?.entries?.()[(at?.index ?? NaN) + ahead]?.key ?? null;
-};
+export { entryShown } from "../shell/historyEntry";
 
 /**
  * Whether a list left on an entry is come back to on `entry`: the very entry it was left on, however soon after or late

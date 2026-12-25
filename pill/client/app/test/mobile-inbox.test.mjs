@@ -498,6 +498,15 @@ test("the notices are counted for the landing once in; an empty scope only once 
   assert.match(needs, /noticesLoaded=\{noticesReady\(\)\}/);
 });
 
+test("All clear and a cleared queue's panel are seen as they come: the list, the phone's or the desktop's, is let go to its top, and no row takes it down again", () => {
+  const needs = code(read("asks/NeedsYou.tsx"));
+  assert.match(needs, /const saysClear = \(\) => clear\(\) \|\| !!cleared\(\);/, "either of them");
+  assert.match(needs, /createEffect\(saysClear, \(on, was\) => \{\s*if \(on && !was\) kept\.drop\(\);\s*\}\);/, "come back to with it said, or as it comes (`list-scroll.test.mjs` has what drop does)");
+  assert.match(needs, /onSettled\(\(\) => backToRow\(untrack\(saysClear\) \|\| !kept\.back\(\)\)\);/, "the keyboard on the heading, never on a row that would be brought into view");
+  assert.match(needs, /else if \(was\) backToRow\(untrack\(saysClear\)\);/, "an ask closed beside the list the same");
+  assert.equal(needs.match(/setListEl\(el\), kept\(el\)/g)?.length, 2, "one place kept for both lists");
+});
+
 test("Asks counts what the Dock counts (open asks and access requests); Notices its notices; empty words", () => {
   assert.deepEqual(M.tabCounts({ asks: 9, requests: 2, notices: 11 }), { asks: 11, notices: 11 });
   assert.equal(M.tabLabel("asks", 11), "Asks, 11");

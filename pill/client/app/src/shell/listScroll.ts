@@ -6,8 +6,11 @@
 // Only a step back (or forward) onto the history entry it was left on finds it there, as Inbox History does
 // (`steppedBackTo`): opened afresh (the dock, the sidebar, Search, a link) it starts at its top, and what was kept of it
 // is dropped. The entries it stood on are taken while it is on screen: by the time it goes, the browser is on another.
-// A phone's root (the Inbox) opened by a press is written over the stack's first entry, very likely the one it was left
-// on: so it is come back to only in the stack it was left in (`stackStarted`).
+// A press may write a screen over an entry the list stood on, which keeps the browser's name for it: a phone's root (the
+// Inbox) over the stack's first, another project's Inbox over the one shown and back again (`InboxScopePicker`). So an
+// entry is known by its name and by how often it was written over (`timesWrittenOver`): the list opened on it so is
+// opened afresh, and those left on any other entry are still come back to. Where the browser names no entries, a list is
+// come back to only while no press has opened a screen since the browser last stepped (`pressedSinceStep`).
 //
 // A row the screen means to be seen (the ask Back came from, or the one stepped to since) wins over the place kept,
 // however long the list is now: each time the place is put back, the row is brought into view in the same turn, so it is
@@ -22,7 +25,7 @@
 
 import { createEffect, onCleanup, untrack } from "solid-js";
 import { entryShown, steppedBackTo } from "../asks/inboxHistory";
-import { lastTraversalAt, place, stackStarted, stepAhead } from "../route";
+import { lastTraversalAt, place, pressedSinceStep, stepAhead, timesWrittenOver } from "../route";
 import { onHubSwitch } from "./hubSwitch";
 import { LEAVING, holdScroll, seenOf } from "./sidebarScroll";
 import type { ScrollPos } from "./sidebarScroll";
@@ -30,10 +33,8 @@ import { scrollerOf } from "./window";
 
 /** A list as it was left. */
 interface Left {
-  /** The history entries it stood on, where the browser names them: a set, as it may stay on screen from one to another. */
+  /** The history entries it stood on (`entryNow`), where the browser names them: a set, as it may stay on screen from one to another. */
   on: Set<string>;
-  /** The stack it was left in (`stackStarted`): a phone's root opened since has let it go. */
-  stack: number;
   /** Where it was scrolled last, and at each width it was at. */
   last?: ScrollPos;
   at: Map<number, ScrollPos>;
@@ -47,6 +48,12 @@ onHubSwitch(() => lists.clear());
 export function comeBackTo(left: Pick<Left, "on"> | undefined, here: string | null, stepped: number, now: number = Date.now()): boolean {
   if (!left) return false;
   return (left.on.size ? [...left.on] : [null]).some((entry) => steppedBackTo({ entry }, here, stepped, now));
+}
+
+/** The entry the screen stands on, where the browser names it: its name, and how many times it was written over. */
+function entryNow(): string | null {
+  const name = entryShown(stepAhead());
+  return name && `${name} ${timesWrittenOver(name)}`;
 }
 
 /** A row a screen marks as the one open beside its list (the Inbox's). */
@@ -86,6 +93,11 @@ export interface KeptList {
   (el: HTMLElement): void;
   /** Whether the list on screen was come back to, by a step through the history: else it was opened afresh, at its top. */
   back(): boolean;
+  /**
+   * Lets go of the place kept and puts the list at its top, as one opened afresh: what the screen has to say stands above
+   * its rows (the Inbox's All clear). One not in the page yet comes in at its top.
+   */
+  drop(): void;
 }
 
 /**
@@ -95,6 +107,7 @@ export interface KeptList {
  */
 export function keepListScroll(key: string): KeptList {
   let undo: (() => void) | null = null;
+  let toTop: (() => void) | null = null;
   let gone = false;
   let list: HTMLElement | null = null;
   /** The element whose visit is read already (`visit`): the entry the screen goes on to is another visit's until then. */
@@ -102,21 +115,16 @@ export function keepListScroll(key: string): KeptList {
 
   const mine = (): Left => {
     let left = lists.get(key);
-    if (!left) lists.set(key, (left = { on: new Set(), stack: stackStarted(), at: new Map() }));
+    if (!left) lists.set(key, (left = { on: new Set(), at: new Map() }));
     return left;
   };
   /** The entry the list stands on now, kept with it. */
   const note = () => {
-    const here = entryShown(stepAhead());
+    const here = entryNow();
     if (here) mine().on.add(here);
-    const left = lists.get(key);
-    if (left) left.stack = stackStarted();
   };
-  /** Whether the entry the screen is on now is one it was left on, in the stack it was left in. */
-  const cameBack = (): boolean => {
-    const left = lists.get(key);
-    return left?.stack === stackStarted() && comeBackTo(left, entryShown(stepAhead()), lastTraversalAt());
-  };
+  /** Whether the entry the screen is on now is one it was left on: by the clock, only while no press came since the step. */
+  const cameBack = (): boolean => comeBackTo(lists.get(key), entryNow(), pressedSinceStep() ? 0 : lastTraversalAt());
   /** A visit begins: whether it is one come back to. Afresh, nothing kept of it stands. */
   const visit = (): boolean => {
     const back = cameBack();
@@ -125,7 +133,7 @@ export function keepListScroll(key: string): KeptList {
     return back;
   };
   /** Where the screen stands: its entry, or its address where the browser names no entries. */
-  const standing = () => entryShown(stepAhead()) ?? JSON.stringify(untrack(place));
+  const standing = () => entryNow() ?? JSON.stringify(untrack(place));
   // Only read as the screen is made, which may be without its list (an outcome made with its task open, by Back from that
   // task's thread): what is kept stands until a list is in the page, on the entry it is in the page on (`ref`).
   const made = standing();
@@ -243,6 +251,12 @@ export function keepListScroll(key: string): KeptList {
       else if (holding) hold(left?.last, still);
       else if (rowGiven && reveal()) capture();
     });
+    toTop = () => {
+      stop();
+      rowGiven = false;
+      scroller.scrollTop = 0;
+      capture();
+    };
     const left = lists.get(key);
     hold(left?.at.get(width) ?? left?.last, true);
     ro.observe(scroller);
@@ -272,7 +286,7 @@ export function keepListScroll(key: string): KeptList {
   onCleanup(() => {
     gone = true;
     undo?.();
-    undo = null;
+    undo = toTop = null;
     list = seated = null;
   });
 
@@ -282,7 +296,7 @@ export function keepListScroll(key: string): KeptList {
     const again = !!list && !list.isConnected;
     list = el;
     undo?.();
-    undo = null;
+    undo = toTop = null;
     // Once in the page (until then nothing scrolls it), and before it is painted.
     queueMicrotask(() => {
       if (gone || list !== el || !el.isConnected) return;
@@ -295,5 +309,10 @@ export function keepListScroll(key: string): KeptList {
       attach(el);
     });
   };
-  return Object.assign(ref, { back: () => back });
+  const drop = () => {
+    back = false;
+    lists.delete(key);
+    toTop?.();
+  };
+  return Object.assign(ref, { back: () => back, drop });
 }

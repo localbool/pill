@@ -37,10 +37,10 @@ const target = () => {
 };
 globalThis.window = Object.assign(target(), {});
 globalThis.document = { activeElement: null };
-/** The browser's history: the entry it stands on, by name where it names them (`named`), and the address shown there. */
-const history = { at: "a", ahead: 0, stepped: 0, named: true, shown: "", stack: 0 };
+/** The browser's history: the entry it stands on, by name where it names them (`named`), the address shown there, whether a press came since its last step, and how often each entry was written over. */
+const history = { at: "a", ahead: 0, stepped: 0, named: true, shown: "", pressed: false, over: new Map() };
 Object.defineProperty(globalThis, "navigation", { configurable: true, get: () => (history.named ? { currentEntry: { key: history.at, index: 0 }, entries: () => [{ key: history.at }] } : undefined) });
-globalThis.__route = { place: () => ({ shown: history.shown }), stepAhead: () => history.ahead, lastTraversalAt: () => history.stepped, stackStarted: () => history.stack };
+globalThis.__route = { place: () => ({ shown: history.shown }), stepAhead: () => history.ahead, lastTraversalAt: () => history.stepped, pressedSinceStep: () => history.pressed, timesWrittenOver: (e) => history.over.get(e) ?? 0 };
 globalThis.__cleanups = [];
 /** Each list's effects, run by hand as the framework runs them: once the page is drawn, before the turn's microtasks end. */
 globalThis.__effects = [];
@@ -48,7 +48,7 @@ const effects = () => globalThis.__effects.forEach((f) => f());
 
 const [L, H] = await loadMany(["shell/listScroll", "shell/hubSwitch"], {
   "solid-js": "const createEffect = (read, fn) => globalThis.__effects.push(() => fn(read())), onCleanup = (fn) => globalThis.__cleanups.push(fn), untrack = (fn) => fn();",
-  "../route": "const { place, stepAhead, lastTraversalAt, stackStarted } = globalThis.__route;",
+  "../route": "const { place, stepAhead, lastTraversalAt, pressedSinceStep, timesWrittenOver } = globalThis.__route;",
   "../sync": "const lineDown = () => false;",
   "./swipePeek": "const peeking = () => false;",
   "./window": "const scrollerOf = () => null;",
@@ -109,6 +109,10 @@ async function drawn(key, el) {
     },
   };
 }
+/** A screen opened by a press on an entry of its own, written over the entry `at`, or stepped back (or on) to just now. */
+const pressed = (at) => Object.assign(history, { at, pressed: true });
+const writtenOver = (at) => (history.over.set(at, (history.over.get(at) ?? 0) + 1), pressed(at));
+const stepped = (at) => Object.assign(history, { at, pressed: false, stepped: Date.now() - 10 });
 const scrolled = (el, top) => ((el.scrollTop = top), window.fire("wheel"), el.fire("scroll"));
 
 // ------------------------------------------------------------- opened afresh, or come back to
@@ -155,35 +159,137 @@ test("a step back finds the list where it was left; opened afresh it is at its t
 for (const named of [true, false]) {
   test(`a phone's root: come back to from what it opened it is where it was left; pressed, it is at its top, though written over that very entry (${named ? "entries named" : "by the clock"})`, async () => {
     const key = `needs root ${named}`;
-    Object.assign(history, { named, at: "root", stack: 1, stepped: 0 });
+    Object.assign(history, { named, stepped: 0 });
+    writtenOver("root");
     try {
       const one = listOf(60);
       const first = await drawn(key, one);
       scrolled(one, 1200);
-      history.at = "ask";
+      pressed("ask");
       first.leave();
-      Object.assign(history, { at: "root", stepped: Date.now() - 10 });
+      stepped("root");
       const two = listOf(60);
       const second = await drawn(key, two);
       assert.deepEqual([second.kept.back(), two.scrollTop], [true, 1200], "Back");
-      // The dock's tab from the ask, at once after that Back: the same entry, another stack.
+      // The dock's tab from the ask, at once after that Back: the same entry, written over.
       second.leave();
-      history.stack = 2;
+      writtenOver("root");
       const three = listOf(60);
       const third = await drawn(key, three);
       assert.deepEqual([third.kept.back(), three.scrollTop], [false, 0], "pressed");
       // And in that stack, Back finds it again.
       scrolled(three, 700);
-      history.at = "ask 2";
+      pressed("ask 2");
       third.leave();
-      Object.assign(history, { at: "root", stepped: Date.now() - 10 });
+      stepped("root");
       const four = listOf(60);
       assert.deepEqual([(await drawn(key, four)).kept.back(), four.scrollTop], [true, 700], "Back, in the new stack");
     } finally {
-      Object.assign(history, { named: true, stack: 0, stepped: 0 });
+      Object.assign(history, { named: true, stepped: 0, pressed: false });
+    }
+  });
+
+  test(`a list left on an entry no press wrote over is come back to, whatever root was opened since (${named ? "entries named" : "by the clock"})`, async () => {
+    const key = `outcome over ${named}`;
+    Object.assign(history, { named, stepped: 0 });
+    pressed("outcome");
+    try {
+      const one = listOf(60);
+      const first = await drawn(key, one);
+      scrolled(one, 900);
+      writtenOver("base");
+      first.leave();
+      stepped("outcome");
+      const two = listOf(60);
+      assert.deepEqual([(await drawn(key, two)).kept.back(), two.scrollTop], [true, 900], "the browser's Forward");
+    } finally {
+      Object.assign(history, { named: true, stepped: 0, pressed: false });
+    }
+  });
+
+  test(`the Inbox of All, a project's written over it, then All's again: at its top; the project's, back from its ask, where it was (${named ? "entries named" : "by the clock"})`, async () => {
+    const [all, one] = [`needs all ${named}`, `needs one ${named}`];
+    // Just stepped back to, so the clock alone would say each of these is come back to.
+    Object.assign(history, { named });
+    stepped("inbox");
+    try {
+      const a = listOf(60);
+      const home = await drawn(all, a);
+      scrolled(a, 1200);
+      writtenOver("inbox");
+      home.leave();
+      const b = listOf(60);
+      const project = await drawn(one, b);
+      assert.deepEqual([project.kept.back(), b.scrollTop], [false, 0]);
+      scrolled(b, 600);
+      pressed("ask");
+      project.leave();
+      stepped("inbox");
+      const c = listOf(60);
+      const again = await drawn(one, c);
+      assert.deepEqual([again.kept.back(), c.scrollTop], [true, 600], "Back from its ask");
+      writtenOver("inbox");
+      again.leave();
+      const d = listOf(60);
+      assert.deepEqual([(await drawn(all, d)).kept.back(), d.scrollTop], [false, 0], "picked again");
+    } finally {
+      Object.assign(history, { named: true, stepped: 0, pressed: false });
     }
   });
 }
+
+// ------------------------------------------------------------- let go of: what the screen says stands above its rows
+
+test("dropped as it is come back to: at its top, before its list is in the page or once it is held where it was, and nothing puts it back", async () => {
+  for (const when of ["before", "held"]) {
+    const key = `needs clear ${when}`;
+    history.at = key;
+    const one = listOf(60);
+    const first = await drawn(key, one);
+    scrolled(one, 1200);
+    first.leave();
+    const two = listOf(59);
+    const kept = L.keepListScroll(key);
+    globalThis.__cleanups.splice(0);
+    assert.equal(kept.back(), true);
+    kept(two);
+    if (when === "before") kept.drop();
+    await turn();
+    if (when === "held") {
+      assert.equal(two.scrollTop, 1200, "held where it was left");
+      kept.drop();
+    }
+    assert.deepEqual([kept.back(), two.scrollTop], [false, 0], when);
+    // Its rows still coming in, and the frames after.
+    two.n = 70;
+    resized();
+    for (let i = 0; i < 8; i++) frame();
+    two.clientWidth = 700;
+    resized();
+    assert.equal(two.scrollTop, 0, `${when}: the hold is over, at any width`);
+    // From here it is kept as any list: scrolled, opened from, come back to.
+    scrolled(two, 300);
+    two.isConnected = false;
+    const three = listOf(70);
+    three.clientWidth = 700;
+    assert.deepEqual([(await drawn(key, three)).kept.back(), three.scrollTop], [true, 300]);
+  }
+});
+
+test("dropped while it is on screen, scrolled by hand: at its top, and left there; a row given the keyboard before says nothing any more", async () => {
+  history.at = "drop on screen";
+  const el = listOf(60);
+  const { kept } = await drawn("needs on screen", el);
+  scrolled(el, 1200);
+  globalThis.document.activeElement = el.row(30);
+  el.fire("focusin");
+  globalThis.document.activeElement = null;
+  kept.drop();
+  assert.equal(el.scrollTop, 0);
+  el.clientWidth = 400;
+  resized();
+  assert.equal(el.scrollTop, 0);
+});
 
 test("a list drawn again by a screen that stayed (a task closed over its outcome) is read afresh by where it is", async () => {
   history.at = "o";
@@ -211,7 +317,7 @@ for (const named of [true, false]) {
   test(`a list two steps back, its screen made again on the task between, is where it was left; opened afresh, at its top (${named ? "entries named" : "by the clock"})`, async () => {
     const key = `outcome deep ${named}`;
     /** On to an entry: pressed (the last step long ago), or stepped back to just now. */
-    const on = (at, shown, stepped) => Object.assign(history, { at, shown, stepped: Date.now() - (stepped ? 10 : 5000) });
+    const on = (at, shown, stepped) => Object.assign(history, { at, shown, pressed: !stepped, stepped: Date.now() - (stepped ? 10 : 5000) });
     /** The outcome's screen made on an entry its task is open on: no list of it in the page. */
     const made = async () => {
       const kept = L.keepListScroll(key);
@@ -277,7 +383,7 @@ for (const named of [true, false]) {
       const six = listOf(60);
       assert.deepEqual([(await drawn(key, six)).kept.back(), six.scrollTop], [true, 900], "Back from what was opened from it");
     } finally {
-      Object.assign(history, { named: true, shown: "", stepped: 0 });
+      Object.assign(history, { named: true, shown: "", stepped: 0, pressed: false });
     }
   });
 }

@@ -753,10 +753,26 @@ function wholeNow(key: string | null): boolean {
   }
 }
 
-/** The rows of these keys, each kept current, in the keys' order. */
-export function useRowsOf(kind: string, keys: Accessor<string[]>): Accessor<Row[]> {
+/**
+ * `useRowsOf`, and whether the device's copy has said how every one of these keys stands: its row, or that it holds none
+ * (deleted, or never sent here). One gone that this device's own command took away, unanswered yet, is not said.
+ */
+export function useRowsSettled(kind: string, keys: Accessor<string[]>): { rows: Accessor<Row[]>; settled: Accessor<boolean> } {
+  const [said, setSaid] = createSignal<ReadonlySet<string>>(new Set<string>(), { ownedWrite: true, equals: (a, b) => a.size === b.size && [...a].every((k) => b.has(k)) });
+  const rows = useRowsOf(kind, keys, (now) => setSaid(() => now));
+  return {
+    rows,
+    settled: () => {
+      const has = said();
+      return keys().every((k) => has.has(k));
+    },
+  };
+}
+
+/** The rows of these keys, each kept current, in the keys' order. `onSaid`: the keys the copy has answered for, as they are told. */
+export function useRowsOf(kind: string, keys: Accessor<string[]>, onSaid?: (keys: ReadonlySet<string>) => void): Accessor<Row[]> {
   const [rows, setRows] = createSignal<Row[]>([], { ownedWrite: true });
-  const held = new Map<string, { row: Row | null; stop: () => void }>();
+  const held = new Map<string, { row: Row | null; said: boolean; stop: () => void }>();
   let order: string[] = [];
   let queued = false;
   const publish = () => {
@@ -770,6 +786,7 @@ export function useRowsOf(kind: string, keys: Accessor<string[]>): Accessor<Row[
         if (r) out.push(r);
       }
       setRows(() => out);
+      onSaid?.(new Set(order.filter((k) => held.get(k)?.said)));
     });
   };
   createEffect(
@@ -786,10 +803,11 @@ export function useRowsOf(kind: string, keys: Accessor<string[]>): Accessor<Row[
       }
       for (const k of ks) {
         if (held.has(k)) continue;
-        const h: { row: Row | null; stop: () => void } = { row: p.row(kind, k) ?? null, stop: () => {} };
+        const h: { row: Row | null; said: boolean; stop: () => void } = { row: p.row(kind, k) ?? null, said: false, stop: () => {} };
         held.set(k, h);
-        h.stop = p.watchRow(kind, k, (row) => {
+        h.stop = p.watchRow(kind, k, (row, pending) => {
           h.row = row;
+          h.said = !!row || !pending;
           publish();
         });
       }
