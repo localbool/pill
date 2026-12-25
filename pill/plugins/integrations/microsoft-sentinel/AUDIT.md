@@ -10,6 +10,17 @@ Audited 2026-12-18. The upstream checks ran in clean cloud machines: the npm pac
 | Pin | npm `@azure/mcp` at exactly `3.0.3` (2026-12-08), `no_auto_update: true`, install scripts off |
 | Auth | `api_key_guided`: an app registration's tenant ID, client ID and client secret, and a subscription ID |
 | Category | `software_cloud` / `monitoring_testing` |
+| Offered | not yet: held back on every hub (`HIDDEN_BUILT_IN_INTEGRATIONS`), see "Why it is held back" |
+
+## Why it is held back
+
+Agents reach this server only in the OS's sandbox, and it does not run there on any system Pill offers it on:
+
+- **Linux.** Checked 2026-12-24 at 3.0.3, started as an agent's session starts it: npm's launcher starts the native build as a second process, which stops with `Failed to create CoreCLR, HRESULT: 0x8007000E` before it answers `initialize`, with user namespaces and with Landlock alone. Outside the sandbox the same install answers, so setup's own check can pass. The native build started directly answers in both sandboxes.
+- **macOS.** Not checked again that day. In earlier work on it, .NET's TLS needed `com.apple.SecurityServer`, which the sandbox denies.
+- **Windows.** The node refuses every sandboxed MCP server there.
+
+To offer it again, make it answer in the sandbox, then take its line out of `HIDDEN_BUILT_IN_INTEGRATIONS` and the app's `HIDDEN_CATALOG_IDS`.
 
 ## Why this server, not the hosted Sentinel server
 

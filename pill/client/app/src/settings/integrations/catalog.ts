@@ -45,7 +45,8 @@ export const categoryOf = (id: string | undefined): Category | undefined => CATE
 
 /**
  * Entries held back from every screen a member reads (the catalog, a search, Settings search, a project's or a
- * machine's list), by catalog id and by manifest id: built-ins whose sign-in is not ready yet. The same ones as the
+ * machine's list), by catalog id and by manifest id: built-ins whose sign-in is not ready yet, or whose
+ * server does not start in the OS's sandbox (Microsoft Sentinel). The same ones as the
  * hub's `HIDDEN_BUILT_IN_INTEGRATIONS` (`crates/hub/src/integrations.rs`), which refuses to connect them; to offer one
  * again, take its line out of both (held 1:1 by `integrations-hidden.test.mjs`).
  */
@@ -57,6 +58,7 @@ export const HIDDEN_CATALOG_IDS: ReadonlySet<string> = new Set<string>(
     "google-search-console",
     "heroku",
     "jira",
+    "microsoft-sentinel",
     "netlify",
     "planetscale",
     "quickbooks",

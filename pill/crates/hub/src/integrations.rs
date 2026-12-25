@@ -655,7 +655,8 @@ pub fn catalog_id(manifest_id: &str, folder: &str) -> String {
     manifest_id.strip_prefix("dev.pill.").filter(|id| pill_proto::integration_id_check(id).is_ok()).map(str::to_owned).unwrap_or_else(|| folder.to_owned())
 }
 
-/// The built-in integrations held back until their sign-in is ready, by
+/// The built-in integrations held back until their sign-in is ready (or, as
+/// Microsoft Sentinel, until their server starts in the OS's sandbox), by
 /// catalog id, sorted: left out of what a member or an agent is offered
 /// ([`client_catalog`], `integration_catalog`, `integration_suggest`, a
 /// View's integrations to connect) and refused a new connection
@@ -671,6 +672,7 @@ pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[
     "google-search-console",
     "heroku",
     "jira",
+    "microsoft-sentinel",
     "netlify",
     "planetscale",
     "quickbooks",
@@ -10269,12 +10271,12 @@ mod tests {
         }
     }
 
-    /// The built-ins held back: exactly eleven, sorted, each one carried
+    /// The built-ins held back: exactly twelve, sorted, each one carried
     /// (so one connected before still runs), told by its catalog id or its
     /// manifest's in any case, and never one whose name only begins alike.
     #[test]
-    fn the_hidden_built_ins_are_eleven_shipped_ones_known_by_either_id() {
-        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 11);
+    fn the_hidden_built_ins_are_twelve_shipped_ones_known_by_either_id() {
+        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 12);
         assert!(HIDDEN_BUILT_IN_INTEGRATIONS.windows(2).all(|w| w[0] < w[1]), "sorted, each once: {HIDDEN_BUILT_IN_INTEGRATIONS:?}");
         let embedded = Catalog::load_embedded();
         for id in HIDDEN_BUILT_IN_INTEGRATIONS {

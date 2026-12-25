@@ -978,7 +978,7 @@ test("a select shows names alone, and the chosen one's hint is the line under it
 });
 
 test("a select with one option and nothing to choose is words, and that option is what is sent", () => {
-  const how = byId("microsoft-sentinel").setup.fields.find((d) => d.type === "select");
+  const how = shipped("microsoft-sentinel").setup.fields.find((d) => d.type === "select");
   assert.equal(F.soleOption(how), how.options[0]);
   assert.match(F.choiceHint(how, how.options[0].value), /never a browser sign-in/, "its statement is read whole under it");
   assert.equal(F.soleOption({ ...how, none: "Choose one" }), undefined, "one that starts empty is still asked");

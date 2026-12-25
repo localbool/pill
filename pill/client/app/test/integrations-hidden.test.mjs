@@ -17,12 +17,12 @@ const { BUNDLED_MANIFESTS } = await load("settings/integrations/roster.gen");
 const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const items = CAT.map(C.findableEntry);
 
-const HELD = ["confluence", "flyctl", "google-analytics", "google-search-console", "heroku", "jira", "netlify", "planetscale", "quickbooks", "railway", "vdirsyncer"];
+const HELD = ["confluence", "flyctl", "google-analytics", "google-search-console", "heroku", "jira", "microsoft-sentinel", "netlify", "planetscale", "quickbooks", "railway", "vdirsyncer"];
 /** Held back until they signed in on their vendors' hosted servers, and offered again since. */
 const BACK = ["datadog", "linear", "neon", "posthog", "sentry", "stripe", "supabase", "todoist"];
 
-test("the eleven held back, each by its catalog id and its manifest's, and no other", () => {
-  assert.equal(HELD.length, 11);
+test("the twelve held back, each by its catalog id and its manifest's, and no other", () => {
+  assert.equal(HELD.length, 12);
   assert.deepEqual([...C.HIDDEN_CATALOG_IDS].sort(), HELD.flatMap((id) => [id, `dev.pill.${id}`]).sort());
   for (const id of ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "figma-code-connect", "stripe-link", "dev.pill.figma-code-connect", "dev.pill.stripe-link", ...BACK.flatMap((id) => [id, `dev.pill.${id}`])]) assert.equal(C.hidden(id), false, id);
 });
