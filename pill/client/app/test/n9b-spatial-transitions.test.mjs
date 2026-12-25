@@ -222,6 +222,133 @@ test("reflow engine: a row cleared moves the rows under it (fill none, 220ms); a
   assert.deepEqual(rows.d.played.at(-1).frames[0], { transform: "translate3d(0, 20px, 0)" });
 });
 
+/** A `fakeRow` whose animations have an effect, as a page's do: seen `y` off its place only while one is on it. */
+function liveRow(top, h = 56) {
+  const el = fakeRow(top, h);
+  const animate = el.animate;
+  el.animate = (frames, opts) => Object.assign(animate(frames, opts), { effect: { target: el } });
+  el.on = () => el.played.filter((a) => a.playState === "running" && a.effect.target === el);
+  el.at = (y) => ((el.y = y), transformOf.set(el, `matrix(1, 0, 0, 1, 0, ${y})`));
+  el.getBoundingClientRect = () => {
+    const t = el.top + (el.on().length ? (el.y ?? 0) : 0);
+    return { top: t, bottom: t + h, height: h, width: 300, left: 0 };
+  };
+  return el;
+}
+
+test("reflow engine: a measure mid-move that finds nothing new reads true layout and lets every move go on, never played again (the double slide)", (t) => {
+  t.after(() => (transformOf = new Map()));
+  const box = { isConnected: true, getBoundingClientRect: () => ({ top: 0, width: 390, height: 600 }) };
+  const rf = T.createReflow(() => box);
+  const rows = { a: liveRow(0), b: liveRow(60), c: liveRow(120), d: liveRow(180) };
+  const list = (ks) => ks.map((key) => ({ key, el: rows[key] }));
+  rf.commit(list(["a", "b", "c", "d"]));
+  rows.c.top = 60;
+  rows.d.top = 120;
+  rf.sample();
+  rf.commit(list(["a", "c", "d"]));
+  // The list, a row shorter, tells its ResizeObserver: measured again a frame later, the moves still on their first
+  // frame (60px, as they were caught), then part way.
+  for (const y of [60, 60, 41.5, 12, 0.4]) {
+    for (const r of [rows.c, rows.d]) r.at(y);
+    assert.equal(rows.c.getBoundingClientRect().top, 60 + y, "seen on its way");
+    rf.sample();
+    assert.deepEqual([rows.c, rows.d].map((r) => r.getBoundingClientRect().top), [60, 120], `at ${y}: the measure reads where rows are laid out`);
+    rf.commit(list(["a", "c", "d"]));
+    for (const k of ["c", "d"]) {
+      assert.equal(rows[k].played.length, 1, `at ${y}: ${k} played once`);
+      assert.equal(rows[k].on().length, 1, `at ${y}: ${k}'s move on it again, its own clock kept`);
+    }
+  }
+  rows.c.played[0].finish();
+  rows.d.played[0].finish();
+  rf.sample();
+  rf.commit(list(["a", "c", "d"]));
+  assert.deepEqual([rows.c.played.length, rows.d.played.length], [1, 1]);
+});
+
+test("reflow engine: a move the browser has yet to start is started as it is put back, so a measure on every frame never holds it on its first; one started keeps its clock", (t) => {
+  const had = Object.getOwnPropertyDescriptor(globalThis.document, "timeline");
+  t.after(() => {
+    transformOf = new Map();
+    if (had) Object.defineProperty(globalThis.document, "timeline", had);
+    else delete globalThis.document.timeline;
+  });
+  const timeline = { currentTime: 1000 };
+  Object.defineProperty(globalThis.document, "timeline", { value: timeline, configurable: true });
+  const box = { isConnected: true, getBoundingClientRect: () => ({ top: 0, width: 390, height: 600 }) };
+  const rf = T.createReflow(() => box);
+  const rows = { a: liveRow(0), b: liveRow(60), c: liveRow(120) };
+  const list = (ks) => ks.map((key) => ({ key, el: rows[key] }));
+  rf.commit(list(["a", "b", "c"]));
+  rows.c.top = 60;
+  rf.commit(list(["a", "c"]));
+  const a = rows.c.played[0];
+  // As a busy page has it a frame on: still waiting for its start.
+  Object.assign(a, { startTime: null, currentTime: 0 });
+  rows.c.at(60);
+  for (const now of [1016, 1033, 1050]) {
+    timeline.currentTime = now;
+    rf.sample();
+    rf.commit(list(["a", "c"]));
+    assert.equal(a.startTime, 1016, "started by the first measure, and left alone by the next");
+  }
+  assert.equal(rows.c.played.length, 1);
+});
+
+test("reflow engine: a real change mid-move: rows it moves go on from where they are seen, rows it does not keep their move; a row under a finger, a resize or a measure cut short leaves none", (t) => {
+  t.after(() => (transformOf = new Map()));
+  const box = { isConnected: true, w: 390, getBoundingClientRect: () => ({ top: 0, width: box.w, height: 600 }) };
+  const rf = T.createReflow(() => box);
+  const rows = { a: liveRow(0), b: liveRow(60), c: liveRow(120), d: liveRow(180), e: liveRow(240) };
+  const list = (ks) => ks.map((key) => ({ key, el: rows[key] }));
+  const place = (tops) => Object.entries(tops).forEach(([k, y]) => (rows[k].top = y));
+  const measure = (ks) => (rf.sample(), rf.commit(list(ks)));
+  measure(["a", "b", "c", "d", "e"]);
+  // b cleared, then d while c, d and e are 30px from their places: c keeps its move, e is taken on from where it is.
+  place({ c: 60, d: 120, e: 180 });
+  measure(["a", "c", "d", "e"]);
+  for (const k of ["c", "d", "e"]) rows[k].at(30);
+  place({ e: 120 });
+  measure(["a", "c", "e"]);
+  assert.equal(rows.c.played.length, 1, "above the second gap: its move goes on");
+  assert.equal(rows.c.on().length, 1);
+  assert.deepEqual(rows.e.played.at(-1).frames[0], { transform: "translate3d(0, 90px, 0)" }, "from where it was seen");
+  assert.equal(rows.e.played[0].playState, "idle", "its first move ended");
+  assert.equal(rows.e.on().length, 1, "one move on it");
+  // d back (Undo) mid-move: e goes back down from where it is seen, d fades in, c is left to its move.
+  rows.c.at(10);
+  rows.e.at(50);
+  place({ d: 120, e: 180 });
+  measure(["a", "c", "d", "e"]);
+  assert.equal(rows.c.played.length, 1);
+  assert.deepEqual(rows.e.played.at(-1).frames[0], { transform: "translate3d(0, -10px, 0)" });
+  assert.deepEqual(rows.d.played.at(-1).frames, [{ opacity: 0 }, { opacity: 1 }]);
+  // c's words wrap (no row gone): the rows under it settle from where they are seen.
+  rows.e.at(-5);
+  place({ d: 140, e: 200 });
+  measure(["a", "c", "d", "e"]);
+  assert.deepEqual(rows.e.played.at(-1).frames[0], { transform: "translate3d(0, -25px, 0)" });
+  // Taken by a finger mid-move: its move ends and none begins.
+  const n = rows.e.played.length;
+  rows.e.dataset.sw = "drag";
+  measure(["a", "c", "d", "e"]);
+  assert.deepEqual([rows.e.on().length, rows.e.played.length], [0, n]);
+  delete rows.e.dataset.sw;
+  // Another width: every move ends where its row is laid out.
+  assert.equal(rows.c.on().length, 1);
+  box.w = 600;
+  measure(["a", "c", "d", "e"]);
+  assert.ok(Object.values(rows).every((r) => r.played.every((a) => a.playState !== "running")), "nothing left moving");
+  // A measure that stops before its commit (the list hidden): the next puts nothing back late.
+  place({ d: 60, e: 120 });
+  measure(["a", "d", "e"]);
+  assert.equal(rows.e.on().length, 1);
+  rf.sample();
+  measure(["a", "d", "e"]);
+  assert.deepEqual([rows.d, rows.e].map((r) => r.played.at(-1).playState), ["idle", "idle"]);
+});
+
 test("reflow engine: a swiped row (data-sw drag or open) is never moved; a width change is no move; dispose stops all", () => {
   const box = { isConnected: true, w: 390, getBoundingClientRect: () => ({ top: 0, width: box.w, height: 600 }) };
   const rf = T.createReflow(() => box);

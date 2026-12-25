@@ -252,7 +252,9 @@ export function Windowed(props: {
       }
       return;
     }
-    // Rows still moving are stopped where they are seen first: what `record` reads below is true layout.
+    // Rows still moving are put where they are laid out first: what `record` and `hold` read below is true layout. This
+    // may well run again while they move (a scroll, the list's `ResizeObserver`): a move whose row still settles in the
+    // same place then goes on, never played twice.
     reflow.sample();
     if (stale) resolve();
     const n = props.keys.length;

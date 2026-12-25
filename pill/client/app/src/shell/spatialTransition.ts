@@ -746,13 +746,15 @@ export interface ReflowRow {
 
 export interface Reflow {
   /**
-   * Before the list's own measure: every row still moving is stopped where it is seen (its offset kept), so what the
-   * measure reads is true layout.
+   * Before the list's own measure: every row still moving is put where it is laid out (its offset kept), so what the
+   * measure reads is true layout. Its move is only lifted off it, its clock still running: `commit`, in the same turn,
+   * puts it back or stops it.
    */
   sample(): void;
   /**
    * After the list's own measure, in the same frame: rows moved by a row gone or put back start where they were seen
-   * and settle where they stand; rows stopped by `sample` with no such change settle from where they were stopped.
+   * and settle where they stand. A move `sample` lifted goes on as it was, never started again, when its row still
+   * settles where it was going to (a measure that found nothing new, a scroll); else it settles from where it was seen.
    * `keys`: the whole list's order (a windowed list's undrawn rows too), else the rows'.
    */
   commit(rows: readonly ReflowRow[], keys?: readonly string[]): void;
@@ -789,8 +791,10 @@ export function createReflow(container: () => HTMLElement | null | undefined, op
   let keys: string[] = [];
   let width = -1;
   const moving = new Map<HTMLElement, { anim: Animation; key: string }>();
-  /** Offsets of rows stopped by `sample`, by key. */
+  /** Offsets of the moving rows as `sample` saw them, by key. */
   let carried = new Map<string, number>();
+  /** Moving rows whose animation `sample` lifted off them (its effect has no target), until `commit` in the same turn. */
+  const lifted = new Map<HTMLElement, KeyframeEffect>();
   /** Rows that went, and when: one of them back (Undo) is put back; a row never seen is new, and moves nothing. */
   const gone = new Map<string, number>();
   const GONE_MS = 60_000;
@@ -844,6 +848,7 @@ export function createReflow(container: () => HTMLElement | null | undefined, op
     keptScrollTop = null;
   };
   const stop = (el: HTMLElement) => {
+    lifted.delete(el);
     const m = moving.get(el);
     if (!m) return;
     moving.delete(el);
@@ -852,6 +857,35 @@ export function createReflow(container: () => HTMLElement | null | undefined, op
     } catch {
       /* gone */
     }
+  };
+  /** Takes a move off its row without ending it; false where the page cannot (it is stopped then). */
+  const lift = (el: HTMLElement, anim: Animation): boolean => {
+    const effect = anim.effect as KeyframeEffect | null | undefined;
+    if (!effect || effect.target !== el) return false;
+    try {
+      effect.target = null;
+    } catch {
+      return false;
+    }
+    lifted.set(el, effect);
+    return true;
+  };
+  /**
+   * Puts a lifted move back on its row: where its clock says by now, as if never lifted. One the browser has yet to
+   * start (a frame or more after it is played, on a busy page) is started here: put back, it waits for its start anew,
+   * and a measure on every frame (a scroll) would hold it on its first frame for as long as it went on.
+   */
+  const putBack = (el: HTMLElement) => {
+    const effect = lifted.get(el);
+    lifted.delete(el);
+    if (!effect) return;
+    effect.target = el;
+    const anim = moving.get(el)?.anim;
+    const at = document.timeline?.currentTime;
+    if (anim && anim.startTime === null && typeof at === "number") anim.startTime = at - Number(anim.currentTime ?? 0);
+  };
+  const stopLifted = () => {
+    for (const el of [...lifted.keys()]) stop(el);
   };
   const move = (el: HTMLElement, key: string, dy: number, ms: number, ease: string, enter = false) => {
     stop(el);
@@ -865,7 +899,10 @@ export function createReflow(container: () => HTMLElement | null | undefined, op
   return {
     sample() {
       carried = new Map();
-      for (const [el, m] of [...moving]) {
+      // Lifted by a measure that never came to its commit: not to be put back this late.
+      stopLifted();
+      // Every offset is read before any row is touched: one style pass, not one a row.
+      for (const [el, m] of moving) {
         let y = 0;
         try {
           y = el.isConnected ? translateYOf(getComputedStyle(el).transform) : 0;
@@ -873,12 +910,15 @@ export function createReflow(container: () => HTMLElement | null | undefined, op
           y = 0;
         }
         if (y && el.isConnected) carried.set(m.key, y);
-        stop(el);
       }
+      for (const [el, m] of [...moving]) if (!el.isConnected || !lift(el, m.anim)) stop(el);
     },
     commit(rows, all) {
       const box = container();
-      if (!box || !box.isConnected) return void (carried = new Map());
+      if (!box || !box.isConnected) {
+        stopLifted();
+        return void (carried = new Map());
+      }
       const base = box.getBoundingClientRect();
       const next = new Map<string, number>();
       const byKey = new Map<string, HTMLElement>();
@@ -916,7 +956,7 @@ export function createReflow(container: () => HTMLElement | null | undefined, op
       tops = next;
       keys = order;
       width = w;
-      if (resized || reducedMotion()) return;
+      if (resized || reducedMotion()) return stopLifted();
       const vh = typeof window !== "undefined" ? window.innerHeight : 0;
       const visible = (k: string) => {
         const el = byKey.get(k);
@@ -926,15 +966,25 @@ export function createReflow(container: () => HTMLElement | null | undefined, op
         return (t.bottom > 0 && t.top < vh) || (was + t.height > 0 && was < vh);
       };
       const plan = reflowPlan(seen, next, prevKeys, order, { visible, skip: (k) => swiping(byKey.get(k)!), returning: (k) => back.has(k) });
+      // A lifted move whose row still stands where it was going to has nothing to make up for: it goes on, not again.
+      // Only now, past the last read of where rows are laid out.
+      const going = new Set<string>();
+      for (const el of [...lifted.keys()]) {
+        const k = moving.get(el)?.key ?? "";
+        const left = byKey.get(k) === el && seen.has(k) ? seen.get(k)! - next.get(k)! - (held.get(k) ?? 0) : NaN;
+        if (Math.abs(left) < 0.5 && !swiping(el)) (going.add(k), putBack(el));
+        else stop(el);
+      }
       const ms = msOf(token("--u-move", ""), REFLOW_MS);
       const ease = token("--u-ease", EASE_ARRIVE);
       if (plan.trigger) {
-        for (const [k, dy] of plan.moves) move(byKey.get(k)!, k, dy, ms, ease);
+        for (const [k, dy] of plan.moves) if (!going.has(k)) move(byKey.get(k)!, k, dy, ms, ease);
         for (const k of plan.enters) move(byKey.get(k)!, k, 0, ms, ease, true);
         return;
       }
-      // No row gone or put back: rows stopped mid-move settle from where they were stopped.
+      // No row gone or put back: rows whose place changed mid-move settle from where they were seen.
       for (const k of held.keys()) {
+        if (going.has(k)) continue;
         const el = byKey.get(k);
         const was = seen.get(k);
         const at = next.get(k);

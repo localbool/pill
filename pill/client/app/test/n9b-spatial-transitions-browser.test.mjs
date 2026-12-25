@@ -23,16 +23,18 @@ const made = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.resul
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /**
- * Notes every Web Animation the page plays (on what, its keyframes, its fill and time) and every transition layer put
- * on the page (its class, `aria-hidden`, `pointer-events`), from now on.
+ * Notes every Web Animation the page plays (on what, `el` the element's own number, its keyframes, its fill and time)
+ * and every transition layer put on the page (its class, `aria-hidden`, `pointer-events`), from now on.
  */
 const RECORD = `(() => {
   if (!window.__n9b) {
     window.__n9b = { anims: [], layers: [] };
     const orig = Element.prototype.animate;
+    const nums = new WeakMap(); let last = 0;
     Element.prototype.animate = function (k, o) {
       const a = orig.call(this, k, o);
-      if (o && o.id === 'n9b') window.__n9b.anims.push({ on: (this.className && String(this.className)) || this.tagName, tag: this.tagName, kf: JSON.stringify(k), fill: o && o.fill, ms: o && o.duration, t: performance.now() });
+      if (!nums.has(this)) nums.set(this, ++last);
+      if (o && o.id === 'n9b') window.__n9b.anims.push({ el: nums.get(this), on: (this.className && String(this.className)) || this.tagName, tag: this.tagName, kf: JSON.stringify(k), fill: o && o.fill, ms: o && o.duration, t: performance.now() });
       return a;
     };
     new MutationObserver((recs) => {
@@ -460,6 +462,10 @@ test("<Windowed> with motion on: a thread settled out of a long Discussions list
       const seen = await app.run(SEEN);
       const moves = seen.anims.filter((a) => a.tag === "LI" && /translate3d\(0, [1-9]\d*(\.\d+)?px, 0\)/.test(a.kf));
       assert.ok(moves.length >= 2 && moves.length <= 24 && moves.every((a) => a.fill === "none"), `${label}: rows under it move up: ${J(seen.anims)}`);
+      // Counted by row, not in all: a few rows each played twice (6 + 6) would pass under 24.
+      const lis = seen.anims.filter((a) => a.tag === "LI");
+      const twice = lis.filter((a, i) => lis.findIndex((b) => b.el === a.el) !== i);
+      assert.equal(twice.length, 0, `${label}: each row slides once, never started over: ${J({ rows: new Set(lis.map((a) => a.el)).size, played: lis.length, twice })}`);
       const after = await app.run(`(() => { const l = ${rowOf(above.title)}; const r = l.getBoundingClientRect(); return { top: Math.round(r.top), h: Math.round(r.height) }; })()`);
       assert.ok(Math.abs(after.top - above.top) <= 1, `${label}: the row above it held in place (hold): ${J({ above, after })}`);
       assert.equal(after.h, above.h, `${label}: its height kept (record)`);
@@ -542,6 +548,72 @@ test("<Windowed> scrolled during a FLIP (P2-A): the moving rows stay with their 
     // column scrolled (168px) under it.
     assert.ok(rel.every((y) => y >= settled - 1 && y <= settled + h + 8), `stays with its list while it scrolls: ${J({ rel, settled, h })}`);
     assert.ok(Math.abs(rel[0] - settled) > 4, `it moved: ${J(rel.slice(0, 6))}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("<Windowed> measured again on every frame of a FLIP: each row slides once, its clock never started over; a second thread settled mid-slide takes on only the rows under it, from where they are seen", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { cmd, rows } = await import("./deliverables-seed.mjs");
+  const app = await openApp({ width: 1440, height: 900, hover: true, threads: 120, signal: t.signal });
+  try {
+    await app.until(`typeof __pill !== 'undefined' && !!__pill.nav`, 30_000);
+    const project = app.world.projects[0];
+    const { ROWS } = await longDiscussions(app, project);
+    await sleep(600);
+    const view = await app.run(`${ROWS}.filter((l) => { const r = l.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }).map((l) => l.querySelector('.row .one')?.textContent ?? '')`);
+    assert.ok(view.length >= 10, J(view));
+    const [first, between, second, under] = [view[2], view[4], view[5], view[8]];
+    const idOf = (title) => rows(app.hub, "thread").find((t) => t.project === project && t.title === title)?.id;
+    const ids = [idOf(first), idOf(second)];
+    assert.ok(ids[0] && ids[1], J([first, second]));
+    await app.run(RECORD);
+    // Slowed, so the second thread is settled well inside the first's slide. Each frame a resize is said (a measure on
+    // the next one), and both rows are read as the frame is painted: a ResizeObserver runs after the frame's callbacks.
+    await app.run(`(() => {
+      const orig = Element.prototype.animate;
+      Element.prototype.animate = function (k, o) { return orig.call(this, k, o && o.id === 'n9b' ? { ...o, duration: 4000 } : o); };
+      const find = (title) => ${ROWS}.find((l) => l.querySelector('.row .one')?.textContent === title);
+      const w = (window.__n9bAgain = { between: [], under: [], anims: { between: [], under: [] }, stop: false });
+      const look = (who, title) => {
+        const el = find(title);
+        if (!el) return;
+        const a = el.getAnimations().filter((x) => x.id === 'n9b');
+        for (const x of a) if (!w.anims[who].includes(x)) w.anims[who].push(x);
+        if (w.anims[who].length) w[who].push({ y: Math.round((el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top) * 10) / 10, on: a.length, start: a[0]?.startTime ?? null });
+      };
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;visibility:hidden';
+      document.body.append(probe);
+      new ResizeObserver(() => { look('between', ${J(between)}); look('under', ${J(under)}); }).observe(probe);
+      const tick = () => {
+        if (w.stop) return probe.remove();
+        probe.style.height = probe.style.height === '1px' ? '2px' : '1px';
+        window.dispatchEvent(new Event('resize'));
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      return true;
+    })()`);
+    const has = (title) => `${ROWS}.some((l) => l.querySelector('.row .one')?.textContent === ${J(title)})`;
+    cmd(app.hub, "thread.archive", { thread: ids[0] });
+    await app.until(`!${has(first)} && window.__n9bAgain.between.length >= 12`, 10_000);
+    const one = await app.run(`({ between: window.__n9bAgain.anims.between.length, under: window.__n9bAgain.anims.under.length })`);
+    assert.deepEqual(one, { between: 1, under: 1 }, "measured on every frame, each row plays its one move");
+    cmd(app.hub, "thread.archive", { thread: ids[1] });
+    await app.until(`!${has(second)} && window.__n9bAgain.anims.under.length >= 2`, 10_000);
+    await app.until(`${CLEAN}.ok`, 12_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(CLEAN))}`));
+    const seen = await app.run(`(() => { const w = window.__n9bAgain; w.stop = true; return { between: w.between, under: w.under, states: { between: w.anims.between.map((a) => a.playState), under: w.anims.under.map((a) => a.playState) } }; })()`);
+    assert.deepEqual(seen.states.between, ["finished"], "above the second gap: its one move ran to its end");
+    assert.deepEqual(seen.states.under, ["idle", "finished"], "under it: the first move cut short as the second gap opened, then one more");
+    const starts = new Set(seen.between.map((f) => f.start).filter((x) => x !== null));
+    assert.equal(starts.size, 1, `its clock never started over: ${J([...starts])}`);
+    for (const who of ["between", "under"]) {
+      const ys = seen[who].map((f) => f.y);
+      assert.ok(ys[0] - ys.at(-1) > 20, `${who}: it moved up: ${J(ys)}`);
+      assert.ok(ys.every((y, i) => !i || y <= ys[i - 1] + 1), `${who}: only ever closer to its place, never sent back: ${J(ys)}`);
+    }
   } finally {
     await app.close();
   }
