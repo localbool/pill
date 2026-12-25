@@ -85,26 +85,28 @@ test("in words with no thread, only what the hub keeps: an attachment, and a wik
 test("every surface that reads words with no thread asks for the hub's pictures, with its project", async () => {
   const { readFileSync } = await import("node:fs");
   const src = (p) => readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src", p), "utf8");
-  assert.match(src("review/Review.tsx"), /<Words text=\{props\.content\} id=\{props\.id\} class="rp-p pgc" hubImages project=\{props\.project\} stillImages=\{props\.still\} \/>/);
+  // Only the hub's pictures and their project are held here; where notes on a picture go (`noteTo`) is held by
+  // inline-image-notes.test.mjs.
+  assert.match(src("review/Review.tsx"), /<Words text=\{props\.content\} id=\{props\.id\} class="rp-p pgc" hubImages project=\{props\.project\} stillImages=\{props\.still\}[^>]* \/>/);
   assert.equal((src("review/Review.tsx").match(/project=\{s\(\)\.project\} still \/>/g) ?? []).length, 2, "both of Review's page views: still");
-  assert.match(src("asks/PageReview.tsx"), /marks=\{here\(\)\} project=\{project\(\)\} \/>/);
+  assert.match(src("asks/PageReview.tsx"), /marks=\{here\(\)\} project=\{project\(\)\}[^>]* \/>/);
   assert.match(src("asks/PageReview.tsx"), /content: r\.content, project: project\(\)(, pageKind: [^}]+)? \}/, "Expand carries the project (and what the page is written in)");
   // A page named in words opens as the Markdown deliverable it is: the surface reads the page, its project with it.
   assert.match(src("attach/entities.ts"), /openDeliverableOverlay\(\{ target: \{ kind: "page", page: id \}/);
   assert.match(src("deliverables/DeliverableView.tsx"), /const project = typeof read\.page\.project === "string" && read\.page\.project \? read\.page\.project : undefined;/);
-  assert.match(src("deliverables/adapters/CodeAndDocsAdapter.tsx"), /<Words text=\{p\.text\} hubImages project=\{props\.deliverable\.project \?\? undefined\} \/>/);
-  assert.match(src("asks/NoticeView.tsx"), /<Words text=\{body\(\)\} id=\{`akn-\$\{props\.id\}-w`\} class="akm" hubImages project=\{str\(n\(\)\.project\) \|\| undefined\} \/>/);
+  assert.match(src("deliverables/adapters/CodeAndDocsAdapter.tsx"), /<Words text=\{p\.text\} hubImages project=\{props\.deliverable\.project \?\? undefined\}[^>]* \/>/);
+  assert.match(src("asks/NoticeView.tsx"), /<Words text=\{body\(\)\} id=\{`akn-\$\{props\.id\}-w`\} class="akm" hubImages project=\{str\(n\(\)\.project\) \|\| undefined\}[^>]* \/>/);
   // The ask's own screen: its context in the ledger, Why and each part the agent named, with the ask's project.
   const ledger = src("asks/Ledger.tsx");
   assert.match(ledger, /const project = \(\) => str\(props\.ask\.project\) \|\| undefined;/);
-  assert.match(ledger, /<Words text=\{s\.text\} id=\{`\$\{props\.id\}-why-\$\{i\(\)\}`\} class="akm akl-w" hubImages project=\{project\(\)\} \/>/);
-  assert.match(ledger, /<Words text=\{s\.text\} id=\{`\$\{props\.id\}-s-\$\{i\(\)\}`\} class="akm akl-w" hubImages project=\{project\(\)\} \/>/);
+  assert.match(ledger, /<Words text=\{s\.text\} id=\{`\$\{props\.id\}-why-\$\{i\(\)\}`\} class="akm akl-w" hubImages project=\{project\(\)\}[^>]* \/>/);
+  assert.match(ledger, /<Words text=\{s\.text\} id=\{`\$\{props\.id\}-s-\$\{i\(\)\}`\} class="akm akl-w" hubImages project=\{project\(\)\}[^>]* \/>/);
   assert.equal((ledger.match(/<Words /g) ?? []).length, (ledger.match(/<Words [^>]*hubImages project=\{project\(\)\}/g) ?? []).length, "every <Words> in the ledger draws the hub's pictures");
   // A page opened as the deliverable it is (`#/page/<id>`, a thread's Expanded page) keeps its project, so
   // CodeAndDocsAdapter draws that project's wiki pictures.
   const view = src("deliverables/DeliverableView.tsx");
   assert.match(view, /const project = typeof read\.page\.project === "string" && read\.page\.project \? read\.page\.project : undefined;/);
-  assert.match(view, /id: `page:\$\{t\.page\}`, \.\.\.\(project \? \{ project \} : \{\}\) \}\);/);
+  assert.match(view, /id: `page:\$\{t\.page\}`,[^\n]* \.\.\.\(project \? \{ project \} : \{\}\) \}\);/);
 });
 
 // ------------------------------------------------------------------ in the app, against a real hub
@@ -182,6 +184,10 @@ after(async () => {
 
 const host = `__hw.mounts[__hw.mounts.length - 1].host`;
 const drawnIn = (scope) => `[...${scope}.querySelectorAll('img.limg-i')].filter((i) => i.complete && i.naturalWidth > 0)`;
+/** Every picture said to be unavailable: its tile (`.limg-err`), or only its words inside a link or drawn still (`.limg-x`). */
+const REFUSED = ".limg-err, .limg-x";
+/** What each tile says: the picture's name, why it is not shown, and what can be done. */
+const refusedIn = (scope) => `[...${scope}.querySelectorAll('${REFUSED}')].map((t) => [t.querySelector('.limg-err-n')?.textContent, t.querySelector('.limg-err-s')?.textContent, [...t.querySelectorAll('button')].map((b) => b.textContent)])`;
 const MIXED = (wiki, foreign) =>
   [
     `![Before](pill-wiki-asset://${wiki})`,
@@ -200,12 +206,12 @@ const MIXED = (wiki, foreign) =>
 
 test("words with hubImages draw the project's wiki pictures and kept attachments, and nothing else", async () => {
   await app.run(`(__hw.clear(), __hw.mount(${J(MIXED(before1, theirs))}, { hubImages: true, project: ${J(project)} }), true)`);
-  await app.until(`${drawnIn(host)}.length === 2 && ${host}.querySelectorAll('.limg-x').length === 1`, 20_000);
+  await app.until(`${drawnIn(host)}.length === 2 && ${host}.querySelectorAll('${REFUSED}').length === 1`, 20_000);
   await sleep(500);
   const got = await app.run(`(() => ({
     drawn: ${drawnIn(host)}.map((i) => [i.alt, i.getAttribute('src').slice(0, 5)]),
     holders: [...${host}.querySelectorAll('[data-limg]')].map((h) => h.dataset.alt),
-    refused: [...${host}.querySelectorAll('.limg-x')].map((x) => x.textContent),
+    refused: ${refusedIn(host)},
     buttons: [...${host}.querySelectorAll('button.limg-b')].map((b) => b.getAttribute('aria-label')),
     imgs: __hw.imgs.filter((s) => !s.startsWith('blob:')),
     att: __hw.att,
@@ -215,7 +221,7 @@ test("words with hubImages draw the project's wiki pictures and kept attachments
   }))()`);
   assert.deepEqual(got.drawn, [["Before", "blob:"], ["Kept", "blob:"]]);
   assert.deepEqual(got.holders, ["Before", "Foreign", "Kept"], "no placeholder for a file or anything remote");
-  assert.deepEqual(got.refused, ["Foreign"], "another project's picture: the hub refuses it, said by its words");
+  assert.deepEqual(got.refused, [["Foreign", "Preview unavailable", ["Retry"]]], "another project's picture: the hub refuses it, said by its tile, never why in the hub's words");
   assert.deepEqual(got.buttons, ["Open Before", "Open Kept"]);
   assert.deepEqual(got.imgs, [], "every <img> from a blob: address, never remote, not even for a moment");
   assert.deepEqual(got.att, [{ thread: "", id: ATT }], "an attachment read with no thread: as the member may see it");
@@ -232,7 +238,7 @@ test("with no project, a wiki's picture is dropped and never read; an attachment
   await app.run(`(__hw.clear(), __hw.mount(${J(MIXED(before1, theirs))}, { hubImages: true }), true)`);
   await app.until(`${drawnIn(host)}.length === 1`, 20_000);
   await sleep(500);
-  const got = await app.run(`({ drawn: ${drawnIn(host)}.map((i) => i.alt), holders: ${host}.querySelectorAll('[data-limg]').length, refused: ${host}.querySelectorAll('.limg-x').length, wiki: window.__wikiAsked.length, text: ${host}.textContent.includes('unavailable') })`);
+  const got = await app.run(`({ drawn: ${drawnIn(host)}.map((i) => i.alt), holders: ${host}.querySelectorAll('[data-limg]').length, refused: ${host}.querySelectorAll('${REFUSED}').length, wiki: window.__wikiAsked.length, text: ${host}.textContent.includes('unavailable') })`);
   assert.deepEqual(got, { drawn: ["Kept"], holders: 1, refused: 0, wiki: 0, text: false });
 });
 
@@ -240,7 +246,7 @@ test("words that do not ask for the hub's pictures still draw none (a notice in 
   await app.run(`(__hw.clear(), __hw.mount(${J(MIXED(before1, theirs))}, { project: ${J(project)} }), true)`);
   await app.until(`${host}.textContent.includes('end.')`, 15_000);
   await sleep(600);
-  assert.deepEqual(await app.run(`({ imgs: __hw.imgs, holders: ${host}.querySelectorAll('[data-limg], .limg-x').length, att: __hw.att.length, wiki: window.__wikiAsked.length, cls: ${host}.querySelector('.pz-w').classList.contains('pz-hi') })`), {
+  assert.deepEqual(await app.run(`({ imgs: __hw.imgs, holders: ${host}.querySelectorAll('[data-limg], ${REFUSED}').length, att: __hw.att.length, wiki: window.__wikiAsked.length, cls: ${host}.querySelector('.pz-w').classList.contains('pz-hi') })`), {
     imgs: [],
     holders: 0,
     att: 0,
@@ -376,7 +382,7 @@ test("an ask's context, in its ledger, draws the project's screenshots and drops
   cmd(app.hub, "ask.raise", { thread, title: TITLE, context, parts: [{ kind: "text", question: "Does it look right?" }] });
   await inFocus(TITLE, ".main.akv .akl");
   const akl = `document.querySelector('.main.akv .akl')`;
-  await app.until(`${drawnIn(akl)}.length === 2 && ${akl}.querySelectorAll('.limg-x').length === 1`, 20_000);
+  await app.until(`${drawnIn(akl)}.length === 2 && ${akl}.querySelectorAll('${REFUSED}').length === 1`, 20_000);
   await sleep(500);
   const got = await app.run(`(() => {
     const dl = ${akl};
@@ -384,7 +390,7 @@ test("an ask's context, in its ledger, draws the project's screenshots and drops
       rows: [...dl.querySelectorAll(':scope > .akl-r')].map((r) => [r.querySelector('dt').textContent, ${drawnIn("r")}.map((i) => i.alt)]),
       srcs: ${drawnIn("dl")}.map((i) => i.getAttribute('src').slice(0, 5)),
       holders: [...dl.querySelectorAll('[data-limg]')].map((h) => h.dataset.alt),
-      refused: [...dl.querySelectorAll('.limg-x')].map((x) => x.textContent),
+      refused: ${refusedIn("dl")},
       remote: dl.querySelectorAll('img[src*="example.invalid"], [data-alt="Remote"]').length + performance.getEntriesByType('resource').filter((e) => /example\\.invalid\\/ctx/.test(e.name)).length,
       fits: ${drawnIn("dl")}.every((i) => { const r = i.getBoundingClientRect(), d = i.closest('dd').getBoundingClientRect(); return r.left >= d.left - 0.5 && r.right <= d.right + 0.5; }),
       sideways: document.scrollingElement.scrollWidth > innerWidth + 1 || [...dl.querySelectorAll('dd')].some((d) => d.scrollWidth > d.clientWidth + 1),
@@ -396,24 +402,24 @@ test("an ask's context, in its ledger, draws the project's screenshots and drops
   assert.deepEqual(got.rows, [["Why", ["Before"]], ["After the change", ["After"]]], "Why and the named part each draw their own screenshot");
   assert.deepEqual(got.srcs, ["blob:", "blob:"]);
   assert.deepEqual(got.holders, ["Before", "Theirs", "After"], "no placeholder for the remote picture");
-  assert.deepEqual(got.refused, ["Theirs"], "another project's picture: refused by the hub");
+  assert.deepEqual(got.refused, [["Theirs", "Preview unavailable", ["Retry"]]], "another project's picture: refused by the hub");
   assert.equal(got.remote, 0, "the remote picture is dropped, never fetched");
   assert.equal(got.fits, true, "each screenshot inside its row");
   assert.equal(got.sideways, false, "nothing scrolls sideways");
   assert.ok(got.wiki.length >= 3 && got.wiki.every(([w]) => w === project), `every wiki read names the ask's project: ${J(got.wiki)}`);
   assert.deepEqual(await app.run(`[...${akl}.querySelectorAll('button.limg-b')].map((b) => b.getAttribute('aria-label'))`), ["Open Before", "Open After"]);
-  // A row whose words open with a picture: its label at the picture's top, not pushed down to the baseline under it.
-  // Text first (Why): the label on its first line, as before. Desktop: label and words side by side.
+  // Each label stands over its own words, on their left edge, at every width: close above them, never over them or
+  // beside them. The same whether the words open with text (Why) or with a picture (After the change).
   const align = await app.run(`(() => {
-    const at = (label) => { const r = [...${akl}.querySelectorAll(':scope > .akl-r')].find((x) => x.querySelector('dt').textContent === label); const dt = r.querySelector('dt').getBoundingClientRect(), dd = r.querySelector('dd').getBoundingClientRect(); return { off: dt.top - dd.top, side: dt.right <= dd.left, items: getComputedStyle(r).alignItems }; };
+    const at = (label) => { const r = [...${akl}.querySelectorAll(':scope > .akl-r')].find((x) => x.querySelector('dt').textContent === label); const dt = r.querySelector('dt').getBoundingClientRect(), dd = r.querySelector('dd').getBoundingClientRect(), pic = ${drawnIn("r")}[0].getBoundingClientRect(); return { gap: dd.top - dt.bottom, left: dd.left - dt.left, pic: pic.top - dt.bottom }; };
     return { width: innerWidth, why: at('Why'), after: at('After the change') };
   })()`);
   assert.ok(align.width > 620, `desktop: ${align.width}`);
-  assert.ok(align.after.side && align.why.side, J(align));
-  assert.equal(align.after.items, "start", "a picture-first row aligns its label to the top");
-  assert.ok(Math.abs(align.after.off) <= 12, `the After label at its picture's top: ${J(align.after)}`);
-  assert.equal(align.why.items, "baseline", "a text-first row keeps its label on the first line's baseline");
-  assert.ok(Math.abs(align.why.off) <= 12, `the Why label on its first line: ${J(align.why)}`);
+  for (const row of [align.why, align.after]) {
+    assert.ok(row.gap >= 0 && row.gap <= 12, `the label just over its words: ${J(align)}`);
+    assert.ok(Math.abs(row.left) <= 0.5, `the label on its words' left edge: ${J(align)}`);
+  }
+  assert.ok(align.after.pic >= 0 && align.after.pic <= 16, `a picture-first row: the label just over its picture: ${J(align)}`);
 });
 
 test("a notice draws the screenshots it names from its project's wiki", async () => {
