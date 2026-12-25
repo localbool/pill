@@ -1208,6 +1208,371 @@ async fn a_session_reopened_mid_run_is_held_to_the_same() {
     }
 }
 
+/// `request`'s scenario with its lines from the first that expects
+/// `session/resume` on changed by `edit` (that one is the first given).
+fn after_reopening(dir: &Path, request: &mut RunRequest, edit: impl FnOnce(&mut Vec<String>)) {
+    let scenario = std::fs::read_to_string(&request.env["MUSE_FAKE_SCENARIO"]).unwrap();
+    let mut lines: Vec<String> = scenario.lines().map(str::to_owned).collect();
+    let at = lines.iter().position(|line| line.contains(r#""expect":"session/resume""#)).unwrap();
+    let mut rest = lines.split_off(at);
+    edit(&mut rest);
+    lines.extend(rest);
+    let edited = dir.join("edited.ndjson");
+    std::fs::write(&edited, lines.join("\n")).unwrap();
+    request.env.insert("MUSE_FAKE_SCENARIO".into(), edited.display().to_string());
+}
+
+/// Waits until the fake was sent `method`, `times` in all.
+async fn until_sent(dir: &Path, method: &str, times: usize) {
+    for _ in 0..200 {
+        if sent(&log(dir, "inbound.ndjson"), method).len() >= times {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{method} was never sent {times} times");
+}
+
+/// Every `Done` said within `window`, and whether the run ended in it.
+async fn dones_within(stream: &mut Events, window: Duration) -> (Vec<(DoneStatus, Option<String>)>, bool) {
+    let mut dones = Vec::new();
+    let ended = tokio::time::timeout(window, async {
+        while let Some(event) = stream.next().await {
+            if let AgentEvent::Done { status, error, .. } = event.unwrap() {
+                dones.push((status, error));
+            }
+        }
+    })
+    .await
+    .is_ok();
+    (dones, ended)
+}
+
+/// Stops the turn as the person does, or as a message sent now does.
+fn stop(controls: &Controls, send_now: bool) {
+    if send_now {
+        controls.turn.stop_turn_keeping_runtime();
+    } else {
+        controls.turn.stop_turn();
+    }
+}
+
+const CLOSED: &str = r#"{"emit":{"jsonrpc":"2.0","method":"session/closed","params":{"sessionId":"$SESSION","reason":"idle"}}}"#;
+const NOT_LOADED: &str = r#"{"emit":{"jsonrpc":"2.0","id":"$ID:turn2","error":{"code":-32024,"message":"session $SESSION is not loaded","data":{"kind":"sessionNotLoaded","retryable":false}}}}"#;
+
+/// A stop asked while the session is being reopened for a prompt: that is
+/// never sent, and its turn ends stopped by the stop deadline. The host is
+/// kept when Muse reopens the session in time (for "send now", however long
+/// that takes), and retired when it does not, or not as it must be.
+#[tokio::test]
+async fn a_stop_while_the_session_is_reopened_sends_no_prompt() {
+    for (scenario, prompts) in [("closed-idle", 1), ("closed-unloaded", 2)] {
+        for (answers_after, deadline, send_now, admission, kept) in [
+            (Some(400), 5000, false, "", true),
+            (Some(800), 100, true, "", true),
+            (Some(400), 5000, false, "silent-reopen", false),
+            (None, 300, false, "", false),
+        ] {
+            let case = format!("{scenario}, answered after {answers_after:?}, deadline {deadline}, send now {send_now}, {admission:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let mut request = request(dir.path(), scenario, "one");
+            request.env.insert("MUSE_FAKE_ADMISSION".into(), admission.into());
+            after_reopening(dir.path(), &mut request, |rest| match answers_after {
+                Some(after) => rest.insert(1, format!(r#"{{"sleep":{after}}}"#)),
+                None => rest.truncate(1),
+            });
+            let (run, controls) = controls(vec![]);
+            let mut stream = harness().with_stop_deadline(Duration::from_millis(deadline)).run(request, run).await.unwrap();
+            assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed, "{case}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            controls.steer.send(SteerMessage::text("two")).await.unwrap();
+            until_sent(dir.path(), "session/resume", 1).await;
+            stop(&controls, send_now);
+            let stopped = turn(&mut stream).await;
+            let (status, error, session) = done(&stopped);
+            assert_eq!((status, error, session.is_some()), (DoneStatus::Interrupted, None, true), "{case}: the session is kept");
+            assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), prompts, "{case}: not sent");
+            if kept {
+                controls.steer.send(SteerMessage::text("three")).await.unwrap();
+                let next = turn(&mut stream).await;
+                assert_eq!((done(&next).0, text(&next)), (DoneStatus::Completed, "Two.".to_owned()), "{case}: {next:?}");
+                ends(stream, controls).await;
+                assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "session/resume").len(), 1, "{case}: still open");
+            } else {
+                let rest = tokio::time::timeout(Duration::from_secs(20), stream.next()).await.expect("the run ends");
+                assert!(rest.is_none(), "{case}: said once: {rest:?}");
+            }
+        }
+    }
+}
+
+/// A session unloaded again while it is reopened is reopened once more before
+/// the prompt goes out. A prompt Muse had refused whose turn ended meanwhile
+/// is not sent again.
+#[tokio::test]
+async fn a_session_unloaded_again_as_it_reopens_is_reopened_once_more() {
+    for (scenario, prompts) in [("closed-idle", 2), ("closed-unloaded", 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), scenario, "one");
+        after_reopening(dir.path(), &mut request, |rest| {
+            // Resumed and its approval mode set, each answered, twice over.
+            let again = rest[..4].to_vec();
+            rest.splice(4..4, again);
+            rest.insert(1, CLOSED.into());
+        });
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed, "{scenario}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        controls.steer.send(SteerMessage::text("two")).await.unwrap();
+        let second = turn(&mut stream).await;
+        if scenario == "closed-idle" {
+            assert_eq!((done(&second).0, text(&second)), (DoneStatus::Completed, "Two.".to_owned()), "{second:?}");
+        } else {
+            assert_eq!(done(&second).0, DoneStatus::Errored);
+            assert!(done(&second).1.unwrap().contains("closed this session"), "{second:?}");
+            // (Time for a prompt that should not follow.)
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        assert_eq!((sent(&frames, "session/resume").len(), sent(&frames, "turn/start").len()), (2, prompts), "{scenario}");
+    }
+}
+
+/// A turn that ended while the session was reopened for it says so once: not
+/// again when it was stopped too, nor when the session is then not reopened
+/// after all, or Muse is gone. Those two still end the run.
+#[tokio::test]
+async fn a_turn_ended_as_the_session_reopens_ends_once() {
+    let in_use = r#"{"emit":{"jsonrpc":"2.0","id":"$ID:resume","error":{"code":-32021,"message":"in use","data":{"kind":"sessionInUse"}}}}"#;
+    for (stopped, again) in [(false, None), (true, None), (false, Some(in_use)), (false, Some(r#"{"exit":3}"#))] {
+        let case = format!("stopped {stopped}, then {again:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), "closed-unloaded", "one");
+        after_reopening(dir.path(), &mut request, |rest| {
+            let mut second = rest[..4].to_vec();
+            if let Some(again) = again {
+                second.truncate(1);
+                second.push(again.into());
+            }
+            rest.splice(4..4, second);
+            rest.splice(1..1, [r#"{"sleep":400}"#.into(), CLOSED.into()]);
+        });
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed, "{case}");
+        controls.steer.send(SteerMessage::text("two")).await.unwrap();
+        until_sent(dir.path(), "session/resume", 1).await;
+        if stopped {
+            stop(&controls, false);
+        }
+        let (dones, ended) = dones_within(&mut stream, Duration::from_secs(3)).await;
+        assert_eq!(ended, again.is_some(), "{case}");
+        assert_eq!(dones.len(), 1, "{case}: {dones:?}");
+        assert_eq!(dones[0].0, DoneStatus::Errored, "{case}");
+        assert!(dones[0].1.as_ref().unwrap().contains("closed this session"), "{case}: {dones:?}");
+        let frames = log(dir.path(), "inbound.ndjson");
+        assert_eq!((sent(&frames, "session/resume").len(), sent(&frames, "turn/start").len()), (if stopped { 1 } else { 2 }, 2), "{case}");
+    }
+}
+
+/// A turn that completed while the session was reopened for a prompt is not
+/// that prompt's end: stopped, it says its own, or the host would go on waiting
+/// for it.
+#[tokio::test]
+async fn a_wake_completed_as_the_session_reopens_is_not_the_stopped_prompts_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = request(dir.path(), "closed-idle", "one");
+    after_reopening(dir.path(), &mut request, |rest| {
+        let wake = |method: &str, more: &str| format!(r#"{{"emit":{{"jsonrpc":"2.0","method":"{method}","params":{{"sessionId":"$SESSION","turnId":"wake"{more}}}}}}}"#);
+        rest.splice(1..1, [r#"{"sleep":400}"#.into(), wake("turn/started", ""), wake("turn/completed", r#","terminal":"completed""#)]);
+    });
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(request, run).await.unwrap();
+    assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    controls.steer.send(SteerMessage::text("two")).await.unwrap();
+    until_sent(dir.path(), "session/resume", 1).await;
+    stop(&controls, false);
+    let dones = dones_within(&mut stream, Duration::from_secs(3)).await;
+    assert_eq!(dones, (vec![(DoneStatus::Completed, None), (DoneStatus::Interrupted, None)], false));
+    assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
+}
+
+/// A stop while the session is reopened for one prompt, and an earlier one
+/// turns out refused: neither is sent (again), Muse is asked to stop no turn it
+/// never began, and the one end is said as soon as the session is open, the
+/// host kept. Whether the refusal came before the stop, after it (no second
+/// reopening then), or only once the session was open again.
+#[tokio::test]
+async fn a_stop_settles_an_earlier_prompt_found_refused_as_the_session_reopens() {
+    for when in ["before the stop", "after the stop", "once open"] {
+        for send_now in [false, true] {
+            let case = format!("{when}, send now {send_now}");
+            let dir = tempfile::tempdir().unwrap();
+            let mut request = request(dir.path(), "closed-unloaded", "one");
+            let scenario = std::fs::read_to_string(&request.env["MUSE_FAKE_SCENARIO"]).unwrap();
+            assert!(scenario.contains(NOT_LOADED));
+            let held = dir.path().join("held.ndjson");
+            std::fs::write(&held, scenario.replace(&format!("{NOT_LOADED}\n"), "")).unwrap();
+            request.env.insert("MUSE_FAKE_SCENARIO".into(), held.display().to_string());
+            after_reopening(dir.path(), &mut request, |rest| {
+                let again = rest[..4].to_vec();
+                rest.splice(4..4, again);
+                let wait: String = r#"{"sleep":600}"#.into();
+                match when {
+                    // Its own reopening is the one stopped.
+                    "before the stop" => {
+                        rest.insert(5, wait);
+                        rest.insert(1, NOT_LOADED.into());
+                    }
+                    "after the stop" => {
+                        rest.splice(1..1, [wait, NOT_LOADED.into()]);
+                    }
+                    _ => {
+                        let unknown = r#"{"emit":{"jsonrpc":"2.0","id":"$ID:stop","error":{"code":-32602,"message":"no such turn","data":{"kind":"invalidParams"}}}}"#;
+                        rest.splice(4..4, [r#"{"expect":"turn/interrupt","bind":{"$ID:stop":["id"]}}"#.into(), unknown.into(), NOT_LOADED.into()]);
+                        rest.insert(1, wait);
+                    }
+                }
+            });
+            let (run, controls) = controls(vec![]);
+            let mut stream = harness().run(request, run).await.unwrap();
+            assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed, "{case}");
+            controls.steer.send(SteerMessage::text("two")).await.unwrap();
+            until_sent(dir.path(), "turn/start", 2).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            controls.steer.send(SteerMessage::text("three")).await.unwrap();
+            let resumes = if when == "before the stop" { 2 } else { 1 };
+            until_sent(dir.path(), "session/resume", resumes).await;
+            stop(&controls, send_now);
+            // (Well under the stop deadline, 4 s, that would retire the host.)
+            let dones = dones_within(&mut stream, Duration::from_millis(2500)).await;
+            assert_eq!(dones, (vec![(DoneStatus::Interrupted, None)], false), "{case}: once, the host kept");
+            let frames = log(dir.path(), "inbound.ndjson");
+            assert_eq!(sent(&frames, "session/resume").len(), resumes, "{case}: none after the stop");
+            assert_eq!(sent(&frames, "turn/start").len(), 2, "{case}: neither is sent");
+            assert_eq!(sent(&frames, "turn/interrupt").len(), usize::from(when == "once open"), "{case}");
+            controls.steer.send(SteerMessage::text("four")).await.unwrap();
+            let next = turn(&mut stream).await;
+            assert_eq!((done(&next).0, text(&next)), (DoneStatus::Completed, "Two.".to_owned()), "{case}: {next:?}");
+            ends(stream, controls).await;
+        }
+    }
+}
+
+/// A prompt that drops the effort waits for the model's own first. A stop while
+/// an earlier prompt, found refused meanwhile, has the session reopened is that
+/// prompt's end too: it is not sent. A stop of an earlier turn is not.
+#[tokio::test]
+async fn a_stop_as_the_effort_is_reset_sends_no_prompt() {
+    let lines = |name: &str| -> Vec<String> { std::fs::read_to_string(fixtures().join(format!("{name}.ndjson"))).unwrap().lines().map(str::to_owned).collect() };
+    let at = |lines: &[String], what: &str| lines.iter().position(|line| line.contains(what)).unwrap();
+    let models = {
+        let reset = lines("effort-reset");
+        let at = at(&reset, r#""expect":"model/list""#);
+        reset[at..at + 2].to_vec()
+    };
+    for stopped_earlier in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = request(dir.path(), "closed-idle", "one");
+        first.reasoning = Some(zeron_proto::ReasoningLevel::Max);
+        if !stopped_earlier {
+            // Not unloaded, as far as Muse says before it refuses the prompt.
+            let quiet: Vec<String> = lines("closed-idle").into_iter().filter(|line| !line.contains("session/closed")).collect();
+            let edited = dir.path().join("quiet.ndjson");
+            std::fs::write(&edited, quiet.join("\n")).unwrap();
+            first.env.insert("MUSE_FAKE_SCENARIO".into(), edited.display().to_string());
+        }
+        after_reopening(dir.path(), &mut first, |rest| {
+            rest.insert(1, r#"{"sleep":400}"#.into());
+            if stopped_earlier {
+                let usage = r#"{"emit":{"jsonrpc":"2.0","method":"session/contextUsage","params":{"sessionId":"$SESSION","usedTokens":1,"windowTokens":2}}}"#;
+                rest.splice(5..5, [models[0].clone(), usage.into(), models[1].clone()]);
+            } else {
+                let refused = r#"{"expect":"turn/start","bind":{"$ID:turn2":["id"]}}"#;
+                rest.splice(0..0, [refused.into(), models[0].clone(), NOT_LOADED.into(), models[1].clone()]);
+            }
+            // Both efforts set are answered, or the run would wait for it.
+            for _ in 0..2 {
+                rest.push(r#"{"expect":"session/setReasoningEffort","bind":{"$ID:effort":["id"]}}"#.into());
+                rest.push(r#"{"emit":{"jsonrpc":"2.0","id":"$ID:effort","result":{"status":"accepted"}}}"#.into());
+            }
+        });
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(first, run).await.unwrap();
+        assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut without = SteerMessage::text("three");
+        without.config = Some(Box::new(request(dir.path(), "closed-idle", "three")));
+        controls.steer.send(SteerMessage::text("two")).await.unwrap();
+        let last = if stopped_earlier {
+            without
+        } else {
+            until_sent(dir.path(), "turn/start", 2).await;
+            controls.steer.send(without).await.unwrap();
+            SteerMessage::text("four")
+        };
+        until_sent(dir.path(), "session/resume", 1).await;
+        stop(&controls, false);
+        assert_eq!(dones_within(&mut stream, Duration::from_secs(2)).await, (vec![(DoneStatus::Interrupted, None)], false), "stopped earlier {stopped_earlier}");
+        let prompts = if stopped_earlier { 1 } else { 2 };
+        assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), prompts, "stopped earlier {stopped_earlier}");
+        controls.steer.send(last).await.unwrap();
+        let next = turn(&mut stream).await;
+        assert_eq!((done(&next).0, text(&next)), (DoneStatus::Completed, "Two.".to_owned()), "stopped earlier {stopped_earlier}: {next:?}");
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        assert_eq!(sent(&frames, "model/list").len(), 1);
+        assert_eq!(sent(&frames, "turn/start").len(), prompts + 1);
+    }
+}
+
+/// Muse gone while it reopens the session for a prompt: its turn ends, once,
+/// with what went wrong.
+#[tokio::test]
+async fn a_crash_while_the_session_is_reopened_ends_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = request(dir.path(), "closed-idle", "one");
+    after_reopening(dir.path(), &mut request, |rest| {
+        rest.truncate(1);
+        rest.push(r#"{"exit":3}"#.into());
+    });
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(request, run).await.unwrap();
+    assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    controls.steer.send(SteerMessage::text("two")).await.unwrap();
+    let (status, error, session) = done(&turn(&mut stream).await);
+    assert_eq!((status, session.is_some()), (DoneStatus::Errored, true));
+    assert!(error.is_some());
+    assert!(tokio::time::timeout(Duration::from_secs(20), stream.next()).await.unwrap().is_none());
+}
+
+/// Muse refusing the folder a new session is started in says so of that
+/// folder: there is no earlier session, and a new thread there helps nothing.
+#[tokio::test]
+async fn a_folder_refused_for_a_new_session_is_not_called_an_earlier_ones() {
+    for (resume, says, never) in [(false, "Use another folder", "earlier session"), (true, "earlier session was opened in", "Use another folder")] {
+        for reason in ["session_mcp_workspace_is_home", "session_mcp_trusted_cwd_unavailable", "session_mcp_path_under_workspace"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut request = request(dir.path(), if resume { "mcp-conflict-resume" } else { "simple" }, "hi");
+            request.env.insert("XDG_CONFIG_HOME".into(), dir.path().display().to_string());
+            request.env.insert("MUSE_FAKE_ADMISSION".into(), reason.into());
+            request.resume = resume.then(|| "old-session".into());
+            let (run, controls) = controls(vec![]);
+            let mut stream = harness().run(request, run).await.unwrap();
+            let (status, error, _) = done(&turn(&mut stream).await);
+            let error = error.unwrap();
+            assert_eq!(status, DoneStatus::Errored);
+            assert!(error.contains(says) && !error.contains(never), "resume {resume}, {reason}: {error}");
+            ends(stream, controls).await;
+            assert!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").is_empty());
+        }
+    }
+}
+
 /// In the home folder, an `.mcp.json` that appears while the run is up: the
 /// session is not reopened over it, and the prompt is not sent.
 #[tokio::test]
@@ -1315,6 +1680,27 @@ async fn servers_the_host_adds_in_a_vm_are_confirmed_by_name() {
         assert_eq!(done(&events).0 == DoneStatus::Completed, completes, "vm {vm}, {added}: {events:?}");
         ends(stream, controls).await;
         assert_eq!(log(dir.path(), "launch.ndjson")[0]["env"][zeron_harness::muse::GUEST_SERVERS_ENV], Value::Null);
+    }
+}
+
+/// A clash of one of those is said with their names: the driver itself passes
+/// none there.
+#[tokio::test]
+async fn a_clash_in_a_vm_names_the_servers_the_host_added() {
+    for (scenario, resume) in [("mcp-conflict-start", false), ("mcp-conflict-resume", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let xdg = host_config(dir.path(), &["Docs"]);
+        let mut request = request(dir.path(), scenario, "go");
+        request.env.insert("XDG_CONFIG_HOME".into(), xdg.display().to_string());
+        request.env.insert(zeron_harness::muse::GUEST_SERVERS_ENV.into(), r#"["pill","docs"]"#.into());
+        request.env.insert("MUSE_FAKE_ADDED".into(), r#"["pill","docs"]"#.into());
+        request.env.insert(zeron_harness::ISOLATED_VM_ENV.into(), "vm-1".into());
+        request.resume = resume.then(|| "old-session".into());
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        let error = done(&turn(&mut stream).await).1.unwrap();
+        assert!(error.contains("session MCP servers passed: pill, docs"), "{scenario}: {error}");
+        ends(stream, controls).await;
     }
 }
 

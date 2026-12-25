@@ -57,6 +57,9 @@ pub(super) enum Refused {
     /// Muse cannot take the member in the folder a stored session is for, or
     /// that folder is not known to be the one looked at.
     StoredFor,
+    /// Muse cannot take the member in the folder a new session is started
+    /// in, though [`opening`] found no reason why.
+    NotHere(PathBuf),
 }
 
 impl std::fmt::Display for Refused {
@@ -90,6 +93,12 @@ impl std::fmt::Display for Refused {
                 "Pill couldn't make sure Muse Code starts no MCP servers by itself in the folder this \
                  thread's earlier session was opened in, so this message wasn't answered. Continue \
                  in a new thread"
+            ),
+            Refused::NotHere(folder) => write!(
+                f,
+                "Muse Code can't keep a folder's own MCP servers from starting in {}, so this \
+                 message wasn't answered. Use another folder, then send it again",
+                folder.display()
             ),
         }
     }
@@ -136,12 +145,13 @@ pub(super) fn named_by_a_folder(root: &Path) -> Option<PathBuf> {
 }
 
 /// What a refusal says of the member itself, if it is one of it: a build
-/// that does not serve it, or a folder it cannot be taken in.
-pub(super) fn refused(failure: &Failure) -> Option<Refused> {
+/// that does not serve it, or a folder it cannot be taken in, which is said as
+/// `place`: a stored session's is not the run's to choose, a new one's is.
+pub(super) fn refused(failure: &Failure, place: Refused) -> Option<Refused> {
     match failure.reason.as_str() {
         "session_mcp_admission_unserved" => Some(Refused::NoLonger),
         "session_mcp_workspace_is_home" | "session_mcp_trusted_cwd_unavailable" | "session_mcp_path_under_workspace" => {
-            Some(Refused::StoredFor)
+            Some(place)
         }
         // A build that forgot the reason still names the member.
         "" if failure.message.contains("admitSessionMcpServers") => Some(Refused::NoLonger),
@@ -152,14 +162,14 @@ pub(super) fn refused(failure: &Failure) -> Option<Refused> {
 /// The servers of `passed` that an answer to `session/start` or
 /// `session/resume` does not say were admitted; `None` when it does not
 /// confirm the member: it names no servers at all, or one that was not
-/// passed. Names are held against each other in any case, as Muse does.
+/// passed. Names are held against each other in any ASCII case, as wherever
+/// the run's servers are told apart.
 pub(super) fn admitted<'a>(result: &Value, passed: &'a [String]) -> Option<Vec<&'a str>> {
     let named: Vec<&str> = result["admittedSessionMcpServers"].as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
-    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-    if !named.iter().all(|name| passed.iter().any(|sent| same(sent, name))) {
+    if !named.iter().all(|name| passed.iter().any(|sent| sent.eq_ignore_ascii_case(name))) {
         return None;
     }
-    Some(passed.iter().map(String::as_str).filter(|sent| !named.iter().any(|name| same(sent, name))).collect())
+    Some(passed.iter().map(String::as_str).filter(|sent| !named.iter().any(|name| sent.eq_ignore_ascii_case(name))).collect())
 }
 
 #[cfg(test)]
@@ -189,20 +199,25 @@ mod tests {
         for unconfirmed in [json!(["pill", "docs", "folders"]), json!(["folders"]), json!([1]), json!(["pill", null]), json!(null), json!("pill"), json!({ "pill": true })] {
             assert_eq!(says(unconfirmed.clone()), None, "{unconfirmed}");
         }
+        let other = ["\u{e9}t\u{e9}".to_owned()];
+        assert_eq!(admitted(&json!({ "admittedSessionMcpServers": ["\u{c9}T\u{c9}"] }), &other), None, "ASCII case alone, as the session's own are told apart");
         assert_eq!(admitted(&json!({ "session": {} }), &passed), None);
         assert_eq!(admitted(&json!({ "admittedSessionMcpServers": [] }), &[]), Some(vec![]), "none of its own");
         assert_eq!(admitted(&json!({ "admittedSessionMcpServers": ["folders"] }), &[]), None);
     }
 
     /// A refusal of the member is told from any other by its reason, and each
-    /// has words of its own.
+    /// has words of its own: a folder's are of the session it is said of.
     #[test]
     fn a_refusal_of_the_member_is_told_by_its_reason() {
         let failure = |reason: &str, message: &str| Failure { code: -32602, kind: "invalidParams".into(), reason: reason.into(), message: message.into() };
+        let refused = |failure: &Failure| super::refused(failure, Refused::StoredFor);
         let of = |reason: &str| refused(&failure(reason, "no"));
         assert_eq!(of("session_mcp_admission_unserved"), Some(Refused::NoLonger));
         for place in ["session_mcp_workspace_is_home", "session_mcp_trusted_cwd_unavailable", "session_mcp_path_under_workspace"] {
             assert_eq!(of(place), Some(Refused::StoredFor), "{place}");
+            let here = super::refused(&failure(place, "no"), Refused::NotHere("/w".into())).unwrap().to_string();
+            assert!(here.contains("in /w") && here.contains("Use another folder") && !here.contains("earlier session"), "{here}");
         }
         assert_eq!(of("session_mcp_name_conflict"), None);
         assert_eq!(refused(&failure("", "unknown field admitSessionMcpServers")), Some(Refused::NoLonger));

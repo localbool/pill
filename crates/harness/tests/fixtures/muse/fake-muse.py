@@ -6,9 +6,10 @@ A scenario is NDJSON, one step per line:
       wait for the client to send that frame (frames arriving out of order are
       kept for later expects); bind values from it. With
       "reject_mcp_conflict": true, as Muse Code 1.5.0 does on session/start and
-      session/resume: when a session MCP server (params.config.mcpServers) is
-      named, in any case, as a host one ($XDG_CONFIG_HOME/muse/settings.json
-      mcpServers, or ~/.config's) or one of "host_plugin_servers" on the step,
+      session/resume: when a session MCP server (params.config.mcpServers)
+      (or one the host adds on the way, MUSE_FAKE_ADDED) is named, in any case, as
+      a host one ($XDG_CONFIG_HOME/muse/settings.json mcpServers, or
+      ~/.config's) or one of "host_plugin_servers" on the step,
       the request is refused and the rest of the scenario is skipped.
   {"emit": <frame>}   write a frame; "$NAME" strings are replaced by bound values.
   {"stderr": "..."} / {"sleep": ms} / {"exit": code}
@@ -22,7 +23,8 @@ build a scenario was recorded from, and as Muse Code 1.5.1+ does it says which
 session MCP servers it admitted when session/start or session/resume asks
 (config.admitSessionMcpServers); MUSE_FAKE_ADMISSION=silent leaves that out, as
 a build that does not know the member would, =extra names one more, and
-=unserved refuses the request. With "-reopen" after it, only session/resume's.
+=unserved refuses the request, as =session_mcp_<reason> does for the folder it
+is opened in. With "-reopen" after it, only session/resume's.
 In a VM, where the host adds servers on the way, MUSE_FAKE_ADDED (a JSON array)
 names those admitted beside the ones asked.
 
@@ -109,7 +111,11 @@ def read_any():
             how = admission.removesuffix("-reopen")
             if admission.endswith("-reopen") and frame["method"] == "session/start":
                 how = ""
-            if how == "unserved":
+            if how.startswith("session_mcp_"):
+                write({"jsonrpc": "2.0", "id": frame["id"], "error": {
+                    "code": -32602, "message": "%s.admitSessionMcpServers: %s" % (frame["method"], how),
+                    "data": {"kind": "invalidParams", "reason": how}}})
+            elif how == "unserved":
                 write({"jsonrpc": "2.0", "id": frame["id"], "error": {
                     "code": -32602,
                     "message": "%s.admitSessionMcpServers is not served by this host" % frame["method"],
@@ -180,7 +186,8 @@ def host_mcp_names(step):
 
 
 def mcp_conflict(frame, step):
-    session = ((frame.get("params") or {}).get("config") or {}).get("mcpServers") or {}
+    session = list(((frame.get("params") or {}).get("config") or {}).get("mcpServers") or {})
+    session += json.loads(os.environ.get("MUSE_FAKE_ADDED", "[]"))
     clashes = sorted(name for name in session if name.lower() in host_mcp_names(step))
     record("mcp_check.ndjson", {"method": frame.get("method"), "session": sorted(session), "clashes": clashes})
     return clashes

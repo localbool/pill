@@ -179,6 +179,22 @@ fn prompt_refused(reason: &str, session: &str) -> String {
     }
 }
 
+/// How often a session is reopened for one prompt, when what came meanwhile
+/// says it was unloaded again. Past it `turn/start`'s own answer decides.
+const REOPENINGS: usize = 2;
+
+/// What came of reopening the session before a prompt
+/// ([`Runner::reopen_if_needed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reopened {
+    /// It is one to prompt.
+    Ready,
+    /// It is not, with the run's error set: [`Runner::not_reopened`].
+    Refused,
+    /// The turn was stopped meanwhile: [`Runner::stopped_reopening`].
+    Stopped,
+}
+
 /// What a request in flight was for.
 enum Pending {
     /// A prompt's `turn/start`; `turn` is the id it would start, `resend`
@@ -257,14 +273,25 @@ pub(super) struct Runner {
     pub stop_deadline: Duration,
     /// When the turn stop in flight gives up on Muse.
     stop_by: Option<tokio::time::Instant>,
-    /// The run ended because Muse did not confirm a stop in time: its turn
-    /// is settled before the host is shut down.
+    /// The run ended because Muse did not confirm a stop in time, or did not
+    /// reopen the session for one: its turn is settled before the host is
+    /// shut down.
     pub retired_by_stop: bool,
     /// Muse unloaded the session (`session/closed`) or lost its live view
     /// (`session/viewHealthChanged`): the next prompt resumes it first.
     reopen: bool,
     /// It could not be: the run ends ([`Runner::not_reopened`]).
     not_reopened: bool,
+    /// The session is being reopened, and the frames that came meanwhile
+    /// handled, for a prompt that waits on it.
+    reopening: bool,
+    /// A stop was asked since that began.
+    reopen_stopped: bool,
+    /// That prompt still owes a `Done`: its turn has not begun, and none said
+    /// since took it along. Any but a `Completed` one does ([`Self::end`]): the
+    /// host drops the prompts still on their way at a stop, and ends the run at
+    /// an error, but goes on waiting for them once a turn completed.
+    unsent: bool,
     /// A model retry was scheduled and its attempt has not started yet.
     retry_pending: bool,
     /// The reminder agents holding the turn open after its foreground work
@@ -337,6 +364,9 @@ impl Runner {
             retired_by_stop: false,
             reopen: false,
             not_reopened: false,
+            reopening: false,
+            reopen_stopped: false,
+            unsent: false,
             retry_pending: false,
             blocking_reminders: Vec::new(),
             standing_effort: None,
@@ -381,14 +411,16 @@ impl Runner {
         .await
     }
 
-    /// The run's last word for an unfinished turn (teardown, crash), or for a
-    /// run that ended before its first turn: one `Done` with the run's own
-    /// error, and no session, so the stored one is tried again next message
-    /// (as when Muse refuses to reopen it). Without it the engine's "harness
-    /// stream ended without Done" would be all that showed.
+    /// The run's last word for an unfinished turn (teardown, crash), one whose
+    /// prompt still waited on a reopening, or a run that ended before its
+    /// first turn: one `Done` with the run's own error, and for the last no
+    /// session, so the stored one is tried again next message (as when Muse
+    /// refuses to reopen it). Without it the engine's "harness stream ended
+    /// without Done" would be all that showed.
     pub async fn finish(&mut self) -> Result<(), HarnessError> {
         let opening = std::mem::take(&mut self.opening);
-        if self.active.is_none() && !self.first && !opening {
+        let unsent = std::mem::take(&mut self.unsent);
+        if self.active.is_none() && !self.first && !opening && !unsent {
             return Ok(());
         }
         self.active = None;
@@ -484,7 +516,7 @@ impl Runner {
             return true;
         }
         let refused = if asks_admission(params) {
-            let passed = self.passed_servers();
+            let passed = self.passed_servers(params);
             match own_servers::admitted(answer, &passed) {
                 Some(missing) => {
                     if !missing.is_empty() {
@@ -516,17 +548,14 @@ impl Runner {
         session_servers(self.request.mcp.as_ref(), &self.request.extra_mcp, &self.request.env)
     }
 
-    /// Their names.
-    fn session_server_names(&self) -> Vec<String> {
-        self.own_servers().into_iter().map(|(server, _)| server.name).collect()
-    }
-
-    /// [`Self::session_server_names`], and those the host adds on the way to
-    /// a Muse Code that runs whole in an Isolated VM
-    /// ([`super::GUEST_SERVERS_ENV`]).
-    fn passed_servers(&self) -> Vec<String> {
-        let mut names = self.session_server_names();
-        if self.request.env.contains_key(crate::ISOLATED_VM_ENV)
+    /// The names of the servers `params` open a session with, as they were
+    /// sent, and of those the host adds to them on the way to a Muse Code that
+    /// runs whole in an Isolated VM ([`super::GUEST_SERVERS_ENV`]).
+    fn passed_servers(&self, params: &Value) -> Vec<String> {
+        let sent = params["config"]["mcpServers"].as_object();
+        let mut names: Vec<String> = sent.into_iter().flat_map(|servers| servers.keys().cloned()).collect();
+        if asks_admission(params)
+            && self.request.env.contains_key(crate::ISOLATED_VM_ENV)
             && let Some(added) = self.request.env.get(super::GUEST_SERVERS_ENV)
         {
             names.extend(serde_json::from_str::<Vec<String>>(added).unwrap_or_default());
@@ -618,14 +647,14 @@ impl Runner {
             "session/resume refused: {}",
             refused.message
         );
-        if let Some(refused) = own_servers::refused(&refused) {
+        if let Some(refused) = own_servers::refused(&refused, own_servers::Refused::StoredFor) {
             return Ok(Err(Some(refused.to_string())));
         }
         // A session server named as one of the host's or a plugin's: said
         // with the servers passed, the session kept for the next message (a
         // rename lets it reopen).
         if mcp_name_conflict(&refused) {
-            return Ok(Err(Some(mcp_conflict_error("session/resume", &self.session_server_names()))));
+            return Ok(Err(Some(mcp_conflict_error("session/resume", &self.passed_servers(&params)))));
         }
         Ok(Err(match ResumeRefusal::of(&refused) {
             ResumeRefusal::Gone => None,
@@ -712,13 +741,13 @@ impl Runner {
         }
         let result = match self.host.call("session/start", params.clone(), backlog).await? {
             Ok(result) => result,
-            Err(failure) if own_servers::refused(&failure).is_some() => {
+            Err(failure) if let Some(refused) = own_servers::refused(&failure, own_servers::Refused::NotHere((&self.root).into())) => {
                 tracing::warn!(target: "zeron_harness::muse", version = ?self.host.version, reason = %failure.reason, "session/start refused: {}", failure.message);
-                self.error = own_servers::refused(&failure).map(|refused| refused.to_string());
+                self.error = Some(refused.to_string());
                 return Ok(None);
             }
             Err(failure) if mcp_name_conflict(&failure) => {
-                let servers = self.session_server_names();
+                let servers = self.passed_servers(&params);
                 tracing::warn!(
                     target: "zeron_harness::muse",
                     servers = ?servers,
@@ -744,50 +773,144 @@ impl Runner {
     /// lost its live view: `session/resume` (which also re-subscribes this
     /// connection) and the approval mode. Its servers start afresh with it,
     /// so the answer is waited for and looked at as at the start
-    /// ([`Self::kept_out`]): `false` when the session is not one to prompt,
-    /// with the run's error set. No prompt may follow then
-    /// ([`Self::not_reopened`]).
+    /// ([`Self::kept_out`]): no prompt may follow one that is not
+    /// [`Reopened::Ready`].
     ///
     /// (Boxed: the frames that came meanwhile are handled here, and one may
     /// reopen again.)
-    fn reopen_if_needed(&mut self) -> futures::future::BoxFuture<'_, Result<bool, HarnessError>> {
+    fn reopen_if_needed(&mut self) -> futures::future::BoxFuture<'_, Result<Reopened, HarnessError>> {
         Box::pin(async move {
-            if !std::mem::take(&mut self.reopen) || self.session.is_empty() {
-                return Ok(true);
+            if !self.reopen || self.session.is_empty() {
+                return Ok(Reopened::Ready);
             }
-            let id = self.session.clone();
-            let mut backlog = Vec::new();
-            let resumed = tokio::time::timeout(OPEN_TIMEOUT, self.resume(&id, &mut backlog)).await;
-            let refused = match resumed {
-                Ok(resumed) => resumed?.err(),
-                Err(_) => {
-                    tracing::warn!(target: "zeron_harness::muse", session = %id, "session/resume did not answer in time");
-                    Some(None)
+            // Found by a frame that came during a reopening stopped since: no
+            // prompt goes out that another could be for.
+            if self.reopening && self.reopen_stopped {
+                return Ok(Reopened::Stopped);
+            }
+            let outer = !std::mem::replace(&mut self.reopening, true);
+            if outer {
+                self.reopen_stopped = false;
+                self.unsent = true;
+            }
+            let mut reopened = Reopened::Ready;
+            for _ in 0..REOPENINGS {
+                reopened = self.reopen_once().await?;
+                // What came meanwhile may have found it unloaded again.
+                if reopened != Reopened::Ready || !self.reopen {
+                    break;
                 }
-            };
-            if let Some(refused) = refused {
-                self.error = Some(refused.unwrap_or_else(|| resume_refused("", &id)));
-                return Ok(false);
             }
-            let mode = self.client.request(
-                "session/setApprovalMode",
-                json!({"sessionId": self.session, "mode": self.approval_mode()}),
-            )?;
-            self.pending
-                .insert(mode, Pending::Other("session/setApprovalMode"));
-            // What ran in the background meanwhile may have ended unseen.
-            self.reconcile_tasks()?;
-            for frame in backlog {
-                self.frame(frame).await?;
+            if outer {
+                self.reopening = false;
+                // Any other is settled by who asked, or as the run ends.
+                if reopened == Reopened::Ready {
+                    self.unsent = false;
+                }
             }
-            // One of those may have found it unloaded again, and not reopened.
-            Ok(!self.not_reopened)
+            Ok(reopened)
         })
+    }
+
+    /// One reopening of [`Self::reopen_if_needed`]. A stop asked meanwhile
+    /// keeps the prompt from being sent, and has until the stop deadline to
+    /// see the session reopened; past it, or when it is not one to prompt,
+    /// the host is retired. (One for "send now" never retires it for being
+    /// slow: it waits as long as the reopening may take.)
+    async fn reopen_once(&mut self) -> Result<Reopened, HarnessError> {
+        self.reopen = false;
+        let id = self.session.clone();
+        let (turn, stop_deadline) = (self.turn.clone(), self.stop_deadline);
+        let mut backlog = Vec::new();
+        let mut stopped = false;
+        let mut stop_by = None;
+        let resumed = {
+            let resuming = tokio::time::timeout(OPEN_TIMEOUT, self.resume(&id, &mut backlog));
+            tokio::pin!(resuming);
+            loop {
+                tokio::select! {
+                    resumed = &mut resuming => break resumed.ok(),
+                    _ = turn.stop_requested() => {
+                        stopped = true;
+                        stop_by = turn.retires_on_deadline().then(|| tokio::time::Instant::now() + stop_deadline);
+                    }
+                    _ = tokio::time::sleep_until(stop_by.unwrap_or_else(tokio::time::Instant::now)), if stop_by.is_some() => break None,
+                }
+            }
+        };
+        self.reopen_stopped |= stopped;
+        let refused = match resumed {
+            Some(resumed) => resumed?.err(),
+            None => {
+                tracing::warn!(target: "zeron_harness::muse", session = %id, stopped, "session/resume did not answer in time");
+                Some(None)
+            }
+        };
+        if let Some(refused) = refused {
+            if self.reopen_stopped {
+                self.retired_by_stop = true;
+                return Ok(Reopened::Stopped);
+            }
+            self.error = Some(refused.unwrap_or_else(|| resume_refused("", &id)));
+            return Ok(Reopened::Refused);
+        }
+        let mode = self.client.request(
+            "session/setApprovalMode",
+            json!({"sessionId": self.session, "mode": self.approval_mode()}),
+        )?;
+        self.pending
+            .insert(mode, Pending::Other("session/setApprovalMode"));
+        // What ran in the background meanwhile may have ended unseen.
+        self.reconcile_tasks()?;
+        for frame in backlog {
+            // (All of them, also once stopped: a turn or background work may
+            // have ended in one. None reopens the session then.)
+            self.frame(frame).await?;
+            // It found the session unloaded again, and not reopened.
+            if self.over() {
+                break;
+            }
+        }
+        Ok(if self.not_reopened {
+            Reopened::Refused
+        } else if self.reopen_stopped {
+            Reopened::Stopped
+        } else {
+            Reopened::Ready
+        })
+    }
+
+    /// Whether the run ends here, its host retired: no prompt may follow.
+    fn over(&self) -> bool {
+        self.not_reopened || self.retired_by_stop
+    }
+
+    /// The turn was stopped while its prompt waited on a reopening
+    /// ([`Self::reopen_if_needed`]), so that is not sent: it ends stopped,
+    /// unless its end was said meanwhile ([`Self::unsent`]). A host retired for
+    /// it says so as the run ends ([`Self::finish`]).
+    /// `refused`: the turn Muse had refused to start, when that is what waited.
+    async fn stopped_reopening(&mut self, refused: Option<&str>) -> Result<(), HarnessError> {
+        if self.retired_by_stop {
+            return Ok(());
+        }
+        if self.active.is_some() && self.active.as_deref() != refused {
+            // Another turn goes on: that is what is stopped, and its end is
+            // the prompt's too.
+            self.unsent = false;
+            self.stop();
+            return Ok(());
+        }
+        if self.active.is_none() && !self.unsent {
+            return Ok(());
+        }
+        self.end(DoneStatus::Interrupted).await
     }
 
     /// The session could not be reopened as it must be
     /// ([`Self::reopen_if_needed`], which set the error): the turn that waited
-    /// on it ends with that error and the run with it, so its host is retired.
+    /// on it ends with that error, unless its end was said meanwhile
+    /// ([`Self::unsent`]), and the run with it, so its host is retired.
     /// The stored session is kept, and the next message opens it in a new one.
     async fn not_reopened(&mut self) -> Result<(), HarnessError> {
         if self.not_reopened {
@@ -798,6 +921,9 @@ impl Runner {
             let _ = self.interrupt_turn(&turn);
         }
         self.not_reopened = true;
+        if self.active.is_none() && !self.unsent {
+            return Ok(());
+        }
         self.end(DoneStatus::Errored).await
     }
 
@@ -895,10 +1021,13 @@ impl Runner {
         self.opening = false;
         for frame in backlog {
             self.frame(frame).await?;
+            if self.over() {
+                break;
+            }
         }
         let mut open = !self.read_only;
         loop {
-            if self.not_reopened || !open && self.active.is_none() && self.pending.is_empty() {
+            if self.over() || !open && self.active.is_none() && self.pending.is_empty() {
                 return Ok(());
             }
             let stop_by = self.stop_by.filter(|_| self.active.is_some());
@@ -1171,8 +1300,10 @@ impl Runner {
     async fn steer(&mut self, steer: SteerMessage) -> Result<(), HarnessError> {
         // A changed model applies on the live session before the prompt it
         // came with (commands run in order); the effort rides the turn.
-        if !self.reopen_if_needed().await? {
-            return self.not_reopened().await;
+        match self.reopen_if_needed().await? {
+            Reopened::Ready => {}
+            Reopened::Refused => return self.not_reopened().await,
+            Reopened::Stopped => return self.stopped_reopening(None).await,
         }
         if let Some(next) = steer.config {
             let model_changed = next.model != self.request.model;
@@ -1193,8 +1324,22 @@ impl Runner {
                 None if effort_changed || (model_changed && self.standing_effort.is_some()) => {
                     let mut backlog = Vec::new();
                     self.reset_effort(&mut backlog).await?;
+                    // (Not one of an earlier prompt's.)
+                    self.reopen_stopped = false;
+                    let mut stopped = false;
                     for frame in backlog {
                         Box::pin(self.frame(frame)).await?;
+                        // One found it unloaded, and it was not reopened: no
+                        // prompt may follow.
+                        if self.over() {
+                            return Ok(());
+                        }
+                        stopped |= self.reopen_stopped;
+                    }
+                    // Nor when the turn was stopped as it was reopened: that
+                    // end was this prompt's too.
+                    if stopped {
+                        return Ok(());
                     }
                 }
                 None => {}
@@ -1416,8 +1561,40 @@ impl Runner {
                     // resume it and send the prompt once more.
                     tracing::info!(target: "zeron_harness::muse", "turn/start found the session unloaded; resuming and sending again");
                     self.reopen = true;
-                    if !self.reopen_if_needed().await? {
-                        return self.not_reopened().await;
+                    let began = self.active.as_deref() == Some(&turn);
+                    if began && self.interrupting {
+                        // Stopped before Muse began it: there is no turn whose
+                        // end Muse would say, and none to send again.
+                        return self.end(DoneStatus::Interrupted).await;
+                    }
+                    if !began && !self.deliveries.contains(&turn) {
+                        // Cancelled since (a stop): not to be sent again.
+                        return Ok(());
+                    }
+                    match self.reopen_if_needed().await? {
+                        Reopened::Ready => {}
+                        Reopened::Refused => return self.not_reopened().await,
+                        Reopened::Stopped => {
+                            self.deliveries.retain(|delivery| delivery != &turn);
+                            self.delivery_messages.remove(&turn);
+                            if !self.reopening {
+                                return self.stopped_reopening(Some(&turn)).await;
+                            }
+                            // Found while another prompt's reopening goes on:
+                            // that one settles the stop for both. Muse never
+                            // began this turn, so it is not one to interrupt.
+                            if self.active.as_deref() == Some(&turn) {
+                                self.active = None;
+                                self.watchdog.disarm();
+                                self.unsent = true;
+                            }
+                            return Ok(());
+                        }
+                    }
+                    if began && self.active.as_deref() != Some(&turn) {
+                        // Its turn ended meanwhile, and said why: an answer
+                        // now would be to a message said to have none.
+                        return Ok(());
                     }
                     let again = self
                         .submit_as(&resend.prompt, &resend.attachments, resend.if_busy, true)
@@ -1790,6 +1967,9 @@ impl Runner {
         self.watchdog.disarm();
         self.stop_by = None;
         self.first = false;
+        if status != DoneStatus::Completed {
+            self.unsent = false;
+        }
         self.interrupting = false;
         self.retry_pending = false;
         self.blocking_reminders.clear();

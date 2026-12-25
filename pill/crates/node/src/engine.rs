@@ -1710,6 +1710,9 @@ impl Hooked {
         // So are the servers added in a VM to Muse Code's own
         // ([`zeron_harness::muse::GUEST_SERVERS_ENV`]).
         request.env.remove(zeron_harness::muse::GUEST_SERVERS_ENV);
+        // So is the Isolated VM the run is in ([`zeron_harness::ISOLATED_VM_ENV`]):
+        // a driver starts less there, and takes the host's word for the rest.
+        request.env.remove(zeron_harness::ISOLATED_VM_ENV);
         // Host access ([`zeron_harness::acp::ANTIGRAVITY_HOST_ACCESS_ENV`])
         // likewise: granted only by the node's own extras for a thread's run
         // (`Shared::before_run`), never carried in by a request.
@@ -3098,6 +3101,31 @@ mod tests {
             request.env.insert(VOUCHED_GIT_DIR_ENV.to_owned(), "/the/requests".to_owned());
             registry.prepare_run(zeron_engine::HarnessId::Codex, Some(chat), &mut request).await.unwrap();
             assert_eq!(request.env.get(VOUCHED_GIT_DIR_ENV).map(String::as_str), vouched, "{chat}");
+        }
+    }
+
+    /// Which Isolated VM a run is in, and the servers added there to Muse
+    /// Code's, are the node's to say: a request's never reach its driver.
+    #[tokio::test]
+    async fn only_the_node_says_a_run_is_in_an_isolated_vm() {
+        use zeron_harness::{ISOLATED_VM_ENV, muse::GUEST_SERVERS_ENV};
+        struct Isolates;
+        impl RunHook for Isolates {
+            fn before_run(&self, _harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
+                let mut extras = RunExtras::default();
+                if chat == Some("isolated") {
+                    extras.env.extend([(ISOLATED_VM_ENV, "vm-1"), (GUEST_SERVERS_ENV, r#"["pill"]"#)].map(|(name, value)| (name.to_owned(), value.to_owned())));
+                }
+                Ok(extras)
+            }
+        }
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(Hooked::new(Arc::new(Isolates))));
+        for (chat, said) in [("thread", [None, None]), ("isolated", [Some("vm-1"), Some(r#"["pill"]"#)])] {
+            let mut request: zeron_proto::RunRequest = serde_json::from_value(json!({ "prompt": "", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null })).unwrap();
+            request.env.extend([(ISOLATED_VM_ENV, "vm-forged"), (GUEST_SERVERS_ENV, r#"["folders"]"#)].map(|(name, value)| (name.to_owned(), value.to_owned())));
+            registry.prepare_run(zeron_engine::HarnessId::Muse, Some(chat), &mut request).await.unwrap();
+            assert_eq!([ISOLATED_VM_ENV, GUEST_SERVERS_ENV].map(|name| request.env.get(name).map(String::as_str)), said, "{chat}");
         }
     }
 

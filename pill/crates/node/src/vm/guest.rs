@@ -88,9 +88,14 @@ impl Opens {
     /// opens a session; every other as it is, byte for byte. `port`: the guest's
     /// own way to the proxy, where it has one.
     pub fn told(&self, line: Vec<u8>, port: Option<u16>) -> Vec<u8> {
-        // Looked for before it is read: a prompt may be megabytes.
-        let near = &line[..line.len().min(1 << 16)];
-        if self.tools.is_empty() || !near.windows(9).any(|at| at == b"\"session/") {
+        /// A message's method alone, wherever in it that is: nothing else of
+        /// it is kept as it is read, for a prompt may be megabytes.
+        #[derive(serde::Deserialize)]
+        struct Said {
+            #[serde(default)]
+            method: String,
+        }
+        if self.tools.is_empty() || !serde_json::from_slice::<Said>(&line).is_ok_and(|said| said.method.starts_with("session/")) {
             return line;
         }
         let Ok(mut message) = serde_json::from_slice::<Value>(&line) else { return line };
@@ -635,6 +640,10 @@ mod tests {
             assert_eq!(opens(true, &["pill"]).told(untouched.clone(), Some(1)), untouched);
         }
         assert_eq!(opens(true, &[]).told(line("session/new"), None), line("session/new"));
+        // However much of the message comes before its method.
+        let long = format!("{{\"params\":{{\"cwd\":\"/{}\"}},\"id\":3,\"method\":\"session/new\"}}\n", "w".repeat(1 << 20));
+        let told: Value = serde_json::from_slice(&opens(false, &["pill"]).told(long.into_bytes(), Some(40123))).unwrap();
+        assert_eq!(told["params"]["mcpServers"][0], server);
     }
 
     /// Where a run of Muse's in a VM says its models are: an account's key, or

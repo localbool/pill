@@ -1152,7 +1152,6 @@ impl RunHook for Shared {
             if let Some(servers) = vm_mcp_servers_value(&self.mcp.servers_of(&row.thread), skip_remote_mcp) {
                 extras.env.insert(crate::vm::egress::MCP_SERVERS_VAR.to_owned(), servers);
             }
-            name_guest_servers(harness, &mut extras.env);
         }
         if !skipped_remote.is_empty() {
             let thread = own.as_ref().map(|row| row.thread.to_string()).unwrap_or_default();
@@ -1180,7 +1179,7 @@ impl RunHook for Shared {
             // through the gateway.
             self.note_run_mode(harness, own.as_ref(), false, None);
             guard_http_servers(&mut extras);
-            isolate(vm_env, &mut extras);
+            isolate(harness, vm_env, &mut extras);
             self.grant_host_access(harness, own.as_ref(), &mut extras);
             self.vouch_for_worktree(harness, own.as_ref(), &mut extras);
             return Ok(extras);
@@ -1324,7 +1323,7 @@ impl RunHook for Shared {
         let account = if gateway || mode != crate::grants::RunAuth::Account { None } else { bound.map(|grant| grant.account).or_else(|| crate::grants::account_name(&paths, &table.harness)) };
         self.note_bound_run(harness, chat, own.as_ref(), gateway, account.as_deref());
         guard_http_servers(&mut extras);
-        isolate(vm_env, &mut extras);
+        isolate(harness, vm_env, &mut extras);
         self.grant_host_access(harness, own.as_ref(), &mut extras);
         self.vouch_for_worktree(harness, own.as_ref(), &mut extras);
         Ok(extras)
@@ -1806,13 +1805,17 @@ fn guard_http_servers(extras: &mut RunExtras) {
 /// Isolated or not, no setting names its harness's program: on Windows, where
 /// what starts it in the VM is this process's own variable, one that did would
 /// run on the machine in its place ([`crate::vm::exec::without_programs`]).
-fn isolate(vm_env: Option<std::collections::BTreeMap<String, String>>, extras: &mut RunExtras) {
+/// Nor does one say which servers `vm-exec` adds for Muse Code
+/// ([`name_guest_servers`]): they are named here, once every setting is in.
+fn isolate(harness: &str, vm_env: Option<std::collections::BTreeMap<String, String>>, extras: &mut RunExtras) {
     crate::vm::exec::without_programs(&mut extras.env);
+    extras.env.remove(zeron_harness::muse::GUEST_SERVERS_ENV);
     let Some(vm_env) = vm_env else { return };
     extras.tool_servers.clear();
     // Nor one of the VM's own in another case, which Windows takes for it.
     extras.env.retain(|name, _| !vm_env.keys().any(|ours| ours.eq_ignore_ascii_case(name)));
     extras.env.extend(vm_env);
+    name_guest_servers(harness, &mut extras.env);
 }
 
 #[async_trait::async_trait]
@@ -3548,20 +3551,35 @@ mod tests {
         };
         let names = |extras: &RunExtras| extras.env.keys().cloned().collect::<Vec<_>>();
         let mut extras = given();
-        isolate(Some([("PILL_VM".to_owned(), "vm-1".to_owned()), ("CLAUDE_CODE_EXECUTABLE".to_owned(), "/data/engine/vm-launch/claude".to_owned())].into()), &mut extras);
+        isolate("claude-code", Some([("PILL_VM".to_owned(), "vm-1".to_owned()), ("CLAUDE_CODE_EXECUTABLE".to_owned(), "/data/engine/vm-launch/claude".to_owned())].into()), &mut extras);
         assert!(extras.tool_servers.is_empty());
         assert_eq!((extras.env["PILL_VM"].as_str(), extras.env["CLAUDE_CODE_EXECUTABLE"].as_str()), ("vm-1", "/data/engine/vm-launch/claude"));
         assert_eq!(names(&extras), ["CLAUDE_CODE_EXECUTABLE", "KEPT", "PILL_VM"]);
         // On Windows its launcher is this process's own variable, and the run is
         // given none: a setting's would be the one started, on the machine.
         let mut extras = given();
-        isolate(Some([("PILL_VM".to_owned(), "vm-1".to_owned())].into()), &mut extras);
+        isolate("claude-code", Some([("PILL_VM".to_owned(), "vm-1".to_owned())].into()), &mut extras);
         assert_eq!(names(&extras), ["KEPT", "PILL_VM"]);
         assert_eq!(extras.env["PILL_VM"], "vm-1");
         // One that is not isolated keeps the rest.
         let mut extras = given();
-        isolate(None, &mut extras);
+        isolate("claude-code", None, &mut extras);
         assert_eq!((extras.tool_servers.len(), names(&extras)), (1, vec!["KEPT".to_owned(), "pill_vm".to_owned()]));
+    }
+
+    /// The servers `vm-exec` adds for Muse Code are the node's to name, over
+    /// any a setting of its does, and to a run in an Isolated VM alone.
+    #[test]
+    fn a_setting_never_names_the_servers_muse_is_given_in_a_vm() {
+        use zeron_harness::muse::GUEST_SERVERS_ENV;
+        let named = |harness: &str, vm: bool| {
+            let env = [(GUEST_SERVERS_ENV, r#"["folders"]"#), (crate::vm::egress::MCP_AT_VAR, "127.0.0.1:9"), (crate::vm::egress::MCP_KEY_VAR, "a-key"), (crate::vm::egress::MCP_PILL_VAR, "1")];
+            let mut extras = RunExtras { env: env.map(|(name, value)| (name.to_owned(), value.to_owned())).into(), ..RunExtras::default() };
+            isolate(harness, vm.then(|| [("PILL_VM".to_owned(), "vm-1".to_owned())].into()), &mut extras);
+            extras.env.remove(GUEST_SERVERS_ENV)
+        };
+        assert_eq!(named("muse", true).as_deref(), Some(r#"["pill"]"#));
+        assert_eq!((named("muse", false), named("codex", true)), (None, None));
     }
 
     /// An Antigravity lease of `account` at `version`, as a turn hands it.
