@@ -13,16 +13,21 @@ fun libVersion(name: String): String = shared(name) as String
 // Release signing reads environment variables only; no keystore or password is ever committed.
 val releaseKeystore: String? = System.getenv("PILL_ANDROID_KEYSTORE")?.takeIf { it.isNotBlank() }
 
-// A store build's version, from the environment: each Play upload needs a higher code. Unset or empty keeps the default.
-val appVersionCode: Int = System.getenv("PILL_ANDROID_VERSION_CODE")?.takeIf { it.isNotEmpty() }?.let {
+/** A build setting from the environment, else a Gradle property (F-Droid's build passes no environment); empty is unset. */
+fun setting(env: String, property: String): String? =
+    System.getenv(env)?.takeIf { it.isNotEmpty() } ?: (findProperty(property) as String?)?.takeIf { it.isNotEmpty() }
+
+// A store build's version: each Play upload needs a higher code. Unset or empty keeps the default.
+// `scripts/android-version.sh` works both out from a release tag.
+val appVersionCode: Int = setting("PILL_ANDROID_VERSION_CODE", "pillVersionCode")?.let {
     // 2100000000 is the highest code Google Play takes.
     it.toIntOrNull()?.takeIf { code -> code in 1..2_100_000_000 }
-        ?: throw GradleException("PILL_ANDROID_VERSION_CODE must be a whole number from 1 to 2100000000, not \"$it\"")
+        ?: throw GradleException("PILL_ANDROID_VERSION_CODE (or the Gradle property pillVersionCode) must be a whole number from 1 to 2100000000, not \"$it\"")
 } ?: 1
-val appVersionName: String = System.getenv("PILL_ANDROID_VERSION_NAME")?.takeIf { it.isNotEmpty() }?.let {
+val appVersionName: String = setting("PILL_ANDROID_VERSION_NAME", "pillVersionName")?.let {
     // One to three numbers, then semver's optional pre-release and build parts.
     it.trim().takeIf { name -> Regex("""[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?""").matches(name) }
-        ?: throw GradleException("PILL_ANDROID_VERSION_NAME must be a version, as 1.2.0 or 1.2.0-beta.1, not \"$it\"")
+        ?: throw GradleException("PILL_ANDROID_VERSION_NAME (or the Gradle property pillVersionName) must be a version, as 1.2.0 or 1.2.0-beta.1, not \"$it\"")
 } ?: "1.0"
 
 android {
@@ -36,6 +41,22 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    // Two builds of the one app: `play` (Google Play, dogfood) has push over Firebase Cloud Messaging; `foss` (F-Droid,
+    // stores without Google services) has no Firebase or Google Play services code at all. `PushBridge` is the seam.
+    flavorDimensions += "store"
+    productFlavors {
+        create("play") {
+            dimension = "store"
+            isDefault = true
+        }
+        create("foss") { dimension = "store" }
+    }
+    // Off, so a build of the same source is the same file: the list of dependencies (encrypted to Google's key, in the
+    // APK's signing block and the bundle) and the Git commit.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
     buildFeatures {
         // `BuildConfig.DEBUG`: the share sheet's visual preview (MainActivity, ShareTargetActivity) exists only in debug.
@@ -73,6 +94,7 @@ android {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")
+            vcsInfo.include = false
         }
     }
 }
@@ -87,9 +109,9 @@ dependencies {
     implementation("androidx.fragment:fragment:${libVersion("androidxFragmentVersion")}")
     implementation(project(":capacitor-android"))
 
-    // Push: FCM only (no Analytics). It stays dormant until the user registers for push.
-    implementation(platform("com.google.firebase:firebase-bom:${libVersion("firebaseBomVersion")}"))
-    implementation("com.google.firebase:firebase-messaging")
+    // Push: FCM only (no Analytics), in the play flavor alone. It stays dormant until the user registers for push.
+    "playImplementation"(platform("com.google.firebase:firebase-bom:${libVersion("firebaseBomVersion")}"))
+    "playImplementation"("com.google.firebase:firebase-messaging")
     // X25519 for pill.push.v1; the rest is javax.crypto.
     implementation("com.google.crypto.tink:tink-android:${libVersion("tinkAndroidVersion")}")
     implementation("androidx.biometric:biometric:${libVersion("androidxBiometricVersion")}")
@@ -111,10 +133,15 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:${libVersion("androidxEspressoCoreVersion")}")
 }
 
+// The names the JVM tests had before the app had flavors, for the dogfood build and anything else that still uses them.
+for (type in listOf("Debug", "Release")) tasks.register("test${type}UnitTest") { dependsOn("testPlay${type}UnitTest") }
+
 // Written by `npx cap sync` (Groovy): Java 21 and any Capacitor plugin projects.
 apply(from = "capacitor.build.gradle")
 
-// FCM needs google-services.json, which is never committed; without it the app builds and push stays off.
-if (file("google-services.json").exists()) {
+// FCM needs google-services.json, which is never committed; without it the app builds and push stays off. Never for the
+// foss flavor (see the root build file); a run that names neither flavor still leaves foss out.
+if (rootProject.extra["googleServices"] as Boolean) {
     apply(plugin = "com.google.gms.google-services")
+    tasks.configureEach { if (Regex("process.*Foss.*GoogleServices").matches(name)) enabled = false }
 }

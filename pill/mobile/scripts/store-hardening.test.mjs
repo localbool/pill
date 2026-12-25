@@ -12,6 +12,9 @@
 //     relay's anonymous analytics in the privacy manifest; standard encryption only.
 //   - Android (A1, A12, B4): the advertising id stripped, the optional hardware features declared, R8 keep rules for
 //     the classes the manifest and Capacitor reach by name, and the build script's App Bundle and 16 KB checks.
+//   - Android's play and foss flavors: Firebase in play alone, no dependency list or Git commit in a build, the version a
+//     release tag stands for, `build-android.sh` run against stand-ins for npm and Gradle, `check-foss-apk.sh` run on
+//     made-up archives, and F-Droid's texts and draft recipe.
 //   - Store builds: `build-ios-ipa.sh` is run for real against stand-ins for Xcode's tools (`iosBuild`), and what it
 //     passes them is checked: the ad hoc default, App Store export and upload, versions, the API key, manual signing,
 //     and that a build without the App Group on all four bundles is never uploaded or kept. Android's version
@@ -22,7 +25,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { swiftCode } from "./swift-source.mjs";
@@ -282,8 +285,6 @@ test("R8 keeps what the manifest and Capacitor reach by name", () => {
 
 test("the Android build makes an App Bundle and checks 16 KB page alignment", () => {
   const script = read("scripts/build-android.sh");
-  assert.match(script, /\bbundleRelease\b/);
-  assert.match(script, /\bassembleRelease\b/);
   assert.match(script, /Pill\.aab/);
   assert.match(script, /PILL_ANDROID_FORMAT/);
   assert.match(script, /check-elf-alignment\.sh/);
@@ -900,13 +901,15 @@ test("Android takes its version code and name from the environment, else 1 and 1
   const gradle = read("android/app/build.gradle.kts");
   assert.match(gradle, /\bversionCode = appVersionCode\n/);
   assert.match(gradle, /\bversionName = appVersionName\n/);
+  // The environment first, then F-Droid's Gradle property; an empty one is unset.
+  assert.match(gradle, /fun setting\(env: String, property: String\): String\? =\n\s+System\.getenv\(env\)\?\.takeIf \{ it\.isNotEmpty\(\) \} \?: \(findProperty\(property\) as String\?\)\?\.takeIf \{ it\.isNotEmpty\(\) \}\n/);
   const code = /\bval appVersionCode: Int = ([\s\S]*?)\nval /.exec(gradle)?.[1] ?? "";
-  assert.match(code, /System\.getenv\("PILL_ANDROID_VERSION_CODE"\)/);
+  assert.match(code, /^setting\("PILL_ANDROID_VERSION_CODE", "pillVersionCode"\)\?\.let \{/);
   assert.match(code, /toIntOrNull\(\)\?\.takeIf \{ code -> code in 1\.\.2_100_000_000 \}/);
   assert.match(code, /\?: throw GradleException\(/);
   assert.match(code, /\} \?: 1$/);
   const name = /\bval appVersionName: String = ([\s\S]*?)\n\nandroid \{/.exec(gradle)?.[1] ?? "";
-  assert.match(name, /^System\.getenv\("PILL_ANDROID_VERSION_NAME"\)\?\.takeIf \{ it\.isNotEmpty\(\) \}\?\.let \{/);
+  assert.match(name, /^setting\("PILL_ANDROID_VERSION_NAME", "pillVersionName"\)\?\.let \{/);
   assert.match(name, /\bit\.trim\(\)\.takeIf \{ name -> Regex\(.*\)\.matches\(name\) \}\n/);
   assert.match(name, /\?: throw GradleException\(/);
   assert.match(name, /\} \?: "1\.0"$/);
@@ -914,4 +917,338 @@ test("Android takes its version code and name from the environment, else 1 and 1
   const pattern = new RegExp(`^(?:${/Regex\("""(.*?)"""\)/.exec(name)?.[1] ?? "(?!)"})$`);
   for (const ok of ["1", "1.0", "1.2.0", "10.20.30", "1.2.0-beta.1", "1.2.0-rc-1+build.7", "1.2.0+42"]) assert.match(ok, pattern);
   for (const bad of ["", " ", "v1.2.0", "1.", "1.2.3.4", "1.2 beta", "1.2.0-", "1.2.0-beta..1", "1.2.0+", "1.2.0\n", "beta"]) assert.doesNotMatch(bad, pattern);
+});
+
+// Android's two flavors: play (Google Play, dogfood) and foss (F-Droid, stores without Google services).
+
+const GOOGLE = /com\.google\.(?:firebase|android\.gms|gms)/;
+const noComments = (src) => src.replace(/<!--[\s\S]*?-->/g, "").split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+
+/** Every file under `rel` (from pill/mobile), by path from there. */
+const filesUnder = (rel) => readdirSync(join(MOBILE, rel), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(MOBILE.length + 1));
+
+test("Firebase and Google Play services reach the play flavor alone", () => {
+  const app = noComments(read("android/app/build.gradle.kts"));
+  assert.match(app, /flavorDimensions \+= "store"/);
+  assert.match(app, /create\("play"\) \{\s*dimension = "store"\s*isDefault = true\s*\}/);
+  assert.match(app, /create\("foss"\) \{\s*dimension = "store"\s*\}/);
+  const google = app.split("\n").filter((l) => GOOGLE.test(l)).map((l) => l.trim());
+  assert.equal(google.length, 3, google.join("\n"));
+  assert.match(google[0], /^"playImplementation"\(platform\("com\.google\.firebase:firebase-bom:/);
+  assert.match(google[1], /^"playImplementation"\("com\.google\.firebase:firebase-messaging"\)$/);
+  assert.equal(google[2], 'apply(plugin = "com.google.gms.google-services")');
+  assert.match(app, /if \(rootProject\.extra\["googleServices"\] as Boolean\) \{\s*apply\(plugin = "com\.google\.gms\.google-services"\)\s*tasks\.configureEach \{ if \(Regex\("process\.\*Foss\.\*GoogleServices"\)/);
+  // The plugin itself: not even resolved without a google-services.json, or once a foss task is asked for.
+  const root = noComments(read("android/build.gradle.kts"));
+  assert.deepEqual(root.split("\n").filter((l) => GOOGLE.test(l)).map((l) => l.trim()), ['if (googleServices) classpath("com.google.gms:google-services:4.5.0")']);
+  assert.match(root, /val hasConfig = file\("app\/google-services\.json"\)\.exists\(\)\n\s*val googleServices by project\.extra\(hasConfig && !foss\)/);
+  // With the file there, a run that names foss and would ship play is refused, `bundleRelease assembleFossRelease` too:
+  // Gradle's own plan is read, since such a task never names play. The JVM tests' tasks are let through.
+  const guard = bodyAfter(root, /if \(hasConfig && foss\)/) ?? "";
+  assert.match(guard, /if \(tasks\.any \{ it\.contains\("play", ignoreCase = true\) \}\) throw GradleException\(refusal\)/);
+  assert.match(guard, /gradle\.taskGraph\.whenReady \{ if \(allTasks\.any \{ shipsPlay\.matches\(it\.name\) \}\) throw GradleException\(refusal\) \}/);
+  const ships = new RegExp(`^(?:${/shipsPlay = Regex\("(.*)"\)/.exec(guard)?.[1] ?? "(?!)"})$`);
+  for (const task of ["packagePlayRelease", "packagePlayDebug", "packagePlayReleaseBundle", "packagePlayReleaseUniversalApk", "bundlePlayRelease", "assemblePlayRelease"]) assert.match(task, ships);
+  for (const task of ["packageFossRelease", "bundleFossRelease", "bundlePlayReleaseClassesToRuntimeJar", "packagePlayReleaseResources", "testPlayReleaseUnitTest"]) assert.doesNotMatch(task, ships);
+  assert.match(read("android/.gitignore"), /^google-services\.json$/m);
+
+  // Only src/play (and its tests) names a Google class; AD_ID is named in the shared manifest to strip it.
+  for (const f of [...filesUnder("android/app/src/main/java"), ...filesUnder("android/app/src/foss")]) assert.doesNotMatch(read(f), GOOGLE, f);
+  const main = noComments(read("android/app/src/main/AndroidManifest.xml"));
+  assert.doesNotMatch(main.replace("com.google.android.gms.permission.AD_ID", ""), /com\.google\.|firebase|MessagingService/i);
+  const play = noComments(read("android/app/src/play/AndroidManifest.xml"));
+  assert.match(play, /<service\s+android:name="\.PillFirebaseMessagingService"\s+android:exported="false">\s*<intent-filter>\s*<action android:name="com\.google\.firebase\.MESSAGING_EVENT" \/>/);
+  for (const [name, value] of [
+    ["firebase_messaging_auto_init_enabled", 'value="false"'],
+    ["firebase_analytics_collection_deactivated", 'value="true"'],
+    ["delivery_metrics_exported_to_big_query_enabled", 'value="false"'],
+    ["com.google.firebase.messaging.default_notification_channel_id", 'value="notices"'],
+    ["com.google.firebase.messaging.default_notification_icon", 'resource="@drawable/ic_stat_pill"'],
+  ]) assert.match(play, new RegExp(`<meta-data\\s+android:name="${name.replaceAll(".", "\\.")}"\\s+android:${value}`), name);
+  // Both flavors answer the same interface, and the plugin goes through it.
+  for (const flavor of ["play", "foss"]) assert.match(read(`android/app/src/${flavor}/java/dev/pill/app/FlavorPush.kt`), /internal object FlavorPush : PushBridge \{/);
+  const plugin = swiftCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
+  for (const call of ["available", "register", "unregister"]) assert.match(plugin, new RegExp(`\\bFlavorPush\\.${call}\\b`), call);
+});
+
+test("an Android build carries no dependency list and no Git commit", () => {
+  const app = noComments(read("android/app/build.gradle.kts"));
+  assert.match(app, /dependenciesInfo \{\s*includeInApk = false\s*includeInBundle = false\s*\}/);
+  assert.match(bodyAfter(app, /getByName\("release"\)/) ?? "", /^\s*vcsInfo\.include = false$/m);
+});
+
+test("the JVM tests run on the release build, and under the names they had before the flavors", () => {
+  assert.match(read("android/gradle.properties"), /^android\.onlyEnableUnitTestForTheTestedBuildType=false$/m);
+  assert.match(read("android/app/build.gradle.kts"), /for \(type in listOf\("Debug", "Release"\)\) tasks\.register\("test\$\{type\}UnitTest"\) \{ dependsOn\("testPlay\$\{type\}UnitTest"\) \}/);
+});
+
+/** A signed APK's bytes, as `zip` with a signing block holding `ids` before its central directory. */
+function withSigningBlock(zip, ids) {
+  const end = zip.lastIndexOf("PK\x05\x06", undefined, "latin1");
+  const directory = zip.readUInt32LE(end + 16);
+  const pairs = Buffer.concat(ids.map((id) => {
+    const pair = Buffer.alloc(16);
+    pair.writeBigUInt64LE(8n, 0);
+    pair.writeUInt32LE(id, 8);
+    return pair;
+  }));
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64LE(BigInt(pairs.length + 24));
+  const block = Buffer.concat([size, pairs, size, Buffer.from("APK Sig Block 42")]);
+  const out = Buffer.concat([zip.subarray(0, directory), block, zip.subarray(directory)]);
+  out.writeUInt32LE(directory + block.length, end + block.length + 16);
+  return out;
+}
+
+test("the foss check refuses Google classes and build metadata, in an APK and a bundle", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-foss-check-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const check = (bytes) => {
+    writeFileSync(join(dir, "Pill-foss"), bytes);
+    const r = spawnSync("bash", [join(MOBILE, "scripts/check-foss-apk.sh"), join(dir, "Pill-foss")], { encoding: "utf8" });
+    return { status: r.status, output: r.stdout + r.stderr };
+  };
+  // Tink and ZXing are Google's too, and free software: only the proprietary packages are refused.
+  const dex = "Lcom/google/crypto/tink/subtle/X25519; Lcom/google/zxing/Reader; com.google.android.gms";
+  const good = realZip({ "classes.dex": dex, "classes2.dex": dex });
+  assert.deepEqual([check(good).status, /not signed/.test(check(good).output)], [0, true]);
+  const signed = check(withSigningBlock(good, [0x7109871a]));
+  assert.equal(signed.status, 0, signed.output);
+  assert.match(signed.output, /signing block: 0x7109871a/);
+  for (const [what, bytes, why] of [
+    ["Firebase", realZip({ "classes.dex": dex, "classes2.dex": "Lcom/google/firebase/FirebaseApp;" }), /classes2\.dex names 1 Google classes: com\/google\/firebase\/FirebaseApp/],
+    ["Play services", realZip({ "classes.dex": "Lcom/google/android/gms/tasks/Task;" }), /com\/google\/android\/gms\/tasks\/Task/],
+    ["Google Play's libraries", realZip({ "classes.dex": "Lcom/google/android/play/core/review/ReviewManager;" }), /com\/google\/android\/play\/core\/review\/ReviewManager/],
+    ["ML Kit", realZip({ "classes.dex": "Lcom/google/mlkit/vision/barcode/BarcodeScanner;" }), /com\/google\/mlkit\/vision\/barcode\/BarcodeScanner/],
+    ["a Firebase library's file", realZip({ "classes.dex": dex, "firebase-messaging.properties": "" }), /a Google library's file: firebase-messaging\.properties/],
+    ["a Play services library's file, in a bundle", realZip({ "base/dex/classes.dex": dex, "base/root/play-services-tasks.properties": "" }), /a Google library's file: base\/root\/play-services-tasks\.properties/],
+    ["a bundle's dex", realZip({ "base/dex/classes.dex": "Lcom/google/android/datatransport/Event;" }), /base\/dex\/classes\.dex names/],
+    ["the signing block's list", withSigningBlock(good, [0x7109871a, 0x504b4453]), /DependencyInfoBlock, 0x504b4453/],
+    ["a bundle's list", realZip({ "base/dex/classes.dex": dex, "BUNDLE-METADATA/com.android.tools.build.libraries/dependencies.pb": "" }), /build metadata: .*dependencies\.pb/],
+    ["the Git commit", realZip({ "classes.dex": dex, "META-INF/version-control-info.textproto": "" }), /build metadata: .*version-control-info/],
+    ["no dex", realZip({ "a.txt": "" }), /no classes\.dex to check/],
+  ]) {
+    const r = check(bytes);
+    assert.equal(r.status, 1, `${what}\n${r.output}`);
+    assert.match(r.output, why, what);
+  }
+  assert.equal(check("no zip").status, 2);
+  // Other libraries' files are fine, and a signing block whose sizes lie is refused in words, never a crash.
+  assert.equal(check(realZip({ "classes.dex": dex, "kotlin-tooling.properties": "", "META-INF/androidx.core_core.version": "" })).status, 0);
+  const block = withSigningBlock(good, [0x7109871a]);
+  const magic = block.lastIndexOf("APK Sig Block 42", undefined, "latin1");
+  const [size, pair, end] = [magic - 8, magic - 24, block.lastIndexOf("PK\x05\x06", undefined, "latin1")];
+  const lie = (write) => {
+    const bytes = Buffer.from(block);
+    write(bytes);
+    return check(bytes);
+  };
+  for (const [what, write, why] of [
+    ["a size of nothing", (b) => b.writeBigUInt64LE(0n, size), /its size is wrong/],
+    ["a size past the start of the file", (b) => b.writeBigUInt64LE(1n << 40n, size), /its size is wrong/],
+    ["a size its first copy does not repeat", (b) => b.writeBigUInt64LE(41n, size), /its size is wrong/],
+    ["a part of no length", (b) => b.writeBigUInt64LE(0n, pair), /a part of it has a wrong length/],
+    ["a part longer than the block", (b) => b.writeBigUInt64LE(1n << 40n, pair), /a part of it has a wrong length/],
+  ]) {
+    const r = lie(write);
+    assert.equal(r.status, 1, `${what}\n${r.output}`);
+    assert.match(r.output, new RegExp(`the signing block cannot be read: ${why.source}`), what);
+    assert.doesNotMatch(r.output, /Traceback/, what);
+  }
+  // Nor is a central directory placed past the end of the file ever taken for "not signed".
+  const lost = lie((b) => b.writeUInt32LE(0xfffffff0, end + 16));
+  assert.notEqual(lost.status, 0, lost.output);
+});
+
+/** What `android-version.sh` says of a tag: `{ name, code }`, or `{ refused }`. */
+function androidVersion(tag, script = join(MOBILE, "scripts/android-version.sh")) {
+  const r = spawnSync("bash", [script, tag], { encoding: "utf8" });
+  if (r.status !== 0) return { refused: r.stderr };
+  const [, name, code] = /^PILL_ANDROID_VERSION_NAME=(.*)\nPILL_ANDROID_VERSION_CODE=(\d+)\n$/.exec(r.stdout);
+  return { name, code: Number(code) };
+}
+
+test("a release tag stands for one Android version, a later one always for a higher code", () => {
+  assert.deepEqual(androidVersion("mobile-v1.2.0"), { name: "1.2.0", code: 10200900 });
+  assert.deepEqual(androidVersion("v1.2.0"), androidVersion("mobile-v1.2.0"));
+  assert.deepEqual(androidVersion("mobile-v1.2.0-beta.3"), { name: "1.2.0-beta.3", code: 10200303 });
+  const order = ["v0.0.1", "v0.1.0", "v1.0.0-alpha.1", "v1.0.0-alpha.99", "v1.0.0-beta.1", "v1.0.0-rc.1", "v1.0.0-rc.99", "v1.0.0", "v1.0.1-alpha.1", "v1.0.99", "v1.1.0", "v1.99.99", "v2.0.0", "v10.0.0", "v209.99.99"];
+  const codes = order.map((t) => androidVersion(t).code);
+  for (let i = 1; i < codes.length; i++) assert.ok(codes[i] > codes[i - 1], `${order[i]} is above ${order[i - 1]}`);
+  assert.ok(codes[0] >= 1 && codes.at(-1) <= 2_100_000_000);
+  assert.ok(androidVersion("v0.0.1").code > 2, "above the codes already in the stores");
+  for (const bad of ["1.2.0", "v1.2", "v1.2.3.4", "v01.2.3", "v1.100.0", "v1.0.100", "v210.0.0", "v1.0.0-beta", "v1.0.0-beta.0", "v1.0.0-beta.100", "v1.0.1-redpill.2", "v1.0.0+1", "mobile-1.0.0", "v1.0.0\nv2.0.0", ""]) {
+    assert.ok(androidVersion(bad).refused, JSON.stringify(bad));
+  }
+});
+
+test("HEAD reads the tag on the commit, a mobile-v one first, and never guesses", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pill-android-version-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = join(root, "android-version.sh");
+  copyFileSync(join(MOBILE, "scripts/android-version.sh"), script);
+  const git = (...args) => assert.equal(spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false", ...args]).status, 0, args.join(" "));
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "one");
+  git("tag", "v1.0.1-redpill.2");
+  assert.match(androidVersion("HEAD", script).refused, /no mobile-vX\.Y\.Z or vX\.Y\.Z tag on this commit/);
+  git("tag", "v1.4.0");
+  assert.equal(androidVersion("HEAD", script).name, "1.4.0");
+  git("tag", "mobile-v1.2.0");
+  assert.equal(androidVersion("HEAD", script).name, "1.2.0");
+  git("tag", "mobile-v1.2.1");
+  assert.match(androidVersion("HEAD", script).refused, /more than one release tag on this commit \(mobile-v1\.2\.0 mobile-v1\.2\.1\)/);
+  git("commit", "-q", "--allow-empty", "-m", "two");
+  assert.match(androidVersion("HEAD", script).refused, /no mobile-v/);
+});
+
+/** Runs `build-android.sh` in a copy of its folders, with stand-ins for npm, java and Gradle, which writes the file its
+ *  task would and records its arguments and version. `apk` is what that file holds. */
+function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": "" })) {
+  const root = mkdtempSync(join(tmpdir(), "pill-android-build-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const mobile = join(root, "pill/mobile");
+  for (const dir of ["bin", "pill/client/app/dist", "pill/mobile/scripts", "pill/mobile/android", "pill/mobile/node_modules/@capacitor/android"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const name of ["build-android.sh", "android-version.sh", "check-foss-apk.sh"]) {
+    copyFileSync(join(MOBILE, "scripts", name), join(mobile, "scripts", name));
+    chmodSync(join(mobile, "scripts", name), 0o755);
+  }
+  writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
+  writeFileSync(join(root, "release.jks"), "");
+  writeFileSync(join(root, "built"), apk);
+  const tool = (rel, body) => writeFileSync(join(root, rel), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  tool("bin/npm", "exit 0");
+  tool("bin/java", "exit 0");
+  tool("pill/mobile/scripts/check-elf-alignment.sh", 'echo "elf $(basename "$1")"');
+  tool("pill/mobile/android/gradlew", `echo "gradle $* \${PILL_ANDROID_VERSION_NAME:--} \${PILL_ANDROID_VERSION_CODE:--}"
+out() { mkdir -p "app/build/outputs/$(dirname "$1")" && cp "${root}/built" "app/build/outputs/$1"; }
+[[ -n "\${PILL_ANDROID_KEYSTORE:-}" ]] && unsigned="" || unsigned=-unsigned
+case "\${@: -1}" in
+  assemblePlayDebug) out apk/play/debug/app-play-debug.apk ;;
+  assembleFossDebug) out apk/foss/debug/app-foss-debug.apk ;;
+  assemblePlayRelease) out "apk/play/release/app-play-release$unsigned.apk" ;;
+  assembleFossRelease) out "apk/foss/release/app-foss-release$unsigned.apk" ;;
+  bundlePlayRelease) out bundle/playRelease/app-play-release.aab ;;
+  bundleFossRelease) out bundle/fossRelease/app-foss-release.aab ;;
+esac`);
+  const r = spawnSync("bash", [join(mobile, "scripts/build-android.sh"), ...args], {
+    cwd: root,
+    encoding: "utf8",
+    env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, ...env },
+  });
+  const out = join(mobile, "build/android");
+  return { status: r.status, output: r.stdout + r.stderr, gradle: /^gradle (.*)$/m.exec(r.stdout)?.[1], built: existsSync(out) ? readdirSync(out) : [] };
+}
+
+const KEYSTORE = { PILL_ANDROID_KEYSTORE: "release.jks", PILL_ANDROID_KEYSTORE_PASSWORD: "x", PILL_ANDROID_KEYSTORE_ALIAS: "pill" };
+
+test("the Android build is play unless asked, under the names it always had; foss is a file of its own", (t) => {
+  for (const [args, env, task, file] of [
+    [[], {}, "assemblePlayDebug", "Pill.apk"],
+    [[], KEYSTORE, "assemblePlayRelease", "Pill.apk"],
+    [["--bundle"], {}, "bundlePlayRelease", "Pill.aab"],
+    [["--aab"], KEYSTORE, "bundlePlayRelease", "Pill.aab"],
+    [[], { PILL_ANDROID_FORMAT: "aab" }, "bundlePlayRelease", "Pill.aab"],
+    [["--apk"], { PILL_ANDROID_FORMAT: "aab" }, "assemblePlayDebug", "Pill.apk"],
+    [["--release"], {}, "assemblePlayRelease", "Pill.apk"],
+    [["--flavor", "play"], { PILL_ANDROID_FLAVOR: "foss" }, "assemblePlayDebug", "Pill.apk"],
+    [["--flavor", "foss"], {}, "assembleFossDebug", "Pill-foss.apk"],
+    [["--flavor", "foss", "--release"], {}, "assembleFossRelease", "Pill-foss.apk"],
+    [[], { ...KEYSTORE, PILL_ANDROID_FLAVOR: "foss" }, "assembleFossRelease", "Pill-foss.apk"],
+    [["--bundle", "--flavor", "foss"], {}, "bundleFossRelease", "Pill-foss.aab"],
+  ]) {
+    const what = `${args.join(" ")} ${JSON.stringify(env)}`;
+    const b = androidBuild(t, args, env);
+    assert.equal(b.status, 0, `${what}\n${b.output}`);
+    assert.equal(b.gradle, `--no-daemon ${task} - -`, what);
+    assert.deepEqual(b.built, [file], what);
+    assert.ok(b.output.includes(`elf ${file}`), "16 KB pages are checked for every build");
+    assert.equal(/check-foss-apk: 1 dex/.test(b.output), file.startsWith("Pill-foss"), `${what}: foss alone is checked for Google code`);
+  }
+  const google = androidBuild(t, ["--flavor", "foss"], {}, realZip({ "classes.dex": "Lcom/google/firebase/FirebaseApp;" }));
+  assert.equal(google.status, 1);
+  assert.match(google.output, /Pill-foss\.apk is not fit for a foss store/);
+  for (const [args, why] of [[["--flavor", "huawei"], /the flavor must be play or foss, not huawei/], [["--flavor"], /--flavor needs a value/], [["--tag"], /--tag needs a value/], [["--nope"], /unknown argument: --nope/], [["--tag", "v1.0"], /not a release tag: v1\.0/]]) {
+    const b = androidBuild(t, args);
+    assert.deepEqual([b.status, b.gradle], [1, undefined], args.join(" "));
+    assert.match(b.output, why);
+  }
+});
+
+test("the Android build takes its version from a tag only when asked, and the variables win over it", (t) => {
+  const version = (args, env) => androidBuild(t, args, env).gradle?.split(" ").slice(-2).join(" ");
+  assert.equal(version(["--tag", "mobile-v1.2.0"]), "1.2.0 10200900");
+  assert.equal(version([], { PILL_ANDROID_VERSION_TAG: "v1.2.0-rc.1" }), "1.2.0-rc.1 10200501");
+  assert.equal(version(["--tag", "v1.2.0"], { PILL_ANDROID_VERSION_CODE: "7" }), "1.2.0 7");
+  assert.equal(version(["--tag", "v1.2.0"], { PILL_ANDROID_VERSION_NAME: "9.0", PILL_ANDROID_VERSION_CODE: "7" }), "9.0 7");
+  assert.equal(version([], { PILL_ANDROID_VERSION_NAME: "1.0.0", PILL_ANDROID_VERSION_CODE: "2" }), "1.0.0 2");
+  assert.equal(version([]), "- -");
+});
+
+test("the version line names the tag only when the tag gave the whole version", (t) => {
+  const line = (env) => /^==> Version .*$/m.exec(androidBuild(t, ["--tag", "mobile-v1.2.0"], env).output)?.[0];
+  assert.equal(line({}), "==> Version 1.2.0 (10200900), from mobile-v1.2.0");
+  assert.equal(line({ PILL_ANDROID_VERSION_CODE: "7" }), "==> Version 1.2.0 (7)");
+  assert.equal(line({ PILL_ANDROID_VERSION_NAME: "9.0" }), "==> Version 9.0 (10200900)");
+});
+
+test("the check script says why apt gave no JDK, and takes only the exact Corretto it expects", (t) => {
+  /** `boat-mobile-check.sh tools` on a machine of `machine` type where apt fails and curl fetches the wrong file. */
+  const tools = (machine) => {
+    const root = mkdtempSync(join(tmpdir(), "pill-boat-check-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "bin"));
+    const tool = (name, body) => writeFileSync(join(root, "bin", name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+    tool("dpkg", "echo none");
+    tool("uname", `echo ${machine}`);
+    tool("sudo", 'shift; exec "$@"');
+    tool("apt-get", 'echo "E: no such package, says apt" >&2; exit 100');
+    tool("curl", 'echo "${@: -1}" >>"$HOME/fetched"; while [[ "$1" != -o ]]; do shift; done; echo wrong >"$2"');
+    const r = spawnSync("bash", [join(MOBILE, "scripts/boat-mobile-check.sh"), "tools"], {
+      encoding: "utf8",
+      env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, PILL_MOBILE_CACHE: join(root, "cache") },
+    });
+    const fetched = existsSync(join(root, "fetched")) ? readFileSync(join(root, "fetched"), "utf8").trim().split("\n") : [];
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /apt-get could not install openjdk-21-jdk-headless[^\n]*\nE: no such package, says apt/);
+    assert.ok(!existsSync(join(root, "cache/jdk21")), "nothing unchecked is unpacked");
+    return { fetched, output: r.stderr };
+  };
+  for (const [machine, arch] of [["x86_64", "x64"], ["aarch64", "aarch64"], ["arm64", "aarch64"]]) {
+    const { fetched, output } = tools(machine);
+    assert.equal(fetched.length, 1);
+    assert.match(fetched[0], new RegExp(`^https://corretto\\.aws/downloads/resources/(21\\.[\\d.]+)/amazon-corretto-\\1-linux-${arch}\\.tar\\.gz$`));
+    assert.match(output, new RegExp(`Corretto 21\\.[\\d.]+ for ${arch} is not the file expected \\(SHA-256\\)`));
+  }
+  const other = tools("riscv64");
+  assert.deepEqual(other.fetched, []);
+  assert.match(other.output, /no JDK 21 to fetch for riscv64/);
+});
+
+test("F-Droid's texts are where it reads them, within its limits, under the plain name Pill", () => {
+  // `fdroid update` looks under fastlane/ at the repository's root, never in pill/mobile.
+  const dir = "../../fastlane/metadata/android/en-US";
+  const text = (name) => read(`${dir}/${name}`);
+  assert.equal(text("title.txt"), "Pill\n");
+  const short = text("short_description.txt").trim();
+  assert.ok(short.length > 0 && short.length <= 80, `${short.length} characters`);
+  assert.doesNotMatch(short, /[.!?]$|open source|free software|android/i, "what `fdroid lint` refuses");
+  const full = text("full_description.txt").trim();
+  assert.ok(full.length <= 4000);
+  for (const word of [/self-hosted/i, /pill-hub/, /\bMIT\b/, /no in-app telemetry/i, /no push/i]) assert.match(full, word);
+  for (const f of readdirSync(join(MOBILE, dir, "changelogs"))) {
+    assert.match(f, /^[1-9]\d*\.txt$/, "named by version code");
+    assert.ok(text(`changelogs/${f}`).trim().length <= 500, f);
+  }
+});
+
+test("the draft F-Droid recipe builds the foss flavor, at the version its tag stands for", () => {
+  const recipe = read("docs/dev.pill.app.yml");
+  assert.match(recipe, /^ {4}gradle:\n {6}- foss$/m);
+  assert.match(recipe, /^ {4}subdir: pill\/mobile\/android\/app$/m);
+  const name = /^ {2}- versionName: (.+)$/m.exec(recipe)[1];
+  assert.deepEqual({ name, code: Number(/^ {4}versionCode: (\d+)$/m.exec(recipe)[1]) }, androidVersion(`mobile-v${name}`));
+  // The version reaches Gradle as the properties the build file reads.
+  assert.match(recipe, /pillVersionName=\$\$VERSION\$\$/);
+  assert.match(recipe, /pillVersionCode=\$\$VERCODE\$\$/);
 });

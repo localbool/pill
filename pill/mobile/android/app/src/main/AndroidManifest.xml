@@ -171,32 +171,6 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
-            android:name=".PillFirebaseMessagingService"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
-
-        <!-- Zero telemetry: FCM does nothing until the user registers for push (pushRegister turns it on), and
-             Analytics and delivery-metrics export stay off even if a dependency brings them in. -->
-        <meta-data
-            android:name="firebase_messaging_auto_init_enabled"
-            android:value="false" />
-        <meta-data
-            android:name="firebase_analytics_collection_deactivated"
-            android:value="true" />
-        <meta-data
-            android:name="delivery_metrics_exported_to_big_query_enabled"
-            android:value="false" />
-        <meta-data
-            android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="notices" />
-        <meta-data
-            android:name="com.google.firebase.messaging.default_notification_icon"
-            android:resource="@drawable/ic_stat_pill" />
-
-        <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             tools:node="remove" />
 
@@ -220,7 +194,7 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Zero advertising: Pill never reads the advertising id, so the AD_ID permission a Play services dependency
-         (firebase-messaging) merges in is stripped, and the Play Console's advertising-id declaration stays "no". -->
+         (firebase-messaging, play flavor only) merges in is stripped, and the Play Console's advertising-id declaration stays "no". -->
     <uses-permission
         android:name="com.google.android.gms.permission.AD_ID"
         tools:node="remove" />

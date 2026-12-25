@@ -17,7 +17,7 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
-# Started by FCM from the manifest's MESSAGING_EVENT service.
+# Started by FCM from the manifest's MESSAGING_EVENT service (play flavor only; matches nothing in foss).
 -keep class dev.pill.app.PillFirebaseMessagingService { public <init>(); }
 
 # Lock-screen Approve / Decline: the notification's PendingIntent names this receiver.

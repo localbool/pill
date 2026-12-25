@@ -15,7 +15,7 @@ mobile/
   scripts/gen-push-vectors.mjs         write / check test-vectors/push-e2e-vectors.json (node:crypto)
   test-vectors/push-e2e-vectors.json   pill.push.v1 vectors every implementation must match byte for byte
   ios/                                 Swift: app, PillNative plugin, notification service + share extensions
-  android/                             Kotlin: app, PillNative plugin, FCM service, quick-approve receiver
+  android/                             Kotlin: app, PillNative plugin, FCM service (play flavor), quick-approve receiver
 ```
 
 The web side of the bridge is `pill/client/app/src/platform/` (`getPlatform()`), which falls back to browser APIs
@@ -34,14 +34,22 @@ npm run sync                # checks ../client/app/dist, then `cap sync` (copies
 npm run test:vectors        # vectors on disk match the generator
 npm test                    # static checks, every scripts/*.test.mjs: sync, iOS shell and keyboard, store hardening
                             # (after npm ci; CI runs it and test:vectors on any pill/mobile change)
-cd android && ./gradlew testDebugUnitTest   # JVM tests, PushCryptoTest among them
+cd android && ./gradlew testPlayReleaseUnitTest testFossReleaseUnitTest   # JVM tests of both flavors
 ```
 
 Android for Google Play: `scripts/build-android.sh --bundle` (or `PILL_ANDROID_FORMAT=aab`) builds `build/android/Pill.aab`
-with `bundleRelease` (R8-minified; signed with the `PILL_ANDROID_KEYSTORE*` variables, unsigned without them). Every
+with `bundlePlayRelease` (R8-minified; signed with the `PILL_ANDROID_KEYSTORE*` variables, unsigned without them). Every
 build then runs `scripts/check-elf-alignment.sh`, which fails it unless each 64-bit native library is aligned for 16 KB
 pages. `PILL_ANDROID_VERSION_CODE` and `PILL_ANDROID_VERSION_NAME` set the version (default 1 and 1.0);
-the name is one to three numbers with an optional semver suffix, as `1.2.0` or `1.2.0-beta.1`.
+the name is one to three numbers with an optional semver suffix, as `1.2.0` or `1.2.0-beta.1`. `--tag mobile-v1.2.0`
+(or `--tag HEAD`, the tag on this commit) works both out from a release tag, always the same way
+(`scripts/android-version.sh`); a variable that is set wins over it, and with no `--tag` no tag is read.
+
+The Android app has two flavors. `play`, the default, has push over Firebase Cloud Messaging. `foss`
+(`scripts/build-android.sh --flavor foss`, giving `build/android/Pill-foss.apk`) is for F-Droid and stores without Google
+services: it has no Firebase or Google Play services code, so no push, and `scripts/check-foss-apk.sh` fails the build if any
+gets in. `PushBridge` is what the two share, `FlavorPush` in `src/play` and `src/foss` is where they differ. See
+[`docs/fdroid.md`](docs/fdroid.md).
 
 iOS: `ios/project.yml` is the project ([XcodeGen](https://github.com/yonaskolb/XcodeGen));
 `xcodegen generate --spec project.yml --project-root App --project App` in `ios/` writes `App/App.xcodeproj`

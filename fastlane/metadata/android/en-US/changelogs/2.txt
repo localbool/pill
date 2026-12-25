@@ -1,0 +1,1 @@
+The first release of Pill for Android: threads, Inbox, files, sharing from other apps, home screen widgets and an app lock, all with your own hub.

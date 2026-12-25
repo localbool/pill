@@ -43,8 +43,6 @@ import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
-import com.google.firebase.FirebaseApp
-import com.google.firebase.messaging.FirebaseMessaging
 import dev.pill.app.share.SharePayloadStore
 import dev.pill.app.widgets.PillWidgets
 import dev.pill.app.widgets.WidgetDebug
@@ -444,8 +442,7 @@ class PillNativePlugin : Plugin() {
             call.reject("hubId and deviceId must be 1-128 printable ASCII characters")
             return
         }
-        // Without google-services.json there is no Firebase app, and FCM must not be touched.
-        if (FirebaseApp.getApps(context).isEmpty()) {
+        if (!FlavorPush.available(context)) {
             call.reject("Push is not set up in this build", "UNAVAILABLE")
             return
         }
@@ -465,14 +462,10 @@ class PillNativePlugin : Plugin() {
             return
         }
         try {
-            val messaging = FirebaseMessaging.getInstance()
-            // Off in the manifest so nothing reaches Firebase until the user turns push on.
-            messaging.isAutoInitEnabled = true
-            messaging.token.addOnCompleteListener { task ->
-                val token = if (task.isSuccessful) task.result else null
+            FlavorPush.register { token, error ->
                 if (token.isNullOrEmpty()) {
-                    call.reject("Could not get a push token", task.exception)
-                    return@addOnCompleteListener
+                    call.reject("Could not get a push token", error)
+                    return@register
                 }
                 runCatching { vault.set(KeystoreVault.PUSH_TOKEN, token) }
                 call.resolve(
@@ -496,20 +489,18 @@ class PillNativePlugin : Plugin() {
         }
         // Unpaired: replies waiting for the hub go with it.
         QuickReplyQueue(vault).clear()
-        if (FirebaseApp.getApps(context).isEmpty()) {
+        if (!FlavorPush.available(context)) {
             call.resolve(JSObject())
             return
         }
         try {
-            val messaging = FirebaseMessaging.getInstance()
-            messaging.isAutoInitEnabled = false
-            messaging.deleteToken().addOnCompleteListener { call.resolve(JSObject()) }
+            FlavorPush.unregister { call.resolve(JSObject()) }
         } catch (_: Exception) {
             call.resolve(JSObject())
         }
     }
 
-    /** Called by the FCM service when the token rotates; the web re-registers with the hub. */
+    /** Called by the play build's FCM service when the token rotates; the web re-registers with the hub. */
     internal fun emitPushToken(token: String) {
         notifyListeners("pushToken", JSObject().put("token", token))
     }

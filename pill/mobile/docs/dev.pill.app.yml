@@ -1,0 +1,55 @@
+# DRAFT of the recipe for F-Droid's main repository (fdroiddata, metadata/dev.pill.app.yml). Not submitted: what is left
+# to settle first is in fdroid.md. `<...>` is filled in for each release. The texts come from fastlane/ in this repository.
+Categories:
+  - Development
+  - Remote Access
+License: MIT
+AuthorName: Pill Technologies OÜ
+AuthorEmail: support@pill.dev
+WebSite: https://pill.dev/
+SourceCode: https://github.com/pill-tech/pill
+IssueTracker: https://github.com/pill-tech/pill/issues
+Changelog: https://github.com/pill-tech/pill/releases
+
+AutoName: Pill
+
+RepoType: git
+Repo: https://github.com/pill-tech/pill.git
+Binaries: https://github.com/pill-tech/pill/releases/download/mobile-v%v/Pill-foss.apk
+
+Builds:
+  - versionName: 1.0.1
+    versionCode: 10001900
+    commit: <full commit id of mobile-v1.0.1>
+    subdir: pill/mobile/android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y xz-utils
+      - curl -fsSLo node.tar.xz https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz
+      - echo "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2  node.tar.xz" | sha256sum -c -
+      - tar -xJf node.tar.xz --strip-components=1 -C /usr/local
+    gradle:
+      - foss
+    rm:
+      - crates/doc/tests/fixtures
+      - pill/bench
+      - pill/e2e
+      - pill/scripts/bench-file-transfer
+      - pill/scripts/office-bench
+    prebuild:
+      - echo "pillVersionName=$$VERSION$$" >> ../gradle.properties
+      - echo "pillVersionCode=$$VERCODE$$" >> ../gradle.properties
+      - pushd ../../../client/sync && npm ci --ignore-scripts && popd
+      - pushd ../../../client/app && npm ci --ignore-scripts && npm run build && popd
+      - pushd ../.. && npm ci --ignore-scripts && npm run sync:android && popd
+    scandelete:
+      - pill/client/sync/node_modules
+      - pill/client/app/node_modules
+      - pill/mobile/node_modules
+
+AllowedAPKSigningKeys: <SHA-256 of the foss signing certificate, lower case, no colons>
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 1.0.1
+CurrentVersionCode: 10001900

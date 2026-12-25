@@ -316,7 +316,7 @@ test("Android: release builds keep the widgets and WorkManager's merger, and the
   assert.match(rules, /-keep class \* extends androidx\.glance\.appwidget\.GlanceAppWidgetReceiver\s*\{\s*<init>\(\);\s*\}/);
   assert.match(read("scripts/check-release-dex.sh"), /WorkDatabase_Impl/);
   assert.match(read("scripts/boat-mobile-check.sh"), /check-release-dex\.sh/, "every boat release build has its dex checked");
-  assert.match(read("scripts/boat-mobile-check.sh"), /testDebugUnitTest assembleDebug assembleRelease/);
+  assert.match(read("scripts/boat-mobile-check.sh"), /for flavor in Play Foss; do\n.*"test\$\{flavor\}ReleaseUnitTest" "assemble\$\{flavor\}Debug" "assemble\$\{flavor\}Release"\)\n/);
 });
 
 test("Android: Pill's Dark and Light only (no wallpaper colors); only Quick capture has a settings screen", () => {

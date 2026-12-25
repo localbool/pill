@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # The mobile checks on a fresh Linux build sandbox (boat.dev's Ubuntu image: Node, Docker and a JDK 11, nothing else):
-# fetches what is missing into ~/.cache/pill-mobile (a JDK 21, the Android command-line tools; Swift runs in the
-# official `swift:6.1` image), then runs the parts asked for, in order. Run from the repository root:
+# fetches what is missing into ~/.cache/pill-mobile (the Android command-line tools, and a JDK 21 unless apt has one;
+# Swift runs in the official `swift:6.1` image), then runs the parts asked for, in order. Run from the repository root:
 #
 #   bash pill/mobile/scripts/boat-mobile-check.sh            every part
-#   bash pill/mobile/scripts/boat-mobile-check.sh web swift  only these (web, swift, android, contract)
+#   bash pill/mobile/scripts/boat-mobile-check.sh web swift  only these (tools, web, swift, android, contract)
 #
+#   tools     only what `android` fetches: the JDK (~/.cache/pill-mobile/jdk21) and the Android SDK (beside it, android-sdk)
 #   web       pill/client/app: npm ci, npm run build, the platform tests (links, the widget snapshot)
 #   swift     pill/mobile/ios/PillCore: swift test (Swift 6.1, Linux)
-#   android   pill/mobile: npm ci, sync:android (needs the web build: `web` first), Gradle testDebugUnitTest assembleDebug
-#             assembleRelease (R8-minified, unsigned), then its dex checked for what is only reached by reflection
-#             (scripts/check-release-dex.sh: WorkDatabase_Impl, Startup, Glance's SessionWorker, the widgets)
+#   android   pill/mobile: npm ci, sync:android (needs the web build: `web` first), then both flavors, play and foss: Gradle's JVM
+#             tests on the release build, assembleDebug, assembleRelease (R8-minified, unsigned), each release dex checked
+#             for what is only reached by reflection (scripts/check-release-dex.sh: WorkDatabase_Impl, Startup, Glance's
+#             SessionWorker, the widgets), and foss for Google's code (scripts/check-foss-apk.sh)
 #   contract  pill/mobile: the store-hardening and widgets-contract tests, the widget assets current
 #
 # Each part prints `== <part>: ok` or stops the run with its failure.
@@ -49,13 +51,34 @@ if want swift; then
   echo "== swift: ok"
 fi
 
-if want android; then
-  build_web
+if want tools || want android; then
   step "android: JDK 21 and the Android SDK"
+  # The distribution's own JDK 21 where it has one, else one exact build of Amazon's Corretto 21, checked by SHA-256. Not
+  # Adoptium's download API: it answers the build sandboxes with 403.
   JDK="$CACHE/jdk21"
-  if [[ ! -x "$JDK/bin/java" ]]; then
-    mkdir -p "$JDK"
-    curl -fsSL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse" | tar -xz -C "$JDK" --strip-components=1
+  if [[ ! -x "$JDK/bin/javac" ]]; then
+    system="/usr/lib/jvm/java-21-openjdk-$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+    if [[ ! -x "$system/bin/javac" ]]; then
+      root=(); [[ $(id -u) == 0 ]] || root=(sudo -n)
+      if ! { "${root[@]}" apt-get update -qq && "${root[@]}" apt-get install -y -qq openjdk-21-jdk-headless; } >"$CACHE/apt.log" 2>&1; then
+        echo "boat-mobile-check: apt-get could not install openjdk-21-jdk-headless, so Corretto 21 is used. It said:" >&2
+        tail -n 5 "$CACHE/apt.log" >&2
+      fi
+    fi
+    if [[ -x "$system/bin/javac" ]]; then
+      rm -rf "$JDK" && ln -s "$system" "$JDK"
+    else
+      corretto=21.0.13.1.2
+      case "$(uname -m)" in
+        x86_64) arch=x64 sha=2aaa2a9a43143b20ff0b28c8d0da27407b97dc40b160d9a2f60a26965815e948 ;;
+        aarch64 | arm64) arch=aarch64 sha=55751c47c7e3be3b33af43ccdcf3a6f4814d308390b7400477594d421bd16a53 ;;
+        *) echo "boat-mobile-check: no JDK 21 to fetch for $(uname -m): install one with apt" >&2; exit 1 ;;
+      esac
+      curl -fsSL -o "$CACHE/jdk21.tar.gz" "https://corretto.aws/downloads/resources/$corretto/amazon-corretto-$corretto-linux-$arch.tar.gz"
+      echo "$sha  $CACHE/jdk21.tar.gz" | sha256sum -c - >/dev/null || { echo "boat-mobile-check: Corretto $corretto for $arch is not the file expected (SHA-256)" >&2; exit 1; }
+      rm -rf "$JDK" && mkdir -p "$JDK" && tar -xzf "$CACHE/jdk21.tar.gz" -C "$JDK" --strip-components=1
+      rm "$CACHE/jdk21.tar.gz"
+    fi
   fi
   export JAVA_HOME="$JDK" PATH="$JDK/bin:$PATH"
   SDK="$CACHE/android-sdk"
@@ -67,22 +90,35 @@ if want android; then
   export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK"
   yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
   "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" >/dev/null
+  echo "sdk.dir=$SDK" > "$PILL/mobile/android/local.properties"
+fi
+
+if want android; then
+  build_web
   step "android: npm ci, sync:android"
   (cd "$PILL/mobile" && npm ci --no-audit --no-fund --loglevel=error && npm run sync:android)
-  step "android: gradle testDebugUnitTest assembleDebug assembleRelease"
-  (cd "$PILL/mobile/android" && echo "sdk.dir=$SDK" > local.properties && ./gradlew --no-daemon --console=plain -Dorg.gradle.jvmargs=-Xmx6g testDebugUnitTest assembleDebug assembleRelease)
-  # The JVM tests' own counts, from the JUnit reports.
-  python3 - "$PILL/mobile/android/app/build/test-results/testDebugUnitTest" <<'PY'
+  step "android: gradle unit tests, assembleDebug assembleRelease (play and foss)"
+  # A run for each: with a google-services.json, one that builds both is refused (android/build.gradle.kts).
+  for flavor in Play Foss; do
+    (cd "$PILL/mobile/android" && ./gradlew --no-daemon --console=plain -Dorg.gradle.jvmargs=-Xmx6g "test${flavor}ReleaseUnitTest" "assemble${flavor}Debug" "assemble${flavor}Release")
+  done
+  apks="$PILL/mobile/android/app/build/outputs/apk"
+  for flavor in Play Foss; do
+    # The JVM tests' own counts, from the JUnit reports.
+    python3 - "$PILL/mobile/android/app/build/test-results/test${flavor}ReleaseUnitTest" "$flavor" <<'PY'
 import glob, sys, xml.etree.ElementTree as ET
 t = f = e = s = 0
 for p in glob.glob(sys.argv[1] + "/*.xml"):
     r = ET.parse(p).getroot()
     t += int(r.get("tests", 0)); f += int(r.get("failures", 0)); e += int(r.get("errors", 0)); s += int(r.get("skipped", 0))
-print(f"android unit tests: {t} run, {f} failed, {e} errors, {s} skipped")
+print(f"android unit tests ({sys.argv[2]}): {t} run, {f} failed, {e} errors, {s} skipped")
 PY
-  ls -l "$PILL/mobile/android/app/build/outputs/apk/debug/" "$PILL/mobile/android/app/build/outputs/apk/release/"
-  step "android: release dex keeps what is reached by reflection"
-  bash "$PILL/mobile/scripts/check-release-dex.sh" "$PILL/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+  done
+  ls -l "$apks"/*/debug/ "$apks"/*/release/
+  step "android: release dex keeps what is reached by reflection; foss has nothing of Google's"
+  bash "$PILL/mobile/scripts/check-release-dex.sh" "$apks/play/release/app-play-release-unsigned.apk"
+  bash "$PILL/mobile/scripts/check-release-dex.sh" "$apks/foss/release/app-foss-release-unsigned.apk"
+  bash "$PILL/mobile/scripts/check-foss-apk.sh" "$apks/foss/release/app-foss-release-unsigned.apk"
   echo "== android: ok"
 fi
 
