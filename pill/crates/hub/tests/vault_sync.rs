@@ -101,6 +101,11 @@ struct Managers {
     onepassword: MemoryAdapter,
     proton: MemoryAdapter,
     dashlane: MemoryAdapter,
+    /// Apple Passwords: a live-fetch source's metadata alone (VS-1R3).
+    apple: MemoryAdapter,
+    /// KeePassXC on the hub: a change its manager refuses, upstream's side
+    /// of a conflict (VS-1R3).
+    keepass: MemoryAdapter,
 }
 
 fn adapters() -> &'static Managers {
@@ -112,9 +117,11 @@ fn adapters() -> &'static Managers {
             onepassword: MemoryAdapter::new(VaultProvider::OnePassword),
             proton: MemoryAdapter::new(VaultProvider::ProtonPass),
             dashlane: MemoryAdapter::new(VaultProvider::Dashlane),
+            apple: MemoryAdapter::new(VaultProvider::ApplePasswords),
+            keepass: MemoryAdapter::new(VaultProvider::KeePassXc),
         };
         let mut registry = pill_vault_sync::ProviderRegistry::with_defaults();
-        for adapter in [&managers.keeper, &managers.bitwarden, &managers.onepassword, &managers.proton, &managers.dashlane] {
+        for adapter in [&managers.keeper, &managers.bitwarden, &managers.onepassword, &managers.proton, &managers.dashlane, &managers.apple, &managers.keepass] {
             registry.register(Box::new(adapter.clone()));
         }
         pill_hub::vault_sync::set_hub_registry_for_tests(registry);
@@ -318,7 +325,7 @@ async fn a_pool_passes_over_a_machine_that_went_away() {
         i.password = "db-entry-0123".into();
         i.urls = vec!["https://bank.example.com".into()];
     });
-    second.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None })).await;
+    second.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
     let synced = syncing.await.unwrap().expect("synced");
     let output = serde_json::to_value(&synced.output).unwrap();
     assert_eq!((output["pulled"].as_u64(), output.get("error")), (Some(1), None), "{output}");
@@ -639,13 +646,13 @@ async fn a_machines_timed_out_writeback_is_counted_and_backed_off() {
         i.urls = vec!["https://bank.example.com".into()];
         i.external_hash = "rev-1".into();
     });
-    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None })).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
     pulling.await.unwrap().expect("pulled");
     let local = json!({ "username": "me", "password": "local-0123", "urls": ["https://bank.example.com"] }).to_string();
     h.send("secret.save", json!({ "name": "kpx/bank", "kind": "password", "value": local, "replace": true })).await.expect("owed");
     let pushing = sync("push");
     let push_id = mac.until("the write-back", |frame| if let HubFrame::VaultSyncPush(order) = frame { Some(order.id.clone()) } else { None }).await;
-    mac.send(&NodeFrame::VaultSyncPushed(VaultSyncPushed { id: push_id, ok: false, result: None, error: Some("timed_out".into()) })).await;
+    mac.send(&NodeFrame::VaultSyncPushed(VaultSyncPushed { id: push_id, ok: false, result: None, error: Some("timed_out".into()), detail: None })).await;
     let pushed = serde_json::to_value(&pushing.await.unwrap().expect("ran").output).unwrap();
     assert_eq!(pushed["error"], json!("timed_out"), "{pushed}");
     let owed = h.hub.keys.writebacks(&source);
@@ -815,5 +822,366 @@ async fn the_member_is_told_what_upstream_deleted() {
     for value in ["mail-local-edit", "d1-secret-0123", "d2-secret-0123"] {
         assert!(!all.contains(value), "never a value");
     }
+    h.hub.stop().await;
+}
+
+
+/// Whether `name` is listed to the member at all.
+fn is_listed(client: &mut Client, name: &str) -> bool {
+    let answer = client.ask(json!({ "do": "read", "name": "secrets.list", "args": {} }));
+    answer["result"]["secrets"].as_array().is_some_and(|secrets| secrets.iter().any(|secret| secret["name"] == name))
+}
+
+fn workspace_source(member: &mut Client, id: &str) -> Value {
+    let ws = member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }));
+    ws["row"]["vault_sources"].as_array().unwrap().iter().find(|source| source["id"] == id).cloned().unwrap_or_else(|| panic!("no source {id}: {ws}"))
+}
+
+/// VS-1R3 X1, X3 and the scope trim: a live-fetch source's list that read
+/// no value keeps a login and a TOTP key as metadata alone (never a
+/// stand-in value), its padded scope taken as the vault it names; used, the
+/// item is fetched naming the vault its pull said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_fetch_source_keeps_metadata_alone_and_names_its_vault() {
+    let apple = adapters().apple.clone();
+    let h = start_hub("vault-jit-metadata").await;
+    let added = h.send("vault.source_add", json!({ "provider": "apple_passwords", "label": "Apple", "locality": "hub", "mode": "jit_metadata", "schedule": { "every": "manual" }, "scope": { "vaults": [" work "] } })).await.expect("added");
+    let id = source_id(&added);
+    let mut member = h.client();
+    assert_eq!(workspace_source(&mut member, &id)["scope"]["vaults"], json!(["work"]), "kept trimmed");
+    let listed_only = |external: &str, label: &str, kind: pill_proto::vault::SecretKind| {
+        ExternalItem::new(external, label).with(|i| {
+            i.kind = kind;
+            i.vault = Some("Work".into());
+            i.username = "me@example.com".into();
+            i.urls = vec!["https://mail.example.com/login".into()];
+        })
+    };
+    apple.put_upstream(b"any", listed_only("a1", "Mail", pill_proto::vault::SecretKind::Password));
+    apple.put_upstream(b"any", listed_only("a2", "Codes", pill_proto::vault::SecretKind::Totp));
+    apple.put_upstream(b"any", listed_only("a3", "A note", pill_proto::vault::SecretKind::Generic));
+    apple.put_upstream(b"any", listed_only("a4", "Home", pill_proto::vault::SecretKind::Password).with(|i| i.vault = Some("Home".into())));
+    let synced = h.send("vault.source_sync", json!({ "id": id, "mode": "pull" })).await.expect("pulled");
+    assert_eq!(serde_json::to_value(&synced.output).unwrap()["changed"], 2, "{:?}", synced.output);
+    let mail = listed(&mut member, "apw/mail");
+    assert_eq!((mail["kind"].as_str(), mail["meta"]["username"].as_str()), (Some("password"), Some("me@example.com")), "{mail}");
+    assert_eq!(mail["meta"]["domains"], json!(["example.com"]), "{mail}");
+    assert_eq!(listed(&mut member, "apw/codes")["kind"], "totp");
+    assert!(!is_listed(&mut member, "apw/a-note") && !is_listed(&mut member, "apw/home"), "a note is no login; another vault is out of scope");
+    // Used: fetched now, its vault named; the values decide (a login's TOTP
+    // key unknown to its list is still found).
+    {
+        let mut vault = apple.vault.lock().unwrap();
+        let item = vault.items.get_mut("a1").unwrap();
+        item.password = "mail-secret-0123".into();
+        item.totp_uri = Some(BANK_TOTP.into());
+        vault.items.get_mut("a2").unwrap().totp_uri = Some(BANK_TOTP.into());
+    }
+    h.send("secret.totp_code", json!({ "name": "apw/mail" })).await.expect("the login's own TOTP key, fetched");
+    h.send("secret.totp_code", json!({ "name": "apw/codes" })).await.expect("a TOTP key, fetched");
+    assert_eq!(apple.vault.lock().unwrap().jit_vaults, vec![Some("Work".to_owned()), Some("Work".to_owned())]);
+    assert!(!member.ask(json!({ "do": "read", "name": "secrets.list", "args": {} })).to_string().contains("mail-secret-0123"));
+    h.hub.stop().await;
+}
+
+/// VS-1R3 X2: a live-fetch source of a machine pool has an item fetched on
+/// its machine when used, never on the hub; with none online it fails
+/// closed (`machine_away`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pools_live_fetch_goes_to_its_machine_and_fails_closed() {
+    use pill_proto::wire::VaultSyncJitFetched;
+    use pill_proto::vault::VAULT_SYNC_JIT_FEATURE;
+    const MAC: &str = "nod_01JD0000000000000000000061";
+    let h = start_hub("vault-pool-jit").await;
+    let mut member = h.client();
+    member.done("node.pair", json!({ "id": MAC, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MAC}")) }));
+    let address = format!("ws://{}", h.hub.node_address());
+    let mut mac = match StandIn::hello_full(&address, MAC, &format!("key-of-{MAC}"), None, false, &["durable_steer", VAULT_SYNC_FEATURE, VAULT_SYNC_JIT_FEATURE]).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("{why}"),
+    };
+    let node = pill_proto::NodeId::parse(MAC).unwrap();
+    let began = std::time::Instant::now();
+    while !h.hub.nodes.says(&node, VAULT_SYNC_JIT_FEATURE) {
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "never said it fetches live");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let added = h.send("vault.source_add", json!({ "provider": "dashlane", "label": "Dashlane", "locality": "machine_pool", "machine_pool": [MAC], "mode": "jit_metadata", "schedule": { "every": "manual" }, "credential": "dcli-0123456789" })).await.expect("added");
+    let source = source_id(&added);
+    let (way, owner) = (h.hub.way.clone(), Actor::Member { member: h.owner.clone() });
+    let pulling = tokio::spawn({
+        let (way, owner, source) = (way.clone(), owner.clone(), source.clone());
+        async move { way.send(owner, None, "vault.source_sync", json!({ "id": source, "mode": "pull" }), vec![]).await }
+    });
+    let pull_id = mac.until("the pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
+    let listed_item = ExternalItem::new("d1", "Codes").with(|i| {
+        i.kind = pill_proto::vault::SecretKind::Totp;
+        i.vault = Some("Personal".into());
+    });
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![listed_item], complete: true, supports_writeback: false, truncated: false, error: None, detail: None })).await;
+    pulling.await.unwrap().expect("pulled");
+    assert_eq!(listed(&mut member, "dl/codes")["kind"], "totp");
+    let fetching = tokio::spawn({
+        let (way, owner) = (way.clone(), owner.clone());
+        async move { way.send(owner, None, "secret.totp_code", json!({ "name": "dl/codes" }), vec![]).await }
+    });
+    let (fetch_id, external, vault) = mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some((order.id.clone(), order.external_id.clone(), order.vault.clone())) } else { None }).await;
+    assert_eq!((external.as_str(), vault.as_deref()), ("d1", Some("Personal")), "its id and vault named");
+    let full = ExternalItem::new("d1", "Codes").with(|i| {
+        i.kind = pill_proto::vault::SecretKind::Totp;
+        i.totp_uri = Some(BANK_TOTP.into());
+    });
+    mac.send(&NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id: fetch_id, ok: true, item: Some(full), error: None, detail: None })).await;
+    let code = serde_json::to_value(&fetching.await.unwrap().expect("fetched on its machine").output).unwrap();
+    assert_eq!(code["code"].as_str().map(str::len), Some(6), "{code}");
+    // Its machine away: refused, never fetched on the hub.
+    mac.close().await;
+    let began = std::time::Instant::now();
+    while h.hub.nodes.says(&node, VAULT_SYNC_JIT_FEATURE) {
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "never went away");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let refused = h.send("secret.totp_code", json!({ "name": "dl/codes" })).await.expect_err("fail closed");
+    assert!(format!("{refused:?}").contains("machine_away"), "{refused:?}");
+    h.hub.stop().await;
+}
+
+/// VS-1R3 (#61448): a live fetch from a machine pool runs a manager's
+/// program on a machine, so a thread in an Isolated VM is refused one,
+/// whatever grant or yes it holds, before its machine is asked and before a
+/// use of the ask is counted; a hidden item reads as one not kept. The same
+/// thread still has the codes the hub gives by itself, and a thread outside
+/// a VM the pool's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_in_a_vm_has_nothing_fetched_live_from_a_machine() {
+    use pill_proto::vault::{SecretKind, VAULT_SYNC_JIT_FEATURE};
+    use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
+    use pill_proto::wire::VaultSyncJitFetched;
+    use pill_proto::{Command, Envelope, NodeId};
+    const MAC: &str = "nod_01JD0000000000000000000062";
+    /// More than one approved ask allows (`SPEND_FILLS_MOST`, 10).
+    const MORE_THAN_AN_ASK_ALLOWS: usize = 11;
+    async fn asked_for_no_item(mac: &mut StandIn) {
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        while let Ok(frame) = mac.next(until.saturating_duration_since(tokio::time::Instant::now())).await {
+            assert!(!matches!(frame, HubFrame::VaultSyncJitFetch(_)), "the machine was asked for an item");
+        }
+    }
+
+    let proton = adapters().proton.clone();
+    let h = start_hub("vault-vm-jit").await;
+    let mut member = h.client();
+    let node = NodeId::parse(MAC).unwrap();
+    member.done("node.pair", json!({ "id": MAC, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MAC}")) }));
+    let features = ["durable_steer", "microvm", VAULT_SYNC_FEATURE, VAULT_SYNC_JIT_FEATURE];
+    let mut mac = match StandIn::hello_full(&format!("ws://{}", h.hub.node_address()), MAC, &format!("key-of-{MAC}"), None, false, &features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("{why}"),
+    };
+    said_connected_when(&h.hub, &node, VAULT_SYNC_JIT_FEATURE, |nodes| nodes.says(&node, VAULT_SYNC_JIT_FEATURE)).await;
+    let report = VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: VmSettings::default(), active: Vec::new() };
+    h.hub.record.apply(Envelope::new("vm-reported", Actor::Hub, Command::HubNodeVmReported(pill_proto::command::NodeVmReported { node: node.clone(), report }))).await.unwrap();
+    let project = member.created("project.create", json!({ "name": "Site" }));
+    let inside = member.created("thread.create", json!({ "project": project, "title": "In the VM", "target": format!("vm:{MAC}") }));
+    let outside = member.created("thread.create", json!({ "project": project, "title": "On the machine" }));
+    let code_for = |thread: &str, args: Value| {
+        let (way, thread) = (h.hub.way.clone(), ThreadId::parse(thread).unwrap());
+        async move { way.send(Actor::Thread { thread }, None, "secret.totp_code", args, vec![]).await }
+    };
+    let digits = |applied: Applied| {
+        let said = serde_json::to_value(&applied.output).unwrap();
+        assert_eq!(said["code"].as_str().map(str::len), Some(6), "{said}");
+    };
+
+    // One item of the pool's, one the hub fetches itself, one kept here.
+    let added = h.send("vault.source_add", json!({ "provider": "dashlane", "label": "Dashlane", "locality": "machine_pool", "machine_pool": [MAC], "mode": "jit_metadata", "schedule": { "every": "manual" }, "credential": "dcli-0123456789" })).await.expect("added");
+    let pulling = tokio::spawn({
+        let (way, owner, source) = (h.hub.way.clone(), Actor::Member { member: h.owner.clone() }, source_id(&added));
+        async move { way.send(owner, None, "vault.source_sync", json!({ "id": source, "mode": "pull" }), vec![]).await }
+    });
+    let pull_id = mac.until("the pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
+    let pooled = ExternalItem::new("d1", "Codes").with(|i| i.kind = SecretKind::Totp);
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![pooled], complete: true, supports_writeback: false, truncated: false, error: None, detail: None })).await;
+    pulling.await.unwrap().expect("pulled");
+    let added = h.send("vault.source_add", json!({ "provider": "proton_pass", "label": "Proton", "locality": "hub", "mode": "jit_metadata", "schedule": { "every": "manual" }, "scope": { "vaults": ["Fetched"] }, "credential": "pp-0123456789" })).await.expect("added");
+    proton.put_upstream(b"any", ExternalItem::new("vm1", "Hub codes").with(|i| {
+        i.kind = SecretKind::Totp;
+        i.vault = Some("Fetched".into());
+    }));
+    h.send("vault.source_sync", json!({ "id": source_id(&added), "mode": "pull" })).await.expect("pulled");
+    proton.vault.lock().unwrap().items.get_mut("vm1").unwrap().totp_uri = Some(BANK_TOTP.into());
+    let login = json!({ "username": "me", "password": "hunter2-correct", "urls": ["https://shop.example.com"], "totp_uri": BANK_TOTP }).to_string();
+    h.send("secret.save", json!({ "name": SHOP, "kind": "password", "value": login })).await.expect("kept");
+
+    // On an ask approved for all three: refused the pool's, time after time,
+    // and the ask still good for the other two.
+    let ask = raise(&mut h.thread(&inside), vec![approve("codes", "Read the codes of `dl/codes`, `pp/hub-codes` and `SHOP_LOGIN`.", true)], false);
+    answer(&h, &ask, "codes", "yes").await;
+    for _ in 0..MORE_THAN_AN_ASK_ALLOWS {
+        let refused = code_for(&inside, json!({ "name": "dl/codes", "ask": ask })).await.expect_err("never from a machine");
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("isolated VM")), "{refused:?}");
+    }
+    digits(code_for(&inside, json!({ "name": "pp/hub-codes", "ask": ask })).await.expect("fetched by the hub, the ask not used up"));
+    assert!(proton.vault.lock().unwrap().jit_vaults.contains(&Some("Fetched".to_owned())), "a live fetch, on the hub");
+    digits(code_for(&inside, json!({ "name": SHOP, "ask": ask })).await.expect("kept by the hub"));
+
+    // On a blanket grant: the same. Hidden, it reads as one not kept.
+    let blanket = json!({ project.as_str(): { "mode": "blanket" } });
+    h.send("secret.set_policy", json!({ "secret": "dl/codes", "projects": blanket })).await.expect("granted");
+    let refused = code_for(&inside, json!({ "name": "dl/codes" })).await.expect_err("nor on a grant");
+    assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("isolated VM")), "{refused:?}");
+    h.send("secret.set_policy", json!({ "secret": "dl/codes", "projects": blanket, "allow_projects_list": false })).await.expect("hidden");
+    let hidden = code_for(&inside, json!({ "name": "dl/codes" })).await.expect_err("hidden").to_string();
+    let none = code_for(&inside, json!({ "name": "dl/none" })).await.expect_err("not kept").to_string();
+    assert!(none.contains("no TOTP key is kept"), "{none}");
+    assert_eq!(hidden.replace("dl/codes", "X"), none.replace("dl/none", "X"));
+    asked_for_no_item(&mut mac).await;
+
+    // Outside a VM, on the same grant: fetched on its machine.
+    let fetching = tokio::spawn(code_for(&outside, json!({ "name": "dl/codes" })));
+    let fetch_id = mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some(order.id.clone()) } else { None }).await;
+    let full = ExternalItem::new("d1", "Codes").with(|i| {
+        i.kind = SecretKind::Totp;
+        i.totp_uri = Some(BANK_TOTP.into());
+    });
+    mac.send(&NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id: fetch_id, ok: true, item: Some(full), error: None, detail: None })).await;
+    digits(fetching.await.unwrap().expect("fetched on its machine"));
+    h.hub.stop().await;
+}
+
+/// VS-1R3 X4: a write-back its manager refuses for good fails at once (no
+/// tries burned), its fixed detail told on the write-back and the source;
+/// a pull refused for good (a mode the machine cannot run) halts the source
+/// rather than being retried forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permanent_refusal_fails_at_once_and_says_its_detail() {
+    use pill_proto::wire::VaultSyncPushed;
+    const MAC: &str = "nod_01JD0000000000000000000071";
+    let h = start_hub("vault-permanent-refusal").await;
+    let mut member = h.client();
+    member.done("node.pair", json!({ "id": MAC, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MAC}")) }));
+    let address = format!("ws://{}", h.hub.node_address());
+    let mut mac = match StandIn::hello_full(&address, MAC, &format!("key-of-{MAC}"), None, false, &["durable_steer", VAULT_SYNC_FEATURE]).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("{why}"),
+    };
+    let node = pill_proto::NodeId::parse(MAC).unwrap();
+    let began = std::time::Instant::now();
+    while !h.hub.nodes.says(&node, VAULT_SYNC_FEATURE) {
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "never said it syncs");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let added = h
+        .send("vault.source_add", json!({ "provider": "keepassxc", "label": "KeePassXC", "locality": "machine_pool", "machine_pool": [MAC], "direction": "two_way", "schedule": { "every": "manual" }, "credential": "db-pass-0123" }))
+        .await
+        .expect("added");
+    let source = source_id(&added);
+    let sync = |mode: &'static str| {
+        let (way, owner, source) = (h.hub.way.clone(), Actor::Member { member: h.owner.clone() }, source.clone());
+        tokio::spawn(async move { way.send(owner, None, "vault.source_sync", json!({ "id": source, "mode": mode }), vec![]).await })
+    };
+    let pulling = sync("pull");
+    let pull_id = mac.until("the pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
+    let item = ExternalItem::new("k1", "Bank").with(|i| {
+        i.password = "kdbx-entry-0123".into();
+        i.urls = vec!["https://bank.example.com".into()];
+        i.external_hash = "rev-1".into();
+    });
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: true, items: vec![item], complete: true, supports_writeback: true, truncated: false, error: None, detail: None })).await;
+    pulling.await.unwrap().expect("pulled");
+    let local = json!({ "password": "local-0123", "urls": ["https://bank.example.com"] }).to_string();
+    h.send("secret.save", json!({ "name": "kpx/bank", "kind": "password", "value": local, "replace": true })).await.expect("owed");
+    let pushing = sync("push");
+    let push_id = mac.until("the write-back", |frame| if let HubFrame::VaultSyncPush(order) = frame { Some(order.id.clone()) } else { None }).await;
+    mac.send(&NodeFrame::VaultSyncPushed(VaultSyncPushed { id: push_id, ok: false, result: None, error: Some("invalid".into()), detail: Some("apw_password_only_writeback".into()) })).await;
+    let pushed = serde_json::to_value(&pushing.await.unwrap().expect("ran").output).unwrap();
+    assert_eq!(pushed["failed"], 1, "failed at once: {pushed}");
+    let owed = h.hub.keys.writebacks(&source);
+    assert_eq!((owed[0].attempts, owed[0].last_error.as_deref()), (pill_hub::vault_sync::WRITEBACK_TRIES_MOST, Some("apw_password_only_writeback")), "no tries burned, never bare `invalid`");
+    assert_eq!(listed(&mut member, "kpx/bank")["sync_state"], "failed");
+    assert_eq!(workspace_source(&mut member, &source)["status"]["last_error_code"], "apw_password_only_writeback");
+    // Never tried again unasked.
+    h.hub.way.vault_sync_tick().await;
+    let again = tokio::time::timeout(std::time::Duration::from_millis(400), mac.until("no second write-back", |frame| matches!(frame, HubFrame::VaultSyncPush(_)).then_some(()))).await;
+    assert!(again.is_err(), "never resent unasked");
+    // A pull refused for good halts the source, its detail told.
+    let pulling = sync("pull");
+    let pull_id = mac.until("the second pull", |frame| if let HubFrame::VaultSyncPull(order) = frame { Some(order.id.clone()) } else { None }).await;
+    mac.send(&NodeFrame::VaultSyncBatch(VaultSyncBatch { id: pull_id, ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, error: Some("invalid".into()), detail: Some("service_device_unsupported_on_macos".into()) })).await;
+    let ran = serde_json::to_value(&pulling.await.unwrap().expect("ran").output).unwrap();
+    assert_eq!(ran["error"], "service_device_unsupported_on_macos", "{ran}");
+    let status = workspace_source(&mut member, &source)["status"].clone();
+    assert_eq!((status["last_error_code"].as_str(), status["halted"].as_bool()), (Some("service_device_unsupported_on_macos"), Some(true)), "{status}");
+    mac.close().await;
+    h.hub.stop().await;
+}
+
+/// VS-1R3 N2 and N5: two-way only where the manager writes back as it is
+/// set up; a change to an existing item its manager would refuse is refused
+/// before anything is kept, never left to diverge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_its_manager_refuses_is_refused_before_it_is_kept() {
+    use pill_vault_sync::memory::{EDITS_REFUSED, MEMORY_EDITS, MEMORY_MODE};
+    let keepass = adapters().keepass.clone();
+    let h = start_hub("vault-refused-change").await;
+    let refused = h.send("vault.source_add", json!({ "provider": "keepassxc", "label": "Export", "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" }, "settings": { MEMORY_MODE: "read_only" } })).await.expect_err("reads alone");
+    assert!(format!("{refused:?}").contains("never written back"), "{refused:?}");
+    let added = h.send("vault.source_add", json!({ "provider": "keepassxc", "label": "KeePassXC", "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" }, "settings": { MEMORY_EDITS: "never" } })).await.expect("added");
+    let id = source_id(&added);
+    keepass.put_upstream(b"any", ExternalItem::new("n1", "Router").with(|i| {
+        i.password = "router-secret-0123".into();
+        i.urls = vec!["https://router.example.com".into()];
+    }));
+    h.send("vault.source_sync", json!({ "id": id, "mode": "pull" })).await.expect("pulled");
+    let change = json!({ "password": "router-new-4567", "urls": ["https://router.example.com"] }).to_string();
+    let said = h.send("secret.save", json!({ "name": "kpx/router", "kind": "password", "value": change, "replace": true })).await.expect_err("refused before kept");
+    assert!(format!("{said:?}").contains(EDITS_REFUSED), "{said:?}");
+    assert!(h.hub.keys.writebacks(&id).is_empty(), "nothing owed");
+    let mut member = h.client();
+    assert_eq!(listed(&mut member, "kpx/router")["sync_state"], "synced", "nothing changed here");
+    // Set to read alone while two-way: refused.
+    let refused = h.send("vault.source_update", json!({ "id": id, "settings": { MEMORY_MODE: "read_only" } })).await.expect_err("two-way reads alone no more");
+    assert!(format!("{refused:?}").contains("never written back"), "{refused:?}");
+    h.hub.stop().await;
+}
+
+/// VS-1R3 #10: in conflict, upstream's side is told as safe metadata alone
+/// (`meta.upstream`: label, username, urls; never a value), and let go once
+/// the owner settles it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_tells_upstreams_side_as_metadata_alone() {
+    let keepass = adapters().keepass.clone();
+    let h = start_hub("vault-conflict-upstream-meta").await;
+    let added = h.send("vault.source_add", json!({ "provider": "keepassxc", "label": "KeePassXC", "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" } })).await.expect("added");
+    let id = source_id(&added);
+    keepass.put_upstream(b"any", ExternalItem::new("c1", "Forum").with(|i| {
+        i.username = "old-user".into();
+        i.password = "forum-secret-0123".into();
+        i.urls = vec!["https://forum.example.com".into()];
+    }));
+    h.send("vault.source_sync", json!({ "id": id, "mode": "pull" })).await.expect("pulled");
+    let mut member = h.client();
+    assert!(listed(&mut member, "kpx/forum")["meta"].get("upstream").is_none(), "only in conflict");
+    let local = json!({ "username": "old-user", "password": "forum-local-0123", "urls": ["https://forum.example.com"] }).to_string();
+    h.send("secret.save", json!({ "name": "kpx/forum", "kind": "password", "value": local, "replace": true })).await.expect("owed");
+    keepass.put_upstream(b"any", ExternalItem::new("c1", "Forum Renamed").with(|i| {
+        i.username = "new-user".into();
+        i.password = "forum-upstream-4567".into();
+        i.urls = vec!["https://forum2.example.com/login?next=1".into()];
+        i.notes = Some("upstream-note-secret".into());
+    }));
+    h.send("vault.source_sync", json!({ "id": id, "mode": "pull" })).await.expect("pulled");
+    let forum = listed(&mut member, "kpx/forum");
+    assert_eq!(forum["sync_state"], "conflict", "{forum}");
+    let upstream = &forum["meta"]["upstream"];
+    assert_eq!((upstream["label"].as_str(), upstream["username"].as_str()), (Some("Forum Renamed"), Some("new-user")), "{forum}");
+    assert!(upstream["urls"].as_array().is_some_and(|urls| urls.len() == 1 && urls[0].as_str().is_some_and(|url| url.starts_with("https://forum2.example.com"))), "{forum}");
+    let all = member.ask(json!({ "do": "read", "name": "secrets.list", "args": {} })).to_string();
+    for value in ["forum-upstream-4567", "upstream-note-secret", "forum-local-0123"] {
+        assert!(!all.contains(value), "never a value");
+    }
+    h.send("vault.conflict_resolve", json!({ "name": "kpx/forum", "resolution": "keep_upstream" })).await.expect("settled");
+    let forum = listed(&mut member, "kpx/forum");
+    assert!(forum["sync_state"] != "conflict" && forum["meta"].get("upstream").is_none(), "let go once settled: {forum}");
     h.hub.stop().await;
 }

@@ -30,6 +30,9 @@ use crate::way_in::WayIn;
 /// Why a thread in an Isolated VM fills nothing.
 pub(crate) const VM_FILLS_NOTHING: &str = "a thread in an isolated VM fills no card or login: a fill types into a browser on a machine outside the VM. Ask your project's Hive (or the member)";
 
+/// Why a thread in an Isolated VM has no item fetched live from a machine.
+pub(crate) const VM_FETCHES_NOTHING: &str = "a thread in an isolated VM uses no item fetched live from a machine: that runs its password manager outside the VM. Ask your project's Hive (or the member)";
+
 /// Why a card's fill naming anything but a machine of the owner's (a cloud
 /// sandbox, an Agent-Managed server) is refused: a card's value goes only to
 /// a machine of the owner's.
@@ -1312,6 +1315,23 @@ impl WayIn {
         self.keys.unlock_used(unlock, name, place, self.clock.now()).map_err(|why| Rejected::not_allowed(why.said(name)))
     }
 
+    /// Refuses `caller` an item of `source` fetched live when it is a thread
+    /// in an Isolated VM and the source syncs on the owner's machines: the
+    /// fetch runs the manager's program there, outside the VM, whatever
+    /// grant or yes it holds. Whether it is in one unread: refused. What the
+    /// hub fetches itself reaches no machine, and is refused no one here.
+    async fn fetches_from_outside_a_vm(&self, caller: &VaultCaller, source: &v::VaultSource) -> Result<(), Rejected> {
+        let Some(thread) = &caller.thread else { return Ok(()) };
+        if source.locality == v::SyncLocality::Hub {
+            return Ok(());
+        }
+        match crate::file_write::actor_in_vm(&self.record, &Actor::Thread { thread: thread.id.clone() }).await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(Rejected::not_allowed(VM_FETCHES_NOTHING)),
+            Err(error) => Err(Rejected::Failed { error }),
+        }
+    }
+
     /// Whether a thread reaches the secret under `name`, as its jobs do
     /// (`reads::secret_uses_of_thread`): never across a compartment's wall.
     pub(crate) async fn vault_reaches(&self, thread: &ThreadId, name: &str) -> Result<bool, Rejected> {
@@ -1337,7 +1357,9 @@ impl WayIn {
         let typed = self.keys.secret_typed(&name).ok_or_else(not_kept)?;
         // A login's own TOTP key (VS-1) gives its code too, one login never
         // split into two entries.
-        let login_totp = typed.kind == SecretKind::Password && typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == json!(true));
+        // A live-fetch login's list read no value (VS-1R3 X1): whether it has
+        // a TOTP key is the fetched item's to say.
+        let login_totp = typed.kind == SecretKind::Password && (typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == json!(true)) || self.synced_jit(&name));
         if typed.kind != SecretKind::Totp && !login_totp {
             // A secret kept from projects' lists is to a project's thread as
             // one not kept, whatever its kind (VS-1R): the kind is told only
@@ -1721,12 +1743,30 @@ impl WayIn {
         if prov.as_ref().is_some_and(gone_upstream) {
             return Err(not_kept());
         }
+        // Before its grant or its unlock is asked, so a refusal uses up
+        // neither; asked again where it is fetched (`item_sealed`). An item
+        // the Vault password locks cannot say whether it is fetched live:
+        // its source's mode does.
+        let source = prov.as_ref().and_then(|prov| ws.as_ref()?.vault_sources.iter().find(|source| source.id == prov.source_id));
+        if let Some(source) = source {
+            let live = match self.keys.try_secret_raw(name) {
+                Ok(kept) => kept.is_some_and(|(text, _)| is_jit(&Zeroizing::new(text))),
+                Err(_) => source.mode == v::SyncMode::JitMetadata,
+            };
+            if live {
+                match self.fetches_from_outside_a_vm(caller, source).await {
+                    Ok(()) => {}
+                    Err(_) if hidden => return Err(not_kept()),
+                    Err(refused) => return Err(refused),
+                }
+            }
+        }
         let unlock = match self.vault_may_use(caller, name, v::VaultUnlockAction::Totp, ask, None, policy.as_ref()).await {
             Ok(unlock) => unlock,
             Err(_) if hidden => return Err(not_kept()),
             Err(refused) => return Err(refused),
         };
-        let sealed = self.item_sealed(name, prov.as_ref(), unlock.as_ref(), None).await?;
+        let sealed = self.item_sealed(caller, name, prov.as_ref(), unlock.as_ref(), None).await?;
         let now = self.clock.now();
         match typed.kind {
             SecretKind::Password => password_totp_code(&sealed, now),
@@ -1799,7 +1839,7 @@ impl WayIn {
         let files = self.files.get().ok_or_else(|| Rejected::Failed { error: "the hub cannot reach machines yet".into() })?;
         let now = self.clock.now();
         let mut value = {
-            let sealed = self.item_sealed(&login, prov.as_ref(), unlock.as_ref(), place.as_ref()).await?;
+            let sealed = self.item_sealed(&caller, &login, prov.as_ref(), unlock.as_ref(), place.as_ref()).await?;
             login_field(&sealed, fill.field, now).map_err(Rejected::invalid)?
         };
         let order = pill_proto::wire::VaultLoginFill {
@@ -1822,13 +1862,20 @@ impl WayIn {
         Ok(self.vault_done(Output::LoginFilled { ok: true, login, field: fill.field }))
     }
 
+    /// Whether `name` is a synced item kept as metadata alone (a
+    /// `jit_metadata` source's): its values fetched when used.
+    fn synced_jit(&self, name: &str) -> bool {
+        self.keys.provenance(name).is_some_and(|prov| !prov.source_id.is_empty()) && self.keys.try_secret_raw(name).ok().flatten().is_some_and(|(text, _)| is_jit(&Zeroizing::new(text)))
+    }
+
     /// An item's sealed value: kept here, or for a source that keeps
     /// metadata alone (`jit_metadata`) fetched from its manager now (within
-    /// [`crate::vault_sync::HUB_ADAPTER_WAIT`]) and dropped after. On
+    /// [`crate::vault_sync::HUB_ADAPTER_WAIT`]) and dropped after:
+    /// never on a machine for a `caller` in an Isolated VM. On
     /// `unlock` (a Vault password on), what it hands over, used once: one
     /// that is fetched is used only once its manager gave it, so a manager
     /// that did not answer leaves the unlock whole.
-    async fn item_sealed(&self, name: &str, prov: Option<&crate::keys::synced::Provenance>, unlock: Option<&LeaseId>, place: Option<&Place>) -> Result<Zeroizing<String>, Rejected> {
+    async fn item_sealed(&self, caller: &VaultCaller, name: &str, prov: Option<&crate::keys::synced::Provenance>, unlock: Option<&LeaseId>, place: Option<&Place>) -> Result<Zeroizing<String>, Rejected> {
         let not_kept = || Rejected::invalid(format!("nothing is kept under `{name}` that this thread reaches"));
         let sealed = match unlock {
             Some(unlock) if self.keys.unlocks.is_jit(unlock) => None,
@@ -1845,18 +1892,12 @@ impl WayIn {
             (None, None) => return Err(not_kept()),
         };
         let source = self.vault_source(&prov.source_id).await?;
-        let opened = crate::vault_sync::open_source(&self.keys, &source.id).map_err(Rejected::invalid)?;
-        let req = pill_vault_sync::JitFetchRequest {
-            source_id: source.id.clone(),
-            external_id: prov.external_id.clone(),
-            secrets: pill_vault_sync::SourceSecrets { salt: opened.salt.clone(), credential: opened.credential.clone() },
-            settings: v::effective_settings(&source.settings, &source.node_settings, None),
-        };
-        let fetched = tokio::time::timeout(crate::vault_sync::hub_adapter_wait(), crate::vault_sync::hub_registry().jit_fetch(v::SyncLocality::Hub, source.provider, &req)).await;
-        let item = match fetched {
-            Ok(Ok(item)) => item,
-            Ok(Err(err)) => return Err(Rejected::invalid(format!("it could not be fetched from {}: {}", source.provider.label(), err.code()))),
-            Err(_) => return Err(Rejected::invalid(format!("it could not be fetched from {}: timed_out", source.provider.label()))),
+        self.fetches_from_outside_a_vm(caller, &source).await?;
+        // Where the source syncs: on the hub, or on a machine of its pool
+        // (VS-1R3 X2), fail closed when none is online.
+        let item = match self.jit_fetch_item(&source, prov).await {
+            Ok(item) => item,
+            Err(refused) => return Err(Rejected::invalid(format!("it could not be fetched from {}: {}", source.provider.label(), refused.status_code()))),
         };
         let normal = crate::vault_sync::normalize(&item).map_err(|_| Rejected::invalid("the fetched item could not be read"))?;
         // Ended, or used by another, while it was fetched: what was fetched
@@ -2206,13 +2247,17 @@ mod tests {
         let hello = json!({
             "frame": "hello", "wire": pill_proto::wire::WIRE_VERSION, "min_version": pill_proto::wire::WIRE_MIN_VERSION, "max_version": pill_proto::wire::WIRE_VERSION,
             "node": link, "key": "a-sandbox-link", "engine": "stand-in", "version": crate::config::VERSION,
-            "features": ["durable_steer", v::VAULT_CARD_FILL_FEATURE],
+            "features": ["durable_steer", v::VAULT_CARD_FILL_FEATURE, v::VAULT_SYNC_FEATURE, v::VAULT_LOGIN_FILL_FEATURE, v::VAULT_SYNC_JIT_FEATURE],
         });
         sandbox.send(Message::Text(hello.to_string())).await.unwrap();
         assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(10), welcomed_rx).await.expect("welcomed in time").unwrap(), Ok(crate::config::VERSION.to_owned()));
         assert!(hub.nodes.is_sandbox_link(&link), "a sandbox's link, connected");
         assert!(hub.nodes.says(&link, "durable_steer"), "its other features are taken");
         assert!(!hub.nodes.says(&link, v::VAULT_CARD_FILL_FEATURE), "its word that it fills is not");
+        // Nor that it syncs, fills a login or fetches live (VS-1, VS-1R3).
+        for feature in [v::VAULT_SYNC_FEATURE, v::VAULT_LOGIN_FILL_FEATURE, v::VAULT_SYNC_JIT_FEATURE] {
+            assert!(!hub.nodes.says(&link, feature), "{feature}: not taken from a sandbox");
+        }
 
         // The fill naming it: refused as a sandbox's.
         let fill = json!({ "card": "TRAVEL_CARD", "field": "card_number", "node": link, "target": "T1", "selector": "#cc" });
@@ -2462,6 +2507,46 @@ mod tests {
         assert_eq!(spend_part_for(&two, &fill(json!({ "amount_minor": 500, "currency": "EUR" }))).unwrap(), "set");
         let said = format!("{:?}", spend_part_for(&two, &fill(json!({ "currency": "EUR" }))).unwrap_err());
         assert!(said.contains("`open` (no amount, EUR), `set` (500 EUR)"), "{said}");
+    }
+
+    /// Where a live fetch is done (`item_sealed`), past every check before
+    /// it: whether its caller is in an Isolated VM unread, a machine pool's
+    /// is refused as unread, never taken for a caller outside one, and the
+    /// hub's own goes on. One read as outside goes on to the pool.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_live_fetch_for_a_caller_unread_never_goes_to_a_machine() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-vault-vm-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let mut config = crate::Config::at(&dir);
+        config.master_key = Some(crate::keys::Kek::from_hex(&"04".repeat(32)).unwrap());
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let way = hub.way.clone();
+        let send = |name: &'static str, args: Value| {
+            let (way, actor) = (way.clone(), Actor::Member { member: owner.clone() });
+            async move { way.send(actor, None, name, args, vec![]).await.unwrap_or_else(|refused| panic!("{name}: {refused:?}")).output }
+        };
+        let Output::Created { row: node } = send("node.pair", json!({ "name": "the laptop", "public_key": format!("sha256:{}", "cd".repeat(32)) })).await else { panic!() };
+        let Output::Created { row: project } = send("project.create", json!({ "name": "Site" })).await else { panic!() };
+        let Output::Created { row: thread } = send("thread.create", json!({ "project": project.id, "title": "Read a code" })).await else { panic!() };
+        let Output::VaultSourceKept { id } = send("vault.source_add", json!({ "provider": "dashlane", "label": "Dashlane", "locality": "machine_pool", "machine_pool": [node.id], "mode": "jit_metadata", "schedule": { "every": "manual" }, "credential": "dcli-0123456789" })).await else { panic!() };
+        let prov = crate::keys::synced::Provenance { source_id: id.clone(), external_id: "d1".into(), ..Default::default() };
+        way.keys.put_synced_secret("dl/codes", &json!({ "kind": "jit" }).to_string(), 1, &Typed { kind: SecretKind::Totp, ..Default::default() }, &prov).unwrap();
+
+        let row = hub.record.read(move |store| store.find::<Thread>(&thread.id)).await.unwrap().unwrap();
+        let outside = VaultCaller { thread: Some(row.clone()), assistant: false };
+        let unread = VaultCaller { thread: Some(Thread { id: pill_proto::IdGen::new().id(3), ..row }), assistant: false };
+        let refused = way.item_sealed(&unread, "dl/codes", Some(&prov), None, None).await.expect_err("unread: refused");
+        assert!(matches!(&refused, Rejected::Failed { error } if error.contains("does not exist")), "{refused:?}");
+        let away = way.item_sealed(&outside, "dl/codes", Some(&prov), None, None).await.expect_err("no machine is on");
+        assert!(away.to_string().contains("machine_away"), "it went looking for the machine: {away}");
+        let mut source = way.vault_source(&id).await.unwrap();
+        assert!(way.fetches_from_outside_a_vm(&unread, &source).await.is_err());
+        source.locality = v::SyncLocality::Hub;
+        way.fetches_from_outside_a_vm(&unread, &source).await.expect("the hub's own reaches no machine");
+        hub.stop().await;
     }
 
     #[test]

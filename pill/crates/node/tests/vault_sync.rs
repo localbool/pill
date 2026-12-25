@@ -99,13 +99,15 @@ async fn an_owners_machine_syncs_and_pins_a_logins_origin() {
     assert!(!filled.ok && filled.error.as_deref().is_some_and(|e| e.starts_with("no_browser: ")), "{filled:?}");
 
     // KeePassXC with no database set: its pull and push are refused with
-    // fixed codes, never a value.
+    // fixed codes (and a fixed detail alone, VS-1R3), never a value.
     assert!(hub.send(&pull("p1")));
     let batch = hub.wait("the pull", SOON, |seen| seen.vault_batches.get("p1").cloned()).await;
     assert_eq!((batch.ok, batch.error.as_deref()), (false, Some("invalid")), "{batch:?}");
+    assert!(batch.detail.as_deref().is_none_or(pill_proto::vault::error_code_ok), "a fixed detail alone: {batch:?}");
     assert!(hub.send(&push("w1")));
     let pushed = hub.wait("the push", SOON, |seen| seen.vault_pushes.get("w1").cloned()).await;
     assert_eq!((pushed.ok, pushed.error.as_deref()), (false, Some("invalid")), "{pushed:?}");
+    assert!(pushed.detail.as_deref().is_none_or(pill_proto::vault::error_code_ok), "a fixed detail alone: {pushed:?}");
 
     node.stop();
     let log = node.log();

@@ -166,6 +166,7 @@ pub struct Seen {
     pub vault_batches: HashMap<String, pill_proto::wire::VaultSyncBatch>,
     /// Write-backs' answers (VS-1), by id.
     pub vault_pushes: HashMap<String, pill_proto::wire::VaultSyncPushed>,
+    pub vault_jit_fetches: HashMap<String, pill_proto::wire::VaultSyncJitFetched>,
     /// Every batch of usage the node sent, in order.
     pub usage: Vec<pill_proto::wire::UsageFrame>,
     /// How each update the hub ordered went, every report in order.
@@ -1297,6 +1298,9 @@ impl Shared {
             NodeFrame::VaultSyncPushed(pushed) => {
                 seen.vault_pushes.insert(pushed.id.clone(), pushed);
             }
+            NodeFrame::VaultSyncJitFetched(fetched) => {
+                seen.vault_jit_fetches.insert(fetched.id.clone(), fetched);
+            }
             NodeFrame::Unknown => {}
         }
         drop(seen);
@@ -1451,6 +1455,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::VaultSyncProbed(probed) => format!("vault probe {}: {} managers", probed.id, probed.found.len()),
         NodeFrame::VaultSyncBatch(batch) => format!("vault pull {}: {} items", batch.id, batch.items.len()),
         NodeFrame::VaultSyncPushed(pushed) => format!("vault push {}: {}", pushed.id, if pushed.ok { "answered" } else { "refused" }),
+        NodeFrame::VaultSyncJitFetched(fetched) => format!("vault live fetch {}: {}", fetched.id, if fetched.ok { "answered" } else { "refused" }),
         NodeFrame::Terminal(pill_proto::terminal::NodeTerminalFrame::Reply { req, .. }) => format!("terminal answer {req}"),
         NodeFrame::Terminal(pill_proto::terminal::NodeTerminalFrame::Event { terminal_id, .. }) => format!("terminal {terminal_id} event"),
         NodeFrame::Terminal(pill_proto::terminal::NodeTerminalFrame::Replay { req, terminal_id, .. }) => format!("terminal {terminal_id} replay for {req}"),

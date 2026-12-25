@@ -1168,10 +1168,16 @@ const JOB_OUT_TAG: &str = "job_out";
 /// A frame's text that carried a password manager's items (VS-1) is
 /// written over once taken: its values live on only in wiped buffers.
 fn wipe_vault_text(text: &mut String) {
-    if matches!(frame_tag(text), Some("vault_sync_batch" | "vault_sync_pushed")) {
+    if frame_tag(text).is_some_and(|tag| VAULT_ITEM_TAGS.contains(&tag)) {
         zeroize::Zeroize::zeroize(text);
     }
 }
+
+/// The tags of the frames that carry a password manager's items (VS-1): a
+/// pull's batch, a write-back's answer (upstream's item on a conflict) and
+/// a live fetch's item (VS-1R3). One list, so the wipe and the hand-off of
+/// what was read ahead never disagree.
+const VAULT_ITEM_TAGS: [&str; 3] = ["vault_sync_batch", "vault_sync_pushed", "vault_sync_jit_fetched"];
 
 fn frame_tag(text: &str) -> Option<&str> {
     let (tag, _) = text.strip_prefix(r#"{"frame":""#)?.split_once('"')?;
@@ -3746,8 +3752,9 @@ impl Inner {
         let mut features = intersect_features(&known_features(), &hello.features);
         // A cloud sandbox never fills a card's field (VC-4): its word that
         // it does is not taken, whatever its hello says.
-        // Nor syncs a password manager or fills a login (VS-1).
-        features.retain(|f| f != pill_proto::vault::VAULT_CARD_FILL_FEATURE && f != pill_proto::vault::VAULT_SYNC_FEATURE && f != pill_proto::vault::VAULT_LOGIN_FILL_FEATURE);
+        // Nor syncs a password manager or fills a login (VS-1), nor fetches
+        // a synced item live (VS-1R3).
+        features.retain(|f| f != pill_proto::vault::VAULT_CARD_FILL_FEATURE && f != pill_proto::vault::VAULT_SYNC_FEATURE && f != pill_proto::vault::VAULT_LOGIN_FILL_FEATURE && f != pill_proto::vault::VAULT_SYNC_JIT_FEATURE);
         // What it reads and does, kept with its line as a node's is.
         let speaks = Speaks::of(&features).in_sandbox();
         // It takes lists of tools by hash.
@@ -4143,7 +4150,7 @@ impl Inner {
         }
         while let Some(AheadFrame { mut text, .. }) = ahead.next() {
             // A password manager's items are no job's: wiped, let go.
-            if matches!(frame_tag(&text), Some("vault_sync_batch" | "vault_sync_pushed")) {
+            if frame_tag(&text).is_some_and(|tag| VAULT_ITEM_TAGS.contains(&tag)) {
                 wipe_vault_text(&mut text);
                 continue;
             }
@@ -5201,7 +5208,7 @@ impl Inner {
             NodeFrame::HarnessModels(frame) => self.harness_models_listed(node, frame),
             NodeFrame::Installing(frame) => self.setup.installing(node, frame),
             // Answers to a client's files request, to the client waiting.
-            frame @ (NodeFrame::FolderPage(_) | NodeFrame::FilePiece(_) | NodeFrame::Changes(_) | NodeFrame::Rewind(_) | NodeFrame::Forge(_) | NodeFrame::ConnectionChecked(_) | NodeFrame::VaultCardFilled(_) | NodeFrame::VaultLoginFilled(_) | NodeFrame::VaultSyncProbed(_) | NodeFrame::VaultSyncBatch(_) | NodeFrame::VaultSyncPushed(_) | NodeFrame::VolumesPage(_) | NodeFrame::FilesFound(_) | NodeFrame::RecentFilesPage(_) | NodeFrame::HarnessSignInState(_) | NodeFrame::HarnessUpdatesState(_) | NodeFrame::FileRevealed(_) | NodeFrame::ReaderRunResult(_) | NodeFrame::IntegrationAnswer(_) | NodeFrame::PageActionResult(_)) => self.files.answered(node, frame),
+            frame @ (NodeFrame::FolderPage(_) | NodeFrame::FilePiece(_) | NodeFrame::Changes(_) | NodeFrame::Rewind(_) | NodeFrame::Forge(_) | NodeFrame::ConnectionChecked(_) | NodeFrame::VaultCardFilled(_) | NodeFrame::VaultLoginFilled(_) | NodeFrame::VaultSyncProbed(_) | NodeFrame::VaultSyncBatch(_) | NodeFrame::VaultSyncPushed(_) | NodeFrame::VaultSyncJitFetched(_) | NodeFrame::VolumesPage(_) | NodeFrame::FilesFound(_) | NodeFrame::RecentFilesPage(_) | NodeFrame::HarnessSignInState(_) | NodeFrame::HarnessUpdatesState(_) | NodeFrame::FileRevealed(_) | NodeFrame::ReaderRunResult(_) | NodeFrame::IntegrationAnswer(_) | NodeFrame::PageActionResult(_)) => self.files.answered(node, frame),
             // Answers to a save of a file on a node (`crate::file_write`), to the save waiting.
             frame @ (NodeFrame::FileStatResult(_) | NodeFrame::FileStageResult(_) | NodeFrame::FileCommitResult(_) | NodeFrame::FileHistoryResult(_) | NodeFrame::FileRestoreResult(_) | NodeFrame::FileStagesAborted(_) | NodeFrame::FileEditResult(_) | NodeFrame::FileMkdirResult(_) | NodeFrame::FileMoveResult(_) | NodeFrame::FileDeleteResult(_)) => self.files.answered(node, frame),
             // A node's own skill folders, to the read that asked
@@ -5535,6 +5542,27 @@ pub(crate) fn welcome_mark(previous: Option<ManagedMark>, read: Result<Option<pi
         (Err(_), Some(known)) => known,
         (Ok(None), Some(ManagedMark::AgentManaged(project))) => ManagedMark::AgentManaged(project),
         (Ok(None) | Err(_), _) => ManagedMark::AgentManaged(None),
+    }
+}
+
+#[cfg(test)]
+mod vault_wipe_tests {
+    use super::{wipe_vault_text, VAULT_ITEM_TAGS};
+
+    /// Every frame that carries a password manager's items is written over
+    /// once taken: a pull's batch, a write-back's answer and a live fetch's
+    /// item (VS-1R3); any other frame is left as it is.
+    #[test]
+    fn a_frame_with_a_managers_items_is_wiped_and_no_other() {
+        for tag in VAULT_ITEM_TAGS {
+            let mut text = format!(r#"{{"frame":"{tag}","id":"v1","ok":true,"item":{{"password":"hunter2-0123"}}}}"#);
+            wipe_vault_text(&mut text);
+            assert!(!text.contains("hunter2-0123"), "{tag}: wiped");
+        }
+        assert!(VAULT_ITEM_TAGS.contains(&"vault_sync_jit_fetched"));
+        let mut other = r#"{"frame":"job_out","id":"j1","text":"hunter2-0123"}"#.to_owned();
+        wipe_vault_text(&mut other);
+        assert!(other.contains("hunter2-0123"), "no other frame");
     }
 }
 

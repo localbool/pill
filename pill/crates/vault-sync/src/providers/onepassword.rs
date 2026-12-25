@@ -186,6 +186,13 @@ impl VaultSyncAdapter for OnePasswordAdapter {
         ProviderCapabilities { supports_writeback: true, supports_jit: true, supports_hub_cloud: true, supports_machine_local: true, default_locality: SyncLocality::Hub }
     }
 
+    /// An existing item is never changed (`op` would wipe a passkey it
+    /// cannot see): refused before a change is kept (VS-1R3 N5); new items
+    /// and deletes still go.
+    fn edits_existing(&self, _settings: &BTreeMap<String, String>) -> Result<(), SyncError> {
+        Err(SyncError::Invalid(EDIT_UNSAFE.into()))
+    }
+
     async fn probe(&self, ctx: &ProbeContext) -> ProbeResult {
         let probe = |state: ProbeState, detail: &str| ProviderProbe { provider: VaultProvider::OnePassword, state, detail: Some(detail.to_owned()), supports_writeback: true, node: None };
         if !ctx.on_hub && ctx.in_sandbox {
@@ -293,7 +300,13 @@ impl VaultSyncAdapter for OnePasswordAdapter {
     async fn jit_fetch(&self, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
         let auth = auth_of(&req.secrets, &req.settings)?;
         let id = checked_id(&req.external_id)?;
-        let vault = self.vault_for(&auth, &req.settings, id, None).await?;
+        // The vault its last pull named: no list of every vault (VS-1R3 X3).
+        // An item moved since is not found there until the next pull notes
+        // its new vault in its provenance (refreshed on every pull).
+        let vault = match req.vault.as_deref().map(str::trim).filter(|vault| !vault.is_empty() && !vault.chars().any(char::is_control)) {
+            Some(vault) => Some(vault.to_owned()),
+            None => self.vault_for(&auth, &req.settings, id, None).await?,
+        };
         let doc = self.get(&auth, id, vault.as_deref()).await?;
         item_of(&doc.0, &req.secrets.salt).map(Zeroizing::new).ok_or_else(unreadable)
     }
@@ -1154,7 +1167,7 @@ mod tests {
         mock.push_ok(list);
         mock.push(failed("[ERROR] (401) Unauthorized"));
         let one = adapter(&mock);
-        let req = |id: &str| JitFetchRequest { source_id: "vs_1p".into(), external_id: id.into(), secrets: secrets(Some(TOKEN)), settings: BTreeMap::new() };
+        let req = |id: &str| JitFetchRequest { source_id: "vs_1p".into(), external_id: id.into(), vault: None, secrets: secrets(Some(TOKEN)), settings: BTreeMap::new() };
         let item = one.jit_fetch(&req("item1")).await.unwrap();
         assert_eq!((item.password.as_str(), item.external_hash.as_str()), (PASSWORD, "op:v7@vlt1"));
         assert_eq!(one.jit_fetch(&req("item9")).await.unwrap_err(), SyncError::NotFound, "listed nowhere");
@@ -1175,6 +1188,11 @@ mod tests {
         adapter(&named).jit_fetch(&named_req).await.unwrap();
         assert_eq!(named.runs()[0].args, args(&["item", "get", "item1", "--format", "json", "--vault=Work"]));
         assert_safe_runs(&named);
+        // The vault its last pull named (VS-1R3 X3): no list of every vault.
+        let pulled = self::mock();
+        pulled.push_ok(bytes(&full("item1", "GitHub", "Work", 7, PASSWORD)));
+        adapter(&pulled).jit_fetch(&JitFetchRequest { vault: Some("Work".into()), ..req("item1") }).await.unwrap();
+        assert_eq!(pulled.runs().iter().map(|run| run.args.clone()).collect::<Vec<_>>(), [args(&["item", "get", "item1", "--format", "json", "--vault=Work"])]);
         // The desktop app needs no vault named.
         let desktop = self::mock();
         desktop.push_ok(bytes(&full("item1", "GitHub", "Work", 7, PASSWORD)));

@@ -464,6 +464,12 @@ impl VaultSyncAdapter for DashlaneAdapter {
             return found(ProbeState::Missing, "dcli_missing");
         }
         if ctx.on_hub {
+            // A hub runs a service device alone, never on a Mac (it would
+            // write over the owner's own `dcli` key): said so here, never
+            // `ready` only to fail its first pull (VS-1R3).
+            if service_device_allowed_on(self.os).is_err() {
+                return found(ProbeState::Unavailable, "service_device_unsupported_on_macos");
+            }
             // The keys are the source's, checked on its first pull.
             return found(ProbeState::Ready, "service_device_key_ready");
         }
@@ -576,8 +582,11 @@ mod tests {
         assert!(missing.runs().is_empty());
 
         let mock = Arc::new(MockCommandRunner::new().installed(DCLI));
-        let probed = adapter(&mock).probe(&hub).await;
+        let probed = adapter(&mock).on_os("linux").probe(&hub).await;
         assert_eq!((probed.state, probed.detail.as_deref()), (ProbeState::Ready, Some("service_device_key_ready")));
+        // A hub on a Mac never runs a service device: never told ready.
+        let probed = adapter(&mock).on_os("macos").probe(&hub).await;
+        assert_eq!((probed.state, probed.detail.as_deref()), (ProbeState::Unavailable, Some("service_device_unsupported_on_macos")));
         assert!(mock.runs().is_empty(), "the hub runs nothing to probe");
 
         mock.push_ok("Logged in: Yes\nLogin: owner@example.com\nLocked: No\n");
@@ -656,7 +665,7 @@ mod tests {
         let err = mac.pull(&pull_req(Some(MODE_SERVICE_DEVICE), Some(KEYS))).await.unwrap_err();
         assert_eq!(err, SyncError::Invalid("service_device_unsupported_on_macos".into()));
         assert_eq!(err.code(), "invalid");
-        let fetch = JitFetchRequest { source_id: "vs_dl".into(), external_id: "{AAAA-1111}".into(), secrets: secrets(Some(KEYS)), settings: BTreeMap::new() };
+        let fetch = JitFetchRequest { source_id: "vs_dl".into(), external_id: "{AAAA-1111}".into(), vault: None, secrets: secrets(Some(KEYS)), settings: BTreeMap::new() };
         assert!(matches!(mac.jit_fetch(&fetch).await, Err(SyncError::Invalid(_))));
         assert!(mock.runs().is_empty(), "no run, so the owner's keychain is never touched");
         // Touch ID on the same Mac still runs.
@@ -767,7 +776,7 @@ mod tests {
             mock.push_ok(stdout.clone());
             assert_eq!(adapter(&mock).pull(&pull_req(None, Some(KEYS))).await.unwrap_err(), unreadable, "{stdout:?}");
             mock.push_ok(stdout);
-            let fetch = JitFetchRequest { source_id: "vs_dl".into(), external_id: "{AAAA-1111}".into(), secrets: secrets(Some(KEYS)), settings: BTreeMap::new() };
+            let fetch = JitFetchRequest { source_id: "vs_dl".into(), external_id: "{AAAA-1111}".into(), vault: None, secrets: secrets(Some(KEYS)), settings: BTreeMap::new() };
             assert_eq!(adapter(&mock).jit_fetch(&fetch).await.unwrap_err(), unreadable, "never taken for not found");
         }
     }
@@ -813,7 +822,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_live_fetch_takes_the_very_id() {
-        let req = |id: &str| JitFetchRequest { source_id: "vs_dl".into(), external_id: id.into(), secrets: secrets(Some(KEYS)), settings: settings(MODE_SERVICE_DEVICE) };
+        let req = |id: &str| JitFetchRequest { source_id: "vs_dl".into(), external_id: id.into(), vault: None, secrets: secrets(Some(KEYS)), settings: settings(MODE_SERVICE_DEVICE) };
         let mock = Arc::new(MockCommandRunner::new().installed(DCLI));
         mock.push_ok(vault_json());
         let item = adapter(&mock).jit_fetch(&req("{CCCC-3333}")).await.unwrap();

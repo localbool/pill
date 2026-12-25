@@ -732,7 +732,7 @@ mod tests {
     async fn jit_fetch_reads_one_record() {
         let (mock, adapter) = setup();
         mock.push_ok(serde_json::to_vec(&record("REC_1", "GitHub", PASSWORD, "https://github.com/login")).unwrap());
-        let req = JitFetchRequest { source_id: "vs_k".into(), external_id: "REC_1".into(), secrets: secrets(&config_b64()), settings: Default::default() };
+        let req = JitFetchRequest { source_id: "vs_k".into(), external_id: "REC_1".into(), vault: None, secrets: secrets(&config_b64()), settings: Default::default() };
         let item = adapter.jit_fetch(&req).await.unwrap();
         assert_eq!(item.password, PASSWORD);
         assert_eq!(mock.runs()[0].args, vec!["--no-cache", "secret", "get", "--uid=REC_1", "--json"]);

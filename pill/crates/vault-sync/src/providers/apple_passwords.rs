@@ -1355,6 +1355,11 @@ impl VaultSyncAdapter for ApplePasswordsAdapter {
         ProviderCapabilities { supports_writeback: true, supports_jit: false, supports_hub_cloud: false, supports_machine_local: true, default_locality: SyncLocality::MachinePool }
     }
 
+    /// An export file is read alone (VS-1R3 N2): never written back.
+    fn writes_back(&self, settings: &BTreeMap<String, String>) -> bool {
+        read_settings(settings).is_ok_and(|settings| !matches!(settings.mode, Mode::Export))
+    }
+
     async fn probe(&self, ctx: &ProbeContext) -> ProbeResult {
         if ctx.on_hub || ctx.in_sandbox || ctx.os != "macos" {
             return probe_of(ProbeState::Unavailable, None, true);

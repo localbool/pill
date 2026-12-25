@@ -1019,6 +1019,12 @@ pub struct VaultUnlockForAsk {
 /// owner's, never in a cloud sandbox (the hub drops it from a sandbox's
 /// hello whatever it says). A node without it is never sent one.
 pub const VAULT_SYNC_FEATURE: &str = "vault_sync";
+
+/// What a node says (beside [`VAULT_SYNC_FEATURE`]) when it fetches one
+/// item's values when used for a `jit_metadata` source of its pool
+/// ([`crate::wire::HubFrame::VaultSyncJitFetch`], VS-1R3): never in a cloud
+/// sandbox. A machine without it is never sent one.
+pub const VAULT_SYNC_JIT_FEATURE: &str = "vault_sync_jit";
 /// The wire feature a node says once it fills a vaulted login's field
 /// into a page itself, origin-pinned
 /// ([`crate::wire::HubFrame::VaultLoginFill`]): only where a person may
@@ -1138,7 +1144,9 @@ pub enum SyncMode {
     /// while the source's machines sleep.
     #[default]
     Mirror,
-    /// Safe metadata alone; a value is fetched when used and dropped.
+    /// Safe metadata alone; a value is fetched when used and dropped: on
+    /// the hub, or on a machine of the source's pool that is online
+    /// (VS-1R3), never anywhere else.
     JitMetadata,
 }
 
@@ -1499,9 +1507,6 @@ impl VaultSource {
         }
         if self.locality == SyncLocality::MachinePool && self.machine_pool.is_empty() {
             return Err("a machine-pool source names at least one machine (`machine_pool`)".into());
-        }
-        if self.mode == SyncMode::JitMetadata && self.locality != SyncLocality::Hub {
-            return Err("live fetch (`jit_metadata`) is for a source the hub syncs itself (`locality: hub`)".into());
         }
         if self.status.last_error_code.as_deref().is_some_and(|code| !error_code_ok(code)) {
             return Err("an error code is `[a-z0-9_]`, 1 to 40".into());
@@ -2185,9 +2190,10 @@ mod tests {
         let mut bad = source.clone();
         bad.machine_pool.clear();
         assert!(bad.check().is_err(), "a pool names a machine");
-        let mut bad = source.clone();
-        bad.mode = SyncMode::JitMetadata;
-        assert!(bad.check().is_err(), "live fetch is the hub's");
+        // A pool's source fetches live on its machines too (VS-1R3 X2).
+        let mut jit = source.clone();
+        jit.mode = SyncMode::JitMetadata;
+        assert!(jit.check().is_ok(), "live fetch on a pool's machine");
         let mut bad = source.clone();
         bad.scope.allow_domains = vec!["not a domain".into()];
         assert!(bad.check().is_err());

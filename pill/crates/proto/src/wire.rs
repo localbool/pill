@@ -631,6 +631,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::vault::VAULT_CARD_FILL_FEATURE,
     crate::vault::VAULT_SYNC_FEATURE,
     crate::vault::VAULT_LOGIN_FILL_FEATURE,
+    crate::vault::VAULT_SYNC_JIT_FEATURE,
 ];
 
 /// Every feature a hub takes from a node's hello: [`WIRE_FEATURES`] and
@@ -873,6 +874,9 @@ pub enum NodeFrame {
     /// The answer to a [`HubFrame::VaultSyncPush`], under its id. Sent
     /// only by a node that says [`crate::vault::VAULT_SYNC_FEATURE`].
     VaultSyncPushed(VaultSyncPushed),
+    /// The answer to a [`HubFrame::VaultSyncJitFetch`], under its id. Sent
+    /// only by a node that says [`crate::vault::VAULT_SYNC_JIT_FEATURE`].
+    VaultSyncJitFetched(VaultSyncJitFetched),
     /// What a reader's run on the node found, for a [`ReaderRunOrder`].
     /// Sent only when both have `reader_run`.
     ReaderRunResult(ReaderRunFrame),
@@ -2150,6 +2154,10 @@ pub enum HubFrame {
     /// [`NodeFrame::VaultSyncPushed`]. Only to a machine of the owner's
     /// that says [`crate::vault::VAULT_SYNC_FEATURE`].
     VaultSyncPush(VaultSyncPush),
+    /// Fetch one item's values on the node when used; answered with
+    /// [`NodeFrame::VaultSyncJitFetched`]. Only to a machine of the owner's
+    /// that says [`crate::vault::VAULT_SYNC_JIT_FEATURE`].
+    VaultSyncJitFetch(VaultSyncJitFetch),
     /// Run a reader's text on the node (`health` or `read`), never through
     /// a shell; answered with [`NodeFrame::ReaderRunResult`] under its id.
     /// Only to a node that says `reader_run`.
@@ -3344,6 +3352,11 @@ pub struct VaultSyncBatch {
     /// A fixed short code (`provider_locked`), never a value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Beside `error`, the refusal's own fixed detail where it has one
+    /// (`service_device_unsupported_on_macos`), never a manager's words
+    /// (VS-1R3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// What a write-back does upstream.
@@ -3420,6 +3433,62 @@ pub struct VaultSyncPushed {
     pub result: Option<PushResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Beside `error`, the refusal's own fixed detail where it has one
+    /// (`op_edit_unsafe_passkeys`), never a manager's words (VS-1R3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Fetch one item's values on the node when it is used (a `jit_metadata`
+/// source of a machine pool, VS-1R3): only to a machine of the owner's
+/// that says [`crate::vault::VAULT_SYNC_JIT_FEATURE`]. Its credential, when
+/// the hub keeps one, rides for this fetch alone, wiped when the order
+/// goes; `Debug` never prints it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaultSyncJitFetch {
+    pub id: String,
+    pub source: String,
+    pub provider: crate::vault::VaultProvider,
+    pub external_id: String,
+    /// The manager's vault it is in, as its last pull said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub salt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    /// The source's non-secret settings on this machine.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub settings: std::collections::BTreeMap<String, String>,
+}
+
+impl Drop for VaultSyncJitFetch {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.salt);
+        if let Some(credential) = self.credential.as_mut() {
+            zeroize::Zeroize::zeroize(credential);
+        }
+    }
+}
+
+impl std::fmt::Debug for VaultSyncJitFetch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultSyncJitFetch").field("id", &self.id).field("source", &self.source).field("provider", &self.provider).field("credential", &self.credential.as_ref().map(|_| "..")).finish_non_exhaustive()
+    }
+}
+
+/// The answer to a [`VaultSyncJitFetch`]: the item, wiped when it goes
+/// ([`crate::vault::ExternalItem`]), or a fixed short code.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VaultSyncJitFetched {
+    pub id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<crate::vault::ExternalItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// The answer to a [`ConnectionCheckOrder`].
@@ -11081,17 +11150,33 @@ mod tests {
         assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), pull);
         assert!(!format!("{pull:?}").contains("db-password") && !format!("{pull:?}").contains("abcd"));
         let item = crate::vault::ExternalItem::new("e1", "GitHub").with(|i| i.password = "upstream-secret".into());
-        let batch = NodeFrame::VaultSyncBatch(VaultSyncBatch { id: "vp1".into(), ok: true, items: vec![item.clone()], complete: true, supports_writeback: true, truncated: false, error: None });
+        let batch = NodeFrame::VaultSyncBatch(VaultSyncBatch { id: "vp1".into(), ok: true, items: vec![item.clone()], complete: true, supports_writeback: true, truncated: false, error: None, detail: None });
         let text = serde_json::to_string(&batch).unwrap();
         assert!(text.starts_with(r#"{"frame":"vault_sync_batch","#), "{text}");
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), batch);
         assert!(!format!("{batch:?}").contains("upstream-secret"));
         let push = HubFrame::VaultSyncPush(VaultSyncPush { id: "vq".into(), source: "vs_a".into(), provider: crate::vault::VaultProvider::Bitwarden, op: WritebackOp::Upsert, item, base_revision: Some("r1".into()), changed: vec![crate::vault::ItemField::Password], salt: String::new(), credential: None, settings: Default::default() });
         assert!(!format!("{push:?}").contains("upstream-secret"));
-        let pushed = NodeFrame::VaultSyncPushed(VaultSyncPushed { id: "vq".into(), ok: true, result: Some(PushResult::Applied { external_id: "e1".into(), new_hash: "r2".into(), updated_at: None }), error: None });
+        let pushed = NodeFrame::VaultSyncPushed(VaultSyncPushed { id: "vq".into(), ok: true, result: Some(PushResult::Applied { external_id: "e1".into(), new_hash: "r2".into(), updated_at: None }), error: None, detail: None });
         let text = serde_json::to_string(&pushed).unwrap();
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), pushed);
-        for feature in [crate::vault::VAULT_SYNC_FEATURE, crate::vault::VAULT_LOGIN_FILL_FEATURE] {
+        // A refusal's fixed detail rides beside its code (VS-1R3); a frame
+        // without one (an older node's) still reads.
+        let refused = NodeFrame::VaultSyncPushed(VaultSyncPushed { id: "vq".into(), ok: false, result: None, error: Some("invalid".into()), detail: Some("op_edit_unsafe_passkeys".into()) });
+        assert_eq!(serde_json::from_str::<NodeFrame>(&serde_json::to_string(&refused).unwrap()).unwrap(), refused);
+        let older: NodeFrame = serde_json::from_str(r#"{"frame":"vault_sync_pushed","id":"vq","ok":false,"error":"invalid"}"#).unwrap();
+        assert!(matches!(older, NodeFrame::VaultSyncPushed(VaultSyncPushed { detail: None, .. })));
+        let fetch = HubFrame::VaultSyncJitFetch(VaultSyncJitFetch { id: "vj".into(), source: "vs_a".into(), provider: crate::vault::VaultProvider::OnePassword, external_id: "e1".into(), vault: Some("Work".into()), salt: "abcd".into(), credential: Some("ops-token-xyz".into()), settings: Default::default() });
+        let text = serde_json::to_string(&fetch).unwrap();
+        assert!(text.starts_with(r#"{"frame":"vault_sync_jit_fetch","#), "{text}");
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), fetch);
+        assert!(!format!("{fetch:?}").contains("ops-token") && !format!("{fetch:?}").contains("abcd"));
+        let fetched = NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id: "vj".into(), ok: true, item: Some(crate::vault::ExternalItem::new("e1", "GitHub").with(|i| i.password = "fetched-secret".into())), error: None, detail: None });
+        let text = serde_json::to_string(&fetched).unwrap();
+        assert!(text.starts_with(r#"{"frame":"vault_sync_jit_fetched","#), "{text}");
+        assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), fetched);
+        assert!(!format!("{fetched:?}").contains("fetched-secret"));
+        for feature in [crate::vault::VAULT_SYNC_FEATURE, crate::vault::VAULT_LOGIN_FILL_FEATURE, crate::vault::VAULT_SYNC_JIT_FEATURE] {
             assert!(HOST_FEATURES.contains(&feature) && !WIRE_FEATURES.contains(&feature), "{feature} is said only where a machine can");
         }
     }

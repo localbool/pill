@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::{Keys, Typed};
 
 /// The columns `secret_meta` gains for a synced item, with their types.
-pub(crate) const PROVENANCE_COLUMNS: [(&str, &str); 10] = [
+pub(crate) const PROVENANCE_COLUMNS: [(&str, &str); 12] = [
     ("source_id", "TEXT"),
     ("external_id", "TEXT"),
     ("external_hash", "TEXT"),
@@ -23,6 +23,8 @@ pub(crate) const PROVENANCE_COLUMNS: [(&str, &str); 10] = [
     ("sync_state", "TEXT"),
     ("tombstoned_at", "INTEGER"),
     ("field_hashes", "TEXT"),
+    ("vault", "TEXT"),
+    ("upstream_meta", "TEXT"),
 ];
 
 /// Where a synced item came from and how its sync stands.
@@ -44,6 +46,14 @@ pub struct Provenance {
     /// Each field's keyed fingerprint at its last sync (JSON, field to
     /// fingerprint): what a write-back is told changed, field by field.
     pub field_hashes: Option<String>,
+    /// The manager's vault (folder, collection) it is in, as its last pull
+    /// said (VS-1R3): named on its write-backs and live fetches. None for
+    /// one kept before it was noted.
+    pub vault: Option<String>,
+    /// While it is in conflict, upstream's side as safe metadata alone
+    /// (JSON `{label, username, urls}`, never a value, VS-1R3): what the
+    /// owner compares before settling it. Never kept once it is settled.
+    pub upstream_meta: Option<String>,
 }
 
 impl Provenance {
@@ -66,7 +76,7 @@ pub struct QueuedWriteback {
     pub last_error: Option<String>,
 }
 
-const SELECT_PROVENANCE: &str = "m.source_id, m.external_id, m.external_hash, m.synced_hash, m.external_updated_at, m.synced_at, m.read_only, m.sync_state, m.tombstoned_at, m.field_hashes";
+const SELECT_PROVENANCE: &str = "m.source_id, m.external_id, m.external_hash, m.synced_hash, m.external_updated_at, m.synced_at, m.read_only, m.sync_state, m.tombstoned_at, m.field_hashes, m.vault, m.upstream_meta";
 
 fn provenance_of(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Provenance> {
     Ok(Provenance {
@@ -80,16 +90,18 @@ fn provenance_of(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Provena
         sync_state: row.get::<_, Option<String>>(at + 7)?.as_deref().and_then(SyncState::parse).unwrap_or_default(),
         tombstoned_at: row.get(at + 8)?,
         field_hashes: row.get(at + 9)?,
+        vault: row.get(at + 10)?,
+        upstream_meta: row.get(at + 11)?,
     })
 }
 
 fn note_provenance(conn: &Connection, name: &str, prov: &Provenance) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO secret_meta (name, source_id, external_id, external_hash, synced_hash, external_updated_at, synced_at, read_only, sync_state, tombstoned_at, field_hashes) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+        "INSERT INTO secret_meta (name, source_id, external_id, external_hash, synced_hash, external_updated_at, synced_at, read_only, sync_state, tombstoned_at, field_hashes, vault, upstream_meta) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
          ON CONFLICT(name) DO UPDATE SET source_id = excluded.source_id, external_id = excluded.external_id, external_hash = excluded.external_hash, \
          synced_hash = excluded.synced_hash, external_updated_at = excluded.external_updated_at, synced_at = excluded.synced_at, \
-         read_only = excluded.read_only, sync_state = excluded.sync_state, tombstoned_at = excluded.tombstoned_at, field_hashes = excluded.field_hashes",
+         read_only = excluded.read_only, sync_state = excluded.sync_state, tombstoned_at = excluded.tombstoned_at, field_hashes = excluded.field_hashes, vault = excluded.vault, upstream_meta = excluded.upstream_meta",
         params![
             name,
             (!prov.source_id.is_empty()).then_some(prov.source_id.as_str()),
@@ -101,7 +113,10 @@ fn note_provenance(conn: &Connection, name: &str, prov: &Provenance) -> Result<(
             i64::from(prov.read_only),
             prov.sync_state.as_str(),
             prov.tombstoned_at,
-            prov.field_hashes
+            prov.field_hashes,
+            prov.vault,
+            // Settled, it is let go: kept only while in conflict.
+            prov.upstream_meta.as_deref().filter(|_| prov.sync_state == SyncState::Conflict)
         ],
     )
     .map(|_| ())
@@ -277,6 +292,13 @@ impl Keys {
             .optional()
             .map(|n| n.unwrap_or(0).max(0) as u32)
             .map_err(|err| err.to_string())
+    }
+
+    /// A write-back the manager refused for good (read only, a request it
+    /// cannot make, VS-1R3 X4): its tries used up at once, `code` noted,
+    /// so it is tried again on the owner's own sync alone, never unasked.
+    pub(crate) fn writeback_gave_up(&self, source_id: &str, name: &str, code: &str, tries: u32) -> Result<(), String> {
+        self.conn().execute("UPDATE vault_sync_queue SET attempts = MAX(attempts, ?4), last_error = ?3 WHERE source_id = ?1 AND name = ?2", params![source_id, name, code, i64::from(tries)]).map(|_| ()).map_err(|err| err.to_string())
     }
 
     /// Every write-back owed to a source let go (a source disconnected).

@@ -213,7 +213,14 @@ impl ProtonPassAdapter {
     }
 
     async fn jit_in(&self, session: &Session<'_>, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
-        let vaults = session.vaults().await?;
+        let mut vaults = session.vaults().await?;
+        // The vault its last pull named is looked in first (VS-1R3 X3).
+        if let Some(wanted) = req.vault.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            if let Some(at) = vaults.iter().position(|vault| vault.share_id == wanted || vault.name.trim().eq_ignore_ascii_case(wanted)) {
+                let first = vaults.remove(at);
+                vaults.insert(0, first);
+            }
+        }
         let (_, _, view) = self.locate(session, &vaults, &req.external_id).await?;
         let item = to_external(view, &vaults, &req.secrets.salt).ok_or(SyncError::NotFound)?;
         Ok(Zeroizing::new(item))
@@ -1348,7 +1355,7 @@ mod tests {
         mock.push_ok(vaults_json());
         mock.push_ok(view_json(&Login::default()));
         mock.push_ok("bye");
-        let req = JitFetchRequest { source_id: "vs_pp".into(), external_id: format!("{WORK}:itemA"), secrets: secrets(), settings: BTreeMap::new() };
+        let req = JitFetchRequest { source_id: "vs_pp".into(), external_id: format!("{WORK}:itemA"), vault: None, secrets: secrets(), settings: BTreeMap::new() };
         let item = adapter(&mock).jit_fetch(&req).await.unwrap();
         assert_eq!((item.password.as_str(), item.vault.as_deref()), (PASSWORD, Some("Work")));
         assert_eq!(mock.runs()[2].args, ["item", "view", format!("--share-id={WORK}").as_str(), "--item-id=itemA", "--output", "json"]);

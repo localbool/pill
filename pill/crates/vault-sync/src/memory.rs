@@ -23,7 +23,19 @@ pub struct MemoryVault {
     /// Take this long over each write-back, as a manager waiting on a
     /// person (Touch ID) would.
     pub push_delay: Option<std::time::Duration>,
+    /// The vault each write-back's item and each live fetch named, in order
+    /// (VS-1R3): what a test checks was carried.
+    pub push_vaults: Vec<Option<String>>,
+    pub jit_vaults: Vec<Option<String>>,
 }
+
+/// The setting a stand-in reads alone under (`read_only`).
+pub const MEMORY_MODE: &str = "memory_mode";
+/// The setting a stand-in refuses every change to an existing item under
+/// (`never`), as [`EDITS_REFUSED`].
+pub const MEMORY_EDITS: &str = "memory_edits";
+/// What a stand-in that never changes an existing item refuses with.
+pub const EDITS_REFUSED: &str = "memory_edit_refused";
 
 /// An adapter over a [`MemoryVault`], speaking as `provider`.
 #[derive(Clone, Debug)]
@@ -79,6 +91,24 @@ impl VaultSyncAdapter for MemoryAdapter {
         }
     }
 
+    /// A stand-in for a mode that only reads (VS-1R3 N2): settings
+    /// `memory_mode: read_only`.
+    fn writes_back(&self, settings: &BTreeMap<String, String>) -> bool {
+        self.writeback && settings.get(MEMORY_MODE).map(String::as_str) != Some("read_only")
+    }
+
+    /// A stand-in for a manager that never changes an existing item (VS-1R3
+    /// N5): settings `memory_edits: never`.
+    fn edits_existing(&self, settings: &BTreeMap<String, String>) -> Result<(), SyncError> {
+        if !self.writes_back(settings) {
+            return Err(SyncError::ReadOnly);
+        }
+        if settings.get(MEMORY_EDITS).map(String::as_str) == Some("never") {
+            return Err(SyncError::Invalid(EDITS_REFUSED.into()));
+        }
+        Ok(())
+    }
+
     async fn probe(&self, _ctx: &ProbeContext) -> ProbeResult {
         ProviderProbe { provider: self.provider, state: ProbeState::Ready, detail: Some("memory".into()), supports_writeback: self.writeback, node: None }
     }
@@ -103,6 +133,7 @@ impl VaultSyncAdapter for MemoryAdapter {
             return Err(err.clone());
         }
         vault.pushes += 1;
+        vault.push_vaults.push(req.item.vault.clone());
         let id = req.item.external_id.clone();
         if let Some(upstream) = vault.items.get(&id) {
             if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {
@@ -155,7 +186,11 @@ impl VaultSyncAdapter for MemoryAdapter {
     }
 
     async fn jit_fetch(&self, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
-        let vault = self.lock();
+        let mut vault = self.lock();
+        if let Some(err) = &vault.fail_with {
+            return Err(err.clone());
+        }
+        vault.jit_vaults.push(req.vault.clone());
         vault.items.get(&req.external_id).cloned().map(Zeroizing::new).ok_or(SyncError::NotFound)
     }
 }

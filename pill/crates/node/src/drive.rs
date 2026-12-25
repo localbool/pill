@@ -70,7 +70,7 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         // A save is answered under its own id; its stage and lease fence repeats.
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => None,
         // A sign-in is answered by its own frames.
-        HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
+        HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
         // A job is answered by its own frames, under its id.
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => None,
         // A branch handoff's order is answered by its own frame, under its id.
@@ -129,7 +129,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         HubFrame::ListFolder(_) | HubFrame::ReadFile(_) | HubFrame::SearchFiles(_) | HubFrame::StopSearch(_) | HubFrame::ListVolumes(_) | HubFrame::FindFiles(_) | HubFrame::RecentFiles(_) | HubFrame::RevealFile(_) => None,
         // A save is answered under its own id; its stage and lease fence repeats.
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => None,
-        HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
+        HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => None,
         HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_) => None,
         HubFrame::Harness(_)
@@ -324,6 +324,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::VaultSyncProbe(_) => "VaultSyncProbe",
         HubFrame::VaultSyncPull(_) => "VaultSyncPull",
         HubFrame::VaultSyncPush(_) => "VaultSyncPush",
+        HubFrame::VaultSyncJitFetch(_) => "VaultSyncJitFetch",
         HubFrame::RunReader(_) => "RunReader",
         HubFrame::UsageAck(_) => "UsageAck",
         HubFrame::VmStop(_) => "VmStop",
@@ -424,7 +425,7 @@ pub(crate) fn refusal_while_closing(frame: &HubFrame, why: &str, swapping: Optio
             ok: false,
             error: Some(crate::vault_fill::FillError::Stopping.said()),
         })),
-        frame @ (HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_)) => crate::vault_sync::refusal(frame, crate::vault_sync::STOPPING),
+        frame @ (HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_)) => crate::vault_sync::refusal(frame, crate::vault_sync::STOPPING),
         HubFrame::RoutineScriptRun(order) => Some(NodeFrame::RoutineScriptResult(pill_proto::wire::RoutineScriptResultFrame {
             run: order.run.clone(),
             routine: order.routine.clone(),
@@ -752,7 +753,7 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
     }
     // A password manager's probe, pull or push (VS-1): its raw text wiped;
     // off the line, answered by its own frame; never in a sandbox.
-    if matches!(frame, HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_)) {
+    if matches!(frame, HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_)) {
         let mut raw = raw;
         zeroize::Zeroize::zeroize(&mut raw);
         crate::vault_sync::take(node, frame, node.shared.in_sandbox());
@@ -1262,7 +1263,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => Ok(()),
         HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_) => Ok(()),
         HubFrame::RoutineWatchSync(_) | HubFrame::RoutineScriptRun(_) | HubFrame::RoutineScriptCancel(_) | HubFrame::PageActionRun(_) => Ok(()),
-        HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) | HubFrame::Update(_) | HubFrame::UpdateCancel(_) | HubFrame::Grant(_) | HubFrame::AskHarness(_) | HubFrame::CancelAsk(_) | HubFrame::CloseAskSession(_) | HubFrame::WarmHarness(_) => Ok(()),
+        HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) | HubFrame::Update(_) | HubFrame::UpdateCancel(_) | HubFrame::Grant(_) | HubFrame::AskHarness(_) | HubFrame::CancelAsk(_) | HubFrame::CloseAskSession(_) | HubFrame::WarmHarness(_) => Ok(()),
         HubFrame::ToolCatalog(_) => Ok(()),
         // Taken by the line itself (`link`), never an order.
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => Ok(()),

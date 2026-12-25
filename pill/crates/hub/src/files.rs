@@ -1478,6 +1478,7 @@ impl Files {
             NodeFrame::VaultSyncProbed(probed) => probed.id.clone(),
             NodeFrame::VaultSyncBatch(batch) => batch.id.clone(),
             NodeFrame::VaultSyncPushed(pushed) => pushed.id.clone(),
+            NodeFrame::VaultSyncJitFetched(fetched) => fetched.id.clone(),
             NodeFrame::ReaderRunResult(ran) => ran.id.clone(),
             NodeFrame::VolumesPage(page) => page.id.clone(),
             NodeFrame::FilesFound(found) => found.id.clone(),
@@ -3558,6 +3559,17 @@ impl Files {
         order.id = id.clone();
         match self.ask_within(node, id, HubFrame::VaultSyncPush(order), VAULT_SYNC_ANSWER).await? {
             NodeFrame::VaultSyncPushed(pushed) => Ok(pushed),
+            _ => Err("the machine answered something else".into()),
+        }
+    }
+
+    /// One item's values fetched on a node when used (a `jit_metadata`
+    /// source of a machine pool, VS-1R3).
+    pub async fn vault_sync_jit_fetch(&self, node: &NodeId, mut order: pill_proto::wire::VaultSyncJitFetch) -> Result<pill_proto::wire::VaultSyncJitFetched, String> {
+        let id = self.order_id("vault-jit");
+        order.id = id.clone();
+        match self.ask_within(node, id, HubFrame::VaultSyncJitFetch(order), VAULT_SYNC_ANSWER).await? {
+            NodeFrame::VaultSyncJitFetched(fetched) => Ok(fetched),
             _ => Err("the machine answered something else".into()),
         }
     }

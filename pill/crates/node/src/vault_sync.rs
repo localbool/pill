@@ -18,13 +18,18 @@
 //! [`HubFrame::VaultSyncProbe`]: pill_proto::wire::HubFrame::VaultSyncProbe
 //! [`HubFrame::VaultSyncPull`]: pill_proto::wire::HubFrame::VaultSyncPull
 //! [`HubFrame::VaultSyncPush`]: pill_proto::wire::HubFrame::VaultSyncPush
+//!
+//! A `jit_metadata` source of a machine pool has one item's values fetched
+//! here when used ([`HubFrame::VaultSyncJitFetch`], VS-1R3), the same way.
+//!
+//! [`HubFrame::VaultSyncJitFetch`]: pill_proto::wire::HubFrame::VaultSyncJitFetch
 
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use pill_proto::vault::{SyncLocality, VaultProvider};
-use pill_proto::wire::{HubFrame, NodeFrame, VaultSyncBatch, VaultSyncProbe, VaultSyncProbed, VaultSyncPull, VaultSyncPush, VaultSyncPushed};
-use pill_vault_sync::{ProbeContext, ProviderRegistry, PullRequest, PushRequest, SourceSecrets};
+use pill_proto::wire::{HubFrame, NodeFrame, VaultSyncBatch, VaultSyncJitFetch, VaultSyncJitFetched, VaultSyncProbe, VaultSyncProbed, VaultSyncPull, VaultSyncPush, VaultSyncPushed};
+use pill_vault_sync::{JitFetchRequest, ProbeContext, ProviderRegistry, PullRequest, PushRequest, SourceSecrets, SyncError};
 use zeroize::Zeroizing;
 
 use crate::node::Node;
@@ -68,8 +73,9 @@ pub fn refusal(frame: &HubFrame, code: &str) -> Option<NodeFrame> {
     let error = Some(code.to_owned());
     match frame {
         HubFrame::VaultSyncProbe(order) => Some(NodeFrame::VaultSyncProbed(VaultSyncProbed { id: order.id.clone(), ok: false, found: Vec::new(), error })),
-        HubFrame::VaultSyncPull(order) => Some(NodeFrame::VaultSyncBatch(VaultSyncBatch { id: order.id.clone(), ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, error })),
-        HubFrame::VaultSyncPush(order) => Some(NodeFrame::VaultSyncPushed(VaultSyncPushed { id: order.id.clone(), ok: false, result: None, error })),
+        HubFrame::VaultSyncPull(order) => Some(NodeFrame::VaultSyncBatch(VaultSyncBatch { id: order.id.clone(), ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, error, detail: None })),
+        HubFrame::VaultSyncPush(order) => Some(NodeFrame::VaultSyncPushed(VaultSyncPushed { id: order.id.clone(), ok: false, result: None, error, detail: None })),
+        HubFrame::VaultSyncJitFetch(order) => Some(NodeFrame::VaultSyncJitFetched(VaultSyncJitFetched { id: order.id.clone(), ok: false, item: None, error, detail: None })),
         _ => None,
     }
 }
@@ -105,6 +111,7 @@ pub async fn answer(frame: HubFrame, registry: &ProviderRegistry) -> Option<Node
         HubFrame::VaultSyncProbe(order) => Some(NodeFrame::VaultSyncProbed(probe(order, registry).await)),
         HubFrame::VaultSyncPull(order) => Some(NodeFrame::VaultSyncBatch(pull(order, registry).await)),
         HubFrame::VaultSyncPush(order) => Some(NodeFrame::VaultSyncPushed(push(order, registry).await)),
+        HubFrame::VaultSyncJitFetch(order) => Some(NodeFrame::VaultSyncJitFetched(jit_fetch(order, registry).await)),
         _ => None,
     }
 }
@@ -138,24 +145,33 @@ pub async fn probe(mut order: VaultSyncProbe, registry: &ProviderRegistry) -> Va
     }
 }
 
+/// A refusal as it is said back: its fixed code, and beside it its fixed
+/// detail where it has one (`op_edit_unsafe_passkeys`, VS-1R3), never a
+/// manager's words.
+fn said(error: &SyncError) -> (&'static str, Option<String>) {
+    (error.code(), error.detail().map(str::to_owned))
+}
+
 /// A source's items read from its manager on this machine.
 pub async fn pull(mut order: VaultSyncPull, registry: &ProviderRegistry) -> VaultSyncBatch {
     let id = std::mem::take(&mut order.id);
-    let refused = |code: &str| VaultSyncBatch { id: id.clone(), ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, error: Some(code.to_owned()) };
+    let refused = |code: &str, detail: Option<String>| VaultSyncBatch { id: id.clone(), ok: false, items: Vec::new(), complete: false, supports_writeback: false, truncated: false, error: Some(code.to_owned()), detail };
     let secrets = match secrets_of(&mut order.salt, &mut order.credential) {
         Ok(secrets) => secrets,
-        Err(code) => return refused(code),
+        Err(code) => return refused(code, None),
     };
     let provider = match known(order.provider) {
         Ok(provider) => provider,
-        Err(code) => return refused(code),
+        Err(code) => return refused(code, None),
     };
-    let supports_writeback = registry.get(provider).is_some_and(|adapter| adapter.capabilities().supports_writeback);
     let req = PullRequest { source_id: std::mem::take(&mut order.source), scope: std::mem::take(&mut order.scope), mode: order.mode, since: order.since, secrets, settings: std::mem::take(&mut order.settings) };
+    // As it is set up on this machine (VS-1R3 N2): a mode that only reads
+    // never says it writes back.
+    let supports_writeback = registry.writes_back(provider, &req.settings);
     let done = match tokio::time::timeout(SYNC_WAIT, registry.pull(SyncLocality::MachinePool, provider, &req)).await {
         Ok(Ok(batch)) => Ok(batch),
-        Ok(Err(error)) => Err(error.code()),
-        Err(_) => Err(TIMED_OUT),
+        Ok(Err(error)) => Err(said(&error)),
+        Err(_) => Err((TIMED_OUT, None)),
     };
     drop(req);
     match done {
@@ -163,11 +179,11 @@ pub async fn pull(mut order: VaultSyncPull, registry: &ProviderRegistry) -> Vaul
             tracing::info!(id = %id, provider = provider.as_str(), items = batch.items.len(), complete = batch.complete, "a password manager was read");
             // Held to its bounds already (`ProviderRegistry::pull`).
             let pill_vault_sync::PullBatch { items, complete, truncated } = batch;
-            VaultSyncBatch { id: id.clone(), ok: true, items, complete, supports_writeback, truncated, error: None }
+            VaultSyncBatch { id: id.clone(), ok: true, items, complete, supports_writeback, truncated, error: None, detail: None }
         }
-        Err(code) => {
-            tracing::info!(id = %id, provider = provider.as_str(), error = code, "a password manager was not read");
-            refused(code)
+        Err((code, detail)) => {
+            tracing::info!(id = %id, provider = provider.as_str(), error = code, detail = detail.as_deref().unwrap_or(""), "a password manager was not read");
+            refused(code, detail)
         }
     }
 }
@@ -177,14 +193,14 @@ pub async fn pull(mut order: VaultSyncPull, registry: &ProviderRegistry) -> Vaul
 /// as a conflict.
 pub async fn push(mut order: VaultSyncPush, registry: &ProviderRegistry) -> VaultSyncPushed {
     let id = std::mem::take(&mut order.id);
-    let refused = |code: &str| VaultSyncPushed { id: id.clone(), ok: false, result: None, error: Some(code.to_owned()) };
+    let refused = |code: &str, detail: Option<String>| VaultSyncPushed { id: id.clone(), ok: false, result: None, error: Some(code.to_owned()), detail };
     let secrets = match secrets_of(&mut order.salt, &mut order.credential) {
         Ok(secrets) => secrets,
-        Err(code) => return refused(code),
+        Err(code) => return refused(code, None),
     };
     let provider = match known(order.provider) {
         Ok(provider) => provider,
-        Err(code) => return refused(code),
+        Err(code) => return refused(code, None),
     };
     let req = PushRequest {
         source_id: std::mem::take(&mut order.source),
@@ -197,19 +213,52 @@ pub async fn push(mut order: VaultSyncPush, registry: &ProviderRegistry) -> Vaul
     };
     let done = match tokio::time::timeout(SYNC_WAIT, registry.push(SyncLocality::MachinePool, provider, &req)).await {
         Ok(Ok(outcome)) => Ok(outcome),
-        Ok(Err(error)) => Err(error.code()),
-        Err(_) => Err(TIMED_OUT),
+        Ok(Err(error)) => Err(said(&error)),
+        Err(_) => Err((TIMED_OUT, None)),
     };
     drop(req);
     match done {
         Ok(outcome) => {
             let conflict = matches!(outcome, pill_vault_sync::PushOutcome::Conflict { .. });
             tracing::info!(id = %id, provider = provider.as_str(), conflict, "a write-back reached a password manager");
-            VaultSyncPushed { id: id.clone(), ok: true, result: Some(outcome.into()), error: None }
+            VaultSyncPushed { id: id.clone(), ok: true, result: Some(outcome.into()), error: None, detail: None }
         }
-        Err(code) => {
-            tracing::info!(id = %id, provider = provider.as_str(), error = code, "a write-back did not reach a password manager");
-            refused(code)
+        Err((code, detail)) => {
+            tracing::info!(id = %id, provider = provider.as_str(), error = code, detail = detail.as_deref().unwrap_or(""), "a write-back did not reach a password manager");
+            refused(code, detail)
+        }
+    }
+}
+
+/// One item's values fetched from its manager on this machine when used
+/// (a `jit_metadata` source of a machine pool, VS-1R3): the item, wiped
+/// when it goes, or a fixed code.
+pub async fn jit_fetch(mut order: VaultSyncJitFetch, registry: &ProviderRegistry) -> VaultSyncJitFetched {
+    let id = std::mem::take(&mut order.id);
+    let refused = |code: &str, detail: Option<String>| VaultSyncJitFetched { id: id.clone(), ok: false, item: None, error: Some(code.to_owned()), detail };
+    let secrets = match secrets_of(&mut order.salt, &mut order.credential) {
+        Ok(secrets) => secrets,
+        Err(code) => return refused(code, None),
+    };
+    let provider = match known(order.provider) {
+        Ok(provider) => provider,
+        Err(code) => return refused(code, None),
+    };
+    let req = JitFetchRequest { source_id: std::mem::take(&mut order.source), external_id: std::mem::take(&mut order.external_id), vault: order.vault.take(), secrets, settings: std::mem::take(&mut order.settings) };
+    let done = match tokio::time::timeout(SYNC_WAIT, registry.jit_fetch(SyncLocality::MachinePool, provider, &req)).await {
+        Ok(Ok(item)) => Ok(item),
+        Ok(Err(error)) => Err(said(&error)),
+        Err(_) => Err((TIMED_OUT, None)),
+    };
+    drop(req);
+    match done {
+        Ok(mut item) => {
+            tracing::info!(id = %id, provider = provider.as_str(), "an item was fetched from a password manager");
+            VaultSyncJitFetched { id: id.clone(), ok: true, item: Some(std::mem::take(&mut *item)), error: None, detail: None }
+        }
+        Err((code, detail)) => {
+            tracing::info!(id = %id, provider = provider.as_str(), error = code, detail = detail.as_deref().unwrap_or(""), "an item was not fetched from a password manager");
+            refused(code, detail)
         }
     }
 }
@@ -234,11 +283,22 @@ mod tests {
         item
     }
 
+    /// A stand-in manager alone: hermetic (VS-1R3 M5), never a provider's
+    /// own adapter, which would run its CLI where one is installed.
     fn memory() -> (MemoryAdapter, ProviderRegistry) {
         let adapter = MemoryAdapter::new(VaultProvider::KeePassXc);
-        let mut registry = ProviderRegistry::with_defaults();
+        let mut registry = ProviderRegistry::empty();
         registry.register(Box::new(adapter.clone()));
         (adapter, registry)
+    }
+
+    /// A stand-in for every provider: probed without running anything.
+    fn every_memory() -> ProviderRegistry {
+        let mut registry = ProviderRegistry::empty();
+        for provider in VaultProvider::ALL {
+            registry.register(Box::new(MemoryAdapter::new(provider)));
+        }
+        registry
     }
 
     fn pull_order(salt: &str) -> VaultSyncPull {
@@ -247,10 +307,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_probe_answers_every_provider_and_names_no_machine() {
-        let probed = probe(VaultSyncProbe { id: "q".into(), provider: None, settings: Default::default() }, &ProviderRegistry::with_defaults()).await;
+        let probed = probe(VaultSyncProbe { id: "q".into(), provider: None, settings: Default::default() }, &every_memory()).await;
         assert!(probed.ok && probed.found.len() == 7, "{probed:?}");
         assert!(probed.found.iter().all(|found| found.node.is_none()));
-        let one = probe(VaultSyncProbe { id: "q".into(), provider: Some(VaultProvider::Bitwarden), settings: Default::default() }, &ProviderRegistry::with_defaults()).await;
+        let one = probe(VaultSyncProbe { id: "q".into(), provider: Some(VaultProvider::Bitwarden), settings: Default::default() }, &every_memory()).await;
         assert_eq!(one.found.len(), 1);
     }
 
@@ -310,6 +370,10 @@ mod tests {
         };
         let pushed = push(order, &registry).await;
         assert_eq!((pushed.ok, pushed.error.as_deref()), (false, Some("provider_unavailable")));
+        let mut order = jit_order("e1");
+        order.provider = VaultProvider::Bitwarden;
+        let fetched = jit_fetch(order, &registry).await;
+        assert_eq!((fetched.ok, fetched.error.as_deref(), fetched.item.is_none()), (false, Some("provider_unavailable"), true));
         let vault = adapter.vault.lock().unwrap();
         assert_eq!((vault.pulls, vault.pushes), (0, 0), "never asked");
     }
@@ -335,9 +399,51 @@ mod tests {
         assert_eq!(missing.error.as_deref(), Some("not_yet_implemented"));
         let unknown = pull(with(VaultProvider::Unknown), &registry).await;
         assert_eq!(unknown.error.as_deref(), Some(UNKNOWN_PROVIDER));
-        for frame in [HubFrame::VaultSyncProbe(VaultSyncProbe { id: "x".into(), provider: None, settings: Default::default() }), HubFrame::VaultSyncPull(pull_order("ab"))] {
+        for frame in [HubFrame::VaultSyncProbe(VaultSyncProbe { id: "x".into(), provider: None, settings: Default::default() }), HubFrame::VaultSyncPull(pull_order("ab")), HubFrame::VaultSyncJitFetch(jit_order("e1"))] {
             let text = serde_json::to_string(&refusal(&frame, NOT_HERE).unwrap()).unwrap();
             assert!(text.contains(NOT_HERE) && !text.contains("db-passphrase"), "{text}");
         }
+    }
+
+    fn jit_order(external_id: &str) -> VaultSyncJitFetch {
+        VaultSyncJitFetch { id: "j1".into(), source: "vs_a".into(), provider: VaultProvider::KeePassXc, external_id: external_id.into(), vault: Some("Work".into()), salt: "ab".into(), credential: Some("db-passphrase".into()), settings: Default::default() }
+    }
+
+    /// VS-1R3 X4: a refusal's fixed detail is said beside its code, never
+    /// collapsed to bare `invalid`; a manager's own words never are.
+    #[tokio::test]
+    async fn a_refusals_fixed_detail_is_said_and_its_words_never_are() {
+        let (adapter, registry) = memory();
+        adapter.vault.lock().unwrap().fail_with = Some(SyncError::Invalid("op_edit_unsafe_passkeys".into()));
+        let push_order = VaultSyncPush { id: "w1".into(), source: "vs_a".into(), provider: VaultProvider::KeePassXc, op: WritebackOp::Upsert, item: item("e1", "Bank", PASSWORD, &[]), base_revision: Some("r1".into()), changed: vec![pill_proto::vault::ItemField::Password], salt: "ab".into(), credential: None, settings: Default::default() };
+        let pushed = push(push_order, &registry).await;
+        assert_eq!((pushed.ok, pushed.error.as_deref(), pushed.detail.as_deref()), (false, Some("invalid"), Some("op_edit_unsafe_passkeys")));
+        adapter.vault.lock().unwrap().fail_with = Some(SyncError::Invalid("service_device_unsupported_on_macos".into()));
+        let pulled = pull(pull_order("ab"), &registry).await;
+        assert_eq!((pulled.error.as_deref(), pulled.detail.as_deref()), (Some("invalid"), Some("service_device_unsupported_on_macos")));
+        adapter.vault.lock().unwrap().fail_with = Some(SyncError::Provider(format!("couldn't read {PASSWORD}")));
+        let pulled = pull(pull_order("ab"), &registry).await;
+        assert_eq!((pulled.error.as_deref(), pulled.detail.as_deref()), (Some("provider_error"), None), "never what the manager said");
+    }
+
+    /// VS-1R3 X2: one item's values fetched here when used, its vault named;
+    /// the item wiped when it goes, refusals fixed codes alone.
+    #[tokio::test]
+    async fn a_live_fetch_reads_one_item_naming_its_vault() {
+        let (adapter, registry) = memory();
+        adapter.put_upstream(&[0xab], item("e1", "Bank", PASSWORD, &["https://bank.example"]));
+        let fetched = jit_fetch(jit_order("e1"), &registry).await;
+        assert!(fetched.ok, "{fetched:?}");
+        assert_eq!(fetched.item.as_ref().map(|item| item.password.as_str()), Some(PASSWORD));
+        assert!(!format!("{fetched:?}").contains(PASSWORD), "never printed");
+        assert_eq!(adapter.vault.lock().unwrap().jit_vaults, vec![Some("Work".to_owned())]);
+        let missing = jit_fetch(jit_order("e9"), &registry).await;
+        assert_eq!((missing.ok, missing.error.as_deref()), (false, Some("not_found")));
+        let mut bad = jit_order("e1");
+        bad.salt = "not hex".into();
+        assert_eq!(jit_fetch(bad, &registry).await.error.as_deref(), Some(BAD_SALT));
+        let mut other = jit_order("e1");
+        other.provider = VaultProvider::Keeper;
+        assert_eq!(jit_fetch(other, &registry).await.error.as_deref(), Some("not_yet_implemented"), "none registered: refused, nothing run");
     }
 }

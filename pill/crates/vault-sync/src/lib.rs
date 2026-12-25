@@ -199,6 +199,10 @@ impl From<pill_proto::wire::PushResult> for PushOutcome {
 pub struct JitFetchRequest {
     pub source_id: String,
     pub external_id: String,
+    /// The manager's vault the item is in, as its last pull said (none for
+    /// one synced before it was kept): a manager that looks an item up by
+    /// vault needs no search of every vault for it.
+    pub vault: Option<String>,
     pub secrets: SourceSecrets,
     /// Non-secret settings, the source's.
     pub settings: BTreeMap<String, String>,
@@ -248,6 +252,44 @@ impl SyncError {
         }
     }
 
+    /// The fixed detail an `Invalid` or `Provider` refusal (or an
+    /// `Unavailable` one) carries, when it is one (`op_edit_unsafe_passkeys`):
+    /// what the owner is told and a node sends beside its code. Never a
+    /// manager's own words: anything that is no fixed code is none.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            SyncError::Invalid(detail) | SyncError::Provider(detail) | SyncError::Unavailable(detail) => Some(detail.as_str()).filter(|detail| pill_proto::vault::error_code_ok(detail)),
+            _ => None,
+        }
+    }
+
+    /// What a status tells of it: its fixed detail where it has one, else
+    /// its code.
+    pub fn status_code(&self) -> String {
+        self.detail().unwrap_or(self.code()).to_owned()
+    }
+
+    /// Whether trying again cannot change it: the manager refuses the
+    /// request itself (read only here, a request it cannot make, a manager
+    /// not supported), not a passing state (locked, away, timed out). A
+    /// write-back refused so is never tried again unasked.
+    pub fn permanent(&self) -> bool {
+        matches!(self, SyncError::ReadOnly | SyncError::Invalid(_) | SyncError::NotYetImplemented)
+    }
+
+    /// An error read back from the wire: its code and, beside it, its
+    /// fixed detail (a node's answer); a detail that is no fixed code is
+    /// dropped.
+    pub fn from_wire(code: &str, detail: Option<&str>) -> SyncError {
+        let detail = detail.filter(|detail| pill_proto::vault::error_code_ok(detail)).map(str::to_owned);
+        match (SyncError::from_code(code), detail) {
+            (SyncError::Invalid(_), Some(detail)) => SyncError::Invalid(detail),
+            (SyncError::Unavailable(_), Some(detail)) => SyncError::Unavailable(detail),
+            (SyncError::Provider(_), Some(detail)) if code == "provider_error" => SyncError::Provider(detail),
+            (err, _) => err,
+        }
+    }
+
     /// A code read back from the wire (a node's answer): its fixed error.
     pub fn from_code(code: &str) -> SyncError {
         match code {
@@ -260,7 +302,9 @@ impl SyncError {
             "read_only" => SyncError::ReadOnly,
             "invalid" => SyncError::Invalid(String::new()),
             "timed_out" => SyncError::TimedOut,
-            other => SyncError::Provider(other.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect()),
+            // A code this side does not know is a provider's error, bare: its
+            // detail, if any, rides apart (`from_wire`).
+            _ => SyncError::Provider(String::new()),
         }
     }
 }
@@ -273,6 +317,22 @@ pub trait VaultSyncAdapter: Send + Sync {
     fn provider(&self) -> VaultProvider;
 
     fn capabilities(&self) -> ProviderCapabilities;
+
+    /// Whether it writes back under these settings (the machine's own over
+    /// the source's): a mode that only reads (an export file, a secrets-only
+    /// CLI) never does, whatever the manager can. By default, as its
+    /// capabilities say.
+    fn writes_back(&self, _settings: &BTreeMap<String, String>) -> bool {
+        self.capabilities().supports_writeback
+    }
+
+    /// Whether it changes an item that exists upstream (not only creates
+    /// and deletes): asked before a change is kept here, so one the manager
+    /// would refuse is refused at once, never kept and left to diverge. By
+    /// default, whenever it writes back.
+    fn edits_existing(&self, settings: &BTreeMap<String, String>) -> Result<(), SyncError> {
+        if self.writes_back(settings) { Ok(()) } else { Err(SyncError::ReadOnly) }
+    }
 
     /// Whether the manager is installed, unlocked and permitted here: for
     /// the owner's guided setup.
@@ -383,14 +443,20 @@ impl ProviderRegistry {
     /// `complete`).
     pub async fn pull(&self, on: SyncLocality, provider: VaultProvider, req: &PullRequest) -> Result<PullBatch, SyncError> {
         let batch = self.adapter_on(provider, on)?.pull(req).await?;
-        Ok(bounded(batch))
+        Ok(bounded_for(batch, req.mode))
+    }
+
+    /// Whether `provider` writes back under `settings`
+    /// ([`VaultSyncAdapter::writes_back`]); an unregistered one never does.
+    pub fn writes_back(&self, provider: VaultProvider, settings: &BTreeMap<String, String>) -> bool {
+        self.get(provider).is_some_and(|adapter| adapter.writes_back(settings))
     }
 
     /// A write-back through the provider's adapter `on` the side this runs
     /// on, refused as [`ProviderRegistry::pull`] is.
     pub async fn push(&self, on: SyncLocality, provider: VaultProvider, req: &PushRequest) -> Result<PushOutcome, SyncError> {
         let adapter = self.adapter_on(provider, on)?;
-        if !adapter.capabilities().supports_writeback {
+        if !adapter.writes_back(&req.settings) {
             return Err(SyncError::ReadOnly);
         }
         adapter.push(req).await
@@ -454,13 +520,29 @@ pub fn item_wire_bytes(item: &ExternalItem) -> usize {
 /// left out, a long note cut); at most [`PULL_ITEMS_MOST`] items and
 /// [`PULL_BYTES_MOST`] bytes, the rest left out and the batch marked
 /// `truncated` and never `complete`.
-pub fn bounded(mut batch: PullBatch) -> PullBatch {
+pub fn bounded(batch: PullBatch) -> PullBatch {
+    bounded_for(batch, SyncMode::Mirror)
+}
+
+/// Whether a pulled item is one the vault keeps: one with a password or a
+/// TOTP key; for a `jit_metadata` pull (which reads no value), also a login
+/// or a TOTP key told by its kind alone, its values fetched when used.
+pub fn keeps(item: &ExternalItem, mode: SyncMode) -> bool {
+    let has_totp = item.totp_uri.as_deref().is_some_and(|uri| !uri.trim().is_empty());
+    if !item.password.is_empty() || has_totp {
+        return true;
+    }
+    mode == SyncMode::JitMetadata && matches!(item.kind, pill_proto::vault::SecretKind::Password | pill_proto::vault::SecretKind::Totp)
+}
+
+/// [`bounded`] for a pull in `mode`: a `jit_metadata` one keeps a login or
+/// a TOTP key with no value read ([`keeps`]).
+pub fn bounded_for(mut batch: PullBatch, mode: SyncMode) -> PullBatch {
     let items = std::mem::take(&mut batch.items);
     let mut kept = Vec::with_capacity(items.len().min(PULL_ITEMS_MOST));
     let mut bytes = 0usize;
     for mut item in items {
-        let has_totp = item.totp_uri.as_deref().is_some_and(|uri| !uri.trim().is_empty());
-        if item.password.is_empty() && !has_totp {
+        if !keeps(&item, mode) {
             continue;
         }
         if item.password.len() > PASSWORD_BYTES_MOST || item.totp_uri.as_ref().is_some_and(|uri| uri.len() > TOTP_BYTES_MOST) || item.external_id.len() > LABEL_BYTES_MOST {
@@ -491,7 +573,10 @@ pub fn bounded(mut batch: PullBatch) -> PullBatch {
 /// Whether `item` is taken by `scope`: its vault among the named ones (or
 /// none named), and its urls' hosts as the scope's domains allow.
 pub fn scope_takes(scope: &VaultSourceScope, item: &ExternalItem) -> bool {
-    if !scope.vaults.is_empty() && !item.vault.as_deref().is_some_and(|vault| scope.vaults.iter().any(|v| v.eq_ignore_ascii_case(vault.trim()))) {
+    // Named padded (` Work `), a vault is still the one named; a blank one
+    // names none (never every vault).
+    let named = |vault: &str| scope.vaults.iter().map(|v| v.trim()).any(|v| !v.is_empty() && v.eq_ignore_ascii_case(vault.trim()));
+    if !scope.vaults.is_empty() && !item.vault.as_deref().is_some_and(named) {
         return false;
     }
     let hosts: Vec<String> = item.urls.iter().filter_map(|url| host_of(url)).collect();
@@ -521,15 +606,93 @@ mod tests {
                 assert_eq!(probe.state, ProbeState::Unavailable, "{:?} in a sandbox", probe.provider);
             }
         }
-        // A pull with no credential and no settings: a refusal has a fixed code.
-        let mut refused = 0;
+        // Hermetic (VS-1R3 M5): no provider's own adapter is run here (each
+        // would run its manager's CLI where one is installed); a provider
+        // none is registered for is refused with a fixed code.
+        let none = ProviderRegistry::empty();
         for provider in VaultProvider::ALL {
-            if let Err(err) = registry.pull(SyncLocality::Hub, provider, &req).await {
-                assert!(!err.code().is_empty());
-                refused += 1;
+            assert_eq!(none.pull(SyncLocality::Hub, provider, &req).await.unwrap_err(), SyncError::NotYetImplemented);
+            assert!(!none.writes_back(provider, &BTreeMap::new()));
+        }
+    }
+
+    #[test]
+    fn a_jit_pull_keeps_a_login_or_a_totp_key_with_no_value_read() {
+        let listed = |id: &str, kind: pill_proto::vault::SecretKind| {
+            ExternalItem::new(id, "Listed").with(|i| {
+                i.kind = kind;
+                i.username = "alice".into();
+                i.urls = vec!["https://example.com".into()];
+            })
+        };
+        let items = || vec![listed("login", pill_proto::vault::SecretKind::Password), listed("totp", pill_proto::vault::SecretKind::Totp), listed("note", pill_proto::vault::SecretKind::Generic)];
+        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false }, SyncMode::JitMetadata);
+        assert_eq!(jit.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), ["login", "totp"], "no placeholder value needed; a note is still no login");
+        assert!(jit.complete);
+        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false });
+        assert!(mirror.items.is_empty(), "a mirror keeps values: none read is nothing to keep");
+        // A JIT pull that read a TOTP key still keeps it (its `has_totp`).
+        let with_totp = listed("t2", pill_proto::vault::SecretKind::Password).with(|i| i.totp_uri = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into()));
+        assert!(keeps(&with_totp, SyncMode::JitMetadata) && keeps(&with_totp, SyncMode::Mirror));
+    }
+
+    #[test]
+    fn a_refusals_fixed_detail_crosses_the_wire_and_permanent_ones_are_told() {
+        let edit = SyncError::Invalid("op_edit_unsafe_passkeys".into());
+        assert_eq!((edit.code(), edit.detail(), edit.status_code().as_str()), ("invalid", Some("op_edit_unsafe_passkeys"), "op_edit_unsafe_passkeys"));
+        assert_eq!(SyncError::from_wire(edit.code(), edit.detail()), edit);
+        let config = SyncError::Unavailable("service_device_unsupported_on_macos".into());
+        assert_eq!(SyncError::from_wire(config.code(), config.detail()), config);
+        let provider = SyncError::Provider("export_empty".into());
+        assert_eq!(SyncError::from_wire(provider.code(), provider.detail()), provider);
+        // A manager's own words are never a detail.
+        let said = SyncError::Provider("Error: vault 'Work' not found; try again".into());
+        assert_eq!((said.detail(), said.status_code().as_str()), (None, "provider_error"));
+        assert_eq!(SyncError::from_wire("invalid", Some("not a code!")), SyncError::Invalid(String::new()));
+        assert_eq!(SyncError::from_wire("provider_locked", Some("whatever")), SyncError::Locked, "a detail rides only on a refusal that has one");
+        for err in [SyncError::ReadOnly, SyncError::NotYetImplemented, edit] {
+            assert!(err.permanent(), "{err:?}");
+        }
+        for err in [SyncError::Locked, SyncError::TimedOut, SyncError::Unavailable(String::new()), SyncError::Provider(String::new()), SyncError::NotFound, SyncError::NeedsPermission, SyncError::BadCredential] {
+            assert!(!err.permanent(), "{err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mode_that_only_reads_is_never_pushed_to() {
+        struct ReadsInExport(memory::MemoryAdapter);
+        #[async_trait]
+        impl VaultSyncAdapter for ReadsInExport {
+            fn provider(&self) -> VaultProvider {
+                self.0.provider
+            }
+            fn capabilities(&self) -> ProviderCapabilities {
+                self.0.capabilities()
+            }
+            fn writes_back(&self, settings: &BTreeMap<String, String>) -> bool {
+                settings.get("mode").map(String::as_str) != Some("export")
+            }
+            async fn probe(&self, ctx: &ProbeContext) -> ProbeResult {
+                self.0.probe(ctx).await
+            }
+            async fn pull(&self, req: &PullRequest) -> Result<PullBatch, SyncError> {
+                self.0.pull(req).await
+            }
+            async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError> {
+                self.0.push(req).await
             }
         }
-        assert!(refused > 0);
+        let inner = memory::MemoryAdapter::new(VaultProvider::ApplePasswords);
+        let mut registry = ProviderRegistry::empty();
+        registry.register(Box::new(ReadsInExport(inner.clone())));
+        let export: BTreeMap<String, String> = [("mode".to_owned(), "export".to_owned())].into();
+        assert!(!registry.writes_back(VaultProvider::ApplePasswords, &export) && registry.writes_back(VaultProvider::ApplePasswords, &BTreeMap::new()));
+        let adapter = registry.get(VaultProvider::ApplePasswords).unwrap();
+        assert_eq!(adapter.edits_existing(&export), Err(SyncError::ReadOnly));
+        assert_eq!(adapter.edits_existing(&BTreeMap::new()), Ok(()));
+        let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("", "New").with(|i| i.password = "pw".into()), base_revision: None, changed: BTreeSet::new(), secrets: SourceSecrets::default(), settings: export };
+        assert_eq!(registry.push(SyncLocality::MachinePool, VaultProvider::ApplePasswords, &push).await.unwrap_err(), SyncError::ReadOnly);
+        assert_eq!(inner.vault.lock().unwrap().pushes, 0, "never reached the manager");
     }
 
     /// A provider is asked only where it runs: on the other side a pull, a
@@ -544,7 +707,7 @@ mod tests {
         registry.register(Box::new(machine_only.clone()));
         let pull = PullRequest { source_id: "vs_a".into(), ..Default::default() };
         let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("", "New").with(|i| i.password = "pw".into()), base_revision: None, changed: Default::default(), secrets: Default::default(), settings: Default::default() };
-        let fetch = JitFetchRequest { source_id: "vs_a".into(), external_id: "1".into(), secrets: Default::default(), settings: Default::default() };
+        let fetch = JitFetchRequest { source_id: "vs_a".into(), external_id: "1".into(), vault: None, secrets: Default::default(), settings: Default::default() };
         for (adapter, here, elsewhere) in [(&hub_only, Hub, MachinePool), (&machine_only, MachinePool, Hub)] {
             let provider = adapter.provider;
             assert_eq!(registry.pull(elsewhere, provider, &pull).await.unwrap_err().code(), "provider_unavailable");
@@ -613,6 +776,12 @@ mod tests {
         assert!(scope_takes(&VaultSourceScope { allow_domains: vec!["github.com".into()], ..Default::default() }, &item));
         assert!(!scope_takes(&VaultSourceScope { allow_domains: vec!["gitlab.com".into()], ..Default::default() }, &item));
         assert!(!scope_takes(&VaultSourceScope { deny_domains: vec!["github.com".into()], ..Default::default() }, &item));
+        // A padded entry is the vault it names (VS-2E); a blank one names
+        // none, never every vault.
+        assert!(scope_takes(&VaultSourceScope { vaults: vec![" WORK ".into()], ..Default::default() }, &item));
+        let padded = item.clone().with(|i| i.vault = Some(" Work\t".into()));
+        assert!(scope_takes(&VaultSourceScope { vaults: vec!["work".into()], ..Default::default() }, &padded));
+        assert!(!scope_takes(&VaultSourceScope { vaults: vec!["   ".into()], ..Default::default() }, &item));
         let bare = ExternalItem::new("2", "Wifi");
         assert!(!scope_takes(&VaultSourceScope { allow_domains: vec!["github.com".into()], ..Default::default() }, &bare), "no url: only when none are named");
     }

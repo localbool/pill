@@ -2189,6 +2189,9 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
     // owner's, desktop or not, never a cloud sandbox.
     if !sandbox {
         features.push(pill_proto::vault::VAULT_SYNC_FEATURE.to_owned());
+        // And one item's values fetched when used, for a live-fetch source
+        // of its pool (VS-1R3).
+        features.push(pill_proto::vault::VAULT_SYNC_JIT_FEATURE.to_owned());
     }
     // An owner's sign-in at a terminal: wherever one can be opened.
     if cfg!(unix) {
@@ -2472,7 +2475,7 @@ where
                     // A password manager's probe, pull or push (VS-1): its
                     // text (a pull's credential, a push's item) wiped at
                     // once, run beside the orders, refused in a sandbox.
-                    Ok(frame @ (HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_))) => {
+                    Ok(frame @ (HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_))) => {
                         zeroize::Zeroize::zeroize(&mut text);
                         crate::vault_sync::take(&node, frame, sandbox || node.shared.in_sandbox());
                     }
@@ -3504,11 +3507,14 @@ mod tests {
         assert_eq!(hello_features(true, true, None), always);
         // Any machine that is no sandbox says `vault_sync` (VS-1); a desktop
         // `vault_login_fill` too.
+        // And `vault_sync_jit` beside it (VS-1R3).
         let sync = pill_proto::vault::VAULT_SYNC_FEATURE.to_owned();
-        let headless = with_terminal([wire, vec![sync.clone()]].concat());
+        let jit = pill_proto::vault::VAULT_SYNC_JIT_FEATURE.to_owned();
+        let headless = with_terminal([wire, vec![sync.clone(), jit.clone()]].concat());
         assert_eq!(hello_features(false, false, None), headless);
         let desktop = hello_features(false, true, None);
-        assert_eq!(desktop.len(), always.len() + 4);
+        assert_eq!(desktop.len(), always.len() + 5);
+        assert!(desktop.contains(&jit));
         assert!(desktop.contains(&sync) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_LOGIN_FILL_FEATURE));
         assert!(desktop.contains(&reveal) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_CARD_FILL_FEATURE) && always.iter().all(|f| desktop.contains(f)));
     }
@@ -3539,6 +3545,10 @@ mod tests {
         let says = |sandbox, reveal, feature: &str| hello_features(sandbox, reveal, None).iter().any(|f| f == feature);
         assert!(says(false, true, login) && !says(false, false, login) && !says(true, true, login));
         assert!(says(false, true, sync) && says(false, false, sync) && !says(true, true, sync) && !says(true, false, sync));
+        // A live fetch (VS-1R3) wherever a sync runs, never in a sandbox.
+        let jit = pill_proto::vault::VAULT_SYNC_JIT_FEATURE;
+        assert!(!WIRE_FEATURES.contains(&jit));
+        assert!(says(false, true, jit) && says(false, false, jit) && !says(true, true, jit) && !says(true, false, jit));
     }
 
     /// Every feature a hello can say is one the hub takes

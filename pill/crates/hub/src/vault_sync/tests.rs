@@ -630,8 +630,9 @@ async fn a_pool_away_clears_a_stale_backoff_for_its_return() {
 }
 
 /// A hub-only manager is never kept on a machine pool, added or moved
-/// there; one kept so from before is refused its pull and its write-back
-/// before its credential leaves the hub, and can still be changed.
+/// there; one kept so from before is refused its pull, its write-back and
+/// its live fetch before its credential leaves the hub, and can still be
+/// changed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_only_manager_never_syncs_on_a_machine() {
     adapters();
@@ -657,9 +658,11 @@ async fn a_hub_only_manager_never_syncs_on_a_machine() {
     assert_eq!(source.locality, SyncLocality::MachinePool);
     let opened = open_source(&h.hub.way.keys, &id).unwrap();
     // `machine_away` would say it went looking for the machine.
-    assert_eq!(h.hub.way.pull_items(&source, &opened).await.err(), Some(NotRun("provider_unavailable")));
+    assert_eq!(h.hub.way.pull_items(&source, &opened).await.err(), Some(NotRun::new("provider_unavailable")));
     let push = Push { op: WritebackOp::Upsert, item: login("k1", "Bank", "local"), base: None, changed: Default::default() };
-    assert_eq!(h.hub.way.push_one(&source, &opened, &None, push).await.err(), Some(NotRun("provider_unavailable")));
+    assert_eq!(h.hub.way.push_one(&source, &opened, &None, push).await.err(), Some(NotRun::new("provider_unavailable")));
+    let prov = crate::keys::synced::Provenance { source_id: id.clone(), external_id: "k1".into(), ..Default::default() };
+    assert_eq!(h.hub.way.jit_fetch_item(&source, &prov).await.err(), Some(NotRun::new("provider_unavailable")), "nor a live fetch (VS-1R3 X2)");
     h.owner("vault.source_update", json!({ "id": id, "label": "Work" })).await.expect("still renamed");
     h.owner("vault.source_update", json!({ "id": id, "locality": "hub" })).await.expect("and moved back");
 }
@@ -747,7 +750,7 @@ async fn a_move_landing_as_a_misplaced_source_is_halted_stands() {
 
     let halt = |kept: &VaultSource, status: &mut VaultSourceStatus| {
         assert!(misplaced(kept.provider, kept.locality));
-        failed(status, kept, LOCALITY_MISMATCH, way.clock.now());
+        failed(status, kept, LOCALITY_MISMATCH, true, way.clock.now());
         true
     };
     way.note_kept(&id, |kept, status| {
@@ -844,9 +847,14 @@ async fn an_item_kept_from_a_disconnected_source_is_editable_again() {
 /// runner scrubs exactly what the hub never passes on.
 #[test]
 fn a_machines_timeout_is_a_timeout_and_the_runner_scrubs_the_master_key() {
-    assert_eq!(error_code(Some("timed_out")), "timed_out");
-    assert_eq!(error_code(Some("provider_locked")), "provider_locked");
-    assert_eq!(error_code(None), "provider_error");
+    assert_eq!(NotRun::said(Some("timed_out"), None).status_code(), "timed_out");
+    assert_eq!(NotRun::said(Some("provider_locked"), None).status_code(), "provider_locked");
+    assert_eq!(NotRun::said(None, None).status_code(), "provider_error");
+    // VS-1R3 X4: a refusal's fixed detail is what the status tells, and one
+    // that cannot change by trying again is told so.
+    let refused = NotRun::said(Some("invalid"), Some("op_edit_unsafe_passkeys"));
+    assert_eq!((refused.0, refused.status_code().as_str(), refused.permanent()), ("invalid", "op_edit_unsafe_passkeys", true));
+    assert!(!NotRun::said(Some("provider_locked"), Some("whatever")).permanent());
     assert_eq!(pill_vault_sync::cli::PILL_SECRET_ENV, crate::keys::kek::SECRET_ENV);
     let runner = pill_vault_sync::cli::SystemCommandRunner::default();
     for name in crate::keys::kek::SECRET_ENV {

@@ -213,6 +213,12 @@ impl VaultSyncAdapter for BitwardenAdapter {
         ProviderCapabilities { supports_writeback: true, supports_jit: true, supports_hub_cloud: true, supports_machine_local: false, default_locality: SyncLocality::Hub }
     }
 
+    /// Secrets Manager (`bws`) takes a value only on its arguments, so it is
+    /// read alone (VS-1R3 N2): a source set to it never writes back.
+    fn writes_back(&self, settings: &BTreeMap<String, String>) -> bool {
+        !matches!(mode_setting(settings), Ok(Some(Mode::Bws)) | Err(_))
+    }
+
     async fn probe(&self, ctx: &ProbeContext) -> ProbeResult {
         let (bw, bws) = (self.runner.which(BW).is_some(), self.runner.which(BWS).is_some());
         let (state, detail, writeback) = match (mode_setting(&ctx.settings), server_url(&ctx.settings)) {
@@ -1259,7 +1265,7 @@ mod tests {
         // As the setup form sends it: `auth` and a JSON token.
         let json_token = token(json!({ "access_token": TOKEN }).to_string());
         mock.push_ok(secret("aaaa0001-0000-4000-8000-000000000001", ITEM_PW).to_string());
-        let fetch = JitFetchRequest { source_id: "vs_b".into(), external_id: "aaaa0001-0000-4000-8000-000000000001".into(), secrets: json_token.clone(), settings: settings(&[("auth", "secrets_manager")]) };
+        let fetch = JitFetchRequest { source_id: "vs_b".into(), external_id: "aaaa0001-0000-4000-8000-000000000001".into(), vault: None, secrets: json_token.clone(), settings: settings(&[("auth", "secrets_manager")]) };
         let fetched = adapter.jit_fetch(&fetch).await.unwrap();
         assert_eq!(fetched.password, ITEM_PW);
         assert_eq!(args(&mock).last().unwrap(), "--output json --color no secret get aaaa0001-0000-4000-8000-000000000001");
@@ -1553,7 +1559,7 @@ mod tests {
     async fn bw_jit_fetch_runs_as_one_stable_device_in_a_scrubbed_folder() {
         let dir = root("jit");
         let id = "11111111-aaaa-4bbb-8ccc-000000000001";
-        let fetch = |secrets: SourceSecrets| JitFetchRequest { source_id: "vs_a".into(), external_id: id.into(), secrets, settings: settings(&[("auth", "api_key"), ("server_url", "https://vault.example.org")]) };
+        let fetch = |secrets: SourceSecrets| JitFetchRequest { source_id: "vs_a".into(), external_id: id.into(), vault: None, secrets, settings: settings(&[("auth", "api_key"), ("server_url", "https://vault.example.org")]) };
         let run = |secrets: SourceSecrets, answer: Value| {
             let peek = Arc::new(Peeking::default());
             peek.inner.push_ok("Saved setting `config`.");

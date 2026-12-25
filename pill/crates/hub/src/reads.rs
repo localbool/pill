@@ -1632,6 +1632,20 @@ async fn read_seen_here(record: &Record, with: &ReadWith<'_>, sight: Sight, acto
                             _ => {}
                         }
                     }
+                    // In conflict, upstream's side as safe metadata alone
+                    // (`label`, `username`, `urls`; never a value), for the
+                    // owner to compare before settling it (VS-1R3).
+                    if let Some(upstream) = provenances
+                        .get(name.as_str())
+                        .filter(|prov| !prov.source_id.is_empty() && prov.sync_state == pill_proto::vault::SyncState::Conflict)
+                        .and_then(|prov| prov.upstream_meta.as_deref())
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    {
+                        if !listed["meta"].is_object() {
+                            listed["meta"] = json!({});
+                        }
+                        listed["meta"]["upstream"] = upstream;
+                    }
                     if names_alone {
                         if let Some(listed) = listed.as_object_mut() {
                             listed.retain(|field, _| matches!(field.as_str(), "name" | "version" | "kind" | "label" | "hub_owned" | "reachable"));
