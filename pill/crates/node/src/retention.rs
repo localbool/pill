@@ -2163,14 +2163,10 @@ fn hard_linked(_: &std::fs::Metadata) -> bool {
     false
 }
 
-/// Remove a file, a link or a folder (links in it removed as links).
+/// Remove a file, a link or a folder (links in it removed as links), however deep
+/// an agent or a guest made it.
 fn remove_path(path: &Path) -> std::io::Result<()> {
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
+    pill_platform::sealed_root::at::remove_tree(path)
 }
 
 fn remove_unit(unit: &Unit, swept: &mut Swept) -> bool {
@@ -2816,7 +2812,7 @@ fn take_dir(threads: &Path, dir: &Path, bytes: u64, mode: SweepMode, still: impl
             return;
         }
     }
-    match std::fs::remove_dir_all(&trash) {
+    match remove_path(&trash) {
         Ok(()) => {
             swept.thread_dirs += 1;
             swept.bytes += bytes;
@@ -2922,7 +2918,7 @@ fn empty_thread_trash(data: &Path, mode: SweepMode, swept: &mut Swept) {
                 swept.bytes += bytes;
                 continue;
             }
-            match std::fs::remove_dir_all(&path) {
+            match remove_path(&path) {
                 Ok(()) => swept.bytes += bytes,
                 Err(err) => {
                     tracing::warn!(folder = %path.display(), error = %err, "a folder set aside could not be removed");

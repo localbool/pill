@@ -555,15 +555,12 @@ async fn remove_registered(git: &Path, top: &Path, at: &Path, recorded: Option<V
 }
 
 /// Whatever is at `path` removed: a link or file itself, a folder with
-/// all in it. Nothing there, nothing to do.
+/// all in it, however deep what ran there made it. Nothing there, nothing to do.
 fn remove_path(path: &Path) -> Result<(), String> {
-    let Ok(meta) = path.symlink_metadata() else { return Ok(()) };
-    let removed = if meta.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
-    match removed {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("{}: {err}", path.display())),
+    if path.symlink_metadata().is_err() {
+        return Ok(());
     }
+    pill_platform::sealed_root::at::remove_tree(path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
 /// Beside a worktree the node made (`<thread>/tree`), the file that names
@@ -1553,6 +1550,22 @@ mod tests {
         }
     }
     use pill_proto::wire::at;
+
+    /// A removed thread's worktree whose `.git` names nothing, with folders in one
+    /// another past what a call for each could take: what ran in it may leave that.
+    #[test]
+    fn a_very_deep_leftover_worktree_goes_with_its_thread() {
+        let root = std::env::temp_dir().join(format!("pill-git-deep-{}", uuid::Uuid::new_v4().simple()));
+        let tree = root.join("tree");
+        crate::test_files::very_deep(&tree.join("in"));
+        std::fs::write(tree.join(".git"), "nothing\n").unwrap();
+        // (On this runtime's own threads for the disk, whose stack is a worker's.)
+        let at = tree.clone();
+        let removed = crate::test_files::on_a_workers_stack(move || tokio::runtime::Builder::new_current_thread().thread_stack_size(2 * 1024 * 1024).enable_all().build().unwrap().block_on(remove_worktree(&at, "pill/thr_x")));
+        assert_eq!(removed, Ok(()));
+        assert!(!tree.exists() && root.exists());
+        std::fs::remove_dir(&root).unwrap();
+    }
 
     #[test]
     fn a_remote_is_reported_without_credentials_and_by_its_host() {

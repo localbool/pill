@@ -787,10 +787,14 @@ fn with_kept_sessions(name: &str, tmp: &str, argv: &[String]) -> Option<Vec<Stri
         "codex" | super::egress::CODEX_SECURITY => (
             super::sessions::CODEX,
             "homes=\"${HOME:-/home/pill}/.codex-homes\"\n\
-             home=\"$homes/${CODEX_HOME##*/}\"\n\
+             src=\"$CODEX_HOME\"\n\
+             while [ \"${src%/}\" != \"$src\" ]; do src=\"${src%/}\"; done\n\
+             base=\"${src##*/}\"\n\
+             home=\"$homes/$base\"\n\
              link() {\n\
-             \x20 [ -n \"${CODEX_HOME##*/}\" ] && [ -d \"$CODEX_HOME\" ] || return\n\
-             \x20 rm -rf \"$homes\" && mkdir -p \"$home\" && cp -R \"$CODEX_HOME/.\" \"$home/\" && ln -s \"$kept\" \"$home/sessions\" || return\n\
+             \x20 case \"$base\" in ''|.|..) return 1;; esac\n\
+             \x20 [ -d \"$src\" ] || return\n\
+             \x20 rm -rf \"$homes\" && mkdir -p \"$home\" && cp -R \"$src/.\" \"$home/\" && ln -s \"$kept\" \"$home/sessions\" || return\n\
              \x20 export CODEX_HOME=\"$home\"\n\
              }\n",
         ),
@@ -3056,8 +3060,19 @@ mod tests {
         std::fs::create_dir_all(base.join("vm-2/.codex-homes/pill-codex-home-0")).unwrap();
         assert_eq!(run("vm-2", &["codex", "four"]).0, Some(0));
         assert_eq!(homes("vm-2"), ["pill-codex-home-1"]);
-        // With no home named, or one that is not there, nothing is copied.
-        for none in ["", "/", "/nowhere/pill-codex-home-2"] {
+        // However its path ends: the home is the one it names.
+        for ends in ["/", "//"] {
+            let argv = ["codex".to_owned(), "five".to_owned()];
+            let with = with_kept_sessions("codex", tmp.to_str().unwrap(), &argv).unwrap();
+            let ran = std::process::Command::new(&with[0]).args(&with[1..]).env_clear().env("PATH", &path).env("HOME", base.join("vm-5")).env("CODEX_HOME", format!("{}{ends}", given.display())).output().unwrap();
+            assert!(ran.status.success() && ran.stderr.is_empty() && String::from_utf8_lossy(&ran.stdout).starts_with("model = \"m\"\n"), "{ends:?}: {ran:?}");
+            assert_eq!(homes("vm-5"), ["pill-codex-home-1"], "{ends:?}");
+        }
+        // With no home named, one that is not there, or one named by no name of its
+        // own (which would be the folder of them all, or the one above), nothing is
+        // copied.
+        let own = given.to_str().unwrap();
+        for none in ["", "/", "//", "/nowhere/pill-codex-home-2", ".", "..", "../", &format!("{own}/."), &format!("{own}/.."), &format!("{own}/..//")] {
             let argv = ["codex".to_owned(), "five".to_owned()];
             let with = with_kept_sessions("codex", tmp.to_str().unwrap(), &argv).unwrap();
             let ran = std::process::Command::new(&with[0]).args(&with[1..]).env_clear().env("PATH", &path).env("HOME", base.join("vm-4")).env("CODEX_HOME", none).output().unwrap();

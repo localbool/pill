@@ -1134,7 +1134,8 @@ fn look_in(dir: &Path, now: SystemTime, part_stale: Duration, swept: &mut Swept)
                 others = true;
             }
         } else if kind.is_dir() && is_preview_work(&name) {
-            if !(stale(&meta) && std::fs::remove_dir_all(entry.path()).is_ok()) {
+            // A guest may write here, as deep as it likes.
+            if !(stale(&meta) && pill_platform::sealed_root::at::remove_tree(&entry.path()).is_ok()) {
                 others = true;
             }
         } else if kind.is_file() {
@@ -2235,6 +2236,21 @@ mod tests {
         assert_eq!(swept.parts, 2, "{swept:?}");
         assert_eq!(names(&recent), ["doc.pdf"]);
         assert!(!writing.exists(), "empty once its stale `.part` went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Named as a converter's, and folders in one another past what a call for each
+    /// could take: a guest may put that in its thread's folder. The sweep at the
+    /// node's start takes it away, and leaves the copy beside it.
+    #[test]
+    fn a_very_deep_work_folder_goes_as_the_node_starts() {
+        let (dir, root) = copies_root("sweep-deep");
+        let at = folder(&root);
+        std::fs::write(at.join("doc.pdf"), "x").unwrap();
+        crate::test_files::very_deep(&at.join(".preview-1-2-3"));
+        let data = dir.clone();
+        crate::test_files::on_a_workers_stack(move || sweep_all(&data, SystemTime::now(), &Keep { part_stale: Duration::ZERO, ..Keep::default() }));
+        assert_eq!(names(&at), ["doc.pdf"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

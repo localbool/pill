@@ -154,17 +154,49 @@ pub fn quoted(text: &str) -> String {
 
 /// What a kept folder is called while a later VM's takes its place.
 const BEFORE: &str = ".before-";
+/// As [`BEFORE`], where one of that name would not go.
+const BEFORE_TOO: &str = ".before-2-";
+
+/// How long folders are asked to move again on Windows, which moves none while
+/// anything in it is open, as a virus scanner has it for a moment: each at most so
+/// long, and all of one [`take`] or [`give`] together, so that one that will not
+/// move leaves the others their time, and a turn or a stop waits no longer.
+#[derive(Clone, Copy)]
+struct Patience {
+    until: std::time::Instant,
+}
+
+impl Patience {
+    const EACH: std::time::Duration = std::time::Duration::from_secs(1);
+    const ALL: std::time::Duration = std::time::Duration::from_secs(3);
+
+    fn new() -> Self {
+        Self { until: std::time::Instant::now() + Self::ALL }
+    }
+
+    /// `moves` until it does, or says there is nothing to move.
+    fn over(self, mut moves: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+        let until = self.until.min(std::time::Instant::now() + Self::EACH);
+        loop {
+            match moves() {
+                Err(err) if err.kind() != io::ErrorKind::NotFound && std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
+                moved => return moved,
+            }
+        }
+    }
+}
 
 /// Moves the sessions in the scratch folder `tmp` of a VM that has stopped into
 /// the thread's folder `store`, made if need be. How many folders were moved.
 /// What was there already is of a VM before this one: it goes once the later
 /// one's is there, and stays where that cannot be moved. One folder that cannot
-/// be moved keeps none of the others back.
+/// be moved keeps none of the others back. It may wait ([`Patience`]).
 pub fn take(tmp: &Path, store: &Path) -> io::Result<usize> {
     let Some(from) = open(tmp)? else { return Ok(0) };
+    let patience = Patience::new();
     let (mut moved, mut failed) = (0, None);
     for name in KEPT {
-        match mend(&from, name).and_then(|()| holds_any(&from, name.as_ref())).and_then(|any| if any { take_one(&from, store, name) } else { Ok(false) }) {
+        match mend(&from, name, patience).and_then(|()| holds_any(&from, name.as_ref())).and_then(|any| if any { take_one(&from, store, name, patience) } else { Ok(false) }) {
             Ok(taken) => moved += usize::from(taken),
             Err(err) => failed = failed.or(Some(err)),
         }
@@ -179,21 +211,24 @@ pub fn take(tmp: &Path, store: &Path) -> io::Result<usize> {
     failed.map_or(Ok(moved), Err)
 }
 
-fn take_one(from: &at::Dir, store: &Path, name: &str) -> io::Result<bool> {
+fn take_one(from: &at::Dir, store: &Path, name: &str, patience: Patience) -> io::Result<bool> {
     OsStorage.ensure_dir_private(store)?;
     let to = open(store)?.ok_or(io::ErrorKind::NotFound)?;
-    put_back(&to, store, name)?;
-    let before = format!("{BEFORE}{name}");
+    put_back(&to, store, name, patience)?;
+    let mut before = format!("{BEFORE}{name}");
+    if there(&to, &before)? {
+        before = format!("{BEFORE_TOO}{name}");
+    }
     let had = holds_any(&to, name.as_ref())?;
     if had {
-        rename(&to, name, &to, &before)?;
+        rename(&to, name, &to, &before, patience)?;
     } else {
         remove(&store.join(name))?;
     }
-    if let Err(err) = rename(from, name, &to, name) {
+    if let Err(err) = rename(from, name, &to, name, patience) {
         // (What does not go back now does the next time: `put_back`.)
         if had {
-            let _ = rename(&to, &before, &to, name);
+            let _ = rename(&to, &before, &to, name, patience);
         }
         return Err(err);
     }
@@ -205,54 +240,62 @@ fn take_one(from: &at::Dir, store: &Path, name: &str) -> io::Result<bool> {
 
 /// Puts right what a copy in the guest that was cut short left (`disk_sessions.py`):
 /// where the later one had yet to come, the one it set aside is `name` again.
-fn mend(from: &at::Dir, name: &str) -> io::Result<()> {
+fn mend(from: &at::Dir, name: &str, patience: Patience) -> io::Result<()> {
     let aside = format!("{ASIDE}{name}");
-    if !there(from, name)? && holds_any(from, aside.as_ref())? { rename(from, &aside, from, name) } else { Ok(()) }
+    if !there(from, name)? && holds_any(from, aside.as_ref())? { rename(from, &aside, from, name, patience) } else { Ok(()) }
 }
 
 /// Puts right what a [`take`] cut short left: what it had set aside is `name`
-/// again, or goes where the later one's came.
-fn put_back(dir: &at::Dir, store: &Path, name: &str) -> io::Result<()> {
-    let before = format!("{BEFORE}{name}");
-    if !there(dir, &before)? {
-        Ok(())
-    } else if there(dir, name)? {
-        remove(&store.join(before))
-    } else {
-        rename(dir, &before, dir, name)
+/// again, or goes where the later one's came. One that will not go is in nobody's
+/// way: it is asked again the next time, and goes with the thread's folder.
+fn put_back(dir: &at::Dir, store: &Path, name: &str, patience: Patience) -> io::Result<()> {
+    // The later of the two first.
+    for before in [BEFORE_TOO, BEFORE].map(|before| format!("{before}{name}")) {
+        if !there(dir, &before)? {
+            continue;
+        }
+        if !there(dir, name)? {
+            rename(dir, &before, dir, name, patience)?;
+        } else if let Err(err) = remove(&store.join(&before)) {
+            tracing::info!(folder = %store.display(), name = before, error = %err, "the harness sessions a later VM's replaced could not be removed yet");
+        }
     }
+    Ok(())
 }
 
 /// Moves what [`take`] kept in `store` into the scratch folder `tmp` of a VM that
-/// has not booted. One that is there already stays, and what was kept with it.
+/// has not booted. One that is there already stays, and what was kept with it. One
+/// folder that cannot be moved stays too, and keeps none of the others back. It
+/// may wait ([`Patience`]).
 pub fn give(store: &Path, tmp: &Path) -> io::Result<usize> {
     let Some(from) = open(store)? else { return Ok(0) };
     let to = open(tmp)?.ok_or(io::ErrorKind::NotFound)?;
-    let mut moved = 0;
+    let patience = Patience::new();
+    let (mut moved, mut failed) = (0, None);
     for name in KEPT {
-        put_back(&from, store, name)?;
-        if holds_any(&from, name.as_ref())? && !there(&to, name)? {
-            rename(&from, name, &to, name)?;
-            moved += 1;
+        match give_one(&from, store, &to, name, patience) {
+            Ok(given) => moved += usize::from(given),
+            Err(err) => failed = failed.or(Some(err)),
         }
     }
     drop(from);
     // Empty now, as a rule; else what is in it is kept.
     let _ = std::fs::remove_dir(store);
-    Ok(moved)
+    failed.map_or(Ok(moved), Err)
 }
 
-/// Renames a folder, by its name in folders held open. Windows moves none while
-/// anything in it is open, as a virus scanner has it for a moment: tried again
-/// for as long as a turn may wait for it.
-fn rename(from: &at::Dir, name: &str, to: &at::Dir, new: &str) -> io::Result<()> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    loop {
-        match at::rename_between(from, name.as_ref(), to, new.as_ref()) {
-            Err(err) if cfg!(windows) && err.kind() != io::ErrorKind::NotFound && std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
-            renamed => return renamed,
-        }
+fn give_one(from: &at::Dir, store: &Path, to: &at::Dir, name: &str, patience: Patience) -> io::Result<bool> {
+    put_back(from, store, name, patience)?;
+    if !holds_any(from, name.as_ref())? || there(to, name)? {
+        return Ok(false);
     }
+    rename(from, name, to, name, patience).map(|()| true)
+}
+
+/// Renames a folder, by its name in folders held open.
+fn rename(from: &at::Dir, name: &str, to: &at::Dir, new: &str, patience: Patience) -> io::Result<()> {
+    let moves = || at::rename_between(from, name.as_ref(), to, new.as_ref());
+    if cfg!(windows) { patience.over(moves) } else { moves() }
 }
 
 fn there(dir: &at::Dir, name: &str) -> io::Result<bool> {
@@ -266,15 +309,7 @@ fn there(dir: &at::Dir, name: &str) -> io::Result<bool> {
 /// Removes a folder of kept sessions, or whatever is at its name; that there is
 /// none is no error. A link goes as a link.
 pub fn remove(at: &Path) -> io::Result<()> {
-    let gone = match std::fs::symlink_metadata(at) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(at),
-        Ok(_) => std::fs::remove_file(at),
-        Err(err) => Err(err),
-    };
-    match gone {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
-    }
+    at::remove_tree(at)
 }
 
 /// A folder of the node's own, held open: `None` where there is none. Never
@@ -314,7 +349,7 @@ mod tests {
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = remove(&self.0);
         }
     }
 
@@ -392,11 +427,11 @@ mod tests {
         let to = open(&store).unwrap().unwrap();
         // The later one's is gone as it is to be moved.
         let from = open(&tmp).unwrap().unwrap();
-        assert!(take_one(&from, &store, CODEX).is_err());
+        assert!(take_one(&from, &store, CODEX, Patience::new()).is_err());
         assert_eq!((names(&store), names(&store.join(CODEX))), (vec![CODEX.to_owned()], vec!["before.jsonl".to_owned()]));
         // Ended between the two moves: put back for the next VM.
         let aside = format!("{BEFORE}{CODEX}");
-        rename(&to, CODEX, &to, &aside).unwrap();
+        rename(&to, CODEX, &to, &aside, Patience::new()).unwrap();
         assert_eq!(give(&store, &tmp).unwrap(), 1);
         assert_eq!(names(&tmp.join(CODEX)), ["before.jsonl"]);
         assert!(!store.exists());
@@ -407,6 +442,76 @@ mod tests {
         assert_eq!(give(&store, &tmp).unwrap(), 1);
         assert_eq!(names(&tmp.join(CODEX)), ["after.jsonl"]);
         assert!(!store.exists());
+    }
+
+    /// What was replaced and will not go is in nobody's way, and where a take was
+    /// cut short twice, the later of the two is put back.
+    #[test]
+    fn what_a_take_set_aside_and_will_not_go_stays_out_of_the_way() {
+        let (scratch, tmp, store) = scratch();
+        let (before, too) = (format!("{BEFORE}{CODEX}"), format!("{BEFORE_TOO}{CODEX}"));
+        write(store.join(&before).join("first.jsonl"), "x");
+        write(store.join(CODEX).join("now.jsonl"), "x");
+        let dir = open(&store).unwrap().unwrap();
+        // Asked to go by a path that leads nowhere: as good as one held open.
+        let file = scratch.0.join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(remove(&file.join(&before)).is_err());
+        put_back(&dir, &file, CODEX, Patience::new()).unwrap();
+        assert_eq!(names(&store), [before.clone(), CODEX.to_owned()]);
+        // Nor is it where it can go.
+        put_back(&dir, &store, CODEX, Patience::new()).unwrap();
+        assert_eq!(names(&store), [CODEX]);
+        write(store.join(&before).join("first.jsonl"), "x");
+        std::fs::rename(store.join(CODEX), store.join(&too)).unwrap();
+        drop(dir);
+        assert_eq!(give(&store, &tmp).unwrap(), 1);
+        assert_eq!(names(&tmp.join(CODEX)), ["now.jsonl"]);
+        assert!(!store.exists());
+    }
+
+    /// As a program that still has a file of it open keeps it there.
+    #[cfg(windows)]
+    #[test]
+    fn a_take_goes_on_beside_what_a_program_still_has_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_scratch, tmp, store) = scratch();
+        let before = format!("{BEFORE}{CODEX}");
+        write(store.join(&before).join("held.jsonl"), "x");
+        write(store.join(CODEX).join("earlier.jsonl"), "x");
+        write(tmp.join(CODEX).join("later.jsonl"), "x");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(store.join(&before).join("held.jsonl")).unwrap();
+        assert_eq!(take(&tmp, &store).unwrap(), 1);
+        assert_eq!(names(&store), [before, CODEX.to_owned()]);
+        assert_eq!(give(&store, &tmp).unwrap(), 1);
+        assert_eq!(names(&tmp.join(CODEX)), ["later.jsonl"]);
+        drop(held);
+    }
+
+    /// Each folder is asked for a while, all together for no longer than one call
+    /// may take, and one that is not there is not asked for again.
+    #[test]
+    fn folders_that_will_not_move_are_asked_for_a_while_and_no_longer() {
+        let fails = |patience: Patience, kind: io::ErrorKind| {
+            let mut asked = 0;
+            let began = std::time::Instant::now();
+            let failed = patience.over(|| {
+                asked += 1;
+                Err(kind.into())
+            });
+            assert_eq!(failed.unwrap_err().kind(), kind);
+            (asked, began.elapsed())
+        };
+        let (asked, took) = fails(Patience::new(), io::ErrorKind::PermissionDenied);
+        assert!(asked > 1 && took >= Patience::EACH && took < Patience::ALL, "{asked} times in {took:?}");
+        assert_eq!(fails(Patience { until: std::time::Instant::now() }, io::ErrorKind::PermissionDenied).0, 1, "its time is over: asked once");
+        assert_eq!(fails(Patience::new(), io::ErrorKind::NotFound).0, 1);
+        let mut left = 2;
+        let moves = Patience::new().over(|| {
+            left -= 1;
+            if left == 0 { Ok(()) } else { Err(io::ErrorKind::PermissionDenied.into()) }
+        });
+        assert!(moves.is_ok());
     }
 
     /// The node's folder may be a link to where it is kept, or named from where the
@@ -444,6 +549,19 @@ mod tests {
         for at in [tmp.join(CLAUDE), store.join(CLAUDE)] {
             let _ = std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755));
         }
+        // Nor on the way to the next VM: one its owner may not change moves to no
+        // other folder.
+        let next = tmp.with_file_name("next");
+        std::fs::create_dir(&next).unwrap();
+        let _ = remove(&store);
+        write(store.join(CLAUDE).join("s.jsonl"), "x");
+        write(store.join(CODEX).join("r.jsonl"), "x");
+        std::fs::set_permissions(store.join(CLAUDE), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let given = give(&store, &next);
+        // (Root moves it all the same.)
+        assert!(given.is_err() || given.is_ok_and(|moved| moved == 2));
+        assert!(next.join(CODEX).join("r.jsonl").exists());
+        assert_ne!(store.join(CLAUDE).exists(), next.join(CLAUDE).exists(), "in one place, whichever");
     }
 
     /// What the VM's folder let in is let in no more to what was moved out of it.

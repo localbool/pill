@@ -76,6 +76,13 @@ fn one(name: &OsStr) -> io::Result<Vec<u16>> {
     Ok(units)
 }
 
+/// One name as a folder's own listing gave it, not checked: only to take away
+/// what has it. A guest or a program that asks the system itself may have made one
+/// Windows would trim or take for a device's.
+fn listed(name: &OsStr) -> Vec<u16> {
+    name.encode_wide().collect()
+}
+
 /// `name` (UTF-16, checked) in the folder held as `dir`, opened by
 /// `NtCreateFile` relative to it: never by a path from the top. Every handle
 /// it gives may be looked at (`FILE_READ_ATTRIBUTES`, which the walker's
@@ -423,19 +430,75 @@ pub(crate) mod at {
     /// Take away the name `name` in `dir`: a file or a reparse point (a
     /// link, a junction: itself), never a folder nor what a link leads to.
     pub fn remove_file(dir: &OwnedHandle, name: &OsStr) -> io::Result<()> {
-        let name_units = one(name)?;
-        // With the right to change its attributes where it is given, so a
-        // read-only file goes at once (`IGNORE_READONLY_ATTRIBUTE` asks for
-        // it), never by clearing the attribute every hard link shares.
-        let held = match nt_open(dir.as_raw_handle(), &name_units, DELETE | LOOK | FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0) {
-            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => nt_open(dir.as_raw_handle(), &name_units, DELETE | LOOK, FILE_OPEN, 0)?,
-            opened => opened?,
-        };
+        remove_file_at(dir, &one(name)?)
+    }
+
+    fn remove_file_at(dir: &OwnedHandle, name: &[u16]) -> io::Result<()> {
+        let held = open_to_delete(dir, name, 0)?;
         let now = tag(held.as_raw_handle())?.FileAttributes;
         if now & FILE_ATTRIBUTE_DIRECTORY != 0 && now & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-            return Err(io::Error::new(io::ErrorKind::IsADirectory, format!("{name:?} is a folder")));
+            return Err(io::Error::new(io::ErrorKind::IsADirectory, format!("{:?} is a folder", OsString::from_wide(name))));
         }
         delete(&held)
+    }
+
+    /// `name` in `dir`, itself, to be taken away: with the right to change its
+    /// attributes where it is given, so a read-only file goes at once
+    /// (`IGNORE_READONLY_ATTRIBUTE` asks for it), never by clearing the
+    /// attribute every hard link shares.
+    fn open_to_delete(dir: &OwnedHandle, name: &[u16], options: NTCREATEFILE_CREATE_OPTIONS) -> io::Result<OwnedHandle> {
+        match nt_open(dir.as_raw_handle(), name, DELETE | LOOK | FILE_WRITE_ATTRIBUTES, FILE_OPEN, options) {
+            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => nt_open(dir.as_raw_handle(), name, DELETE | LOOK, FILE_OPEN, options),
+            opened => opened,
+        }
+    }
+
+    /// The folder at `path`, opened only to take away what is in it: as the
+    /// standard library opens one, so that its path may be as long as any.
+    pub(in crate::sealed_root) fn open_parent(path: &Path) -> io::Result<OwnedHandle> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::OpenOptions::new().access_mode(DIR_PASS).share_mode(SHARE_ALL).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+        if tag(held.as_raw_handle())?.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(os_error(ERROR_DIRECTORY));
+        }
+        Ok(held.into())
+    }
+
+    /// The folder `name` in `dir` to be emptied; `None` for anything else, a
+    /// junction or another reparse point among them.
+    pub(in crate::sealed_root) fn open_to_empty(dir: &OwnedHandle, name: &OsStr) -> io::Result<Option<OwnedHandle>> {
+        match nt_open(dir.as_raw_handle(), &listed(name), DIR_READ, FILE_OPEN, FILE_DIRECTORY_FILE).and_then(no_reparse) {
+            Err(err) if crate::sealed_root::is_link_or_not_dir(&err) => Ok(None),
+            opened => opened.map(Some),
+        }
+    }
+
+    /// Take away `name` in `dir`: a file or a reparse point, a junction or a
+    /// link to a folder among them (itself).
+    pub(in crate::sealed_root) fn remove_any_file(dir: &OwnedHandle, name: &OsStr) -> io::Result<()> {
+        remove_file_at(dir, &listed(name))
+    }
+
+    /// Take away the empty folder `name` in `dir`, read-only or not.
+    pub(in crate::sealed_root) fn remove_emptied(dir: &OwnedHandle, name: &OsStr) -> io::Result<()> {
+        let held = no_reparse(open_to_delete(dir, &listed(name), FILE_DIRECTORY_FILE)?)?;
+        match delete(&held) {
+            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                let now = tag(held.as_raw_handle())?.FileAttributes;
+                if now & FILE_ATTRIBUTE_READONLY == 0 {
+                    return Err(err);
+                }
+                // Times of 0 are left as they are.
+                set_info(held.as_raw_handle(), FileBasicInfo, &FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: now & !FILE_ATTRIBUTE_READONLY })?;
+                delete(&held)
+            }
+            done => done,
+        }
+    }
+
+    /// Move the folder `from` in `from_dir` to `to` in `to_dir`.
+    pub(in crate::sealed_root) fn move_dir(from_dir: &OwnedHandle, from: &OsStr, to_dir: &OwnedHandle, to: &OsStr) -> io::Result<()> {
+        rename_at(from_dir, &listed(from), to_dir, &one(to)?)
     }
 
     /// Take away the empty folder `name` in `dir` (a reparse point there
@@ -470,8 +533,11 @@ pub(crate) mod at {
     /// `to` replaced. POSIX semantics where the drive has them (NTFS): a
     /// file open elsewhere is replaced all the same.
     pub fn rename_between(from_dir: &OwnedHandle, from: &OsStr, to_dir: &OwnedHandle, to: &OsStr) -> io::Result<()> {
-        let (from, to) = (one(from)?, one(to)?);
-        let held = nt_open(from_dir.as_raw_handle(), &from, DELETE | LOOK, FILE_OPEN, 0)?;
+        rename_at(from_dir, &one(from)?, to_dir, &one(to)?)
+    }
+
+    fn rename_at(from_dir: &OwnedHandle, from: &[u16], to_dir: &OwnedHandle, to: &[u16]) -> io::Result<()> {
+        let held = nt_open(from_dir.as_raw_handle(), from, DELETE | LOOK, FILE_OPEN, 0)?;
         let head = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
         let bytes = to.len() * 2;
         // Never less than the structure itself: a one-letter name would
@@ -508,6 +574,11 @@ pub(crate) mod at {
     /// [`crate::sealed_root::at::MAX_NAMES`]. Listed through a handle of
     /// its own, reopened from `dir`, so no other listing moves it on.
     pub fn names(dir: &OwnedHandle) -> io::Result<Vec<OsString>> {
+        crate::sealed_root::at::every_name(some_names(dir, crate::sealed_root::at::MAX_NAMES)?)
+    }
+
+    /// The first `most` names in `dir`, and whether it has more.
+    pub(in crate::sealed_root) fn some_names(dir: &OwnedHandle, most: usize) -> io::Result<(Vec<OsString>, bool)> {
         // The folder itself, opened again relative to its own handle (an
         // empty name): a listing cursor of its own. `ReOpenFile` opens no
         // folder (it asks for a file alone).
@@ -521,7 +592,7 @@ pub(crate) mod at {
             if ok == 0 {
                 let err = io::Error::last_os_error();
                 if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-                    return Ok(out);
+                    return Ok((out, false));
                 }
                 return Err(err);
             }
@@ -539,7 +610,10 @@ pub(crate) mod at {
                 // SAFETY: the name's units follow the entry, as long as it says.
                 let name = unsafe { std::slice::from_raw_parts(std::ptr::addr_of!((*entry).FileName).cast::<u16>(), length) };
                 if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
-                    crate::sealed_root::at::push_name(&mut out, OsString::from_wide(name))?;
+                    if out.len() >= most {
+                        return Ok((out, true));
+                    }
+                    out.push(OsString::from_wide(name));
                 }
                 if next == 0 {
                     break;

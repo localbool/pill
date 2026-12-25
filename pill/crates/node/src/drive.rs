@@ -3167,7 +3167,7 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     let key = row.thread.as_str();
     match &order.isolated {
         Some(isolation) => {
-            node.shared.vm.stopped_for(key).await;
+            vm_stopped(&node.shared.vm, key, &mut stopped).await?;
             let settled = node.shared.vm.keep_in(key).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
             if !settled || node.shared.vm.id_for(key).is_none() {
                 end_all_processes(node, &row).await?;
@@ -3177,7 +3177,7 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             if let Some(why) = node.shared.vm.refuses_harness(&row.harness) {
                 anyhow::bail!("the turn is to run in an Isolated VM, and {why}");
             }
-            node.shared.vm.assign(isolation, std::path::Path::new(&row.folder)).map_err(|why| anyhow::anyhow!("the turn is to run in an Isolated VM, and {why}"))?;
+            node.shared.vm.assign_waiting(isolation, std::path::Path::new(&row.folder)).await.map_err(|why| anyhow::anyhow!("the turn is to run in an Isolated VM, and {why}"))?;
         }
         None => {
             if node.shared.vm.is_kept_in(key) {
@@ -5660,6 +5660,16 @@ where
 async fn thread_stopped(stopped: &mut crate::staging::Stopped) -> anyhow::Error {
     stopped.wait().await;
     anyhow::Error::new(crate::staging::StagingStopped)
+}
+
+/// Waits out a VM of thread `key` that is being stopped
+/// ([`crate::vm::VmManager::stopped_for`]), or until the thread is stopped: the
+/// turn then never begins, and the VM goes all the same.
+pub(crate) async fn vm_stopped(vm: &crate::vm::VmManager, key: &str, stopped: &mut crate::staging::Stopped) -> anyhow::Result<()> {
+    tokio::select! {
+        () = vm.stopped_for(key) => Ok(()),
+        stop = thread_stopped(stopped) => Err(stop),
+    }
 }
 
 /// [`until_stopped`], its wait ended by `stop`, with the error it gives.

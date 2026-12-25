@@ -18,6 +18,25 @@ pub(crate) fn write_executable(path: &Path, body: impl AsRef<[u8]>) {
     assert!(writer.wait().unwrap().success(), "{} was not written", path.display());
 }
 
+/// Folders in one another in `top`, made with it, a file in the last: more than
+/// a call for each could take away on [`on_a_workers_stack`]. Each is made in the
+/// one before it held open, as no path is as long.
+pub(crate) fn very_deep(top: &Path) {
+    use pill_platform::sealed_root::at;
+    std::fs::create_dir_all(top).unwrap();
+    let mut here = at::open_path(top).unwrap();
+    for _ in 0..12_500 {
+        at::make_dir(&here, "d".as_ref(), 0o755).unwrap();
+        here = at::open_dir(&here, "d".as_ref()).unwrap();
+    }
+    drop(at::open_file(&here, "leaf".as_ref(), at::OpenFile::create_new(0o600)).unwrap());
+}
+
+/// `work` on a stack as large as a worker thread's of the node.
+pub(crate) fn on_a_workers_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(work).unwrap().join().unwrap()
+}
+
 /// Sets when a file was last changed. `File::open` alone cannot on
 /// Windows: times are set only through a handle with
 /// `FILE_WRITE_ATTRIBUTES`, which one opened to read lacks.

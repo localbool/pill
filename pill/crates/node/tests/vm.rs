@@ -2607,11 +2607,11 @@ async fn a_vm_stopped_or_turned_off_while_it_prewarms_is_gone_and_holds_nothing(
     };
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(state_of(&w, &a), VmState::Booting);
-    // Stopped mid-boot: it waits for that boot, then stops it.
+    // Stopped mid-boot: that boot is given up, not waited for, and it never ran.
     assert!(w.vm.stop(&a).await.unwrap());
-    assert!(prewarming.await.unwrap().unwrap());
+    assert!(prewarming.await.unwrap().unwrap_err().to_string().contains("stopping"));
     assert!(w.vm.report().active.is_empty());
-    assert!(w.driver.did().contains(&Did::Stop { id: a.clone() }));
+    assert_eq!(w.driver.did(), []);
     // What it held went with it: another VM takes the one place.
     w.driver.boot_ms.store(0, std::sync::atomic::Ordering::SeqCst);
     let b = w.vm.assign(&isolation(b_key), &w.folder(b_key)).unwrap();
@@ -2627,9 +2627,9 @@ async fn a_vm_stopped_or_turned_off_while_it_prewarms_is_gone_and_holds_nothing(
     };
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     w.vm.configure(VmSettings { enabled: false, ..w.vm.settings() }).await.unwrap();
-    let _ = prewarming.await.unwrap();
+    assert!(prewarming.await.unwrap().unwrap_err().to_string().contains("stopping"));
     assert!(w.vm.report().active.is_empty());
-    assert!(w.driver.did().contains(&Did::Stop { id: c.clone() }));
+    assert!(!w.driver.did().iter().any(|did| matches!(did, Did::Boot { id, .. } if *id == c)), "{:?}", w.driver.did());
     assert!(std::fs::read_dir(image::instances_dir(&w.scratch.0)).unwrap().next().is_none());
 }
 

@@ -76,6 +76,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
+use pill_platform::sealed_root::at;
 use pill_proto::vm::{ActiveVm, HostCapacity, Isolation, VmDriverKind, VmNetwork, VmReport, VmSettings, VmState, megabytes_text};
 use pill_proto::{CompartmentId, ThreadId};
 use serde::{Deserialize, Serialize};
@@ -171,11 +172,17 @@ fn legacy_driver() -> VmDriverKind {
     }
 }
 
+/// Why a VM being stopped for good takes no command and boots no more.
+const STOPPING: &str = "the VM is stopping";
+
 struct Vm {
     meta: RwLock<Meta>,
     dir: PathBuf,
     slot: tokio::sync::Mutex<Option<Box<dyn Running>>>,
     state: Mutex<VmState>,
+    /// It is being stopped for good, and never goes on after: who boots it gives
+    /// up at once ([`VmManager::wake`]).
+    stopping: tokio::sync::watch::Sender<bool>,
     /// Commands running in it now.
     running: AtomicUsize,
     /// Since when nothing has run in it (0: something runs).
@@ -201,15 +208,32 @@ impl Vm {
     }
     /// Its state from now. Asleep, it holds nothing of the machine: its
     /// memory and CPUs are free again, its balloon and pre-warm forgotten,
-    /// however it came to sleep (slept, failed to boot, crashed).
+    /// however it came to sleep (slept, failed to boot, crashed). One being
+    /// stopped for good stays so, whatever others that had it still say.
     fn set(&self, state: VmState) {
-        *self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+        let mut now = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = if self.is_stopping() { VmState::Stopping } else { state };
+        *now = state;
+        drop(now);
         if state == VmState::Sleeping {
             self.allocated_memory_mb.store(0, Ordering::SeqCst);
             self.allocated_cpus.store(0, Ordering::SeqCst);
             self.prewarmed.store(false, Ordering::SeqCst);
             self.ballooned.store(false, Ordering::SeqCst);
         }
+    }
+    fn is_stopping(&self) -> bool {
+        *self.stopping.borrow()
+    }
+    /// An error once it is being stopped for good.
+    fn not_stopping(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.is_stopping(), STOPPING);
+        Ok(())
+    }
+    /// Ends once it is being stopped for good, at once where it is already.
+    async fn stops(&self) {
+        // (Its sender is the VM's own: it never closes.)
+        let _ = self.stopping.subscribe().wait_for(|stopping| *stopping).await;
     }
     fn id(&self) -> String {
         self.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).id.clone()
@@ -370,6 +394,8 @@ pub struct VmManager {
     /// Held while settings are taken: each is taken whole, to its last VM
     /// stopped, before the next ([`VmManager::configure`]).
     configuring: tokio::sync::Mutex<()>,
+    /// Held while a thread is given a new VM.
+    assigning: Mutex<()>,
     /// Itself, for background work started where only `&self` is at hand.
     me: Weak<VmManager>,
 }
@@ -1047,6 +1073,7 @@ impl VmManager {
             new_launchers: AtomicBool::new(false),
             unremoved: Mutex::default(),
             configuring: tokio::sync::Mutex::new(()),
+            assigning: Mutex::new(()),
             me: me.clone(),
         });
         manager.load_instances();
@@ -1350,7 +1377,7 @@ impl VmManager {
             let dir = entry.path();
             let Some(mut meta) = std::fs::read(dir.join("vm.json")).ok().and_then(|b| serde_json::from_slice::<Meta>(&b).ok()) else {
                 // A folder with nothing to say what it is: nothing uses it.
-                let _ = std::fs::remove_dir_all(&dir);
+                let _ = at::remove_tree(&dir);
                 continue;
             };
             // What an earlier run left running for it is stopped first: a
@@ -1371,7 +1398,8 @@ impl VmManager {
             if let Err(err) = self.keep_in(&meta.key).and_then(|_| self.settle_in(&meta.key)).and_then(|()| self.write_shim(&meta.key, &meta.id)) {
                 tracing::warn!(vm = %meta.id, "that a VM's thread is isolated could not be kept: {err}");
             }
-            // A node that ended as it stopped this one had taken them out.
+            // A node that ended as it stopped this one had taken them out. (On this
+            // thread: the node only starts, and nothing else waits for it.)
             self.give_sessions(&meta.key, &dir);
             vms.insert(meta.id.clone(), Arc::new(Self::vm(meta, dir, 0)));
         }
@@ -1383,6 +1411,7 @@ impl VmManager {
             dir,
             slot: tokio::sync::Mutex::new(None),
             state: Mutex::new(VmState::Sleeping),
+            stopping: tokio::sync::watch::Sender::new(false),
             running: AtomicUsize::new(0),
             idle_since: AtomicU64::new(now),
             ballooned: AtomicBool::new(false),
@@ -1664,6 +1693,9 @@ impl VmManager {
             // Watched before looking, so a VM that stops between the look
             // and the wait still wakes it.
             let mut changes = self.changed.subscribe();
+            // Nor waited for once it is to stop itself (which is told too): its slot
+            // is held here.
+            vm.not_stopping()?;
             let Some(full) = self.no_room(id, memory_mb, cpus) else { break };
             if room == Room::SpareOnly {
                 anyhow::bail!("no room is free to pre-warm a VM: {} is taken", full.limit());
@@ -1892,7 +1924,11 @@ impl VmManager {
         let until = tokio::time::Instant::now() + REMOVE_WITHIN;
         let mut backoff = driver::Backoff::new();
         loop {
-            match sessions::take(&vm.dir.join("tmp"), &store) {
+            // On a thread that may wait: Windows has each folder asked for again a
+            // while, and every VM may be stopping at once.
+            let (tmp, to) = (vm.dir.join("tmp"), store.clone());
+            let taken = tokio::task::spawn_blocking(move || sessions::take(&tmp, &to)).await;
+            match taken.unwrap_or_else(|err| Err(std::io::Error::other(err))) {
                 Ok(_) => break,
                 Err(_) if cfg!(windows) && tokio::time::Instant::now() < until => backoff.wait().await,
                 Err(err) => {
@@ -1920,7 +1956,7 @@ impl VmManager {
             _ => {}
         }
         if let Some(dir) = self.shim_at(key)?.parent() {
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = at::remove_tree(dir);
         }
         if let Err(err) = sessions::remove(&self.sessions_at(key)?) {
             tracing::warn!(thread = key, error = %err, "the harness sessions kept of a thread's VM could not be removed: the sweep takes them");
@@ -1960,13 +1996,26 @@ impl VmManager {
         self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
     }
 
+    /// As [`VmManager::assign`], on a thread that may wait: the sessions a new VM
+    /// is given may take a while to move ([`sessions::give`]). To its end though
+    /// the one who asked goes, or they would be in the folder of no VM.
+    pub async fn assign_waiting(&self, isolation: &Isolation, folder: &Path) -> Result<String, String> {
+        let me = self.me.upgrade().ok_or("the node is ending")?;
+        let (isolation, folder) = (isolation.clone(), folder.to_owned());
+        tokio::task::spawn_blocking(move || me.assign(&isolation, &folder)).await.map_err(|err| err.to_string())?
+    }
+
     /// The VM a thread's commands run in from now on, made (not booted)
     /// if it has none. Its id.
     pub fn assign(&self, isolation: &Isolation, folder: &Path) -> Result<String, String> {
         self.usable()?;
         // Where it leads, once it is there to look at.
         let resolved = Some(share_checked(folder, &self.data, &isolation.key)?).filter(|at| at.is_dir());
-        if let Some(vm) = self.by_key(&isolation.key) {
+        let vm = self.by_key(&isolation.key);
+        // Made one at a time, and looked for again by each: an order cut short and
+        // sent again comes while the first still makes the thread's VM.
+        let _one = vm.is_none().then(|| self.assigning.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if let Some(vm) = vm.or_else(|| self.by_key(&isolation.key)) {
             let (id, changed) = {
                 let mut meta = vm.meta.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if told(&meta.folder) == told(folder) {
@@ -2207,6 +2256,9 @@ impl VmManager {
     /// Boots or restores a VM that is not running. Held: its slot. Whether
     /// it booted now (false: it was running).
     async fn wake(&self, vm: &Vm, slot: &mut Option<Box<dyn Running>>, room: Room) -> anyhow::Result<bool> {
+        // One that waited for its slot while it was stopped finds it here, no VM's
+        // any more.
+        vm.not_stopping()?;
         let (network, booted, booted_image) = {
             let meta = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             (self.network_now(&meta), meta.booted_network, meta.booted_image.clone())
@@ -2263,7 +2315,11 @@ impl VmManager {
             // machine than it keeps for VMs: idle ones sleep to make room
             // (a pre-warm makes none); when every other one is busy, this
             // one does not start.
-            let _gate = self.wake_gate.lock().await;
+            let _gate = tokio::select! {
+                biased;
+                () = vm.stops() => anyhow::bail!(STOPPING),
+                gate = self.wake_gate.lock() => gate,
+            };
             if let Err(err) = self.admit(vm, &id, memory_mb, cpus, room).await {
                 gone_awake(vm);
                 return Err(err);
@@ -2310,7 +2366,20 @@ impl VmManager {
         // Without its mark, what is in its state folder is no state.
         driver::discard_partial_state(&spec.state);
         let wants_restore = spec.has_state() && self.driver.can_save();
-        let booted = self.driver.boot(&spec).await;
+        // Given up as soon as it is to stop: who stops it waits for the slot, and
+        // the hub's every order behind that. What the driver started so far ends
+        // as its boot is dropped.
+        let booted = tokio::select! {
+            biased;
+            () = vm.stops() => {
+                // Whether a VM ran on its disk by then is not known, so its state
+                // is not used again, should the node end before its folder goes.
+                // Nothing is lost with it: its sessions were copied out as it slept.
+                let _ = std::fs::remove_file(spec.state.join(driver::SAVED));
+                anyhow::bail!(STOPPING);
+            }
+            booted = self.driver.boot(&spec) => booted,
+        };
         // A saved state is used once: after it, the VM's disk has moved on,
         // so the whole of it goes (gigabytes of memory, and nothing left to
         // read as half-saved after a crash). A VMM that already restored
@@ -2349,7 +2418,8 @@ impl VmManager {
                 }
                 vm.set(VmState::Running);
                 self.told();
-                Ok(true)
+                // To stop since: who stops it finds it in its slot.
+                vm.not_stopping().map(|()| true)
             }
             Err(err) => {
                 vm.set(VmState::Sleeping);
@@ -2366,6 +2436,7 @@ impl VmManager {
         // A pre-warm booting it holds this slot: waited for, never booted twice.
         let mut slot = vm.slot.lock().await;
         self.wake(&vm, &mut slot, Room::MakeRoom).await?;
+        vm.not_stopping()?;
         let running = slot.as_ref().expect("woken");
         if vm.prewarmed.swap(false, Ordering::SeqCst) {
             Counters::add(&self.metrics.pool_hits);
@@ -2411,9 +2482,12 @@ impl VmManager {
     /// `keep`: its thread's harness sessions, for its next VM.
     async fn stop_and_remove(&self, id: &str, keep: bool) -> anyhow::Result<bool> {
         let Some(vm) = self.by_id(id) else { return Ok(false) };
+        // Before its slot is waited for: a boot that has it ends for this.
+        vm.stopping.send_replace(true);
         vm.set(VmState::Stopping);
         self.told();
         let mut slot = vm.slot.lock().await;
+        vm.set(VmState::Stopping);
         if let Some(running) = slot.take() {
             // What the guest has yet to write of its harness's sessions.
             if keep && running.gone().is_none() {
@@ -3693,7 +3767,7 @@ mod tests {
     /// A node whose hypervisor is there and whose guest image is not,
     /// fetching it from `server`'s `redpill` channel (signed by the Redpill
     /// stand-in keys) when `fetches`.
-    fn world(driver: MockDriver, server: Option<&Server>) -> World {
+    fn world(driver: impl MicroVmDriver + 'static, server: Option<&Server>) -> World {
         let at = std::env::temp_dir().join(format!("pill-vm-fetch-{}", uuid::Uuid::new_v4().simple()));
         let data = at.join("data");
         std::fs::create_dir_all(&data).unwrap();
@@ -4569,6 +4643,197 @@ mod tests {
         assert!(next.settings() == off && is_there(&next));
         next.configure(off).await.unwrap();
         assert!(!is_there(&next));
+    }
+
+    /// One thread's VM, on a node that can run it.
+    async fn bootable(driver: impl MicroVmDriver + 'static) -> (World, String) {
+        let w = world(driver, None);
+        install(&w, "0.3.0-redpill.1", Some(image::REQUIRED_AGENT_PROTOCOL));
+        assert!(w.vm.probe().await.available);
+        let id = a_vm(&w, KEY);
+        (w, id)
+    }
+
+    const KEY: &str = "thr_boots";
+    /// Far less than the boot it is not to wait for ([`SLOW_BOOT_MS`]).
+    const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(5);
+    const SLOW_BOOT_MS: u64 = 120_000;
+
+    /// A VM is stopped, or Isolated VMs are turned off, while it still boots: the
+    /// boot ends for it at once and not the other way round, for the hub's every
+    /// other order waits behind it. No command gets that VM: not the one it booted
+    /// for, nor one that waited for it; and a turn waiting for it to go goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vm_told_to_stop_while_it_boots_stops_at_once() {
+        for off in [false, true] {
+            let driver = MockDriver::new();
+            driver.boot_ms.store(SLOW_BOOT_MS, Ordering::SeqCst);
+            let (w, id) = bootable(driver.clone()).await;
+            let vm = w.vm.by_id(&id).unwrap();
+            let command = || {
+                let (manager, id) = (w.vm.clone(), id.clone());
+                tokio::spawn(async move { manager.connect(&id).await.map(drop) })
+            };
+            let first = command();
+            let by = std::time::Instant::now() + SOON;
+            while vm.state() != VmState::Booting {
+                assert!(std::time::Instant::now() < by, "it never booted");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let second = command();
+            // Into the boot, and to its wait for the slot.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(!first.is_finished() && !second.is_finished() && vm.slot.try_lock().is_err());
+
+            let stop = async {
+                if off {
+                    w.vm.configure(VmSettings { enabled: false, ..w.vm.settings() }).await.unwrap();
+                } else {
+                    assert!(w.vm.stop(&id).await.unwrap());
+                }
+            };
+            tokio::time::timeout(AT_ONCE, stop).await.expect("it waited for the boot");
+            tokio::time::timeout(AT_ONCE, w.vm.stopped_for(KEY)).await.expect("no VM is stopping any more");
+            for command in [first, second] {
+                let why = tokio::time::timeout(AT_ONCE, command).await.expect("it still waits for the VM").unwrap().unwrap_err();
+                assert!(why.to_string().contains(STOPPING), "{why:#}");
+            }
+            assert!(driver.did().is_empty(), "the boot was dropped, and there was no other: {:?}", driver.did());
+            assert!(w.vm.by_id(&id).is_none() && !vm.dir.exists());
+        }
+    }
+
+    /// Nor does a stop wait for one that itself waits for room, beside a VM that is
+    /// long in stopping.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vm_told_to_stop_while_it_waits_for_room_stops_at_once() {
+        let driver = MockDriver::new();
+        let (w, id) = bootable(driver.clone()).await;
+        w.vm.configure(VmSettings { max_vms: 1, ..w.vm.settings() }).await.unwrap();
+        let other = w.vm.by_id(&a_vm(&w, "thr_other")).unwrap();
+        other.allocated_memory_mb.store(1, Ordering::SeqCst);
+        other.set(VmState::Stopping);
+        let (manager, waits) = (w.vm.clone(), id.clone());
+        let command = tokio::spawn(async move { manager.connect(&waits).await.map(drop) });
+        let by = std::time::Instant::now() + SOON;
+        while w.vm.wake_gate.try_lock().is_ok() {
+            assert!(std::time::Instant::now() < by, "it never asked for room");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(tokio::time::timeout(AT_ONCE, w.vm.stop(&id)).await.expect("it waited for the room").unwrap());
+        let why = tokio::time::timeout(AT_ONCE, command).await.expect("it still waits").unwrap().unwrap_err();
+        assert!(why.to_string().contains(STOPPING), "{why:#}");
+        assert!(driver.did().is_empty() && w.vm.by_id(&id).is_none());
+    }
+
+    /// Boots at once, and its VM is told to stop just as it did.
+    struct StoppedAsItBoots {
+        mock: MockDriver,
+        manager: Arc<std::sync::OnceLock<Weak<VmManager>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl MicroVmDriver for StoppedAsItBoots {
+        fn kind(&self) -> VmDriverKind {
+            self.mock.kind()
+        }
+        async fn probe(&self) -> Probe {
+            self.mock.probe().await
+        }
+        fn can_save(&self) -> bool {
+            true
+        }
+        async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
+            let running = self.mock.boot(spec).await?;
+            let vm = self.manager.get().and_then(Weak::upgrade).unwrap().by_id(&spec.id).unwrap();
+            vm.stopping.send_replace(true);
+            vm.set(VmState::Stopping);
+            Ok(running)
+        }
+    }
+
+    /// The boot ended as the VM was told to stop: it is not said to run, nor given
+    /// to the command it booted for, and who stops it finds it there to stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_vm_up_just_as_it_is_told_to_stop_is_never_said_to_run() {
+        let (mock, manager) = (MockDriver::new(), Arc::default());
+        let (w, id) = bootable(StoppedAsItBoots { mock: mock.clone(), manager: Arc::clone(&manager) }).await;
+        manager.set(Arc::downgrade(&w.vm)).unwrap();
+        let vm = w.vm.by_id(&id).unwrap();
+        let why = w.vm.connect(&id).await.map(drop).unwrap_err();
+        assert!(why.to_string().contains(STOPPING), "{why:#}");
+        assert!(vm.state() == VmState::Stopping && vm.slot.lock().await.is_some());
+        // Whatever still comes of what had it before.
+        for state in [VmState::Sleeping, VmState::Booting, VmState::Running] {
+            vm.set(state);
+            assert_eq!(vm.state(), VmState::Stopping);
+        }
+        assert!(w.vm.connect(&id).await.is_err() && !w.vm.prewarm_now(&id).await.unwrap());
+        assert!(w.vm.stop(&id).await.unwrap());
+        assert!(mock.did().contains(&mock::Did::Stop { id: id.clone() }), "{:?}", mock.did());
+        assert!(w.vm.by_id(&id).is_none() && !vm.dir.exists());
+    }
+
+    /// A turn waits for its thread's VM that is stopping, and for no other; its
+    /// thread stopped meanwhile, it waits no longer, and the VM goes all the same.
+    #[tokio::test]
+    async fn a_turn_waiting_for_a_vm_to_stop_ends_as_its_thread_is_stopped() {
+        let (w, running) = one_up().await;
+        let (stops, thread) = (crate::staging::Stops::default(), ThreadId::parse("thr_01JD0000000000000000000009").unwrap());
+        let vm = w.vm.by_id(UP).unwrap();
+        for state in [VmState::Running, VmState::Sleeping] {
+            vm.set(state);
+            tokio::time::timeout(SOON, crate::drive::vm_stopped(&w.vm, "thr_up", &mut stops.from_now(&thread))).await.expect("it is not stopping").unwrap();
+        }
+        vm.set(VmState::Running);
+        let manager = w.vm.clone();
+        let stop = tokio::spawn(async move { manager.stop(UP).await });
+        tokio::time::timeout(SOON, running.asked.notified()).await.expect("asked to stop");
+        let mut stopped = stops.from_now(&thread);
+        let mut turn = std::pin::pin!(crate::drive::vm_stopped(&w.vm, "thr_up", &mut stopped));
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut turn).await.is_err(), "it is not waited for");
+        stops.stop(&thread);
+        let why = tokio::time::timeout(SOON, turn).await.expect("it still waits").unwrap_err();
+        assert!(why.is::<crate::staging::StagingStopped>(), "{why:#}");
+        assert!(!stop.is_finished() && is_there(&w.vm));
+        running.lets.notify_one();
+        assert!(tokio::time::timeout(SOON, stop).await.expect("in time").unwrap().unwrap());
+        assert!(!is_there(&w.vm));
+        tokio::time::timeout(SOON, crate::drive::vm_stopped(&w.vm, "thr_up", &mut stops.from_now(&thread))).await.expect("it is gone").unwrap();
+    }
+
+    /// An order cut short and sent again, while the thread's VM is still made: one
+    /// VM comes of both, with the thread's sessions.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_thread_given_a_vm_twice_at_once_has_one_with_its_sessions() {
+        let (w, first) = bootable(MockDriver::new()).await;
+        assert!(w.vm.stop(&first).await.unwrap());
+        let kept = w.vm.sessions_at(KEY).unwrap().join(sessions::CODEX);
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("r.jsonl"), "x").unwrap();
+        let folder = w.vm.data().join("threads").join(KEY);
+        let isolation = Isolation { key: KEY.into(), compartment: None, label: String::new(), network: None };
+        // The first is dropped as soon as it began.
+        assert!(futures::FutureExt::now_or_never(w.vm.assign_waiting(&isolation, &folder)).is_none_or(|made| made.is_ok()));
+        let ids = futures::future::join_all((0..8).map(|_| w.vm.assign_waiting(&isolation, &folder))).await;
+        let id = ids[0].clone().unwrap();
+        assert!(ids.iter().all(|other| other.as_ref() == Ok(&id)), "{ids:?}");
+        assert_eq!(w.vm.report().active.len(), 1);
+        assert!(w.vm.by_id(&id).unwrap().dir.join("tmp").join(sessions::CODEX).join("r.jsonl").exists());
+        assert!(!kept.exists());
+    }
+
+    /// Folders in one another past what a call for each could take, in a VM's
+    /// folder that says nothing of what it is: the node starts all the same, and
+    /// it goes.
+    #[test]
+    fn a_node_starts_with_a_folder_a_guest_made_very_deep() {
+        let w = world(MockDriver::new(), None);
+        let left = image::instances_dir(w.vm.data()).join("vm-deep");
+        crate::test_files::very_deep(&left.join("tmp"));
+        let (data, clock) = (w.vm.data().to_owned(), w.clock.clone());
+        crate::test_files::on_a_workers_stack(move || drop(VmManager::new(&data, Arc::new(MockDriver::new()), clock, PathBuf::from("pill-node"))));
+        assert!(!left.exists());
     }
 
     #[test]

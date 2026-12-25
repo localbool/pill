@@ -15,6 +15,7 @@
 //! none ([`read_link`]): a link is never followed, so none is needed.
 
 use std::ffi::{OsStr, OsString};
+use std::hash::BuildHasher;
 use std::io;
 use std::path::{Component, Path};
 
@@ -162,6 +163,87 @@ pub fn remove_all(dir: &Dir, name: &OsStr, depth: usize) -> io::Result<()> {
     remove_dir(dir, name)
 }
 
+/// How many folders [`remove_tree`] holds open at once.
+const HELD: usize = 64;
+/// How many names of one folder [`remove_tree`] keeps at once.
+const LISTED: usize = 1024;
+
+/// A folder [`remove_tree`] is emptying.
+struct Emptying {
+    name: OsString,
+    held: Dir,
+    /// The names in it still to go, and whether it has more than these.
+    left: Vec<OsString>,
+    more: bool,
+}
+
+/// Take away what is at `path`, and all in it where it is a folder: for what a
+/// guest or an agent wrote, however deep and however wide. Nothing there is no
+/// error. The way to `path` is the caller's own and may lead through a link;
+/// `path` itself and all below it is never followed: a link, a junction or any
+/// other reparse point goes itself, and what it leads to stays.
+///
+/// Neither the stack nor the folders held open grow with the depth
+/// (`std::fs::remove_dir_all` calls itself for each folder in a folder, and some
+/// 11,000 of them end the process): one found [`HELD`] folders deep is moved to
+/// the top of the tree, and emptied from there. A folder its owner may not list or
+/// change is opened up first. It ends at the first thing that will not go.
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} names nothing in a folder", path.display())));
+    };
+    let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    let dir = match open_parent(parent) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        opened => opened?,
+    };
+    let Some(top) = emptying(&dir, name)? else { return Ok(()) };
+    // Names nothing in the tree has: what wrote it could not know them.
+    let up = std::hash::RandomState::new().hash_one(name);
+    let mut moved = 0u64;
+    let mut open = vec![top];
+    while let Some(here) = open.last_mut() {
+        if let Some(name) = here.left.pop() {
+            let Some(inner) = emptying(&here.held, &name)? else { continue };
+            if open.len() < HELD {
+                open.push(inner);
+                continue;
+            }
+            // Let go of first: Windows moves no folder that is open.
+            drop(inner);
+            moved += 1;
+            let to = OsString::from(format!(".pill-gone-{up:016x}-{moved}"));
+            gone(move_dir(&open[open.len() - 1].held, &name, &open[0].held, &to))?;
+            open[0].more = true;
+        } else if here.more {
+            (here.left, here.more) = some_names(&here.held, LISTED)?;
+        } else if let Some(Emptying { name, held, .. }) = open.pop() {
+            // As above: nor is one taken away.
+            drop(held);
+            gone(remove_emptied(open.last().map_or(&dir, |above| &above.held), &name))?;
+        }
+    }
+    Ok(())
+}
+
+/// The folder `name` in `dir`, held open to be emptied. What is no folder is
+/// taken away at once: `None`, as where nothing is there.
+fn emptying(dir: &Dir, name: &OsStr) -> io::Result<Option<Emptying>> {
+    match open_to_empty(dir, name) {
+        Ok(Some(held)) => Ok(Some(Emptying { name: name.to_owned(), held, left: Vec::new(), more: true })),
+        Ok(None) => gone(remove_any_file(dir, name)).map(|()| None),
+        Err(err) => gone(Err(err)).map(|()| None),
+    }
+}
+
+/// `done`, where what is not there any more is as good as taken away.
+fn gone(done: io::Result<()>) -> io::Result<()> {
+    match done {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
 /// A time as the system keeps it, before 1970 too.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn time(secs: i64, nanos: i64) -> Option<std::time::SystemTime> {
@@ -172,14 +254,12 @@ pub(crate) fn time(secs: i64, nanos: i64) -> Option<std::time::SystemTime> {
     }
 }
 
-/// `names` and one more, refused past [`MAX_NAMES`].
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn push_name(out: &mut Vec<OsString>, name: OsString) -> io::Result<()> {
-    if out.len() >= MAX_NAMES {
-        return Err(io::Error::other(format!("more than {MAX_NAMES} names in one folder")));
+/// Every name of a folder ([`some_names`]), refused past [`MAX_NAMES`].
+pub(super) fn every_name(listed: (Vec<OsString>, bool)) -> io::Result<Vec<OsString>> {
+    match listed {
+        (names, false) => Ok(names),
+        (_, true) => Err(io::Error::other(format!("more than {MAX_NAMES} names in one folder"))),
     }
-    out.push(name);
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -394,8 +474,46 @@ mod unix {
         done(unsafe { libc::renameat(from_dir.as_raw_fd(), from.as_ptr(), to_dir.as_raw_fd(), to.as_ptr()) })
     }
 
+    /// The folder at `path`, opened only to take away what is in it: search
+    /// permission on it is enough, as it is for a path.
+    pub(in crate::sealed_root) fn open_parent(path: &Path) -> io::Result<OwnedFd> {
+        let path = c(path.as_os_str())?;
+        // SAFETY: a NUL-terminated path; the flags open nothing to read or write.
+        fd(unsafe { libc::open(path.as_ptr(), SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC) })
+    }
+
+    /// The folder `name` in `dir` to be emptied, its owner let into it whatever
+    /// its permissions say; `None` for anything else, a link among them.
+    pub(in crate::sealed_root) fn open_to_empty(dir: &OwnedFd, name: &OsStr) -> io::Result<Option<OwnedFd>> {
+        let now = stat(dir, name)?;
+        if now.kind != Kind::Dir {
+            return Ok(None);
+        }
+        if now.mode & 0o700 != 0o700 {
+            let name = one(name)?;
+            // Its owner alone, whatever it let in: it is about to go. Where it
+            // cannot be, opening it says why.
+            // SAFETY: a NUL-terminated name relative to a descriptor held open.
+            let _ = unsafe { libc::fchmodat(dir.as_raw_fd(), name.as_ptr(), 0o700, libc::AT_SYMLINK_NOFOLLOW) };
+        }
+        match open_dir(dir, name) {
+            // Another took its place since.
+            Err(err) if crate::sealed_root::is_link_or_not_dir(&err) => Ok(None),
+            opened => opened.map(Some),
+        }
+    }
+
+    pub(in crate::sealed_root) use self::remove_dir as remove_emptied;
+    pub(in crate::sealed_root) use self::remove_file as remove_any_file;
+    pub(in crate::sealed_root) use self::rename_between as move_dir;
+
     /// The names in `dir`, `.` and `..` aside: at most [`super::MAX_NAMES`].
     pub fn names(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
+        super::every_name(some_names(dir, super::MAX_NAMES)?)
+    }
+
+    /// The first `most` names in `dir`, and whether it has more.
+    pub(in crate::sealed_root) fn some_names(dir: &OwnedFd, most: usize) -> io::Result<(Vec<OsString>, bool)> {
         let own = dir.try_clone()?;
         // SAFETY: a descriptor of a folder; on success the stream owns it.
         let stream = unsafe { libc::fdopendir(own.as_raw_fd()) };
@@ -412,13 +530,13 @@ mod unix {
                 // SAFETY: as above; the entry is read before the next call.
                 let entry = unsafe { libc::readdir(stream) };
                 if entry.is_null() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 // SAFETY: an entry's name is NUL-terminated.
                 let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
                 if name != b"." && name != b".." {
-                    if out.len() >= super::MAX_NAMES {
-                        return Err(io::Error::other(format!("more than {} names in one folder", super::MAX_NAMES)));
+                    if out.len() >= most {
+                        return Ok(true);
                     }
                     out.push(OsStr::from_bytes(name).to_owned());
                 }
@@ -426,7 +544,7 @@ mod unix {
         })();
         // SAFETY: the stream opened above, closed once.
         unsafe { libc::closedir(stream) };
-        listed.map(|()| out)
+        listed.map(|more| (out, more))
     }
 
     /// The file `source` cloned as `name` in `dir` (made new): a copy on
@@ -457,5 +575,204 @@ mod unix {
             let _ = (source, dir, name);
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// A folder with one beside the tree to be removed (`tree`), which is to stay
+    /// as it is (`outside`, a file `kept` in it).
+    struct World(PathBuf);
+
+    impl World {
+        fn new(name: &str) -> World {
+            let at = std::env::temp_dir().join(format!("pill-tree-{name}-{}-{:x}", std::process::id(), std::hash::RandomState::new().hash_one(name)));
+            std::fs::create_dir_all(at.join("tree")).unwrap();
+            std::fs::create_dir(at.join("outside")).unwrap();
+            std::fs::write(at.join("outside").join("kept"), "the machine's own").unwrap();
+            World(at)
+        }
+
+        fn tree(&self) -> PathBuf {
+            self.0.join("tree")
+        }
+
+        fn outside(&self) -> PathBuf {
+            self.0.join("outside")
+        }
+
+        /// The tree is gone, and nothing beside it was touched.
+        fn only_the_tree_went(&self) {
+            assert!(std::fs::symlink_metadata(self.tree()).is_err(), "the tree is still there");
+            assert_eq!(std::fs::read_dir(&self.0).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(self.outside()).unwrap().count(), 1);
+            assert_eq!(std::fs::read_to_string(self.outside().join("kept")).unwrap(), "the machine's own");
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = remove_tree(&self.0);
+        }
+    }
+
+    fn file(dir: &Dir, name: &str) {
+        drop(open_file(dir, name.as_ref(), OpenFile::create_new(0o600)).unwrap());
+    }
+
+    /// `depth` folders in one another under `top`, a file at the bottom, and here
+    /// and there a folder with a file beside the next. The one at the bottom.
+    fn nested(top: &Path, depth: usize) -> Dir {
+        let mut here = open_path(top).unwrap();
+        for level in 0..depth {
+            if level % 100 == 0 {
+                make_dir(&here, "b".as_ref(), 0o755).unwrap();
+                file(&open_dir(&here, "b".as_ref()).unwrap(), "f");
+            }
+            make_dir(&here, "d".as_ref(), 0o755).unwrap();
+            here = open_dir(&here, "d".as_ref()).unwrap();
+        }
+        file(&here, "leaf");
+        here
+    }
+
+    /// As deep as a guest may well make one: on a stack no larger than a worker
+    /// thread's, where a call for each folder ended the process.
+    #[test]
+    fn a_tree_of_thousands_of_folders_in_one_another_goes_on_a_small_stack() {
+        let w = World::new("deep");
+        let bottom = nested(&w.tree(), 12_500);
+        #[cfg(unix)]
+        symlink(&w.outside(), &bottom, "out".as_ref()).unwrap();
+        drop(bottom);
+        let tree = w.tree();
+        std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || remove_tree(&tree)).unwrap().join().unwrap().unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// Just as deep as folders are held open, and one or two either side of it.
+    #[test]
+    fn a_tree_about_as_deep_as_folders_are_held_open_goes() {
+        for depth in HELD - 2..=HELD + 2 {
+            let w = World::new("held");
+            drop(nested(&w.tree(), depth));
+            remove_tree(&w.tree()).unwrap();
+            w.only_the_tree_went();
+        }
+    }
+
+    /// More in one folder than is listed at once, folders and files.
+    #[test]
+    fn a_folder_of_more_names_than_are_listed_at_once_goes() {
+        let w = World::new("wide");
+        for n in 0..LISTED * 2 + 7 {
+            let at = w.tree().join(n.to_string());
+            if n % 5 == 0 { std::fs::create_dir(at).unwrap() } else { std::fs::write(at, "").unwrap() }
+        }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    #[test]
+    fn what_is_not_there_is_no_error_and_a_file_goes_as_one() {
+        let w = World::new("none");
+        remove_tree(&w.tree().join("none")).unwrap();
+        remove_tree(&w.tree().join("none").join("nor this")).unwrap();
+        let one = w.tree().join("one");
+        std::fs::write(&one, "").unwrap();
+        remove_tree(&one).unwrap();
+        assert!(!one.exists());
+        // Nothing but what has a name in a folder.
+        for none in [Path::new(""), Path::new("/"), &w.tree().join("..")] {
+            assert_eq!(remove_tree(none).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{}", none.display());
+        }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// A link goes itself, wherever it is: what it leads to stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_goes_itself_and_what_it_leads_to_stays() {
+        use std::os::unix::fs::symlink;
+        let w = World::new("links");
+        std::fs::create_dir(w.tree().join("in")).unwrap();
+        for dir in [w.tree(), w.tree().join("in")] {
+            symlink(w.outside(), dir.join("folder")).unwrap();
+            symlink(w.outside().join("kept"), dir.join("file")).unwrap();
+            symlink("nowhere", dir.join("nothing")).unwrap();
+            symlink("..", dir.join("up")).unwrap();
+        }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+        // In the tree's own place too.
+        symlink(w.outside(), w.tree()).unwrap();
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+        // But the way there may lead through one.
+        symlink(&w.0, w.outside().join("way")).unwrap();
+        std::fs::create_dir(w.tree()).unwrap();
+        remove_tree(&w.outside().join("way").join("tree")).unwrap();
+        std::fs::remove_file(w.outside().join("way")).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// Folders a guest let nobody into, or nothing be taken from; and what is
+    /// neither a file nor a folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_its_owner_may_not_enter_or_change_goes() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = World::new("shut");
+        drop(nested(&w.tree(), HELD + 3));
+        let _socket = std::os::unix::net::UnixListener::bind(w.tree().join("s")).unwrap();
+        let mut at = w.tree();
+        let mut all = vec![at.clone()];
+        for _ in 0..HELD + 3 {
+            at.push("d");
+            all.push(at.clone());
+        }
+        for (n, at) in all.iter().enumerate().rev() {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode([0o000, 0o500, 0o300][n % 3])).unwrap();
+        }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+    }
+
+    /// A junction, which anyone may make, goes itself; so does what is read-only,
+    /// and what has a name Windows would take for another.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_goes_itself_and_what_it_leads_to_stays() {
+        let w = World::new("junction");
+        std::fs::create_dir(w.tree().join("in")).unwrap();
+        let junction = |at: PathBuf| {
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&at).arg(w.outside()).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        junction(w.tree().join("one"));
+        junction(w.tree().join("in").join("two"));
+        for at in [w.tree().join("in").join("read-only"), w.tree().join("in")] {
+            if !at.exists() {
+                std::fs::write(&at, "").unwrap();
+            }
+            let set = std::process::Command::new("attrib").arg("+R").arg(&at).output().unwrap();
+            assert!(set.status.success(), "{set:?}");
+        }
+        for odd in ["aux", "dot.", "space "] {
+            let at = format!(r"\\?\{}\{odd}", w.tree().display());
+            std::fs::create_dir(&at).unwrap();
+            std::fs::write(format!(r"{at}\{odd}"), "").unwrap();
+        }
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
+        // In the tree's own place too.
+        junction(w.tree());
+        remove_tree(&w.tree()).unwrap();
+        w.only_the_tree_went();
     }
 }

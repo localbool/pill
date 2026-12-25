@@ -13,6 +13,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use pill_platform::sealed_root::at;
 use pill_release::version::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -358,7 +359,7 @@ fn put_in_use(data: &Path, from: &Path, consume: bool, needs_bzimage: bool, pin:
     let root = images_dir(data);
     let dir = root.join(&manifest.version);
     let part = root.join(format!(".{}.part", manifest.version));
-    let _ = std::fs::remove_dir_all(&part);
+    let _ = at::remove_tree(&part);
     std::fs::create_dir_all(&part).map_err(|err| err.to_string())?;
     let take = |name: &str| -> Result<(), String> {
         if consume && std::fs::rename(from.join(name), part.join(name)).is_ok() {
@@ -381,7 +382,7 @@ fn put_in_use(data: &Path, from: &Path, consume: bool, needs_bzimage: bool, pin:
     std::fs::write(part.join("manifest.json"), serde_json::to_vec_pretty(&written).map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
     if dir.exists() {
         make_writable(&dir);
-        std::fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
+        at::remove_tree(&dir).map_err(|err| err.to_string())?;
     }
     std::fs::rename(&part, &dir).map_err(|err| err.to_string())?;
     let name_in = |file: &str, part: &str| {
@@ -434,13 +435,13 @@ fn prune_at(data: &Path, keep: &[String], now: std::time::SystemTime) -> Vec<Str
         // more, and goes with what an interrupted install left
         // (`fetch::sweep_staging`).
         let gone = root.join(format!(".old-{version}.part"));
-        let _ = std::fs::remove_dir_all(&gone);
+        let _ = at::remove_tree(&gone);
         if let Err(err) = std::fs::rename(&dir, &gone) {
             tracing::debug!(version, error = %err, "an older guest image could not be removed yet");
             continue;
         }
         make_writable(&gone);
-        if let Err(err) = std::fs::remove_dir_all(&gone) {
+        if let Err(err) = at::remove_tree(&gone) {
             tracing::debug!(version, error = %err, "an older guest image is not all gone yet");
         }
         removed.push(version);
@@ -515,10 +516,7 @@ pub(super) fn new_sparse_file(path: &Path) -> std::io::Result<std::fs::File> {
 pub fn remove_instance(data: &Path, id: &str) -> std::io::Result<()> {
     let dir = instances_dir(data).join(id);
     let _ = std::fs::remove_file(dir.join("vm.json"));
-    match std::fs::remove_dir_all(&dir) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
-    }
+    at::remove_tree(&dir)
 }
 
 #[cfg(test)]
