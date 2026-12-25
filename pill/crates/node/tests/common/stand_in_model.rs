@@ -48,6 +48,12 @@ impl Model {
         self.noted.lock().unwrap().len()
     }
 
+    /// Whether an agent, asking for the first time since the first `from` with
+    /// anything said before, went on with a conversation it had.
+    pub fn went_on(&self, from: usize) -> bool {
+        self.since(from).iter().any(|line| line.rsplit_once(" | answered before: ").is_some_and(|(_, n)| n != "0"))
+    }
+
     /// Each time since the first `from`: what for, with which key, and what the
     /// command before it came to.
     pub fn since(&self, from: usize) -> Vec<String> {
@@ -88,7 +94,7 @@ async fn serve(noted: Arc<Mutex<Vec<String>>>, armed: Arc<AtomicUsize>) -> Strin
                 let asked: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let nth = {
                     let mut noted = noted.lock().unwrap();
-                    noted.push(format!("{line} | {key} | {}", came_to(&asked)));
+                    noted.push(format!("{line} | {key} | {} | answered before: {}", came_to(&asked), answered(&asked)));
                     noted.len()
                 };
                 let (kind, body) = answer(&line, &asked, &armed, nth);
@@ -119,6 +125,12 @@ fn came_to(asked: &serde_json::Value) -> String {
     let claude = last(&asked["messages"])["content"].as_array().and_then(|parts| parts.iter().find(|part| part["type"] == "tool_result").cloned());
     let codex = Some(last(&asked["input"])).filter(|item| item["type"] == "function_call_output");
     claude.map(|result| result["content"].to_string()).or(codex.map(|result| result["output"].to_string())).unwrap_or_default()
+}
+
+/// How many answers of a model's are in what an agent sends: none in the first of
+/// a conversation, and some in one it goes on with.
+fn answered(asked: &serde_json::Value) -> usize {
+    [&asked["messages"], &asked["input"]].into_iter().filter_map(|list| list.as_array()).flatten().filter(|item| item["role"] == "assistant").count()
 }
 
 /// `nth`: of all it was asked. No two calls have one name: a result whose

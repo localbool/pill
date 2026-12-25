@@ -34,6 +34,7 @@
 //! - `layer`: the harnesses the guest image does not carry, fetched from
 //!   their makers and shared with every VM, read only.
 //! - `check`: `pill-node vm check`, one real VM booted and checked.
+//! - `sessions`: a thread's harness sessions, which outlive its VM.
 //! - `paths`: the machine's paths as the guest and the helpers take them.
 //! - `af_unix`: the Unix sockets all of them speak over, Windows included.
 //!
@@ -68,6 +69,7 @@ pub mod mock;
 pub mod paths;
 pub mod pool;
 pub mod reaper;
+pub mod sessions;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -367,6 +369,10 @@ pub struct VmManager {
     /// Itself, for background work started where only `&self` is at hand.
     me: Weak<VmManager>,
 }
+
+/// Where in `<data>/vm/` each isolated thread's harness sessions are while it has
+/// no VM ([`sessions`]): a folder of the thread's id.
+pub const SESSIONS_DIR: &str = "sessions";
 
 /// How long a stopped VM's folder is asked to go before it is left for later.
 const REMOVE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
@@ -1361,6 +1367,8 @@ impl VmManager {
             if let Err(err) = self.keep_in(&meta.key).and_then(|_| self.settle_in(&meta.key)).and_then(|()| self.write_shim(&meta.key, &meta.id)) {
                 tracing::warn!(vm = %meta.id, "that a VM's thread is isolated could not be kept: {err}");
             }
+            // A node that ended as it stopped this one had taken them out.
+            self.give_sessions(&meta.key, &dir);
             vms.insert(meta.id.clone(), Arc::new(Self::vm(meta, dir, 0)));
         }
     }
@@ -1789,8 +1797,56 @@ impl VmManager {
         std::fs::write(self.isolated_at(key)?, b"1")
     }
 
+    /// Where the harness sessions of thread `key` are while it has no VM
+    /// ([`sessions`]).
+    fn sessions_at(&self, key: &str) -> std::io::Result<PathBuf> {
+        self.of_thread(SESSIONS_DIR, key)
+    }
+
+    /// Moves the harness sessions kept of thread `key` into `dir`, the folder of
+    /// a VM of its that has not booted. Without them it only starts afresh.
+    fn give_sessions(&self, key: &str, dir: &Path) {
+        match self.sessions_at(key).and_then(|store| sessions::give(&store, &dir.join("tmp"))) {
+            Ok(0) => {}
+            Ok(folders) => tracing::info!(thread = key, folders, "a thread's new VM has the harness sessions of the one before"),
+            Err(err) => tracing::warn!(thread = key, error = %err, "a thread's harness sessions could not be given to its new VM: its harness starts afresh"),
+        }
+    }
+
+    /// Moves the harness sessions out of the folder of `vm`, which has stopped
+    /// and is about to go.
+    async fn take_sessions(&self, vm: &Vm) {
+        let key = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).key.clone();
+        // One the thread was let out of keeps nothing (`let_out`).
+        if !self.is_kept_in(&key) {
+            return;
+        }
+        let Ok(store) = self.sessions_at(&key) else { return };
+        // As with its folder ([`REMOVE_WITHIN`]): Windows moves no folder a
+        // process just killed still has a file of open.
+        let until = tokio::time::Instant::now() + REMOVE_WITHIN;
+        let mut backoff = driver::Backoff::new();
+        loop {
+            match sessions::take(&vm.dir.join("tmp"), &store) {
+                Ok(_) => break,
+                Err(_) if cfg!(windows) && tokio::time::Instant::now() < until => backoff.wait().await,
+                Err(err) => {
+                    tracing::warn!(thread = key, error = %err, "a thread's harness sessions could not be kept as its VM stopped: its harness starts afresh in the next");
+                    break;
+                }
+            }
+        }
+        // Let out meanwhile, after which none is to be there: whichever of the
+        // two is later sees what the other did.
+        if !self.is_kept_in(&key)
+            && let Err(err) = sessions::remove(&store)
+        {
+            tracing::warn!(thread = key, error = %err, "the harness sessions kept of a thread's VM could not be removed: the sweep takes them");
+        }
+    }
+
     /// Thread `key` runs on its machine from now on: nothing it ran in its VM
-    /// is left, and its shell goes too.
+    /// is left, its harness sessions there and its shell go too.
     pub fn let_out(&self, key: &str) -> std::io::Result<()> {
         // Under an id none is kept under, there is nothing to take back.
         let Ok(at) = self.isolated_at(key) else { return Ok(()) };
@@ -1800,6 +1856,9 @@ impl VmManager {
         }
         if let Some(dir) = self.shim_at(key)?.parent() {
             let _ = std::fs::remove_dir_all(dir);
+        }
+        if let Err(err) = sessions::remove(&self.sessions_at(key)?) {
+            tracing::warn!(thread = key, error = %err, "the harness sessions kept of a thread's VM could not be removed: the sweep takes them");
         }
         Ok(())
     }
@@ -1884,6 +1943,7 @@ impl VmManager {
         let meta = Meta { id: id.clone(), key: isolation.key.clone(), compartment: isolation.compartment.clone(), label: isolation.label.clone(), folder: folder.to_owned(), resolved, started_at: self.clock.now(), driver: None, network: isolation.network, booted_network: None, booted_harnesses: false, booted_image: None };
         std::fs::write(dir.join("vm.json"), serde_json::to_vec(&meta).map_err(|e| e.to_string())?).map_err(|err| format!("the VM's folder: {err}"))?;
         self.write_shim(&isolation.key, &id).map_err(|err| format!("the thread's shell in its VM: {err}"))?;
+        self.give_sessions(&isolation.key, &dir);
         self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.clone(), Arc::new(Self::vm(meta, dir, self.clock.now())));
         self.told();
         self.prewarm_if_auto(&id);
@@ -1971,6 +2031,9 @@ impl VmManager {
         if let Some(skills) = skills_share_path(&meta.folder, &self.data, &meta.key) {
             env.insert(exec::SKILLS_VAR.to_owned(), skills.to_string_lossy().into_owned());
         }
+        // Where this VM has Pi's sessions: its driver knows each by the path it
+        // had in the VM it was made in.
+        env.insert(zeron_harness::pi::SESSIONS_AT_ENV.to_owned(), vm.dir.join("tmp").join(sessions::PI).to_string_lossy().into_owned());
         // Where the guest finds the harnesses fetched beside its image.
         if let Some(path) = self.layers_beside().and_then(|pins| self.layers.guest_path(&pins)) {
             env.insert(exec::GUEST_HARNESS_PATH_VAR.to_owned(), path);
@@ -2277,18 +2340,27 @@ impl VmManager {
     /// one left half stopped would be looked after by nobody.
     pub async fn stop(&self, id: &str) -> anyhow::Result<bool> {
         let id = id.to_owned();
-        self.to_its_end(move |me| async move { me.stop_and_remove(&id).await }).await
+        self.to_its_end(move |me| async move { me.stop_and_remove(&id, true).await }).await
     }
 
-    async fn stop_and_remove(&self, id: &str) -> anyhow::Result<bool> {
+    /// `keep`: its thread's harness sessions, for its next VM.
+    async fn stop_and_remove(&self, id: &str, keep: bool) -> anyhow::Result<bool> {
         let Some(vm) = self.by_id(id) else { return Ok(false) };
         vm.set(VmState::Stopping);
         self.told();
         let mut slot = vm.slot.lock().await;
-        if let Some(running) = slot.take()
-            && let Err(err) = running.stop().await
-        {
-            tracing::warn!(vm = id, error = %err, "a VM did not stop cleanly");
+        if let Some(running) = slot.take() {
+            // What the guest has yet to write of its harness's sessions.
+            if keep && running.gone().is_none() {
+                running.sync().await;
+            }
+            if let Err(err) = running.stop().await {
+                tracing::warn!(vm = id, error = %err, "a VM did not stop cleanly");
+            }
+        }
+        // While it is still the thread's VM: the next one is given them.
+        if keep {
+            self.take_sessions(&vm).await;
         }
         self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
         drop(slot);
@@ -2322,14 +2394,33 @@ impl VmManager {
         }
     }
 
+    /// As [`VmManager::stop_for`], for a thread that has no VM after this one:
+    /// nothing of it is kept, nor waited for.
+    pub async fn stop_for_good(&self, key: &str) -> anyhow::Result<bool> {
+        let Some(id) = self.id_for(key) else { return Ok(false) };
+        self.to_its_end(move |me| async move { me.stop_and_remove(&id, false).await }).await
+    }
+
+    /// Waits out a VM of thread `key` that is being stopped: a turn that comes
+    /// meanwhile is not given that one, but the next, with its sessions.
+    pub async fn stopped_for(&self, key: &str) {
+        while let Some(vm) = self.by_key(key).filter(|vm| vm.state() == VmState::Stopping) {
+            // Held by who stops it, until it is no VM's any more.
+            drop(vm.slot.lock().await);
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// Stops every VM and removes its folder, and empties the overlay pool.
     pub async fn stop_all(&self) {
         let ids: Vec<String> = self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect();
-        for id in ids {
-            if let Err(err) = self.stop(&id).await {
+        // All at once: each may wait for its guest to write its disks out.
+        futures::future::join_all(ids.iter().map(|id| async move {
+            if let Err(err) = self.stop(id).await {
                 tracing::warn!(vm = id, error = %err, "a VM's folder could not be removed");
             }
-        }
+        }))
+        .await;
         self.pool.drain();
     }
 

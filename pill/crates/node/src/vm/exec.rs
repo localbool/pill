@@ -690,14 +690,6 @@ pub fn hold_claude_to_its_own(argv: &mut Vec<String>, env: &std::collections::BT
 #[cfg(unix)]
 pub const CLAUDE_GUEST_HOME: &str = "pill-claude-home";
 
-/// The sessions of a harness whose home in the guest is each run's own: a
-/// folder of the VM's scratch folder, there as long as the VM is, so a thread's
-/// session goes on in its next process.
-#[cfg(unix)]
-const CLAUDE_GUEST_SESSIONS: &str = "pill-claude-projects";
-#[cfg(unix)]
-const CODEX_GUEST_SESSIONS: &str = "pill-codex-sessions";
-
 /// The settings of Claude Code's home on the machine that the guest's is given
 /// too: what turns something off or on. Never a program, a variable or a key
 /// (`hooks`, `env`, `apiKeyHelper`).
@@ -713,7 +705,8 @@ struct GuestHome {
     dir: String,
     /// The name in it the harness keeps its sessions by, which leads to:
     link: &'static str,
-    /// the folder of the scratch folder they are in.
+    /// the folder of the scratch folder they are in, so that a thread's session
+    /// goes on in its next process, and in its next VM (`super::sessions`).
     sessions: &'static str,
 }
 
@@ -733,11 +726,11 @@ fn guest_home(harness: &str, vars: &std::collections::BTreeMap<String, String>, 
             let dir = format!("{CLAUDE_GUEST_HOME}-{}", uuid::Uuid::new_v4().simple());
             plan.files.push(super::egress::GuestFile { root: tmp.into(), dir: dir.clone(), name: "settings.json".into(), body: serde_json::Value::Object(settings).to_string() });
             plan.guest_env.insert("CLAUDE_CONFIG_DIR".to_owned(), super::paths::below_in_guest(Path::new(tmp), &[&dir]));
-            Some(GuestHome { dir, link: "projects", sessions: CLAUDE_GUEST_SESSIONS })
+            Some(GuestHome { dir, link: "projects", sessions: super::sessions::CLAUDE })
         }
         "codex" | super::egress::CODEX_SECURITY => {
             let dir = plan.files.iter().find(|file| file.name == "config.toml")?.dir.clone();
-            Some(GuestHome { dir, link: "sessions", sessions: CODEX_GUEST_SESSIONS })
+            Some(GuestHome { dir, link: "sessions", sessions: super::sessions::CODEX })
         }
         _ => None,
     }
@@ -759,6 +752,57 @@ impl GuestHome {
         let home = at::open_dir(&root, self.dir.as_ref())?;
         at::symlink(&Path::new("..").join(self.sessions), &home, self.link.as_ref())
     }
+}
+
+/// How the guest of a Windows machine starts `argv`, the harness `name`, with its
+/// sessions in the scratch folder (`tmp`, as the guest sees it), as [`guest_home`]
+/// has them on Unix. No link is made on the machine, nor by the guest in a folder
+/// it shares (both take a right a person need not have there): the link is on the
+/// VM's own disk, made in the guest as the harness starts. `None`: it keeps none
+/// there. One whose link cannot be made runs all the same, and says so.
+#[cfg(any(windows, test))]
+fn with_kept_sessions(name: &str, tmp: &str, argv: &[String]) -> Option<Vec<String>> {
+    let (sessions, link) = match super::egress::program_of(name) {
+        // Its home is the VM's own. What it kept there before they were kept
+        // here is taken along.
+        "claude" => (
+            super::sessions::CLAUDE,
+            "home=\"${HOME:-/home/pill}/.claude\"\n\
+             link() {\n\
+             \x20 [ -L \"$home/projects\" ] && return\n\
+             \x20 mkdir -p \"$home\" || return\n\
+             \x20 if [ -d \"$home/projects\" ]; then cp -R \"$home/projects/.\" \"$kept/\" && rm -rf \"$home/projects\" || return; fi\n\
+             \x20 ln -s \"$kept\" \"$home/projects\"\n\
+             }\n",
+        ),
+        // Its home is the run's, in the scratch folder: the same on the VM's own
+        // disk, by the name that one has, which no other run is given. Those of
+        // runs before go: held by the VM's proxy lock, one runs at a time.
+        "codex" | super::egress::CODEX_SECURITY => (
+            super::sessions::CODEX,
+            "homes=\"${HOME:-/home/pill}/.codex-homes\"\n\
+             home=\"$homes/${CODEX_HOME##*/}\"\n\
+             link() {\n\
+             \x20 [ -n \"${CODEX_HOME##*/}\" ] && [ -d \"$CODEX_HOME\" ] || return\n\
+             \x20 rm -rf \"$homes\" && mkdir -p \"$home\" && cp -R \"$CODEX_HOME/.\" \"$home/\" && ln -s \"$kept\" \"$home/sessions\" || return\n\
+             \x20 export CODEX_HOME=\"$home\"\n\
+             }\n",
+        ),
+        _ => return None,
+    };
+    if tmp.is_empty() {
+        return None;
+    }
+    let script = format!(
+        "kept=\"$1\"\n\
+         shift\n\
+         command -v \"$1\" >/dev/null 2>&1 || {{ echo \"pill: $1 is not installed in the thread's Isolated VM\" >&2; exit 127; }}\n\
+         {link}\
+         mkdir -p \"$kept\" && link || echo \"pill: the sessions of $1 end with this Isolated VM: they could not be kept outside it\" >&2\n\
+         exec \"$@\"\n"
+    );
+    let kept = super::paths::below_in_guest(Path::new(tmp), &[sessions]);
+    Some(["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned(), kept].into_iter().chain(argv.iter().cloned()).collect())
 }
 
 /// How deep what a guest left in a run's home is followed to be removed.
@@ -1227,6 +1271,10 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         if plan.intercepts {
             through_the_proxy(&mut env, &super::paths::below_in_guest(Path::new(&guest_tmp), &[&special.dir, AUTHORITY]));
         }
+    }
+    #[cfg(windows)]
+    if let Some(with) = with_kept_sessions(&name, &guest_tmp, &guest) {
+        guest = with;
     }
     let loopback_egress = special.as_ref().filter(|special| special.loopback).map(|_| wire::LoopbackEgress::default());
     // Bound before it starts: its driver may ask at once. Nothing is taken
@@ -2948,6 +2996,67 @@ mod tests {
         assert!(write_guest_file_no_follow(&shared, "a/b", "config.toml", b"x").is_err());
         remove_guest_file_no_follow(&shared, "home-1", "config.toml");
         assert!(!shared.join("home-1").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// As the guest of a Windows machine runs it: Claude Code and Codex find their
+    /// sessions of the VM before, in a home on the VM's own disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_windows_guest_links_a_harnesss_sessions_to_the_scratch_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("pill-kept-{}", uuid::Uuid::new_v4().simple()));
+        let (tmp, bin, given) = (base.join("t m'p"), base.join("bin"), base.join("t m'p/pill-codex-home-1"));
+        for dir in [&tmp, &bin, &given] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(given.join("config.toml"), "model = \"m\"\n").unwrap();
+        for (name, says) in [("claude", "ls \"$HOME/.claude/projects/\"; echo x > \"$HOME/.claude/projects/$1.jsonl\""), ("codex", "cat \"$CODEX_HOME/config.toml\"; ls \"$CODEX_HOME/sessions/\"; echo x > \"$CODEX_HOME/sessions/$1.jsonl\"; touch \"$CODEX_HOME/its-own\"")] {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\n{says}\n")).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let run = |vm: &str, argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+            let with = with_kept_sessions(&argv[0], tmp.to_str().unwrap(), &argv).unwrap();
+            let ran = std::process::Command::new(&with[0]).args(&with[1..]).env_clear().env("PATH", &path).env("HOME", base.join(vm)).env("CODEX_HOME", &given).output().unwrap();
+            (ran.status.code(), String::from_utf8(ran.stdout).unwrap(), String::from_utf8(ran.stderr).unwrap())
+        };
+        let ok = |said: &str| (Some(0), said.to_owned(), String::new());
+        // What it kept on the VM's own disk before is taken along.
+        std::fs::create_dir_all(base.join("vm-1/.claude/projects")).unwrap();
+        std::fs::write(base.join("vm-1/.claude/projects/old.jsonl"), "x").unwrap();
+        assert_eq!(run("vm-1", &["claude", "one"]), ok("old.jsonl\n"));
+        assert_eq!(run("vm-1", &["claude", "two"]), ok("old.jsonl\none.jsonl\n"));
+        assert_eq!(run("vm-2", &["claude", "it's three"]), ok("old.jsonl\none.jsonl\ntwo.jsonl\n"));
+        assert_eq!(run("vm-1", &["codex", "one"]), ok("model = \"m\"\n"));
+        assert_eq!(run("vm-1", &["codex", "two"]), ok("model = \"m\"\none.jsonl\n"), "nor does taking its last home away take them");
+        assert_eq!(run("vm-2", &["codex", "three"]), ok("model = \"m\"\none.jsonl\ntwo.jsonl\n"));
+        assert_eq!(std::fs::read_dir(&given).unwrap().count(), 1, "its home is not on the share");
+        // Each run's home is its own, and the last one's goes.
+        let homes = |vm: &str| std::fs::read_dir(base.join(vm).join(".codex-homes")).unwrap().map(|dir| dir.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+        std::fs::create_dir_all(base.join("vm-2/.codex-homes/pill-codex-home-0")).unwrap();
+        assert_eq!(run("vm-2", &["codex", "four"]).0, Some(0));
+        assert_eq!(homes("vm-2"), ["pill-codex-home-1"]);
+        // With no home named, or one that is not there, nothing is copied.
+        for none in ["", "/", "/nowhere/pill-codex-home-2"] {
+            let argv = ["codex".to_owned(), "five".to_owned()];
+            let with = with_kept_sessions("codex", tmp.to_str().unwrap(), &argv).unwrap();
+            let ran = std::process::Command::new(&with[0]).args(&with[1..]).env_clear().env("PATH", &path).env("HOME", base.join("vm-4")).env("CODEX_HOME", none).output().unwrap();
+            assert!(String::from_utf8_lossy(&ran.stderr).contains("could not be kept outside it"), "{none:?}: {ran:?}");
+            assert!(!base.join("vm-4/.codex-homes").exists(), "{none:?}");
+        }
+        // One that cannot be linked runs all the same.
+        std::fs::remove_dir_all(tmp.join(super::super::sessions::CLAUDE)).unwrap();
+        std::fs::write(tmp.join(super::super::sessions::CLAUDE), "the guest's").unwrap();
+        std::fs::create_dir_all(base.join("vm-3/.claude/projects")).unwrap();
+        let (code, _, why) = run("vm-3", &["claude", "one"]);
+        assert!(code == Some(0) && why.contains("could not be kept outside it"), "{why}");
+        assert!(base.join("vm-3/.claude/projects/one.jsonl").exists());
+        std::fs::remove_file(bin.join("codex")).unwrap();
+        let (code, _, why) = run("vm-1", &["codex", "one"]);
+        assert!(code == Some(127) && why.contains("not installed"), "{why}");
+        assert!(with_kept_sessions("pi", "/t", &["pi".into()]).is_none() && with_kept_sessions("claude", "", &["claude".into()]).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 

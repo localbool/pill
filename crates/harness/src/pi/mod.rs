@@ -786,6 +786,13 @@ impl Harness for PiHarness {
     }
 }
 
+/// The host's mark (in [`RunRequest::env`]) naming the folder this run's Pi
+/// keeps its sessions in, where that is not one of its home's: a thread's VM is
+/// replaced and its sessions move to the next one's folder, so the path one was
+/// remembered by leads nowhere. Read by this driver alone
+/// ([`crate::DRIVER_MARKS`]).
+pub const SESSIONS_AT_ENV: &str = "ZERON_PI_SESSIONS_AT";
+
 impl PiHarness {
     /// The session store for a run: in the agent folder its Pi is started
     /// with ([`Self::run_agent_dir`]), so the pointers it writes, and the
@@ -793,6 +800,7 @@ impl PiHarness {
     /// person's `~/.pi/agent` when the run's home is an isolated one.
     fn store_for(&self, env: &std::collections::BTreeMap<String, String>) -> sessions::Store {
         sessions::Store::new(self.session_store.clone(), self.run_agent_dir(env))
+            .with_sessions_at(env.get(SESSIONS_AT_ENV).filter(|at| !at.trim().is_empty()).map(PathBuf::from))
     }
     /// The `PI_CODING_AGENT_DIR` a run's Pi sees: the run's own (the node's
     /// isolated `<home>/agent`, applied over [`Self::with_agent_dir`] by

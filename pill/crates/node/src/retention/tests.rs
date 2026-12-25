@@ -3869,3 +3869,52 @@ fn a_set_aside_overlay_session_left_by_an_earlier_sweep_goes_with_the_next() {
     assert!(!left.exists(), "what was set aside goes");
     assert!(current.exists(), "a session in the keep stays");
 }
+
+// --- isolated threads' sessions ----------------------------------------------
+
+/// The sessions kept of a thread whose VM was stopped stay as long as it may go
+/// on with them, and go by age once it may not; a dry run takes none; and what a
+/// guest linked to is neither followed nor taken.
+#[test]
+fn sessions_kept_of_an_isolated_thread_go_once_it_would_not_resume_them() {
+    let mut fake = Fake::new("vm-sessions");
+    let mut ids = IdGen::new();
+    let kept = fake.data.join("vm").join("sessions");
+    let at = |days: u64| now_ms() - (days * 24 * 3600 * 1000) as i64;
+    let outside = fake.data.join("outside.txt");
+    write(&outside, 10);
+    let keep = |thread: &ThreadId| {
+        let dir = kept.join(thread.as_str());
+        write(&dir.join("pill-claude-projects/-w/s.jsonl"), 100);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, dir.join("pill-claude-projects/out")).unwrap();
+        dir
+    };
+    let mut thread = |archived: Option<u64>| {
+        let row = fake.thread(&mut ids, "claude-code");
+        if let Some(days) = archived {
+            fake.store.mark_archived(&row.thread, at(days)).unwrap();
+        }
+        row.thread
+    };
+    let (open, lately, long, followed) = (thread(None), thread(Some(3)), thread(Some(20)), thread(Some(20)));
+    let gone: ThreadId = IdGen::new().id(7);
+    fake.followed.insert(followed.clone());
+    let dirs: Vec<PathBuf> = [&open, &lately, &long, &followed, &gone].into_iter().map(keep).collect();
+    let there = || dirs.iter().map(|dir| dir.exists()).collect::<Vec<_>>();
+    // (An open thread's are kept for ever here: its own keep is off.)
+    let config = Config { open_session_keep: Duration::ZERO, ..config() };
+    sweep(&fake, &config, SystemTime::now());
+    assert_eq!(there(), [true; 5], "written lately");
+    // What a guest says of a file's time keeps none.
+    crate::test_files::set_file_modified(&kept.join(gone.as_str()).join("pill-claude-projects/-w/s.jsonl"), later(400 * DAY));
+    let now = later(4 * DAY);
+    let mut dry = Swept::default();
+    sweep_vm_sessions(&fake, &config, now, SweepMode::DryRun, &mut dry);
+    assert_eq!((dry.sessions, there()), (2, vec![true; 5]));
+    let mut swept = Swept::default();
+    sweep_vm_sessions(&fake, &config, now, SweepMode::Apply, &mut swept);
+    assert_eq!(there(), [true, true, false, true, false]);
+    assert_eq!((swept.sessions, swept.errors), (2, 0), "{swept:?}");
+    assert!(outside.exists(), "never followed");
+}

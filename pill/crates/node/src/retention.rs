@@ -26,7 +26,9 @@
 //!   when nothing in them is lost ([`crate::git::reap_managed_worktree`]);
 //!   the own folders of threads archived for [`Config::thread_dir_keep`],
 //!   or of no thread here; archives packed for threads' sandboxes left
-//!   behind for an hour ([`sweep_packs`]); and the harnesses' own logs
+//!   behind for an hour ([`sweep_packs`]); the harness sessions kept of an
+//!   isolated thread whose VM was stopped, once no thread here would resume
+//!   them ([`sweep_vm_sessions`]); and the harnesses' own logs
 //!   untouched for [`Config::harness_log_keep`], then the oldest while past
 //!   [`Config::harness_log_max_bytes`] ([`sweep_harness_logs`]).
 //!
@@ -1233,6 +1235,7 @@ pub fn sweep_with_mode(host: &impl Host, config: &Config, now: SystemTime, mode:
                     sweep_store(host, config, now, mode, store, &resumable, &released, &mut swept);
                 }
                 sweep_overlay_brains(host, config, now, mode, &resumable, &released, &mut swept);
+                sweep_vm_sessions(host, config, now, mode, &mut swept);
                 Some(resumable)
             }
             Err(err) => {
@@ -3396,6 +3399,70 @@ fn sweep_pack_files(dir: &Path, keep: Duration, now: SystemTime, mode: SweepMode
             }
             Err(err) => {
                 tracing::warn!(file = %path.display(), error = %err, "an archive left behind could not be removed");
+                swept.errors += 1;
+            }
+        }
+    }
+}
+
+// --- isolated threads' sessions ----------------------------------------------
+
+/// The harness sessions kept of an isolated thread while it has no VM
+/// (`crate::vm::sessions`), a folder for each: gone once kept for
+/// [`Config::harness_keep`], as a session untouched is, where the thread is not here any
+/// more, or keeps no session to resume: archived for
+/// [`Config::archived_session_keep`], or open and idle for
+/// [`Config::open_session_keep`]. Looked at again under the [`gate`], and set
+/// aside there: a turn that gives them to a new VM comes before or finds none.
+/// What is in them is the guest's: measured and removed, never followed or read.
+fn sweep_vm_sessions(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, swept: &mut Swept) {
+    let Some(kept) = real_dir(host.data(), &format!("vm/{}", crate::vm::SESSIONS_DIR)) else { return };
+    let Ok(entries) = std::fs::read_dir(&kept) else { return };
+    let store = host.store();
+    let let_go = |thread: &ThreadId| match store.thread(thread) {
+        Ok(None) => true,
+        Ok(Some(row)) => match store.archived_at(thread) {
+            Ok(Some(at)) => millis_age(now, at) >= config.archived_session_keep && !host.followed(thread) && settled(host, &row),
+            Ok(None) => !config.open_session_keep.is_zero() && open_still_idle(host, thread, config.open_session_keep, now),
+            Err(_) => false,
+        },
+        Err(_) => false,
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(thread) = ThreadId::parse(&entry.file_name().to_string_lossy()) else { continue };
+        if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) || !let_go(&thread) {
+            continue;
+        }
+        let measured = measure(&dir);
+        // By when they were put there, the folder's own time: those in it are the
+        // guest's to set.
+        let kept_at = dir.symlink_metadata().and_then(|meta| meta.modified()).unwrap_or(now);
+        if age(now, kept_at) < config.harness_keep.max(config.active_grace) {
+            continue;
+        }
+        let aside = {
+            let _gate = gate();
+            if !let_go(&thread) {
+                continue;
+            }
+            if !mode.apply() {
+                swept.sessions += 1;
+                swept.bytes += measured.bytes;
+                continue;
+            }
+            session_trash(host.data()).and_then(|trash| {
+                let aside = trash.join(trash_name(&entry.file_name()));
+                rename_path(&dir, &aside).map(|()| aside)
+            })
+        };
+        match aside.and_then(|aside| remove_path(&aside)) {
+            Ok(()) => {
+                swept.sessions += 1;
+                swept.bytes += measured.bytes;
+            }
+            Err(err) => {
+                tracing::warn!(%thread, error = %err, "the harness sessions kept of an isolated thread could not be removed: the next sweep tries again");
                 swept.errors += 1;
             }
         }

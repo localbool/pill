@@ -8,8 +8,9 @@
 //! models' address the egress proxy's, its credential the run's placeholder, its
 //! tool servers those the turn was given, through the proxy. Nothing else of the
 //! home is copied: what this module does not name does not go in. What the
-//! harness itself keeps (its sessions, its databases) is on the VM's own disk or
-//! in the scratch folder, there as long as the VM is.
+//! harness itself keeps (its sessions, its databases) is on the VM's own disk,
+//! there as long as the VM is; Pi's sessions are in the scratch folder, and outlive
+//! it (`super::sessions`).
 //!
 //! A credential this module knows no way to keep on the machine is refused
 //! (`Plan::refused`, `Plan::without`), and the run with it.
@@ -24,9 +25,6 @@ use pill_vm_wire as wire;
 
 /// Where these harnesses keep what is theirs on the VM's own disk.
 const KEPT: &str = "/home/pill/.pill-harness";
-/// Pi's sessions, in the VM's scratch folder: Pi tells the machine the path of
-/// each, and is asked for it by that path again, so it is one on both sides.
-const PI_SESSIONS: &str = "pill-pi-sessions";
 /// The start of the name of a run's own home there. (`exec::sweep_guest_homes`
 /// takes every one away.)
 pub const GUEST_HOME: &str = "pill-harness-home";
@@ -368,7 +366,7 @@ impl Run<'_> {
         // Pill's own tools are the tool server's here, never the extension's,
         // which would need the thread's key.
         self.guest.without.extend(["PILL_TOOLS_AT"]);
-        let sessions = super::paths::below_in_guest(Path::new(self.tmp), &[PI_SESSIONS]);
+        let sessions = super::paths::below_in_guest(Path::new(self.tmp), &[super::sessions::PI]);
         self.guest.prepare = format!("mkdir -p {}\n", quoted(&sessions));
         let mut argv = Vec::with_capacity(self.guest.argv.len() + 2);
         let mut keeps_none = false;

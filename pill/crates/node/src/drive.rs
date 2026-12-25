@@ -1222,7 +1222,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
             Err(err) => Err(err),
         },
         HubFrame::Interrupt(order) => interrupt(node, order).await,
-        HubFrame::EndThread(order) => end(node, order).await,
+        HubFrame::EndThread(order) => end(node, order, true).await,
         // Taken above, before the inbox ([`done_once`]).
         HubFrame::Settings(_) | HubFrame::ToolResult(_) => Ok(()),
         HubFrame::HelperGranted(grant) => helpers::granted(node, grant).await,
@@ -3136,6 +3136,7 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     let key = row.thread.as_str();
     match &order.isolated {
         Some(isolation) => {
+            node.shared.vm.stopped_for(key).await;
             let settled = node.shared.vm.keep_in(key).map_err(|err| anyhow::anyhow!("that the thread runs in an Isolated VM could not be kept: {err}"))?;
             if !settled || node.shared.vm.id_for(key).is_none() {
                 end_all_processes(node, &row).await?;
@@ -3151,7 +3152,7 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             if node.shared.vm.is_kept_in(key) {
                 end_all_processes(node, &row).await?;
             }
-            if node.shared.vm.stop_for(key).await? {
+            if node.shared.vm.stop_for_good(key).await? {
                 tracing::info!(thread = %row.thread, "the thread runs on its machine now: its VM was stopped");
             }
             node.shared.vm.let_out(key).map_err(|err| anyhow::anyhow!("that the thread runs on its machine could not be kept: {err}"))?;
@@ -4879,7 +4880,8 @@ pub(crate) async fn stop_for_rewind(node: &Arc<Node>, thread: &ThreadId, wait: D
     true
 }
 
-async fn end(node: &Arc<Node>, order: ThreadOrder) -> anyhow::Result<()> {
+/// `goes_on`: it may be opened again, and its harness go on in its next VM.
+async fn end(node: &Arc<Node>, order: ThreadOrder, goes_on: bool) -> anyhow::Result<()> {
     // Why it could not be made is said to no order after its end.
     node.lanes.made(&order.thread, None);
     let row = row_of(node, &order.thread)?;
@@ -4901,7 +4903,9 @@ async fn end(node: &Arc<Node>, order: ThreadOrder) -> anyhow::Result<()> {
         tracing::info!(thread = %row.thread, ended = ?more, "ended what a thread's harness had left behind");
     }
     // Its VM, if it had one, goes with it.
-    if node.shared.vm.stop_for(row.thread.as_str()).await? {
+    let (vm, key) = (&node.shared.vm, row.thread.as_str());
+    let stopped = if goes_on { vm.stop_for(key).await? } else { vm.stop_for_good(key).await? };
+    if stopped {
         tracing::info!(thread = %row.thread, "the thread's VM was stopped");
     }
     threads::note(node, &row.thread, threads::Note::Look);
@@ -4918,7 +4922,7 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     node.lanes.made(&order.thread, None);
     let row = node.store().thread(&order.thread)?;
     if row.is_some() {
-        end(node, ThreadOrder { id: order.id.clone(), thread: order.thread.clone() }).await?;
+        end(node, ThreadOrder { id: order.id.clone(), thread: order.thread.clone() }, !order.remove).await?;
     }
     // Removed: its file checkpoints go first, while its folder (or the
     // repository its worktree is of) is there to name them.

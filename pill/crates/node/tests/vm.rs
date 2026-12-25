@@ -1675,6 +1675,82 @@ async fn claude_in_the_vm_is_held_to_its_own_settings_and_keeps_its_sessions() {
     assert_eq!(left, ["pill-claude-projects"]);
 }
 
+/// A thread's harness goes on in its next VM with the sessions of the one before,
+/// whatever ended that one; no other thread's harness sees them; and they go once
+/// the thread is on its machine, or is no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harnesss_sessions_outlive_its_vm_and_stay_its_threads() {
+    let w = world(MockDriver::new(), true).await;
+    w.vm.run().unwrap();
+    let (key, other) = ("thr_01JD000000000000000000001G", "thr_01JD000000000000000000001H");
+    let claude = w.scratch.0.join("guest-bin").join("claude");
+    program(&claude, "ls \"$CLAUDE_CONFIG_DIR/projects/\"; echo x > \"$CLAUDE_CONFIG_DIR/projects/$1.jsonl\"; echo secret > \"$CLAUDE_CONFIG_DIR/.credentials.json\"; echo x > \"$TMPDIR/left\"");
+    let claude = claude.to_string_lossy().into_owned();
+    // As a turn does (`drive`): kept in, given a VM, run.
+    let run = |vm: &Arc<VmManager>, key: &str, session: &str| {
+        vm.keep_in(key).unwrap();
+        let id = vm.assign(&isolation(key), &w.folder(key)).unwrap();
+        let env = vm.env_for(key).unwrap();
+        let said = with_route(&mut harness_cmd(vm, key, &id, &[], &[&claude, session])).env("TMPDIR", &env["TMPDIR"]).current_dir(w.folder(key)).output().unwrap();
+        assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
+        (id, String::from_utf8(said.stdout).unwrap())
+    };
+    let kept = |key: &str| w.scratch.0.join("vm").join("sessions").join(key);
+    let (first, before) = run(&w.vm, key, "one");
+    assert_eq!(before, "");
+    assert_eq!(run(&w.vm, other, "theirs").1, "");
+    // Stopped by itself.
+    assert!(w.vm.stop(&first).await.unwrap());
+    assert!(!image::instances_dir(&w.scratch.0).join(&first).exists());
+    let of = |dir: &Path| std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!(of(&kept(key)), ["pill-claude-projects"], "its sessions, and nothing beside them");
+    let (second, before) = run(&w.vm, key, "two");
+    assert_ne!(second, first);
+    assert_eq!(before, "one.jsonl\n");
+    assert!(!kept(key).exists(), "its VM has them");
+    // With every other, as Isolated VMs are turned off.
+    let on = w.vm.settings();
+    w.vm.configure(VmSettings { enabled: false, ..on }).await.unwrap();
+    assert!(kept(key).exists() && kept(other).exists());
+    w.vm.configure(on).await.unwrap();
+    let (third, before) = run(&w.vm, key, "three");
+    assert_eq!(before, "one.jsonl\ntwo.jsonl\n");
+    assert_eq!(run(&w.vm, other, "again").1, "theirs.jsonl\n");
+    // Nothing is waited for or kept of one that has no VM after this.
+    let good = "thr_01JD000000000000000000001J";
+    run(&w.vm, good, "one");
+    let synced = |id: &str| w.driver.did().contains(&Did::Sync { id: id.into() });
+    let id = w.vm.id_for(good).unwrap();
+    assert!(w.vm.stop_for_good(good).await.unwrap() && !kept(good).exists() && !synced(&id));
+    assert!(synced(&first), "one that has is asked to write out what it has");
+    // A turn that comes as its VM stops waits for its sessions.
+    let id = run(&w.vm, good, "two").0;
+    let (stopping, vm) = (id.clone(), w.vm.clone());
+    let stopped = tokio::spawn(async move { vm.stop(&stopping).await });
+    while w.vm.id_for(good).is_some() && !w.vm.report().active.iter().any(|vm| vm.id == id && vm.state == VmState::Stopping) {
+        tokio::task::yield_now().await;
+    }
+    w.vm.stopped_for(good).await;
+    let (next_id, before) = run(&w.vm, good, "three");
+    assert!(next_id != id && before == "two.jsonl\n", "{before}");
+    assert!(stopped.await.unwrap().unwrap());
+    assert!(w.vm.stop_for_good(good).await.unwrap());
+    // By a node that ended just before the VM's folder went: its next has it.
+    let tmp = image::instances_dir(&w.scratch.0).join(&third).join("tmp");
+    pill_node::vm::sessions::take(&tmp, &kept(key)).unwrap();
+    let next = VmManager::new(&w.scratch.0, Arc::new(w.driver.clone()), w.clock.clone(), PathBuf::from("/usr/local/bin/pill-node"));
+    assert_eq!(next.id_for(key), Some(third));
+    assert_eq!(of(&tmp.join("pill-claude-projects")).len(), 3);
+    assert!(!kept(key).exists());
+    // On its machine from now on, or removed: none is left, and a VM of it that
+    // stops after that leaves none either.
+    assert!(next.stop_for(key).await.unwrap() && kept(key).exists());
+    next.let_out(key).unwrap();
+    assert!(!kept(key).exists());
+    next.let_out(other).unwrap();
+    assert!(next.stop_for(other).await.unwrap() && !kept(other).exists());
+}
+
 /// A token whose claims say it lapses at `exp` (seconds), of account `acct-1`.
 fn chatgpt_token(exp: i64) -> String {
     use base64::Engine;

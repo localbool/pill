@@ -12,6 +12,9 @@ pub(super) struct Store {
     root: PathBuf,
     agent: PathBuf,
     legacy: PathBuf,
+    /// Where the run's sessions are, when the host says
+    /// ([`super::SESSIONS_AT_ENV`]).
+    sessions_at: Option<PathBuf>,
 }
 /// Pi's settings directory: an explicit override, else `PI_CODING_AGENT_DIR`,
 /// else `~/.pi/agent`.
@@ -31,7 +34,12 @@ impl Store {
             root: root.unwrap_or_else(|| agent.join("zeron-sessions")),
             agent,
             legacy: home.join(".pi/pi-acp/session-map.json"),
+            sessions_at: None,
         }
+    }
+    pub fn with_sessions_at(mut self, at: Option<PathBuf>) -> Self {
+        self.sessions_at = at.map(|at| if cfg!(windows) { plain(at) } else { at });
+        self
     }
     /// Whether a steering mode is already set in the settings Pi loads for
     /// `cwd` (global, then project).
@@ -114,7 +122,11 @@ impl Store {
                     "--session-id".into(),
                     id.into(),
                     "--session-dir".into(),
-                    file.unwrap().parent().unwrap().display().to_string(),
+                    self.sessions_at
+                        .as_deref()
+                        .unwrap_or_else(|| file.unwrap().parent().unwrap())
+                        .display()
+                        .to_string(),
                 ];
                 for (flag, value) in [
                     ("--provider", &state["model"]["provider"]),
@@ -137,7 +149,9 @@ impl Store {
         if let Some(file) = json_file(&self.legacy)["sessions"][id]["sessionFile"].as_str() {
             candidates.push(PathBuf::from(file));
         }
-        let mut roots = vec![self.agent.join("sessions")];
+        // A guest writes there: never through a link in its place.
+        let mut roots = Vec::from_iter(self.sessions_at.clone().filter(|at| at.symlink_metadata().is_ok_and(|meta| meta.is_dir())));
+        roots.push(self.agent.join("sessions"));
         for settings in [
             self.agent.join("settings.json"),
             cwd.join(".pi/settings.json"),
@@ -286,6 +300,38 @@ mod tests {
             store.resume_args("empty", dir.path()).is_err(),
             "missing persisted history must not be recreated"
         );
+    }
+
+    #[test]
+    fn a_session_moved_to_where_the_host_says_is_found_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, now) = (dir.path().join("vm-1"), dir.path().join("vm-2"));
+        std::fs::create_dir_all(&before).unwrap();
+        let mut store = Store::new(Some(dir.path().join("index")), None);
+        store.agent = dir.path().join("agent");
+        store.legacy = dir.path().join("legacy.json");
+        let file = before.join("1_kept.jsonl");
+        std::fs::write(&file, "{\"type\":\"session\",\"id\":\"kept\"}\n").unwrap();
+        store.remember("kept", &file).unwrap();
+        store.remember("empty", &before.join("2_empty.jsonl")).unwrap();
+        let state = json!({"sessionId":"empty"});
+        store.remember_empty(&state, dir.path()).unwrap();
+        std::fs::rename(&before, &now).unwrap();
+        assert!(store.resolve("kept", dir.path()).is_err());
+        let store = store.with_sessions_at(Some(now.clone()));
+        let found = canonical(&now.join("1_kept.jsonl")).unwrap();
+        assert_eq!(store.resolve("kept", dir.path()).unwrap(), found);
+        assert!(store.resolve("another", dir.path()).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&now, &link).unwrap();
+            let behind = store.clone().with_sessions_at(Some(link));
+            assert!(behind.resolve("kept", dir.path()).is_err());
+        }
+        // One nothing was said in yet is made where they are now.
+        let args = store.resume_args("empty", dir.path()).unwrap();
+        assert_eq!(args, ["--session-id", "empty", "--session-dir", now.to_str().unwrap()]);
     }
 
     #[test]

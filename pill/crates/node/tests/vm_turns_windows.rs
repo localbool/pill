@@ -377,7 +377,7 @@ EOF
         w.deleted_on_the_machine(&vm, &thread);
         assert_eq!(w.in_vm(&vm, "touch /opt/pill/harness/x 2>/dev/null; echo x 2>/dev/null >> /opt/pill/harness/*/bin/claude; ls /opt/pill/harness | wc -l").trim(), "2", "no guest writes there");
         w.take_away(false).await;
-        assert_eq!(w.run(&thread, true).await, Ok(TurnOutcome::Completed), "in a VM just made");
+        w.goes_on_in_a_new_vm(&thread, &model, "pill-claude-projects").await;
         let vm = w.vm().expect("its VM");
         // Codex has not been read in this VM: its first start is cold in the
         // guest (the machine may still hold the file in memory).
@@ -395,6 +395,8 @@ EOF
         let asked = model.since(from);
         assert_eq!(came_to, Ok(TurnOutcome::Completed), "{asked:#?}");
         w.ran_in_the_guest(&codex, &file, "codex, a turn through the node", &asked);
+        w.take_away(false).await;
+        w.goes_on_in_a_new_vm(&codex, &model, "pill-codex-sessions").await;
         w.take_away(false).await;
         w.nothing_here(&thread, "fetched");
         // Started again, it finds them as they are: read through, not fetched.
@@ -444,6 +446,27 @@ EOF
         fn ran_in_the_guest(&self, thread: &ThreadId, file: &str, what: &str, asked: &[String]) {
             assert!(self.wrote(thread, file), "{what}: its command in the guest: {asked:#?}");
             Self::asked_with_the_machines_key(what, asked);
+        }
+
+        /// The VM of `thread` was taken away: its agent's next turn, in another,
+        /// goes on with the session it had. (The model says one word a turn, so
+        /// that it was sent any before is that.)
+        async fn goes_on_in_a_new_vm(&self, thread: &ThreadId, model: &Model, sessions: &str) {
+            assert_eq!(self.vm(), None);
+            let kept = self.node.data.join("vm").join("sessions").join(thread.as_str());
+            assert!(kept.join(sessions).is_dir(), "its sessions were not kept: {}", kept.display());
+            // Whom they let in: said here, and judged by who runs this, so that
+            // the rest is seen too. The VM that ended is nobody any more, and
+            // named by its SID alone.
+            let icacls = std::process::Command::new("icacls").arg(&kept).args(["/T", "/C"]).output().unwrap();
+            let listed = String::from_utf8_lossy(&icacls.stdout).into_owned();
+            let entries: Vec<&str> = listed.lines().filter(|line| line.contains(":(")).collect();
+            println!("{sessions}: kept with {} access entries, {} of a VM's", entries.len(), entries.iter().filter(|line| line.contains("S-1-15-2-")).count());
+            let from = model.asked();
+            assert_eq!(self.run(thread, true).await, Ok(TurnOutcome::Completed), "in a VM just made");
+            assert!(model.went_on(from), "it started afresh in its new VM: {:#?}", model.since(from));
+            assert!(!kept.exists(), "its VM has them");
+            println!("{sessions}: the session went on in a VM just made");
         }
 
         fn wrote(&self, thread: &ThreadId, file: &str) -> bool {
