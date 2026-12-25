@@ -17,6 +17,7 @@
 //   else's); a member who is not the owner reads the lease and who approves it (`Approver`), and may deny it, and a
 //   press of Deny is what is sent. Until this member's own row is in, an open vault's Approve keeps its place, disabled:
 //   Deny never moves out from under a press as the row comes in.
+// - A lab that never draws says why (`openLab`): the page's state, its requests, its server and its browser.
 //
 //   CHROME=/path/to/chrome node --test test/ni-p3-asks-drive.test.mjs
 
@@ -24,10 +25,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freePort } from "./browser.mjs";
-import { labServer } from "./ni-p3-asks-lab.mjs";
+import { labPage, labServer, openLab } from "./ni-p3-asks-lab.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -38,69 +40,54 @@ let server;
 let b;
 let base;
 
-/** A headless Chrome at desktop size, spoken to over its own protocol. */
+/** How long Chrome may take to start listening, and its socket to open. */
+const LAUNCH_MS = 60_000;
+
+/** A headless Chrome at desktop size, spoken to over its own protocol. One that does not start is stopped. */
 async function browser() {
   const profile = await mkdtemp(join(tmpdir(), "pill-nip-drive-"));
   const proc = spawn(chrome, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", ...(process.env.PILL_CHROME_SANDBOX === "1" ? [] : ["--no-sandbox"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  const url = await new Promise((res, rej) => {
-    let text = "";
-    proc.stderr.on("data", (d) => {
-      text += d;
-      const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) res(m[1]);
-    });
-    proc.on("exit", (c) => rej(new Error(`the browser stopped (${c})`)));
-  });
-  const ws = new WebSocket(url);
-  await new Promise((r) => (ws.onopen = r));
-  let n = 0;
-  const waiting = new Map();
-  const said = [];
-  ws.onmessage = (e) => {
-    const m = JSON.parse(String(e.data));
-    if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
-    const w = waiting.get(m.id);
-    if (!w) return;
-    waiting.delete(m.id);
-    m.error ? w.reject(new Error(m.error.message)) : w.resolve(m.result);
-  };
-  const raw = (method, params = {}, sessionId) =>
-    new Promise((resolve, reject) => {
-      const id = ++n;
-      waiting.set(id, { resolve, reject });
-      ws.send(J({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-    });
-  const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
-  const { sessionId } = await raw("Target.attachToTarget", { targetId, flatten: true });
-  const send = (method, params = {}) => raw(method, params, sessionId);
-  await send("Page.enable");
-  await send("Runtime.enable");
-  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  const run = async (expr) => {
-    const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-    return r.result?.value;
-  };
-  return { send, run, said, close: () => proc.kill() };
+  let late;
+  try {
+    const started = (async () => {
+      const url = await new Promise((res, rej) => {
+        let text = "";
+        proc.stderr.on("data", (d) => {
+          text += d;
+          const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
+          if (m) res(m[1]);
+        });
+        proc.on("error", rej);
+        proc.on("exit", (c, signal) => rej(new Error(`the browser stopped (${c ?? signal})`)));
+      });
+      const ws = new WebSocket(url);
+      await new Promise((res, rej) => {
+        ws.addEventListener("open", res, { once: true });
+        ws.addEventListener("error", () => rej(new Error(`the browser's debugging socket ${url} did not open`)), { once: true });
+      });
+      return ws;
+    })();
+    const ws = await Promise.race([started, new Promise((_, rej) => (late = setTimeout(() => rej(new Error(`the browser did not start in ${LAUNCH_MS} ms`)), LAUNCH_MS)))]);
+    const page = await labPage(ws);
+    proc.on("exit", (c, signal) => (page.watch.ended ??= `the browser stopped (${c ?? signal})`));
+    return { ...page, close: (signal) => proc.kill(signal) };
+  } catch (e) {
+    proc.kill("SIGKILL");
+    throw e;
+  } finally {
+    clearTimeout(late);
+  }
 }
 
 /** Opens the lab at `params` and waits for it to draw (and to make any edit its state makes). */
-async function open(params) {
-  b.said.length = 0;
-  await b.send("Page.navigate", { url: `${base}?${new URLSearchParams({ mode: "ink", ...params })}` });
-  const t0 = Date.now();
-  while (!(await b.run("!!window.__nipLab").catch(() => false))) {
-    if (Date.now() - t0 > 30_000) throw new Error(`the lab did not draw ${J(params)}: ${b.said.join(" | ").slice(0, 1500)}`);
-    await sleep(100);
-  }
-}
+const open = (params) => openLab(b, `${base}?${new URLSearchParams({ mode: "ink", ...params })}`, { what: J(params) });
 
 /** Waits until `expr` is true in the page. */
 async function until(expr, ms = 10_000) {
   const t0 = Date.now();
-  while (!(await b.run(`!!(${expr})`).catch(() => false))) {
-    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${expr}: ${b.said.join(" | ").slice(0, 800)}`);
+  const left = () => Math.max(1, ms - (Date.now() - t0));
+  while (!(await b.run(`!!(${expr})`, { timeoutMs: left() }).catch(() => false))) {
+    if (b.gone() || Date.now() - t0 >= ms) throw new Error(`timed out waiting for ${expr}: ${[b.gone(), ...b.said].filter(Boolean).join(" | ").slice(0, 800)}`);
     await sleep(50);
   }
 }
@@ -510,5 +497,49 @@ test("NI-P3-C: while this member's own row is still unread, an open vault's Appr
     } finally {
       await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     }
+  }
+});
+
+test("a lab that never draws says why: the page's state, its pending and failed requests, its server and its browser", async () => {
+  // A page as the lab's, whose module never comes, beside one that is refused and an error said.
+  const held = createServer((req, res) => {
+    if (req.url.startsWith("/never.js")) return;
+    if (req.url.startsWith("/gone.js")) return res.writeHead(504).end();
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><div id="root"></div><script>console.error("said by the page")</script><script src="/gone.js"></script><script src="/never.js"></script>`);
+  });
+  await new Promise((r) => held.listen(0, "127.0.0.1", r));
+  const at = `http://127.0.0.1:${held.address().port}`;
+  let own;
+  try {
+    own = await browser();
+    const stuck = await openLab(own, `${at}/`, { what: "the held page", ms: 1_500 }).then(() => null, (e) => e.message);
+    assert.match(stuck, /^the lab did not draw the held page in \d+ ms\n/);
+    assert.match(stuck, /page: document\.readyState loading, children of #root 0, at http/);
+    assert.match(stuck, /pending requests \(1\): GET \S+\/never\.js \[no response, \d+ ms\]/);
+    assert.match(stuck, /failed requests \(1\): GET \S+\/gone\.js \[HTTP 504\]/);
+    assert.match(stuck, /lab server: HTTP 200 in \d+ ms/);
+    assert.match(stuck, /page errors \(1\): said by the page/);
+    assert.match(stuck, /browser log \(\d+\): .*504/);
+    assert.match(stuck, /browser: connected/);
+
+    // The page's process gone as it loads: said then, not after the wait.
+    const opening = openLab(own, `${at}/`, { ms: 60_000 }).then(() => null, (e) => e.message);
+    await sleep(500);
+    await own.send("Page.crash", {}, { timeoutMs: 1_000 }).catch(() => {});
+    const crashed = await opening;
+    assert.match(crashed, /browser: the page crashed/);
+    assert.match(crashed, /document\.readyState not read: the page crashed/);
+    assert.ok(Number(crashed.match(/ in (\d+) ms\n/)[1]) < 30_000, crashed);
+
+    // The browser killed: a command it had not answered (a crashed page answers none) is rejected, as is one sent after.
+    const asked = assert.rejects(own.send("Runtime.evaluate", { expression: "1" }, { timeoutMs: 60_000 }), /^Error: Runtime\.evaluate \(id \d+\): the browser's debugging socket (closed|failed)/);
+    own.close("SIGKILL");
+    await asked;
+    await assert.rejects(own.send("Runtime.evaluate", { expression: "1" }), /the browser's debugging socket (closed|failed)/);
+    assert.equal(own.pending(), 0);
+  } finally {
+    own?.close();
+    held.closeAllConnections();
+    await new Promise((r) => held.close(r));
   }
 });
