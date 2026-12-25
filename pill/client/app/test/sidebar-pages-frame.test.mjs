@@ -94,6 +94,7 @@ function frameWorld() {
     clearTimeout,
     DOMException,
     StorageEvent: FakeStorageEvent,
+    Event: FakeEvent,
     structuredClone,
   };
   const ctx = vm.createContext(g);
@@ -311,6 +312,14 @@ async function suite(label, frameScript) {
     w.pill.ready();
     assert.equal(w.posted.filter((x) => x.m.t === "ready").length, 1);
     assert.deepEqual(w.scrolled, [[0, 240]]);
+    // Said on the window first, for a long table on its way to a row to let it go (#60664 n4); nothing kept, nothing said.
+    for (const [scrollY, want] of [[240, [["pill-restore", 0], 1]], [0, [0]]]) {
+      const r = boot({ ...cfg, scrollY });
+      const heard = [];
+      r.events.addEventListener("pill-restore", (e) => heard.push([e.type, r.scrolled.length]));
+      r.pill.ready();
+      assert.deepEqual([...heard, r.scrolled.length], want);
+    }
     vm.runInContext("window.scrollY = 512", w.ctx);
     w.fire("scroll", {});
     w.fire("scroll", {});

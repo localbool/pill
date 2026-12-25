@@ -325,6 +325,52 @@ test("a label at either end of the axis is whole: it moves in from the picture's
   assert.match(I.svg(I.check(line(runs)), 640, 200), /<text x="623\.5" [^>]*text-anchor="middle">Run 6</);
 });
 
+test("words the mono face lacks are given their own width, and long ones never run into one another (#59099 m8)", () => {
+  // As a browser draws 11px: 6.6 a letter, 11 a Chinese, Japanese or Korean one.
+  const wide = (t) => [...t].reduce((n, c) => n + (/[\u2E80-\uA4CF\uAC00-\uD7A3]/u.test(c) ? 11 : 6.6), 0);
+  const cats = (labels, w, type = "line") => {
+    const { prims, plot } = I.layout(I.check({ type, labels, series: [{ name: "n", values: labels.map((_, i) => i) }] }), w, 200);
+    return prims.filter((p) => p.k === "text" && p.anchor === "middle" && p.y > plot.y + plot.h);
+  };
+  const clear = (list, w, say) => {
+    list.forEach((p, i) => {
+      const half = wide(p.text) / 2;
+      assert.ok(p.x - half >= -0.01 && p.x + half <= w + 0.01, `${say}: "${p.text}" whole`);
+      if (i) assert.ok(p.x - half - list[i - 1].x - wide(list[i - 1].text) / 2 >= 7.9, `${say}: "${list[i - 1].text}" clear of "${p.text}"`);
+    });
+  };
+  const SETS = {
+    japanese: ["十二月一日", "十二月二日", "十二月三日", "十二月四日", "十二月五日", "十二月六日"],
+    korean: ["서울특별시", "부산광역시", "대구광역시", "인천광역시"],
+    long: ["Search engines", "Newsletter issue", "Conference talks", "Partner referrals", "Podcast adverts", "Documentation", "Product Hunt", "Hacker News"],
+    one: ["Mon", "Tue", "A very long label in the middle", "Thu", "Fri", "Sat"],
+    longest: ["a".repeat(60), "b".repeat(60), "c".repeat(60)],
+    pair: ["The first of the two", "The second of the two"],
+    many: Array.from({ length: 400 }, (_, i) => `2026-12-01 ${i}`),
+  };
+  for (const type of ["line", "bar"]) for (const w of [160, 344, 640, 1100]) for (const [name, labels] of Object.entries(SETS)) {
+    const got = cats(labels, w, type);
+    clear(got, w, `${name}, ${type}, ${w}`);
+    // The narrowest picture has room for one.
+    assert.ok(got.length >= (w === 160 ? 1 : 2), `${name}, ${type}, ${w}: ${got.length} drawn`);
+  }
+  // Nothing is dropped or cut that fits.
+  assert.deepEqual(cats(SETS.japanese, 640).map((p) => p.text), SETS.japanese);
+  assert.deepEqual(cats(SETS.long, 1100).map((p) => p.text), SETS.long);
+  // Cut only where two would not fit side by side; the readout still says it whole.
+  assert.ok(cats(SETS.longest, 344).every((p) => /^\w+…$/.test(p.text)));
+  assert.equal(charts.readout({ labels: SETS.longest, series: [{ name: "n", values: [1, 2, 3] }] }).label, SETS.longest[2]);
+  // An accent laid over a letter and an emoji of several parts are each one: neither pushes its neighbours out.
+  assert.deepEqual(cats(["e\u0301".repeat(6), "b", "c", "d", "e"], 344)[0].text, "e\u0301".repeat(6));
+  assert.equal(cats(["\u{1F468}\u200D\u{1F469}\u200D\u{1F467}", "b"], 160)[0].text, "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}");
+  // A flag is one letter of two code points: cut, it is there whole or not at all (#67664 Minor 1).
+  const flags = "\u{1F1EF}\u{1F1F5}".repeat(15);
+  for (let w = 160; w < 200; w += 3) for (const p of cats([flags, flags, flags], w)) assert.equal((p.text.match(/[\u{1F1E6}-\u{1F1FF}]/gu) ?? []).length % 2, 0, `${w}: ${p.text}`);
+  // The names at the end of the plot are given their room too.
+  const { plot } = I.layout(I.check({ type: "line", labels: ["a", "b"], series: [{ name: "売上高合計", values: [1, 2] }, { name: "費用", values: [2, 1] }] }), 640, 200);
+  assert.ok(640 - plot.x - plot.w >= 55 + 6);
+});
+
 test("a long table under a finger: its rows grow once one holds a control, keep it, and the row at the top stays there", () => {
   const doc = new Doc();
   const scrolled = [];
@@ -416,4 +462,60 @@ test("a long table under a finger: its rows grow once one holds a control, keep 
   v.update(rows);
   assert.deepEqual(asked, [200 * 44]);
   v.destroy();
+
+  // The app puts the page back where it was left after the Page asked for a row: the row is let go, and the page stays
+  // where it was put as its rows grow (#60664 n4).
+  v = way();
+  v.scrollTo(200);
+  for (const [at, f] of [...heard]) if (at === "pill-restore true") f();
+  scrollY = 44 * 100;
+  v.update(rows);
+  assert.deepEqual([asked, scrolled], [[200 * 44], [[100 * 8, "instant"]]]);
+  v.destroy();
+  assert.equal(heard.size, 0);
+});
+
+test("a long table under a finger: its rows grow once more for a switch, whose track is higher than a button (#59099 m2)", () => {
+  const doc = new Doc();
+  let scrollY = 0;
+  const asked = [];
+  doc.defaultView = {
+    innerHeight: 440,
+    // As kit.css says it.
+    getComputedStyle: (e) => ({ getPropertyValue: () => ({ seg: "56px", "": "52px" })[e.getAttribute("data-held")] ?? "44px" }),
+    addEventListener() {}, removeEventListener() {}, cancelAnimationFrame() {}, requestAnimationFrame: (f) => (f(), 0),
+    scrollBy: ({ top }) => (scrollY += top),
+    get scrollY() { return scrollY; },
+    scrollTo: ({ top }) => asked.push(top),
+  };
+  const el = doc.createElement("div");
+  el.getBoundingClientRect = () => ({ top: -scrollY });
+  doc.body.append(el);
+  const rows = Array.from({ length: 300 }, (_, i) => ({ w: i }));
+  const render = (row, c) => {
+    const cls = c.key !== "act" ? "" : row.w >= 200 ? "u-seg" : row.w >= 100 ? "u-btn" : "";
+    if (!cls) return String(row.w);
+    const b = doc.createElement("div");
+    b.className = cls;
+    b.nodeType = 1;
+    return b;
+  };
+  const height = () => [...new Set(el.children[1].children.map((r) => r.style.height))];
+  const t = ui.virtualTable(el, { columns: [{ key: "w", label: "What" }, { key: "act", label: "Next" }], rows, render });
+  assert.deepEqual([height(), el.getAttribute("data-held")], [["44px"], null]);
+  scrollY = 44 * 100;
+  t.update(rows);
+  assert.deepEqual([height(), el.getAttribute("data-held")], [["52px"], ""]);
+  // A row asked for among those that hold a switch: the page is set off again to where it is once they have grown.
+  t.scrollTo(250);
+  scrollY = 52 * 200;
+  t.update(rows);
+  assert.deepEqual([height(), el.getAttribute("data-held")], [["56px"], "seg"]);
+  assert.deepEqual(asked, [250 * 52, 250 * 56]);
+  assert.equal(scrollY, 56 * 200, "the row at the top is still there");
+  scrollY = 56 * 100;
+  t.update(rows);
+  assert.deepEqual(height(), ["56px"], "kept, where only buttons are");
+  t.destroy();
+  assert.equal(el.hasAttribute("data-held"), false);
 });

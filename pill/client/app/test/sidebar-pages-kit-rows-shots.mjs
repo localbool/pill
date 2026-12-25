@@ -22,6 +22,15 @@
 // `scrollTo` lands on its row under `scroll-behavior: smooth`, though rows grow on the way; an emptied `style` moves no
 // words; and in High Contrast, the app's mode and the system's apart, a button on a panel's row still reads.
 //
+// itm_01MAM39RWC6EG3C5RS9SBNDK2Y adds "Release regions" and "Release notes": a switch's track keeps its shape on a row
+// pointed at; a long table's switch stands 4px clear of its row; Japanese and long chart labels are whole and apart; a
+// quiet "OK" starts on the text's edge; a left-to-right switch in a right-to-left part fades by its own direction; a wide
+// switch of several choices, drawn anew with its counts on each press, is walked to its end and stays as the last is
+// turned off; a detail that is one padded wrapper starts 24px from the seam, and one that holds more has all of its words
+// clear of it; a phone's Back is a chevron and where it goes. "Release rings", measured alone (#67707 1): in Light, a
+// panel's table that holds a switch steps its row down and the switch keeps its tones at rest, a table's and a long
+// table's, with every other control on it 1.12 off the row; Dark, the page and a table with no switch are as they were.
+//
 //   CHROME=… node test/sidebar-pages-kit-rows-shots.mjs <folder>
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -115,13 +124,48 @@ const LOG = `<main class="u-page">
 pill.ui.virtualTable(document.getElementById("long"), { label: "Events", onRow: function () {}, render: function (row, c) { if (c.key !== "act") return row[c.key]; var b = document.createElement("button"); b.type = "button"; b.className = "u-btn soft"; b.textContent = row.act; return b; }, columns: [{ key: "w", label: "What" }, { key: "m", label: "Minute", num: true, width: "72px" }, { key: "act", label: "Next", width: "88px" }], rows: [{ w: "Release cut", m: 2, act: "Open" }, { w: "Signed", m: 5, act: "Verify" }, { w: "Published", m: 9, act: "Open" }, { w: "Announced", m: 14, act: "Undo" }] });
 pill.ui.dataGrid(document.getElementById("grid"), { label: "Machines", selected: "m2", columns: [{ key: "t", label: "Machine" }, { key: "o", label: "System", prio: 2 }, { key: "n", label: "Runs", num: true }], rows: [{ id: "m1", t: "Builder 1", o: "Linux", n: 14 }, { id: "m2", t: "Builder 2", o: "Linux", n: 6 }, { id: "m3", t: "Laptop", o: "macOS", n: 1 }] });
 pill.ready();</script>`;
+/** What the kit's follow-up (itm_01MAM39RWC6EG3C5RS9SBNDK2Y) touches, on one page. */
+const REGIONS = ["Kanto", "Kansai", "Tohoku", "Hokkaido", "Kyushu", "Shikoku", "Chubu", "Chugoku", "Okinawa", "Nordics", "Benelux", "Iberia", "Balkans", "Baltics"];
+const ring = (name, on) => `<tr><td>${name}</td><td class="u-num"><div class="u-seg" role="radiogroup" aria-label="${name}"><button type="button" role="radio" aria-checked="${on === 0}">Canary</button><button type="button" role="radio" aria-checked="${on === 1}">All</button></div></td></tr>`;
+const rings = (id) => `<table class="u-table" id="${id}"><thead><tr><th>Region</th><th class="u-num">Ring</th></tr></thead><tbody>${ring("Kanto", 0)}${ring("Kansai", 1)}${ring("Tohoku", 0)}</tbody></table>`;
+const AREAS = `<main class="u-page">
+<section class="u-sec" data-at="regions"><h2 class="u-h2">Regions</h2><div class="u-seg" id="many" role="group" aria-label="Regions"></div></section>
+<section class="u-sec" data-at="page"><h2 class="u-h2">Rings</h2>${rings("rings-page")}</section>
+<section class="u-panel" data-at="panel"><div class="u-sec"><h2 class="u-h2">Waiting on you</h2>${rings("rings-panel")}</div></section>
+<section class="u-sec" data-at="charts"><h2 class="u-h2">Visits by day</h2><div id="ja"></div><h2 class="u-h2">Visits by source</h2><div id="sources"></div></section>
+<section class="u-sec" data-at="hosts"><h2 class="u-h2">Hosts</h2><div id="hosts"></div></section>
+<section class="u-sec" dir="rtl"><div class="u-seg" id="ltr" dir="ltr" role="radiogroup" aria-label="Source">${SOURCES.map((t, i) => `<button type="button" role="radio" aria-checked="${i === 0}">${t}</button>`).join("")}</div></section>
+<div class="u-empty"><span>No alerts</span><button type="button" class="u-btn quiet" id="ok">OK</button></div>
+</main><script>
+var names = ${J(REGIONS)}, on = new Set([0]);
+function draw() { var was = document.getElementById("many"), s = was.cloneNode(false); names.forEach(function (n, i) { var b = document.createElement("button"); b.type = "button"; b.dataset.i = i; b.setAttribute("aria-pressed", String(on.has(i))); b.textContent = on.has(i) ? n : n + " " + (i + 3); s.append(b); }); was.replaceWith(s); }
+draw();
+document.addEventListener("click", function (e) { var b = e.target.closest("#many > button"); if (!b) return; var i = Number(b.dataset.i); if (on.has(i)) on.delete(i); else on.add(i); draw(); });
+pill.charts.line(document.getElementById("ja"), { label: "Visits by day", height: 140, labels: ["十二月十九日", "十二月二十日", "十二月二十一日", "十二月二十二日", "十二月二十三日", "十二月二十四日"], series: [{ name: "Visits", values: [120, 180, 160, 240, 310, 290] }] });
+pill.charts.bar(document.getElementById("sources"), { label: "Visits by source", height: 140, labels: ["Search engines", "Newsletter issue", "Conference talks", "Partner referrals", "Podcast adverts", "Documentation", "Product Hunt", "Hacker News"], series: [{ name: "Visits", values: [310, 280, 90, 140, 60, 220, 180, 260] }] });
+pill.ui.virtualTable(document.getElementById("hosts"), { label: "Hosts", onRow: function () {}, render: function (row, c) { if (c.key !== "on") return row[c.key]; var s = document.createElement("div"); s.className = "u-seg"; s.setAttribute("role", "radiogroup"); s.setAttribute("aria-label", row.w); ["On", "Off"].forEach(function (w, i) { var b = document.createElement("button"); b.type = "button"; b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String((i === 0) === row.on)); b.textContent = w; s.append(b); }); return s; }, columns: [{ key: "w", label: "Host" }, { key: "on", label: "Alerts", width: "120px" }], rows: [{ w: "Builder 1", on: true }, { w: "Builder 2", on: false }, { w: "Laptop", on: true }] });
+pill.ready();</script>`;
+/** A split pane whose detail is padded by a wrapper of the Page's own. */
+const PADDED = SPLIT.replace('<div class="u-split-detail"><section class="u-sec">', '<div class="u-split-detail"><section class="u-sec inner">').replace("</main><script>", "</main><style>.inner{padding:0 20px}</style><script>");
+/** Every control on a row that holds a switch, and on one that does not, as a table and a long table, on each surface. */
+const mixed = (name, seg) => `<tr><td>${name}</td><td>${chip("Passed", "outline")}</td><td>${chip("P1")}</td><td><button type="button" class="u-btn soft">Retry</button></td><td><button type="button" class="u-btn danger">Drop</button></td><td><input class="u-input short" placeholder="Add an owner" aria-label="Owner"></td>${seg ? `<td><div class="u-seg" role="radiogroup" aria-label="${name}"><button type="button" role="radio" aria-checked="true">On</button><button type="button" role="radio" aria-checked="false">Off</button></div></td>` : ""}</tr>`;
+const mix = (on) => ["seg", "none"].map((k) => `<table class="u-table" id="${on}-table-${k}"><tbody>${mixed("Kanto", k === "seg")}${mixed("Kansai", k === "seg")}${mixed("Tohoku", k === "seg")}</tbody></table><div id="${on}-long-${k}"></div>`).join("");
+const MIXED = `<main class="u-page" data-layout="wide"><section class="u-sec">${mix("page")}</section><section class="u-panel">${mix("panel")}</section></main><style>.short{width:140px}</style><script>
+["page", "panel"].forEach(function (on) { ["seg", "none"].forEach(function (k) {
+  var from = document.getElementById(on + "-table-" + k).rows[0];
+  pill.ui.virtualTable(document.getElementById(on + "-long-" + k), { label: on + " " + k, onRow: function () {}, columns: Array.from(from.cells, function (c, i) { return { key: String(i), label: "Column " + i }; }), rows: [{ n: "Kanto" }, { n: "Kansai" }, { n: "Tohoku" }], render: function (row, c) { if (c.key === "0") return row.n; return from.cells[Number(c.key)].firstElementChild.cloneNode(true); } });
+}); });
+pill.ready();</script>`;
 const VIEWS = [
+  ["release-regions", "Release regions", "globe", AREAS],
+  ["release-notes", "Release notes", "file-text", PADDED],
   ["release-traffic", "Release traffic", "bar-chart", LOOSE],
   ["release-log", "Release log", "activity", LOG],
   ["release-checks", "Release checks", "check-square", LIST],
   ["release-review", "Release review", "kanban", BOARD],
   ["release-findings", "Release findings", "bug", SPLIT],
   ["row-kinds", "Row kinds", "layers", PROBE],
+  ["release-rings", "Release rings", "layers", MIXED],
 ];
 
 const CLEAR = "rgba(0, 0, 0, 0)";
@@ -351,10 +395,80 @@ for (const [device, width, height, finger] of DEVICES) {
         else await attempt(`${at} detail`, async () => {
           await f.run(`(document.querySelector('.u-dgrid tr[aria-selected=true]').click(), true)`);
           await shoot(tag("split-detail"));
-          const d = await f.run(`(() => { const b = document.querySelector('.u-split-back'); return { words: __t.words(document.querySelector('.u-split-detail')), back: __t.words(b), tone: b.getBoundingClientRect().left }; })()`);
-          hold(at, "stacked on a phone, the detail and the words of its Back start on the page's edge", d.words === 16 && Math.abs(d.back - 16) <= 0.6 && d.tone >= 8, d);
+          const d = await f.run(`(() => { const b = document.querySelector('.u-split-back'), r = b.getBoundingClientRect(); return { words: __t.words(document.querySelector('.u-split-detail')), back: __t.words(b), tone: r.left, says: b.textContent, mark: (() => { const m = getComputedStyle(b, '::before'); return [m.content, m.width, m.height]; })(), top: r.top, under: document.querySelector('.u-split-detail').getBoundingClientRect().top - r.bottom, high: r.height }; })()`);
+          hold(at, "Back stands at the page's own 16px, a finger high, with its detail 8px under it", d.top === 16 && d.high >= 44 && d.under === 8, d);
+          hold(at, "Back is a chevron and where it goes", d.says === "Back to list" && J(d.mark) === J(['""', "7px", "7px"]), [d.says, d.mark]);
+          const turned = await f.run(`(() => { const b = document.querySelector('.u-split-back'), way = () => { const m = new DOMMatrix(getComputedStyle(b, '::before').transform); return [m.a, m.b].map((n) => Math.round(n * 10) / 10); }; const was = way(); document.documentElement.dir = 'rtl'; const now = way(); document.documentElement.removeAttribute('dir'); return { was, now }; })()`);
+          hold(at, "its chevron points to the start, right to left too", J(turned.was) === "[-0.7,0.7]" && J(turned.now) === "[0.7,-0.7]", turned);
+          hold(at, "stacked on a phone, the detail starts on the page's edge, and so does its Back: the chevron there, its words after it", d.words === 16 && Math.abs(d.back - 29) <= 0.6 && d.tone === 8, d);
         });
         hold(at, "in a pane the tone ends with the grid, whole, and its words stand inside it", v.left >= 0 && v.right >= 0 && v.words >= 12 && v.sideways <= 0, v);
+        await f.close();
+      });
+
+      if (pictured) await attempt(tag("notes"), async () => {
+        const at = tag("notes");
+        const f = await open("release-notes", ".u-split .u-dgrid tr[aria-selected=true]");
+        if (device === "phone") await f.run(`(document.querySelector('.u-dgrid tr[aria-selected=true]').click(), true)`);
+        await shoot(at);
+        const v = await f.run(`(() => { const s = document.querySelector('.u-split-sep'), d = document.querySelector('.u-split-detail'); const from = s.getClientRects().length ? s.getBoundingClientRect().right : d.getBoundingClientRect().left; return { words: Math.round(__t.words(d) - from), sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()`);
+        // Stacked on a phone there is no seam: the wrapper's own 20px alone.
+        hold(at, "a detail that is one wrapper of the Page's own, padded 20px, starts 24px from the seam", v.words === (device === "phone" ? 20 : 24), v);
+        if (device !== "phone") {
+          const CASES = [["one wrapper, 4px", [["div", 4]], [24]], ["one wrapper, 40px", [["div", 40]], [40]], ["a padded header, then plain words", [["header", 16], ["p", 0]], [40, 24]], ["a padded quote, then plain words", [["blockquote", 12], ["p", 0]], [36, 24]], ["a list, then plain words", [["ul", 40], ["p", 0]], [64, 24]]];
+          for (const [what, parts, want] of CASES) {
+            const got = await f.run(`(async () => { const d = document.querySelector('.u-split-detail'), s = document.querySelector('.u-split-sep'); d.textContent = ''; for (const [tag, px] of ${J(parts)}) { const e = document.createElement(tag); e.style.margin = '0'; e.style.listStyle = 'none'; e.style.paddingInlineStart = px + 'px'; e.append(tag === 'ul' ? Object.assign(document.createElement('li'), { textContent: 'Seen twice' }) : 'Seen twice'); d.append(e); } await new Promise((r) => setTimeout(r, 120)); return [...d.children].map((e) => Math.round(__t.words(e) - s.getBoundingClientRect().right)); })()`);
+            hold(at, `a detail of ${what}: every word 24px or more from the seam`, J(got) === J(want), { got, want });
+          }
+        }
+        hold(at, "no sideways overflow", v.sideways <= 0, v.sideways);
+        await f.close();
+      });
+
+      await attempt(tag("regions"), async () => {
+        const at = tag("regions");
+        const f = await open("release-regions", "#hosts .u-vt-row .u-seg");
+        if (pictured) await shoot(at);
+        const v = await f.run(`(() => { const t = __t; const q = (s) => document.querySelector(s); const box = (e) => e.getBoundingClientRect(); const r1 = (n) => Math.round(n * 10) / 10; const rows = [...document.querySelectorAll('#hosts .u-vt-row')];
+          const chart = (id) => { const svg = q(id + ' svg'), all = [...svg.querySelectorAll('text')]; const cats = all.filter((e) => e.getAttribute('text-anchor') === 'middle').map((e) => ({ t: e.textContent, l: r1(box(e).left - box(svg).left), r: r1(box(e).right - box(svg).left) })); return { wide: r1(box(svg).width), cats, gaps: cats.slice(1).map((c, i) => r1(c.l - cats[i].r)) }; };
+          return { rows: rows.map((r) => { const s = r.querySelector('.u-seg'); return [box(r).height, box(s).top - box(r).top, box(r).bottom - box(s).bottom].map(r1); }), steps: rows.slice(1).map((r, i) => r1(box(r).top - box(rows[i]).bottom)), head: r1(box(q('#hosts .u-vt-head')).height),
+            charts: [chart('#ja'), chart('#sources')], ok: [t.words(q('.u-empty')), t.words(q('#ok')), r1(box(q('#ok')).width)],
+            ltr: (() => { const s = q('#ltr'); return { more: s.hasAttribute('data-more'), back: s.hasAttribute('data-scrolled'), right: /to right/.test(getComputedStyle(s).maskImage), at: s.scrollLeft }; })(),
+            sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()`);
+        hold(at, "a long table's switch stands 4px clear of its row, its rows one under another", v.rows.length === 3 && v.rows.every(([h, a, b]) => h === (finger ? 56 : 36) && a >= 4 && b >= 3.9) && v.steps.every((n) => n === 0), [v.rows, v.steps]);
+        hold(at, "its head keeps its height", v.head === (device === "phone" ? 52 : finger ? 44 : 36), v.head);
+        for (const [i, c] of v.charts.entries()) hold(at, `${["Japanese", "long"][i]} chart labels are whole, and apart`, c.cats.length >= 2 && c.cats.every((x) => x.l >= -0.5 && x.r <= c.wide + 0.5) && c.gaps.every((g) => g >= 4), c);
+        hold(at, "a quiet OK starts where the words over it do", Math.abs(v.ok[0] - v.ok[1]) <= 0.6 && (!finger || v.ok[2] >= 44), v.ok);
+        hold(at, "a left-to-right switch in a right-to-left part fades at its right end alone", v.ltr.more && !v.ltr.back && v.ltr.right && v.ltr.at === 0, v.ltr);
+        hold(at, "no sideways overflow", v.sideways <= 0, v.sideways);
+        if (device === "desktop") for (const on of ["page", "panel"]) {
+          const sel = `#rings-${on} tbody tr:nth-child(2)`;
+          const over = await point(f, sel);
+          const p = await f.run(`(() => { const t = __t; const e = document.querySelector(${J(sel)}), s = e.querySelector('.u-seg'), made = s.querySelector('[aria-checked=true]'), not = s.querySelector('[aria-checked=false]'); return { row: t.tone(e), track: t.tone(s), made: t.tone(made), reads: [t.contrast(made), t.contrast(not)] }; })()`);
+          hold(at, `a switch on the ${on}'s row pointed at: its track keeps its shape (${HELD}), its choice stands out, and both read`, over && apart(p.track, p.row) >= HELD && differ(p.made, p.track) && p.reads.every((c) => c >= 4.5), { apart: apart(p.track, p.row), cut: apart(p.made, p.track), ...p });
+          await shoot(tag(`rings-hover-${on}`));
+        }
+        if (pictured) {
+          await f.run(`(document.scrollingElement.scrollTo(0, document.scrollingElement.scrollHeight), true)`);
+          await shoot(tag("regions-end"));
+          await f.run(`(document.querySelector('[data-at=charts]').scrollIntoView({ block: 'start' }), true)`);
+          await shoot(tag("regions-charts"));
+          await f.run(`(document.scrollingElement.scrollTo(0, 0), true)`);
+          await wait(200);
+        }
+        const where = () => f.run(`(() => { const s = document.getElementById('many'), b = s.getBoundingClientRect(); const near = s.hasAttribute('data-scrolled') ? 24 : 0, far = s.hasAttribute('data-more') ? 32 : 0; const shows = [...s.children].map((c, i) => [i, c.getBoundingClientRect()]).filter(([, r]) => { const x = r.left + r.width / 2; return x >= b.left + near && x <= b.right - far; }).map(([i]) => i); return { at: Math.round(s.scrollLeft), far: far > 0, last: shows.at(-1) ?? -1, on: [...s.children].flatMap((c, i) => (c.getAttribute('aria-pressed') === 'true' ? [i] : [])), of: s.childElementCount }; })()`);
+        const steps = [];
+        let w = await where();
+        for (let n = 0; n < 16 && !w.on.includes(w.of - 1) && w.last >= 0 && steps.at(-1) !== w.last; n++) {
+          steps.push(w.last);
+          await press(f, `#many > :nth-child(${w.last + 1})`);
+          w = await where();
+        }
+        hold(at, "a wide switch of several choices, drawn anew on each press, is walked to its last", w.on.includes(w.of - 1) && w.last === w.of - 1, { steps, ...w });
+        if (w.on.includes(w.of - 1)) await press(f, `#many > :nth-child(${w.of})`);
+        w = await where();
+        hold(at, "and stays there as that one is turned off, though its words change", !w.on.includes(w.of - 1) && w.last === w.of - 1 && !w.far && w.at > 0, w);
+        if (pictured) await shoot(tag("regions-switch-end"));
         await f.close();
       });
 
@@ -490,6 +604,45 @@ for (const [device, width, height, finger] of DEVICES) {
           const p = await f.run(`(() => { const t = __t; const e = document.querySelector('.u-vt-row:nth-child(2)'); return { row: t.tone(e), button: t.tone(e.querySelector('.u-btn')), line: getComputedStyle(e.previousElementSibling).borderBottomColor }; })()`);
           hold(at, "a long table's row pointed at: its button keeps its shape, and the line over it stands aside", on && apart(p.row, p.button) >= HELD && p.line === CLEAR, { apart: apart(p.row, p.button), ...p });
           await shoot(tag("log-hover"));
+        }
+        await f.close();
+      });
+
+      if (device === "desktop") await attempt(tag("rings"), async () => {
+        const at = tag("rings");
+        const f = await open("release-rings", "#panel-long-seg .u-vt-row .u-seg");
+        await app.run(`(document.querySelector('.vw-screen iframe').focus(), true)`);
+        const light = mode === "paper";
+        const read = (sel) => f.run(`(() => { const t = __t, e = document.querySelector(${J(sel)}), s = e.querySelector('.u-seg'), i = e.querySelector('.u-input'), of = (c) => ({ tone: t.tone(c), reads: t.contrast(c) }); return { over: e.matches(':hover'), row: t.tone(e), seg: s && { track: t.tone(s), made: t.tone(s.children[0]), reads: [...s.children].map((c) => t.contrast(c)) }, parts: [...e.querySelectorAll('.u-chip, .u-btn')].map((c) => [c.textContent, of(c)]), field: { tone: t.tone(i), hint: t.hint(i) } }; })()`);
+        const tones = {};
+        for (const on of ["page", "panel"]) for (const kind of ["table", "long"]) for (const k of ["seg", "none"]) {
+          const row = `#${on}-${kind}-${k} ${kind === "table" ? "tbody tr" : ".u-vt-row"}:nth-child(2)`;
+          const name = `${kind === "table" ? "a table" : "a long table"} on the ${on} ${k === "seg" ? "with" : "without"} a switch`;
+          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4 });
+          await wait(200);
+          const rest = await read(row);
+          await point(f, `${row} > :first-child`);
+          const p = await read(row);
+          tones[`${on} ${kind} ${k}`] = p.row;
+          hold(at, `${name}: its row pointed at shows`, !rest.over && p.over && differ(p.row, rest.row), { rest: rest.row, row: p.row });
+          for (const [what, c] of p.parts) hold(at, `${name}, pointed at: "${what}" stands ${HELD} off the row, and reads`, apart(c.tone, p.row) >= HELD && c.reads >= 4.5, { apart: apart(c.tone, p.row), row: p.row, ...c });
+          hold(at, `${name}, pointed at: a field stands ${HELD} off the row, and its placeholder reads`, apart(p.field.tone, p.row) >= HELD && p.field.hint >= 4.5, { apart: apart(p.field.tone, p.row), ...p.field });
+          if (k === "seg") {
+            hold(at, `${name}, pointed at: the track stands ${HELD} off the row, and its choices read`, apart(p.seg.track, p.row) >= HELD && p.seg.reads.every((n) => n >= 4.5), { apart: apart(p.seg.track, p.row), row: p.row, ...p.seg });
+            const way = (s) => Math.sign(lum(s.made) - lum(s.track));
+            hold(at, `${name}: the choice made is the same part of the switch, the darker or the lighter, pointed at or not`, way(p.seg) === way(rest.seg) && way(p.seg) !== 0, { rest: rest.seg, now: p.seg });
+            if (light && on === "panel") hold(at, `${name}: the switch keeps its tones at rest`, J([p.seg.track, p.seg.made]) === J([rest.seg.track, rest.seg.made]), { rest: rest.seg, now: p.seg });
+          }
+          for (const [sel, what] of [[".u-btn.danger", "the red button"], [".u-input", "the field"]]) {
+            const over = await point(f, `${row} ${sel}`);
+            const c = await f.run(`(() => { const t = __t, e = document.querySelector(${J(`${row} ${sel}`)}); return { row: t.tone(e.closest('tr, .u-vt-row')), tone: t.tone(e), ink: e.matches('.u-input') ? t.hint(e) : t.contrast(e) }; })()`);
+            hold(at, `${name}, the pointer on ${what}: it reads, and keeps its shape`, over && c.ink >= 4.5 && apart(c.tone, c.row) >= HELD, { apart: apart(c.tone, c.row), ...c });
+          }
+        }
+        // The step down is Light's, in a panel, where there is a switch; every other row is the tone it was.
+        for (const kind of ["table", "long"]) {
+          hold(at, `on the page a switch changes nothing of ${kind === "table" ? "a table's" : "a long table's"} row`, J(tones[`page ${kind} seg`]) === J(tones[`page ${kind} none`]), tones);
+          hold(at, `in a panel it does in Light alone, ${kind === "table" ? "a table's" : "a long table's"}`, (J(tones[`panel ${kind} seg`]) !== J(tones[`panel ${kind} none`])) === light && J(tones[`panel ${kind} none`]) === J(light ? [239, 239, 235] : [37, 38, 34]), tones);
         }
         await f.close();
       });

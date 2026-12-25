@@ -237,7 +237,33 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
     return [lo, hi];
   };
 
-  const textW = (s: string) => s.length * 6.6;
+  // A guess at the width of 11px words, on the wide side: 6.6 is the mono face's own; what that face lacks comes from
+  // another, Chinese, Japanese and Korean a whole 11 each, an emoji more. A mark laid over a letter, and what a joiner
+  // joins to an emoji, add none.
+  const NONE = /[\p{Mn}\p{Me}\p{Cf}\u{1F3FB}-\u{1F3FF}]/u;
+  const EMOJI = /\p{Extended_Pictographic}/u;
+  const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F1E6}-\u{1F1FF}\u{20000}-\u{3FFFD}]/u;
+  const textW = (s: string) => {
+    let w = 0;
+    let joined = false;
+    for (const c of s) {
+      if (c > "\u02FF" && NONE.test(c)) joined = c === "\u200D";
+      else {
+        if (!joined) w += c <= "\u02FF" ? 6.6 : EMOJI.test(c) ? 15 : WIDE.test(c) ? 11 : 6.6;
+        joined = false;
+      }
+    }
+    return w;
+  };
+  // What is read as one letter, never cut in two: a flag is two code points.
+  const letters = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  /** Words cut to `most` px, with an ellipsis; the readout says them whole. */
+  const fit = (s: string, most: number) => {
+    if (textW(s) <= most) return s;
+    const cs = letters ? Array.from(letters.segment(s), (x) => x.segment) : Array.from(s);
+    while (cs.length > 1 && textW(cs.join("")) + 6.6 > most) cs.pop();
+    return `${cs.join("").trimEnd()}…`;
+  };
 
   /** Labels down the end of the plot, pushed apart so none sits on another. */
   const spread = (items: { y: number; text: string }[], top: number, bottom: number) => {
@@ -278,20 +304,27 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
         prims.push({ k: "line", x1: plot.x, y1: ty, x2: plot.x + plot.w, y2: ty, tone: "rule" });
         prims.push({ k: "text", x: plot.x - 6, y: ty + 4, text: tickText[i]!, tone: "text-2", anchor: "end" });
       });
-      // As many category labels as fit, evenly. One whose words would run off the picture's edge moves in until they are
-      // whole, and a neighbour it then runs into stands aside.
-      const every = Math.max(1, Math.ceil(L / Math.max(1, Math.floor(plot.w / 64))));
-      const cats: { x: number; half: number; text: string; moved: boolean }[] = [];
-      for (let i = 0; i < L; i += every) {
-        const text = n.labels[i]!;
-        const half = textW(text) / 2;
-        const x = Math.max(half, Math.min(w - half, xs[i]!));
-        cats.push({ x, half, text, moved: x !== xs[i] });
+      // As many category labels as fit, evenly, 8px apart or more. One whose words would run off the picture's edge moves
+      // in until they are whole, and the neighbours it then runs into stand aside. Where two still meet, fewer are drawn,
+      // each cut to what leaves the first and the last room for one another.
+      const GAP = 8;
+      const step = Math.max(1, Math.ceil(L / Math.max(1, Math.floor(plot.w / 64))));
+      const most = L > 1 ? Math.max(24, Math.min(w / 2, xs[L - 1]! - xs[0]!) - GAP) : w;
+      let cats: { x: number; half: number; text: string; moved: boolean }[] = [];
+      const meet = (a: number) => cats[a + 1]!.x - cats[a + 1]!.half - (cats[a]!.x + cats[a]!.half) < GAP - 0.01;
+      for (let every = step; ; every += Math.ceil(step / 4)) {
+        cats = [];
+        for (let i = 0; i < L; i += every) {
+          const text = fit(n.labels[i]!, most);
+          const half = textW(text) / 2;
+          const x = Math.max(half, Math.min(w - half, xs[i]!));
+          cats.push({ x, half, text, moved: x !== xs[i] });
+        }
+        while (cats.length > 2 && cats[cats.length - 1]!.moved && meet(cats.length - 2)) cats.splice(cats.length - 2, 1);
+        while (cats.length > 2 && cats[0]!.moved && meet(0)) cats.splice(1, 1);
+        if (!cats.some((_, a) => a < cats.length - 1 && meet(a))) break;
       }
-      const meet = (a: number) => cats[a + 1]!.x - cats[a + 1]!.half - (cats[a]!.x + cats[a]!.half) < 4;
-      if (cats.length > 2 && cats[cats.length - 1]!.moved && meet(cats.length - 2)) cats.splice(cats.length - 2, 1);
-      if (cats.length > 2 && cats[0]!.moved && meet(0)) cats.splice(1, 1);
-      for (const c of cats) prims.push({ k: "text", x: c.x, y: plot.y + plot.h + 16, text: c.text, tone: "text-2", anchor: "middle" });
+      for (const c of cats) prims.push({ k: "text", x: c.x, y: plot.y + plot.h + 18, text: c.text, tone: "text-2", anchor: "middle" });
     }
 
     const ends: { y: number; text: string }[] = [];

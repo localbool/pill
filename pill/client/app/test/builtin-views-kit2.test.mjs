@@ -137,6 +137,9 @@ test("splitPane: a named separator with its value; arrows, Home and End within t
   assert.equal(sep.getAttribute("aria-valuenow"), "70");
   key(sep, "Home");
   assert.equal(sep.getAttribute("aria-valuenow"), "30");
+  assert.equal(el.children[2].textContent, "Back to list", "it says where it goes");
+  s.update({ back: "All findings" });
+  assert.equal(el.children[2].textContent, "All findings");
   s.show("detail");
   assert.equal(el.getAttribute("data-show"), "detail");
   el.children[2].dispatchEvent(new FakeEvent("click"));
@@ -212,6 +215,57 @@ test("offerOf: only the registry's lineage makes an offer (origin built_in), its
     assert.equal(row(null).origin, null);
     assert.equal(row({ state: "built_in" }).origin, null, "no template, no lineage");
   }
+});
+
+test("splitPane: a detail that is one padded wrapper of the Page's own is given what that leaves short of 24px; anything else, all of it", () => {
+  const { doc, el } = host();
+  const list = doc.createElement("div");
+  list.className = "u-split-list";
+  const detail = doc.createElement("div");
+  detail.className = "u-split-detail";
+  detail.style.removeProperty = (k) => delete detail.style.props[k];
+  el.append(list, detail);
+  const looks = new Map();
+  const none = { paddingInlineStart: "0px", backgroundColor: "rgba(0, 0, 0, 0)", borderInlineStartWidth: "0px" };
+  let redrawn;
+  let watching = true;
+  doc.defaultView = {
+    getComputedStyle: (e) => ({ ...none, ...looks.get(e) }),
+    MutationObserver: class { constructor(f) { redrawn = f; } observe(on) { assert.equal(on, detail); } disconnect() { watching = false; } },
+  };
+  const s = ui.splitPane(el, { label: "Findings" });
+  /** What the pane is told to add, of `[tag, look, class]` each; undefined: its own 24px. `bare`: words beside them. */
+  const lead = (parts, bare) => {
+    detail.textContent = "";
+    for (const [tag, look, cls] of parts) {
+      const w = doc.createElement(tag);
+      if (cls) w.className = cls;
+      w.matches = (sel) => sel.split(", ").some((x) => (x.startsWith(".") ? w.classList.contains(x.slice(1)) : x === tag));
+      looks.set(w, look);
+      detail.append(w);
+    }
+    detail.childNodes = [...detail.children, ...(bare === undefined ? [] : [{ nodeType: 3, textContent: bare }])];
+    redrawn();
+    return detail.style.props["--_lead"];
+  };
+  const pad = (px, more = {}) => ({ paddingInlineStart: `${px}px`, ...more });
+  assert.equal(detail.style.props["--_lead"], undefined, "empty, as it starts");
+  // One wrapper: its own padding counts, and never less than 24px in all.
+  assert.deepEqual([4, 20, 24, 40].map((px) => lead([["div", pad(px)]])), ["20px", "4px", "0px", "0px"]);
+  assert.equal(lead([["div", pad(20)]], "\n  "), "4px", "white space beside it is no words");
+  assert.equal(lead([["div", {}]]), undefined, "drawn again with none");
+  // Beside anything else it says nothing of the rest: plain words after a padded header, a list or a quote (#67664 P2-2).
+  assert.equal(lead([["header", pad(16)], ["p", {}]]), undefined);
+  assert.equal(lead([["ul", pad(40)], ["p", {}]]), undefined);
+  assert.equal(lead([["div", pad(20)]], "Seen 6 times"), undefined);
+  // A card, a row and a button pad their own words.
+  assert.equal(lead([["div", pad(12, { backgroundColor: "rgb(29, 30, 27)" }), "u-panel"]]), undefined);
+  assert.equal(lead([["div", pad(12, { borderInlineStartWidth: "1px" })]]), undefined);
+  assert.equal(lead([["div", pad(12), "u-row"]]), undefined);
+  assert.equal(lead([["button", pad(14)]]), undefined);
+  assert.equal(lead([["div", pad(20)]]), "4px");
+  s.destroy();
+  assert.deepEqual([detail.style.props["--_lead"], watching], [undefined, false], "left as it was found");
 });
 
 test("splitPane: a fixed inspector measures its own px, grows as the separator moves left, and can draw its own Back", () => {

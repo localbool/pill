@@ -184,7 +184,7 @@ test("tables, grids and long tables take a list row's tones, soft at the ends; a
     assert.deepEqual(valuesOf(`${by}::before`, "background"), ["var(--_tone)"], row);
     for (const s of [":hover", ":focus-visible"]) assert.deepEqual(valuesOf(`${row}${s}`, "--_line"), ["transparent"], `${row}${s}`);
     assert.deepEqual(tone(row), ["transparent"], row);
-    assert.deepEqual(tone(`${row}:hover`), ["color-mix(in srgb, var(--_up) 60%, var(--_surf))"], row);
+    assert.deepEqual(tone(`${row}:hover`), ["var(--_row, color-mix(in srgb, var(--_up) 60%, var(--_surf)))"], row);
     assert.deepEqual(tone(`${row}:focus-visible`), ["var(--_lit)"], row);
   }
   assert.deepEqual(tone('.u-dgrid tbody tr[aria-selected="true"]'), ["var(--_surf)"]);
@@ -224,6 +224,11 @@ test("a control stands clear of its row's edges: under a finger the row grows ro
   // A long table's rows are one height, read by its script as a plain number: a calc() there would read as none.
   const held = ':where(html[data-pointer="coarse"][data-frame="desk"]) .u-vt:where([data-held])';
   assert.deepEqual(valuesOf(held, "--u-row"), ["52px"]);
+  // One with a switch: its 48px track and 4px over and under it, on a phone too, whose head keeps its own 52 (#59099 m2).
+  const seg = `${finger} .u-vt:where([data-held="seg"])`;
+  assert.deepEqual(valuesOf(seg, "--u-row"), ["56px"]);
+  assert.ok(i(seg) > i(held), "of one weight: the taller is the later");
+  assert.deepEqual([valuesOf(':where(html[data-frame="phone"] .u-vt[data-held="seg"]) > .u-vt-head', "height"), tokenOf('html[data-frame="phone"]', "--u-row")], [["52px"], ["52px"]]);
 });
 
 test("a table's last row hangs nothing under itself and has no line, as a list's", () => {
@@ -277,6 +282,8 @@ test("a quiet button that starts a line has its words on the text's edge, its to
   // 7px and the button's own 1px edge: the same at both ends, so the pill stays a pill.
   assert.match(rule[1], /padding-inline:\s*7px;/);
   assert.match(rule[1], /min-width:\s*var\(--u-tap\);/);
+  // One shorter than a finger's width starts there too, not in the middle of it (#59099 m7).
+  assert.match(rule[1], /justify-content:\s*flex-start;/);
   // One class's weight, as `.u-btn` itself, so a Page's own padding still wins.
   assert.doesNotMatch(rule[0][0].replace(/:where\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, ""), /[ :[]/);
   // Each place said whole: `A > :is(B > *)` would ask one element to be both A and B, and match nothing.
@@ -287,8 +294,9 @@ test("a quiet button that starts a line has its words on the text's edge, its to
 });
 
 test("a split pane's detail stands 24px clear of the seam, unless a Page says otherwise; not where the panes stack", () => {
+  // Less what one wrapper of the Page's own pads already, as the script says (--_lead, #59099 m9, #67664 P2-2).
   const sel = ':where(html:not([data-frame="phone"]) .u-split:not([data-stack]) > .u-split-detail)';
-  assert.deepEqual(valuesOf(sel, "padding-inline-start"), ["24px"]);
+  assert.deepEqual(valuesOf(sel, "padding-inline-start"), ["var(--_lead, 24px)"]);
   // And the list 12px on its side, or a chosen row's tone and the head's line would end on the seam (#59074 2).
   assert.deepEqual(valuesOf(sel.replace("-detail", "-list"), "padding-inline-end"), ["12px"]);
 });
@@ -319,11 +327,39 @@ test("in High Contrast a row in a panel hands its buttons none of the app's tone
 test("a switch's end fades while there is more past it: at the end marked alone, mirrored right to left, never in High Contrast", () => {
   const both = ".u-seg:is([data-more], [data-scrolled])";
   assert.match(valuesOf(both, "mask-image")[0], /^linear-gradient\(to right, transparent, black var\(--_fade-l\)/);
-  assert.match(valuesOf(`${both}:is([dir=rtl], [dir=rtl] *)`, "mask-image")[0], /^linear-gradient\(to left/);
+  // By the control's own direction, which the script says, never by a parent's (#60664 n5).
+  const rtl = ".u-seg[data-rtl]:is([data-more], [data-scrolled])";
+  assert.match(valuesOf(rtl, "mask-image")[0], /^linear-gradient\(to left/);
+  for (const [sels] of RULES) for (const x of sels) if (/\.u-seg/.test(x)) assert.doesNotMatch(x, /\[dir=/, x);
   // As the app's own strips (deliverables.css `[data-strip]`).
   assert.deepEqual([tokenOf(".u-seg[data-more]", "--_fade-r"), tokenOf(".u-seg[data-scrolled]", "--_fade-l")], [["32px"], ["24px"]]);
   assert.deepEqual(valuesOf(".u-seg", "mask-image"), [], "one that fits has no mask");
   // Both ways of writing: the mirrored fade's selector weighs more, so High Contrast names it too (#60664 n3).
   const off = KIT.match(/@media \(forced-colors: active\) \{[\s\S]*?\n\}/g).flatMap((b) => [...b.slice(b.indexOf("{") + 1).matchAll(/([^{}]+)\{([^{}]*)\}/g)]).filter((m) => /(?:^|\s)mask-image: none;/.test(m[2]) && /-webkit-mask-image: none;/.test(m[2])).flatMap((m) => parts(m[1]));
-  assert.deepEqual(off, [both, `${both}:is([dir=rtl], [dir=rtl] *)`]);
+  assert.deepEqual(off, [both, rtl]);
+});
+
+test("on a row pointed at a switch's track is the step a soft button is there, and no Page's own class loses to it (#59099 m5)", () => {
+  const sel = ':where(:is(.u-row:where(a, button), .u-table tbody tr, .u-vt-row):hover:not(:focus-visible, [data-on="true"], [aria-selected="true"])) .u-seg';
+  assert.deepEqual(valuesOf(sel, "background"), ["var(--_seg, var(--u-step))"]);
+  // Of the one weight `.u-seg` has, and after it.
+  const i = (s) => RULES.findIndex(([sels]) => sels.includes(s));
+  assert.ok(i(sel) > i(".u-seg"));
+});
+
+test("in Light, a panel's table that holds a switch steps its row down and leaves the switch its tones at rest (#67707 1)", () => {
+  const sel = 'html[data-mode="light"] :is(.u-panel, .u-kcol) :is(.u-table, .u-vt):not(.u-kcard *):has(.u-seg)';
+  const said = (name) => tokenOf(sel, name);
+  assert.deepEqual(said("--_row"), ["color-mix(in srgb, var(--u-step) 50%, var(--_surf))"]);
+  assert.deepEqual(said("--_over"), ["color-mix(in srgb, var(--u-text) 3%, var(--u-step))"]);
+  assert.deepEqual([said("--_over-f"), said("--_seg")], [["1%"], ["var(--_up)"]]);
+  // Said there alone: every other table, and Dark, reads what follows the comma.
+  for (const t of ["_row", "_over-f", "_seg"]) assert.equal(KIT.match(new RegExp(`--${t}:`, "g")).length, 1, t);
+});
+
+test("a split pane's Back is a chevron and where it goes, at the page's own 16px; it turns round right to left (#67707 2)", () => {
+  const mark = ".u-split > .u-split-back::before";
+  assert.deepEqual([valuesOf(mark, "width"), valuesOf(mark, "height"), valuesOf(mark, "transform")], [["7px"], ["7px"], ["rotate(135deg)"]]);
+  assert.deepEqual(valuesOf(".u-split > .u-split-back:is([dir=rtl] *)::before", "transform"), ["rotate(-45deg)"]);
+  for (const [sels, body] of RULES) if (sels.some((x) => /\.u-split-back$/.test(x))) assert.doesNotMatch(body, /margin-block/, sels.join(", "));
 });

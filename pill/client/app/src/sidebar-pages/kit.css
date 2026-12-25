@@ -115,7 +115,13 @@ html[data-frame="phone"] .u-h2 { font-size: 15px; }
    the system's own colours for these tokens, and this, which weighs more, would put the app's under its words. */
 @media (forced-colors: none) {
   :is(.u-panel, .u-kcol) :is(.u-row[data-on="true"], .u-dgrid tr[aria-selected="true"]):not(.u-kcard *) > * { --u-step: var(--_cut); --_hov: var(--_cut-hov); --_hov-f: var(--_cut-hov-f); }
-  :is(.u-panel, .u-kcol) :is(.u-row:where(a, button), .u-table tbody tr, .u-vt-row):hover:not(:focus-visible, [data-on="true"], [aria-selected="true"], .u-kcard *) > * { --u-step: var(--_over); --u-fault: var(--_over-fault); --_hov-f: 2%; }
+  :is(.u-panel, .u-kcol) :is(.u-row:where(a, button), .u-table tbody tr, .u-vt-row):hover:not(:focus-visible, [data-on="true"], [aria-selected="true"], .u-kcard *) > * { --u-step: var(--_over); --u-fault: var(--_over-fault); --_hov-f: var(--_over-f, 2%); }
+  /* In Light a row pointed at steps up, toward a switch's paper track. In a panel's table that holds one it steps down,
+     and the switch keeps its tones at rest, so the choice made never turns from the darker part to the lighter. The three
+     (50%, 3%, 1%) go together: each control stands 1.12 off the row, and a fault's ink and a placeholder read (4.5). */
+  html[data-mode="light"] :is(.u-panel, .u-kcol) :is(.u-table, .u-vt):not(.u-kcard *):has(.u-seg) {
+    --_row: color-mix(in srgb, var(--u-step) 50%, var(--_surf)); --_over: color-mix(in srgb, var(--u-text) 3%, var(--u-step)); --_over-f: 1%; --_seg: var(--_up);
+  }
 }
 .u-panel .u-panel { background: transparent; padding: 0; border-radius: 0; }
 .u-panel .u-step, .u-step { background: var(--u-step); }
@@ -201,9 +207,10 @@ button.u-row { border: 0; background: none; text-align: start; cursor: pointer; 
 /* A quiet button has no fill at rest, so where one starts a line its words are the edge the eye reads: they line up with
    the text over them and its tone reaches 8px past, as a list row's. Only where the kit knows it leads: an inspector's
    actions, a split pane's Back, an empty state. Not in a row of a Page's own: bare words before it are no element, so
-   `:first-child` would count it first and pull it onto them. */
+   `:first-child` would count it first and pull it onto them. A word shorter than a finger's width starts there too, not
+   in the middle of it. */
 .u-btn:where(.quiet, [data-kind="quiet"]):where(.u-insp-acts > :first-child, .u-split > .u-split-back, :is(.u-page, .u-page > .u-sec, .u-panel, .u-panel > .u-sec) > .u-empty > *) {
-  flex-shrink: 0; min-width: var(--u-tap); margin-inline-start: -8px; padding-inline: 7px;
+  flex-shrink: 0; justify-content: flex-start; min-width: var(--u-tap); margin-inline-start: -8px; padding-inline: 7px;
 }
 /* To a mouse a button in a row, a list's or a table's, is 28px, so it stands 4px clear of a 36px row's edges. A switch
    and a field there are too, below. */
@@ -226,6 +233,10 @@ button.u-row { border: 0; background: none; text-align: start; cursor: pointer; 
    is more past it, as the app's own strips, and a choice pressed comes to the middle (switches.ts marks the ends and
    moves it). The gradient is the fade's mask alone: it paints nothing. */
 .u-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--u-r-pill); background: var(--_up); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+/* On a row pointed at, whose tone is most of the way to the track's own, the track is --u-step, as a soft button's there
+   (which a panel's row lifts, above); in a Light panel's table, its own at rest (--_seg, above). A row in focus or chosen
+   has its own tones. Of one class's weight, as `.u-seg`. */
+:where(:is(.u-row:where(a, button), .u-table tbody tr, .u-vt-row):hover:not(:focus-visible, [data-on="true"], [aria-selected="true"])) .u-seg { background: var(--_seg, var(--u-step)); }
 .u-seg:is([data-more], [data-scrolled]) {
   --_fade-l: 0px; --_fade-r: 0px;
   -webkit-mask-image: linear-gradient(to right, transparent, black var(--_fade-l), black calc(100% - var(--_fade-r)), transparent);
@@ -233,7 +244,8 @@ button.u-row { border: 0; background: none; text-align: start; cursor: pointer; 
 }
 .u-seg[data-more] { --_fade-r: 32px; }
 .u-seg[data-scrolled] { --_fade-l: 24px; }
-.u-seg:is([data-more], [data-scrolled]):is([dir=rtl], [dir=rtl] *) {
+/* Right to left as the control itself runs (switches.ts says so), whatever the page around it does. */
+.u-seg[data-rtl]:is([data-more], [data-scrolled]) {
   -webkit-mask-image: linear-gradient(to left, transparent, black var(--_fade-l), black calc(100% - var(--_fade-r)), transparent);
   mask-image: linear-gradient(to left, transparent, black var(--_fade-l), black calc(100% - var(--_fade-r)), transparent);
 }
@@ -265,7 +277,7 @@ html[data-pointer="coarse"] .u-seg > button, html[data-pointer="coarse"] .u-seg 
   .u-seg { --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; forced-color-adjust: none; padding: 1px; border: 1px solid ButtonBorder; background: Canvas; }
   .u-seg > button, .u-seg > [role="tab"] { color: ButtonText; }
   .u-seg > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-on="true"]) { --u-text: HighlightText; --u-text-2: HighlightText; --u-fault: HighlightText; background: Highlight; color: HighlightText; }
-  .u-seg:is([data-more], [data-scrolled]), .u-seg:is([data-more], [data-scrolled]):is([dir=rtl], [dir=rtl] *) { -webkit-mask-image: none; mask-image: none; } /* its edge says where it ends */
+  .u-seg:is([data-more], [data-scrolled]), .u-seg[data-rtl]:is([data-more], [data-scrolled]) { -webkit-mask-image: none; mask-image: none; } /* its edge says where it ends */
   .u-seg > :is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; color: GrayText; }
   .u-seg > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-on="true"]):is(:disabled, [aria-disabled="true"]) { --u-text: Canvas; --u-text-2: Canvas; --u-fault: Canvas; background: GrayText; color: Canvas; }
 }
@@ -344,7 +356,7 @@ html[data-frame="phone"] .u-actionbar > .u-btn { flex: 1 1 0; }
 /* Nothing hangs under the last row: in a box that scrolls sideways, 1px would be a scrollbar. Nor has it a line, as a list. */
 .u-table tbody tr:last-child td:first-of-type::before, .u-vt-row:last-child::before { bottom: 0; }
 .u-table tbody:last-child > tr:last-child, .u-vt-row:last-child { --_line: transparent; }
-.u-table tbody tr:hover, .u-vt-row:hover { --_tone: color-mix(in srgb, var(--_up) 60%, var(--_surf)); --_line: transparent; }
+.u-table tbody tr:hover, .u-vt-row:hover { --_tone: var(--_row, color-mix(in srgb, var(--_up) 60%, var(--_surf))); --_line: transparent; }
 .u-table tbody tr:focus-visible, .u-vt-row:focus-visible { --_tone: var(--_lit); --_line: transparent; }
 /* The line over a row that takes a tone stands aside too, as a list's: it would end beside the tone's soft corners. */
 .u-table tbody tr:has(+ :is(tr:hover, tr:focus-visible, .u-dgrid tr[aria-selected="true"])), .u-vt-row:has(+ .u-vt-row:is(:hover, :focus-visible)) { --_line: transparent; }
@@ -376,8 +388,11 @@ html[data-frame="phone"] .u-table td.u-num { grid-column: 2; grid-row: 1; }
 .u-vt-body { position: relative; }
 .u-vt-row { position: absolute; z-index: 0; inset-inline: 0; padding-top: 1px; } /* as its line under it: what it holds stands midway */
 /* Its rows are one height, which the script reads here. Under a finger on the desk frame, with a control drawn in one
-   ([data-held], the script's), that is the control's 44px and 4px over and under it; the head stays. A phone's is so already. */
+   ([data-held], the script's), that is the control's 44px and 4px over and under it; the head stays. A phone's is so
+   already. A switch's track is 4px more than its choices, on a phone too ([data-held="seg"]). */
 :where(html[data-pointer="coarse"][data-frame="desk"]) .u-vt:where([data-held]) { --u-row: 52px; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .u-vt:where([data-held="seg"]) { --u-row: 56px; }
+:where(html[data-frame="phone"] .u-vt[data-held="seg"]) > .u-vt-head { height: 52px; }
 :where(html[data-pointer="coarse"][data-frame="desk"] .u-vt[data-held]) > .u-vt-head { height: var(--u-tap); }
 .u-vt-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -474,9 +489,10 @@ html[data-frame="phone"] .u-tl-ev { grid-template-columns: minmax(0, 1fr); row-g
 .u-split > .u-split-list { grid-area: list; min-width: 0; overflow-x: clip; }
 .u-split > .u-split-detail { grid-area: detail; min-width: 0; position: sticky; top: 0; }
 /* Beside the seam its words stand clear of it, and so does the list's own tone, its lines and its words on the other side.
-   Of no weight: any padding a Page gives either wins. */
+   Of no weight: any padding a Page gives either wins. One wrapper of a Page's own that pads all the detail holds counts
+   toward the 24px (--_lead, the script's: what is left of them). */
 :where(html:not([data-frame="phone"]) .u-split:not([data-stack]) > .u-split-list) { padding-inline-end: 12px; }
-:where(html:not([data-frame="phone"]) .u-split:not([data-stack]) > .u-split-detail) { padding-inline-start: 24px; }
+:where(html:not([data-frame="phone"]) .u-split:not([data-stack]) > .u-split-detail) { padding-inline-start: var(--_lead, 24px); }
 /* The seam: one hairline, there to be found rather than seen, with 13px to take hold of. Held, it says so in ink. */
 .u-split > .u-split-sep { grid-area: sep; align-self: stretch; position: relative; width: 1px; min-height: 100%; background: transparent; cursor: col-resize; touch-action: none; }
 .u-split > .u-split-sep::before { content: ""; position: absolute; inset: 0 -6px; }
@@ -509,6 +525,10 @@ html[data-frame="phone"] .u-split[data-show="list"] > .u-split-detail, .u-split[
 html[data-frame="phone"] .u-split[data-show="detail"], .u-split[data-stack][data-show="detail"] { grid-template-areas: "back" "detail"; row-gap: 8px; }
 html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-list, .u-split[data-stack][data-show="detail"] > .u-split-list { display: none; }
 html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[data-stack][data-show="detail"] > .u-split-back { display: inline-flex; grid-area: back; justify-self: start; }
+/* It says where it goes, behind a chevron drawn as a fold's: its tip stands on the text's edge, and it points the way
+   the words start from. */
+.u-split > .u-split-back::before { content: ""; flex: none; width: 7px; height: 7px; margin-inline: 2px -2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(135deg); }
+.u-split > .u-split-back:is([dir=rtl] *)::before { transform: rotate(-45deg); }
 
 /* Diff viewer: two texts, escaped, line beside line; Removed and Added said in words and by their sign, never by hue:
    what changed is in ink, what did not recedes, and no line is boxed. Unified when narrow. */

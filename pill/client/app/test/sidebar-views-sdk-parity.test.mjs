@@ -81,6 +81,7 @@ function world() {
     DOMException,
     URL,
     structuredClone,
+    Event,
   };
   const ctx = vm.createContext(g);
   vm.runInContext("window = globalThis;", ctx);

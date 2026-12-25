@@ -61,6 +61,8 @@ export function bootFrame(
   const Prom = Promise;
   const Table = Map;
   const isArr = Array.isArray;
+  const Ev = Event;
+  const hear = win.dispatchEvent.bind(win) as (e: Event) => boolean;
   const now = Date.now;
   const listen = (on: EventTarget, type: string, fn: (e: Event) => void, opts?: AddEventListenerOptions | boolean) => on.addEventListener(type, fn as EventListener, opts);
 
@@ -454,7 +456,10 @@ export function bootFrame(
     { passive: true },
   );
   const restore = () => {
-    if (cfg.scrollY > 0) win.scrollTo(0, cfg.scrollY);
+    if (!(cfg.scrollY > 0)) return;
+    // Told first: a long table still on its way to a row (`scrollTo`, ui.ts) lets it go.
+    hear(new Ev("pill-restore"));
+    win.scrollTo(0, cfg.scrollY);
   };
 
   // Leaving for another document, by any way: the app is told as this one goes. Capture listeners on the window,

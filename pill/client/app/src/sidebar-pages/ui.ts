@@ -280,10 +280,13 @@ export function makeUi(): Ui {
       }
       drawn = [w.start, w.end];
       drawnH = h;
-      // Under a finger a row that holds a control is taller (kit.css, [data-held]). Said from the first one drawn and
-      // kept, so the rows' one height does not come and go as they scroll; the row at the top stays there.
-      if (host.hasAttribute("data-held") || !body.querySelectorAll(".u-btn, .u-input, .u-select").length) return arrived();
-      host.setAttribute("data-held", "");
+      // Under a finger a row that holds a control is taller, and one with a switch taller still (kit.css, [data-held]).
+      // Said from the first one drawn and kept, so the rows' one height does not come and go as they scroll; the row at
+      // the top stays there.
+      const was = host.getAttribute("data-held");
+      const holds = was === "seg" ? was : body.querySelectorAll(".u-seg").length ? "seg" : body.querySelectorAll(".u-btn, .u-input, .u-select").length ? "" : was;
+      if (holds === null || holds === was) return arrived();
+      host.setAttribute("data-held", holds);
       const now = rowH();
       if (now === h) return arrived();
       body.style.height = `${rows.length * now}px`;
@@ -309,7 +312,8 @@ export function makeUi(): Ui {
     const letGo = () => {
       goal = null;
     };
-    const HANDS = ["wheel", "touchstart", "pointerdown", "keydown"];
+    // A hand's, and the app's as it puts the page back where it was left (frame.ts `restore`).
+    const HANDS = ["wheel", "touchstart", "pointerdown", "keydown", "pill-restore"];
     // Heard first, on the way down: a Page that calls `scrollTo` from its own key or press sets the goal after this.
     for (const t of HANDS) win.addEventListener(t, letGo, { capture: true, passive: true });
     const soon = () => {
@@ -330,7 +334,7 @@ export function makeUi(): Ui {
       },
       scrollTo(index) {
         // Kept until it is there, or a hand moves the page: rows grown on the way (above) would leave it short.
-        goal = host.hasAttribute("data-held") || Math.abs(off(index)) <= 2 ? null : index;
+        goal = host.getAttribute("data-held") === "seg" || Math.abs(off(index)) <= 2 ? null : index;
         go(index);
       },
       range: () => [drawn[0], drawn[1]],
@@ -905,12 +909,25 @@ export function makeUi(): Ui {
     let listScroll = 0;
     const win = doc.defaultView;
     const phone = () => doc.documentElement.getAttribute("data-frame") === "phone";
+    // A detail that is one wrapper of the Page's own, padded, is given what that leaves short of the pane's 24px alone
+    // (kit.css, --_lead). A wrapper with a tone or an edge is a card, which stands clear of the seam itself; a row or a
+    // control pads its own words. With anything beside it, words of no element too, the pane's 24px stand.
+    const pads = () => {
+      const bare = Array.from(detail!.childNodes ?? []).some((n) => n.nodeType === 3 && !!n.textContent?.trim());
+      const w = detail!.children?.length === 1 && !bare ? detail!.children[0] : null;
+      const cs = w && win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(w) : null;
+      const pad = cs ? parseFloat(cs.paddingInlineStart) || 0 : 0;
+      const own = !!w && !!cs && pad > 0 && /^(transparent|rgba\(.*, 0\))$/.test(cs.backgroundColor) && !(parseFloat(cs.borderInlineStartWidth) > 0) && !w.matches("a, button, .u-row, .u-chip");
+      if (own) detail!.style.setProperty("--_lead", `${Math.max(0, 24 - pad)}px`);
+      else detail!.style.removeProperty?.("--_lead");
+    };
     // Filling the frame: the split runs from where it starts to the frame's foot; each pane scrolls on its own.
     const fit = () => {
       const width = host.getBoundingClientRect().width;
       const stacked = phone() || (typeof o.stack === "number" && width > 0 && width < o.stack);
       if (stacked) host.setAttribute("data-stack", "");
       else host.removeAttribute("data-stack");
+      pads();
       if (!o.fill || !win || stacked) {
         host.style.removeProperty?.("height");
         return;
@@ -935,7 +952,7 @@ export function makeUi(): Ui {
       sep.setAttribute("aria-valuemin", String(lo()));
       sep.setAttribute("aria-valuemax", String(hi()));
       sep.setAttribute("aria-valuenow", String(size));
-      back.textContent = o.back || "Back";
+      back.textContent = o.back || "Back to list";
     };
     const setSize = (v: number) => {
       size = clamp(v);
@@ -994,6 +1011,10 @@ export function makeUi(): Ui {
     const RO = (win as (Window & { ResizeObserver?: typeof ResizeObserver }) | null)?.ResizeObserver;
     const watch = typeof RO === "function" ? new RO(() => fit()) : null;
     watch?.observe(host);
+    // What the detail shows is drawn again as another row is chosen.
+    const MO = (win as (Window & { MutationObserver?: typeof MutationObserver }) | null)?.MutationObserver;
+    const redrawn = typeof MO === "function" ? new MO(pads) : null;
+    redrawn?.observe(detail!, { childList: true });
     draw();
     fit();
     return {
@@ -1014,6 +1035,8 @@ export function makeUi(): Ui {
         back.removeEventListener("click", onBack);
         if (win && typeof win.removeEventListener === "function") win.removeEventListener("resize", fit);
         watch?.disconnect();
+        redrawn?.disconnect();
+        detail!.style.removeProperty?.("--_lead");
         sep.remove();
         back.remove();
         host.classList.remove("u-split");
