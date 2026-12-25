@@ -42,7 +42,7 @@ pub use pill_platform::transport::hub_pipe::{check_server, connect as connect_pi
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_PIPE_BUSY, HANDLE_FLAG_INHERIT, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
+    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, HANDLE_FLAG_INHERIT, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
     INVALID_HANDLE_VALUE, STILL_ACTIVE,
 };
 use windows_sys::Win32::Security::Authorization::{
@@ -363,16 +363,26 @@ impl Drop for PipeListener {
 }
 
 /// The blocking twin of [`connect_pipe_from_file`], for the command line:
-/// a file to write requests to and read answers from.
+/// a file to write requests to and read answers from. A pipe whose every
+/// instance is taken is tried again once one may be free, by the name the
+/// pointer holds then: a hub started since has another.
 pub fn connect_pipe_from_file_sync(path: &Path, within: Duration) -> io::Result<File> {
-    let name = read_pointer(path)?;
     let until = std::time::Instant::now() + within;
     let pipe = loop {
+        let name = read_pointer(path)?;
         match open_sync(&name) {
             Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && std::time::Instant::now() < until => {
+                // Never 0, which asks for the pipe's own default wait.
+                let left = until.saturating_duration_since(std::time::Instant::now()).as_millis().clamp(1, 100) as u32;
                 let wide_name = wide(OsStr::new(&name));
-                // SAFETY: a NUL-ended name alive for the call.
-                unsafe { WaitNamedPipeW(wide_name.as_ptr(), 100) };
+                // SAFETY: a NUL-ended name alive for the call; GetLastError
+                // only reads this thread's last error code.
+                let failed = unsafe { (WaitNamedPipeW(wide_name.as_ptr(), left) == 0).then(|| GetLastError()) };
+                // It waited, or the pipe is gone and the pointer says where
+                // to now. Any other failure may have come at once.
+                if failed.is_some_and(|code| code != ERROR_SEM_TIMEOUT && code != ERROR_FILE_NOT_FOUND) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
             opened => break opened?,
         }
@@ -753,6 +763,56 @@ mod tests {
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
         let refused = connect_pipe_from_file_sync(&path, Duration::from_secs(1)).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A caller waiting on a pipe whose every instance is taken goes to the
+    /// pipe the pointer names since, never back to the old name alone.
+    #[tokio::test]
+    async fn a_caller_waiting_on_a_busy_pipe_follows_its_pointer_to_a_new_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = room("rotated");
+        let path = dir.join("hub.sock");
+        let old = pipe_name().unwrap();
+        // The one instance there is, taken for as long as the test runs.
+        let _old_server = instance(&old, true).unwrap();
+        let _old_caller = open_sync(&old).unwrap();
+        write_pointer(&path, &old).unwrap();
+        let busy = open_sync(&old).unwrap_err();
+        assert_eq!(busy.raw_os_error(), Some(ERROR_PIPE_BUSY as i32), "{busy}");
+        let late = connect_pipe_from_file_sync(&path, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(late.raw_os_error(), Some(ERROR_PIPE_BUSY as i32), "past its time: {late}");
+
+        let (started, has_started) = tokio::sync::oneshot::channel();
+        let caller = tokio::task::spawn_blocking({
+            let path = path.clone();
+            move || {
+                started.send(()).unwrap();
+                let mut pipe = connect_pipe_from_file_sync(&path, Duration::from_secs(60))?;
+                pipe.write_all(b"ping")?;
+                let mut back = [0u8; 4];
+                io::Read::read_exact(&mut pipe, &mut back)?;
+                io::Result::Ok(back)
+            }
+        });
+        has_started.await.unwrap();
+        // Long enough for it to have read the old name.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!caller.is_finished(), "it waits while the pointer names the busy pipe");
+        let mut listener = PipeListener::bind(&path).unwrap();
+        assert_ne!(listener.name(), old);
+        let served = async {
+            let mut pipe = listener.accept().await.unwrap();
+            let mut got = [0u8; 4];
+            pipe.read_exact(&mut got).await.unwrap();
+            pipe.write_all(&got).await.unwrap();
+            // Held until the caller has read it and gone.
+            let _ = pipe.read(&mut got).await;
+        };
+        let (back, ()) = tokio::join!(caller, served);
+        assert_eq!(&back.unwrap().unwrap(), b"ping");
+        assert_eq!(open_sync(&old).unwrap_err().raw_os_error(), Some(ERROR_PIPE_BUSY as i32), "the old pipe never came free");
+        drop(listener);
         let _ = std::fs::remove_dir_all(dir);
     }
 

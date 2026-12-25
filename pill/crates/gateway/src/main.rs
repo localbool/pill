@@ -85,7 +85,7 @@ fn run(check: bool, path: &Path) -> Result<(), String> {
     let files = raise_file_limit();
     // Before the link says hello: the hello says it drains, and a drain
     // signal that came before its handler would end the process at once.
-    let signals = Signals::install()?;
+    let mut signals = Signals::install()?;
     if let Some(link) = setup.link.clone() {
         // Everything comes from the hub: the gateway does not listen until
         // the hub has welcomed it.
@@ -127,7 +127,14 @@ fn run(check: bool, path: &Path) -> Result<(), String> {
     accounts.save_if_changed()
 }
 
-/// The signals that stop the gateway, taken from the start.
+/// The signals that stop the gateway, taken from the start and held until it
+/// has stopped.
+///
+/// On Windows a console event's listener only counts while it is held: with
+/// none for an event, Windows ends the process there and then (0xC000013A).
+/// So there they are never let go of: a stop asked again while the gateway
+/// still writes out what it recorded, up to the process's last moment, does
+/// not cut it short, as a second SIGTERM does not on Unix.
 struct Signals {
     runtime: tokio::runtime::Runtime,
     terminate: Terminate,
@@ -145,14 +152,17 @@ type Drain = tokio::signal::unix::Signal;
 /// On Windows the console's break, close and shutdown events terminate
 /// it: each stops it at once, as SIGTERM does on Unix.
 #[cfg(windows)]
-struct Terminate {
+type Terminate = &'static mut ConsoleStop;
+
+#[cfg(windows)]
+struct ConsoleStop {
     brk: tokio::signal::windows::CtrlBreak,
     close: tokio::signal::windows::CtrlClose,
     shutdown: tokio::signal::windows::CtrlShutdown,
 }
 
 #[cfg(windows)]
-impl Terminate {
+impl ConsoleStop {
     async fn recv(&mut self) -> Option<()> {
         tokio::select! {
             got = self.brk.recv() => got,
@@ -164,7 +174,7 @@ impl Terminate {
 
 /// Ctrl-C interrupts it, as SIGINT does on Unix.
 #[cfg(windows)]
-type Interrupt = tokio::signal::windows::CtrlC;
+type Interrupt = &'static mut tokio::signal::windows::CtrlC;
 
 /// Windows has no drain signal (the hub's link is told it does not drain:
 /// [`pill_gateway::link::FEATURES`]): nothing ever comes.
@@ -211,7 +221,7 @@ impl Signals {
         // Each handler is in place from here on: what comes before `wait`
         // is kept for it.
         let entered = runtime.enter();
-        let terminate = Terminate {
+        let terminate = ConsoleStop {
             brk: ctrl_break().map_err(|e| e.to_string())?,
             close: ctrl_close().map_err(|e| e.to_string())?,
             shutdown: ctrl_shutdown().map_err(|e| e.to_string())?,
@@ -220,20 +230,21 @@ impl Signals {
         drop(entered);
         Ok(Signals {
             runtime,
-            terminate,
-            interrupt,
+            // The listeners alone are leaked, never the runtime.
+            terminate: Box::leak(Box::new(terminate)),
+            interrupt: Box::leak(Box::new(interrupt)),
             drain: Drain,
         })
     }
 
     /// Waits until the process is told to stop: at once, on terminate or
     /// interrupt; or, told to drain, once no request is under way.
-    fn wait(self, gateway: &Gateway) -> Result<(), String> {
+    fn wait(&mut self, gateway: &Gateway) -> Result<(), String> {
         let Signals {
             runtime,
-            mut terminate,
-            mut interrupt,
-            mut drain,
+            terminate,
+            interrupt,
+            drain,
         } = self;
         runtime.block_on(async {
             let mut draining = false;
@@ -272,5 +283,99 @@ impl Signals {
                 }
             }
         })
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    use windows_sys::Win32::System::Console::{
+        GenerateConsoleCtrlEvent, GetConsoleProcessList, CTRL_BREAK_EVENT,
+    };
+    use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+
+    use super::*;
+
+    /// The other side of [`a_stop_asked_again_while_it_stops_never_cuts_it_short`],
+    /// run by it alone: a gateway that stops as [`run`] does, but slowly. At
+    /// each stage it waits to hear that it was told again, and gives that
+    /// event time to come.
+    #[test]
+    #[ignore = "started by the test of a stop asked again, as a process of its own"]
+    fn stops_slowly_once_told() {
+        let told_again = |stage: &str| {
+            eprintln!("{stage}");
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        let setup: Setup = serde_json::from_value(serde_json::json!({
+            "gateway": { "listen": ["127.0.0.1:0"], "workers": 1 },
+            "accounts": [],
+            "threads": [],
+        }))
+        .unwrap();
+        let mut signals = Signals::install().unwrap();
+        let (hub, accounts) = setup.hub().unwrap();
+        let gateway = Gateway::start(setup.gateway.clone(), hub).unwrap();
+        eprintln!("waiting to be told");
+        signals.wait(&gateway).unwrap();
+        told_again("stopping");
+        gateway.stop();
+        accounts.save_if_changed().unwrap();
+        // Nor once `run` has returned, while the process still ends.
+        drop(signals);
+        told_again("let go");
+        eprintln!("saved");
+    }
+
+    /// CTRL_BREAK_EVENT, what a hub stops its gateway with, sent again while
+    /// the gateway is still stopping, never has Windows end it (0xC000013A)
+    /// before it has written out what it recorded. A process of its own is
+    /// told, as this one runs others.
+    #[test]
+    fn a_stop_asked_again_while_it_stops_never_cuts_it_short() {
+        // SAFETY: one id is written at most, into the one there is room for.
+        if unsafe { GetConsoleProcessList(&mut 0, 1) } == 0 {
+            eprintln!("skipped: no console, so no console event can be sent");
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::stops_slowly_once_told",
+                "--ignored",
+                "--nocapture",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut answers = child.stdin.take().unwrap();
+        let mut said = BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut hear = |word: &str| {
+            let heard = said.by_ref().map_while(Result::ok).any(|line| line == word);
+            assert!(heard, "it ended before it said `{word}`");
+        };
+        let tell = || {
+            // SAFETY: an event to the group the child started above leads.
+            let sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) };
+            assert_ne!(sent, 0, "{}", std::io::Error::last_os_error());
+        };
+        hear("waiting to be told");
+        tell();
+        for stage in ["stopping", "let go"] {
+            hear(stage);
+            tell();
+            writeln!(answers).unwrap();
+        }
+        hear("saved");
+        let ended = child.wait().unwrap();
+        assert_eq!(ended.code(), Some(0), "{ended:?}");
     }
 }

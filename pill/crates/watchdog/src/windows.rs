@@ -397,9 +397,15 @@ mod tests {
 
     /// A buffer laid out as the kernel lays it: the string, then its text.
     fn laid_out(text: &str) -> (Vec<u64>, u32) {
+        laid_out_at(text, 0)
+    }
+
+    /// The same, with `gap` bytes (even) left between the two.
+    fn laid_out_at(text: &str, gap: usize) -> (Vec<u64>, u32) {
         let wide: Vec<u16> = text.encode_utf16().collect();
-        let head = std::mem::size_of::<UnicodeString>();
+        let head = std::mem::size_of::<UnicodeString>() + gap;
         let mut buffer = vec![0u64; 16];
+        assert!(gap.is_multiple_of(2) && head + wide.len() * 2 <= std::mem::size_of_val(&buffer[..]));
         let base = buffer.as_mut_ptr().cast::<u8>();
         // SAFETY: all writes land inside the 128-byte buffer.
         unsafe {
@@ -422,6 +428,12 @@ mod tests {
         // Fewer bytes filled than the text says: refused.
         assert_eq!(text_at_start(&buffer, returned - 2), None);
         assert_eq!(text_at_start(&buffer, 4), None);
+        // Text further in is read from where it is said to start, and held
+        // to what was filled from there.
+        let (further, filled) = laid_out_at("pill-gateway.exe a", 8);
+        assert_eq!(filled, returned + 8);
+        assert_eq!(text_at_start(&further, filled).as_deref(), Some("pill-gateway.exe a"));
+        assert_eq!(text_at_start(&further, filled - 2), None);
 
         let head = std::mem::size_of::<UnicodeString>();
         let base = buffer.as_ptr().cast::<u8>();
