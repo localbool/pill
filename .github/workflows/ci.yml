@@ -308,11 +308,20 @@ jobs:
           cache-dependency-path: |
             pill/client/sync/package-lock.json
             pill/client/app/package-lock.json
+            pill/agent-skill/package-lock.json
       - name: Sync client
         run: |
           set -euo pipefail
           npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
           npm --prefix pill/client/sync run build
+      # The skill external agents pair with a hub by: its one built file is
+      # committed (the hub and pill.link serve it), so it is checked to be
+      # what the sources build, here and in client/sync, which it takes in.
+      - name: External agent skill
+        run: |
+          set -euo pipefail
+          npm --prefix pill/agent-skill ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/agent-skill test
       # anomalyco/tear (wiki engineering/tear-testing): the sync client's
       # property tests under node:test, then its model tests (*.tear.ts),
       # whose hosts run in Bun. pill/scripts/tear-run.sh finds tear and Bun

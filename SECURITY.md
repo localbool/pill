@@ -139,6 +139,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   counted at all (a pairing link opened for one still is). Individual event rows are kept for about
   90 days and daily active cohort pairs are archived for aggregate retention (see
   `https://pill.dev/privacy/`).
+- **External agents (`pill/agent-skill/pill-agent.mjs`).** The client an agent of yours outside Pill
+  runs on its own machine connects only to the hub or relay its pairing link names, through the
+  proxy that machine sets, if any.
 - **Push notifications (through the relay).** Only while you keep the relay on, and only to a
   phone or tablet you registered for notifications in the Pill app, the hub sends each
   notification as an HTTPS `POST /v1/push/send` to the same relay, signed with the hub's relay

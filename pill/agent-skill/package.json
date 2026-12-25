@@ -1,0 +1,27 @@
+{
+  "name": "@pill/agent-skill",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The skill an external personal agent pairs with a Pill hub by: SKILL.md and pill-agent.mjs, one file with no dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pill-tech/pill.git",
+    "directory": "pill/agent-skill"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "test": "npm run typecheck && npm run check && node --test --test-timeout=180000 --test-reporter=spec test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  }
+}
