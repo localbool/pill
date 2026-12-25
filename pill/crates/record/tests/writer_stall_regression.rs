@@ -221,7 +221,7 @@ fn helper_under(w: &mut World, project: &ProjectId, parent: &ThreadId, role: Opt
 /// its node says, so a writing helper holds its lead's claim (#42904: an
 /// idle one, its turn done and nothing waiting, holds nothing).
 fn at_work(w: &mut World, thread: &ThreadId) {
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     let row = thread_row(w, thread);
     assert!(row.holds_work && row.state != ThreadState::Archived, "the premise: at work");
 }

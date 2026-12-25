@@ -2495,17 +2495,30 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
     // A steer beginning a turn of its own (`SteerInto::NewTurn`): its
     // command is said back (Follow-up 14B M5), its run never waited for.
     let mut new_turn = false;
+    // Where the journal ends as a steer is given, for the start of the turn
+    // it begins ([`threads::Note::TurnGiven`]): what that turn says comes
+    // after. Never for one given again as the node starts.
+    let journal_tail = || REPLAYING.try_with(|_| ()).is_err().then(|| node.engine.journal_tail(&row.chat)).flatten().map(|tail| tail.unwrap_or(0));
+    // The same, for one given into the running turn that the engine keeps
+    // past it: its harness may read it only once that turn is over, as the
+    // next. Read before the look at whether a turn runs, so that turn's end
+    // comes after it.
+    let mut into_turn = None;
     let command = with_files(if message.steer {
         // A steer given with no turn running begins the next turn itself
         // (one held until the last turn ended, say): the rules every turn
         // says (Memory's, the heavy-jobs rule) go before it, as for a turn
         // the hub starts. The engine builds that run from the chat's
         // config, so the config is the thread's first.
+        let before = journal_tail();
         let running = node.engine.turn_running(&row.chat);
         let turn_rules;
         let into = if turn_only_steer {
-            SteerInto::RunningOnly { keep: keeps_if_orphaned(&row.thread, message, kept_by_node) }
+            let keep = keeps_if_orphaned(&row.thread, message, kept_by_node);
+            into_turn = before.filter(|_| keep);
+            SteerInto::RunningOnly { keep }
         } else if running {
+            into_turn = before;
             SteerInto::Running
         } else {
             // A turn it begins is a turn as any other: its folder is asked
@@ -2552,12 +2565,18 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
             },
         })
     }, &message.attachments);
+    let after = new_turn.then(journal_tail).flatten();
     let queued = node.engine.call(engine::CALL_COMMAND, json!({ "chatId": row.chat, "command": command })).await?;
     if *into_running && let Some(id) = queued.get("commandId").and_then(Value::as_str) {
         node.shared.told_steer_queued(&row.thread, &message.id, id);
     }
     if new_turn {
         *new_turn_command = queued.get("commandId").and_then(Value::as_str).map(str::to_owned);
+        if let (Some(command), Some(after)) = (new_turn_command.clone(), after) {
+            threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command, after)));
+        }
+    } else if let (Some(command), Some(after)) = (queued.get("commandId").and_then(Value::as_str), into_turn) {
+        threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command.to_owned(), after).into_running()));
     }
     // A run the engine takes is only queued: one it then refuses (its
     // harness not resolved, its session not started) begins no turn and

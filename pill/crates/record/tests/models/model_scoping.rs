@@ -832,7 +832,7 @@ fn queue_why(w: &World, thread: &ThreadId) -> Option<String> {
 }
 
 fn holds_work(w: &mut World, thread: &ThreadId, holds: bool) -> Applied {
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: holds, drains: false })).unwrap()
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: holds, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap()
 }
 
 /// A target whose harness is gone when its turn would start never fails

@@ -302,7 +302,20 @@ stored!(
     // (running from then, said to take none, bound as a turn taking none).
     // And the commands members' messages came with, for those still waiting
     // only: however a message leaves the queue, its command goes with it.
+    //
+    // And the cloud sandbox a turn was placed in: gone with the turn, so an
+    // idle thread runs nowhere, unless its harness still works there in the
+    // background (`Thread::holds_work`: a subagent of its own). Then the
+    // sandbox is awake and what works in it calls the hub: kept until that
+    // work ends or the thread sleeps or is archived, and through the wait of
+    // the next turn to be placed, which then says where it is itself.
     |row, now| {
+        let works_on = row.holds_work && !matches!(row.state, ThreadState::Archived | ThreadState::Asleep);
+        if !works_on && (row.state != ThreadState::Running || row.running_since.is_none()) {
+            row.turn_in_sandbox = false;
+            row.turn_sandbox_provider = None;
+            row.turn_sandbox_workspace = None;
+        }
         if !row.sent_with.is_empty() {
             row.sent_with.retain(|id, _| row.queued.iter().any(|m| &m.id == id));
         }
@@ -324,16 +337,10 @@ stored!(
             row.turn_unsaid = false;
             row.sandbox_status = None;
             row.lease_wait = None;
-            row.turn_in_sandbox = false;
-            row.turn_sandbox_provider = None;
-            row.turn_sandbox_workspace = None;
         } else if row.running_since.is_none() {
             row.running_since = Some(now);
             row.sandbox_status = None;
             row.lease_wait = None;
-            row.turn_in_sandbox = false;
-            row.turn_sandbox_provider = None;
-            row.turn_sandbox_workspace = None;
             row.turn_message = None;
             row.turn_unsaid = true;
             row.turn_reply_on = row.turn_binding(row.queued.first());

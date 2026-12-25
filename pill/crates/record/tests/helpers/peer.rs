@@ -1461,7 +1461,7 @@ fn a_queued_answer_goes_only_while_its_asker_runs_or_holds_work() {
     let third = takes_head(&mut w, &kit);
     let q2 = asked(&w.ok(World::agent(&kit), ask(&quotes, "And the captions?")));
     w.hub(ends(&kit, &third)).unwrap();
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: kit.clone(), holds_work: true, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: kit.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     w.ok(World::agent(&quotes), answer(&q2, "Done too."));
     let waiting = queued_ids(&w, &kit);
     assert_eq!(waiting.len(), 1);

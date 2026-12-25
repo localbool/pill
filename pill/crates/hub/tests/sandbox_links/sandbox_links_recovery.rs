@@ -2604,7 +2604,7 @@ async fn a_stalled_handshake_never_starts_a_server_anew_under_held_work() {
     drop(conn);
     let links = s.hub.sandbox_links.clone();
     wait_for("the dropped link to be seen", || links.live(&thread).is_none()).await;
-    let holds = pill_proto::command::Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false });
+    let holds = pill_proto::command::Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None });
     s.hub.record.hub(format!("test-holds:{thread}"), holds).await.expect("held work told");
     assert_eq!(s.member.thread(thread.as_str()).0["holds_work"], true);
     let bootstraps = s.bootstraps();

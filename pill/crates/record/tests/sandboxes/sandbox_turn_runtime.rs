@@ -434,11 +434,268 @@ fn a_turn_a_machine_began_ends_a_threads_sandbox_binding() {
     let row = lab.row(&t);
     assert_eq!((row.node.clone(), row.sandbox_provider.clone()), (None, Some(cloud.clone())), "the premise: it lives in its sandbox: {row:?}");
 
-    let began = lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: t.clone(), person_waiting: false, node: Some(studio.clone()) })).expect("asked");
+    let began = lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: t.clone(), person_waiting: false, node: Some(studio.clone()), sandbox_provider: None, sandbox_workspace: None })).expect("asked");
     assert_eq!(began.output, Output::Started, "the Studio's own turn is let in");
     let row = lab.row(&t);
     assert_eq!((row.state, row.node.clone(), row.sandbox_provider.clone()), (ThreadState::Running, Some(studio), None), "on the Studio, in no sandbox: {row:?}");
     assert!(row.place.is_some(), "at the Studio's place: {row:?}");
+}
+
+// ------------------------------------------- turns a sandbox began itself
+
+const WORKSPACE_THERE: &str = "/srv/sandbox/workspace";
+
+/// `hub.turn_begun` for a turn begun on `provider`'s sandbox link (a node
+/// the record does not know), as the hub sends it.
+fn begun_in(thread: &ThreadId, provider: Option<&SandboxProviderId>, workspace: Option<&str>) -> Command {
+    let link = NodeId::from_ulid(ulid::Ulid::new());
+    Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(link), sandbox_provider: provider.cloned(), sandbox_workspace: workspace.map(str::to_owned) })
+}
+
+/// Its harness holds background work, or none, as the hub tells it over the
+/// sandbox link.
+fn holds(thread: &ThreadId, holds_work: bool, provider: Option<&SandboxProviderId>, workspace: Option<&str>) -> Command {
+    Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work, drains: false, sandbox_provider: provider.cloned(), sandbox_workspace: workspace.map(str::to_owned) })
+}
+
+/// A provider that runs threads, in no chain a test here names.
+fn spare(lab: &mut Lab) -> SandboxProviderId {
+    add_provider(&mut lab.w, "/opt/pill-sandbox-spare", "Spare", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }))
+}
+
+type Placed = (bool, Option<SandboxProviderId>, Option<String>);
+
+fn placed(row: &Thread) -> Placed {
+    (row.turn_in_sandbox, row.turn_sandbox_provider.clone(), row.turn_sandbox_workspace.clone())
+}
+
+fn there(provider: &SandboxProviderId) -> Placed {
+    (true, Some(provider.clone()), Some(WORKSPACE_THERE.to_owned()))
+}
+
+const NOWHERE: Placed = (false, None, None);
+
+/// A turn a sandbox's link began by itself is let in and placed in one
+/// write: no row of it running ever says it runs nowhere, and no
+/// `hub.turn_started` is needed for what it calls.
+#[test]
+fn a_turn_a_sandbox_began_is_placed_as_it_is_let_in() {
+    let mut lab = lab(|_, _| None);
+    let (provider_lab, cloud) = (lab.lab.clone(), lab.cloud.clone());
+    for target in [ExecTarget::SandboxAuto, ExecTarget::SandboxChain { providers: vec![provider_lab, cloud.clone()] }] {
+        let t = lab.thread(None, "Woke itself", Some(target.clone()));
+        let began = lab.w.hub(begun_in(&t, Some(&cloud), Some(WORKSPACE_THERE))).unwrap();
+        assert_eq!(began.output, Output::Started, "{target:?}");
+        let row = lab.row(&t);
+        assert_eq!(placed(&row), there(&cloud), "{target:?}: {row:?}");
+        assert_eq!((row.sandbox_provider.clone(), row.turn_unsaid), (Some(cloud.clone()), false), "{target:?}: it lives there");
+        assert_eq!(lab.runtime(&t), sandbox(&cloud), "{target:?}");
+        lab.ends(&t);
+        assert_eq!((placed(&lab.row(&t)), lab.runtime(&t)), (NOWHERE, None), "{target:?}: gone with the turn");
+    }
+}
+
+/// What the hub names of a begun turn's sandbox is judged as
+/// `hub.turn_started` judges it: a provider the thread may not run in is
+/// never kept, nor its workspace; a workspace that is no folder a task may
+/// name is dropped alone; and a thread given a folder is told none.
+#[test]
+fn a_begun_turn_keeps_only_a_sandbox_its_thread_may_run_in() {
+    let mut lab = lab(|_, _| None);
+    let (provider_lab, cloud, jobs) = (lab.lab.clone(), lab.cloud.clone(), lab.jobs.clone());
+    let spare = spare(&mut lab);
+    let unknown: SandboxProviderId = "sbx_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+    for (spoofed, what) in [(&spare, "outside its chain"), (&jobs, "for jobs alone"), (&unknown, "one no one knows")] {
+        let t = lab.thread(None, what, Some(ExecTarget::SandboxChain { providers: vec![cloud.clone(), provider_lab.clone()] }));
+        assert_eq!(lab.w.hub(begun_in(&t, Some(spoofed), Some(WORKSPACE_THERE))).unwrap().output, Output::Started, "{what}");
+        assert_eq!((placed(&lab.row(&t)), lab.runtime(&t)), ((true, None, None), None), "{what}: fails closed");
+    }
+
+    let t = lab.thread(None, "A bad workspace", Some(ExecTarget::SandboxAuto));
+    lab.w.hub(begun_in(&t, Some(&cloud), Some("/"))).unwrap();
+    assert_eq!(placed(&lab.row(&t)), (true, Some(cloud.clone()), None));
+
+    // Named by a hub from before: as it was, until the hub says where.
+    let t = lab.thread(None, "Not said", Some(ExecTarget::SandboxAuto));
+    lab.w.hub(begun_in(&t, None, None)).unwrap();
+    assert_eq!((placed(&lab.row(&t)), lab.runtime(&t)), (NOWHERE, None));
+    lab.started(&t, None, None, Some(&cloud));
+    assert_eq!(lab.runtime(&t), sandbox(&cloud), "told after");
+
+    // A thread whose target names no sandbox runs in none.
+    let t = lab.thread(None, "No sandbox of its own", None);
+    lab.w.hub(begun_in(&t, Some(&cloud), Some(WORKSPACE_THERE))).unwrap();
+    assert_eq!((placed(&lab.row(&t)), lab.row(&t).sandbox_provider, lab.runtime(&t)), (NOWHERE, None, None));
+}
+
+/// A turn a paired machine began is on that machine, whatever sandbox the
+/// command names.
+#[test]
+fn a_turn_a_machine_began_is_in_no_sandbox_the_command_names() {
+    let mut lab = lab(|_, _| Some(ExecTarget::SandboxAuto));
+    let cloud = lab.cloud.clone();
+    let studio: NodeId = made(&lab.w.ok(lab.w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "0e".repeat(32)) })));
+    let t = lab.thread(None, "On the Studio", None);
+    lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: t.clone(), person_waiting: false, node: Some(studio.clone()), sandbox_provider: Some(cloud), sandbox_workspace: Some(WORKSPACE_THERE.into()) })).unwrap();
+    let row = lab.row(&t);
+    assert_eq!((placed(&row), row.node.clone(), row.sandbox_provider.clone()), (NOWHERE, Some(studio.clone()), None), "{row:?}");
+    assert_eq!(lab.runtime(&t), Some(EffectiveRuntime::Node { node: studio }));
+}
+
+// ---------------------------------- background work a turn left in its sandbox
+
+impl Lab {
+    /// A `sandbox:auto` thread, warm, whose ended turn left its harness
+    /// working in `cloud`'s sandbox.
+    fn left_working(&mut self, title: &str) -> ThreadId {
+        let cloud = self.cloud.clone();
+        let t = self.thread(None, title, Some(ExecTarget::SandboxAuto));
+        self.w.hub(begun_in(&t, Some(&cloud), Some(WORKSPACE_THERE))).unwrap();
+        self.w.hub(holds(&t, true, None, None)).unwrap();
+        self.ends(&t);
+        let row = self.row(&t);
+        assert_eq!((row.state, row.holds_work), (ThreadState::Warm, true), "the premise: {row:?}");
+        t
+    }
+}
+
+/// What a turn left working in its sandbox runs there still: known until
+/// the work ends, and nowhere the moment it does.
+#[test]
+fn work_left_in_a_sandbox_runs_there_until_it_ends() {
+    let mut lab = lab(|_, _| None);
+    let cloud = lab.cloud.clone();
+    let t = lab.left_working("Subagents at work");
+    assert_eq!((placed(&lab.row(&t)), lab.runtime(&t)), (there(&cloud), sandbox(&cloud)));
+    // The member moving the thread elsewhere moves its next turn, not this.
+    lab.w.ok(lab.w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: t.clone(), target: None, continue_with: None }));
+    assert_eq!(lab.runtime(&t), sandbox(&cloud));
+
+    lab.w.hub(holds(&t, false, None, None)).unwrap();
+    let row = lab.row(&t);
+    assert_eq!((row.state, placed(&row), lab.runtime(&t)), (ThreadState::Warm, NOWHERE, None), "idle: {row:?}");
+}
+
+/// Asleep or archived, nothing runs in its sandbox, whatever the row says
+/// of its work.
+#[test]
+fn a_thread_asleep_or_archived_runs_in_no_sandbox_though_it_held_work() {
+    let mut lab = lab(|_, _| None);
+    let cloud = lab.cloud.clone();
+    let asleep = lab.left_working("Put to sleep");
+    // Its next turn waits for its model; still its work's sandbox. Its wait
+    // cancelled, it sleeps.
+    lab.w.hub(Command::HubModelState(ModelStateSet { model: CAREFUL.into(), state: ModelState::Down { since: 1 } })).unwrap();
+    lab.w.hub(Command::HubTurnWanted(TurnWanted { thread: asleep.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    assert_eq!((lab.row(&asleep).state, lab.runtime(&asleep)), (ThreadState::Queued, sandbox(&cloud)), "the premise: it waits");
+    lab.w.ok(lab.w.member(), Command::QueueCancel(OnQueued { who: Runner::Thread { thread: asleep.clone() } }));
+    lab.w.hub(Command::HubModelState(ModelStateSet { model: CAREFUL.into(), state: ModelState::Up })).unwrap();
+    let row = lab.row(&asleep);
+    assert_eq!((row.state, placed(&row), lab.runtime(&asleep)), (ThreadState::Asleep, NOWHERE, None), "{row:?}");
+    // Nor does word of its work place it there again.
+    lab.w.hub(holds(&asleep, true, Some(&cloud), Some(WORKSPACE_THERE))).unwrap();
+    assert_eq!((placed(&lab.row(&asleep)), lab.runtime(&asleep)), (NOWHERE, None));
+
+    let archived = lab.left_working("Settled");
+    lab.w.ok(lab.w.member(), Command::ThreadArchive(OnThread { thread: archived.clone() }));
+    let row = lab.row(&archived);
+    assert_eq!((row.state, placed(&row), lab.runtime(&archived)), (ThreadState::Archived, NOWHERE, None), "{row:?}");
+    assert!(matches!(lab.w.hub(holds(&archived, true, Some(&cloud), Some(WORKSPACE_THERE))).unwrap().output, Output::Skipped { .. }));
+    assert_eq!(placed(&lab.row(&archived)), NOWHERE);
+}
+
+/// The turn's end came before word that its harness holds work: that word
+/// names the sandbox, and it is known again, told already or not. Judged as
+/// a turn placed there: a provider it may not run in places nothing, a bad
+/// workspace is dropped, and the work itself is noted all the same.
+#[test]
+fn word_of_work_held_after_its_turn_ended_says_where_it_runs() {
+    let mut lab = lab(|_, _| None);
+    let (provider_lab, cloud, jobs) = (lab.lab.clone(), lab.cloud.clone(), lab.jobs.clone());
+    let unknown: SandboxProviderId = "sbx_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+    let spare = spare(&mut lab);
+    let ended = |lab: &mut Lab, title: &str| {
+        let cloud = lab.cloud.clone();
+        let t = lab.thread(None, title, Some(ExecTarget::SandboxChain { providers: vec![cloud.clone(), provider_lab.clone()] }));
+        lab.w.hub(begun_in(&t, Some(&cloud), None)).unwrap();
+        lab.ends(&t);
+        assert_eq!(placed(&lab.row(&t)), NOWHERE, "the premise: its end took it");
+        t
+    };
+    let t = ended(&mut lab, "Its word came late");
+    assert_eq!(lab.w.hub(holds(&t, true, Some(&cloud), Some(WORKSPACE_THERE))).unwrap().output, Output::Done);
+    assert_eq!((placed(&lab.row(&t)), lab.runtime(&t)), (there(&cloud), sandbox(&cloud)));
+    // Known, the same word changes nothing.
+    assert!(matches!(lab.w.hub(holds(&t, true, Some(&cloud), Some(WORKSPACE_THERE))).unwrap().output, Output::Skipped { .. }));
+
+    // Held already, where it runs not known (a record of a hub from before).
+    let t = ended(&mut lab, "Held, its place unknown");
+    lab.w.hub(holds(&t, true, None, None)).unwrap();
+    assert_eq!((lab.row(&t).holds_work, lab.runtime(&t)), (true, None), "the premise");
+    assert_eq!(lab.w.hub(holds(&t, true, Some(&cloud), Some("/"))).unwrap().output, Output::Done);
+    assert_eq!((placed(&lab.row(&t)), lab.runtime(&t)), ((true, Some(cloud.clone()), None), sandbox(&cloud)), "a bad workspace is dropped alone");
+
+    for (spoofed, what) in [(&spare, "outside its chain"), (&jobs, "for jobs alone"), (&unknown, "one no one knows")] {
+        let t = ended(&mut lab, what);
+        lab.w.hub(holds(&t, true, Some(spoofed), Some(WORKSPACE_THERE))).unwrap();
+        let row = lab.row(&t);
+        assert_eq!((row.holds_work, placed(&row), lab.runtime(&t)), (true, NOWHERE, None), "{what}: noted, placed nowhere");
+    }
+}
+
+/// A thread on a machine, or at a place, is in no sandbox its work's word
+/// names.
+#[test]
+fn work_held_on_a_machine_is_in_no_sandbox() {
+    let mut lab = lab(|_, _| Some(ExecTarget::SandboxAuto));
+    let cloud = lab.cloud.clone();
+    let studio: NodeId = made(&lab.w.ok(lab.w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "0f".repeat(32)) })));
+    let on_node = lab.thread(None, "On the Studio", None);
+    lab.starts(&on_node);
+    lab.started(&on_node, Some(studio), None, None);
+    let place = lab.w.place("Rack", 4);
+    let at_place = lab.thread(None, "At the rack", None);
+    lab.starts(&at_place);
+    lab.started(&at_place, None, Some(place), None);
+    for t in [on_node, at_place] {
+        lab.ends(&t);
+        let row = lab.row(&t);
+        assert!(row.node.is_some() || row.place.is_some(), "the premise: {row:?}");
+        lab.w.hub(holds(&t, true, Some(&cloud), Some(WORKSPACE_THERE))).unwrap();
+        let row = lab.row(&t);
+        assert_eq!((row.holds_work, placed(&row)), (true, NOWHERE), "{row:?}");
+        assert_ne!(lab.runtime(&t), sandbox(&cloud));
+    }
+}
+
+/// The next turn waits to be placed while the last one's work goes on in its
+/// sandbox: that stays known until the hub says where the turn runs, which
+/// then says where the thread is: a machine, or that sandbox again.
+#[test]
+fn work_left_in_a_sandbox_keeps_its_place_until_the_next_turn_is_placed() {
+    let mut lab = lab(|_, _| None);
+    let cloud = lab.cloud.clone();
+    let studio: NodeId = made(&lab.w.ok(lab.w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1f".repeat(32)) })));
+    for on_machine in [false, true] {
+        let t = lab.left_working("Goes on");
+        if on_machine {
+            lab.w.ok(lab.w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: t.clone(), target: Some(ExecTarget::Node { node: studio.clone() }), continue_with: None }));
+        }
+        lab.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+        let row = lab.row(&t);
+        assert_eq!((row.state, row.turn_unsaid, placed(&row)), (ThreadState::Running, true, there(&cloud)), "{on_machine}: wanted, not placed: {row:?}");
+        if on_machine {
+            lab.started(&t, Some(studio.clone()), None, None);
+            assert_eq!((placed(&lab.row(&t)), lab.runtime(&t)), (NOWHERE, Some(EffectiveRuntime::Node { node: studio.clone() })));
+            // Its work still held, the turn's end places it nowhere else.
+            lab.ends(&t);
+            assert_eq!(placed(&lab.row(&t)), NOWHERE);
+        } else {
+            assert_eq!(lab.runtime(&t), sandbox(&cloud));
+            lab.started(&t, None, None, Some(&cloud));
+            assert_eq!(lab.runtime(&t), sandbox(&cloud));
+        }
+    }
 }
 
 // ---------------------------------------------------------- contacts

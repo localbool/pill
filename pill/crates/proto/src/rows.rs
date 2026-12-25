@@ -6349,9 +6349,12 @@ pub struct Thread {
     /// The turn running now was placed in a cloud sandbox of its own: said
     /// by the hub as that turn starts (`hub.turn_started` naming no node,
     /// for a thread at no place that runs in one), gone once a turn names
-    /// a node, a new turn starts, or the thread leaves running. Unlike
-    /// asking where the thread would run now, it is fixed for the turn: a
-    /// target changed after it was placed changes nothing.
+    /// a node, a new turn starts, or the thread leaves running. Kept past
+    /// the turn, and until the next is placed, only while its harness holds
+    /// background work there (`holds_work`) and the thread is neither asleep
+    /// nor archived. Unlike asking where the thread would run now, it is
+    /// fixed for the turn: a target changed after it was placed changes
+    /// nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn_in_sandbox: bool,
     /// The provider whose sandbox the turn running now was placed in, when

@@ -6010,15 +6010,93 @@ pub(crate) fn turn_begun(ctx: &mut Ctx, a: &TurnBegun) -> R<Output> {
     };
     // Bound to the node's own places only when the record knows the node:
     // one it does not (a cloud sandbox's runner) starts as any turn does.
-    let begun = Begun { node: node.as_ref().map(|n| &n.id) };
+    let begun = Begun {
+        node: node.as_ref().map(|n| &n.id),
+        sandbox_provider: a.sandbox_provider.as_ref(),
+        sandbox_workspace: a.sandbox_workspace.as_deref(),
+    };
     want_turn_in(ctx, &wanted, false, None, Some(begun))
 }
 
 /// A turn its node began by itself ([`turn_begun`]): the paired node
-/// running it, when the record knows that node.
+/// running it, when the record knows that node, and the sandbox it began in
+/// when the hub names one ([`TurnBegun::sandbox_provider`]).
 #[derive(Clone, Copy)]
 struct Begun<'a> {
     node: Option<&'a NodeId>,
+    sandbox_provider: Option<&'a SandboxProviderId>,
+    sandbox_workspace: Option<&'a str>,
+}
+
+/// Where a turn at no node and no place runs in a cloud sandbox of its own,
+/// as the hub named it and the record judges it ([`sandbox_placed`]).
+pub(crate) struct SandboxPlaced {
+    /// The providers it may run in: none, it is in no sandbox.
+    providers: Vec<SandboxProviderId>,
+    /// The one the hub named, when it is among them.
+    pub(crate) provider: Option<SandboxProviderId>,
+    /// Its workspace there, kept only with that provider.
+    pub(crate) workspace: Option<String>,
+}
+
+/// The one judge of where the hub says a turn runs, for `hub.turn_started`,
+/// `hub.turn_begun` and `hub.thread_holds_work`: refused with why where
+/// [`crate::hub::placement_gate_lived`] refuses it (`lived_on`,
+/// `let_in_at_place`: as there), on the machine `row` names or, naming none,
+/// in a sandbox. `own_sandbox`: the hub named no node and no place for it.
+/// Then, `row` naming none either, the provider is kept only when it is one
+/// the thread may run in (its target's candidates, or a contact's pinned
+/// provider), so a spoofed or stale one fails closed; and the folder it
+/// works in there only with that provider, only for a thread given no
+/// folder of its own, and only one a task may name that is never a home,
+/// system folder, volume or a folder of secrets
+/// ([`pill_proto::sandbox_workspace_ok`]).
+pub(crate) fn sandbox_placed(
+    ctx: &Ctx,
+    row: &Thread,
+    lived_on: Option<&NodeId>,
+    let_in_at_place: bool,
+    own_sandbox: bool,
+    provider: Option<&SandboxProviderId>,
+    workspace: Option<&str>,
+) -> R<Result<SandboxPlaced, String>> {
+    if let Some(why) = crate::hub::placement_gate_lived(ctx, row, lived_on, let_in_at_place)?.refused(row.node.is_none()) {
+        return Ok(Err(why.to_owned()));
+    }
+    let providers = if own_sandbox && row.node.is_none() && row.place.is_none() {
+        crate::hub::cloud_sandbox_providers(ctx, row)?
+    } else {
+        Vec::new()
+    };
+    let provider = provider.filter(|p| providers.contains(p)).cloned();
+    let given = row.folder.as_deref().is_some_and(|f| !f.trim().is_empty());
+    let workspace = workspace.filter(|_| provider.is_some() && !given).and_then(pill_proto::sandbox_workspace_ok);
+    Ok(Ok(SandboxPlaced { providers, provider, workspace }))
+}
+
+impl SandboxPlaced {
+    /// Writes it into the row of the turn placed so, fixed for that turn.
+    ///
+    /// And where the thread lives between turns, as `node` is for a machine
+    /// (never both): a turn in a cloud sandbox of its own keeps the provider
+    /// it runs in (else the one it lived in, if it may still run there, else
+    /// the first it may), so what it inherits moved to a machine never pulls
+    /// it out of its sandbox (`targets::effective_for_bound`). A turn on a
+    /// machine, or at a place, ends it. Never cleared as a turn ends.
+    fn write(self, row: &mut Thread) {
+        row.turn_in_sandbox = !self.providers.is_empty();
+        row.turn_sandbox_provider = self.provider;
+        row.turn_sandbox_workspace = self.workspace;
+        if row.turn_in_sandbox {
+            row.sandbox_provider = row
+                .turn_sandbox_provider
+                .clone()
+                .or_else(|| row.sandbox_provider.clone().filter(|p| self.providers.contains(p)))
+                .or_else(|| self.providers.first().cloned());
+        } else if row.node.is_some() || row.place.is_some() {
+            row.sandbox_provider = None;
+        }
+    }
 }
 
 /// A turn its node began by itself, about to start: it takes no message of
@@ -6079,14 +6157,17 @@ pub(crate) fn begun_refused(node: &str) -> String {
 ///
 /// Its node already said which message it took: none of the queue. A
 /// local or node-begun turn is never followed by `hub.turn_started` (only
-/// a cloud sandbox's link sends one, saying `message: None`), so the turn
+/// a cloud sandbox's link may send one, saying `message: None`), so the turn
 /// is stamped here as that would stamp it, never left to the store's
 /// guess from the queue's head (`ctx.rs`, `Thread`): running from now,
 /// having taken no message and said so (`turn_unsaid` false, so
 /// [`Thread::may_take`] is none and what waits at the head of the queue is
 /// answered, cancelled or joined where it waits), bound to no message's
 /// conversation (`turn_binding(None)`: where the thread last answered,
-/// never what heads its queue), and in no sandbox of an earlier turn.
+/// never what heads its queue), and in no sandbox of an earlier turn: in the
+/// one the hub says it began in, judged as `hub.turn_started` judges it
+/// ([`sandbox_placed`]) and written with the rest, so no reader ever finds
+/// it running nowhere. Refused there, nothing of the turn is written.
 fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub::Runs, begun: Begun<'_>) -> R<()> {
     row.state = ThreadState::Running;
     runs.write(row, ctx.now);
@@ -6099,6 +6180,9 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     row.turn_message = None;
     row.turn_unsaid = false;
     row.turn_reply_on = row.turn_binding(None);
+    // Its harness session's clock starts at its first turn, as
+    // `turn_started` starts it, which may never come for this one.
+    row.rotation.session_started_at.get_or_insert(ctx.now);
     hub::take_place(ctx, row, place);
     if let Some(node) = begun.node {
         if row.node.as_ref() != Some(node) {
@@ -6109,6 +6193,11 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     // never both (`Thread::sandbox_provider`), as `turn_started` keeps it.
     if row.node.is_some() || row.place.is_some() {
         row.sandbox_provider = None;
+    } else if begun.sandbox_provider.is_some() {
+        match sandbox_placed(ctx, row, None, false, true, begun.sandbox_provider, begun.sandbox_workspace)? {
+            Ok(placed) => placed.write(row),
+            Err(why) => return invalid(format!("{TURN_PLACEMENT_REFUSED}: {why}")),
+        }
     }
     ctx.put(row)
 }
@@ -8493,9 +8582,11 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // workspace, or one in a cloud sandbox of its own across a sealed wall,
     // is refused, nothing written; the hub ends it instead of sending it.
     // A node named, or one it lives on, is a machine; none, its sandbox.
-    if let Some(why) = crate::hub::placement_gate_lived(ctx, &row, lived_on.as_ref(), let_in_at_place)?.refused(row.node.is_none()) {
-        return invalid(format!("{TURN_PLACEMENT_REFUSED}: {why}"));
-    }
+    let own_sandbox = a.node.is_none() && a.place.is_none();
+    let placed = match sandbox_placed(ctx, &row, lived_on.as_ref(), let_in_at_place, own_sandbox, a.sandbox_provider.as_ref(), a.sandbox_workspace.as_deref())? {
+        Ok(placed) => placed,
+        Err(why) => return invalid(format!("{TURN_PLACEMENT_REFUSED}: {why}")),
+    };
     // The machine it runs on (the node named, or the one it lives on)
     // reaches its work, at a place too: that place's reach was weighed when
     // it was let in, not the machine's, which may be another (one it lived
@@ -8512,42 +8603,7 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // nothing of yet is not either, so a target changed after the runner
     // placed it changes nothing (each check a seal or a move makes of it
     // fails closed until then). Never from `hub.sandbox_status`.
-    let providers = if a.node.is_none() && row.node.is_none() && row.place.is_none() && a.place.is_none() {
-        crate::hub::cloud_sandbox_providers(ctx, &row)?
-    } else {
-        Vec::new()
-    };
-    row.turn_in_sandbox = !providers.is_empty();
-    // And the provider it runs in, as the hub names it: kept only when it
-    // is one this thread may run in (its target's candidates, or a
-    // contact's pinned provider), so a spoofed or stale one fails closed.
-    row.turn_sandbox_provider = a.sandbox_provider.clone().filter(|p| providers.contains(p));
-    // Where it lives between turns, as `node` is for a machine (never
-    // both): a turn in a cloud sandbox of its own keeps the provider it runs
-    // in (else the one it lived in, if it may still run there, else the
-    // first it may), so what it inherits moved to a machine never pulls it
-    // out of its sandbox (`targets::effective_for_bound`). A turn on a
-    // machine, or at a place, ends it. Never cleared as a turn ends.
-    if row.turn_in_sandbox {
-        row.sandbox_provider = row
-            .turn_sandbox_provider
-            .clone()
-            .or_else(|| row.sandbox_provider.clone().filter(|p| providers.contains(p)))
-            .or_else(|| providers.first().cloned());
-    } else if row.node.is_some() || row.place.is_some() {
-        row.sandbox_provider = None;
-    }
-    // And the folder it works in there, as the hub recorded that sandbox's
-    // workspace: kept only with a provider it may run in, and only a folder
-    // a task may name that is never a home, system folder, volume or a
-    // folder of secrets ([`pill_proto::sandbox_workspace_ok`]). Gone with
-    // the provider, so a turn on a node never trusts it.
-    // A thread given a folder works in that folder, never the workspace.
-    let given = row.folder.as_deref().is_some_and(|f| !f.trim().is_empty());
-    row.turn_sandbox_workspace = match (&row.turn_sandbox_provider, a.sandbox_workspace.as_deref()) {
-        (Some(_), Some(w)) if row.turn_in_sandbox && !given => pill_proto::sandbox_workspace_ok(w),
-        _ => None,
-    };
+    placed.write(&mut row);
     // A version waiting for its first turn begins with this one: its own
     // pieces come after `after`, and the version that ran until now ends there.
     if let Some(after) = a.after {

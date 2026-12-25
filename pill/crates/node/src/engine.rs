@@ -452,6 +452,21 @@ async fn listen(port: Option<u16>, data_dir: &Path, door: Arc<dyn RpcService>) -
     }
 }
 
+/// Whether a steer's command began a turn in its thread's live runtime, by
+/// how the engine resolved it: `None` while it has not. Taken into that
+/// runtime, it is applied with nothing more to say. Applied with a word is
+/// everything else the engine makes of a steer: a turn of a fresh session
+/// (which says its own start), one held until a turn or an update is over,
+/// or one a stop cancelled. Refused or dropped, it began none.
+fn began_live(status: zeron_doc::SessionCommandStatus, why: Option<&str>) -> Option<bool> {
+    use zeron_doc::SessionCommandStatus as Status;
+    match status {
+        Status::Pending => None,
+        Status::Applied => Some(why.is_none()),
+        Status::Rejected | Status::Expired | Status::Superseded | Status::Cancelled => Some(false),
+    }
+}
+
 impl Engine {
     /// Start the engine in this process, in its local scope: no account, no
     /// sync, nothing dialled but the feed address.
@@ -1033,6 +1048,14 @@ impl Engine {
         let handle = self.runtime.core().doc_host.open_local(chat)?;
         let commands = handle.doc().read_commands()?;
         Ok(commands.into_iter().find(|entry| entry.id == command).and_then(|entry| verdict(entry.status, entry.resolution)))
+    }
+
+    /// Whether the steer queued as `command` went into its thread's live
+    /// runtime ([`began_live`]): `None` while the engine has not got to it.
+    pub fn steer_began_live(&self, chat: &str, command: &str) -> anyhow::Result<Option<bool>> {
+        let handle = self.runtime.core().doc_host.open_local(chat)?;
+        let commands = handle.doc().read_commands()?;
+        Ok(commands.into_iter().find(|entry| entry.id == command).and_then(|entry| began_live(entry.status, entry.resolution.as_deref())))
     }
 
     /// Take out of the engine's queue for a thread every row whose id `take`
@@ -3288,6 +3311,17 @@ mod tests {
     fn a_cancelled_or_superseded_run_is_dropped_and_an_applied_one_taken() {
         use zeron_doc::SessionCommandStatus as Status;
         assert_eq!(verdict(Status::Applied, None), Some(RunTaken::Taken));
+        // A steer that began a turn where the session lives already is told
+        // from one that only reads as taken: held, cancelled by a stop, or
+        // run in a fresh session.
+        assert_eq!(began_live(Status::Pending, None), None);
+        assert_eq!(began_live(Status::Applied, None), Some(true));
+        for why in ["queued as new turn", "held until the turn ends", "held until the agent update finishes", "cancelled by the Stop sent after it"] {
+            assert_eq!(began_live(Status::Applied, Some(why)), Some(false), "{why}");
+        }
+        for over in [Status::Rejected, Status::Expired, Status::Superseded, Status::Cancelled] {
+            assert_eq!(began_live(over, None), Some(false), "{over:?}");
+        }
         assert_eq!(verdict(Status::Pending, None), None);
         assert!(matches!(verdict(Status::Cancelled, Some("stopped".into())), Some(RunTaken::Dropped(why)) if why.contains("cancelled") && why.contains("stopped")));
         assert!(matches!(verdict(Status::Superseded, None), Some(RunTaken::Dropped(why)) if why.contains("superseded")));

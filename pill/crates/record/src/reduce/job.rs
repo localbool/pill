@@ -943,7 +943,9 @@ fn takes_sandbox_workspace(row: &Thread) -> bool {
 ///
 /// - a thread whose turn runs in a sandbox of a provider it may run in has
 ///   the workspace the hub recorded for that turn
-///   (`Thread::turn_sandbox_workspace`, gone when the turn ends); a turn
+///   (`Thread::turn_sandbox_workspace`, gone when the turn ends, unless its
+///   harness still works there in the background, `Thread::holds_work`:
+///   then once that work ends, or the thread sleeps or is archived); a turn
 ///   recorded with none, or with one that is not a folder a task may name,
 ///   has none, and a parent's never stands in for it;
 /// - a helper its harness started in its parent's turn (`ParentAs::Helper`,

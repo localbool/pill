@@ -4867,16 +4867,66 @@ impl Runner {
     /// allows it. Where the record refuses the placing (`hub::placement_gate`)
     /// it says why, and the caller ends the turn and stops it on the link
     /// rather than leave it running there: admission judges the same, so
-    /// this is only ever a second line. Never for a turn on a machine of
-    /// the workspace, or a thread that is not running: nothing to say then.
+    /// this is only ever a second line. Never for a thread that is not
+    /// running: nothing to say then. Nor for a turn on a machine of the
+    /// workspace, save one the record shows in a sandbox still, not placed
+    /// itself yet (`turn_unsaid`): work the turn before left in its sandbox
+    /// (`Thread::holds_work`) keeps that one there until the next is placed,
+    /// and the thread was moved to the machine since. Told that machine, so
+    /// its turn is never taken to run in the sandbox it left.
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
         let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
-        if !self.outbox.is_sandbox_link(&link) {
+        let on_sandbox = self.outbox.is_sandbox_link(&link);
+        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
+        if !on_sandbox && !(row.turn_unsaid && row.turn_in_sandbox) {
             return Ok(());
         }
-        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
         let Some(turn) = row.turn.clone() else { return Ok(()) };
-        let provider = self.sandbox_links.as_ref().and_then(|links| links.provider_of_link(&link));
+        let (provider, sandbox_workspace) = match on_sandbox {
+            true => self.placed_on_link(thread, &row, &link).await,
+            false => (None, None),
+        };
+        let at = match &provider {
+            _ if !on_sandbox => link.to_string(),
+            Some(provider) => format!("sandbox:{provider}"),
+            None => "sandbox".to_owned(),
+        };
+        let start = Command::HubTurnStarted(TurnStart {
+            thread: thread.clone(),
+            turn: turn.clone(),
+            node: (!on_sandbox).then(|| link.clone()),
+            harness: None,
+            model: None,
+            after: None,
+            place: None,
+            message: None,
+            sandbox_provider: provider,
+            sandbox_workspace,
+        });
+        // Keyed as the dispatch's own for the same turn and place: told
+        // there already, it is answered as it was.
+        match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
+            Ok(_) | Err(Rejected::IdReused { .. }) => Ok(()),
+            Err(Rejected::Invalid { reason }) if placement_refusal(&reason).is_some() => {
+                let on = if on_sandbox { "a sandbox link" } else { "a machine" };
+                eprintln!("pill-hub: thread {thread}'s turn its node began on {on} may not run there ({reason}): it is ended and stopped");
+                Err(placement_refusal(&reason).unwrap_or(&reason).to_owned())
+            }
+            Err(err) => {
+                eprintln!("pill-hub: where thread {thread}'s turn its node began runs was not told: {err}");
+                Ok(())
+            }
+        }
+    }
+
+    /// Where what runs over the sandbox `link` for `row`'s thread runs: that
+    /// sandbox's provider, read with the link (a helper over its parent's
+    /// link is in its parent's sandbox), and the workspace it works in
+    /// there. What the record is told of a turn its node began
+    /// ([`TurnBegun`], [`Self::note_begun_on_link`]) and of the work its
+    /// harness holds ([`Self::tell_holds_work`]), the record judging both.
+    pub(super) async fn placed_on_link(&self, thread: &ThreadId, row: &Thread, link: &NodeId) -> (Option<pill_proto::SandboxProviderId>, Option<String>) {
+        let Some(links) = &self.sandbox_links else { return (None, None) };
         // Where it works there, as [`Self::dispatch`] tells it of a turn it
         // sends, so a job may bring files back into it unasked: for a thread
         // given no folder running in a sandbox of its own, the workspace
@@ -4893,39 +4943,7 @@ impl Runner {
         // (`up.contact_conversation()` here, `takes_sandbox_workspace` in
         // the record), not by being told none. And so on down a helper's
         // own helpers.
-        let sandbox_workspace = match &self.sandbox_links {
-            Some(links) => self.begun_sandbox_workspace(links, thread, &row, &link).await,
-            None => None,
-        };
-        let at = match &provider {
-            Some(provider) => format!("sandbox:{provider}"),
-            None => "sandbox".to_owned(),
-        };
-        let start = Command::HubTurnStarted(TurnStart {
-            thread: thread.clone(),
-            turn: turn.clone(),
-            node: None,
-            harness: None,
-            model: None,
-            after: None,
-            place: None,
-            message: None,
-            sandbox_provider: provider,
-            sandbox_workspace,
-        });
-        // Keyed as the dispatch's own for the same turn and place: told
-        // there already, it is answered as it was.
-        match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
-            Ok(_) | Err(Rejected::IdReused { .. }) => Ok(()),
-            Err(Rejected::Invalid { reason }) if placement_refusal(&reason).is_some() => {
-                eprintln!("pill-hub: thread {thread}'s turn its node began on a sandbox link may not run there ({reason}): it is ended and stopped");
-                Err(placement_refusal(&reason).unwrap_or(&reason).to_owned())
-            }
-            Err(err) => {
-                eprintln!("pill-hub: where thread {thread}'s turn its node began on a sandbox link runs was not told: {err}");
-                Ok(())
-            }
-        }
+        (links.provider_of_link(link), self.begun_sandbox_workspace(links, thread, row, link).await)
     }
 
     /// The workspace a turn begun on the sandbox `link` works in
@@ -6426,11 +6444,22 @@ impl Runner {
     pub(super) async fn tell_holds_work(&mut self, thread: &ThreadId, holds_work: bool, drains: bool, at: &str) {
         // What was told: held (with whether it drains), or nothing held.
         let drains = holds_work && drains;
-        if self.holds_work.get(thread).copied() == holds_work.then_some(drains) {
+        let told = self.holds_work.get(thread).copied() == holds_work.then_some(drains);
+        // Held in a cloud sandbox: with where, should the record not know
+        // (the turn it was left by ended before this word came, or a hub
+        // from before never kept it). So told again then, though the same.
+        let (sandbox_provider, sandbox_workspace) = match holds_work {
+            true => self.work_unplaced_on_link(thread).await,
+            false => (None, None),
+        };
+        if told && sandbox_provider.is_none() {
             return;
         }
-        let command = Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work, drains });
-        let id = format!("holds-work:{thread}:{holds_work}:{drains}:{at}");
+        // With where, a word of its own: its node says the same frame again as
+        // it comes back, told before with no place (by a hub from before, say).
+        let placed = sandbox_provider.as_ref().map(|provider| format!(":sandbox:{provider}")).unwrap_or_default();
+        let command = Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work, drains, sandbox_provider, sandbox_workspace });
+        let id = format!("holds-work:{thread}:{holds_work}:{drains}:{at}{placed}");
         match self.record.hub(id, command).await {
             Ok(applied) if !applied.replayed && applied.output == Output::Done => {
                 if holds_work {
@@ -6453,6 +6482,17 @@ impl Runner {
             // next word is told again.
             Ok(_) => {}
             Err(err) => eprintln!("pill-hub: whether {thread} holds background work was not taken: {err}"),
+        }
+    }
+
+    /// Where the background work of `thread`, over a cloud sandbox's link,
+    /// runs ([`Self::placed_on_link`]), when the record knows no sandbox it
+    /// runs in; none otherwise, nor for a thread on a machine or at a place.
+    async fn work_unplaced_on_link(&self, thread: &ThreadId) -> (Option<pill_proto::SandboxProviderId>, Option<String>) {
+        let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()).filter(|link| self.outbox.is_sandbox_link(link)) else { return (None, None) };
+        match self.thread(thread).await {
+            Some(row) if unplaced(&row) && row.node.is_none() && row.place.is_none() => self.placed_on_link(thread, &row, &link).await,
+            _ => (None, None),
         }
     }
 
@@ -7421,6 +7461,23 @@ pub(super) const PROJECT_STOPPED: &str = "its project was stopped";
 /// names none) ([`Runner::settle_stopped_start`]).
 pub(super) fn ended_by_park(last: Option<&pill_proto::TurnOver>, frame_turn: Option<&str>) -> bool {
     last.is_some_and(|last| last.how == HowEnded::Interrupted && last.reason.as_deref() == Some(PROJECT_STOPPED) && frame_turn.is_none_or(|turn| turn == last.turn.to_string()))
+}
+
+/// Whether the record knows no provider whose cloud sandbox `row` runs in:
+/// for a thread over a sandbox's link, that where it runs is still to be
+/// told ([`Runner::note_begun_on_link`]).
+pub(super) fn unplaced(row: &Thread) -> bool {
+    !row.turn_in_sandbox || row.turn_sandbox_provider.is_none()
+}
+
+/// Whether where `row`'s running turn runs is still to be told
+/// ([`Runner::note_begun_on_link`]): the record knows no sandbox for it, or
+/// the one it shows is the turn before's, kept for the work that turn left
+/// there (`Thread::holds_work`), nothing being said of this one yet
+/// (`turn_unsaid`). Told then even where it is the same sandbox, so the
+/// record judges this turn's placing as it stands now.
+pub(super) fn turn_unplaced(row: &Thread) -> bool {
+    unplaced(row) || row.turn_unsaid
 }
 
 /// Brings the cache of threads that hold background work

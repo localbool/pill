@@ -956,7 +956,7 @@ fn lapsed_while_at_work(w: &mut World, launch: &ProjectId, outcome: &OutcomeId, 
     let (item, _) = w.file(w.member(), file);
     assert_eq!(w.item(&item).project.as_ref(), Some(launch), "the premise: the project's own");
     w.ok(World::agent(lapser), Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: 5 * MINUTE }));
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: lapser.clone(), holds_work: true, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: lapser.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     w.pass(6 * MINUTE);
     w.tick();
     let row = w.item(&item);

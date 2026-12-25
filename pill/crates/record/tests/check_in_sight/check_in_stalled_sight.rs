@@ -162,7 +162,7 @@ fn fail(w: &mut World, thread: &ThreadId) {
 }
 
 fn holds_work(w: &mut World, thread: &ThreadId) {
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     assert!(thread_row(w, thread).holds_work, "the premise: holds background work");
 }
 

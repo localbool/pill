@@ -381,10 +381,10 @@ fn background_works_end_never_lets_a_live_claim_go() {
     let turn = store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn;
     let turn_ended = t0 + 120_000;
     store.apply(&hub("end", Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Completed, reason: None })), turn_ended).unwrap();
-    store.apply(&hub("holds", Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false })), turn_ended + 1_000).unwrap();
+    store.apply(&hub("holds", Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })), turn_ended + 1_000).unwrap();
     // The work runs ten minutes: twice the release grace.
     let work_ended = turn_ended + 600_000;
-    store.apply(&hub("done", Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: false, drains: false })), work_ended).unwrap();
+    store.apply(&hub("done", Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: false, drains: false, sandbox_provider: None, sandbox_workspace: None })), work_ended).unwrap();
 
     let item = store.find::<Item>(item_id.as_str()).unwrap().unwrap();
     let row = store.find::<Thread>(thread.as_str()).unwrap().unwrap();

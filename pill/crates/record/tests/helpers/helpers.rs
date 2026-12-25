@@ -1950,9 +1950,9 @@ fn a_joined_thread_whose_last_work_goes_quietly_wakes_its_parent_at_once() {
         (
             "work held",
             |w, t, _| {
-                w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false })).unwrap();
+                w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
             },
-            |w, t| w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: false, drains: false })).unwrap(),
+            |w, t| w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: false, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap(),
         ),
         (
             "a job that tells it nothing",
@@ -2088,13 +2088,13 @@ fn work_going_while_other_work_is_out_settles_nothing() {
     let me = w.member();
     wait_on(&mut w, me, Some(&boss), HelperWaitMode::Each, &[&child], false, None).unwrap();
     wakes_later(&mut w, &child);
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: child.clone(), holds_work: true, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: child.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     runs_through(&mut w, &child);
 
     let first = wake_cancelled(&mut w);
     assert!(events_of(&first.events, EventKind::ThreadResumeQueued).is_empty(), "work still held: {:?}", first.events);
     assert_eq!(thread(&w, &boss).waits_on_helpers, vec![child.clone()]);
-    let last = w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: child.clone(), holds_work: false, drains: false })).unwrap();
+    let last = w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: child.clone(), holds_work: false, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     assert_eq!(events_of(&last.events, EventKind::ThreadResumeQueued).len(), 1, "{:?}", last.events);
     assert!(told_text(&w, &boss).contains(child.as_str()));
 }

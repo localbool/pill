@@ -847,6 +847,35 @@ impl Runner {
         }
     }
 
+    /// A turn `thread`'s node began on a sandbox's link at `seq`, which the
+    /// record runs but will not have there (`why`, [`Self::note_begun_on_link`]):
+    /// the record's turn ends failed with why, and it is stopped on the link.
+    async fn refused_on_link(&mut self, thread: &ThreadId, seq: u64, why: String) {
+        self.end_turn(thread, format!("turn-ended:{thread}:refused:{seq}"), HowEnded::Failed, Some(why)).await;
+        self.stop_unadmitted(thread, seq);
+    }
+
+    /// Stops the turn `thread`'s node began at `seq`, which the record does
+    /// not run, on that node.
+    fn stop_unadmitted(&mut self, thread: &ThreadId, seq: u64) {
+        // Paused, off, out of reach, blocked or refused: the turn is
+        // stopped, and ran for nothing (its wake is not noted). Nor
+        // is what its node said it runs kept open, nor opened again
+        // until it says it runs none.
+        self.refuse_node_turn(thread, Some(seq));
+        // Kept out, it may wait in the queue: weighed again once this
+        // turn is over on its node, never before (#48821 M1).
+        // Refused again for the same start (its node back, say), or an
+        // older one's replayed, what is known of it stands.
+        if self.refused_begun.get(thread).is_none_or(|refused| refused.started < seq) {
+            self.refused_begun.insert(thread.clone(), RefusedBegun::at(seq));
+        }
+        if let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) {
+            let id = format!("interrupt:{thread}:unadmitted:{seq}");
+            self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
+        }
+    }
+
     async fn take_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
         // A mark held behind a probe, of a compaction turn of the hub's own
         // (one a restart or a lost connection forgot, held again first).
@@ -909,6 +938,19 @@ impl Runner {
                 if let Some(flight) = self.in_flight.get_mut(&thread).filter(|flight| flight.turn.is_none()) {
                     flight.turn = row.turn.clone();
                 }
+                // The record runs its turn, but not where: its node began
+                // one on a sandbox's link before the hub placed the turn it
+                // wanted (or on the machine the thread was moved to, the
+                // record still showing the sandbox it left). Told now, as
+                // for one the record did not start (below), before anything
+                // of the turn asks where it runs. Never for one the hub
+                // sent: that is placed before it is.
+                if row.state == ThreadState::Running && turn_unplaced(&row) {
+                    if let Err(why) = self.note_begun_on_link(&thread).await {
+                        self.refused_on_link(&thread, seq, why).await;
+                        return;
+                    }
+                }
                 // The record's running turn began on its node: it never
                 // ends as a message its node never began (#26999).
                 if row.state == ThreadState::Running {
@@ -950,20 +992,37 @@ impl Runner {
                 // where the thread stands now says.
                 let id = format!("turn-begun:{thread}:{seq}");
                 let node = self.transcripts.view(&thread).and_then(|view| view.runner());
-                let begun = Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting, node });
+                // On a cloud sandbox's link, with where it runs: let in and
+                // placed in one write, so its first call finds it there.
+                let (sandbox_provider, sandbox_workspace) = match node.as_ref().filter(|link| self.outbox.is_sandbox_link(link)) {
+                    Some(link) => self.placed_on_link(&thread, &row, link).await,
+                    None => (None, None),
+                };
+                let begun = Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting, node, sandbox_provider, sandbox_workspace });
                 let running = match self.record.hub(id, begun).await {
                     Ok(applied) if !applied.replayed => matches!(applied.output, Output::Started | Output::Skipped { .. }),
                     Ok(_) | Err(Rejected::IdReused { .. }) => self.thread(&thread).await.is_some_and(|row| row.state == ThreadState::Running),
-                    // An ask of its own blocks it, or it may take no turn.
-                    Err(_) => false,
+                    // An ask of its own blocks it, or it may take no turn,
+                    // or none in that sandbox.
+                    Err(why) => {
+                        if matches!(&why, Rejected::Invalid { reason } if placement_refusal(reason).is_some()) {
+                            eprintln!("pill-hub: thread {thread}'s turn its node began on a sandbox link may not run there ({why}): it is stopped");
+                        }
+                        false
+                    }
                 };
                 if running {
-                    // Begun on a cloud sandbox's link, the record is told
-                    // where it runs, as for a turn the hub sends (`#19755`
+                    // Let in with where it runs (above). One the record had
+                    // running already, or let in by a hub that did not say,
+                    // is told now, as for a turn the hub sends (`#19755`
                     // P2-1). Refused there, the record's turn ends failed
                     // with why, and it is stopped on the link as one not
                     // let in is (below).
-                    match self.note_begun_on_link(&thread).await {
+                    let placed = match self.thread(&thread).await {
+                        Some(row) if !turn_unplaced(&row) => Ok(()),
+                        _ => self.note_begun_on_link(&thread).await,
+                    };
+                    match placed {
                         Ok(()) => {
                             // Let in, it is the record's turn now, and its
                             // requests name it: noted by its id. This start
@@ -980,26 +1039,12 @@ impl Runner {
                             return;
                         }
                         Err(why) => {
-                            self.end_turn(&thread, format!("turn-ended:{thread}:refused:{seq}"), HowEnded::Failed, Some(why)).await;
+                            self.refused_on_link(&thread, seq, why).await;
+                            return;
                         }
                     }
                 }
-                // Paused, off, out of reach, blocked or refused: the turn is
-                // stopped, and ran for nothing (its wake is not noted). Nor
-                // is what its node said it runs kept open, nor opened again
-                // until it says it runs none.
-                self.refuse_node_turn(&thread, Some(seq));
-                // Kept out, it may wait in the queue: weighed again once this
-                // turn is over on its node, never before (#48821 M1).
-                // Refused again for the same start (its node back, say), or an
-                // older one's replayed, what is known of it stands.
-                if self.refused_begun.get(&thread).is_none_or(|refused| refused.started < seq) {
-                    self.refused_begun.insert(thread.clone(), RefusedBegun::at(seq));
-                }
-                if let Some(node) = self.transcripts.view(&thread).and_then(|view| view.runner()) {
-                    let id = format!("interrupt:{thread}:unadmitted:{seq}");
-                    self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));
-                }
+                self.stop_unadmitted(&thread, seq);
             }
             TurnMark::Ended { outcome, error, how, grant, prompt_persisted } => {
                 #[cfg(debug_assertions)]
@@ -3905,6 +3950,15 @@ impl Runner {
                 // node shows is the compaction's, never this turn's end.
                 if Box::pin(self.reconcile_compaction(&row, &view, own)).await {
                     return None;
+                }
+                // Open on a sandbox's link, and the record does not know
+                // where (its start was taken before the record could say,
+                // by a hub since restarted): told now, as its start would.
+                if view.turn_open && turn_unplaced(&row) {
+                    if let Err(why) = Box::pin(self.note_begun_on_link(&row.id)).await {
+                        Box::pin(self.refused_on_link(&row.id, view.started_seq, why)).await;
+                        return None;
+                    }
                 }
                 // Its carry-on kept on disk and lost from memory with a
                 // restart (HC-R2 C6, a drain that took its node's cut

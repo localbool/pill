@@ -848,6 +848,75 @@ fn a_straddling_turn_is_refused_its_cloud_sandbox() {
     assert!(why.contains(pill_record::NO_PLACE_SEALED), "{why}");
 }
 
+/// `hub.turn_begun` and `hub.thread_holds_work` name a sandbox too, and are
+/// held to the same wall. A straddler's turn its sandbox began is never let
+/// in; one weighed as in a provider's shared sandboxes, which only the
+/// hub's placing holds to the wall, is refused with nothing written; and
+/// work it holds is noted, placed nowhere.
+#[test]
+fn a_straddler_is_placed_in_no_sandbox_by_a_begun_turn_or_by_work_it_holds() {
+    let mut lab = lab("begun-straddle");
+    let boat = lab.boat.clone();
+    lab.w.ok(
+        lab.w.member(),
+        Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Custom, plugin: "/opt/pill-sandbox-jobs".into(), name: Some("Jobs only".into()), credential: None, fields: Some(SandboxFields::default()), capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }),
+    );
+    let jobs = workspace(&lab.w).sandbox_providers.into_iter().find(|p| p.name == "Jobs only").unwrap();
+    assert!(!jobs.supports_threads(), "the premise: it runs no thread");
+    let (client_a, _) = lab.sealed("Client A");
+    let launch = lab.w.project("Spring launch");
+    let sealed_root = lab.thread(Some(&client_a), "Sealed root");
+    let open_middle = lab.thread(Some(&launch), "Open middle");
+    lab.link(&open_middle, &sealed_root);
+    let begun = |thread: &ThreadId, provider: &SandboxProviderId| {
+        Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(a_node()), sandbox_provider: Some(provider.clone()), sandbox_workspace: None })
+    };
+
+    let own = lab.thread(None, "Straddles, in a sandbox of its own");
+    lab.link(&own, &open_middle);
+    let out = lab.w.hub(begun(&own, &boat)).unwrap().output;
+    assert!(matches!(out, Output::Queued { .. }), "never let in: {out:?}");
+    let row = lab.row(&own);
+    assert!(row.state == ThreadState::Queued && !row.turn_in_sandbox && row.turn_sandbox_provider.is_none(), "{row:?}");
+
+    let shared = lab.thread(None, "Straddles, in shared sandboxes");
+    lab.w.ok(lab.w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: shared.clone(), target: Some(ExecTarget::Sandbox { provider: jobs.id.clone() }), continue_with: None }));
+    lab.link(&shared, &open_middle);
+    let before = lab.row(&shared);
+    let refused = lab.w.hub(begun(&shared, &jobs.id));
+    let Err(Rejected::Invalid { reason }) = refused else { panic!("refused as a placing: {refused:?}") };
+    assert!(reason.starts_with(pill_record::TURN_PLACEMENT_REFUSED) && reason.contains(pill_record::SANDBOX_STRADDLES), "{reason}");
+    assert_eq!(lab.row(&shared), before, "nothing written");
+
+    let held = lab.thread(None, "Straddles, holding work");
+    lab.link(&held, &open_middle);
+    lab.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: held.clone(), holds_work: true, drains: false, sandbox_provider: Some(boat), sandbox_workspace: None })).unwrap();
+    let row = lab.row(&held);
+    assert!(row.holds_work && !row.turn_in_sandbox && row.turn_sandbox_provider.is_none(), "{row:?}");
+}
+
+/// A turn let in and not placed yet is held as on the hub's own machine,
+/// though its thread's last turn left work in its sandbox, which the row
+/// still names: a seal waits until the hub says where the turn runs.
+#[test]
+fn a_seal_waits_for_a_turn_not_placed_though_its_thread_works_in_a_sandbox() {
+    let mut lab = lab("seal-held-work");
+    let boat = lab.boat.clone();
+    let site = lab.w.project("Daybreak site");
+    let daybreak = open_compartment(&mut lab, "Daybreak");
+    lab.w.ok(lab.w.member(), put_in(&site, &daybreak));
+    let running = lab.thread(Some(&site), "Running work");
+    lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: running.clone(), person_waiting: false, node: Some(a_node()), sandbox_provider: Some(boat), sandbox_workspace: None })).unwrap();
+    lab.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: running.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    lab.w.hub(Command::HubTurnEnded(OnThread { thread: running.clone() })).unwrap();
+    assert_eq!(lab.want(&running).output, Output::Started);
+    let row = lab.row(&running);
+    assert!(row.turn_in_sandbox && row.turn_unsaid, "the premise: its work's sandbox, its turn not placed: {row:?}");
+    refused_running(&mut lab, seal(&daybreak), "the hub's own machine", "before the hub says where the turn runs");
+    turn_started_on(&mut lab, &running, None);
+    assert_eq!(lab.w.ok(lab.w.member(), seal(&daybreak)).output, Output::Done, "placed in its sandbox: sealed");
+}
+
 /// `hub.turn_started` for `thread`'s running turn under the command id
 /// `id`, on `node` (none: its sandbox) at `place`.
 fn started_as(lab: &mut Lab, id: &str, thread: &ThreadId, node: Option<NodeId>, place: Option<PlaceId>) -> Result<Applied, Rejected> {

@@ -572,7 +572,9 @@ fn strands(ctx: &Ctx, which: Among, check_no_place: bool) -> R<Vec<Strand>> {
             && thread.place.is_none()
             && reaching.sealed()
         {
-            if thread.turn_in_sandbox && thread.node.is_none() {
+            // Not a turn still to be placed, though what its harness left
+            // working keeps the last one's sandbox on the row.
+            if thread.turn_in_sandbox && !thread.turn_unsaid && thread.node.is_none() {
                 (false, !crate::hub::sandbox_wall_ok(ctx, &thread, &reaching)?)
             } else {
                 (true, false)

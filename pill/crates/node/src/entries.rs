@@ -215,6 +215,11 @@ pub struct MergeState {
     /// request goes on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempt_blocks: Vec<u64>,
+    /// How far the run journal was read when the last turn opened: tells
+    /// whether a message given to the engine at a place in the journal had
+    /// its turn's start said already ([`Merge::start_of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_opened_after: Option<u64>,
     /// The leased grant the open turn's harness process was started on, as
     /// the node bound it when the turn opened ([`Senders::run_grant`]):
     /// said with the turn's start and its end, kept across a restart of the
@@ -309,6 +314,21 @@ const COMPACTION_ECHO_MS: Millis = 60_000;
 /// transcript has not shown them: one the engine never shows (a node from
 /// before, a message lost with its process) is let go, the oldest first.
 const EARLY_STEERS_KEPT: usize = 64;
+/// How many steers the agent said it took are kept, with where it said so
+/// ([`Merge::next_start_of`]); past that the oldest are let go.
+const TAKEN_STEERS_KEPT: usize = 64;
+
+/// Where a turn's start stands in the list ([`Merge::start_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartOf {
+    /// Nothing is left to say of it: a turn opened since, or the turn that
+    /// took the message is over.
+    Said,
+    /// Something before it is still to be read, or to come.
+    Behind,
+    /// Everything before it is read, and it is not said.
+    Due,
+}
 
 /// An ask that is waiting for its answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1358,6 +1378,12 @@ pub struct Merge {
     /// The leased grant the thread's harness process runs on, as last read
     /// ([`Senders::run_grant`]): taken up by the next turn that opens.
     run_grant: Option<pill_proto::wire::TurnGrant>,
+    /// Where the journal said the last turn ended, and whether it completed
+    /// ([`Merge::next_start_of`]).
+    last_end: Option<(u64, bool)>,
+    /// The steers the agent said it took (`steered`), and where in the
+    /// journal, the oldest first ([`Merge::next_start_of`]).
+    taken_steers: std::collections::VecDeque<(String, u64)>,
 }
 
 impl Merge {
@@ -1389,6 +1415,8 @@ impl Merge {
             own_answers: Vec::new(),
             progress_at: 0,
             run_grant: None,
+            last_end: None,
+            taken_steers: std::collections::VecDeque::new(),
         }
     }
 
@@ -1930,6 +1958,12 @@ impl Merge {
             "steered" => {
                 self.close_text(now);
                 self.attempt_stands();
+                if let Some(id) = text_of("messageId") {
+                    self.taken_steers.push_back((id, seq));
+                    if self.taken_steers.len() > TAKEN_STEERS_KEPT {
+                        self.taken_steers.pop_front();
+                    }
+                }
             }
             "attemptReset" => self.attempt_reset(now),
             // The turn's own prompt is in the harness's session: said with
@@ -1970,7 +2004,11 @@ impl Merge {
                     TurnOutcome::Interrupted => TurnEnd::Cut,
                 };
                 if !ends_nothing {
+                    if !self.st.turn_open {
+                        self.st.turn_opened_after = Some(self.st.journal);
+                    }
                     self.turn_stop_asked = asked;
+                    self.last_end = Some((seq, outcome == TurnOutcome::Completed));
                     self.end_turn(outcome, error, how, now);
                 }
             }
@@ -2002,7 +2040,76 @@ impl Merge {
             self.st.compaction_unreported = false;
             self.st.compaction_pending = None;
         }
+        self.st.turn_opened_after = Some(self.st.journal);
         self.begin_turn(now, harness, model);
+    }
+
+    /// Where the start of the turn stands that `message` was given to the
+    /// engine to begin, the run journal's last event being `after` then
+    /// (and no turn running, so all of the turn's own come later).
+    pub fn start_of(&self, message: &str, after: u64) -> StartOf {
+        if self.st.turn_opened_after.is_some_and(|at| at >= after) {
+            return StartOf::Said;
+        }
+        // The turn before's end is still to be read, or the message is still
+        // to reach the list: the start comes after both.
+        if self.st.turn_open || self.st.journal < after || !self.arrived(message) {
+            return StartOf::Behind;
+        }
+        StartOf::Due
+    }
+
+    /// [`Merge::start_of`] for a `message` given into a turn that ran, whose
+    /// harness may read it only once that turn is over (an ACP agent's, a
+    /// peer's answer): it then begins the turn after. `after`: the journal's
+    /// last event as it was given.
+    ///
+    /// Told by what is read after that alone, never by a turn that opened:
+    /// the turn it was given into may itself have opened since, having said
+    /// nothing by then. Until the agent says it took the message, the start
+    /// is due once a turn has ended after it was given, and only one that
+    /// completed: after any other end the engine may drop it. Once it says
+    /// so, the turn it is in is the one open, or, none being open, one whose
+    /// start is due; and nothing is, that turn over.
+    pub fn next_start_of(&self, message: &str, after: u64) -> StartOf {
+        let taken = self.taken_steers.iter().rev().find(|(id, at)| id == message && *at > after).map(|(_, at)| *at);
+        let begins = match (taken, self.last_end) {
+            (Some(taken), Some((ended, _))) if ended > taken => return StartOf::Said,
+            (Some(_), _) if self.st.turn_open => return StartOf::Said,
+            (Some(_), _) => true,
+            (None, Some((ended, completed))) if ended > after => {
+                if !completed {
+                    return StartOf::Said;
+                }
+                !self.st.turn_open
+            }
+            (None, _) => false,
+        };
+        if begins && self.arrived(message) { StartOf::Due } else { StartOf::Behind }
+    }
+
+    /// Whether the transcript has shown `message`, not only this list, which
+    /// a steer may be put in before the engine has it ([`Merge::steered`]).
+    fn arrived(&self, message: &str) -> bool {
+        self.seen.contains(message) && !self.st.early_steers.iter().any(|early| early == message)
+    }
+
+    /// Whether a turn's end is merged and not taken yet ([`Merge::take`]).
+    pub fn end_untaken(&self) -> bool {
+        self.turn_ended.is_some()
+    }
+
+    /// The engine runs a turn, begun by a message, in a session that lives
+    /// already: no event of the journal says it began, and what it says
+    /// first (a model may think for long) is its first only for the list.
+    /// It is open from now, so the hub knows it runs before it calls
+    /// anything. Nothing while a turn is open.
+    pub fn live_turn_began(&mut self, now: Millis, who: &dyn Senders) {
+        if self.st.turn_open {
+            return;
+        }
+        self.run_grant = who.run_grant();
+        self.open_turn(now, None, None);
     }
 
     /// Mark a turn begun, none being open. What waits on a compaction's fall
@@ -4322,6 +4429,228 @@ mod tests {
             kinds(&merge.take().unwrap().pieces),
             ["started", "text:before", "message:stop", "text:after", "ended:Completed"]
         );
+    }
+
+    /// A thread whose first turn is over in a session that lives on, a
+    /// peer's answer (`s1`) given to begin its next, the journal's last event
+    /// being 3 then; and that answer in the list.
+    fn next_turn_given() -> (Merge, Who, crate::threads::TurnGiven) {
+        let (mut merge, mut who, _) = setup();
+        who.hub = vec![("m1".into(), "first".into()), ("s1".into(), "the answer".into())];
+        merge.transcript(&user("m1", "first", None), 1, &who);
+        merge.journal(1, &json!({ "type": "sessionStarted", "harness": "antigravity" }), 2, &who);
+        merge.journal(2, &json!({ "type": "textDelta", "text": "asked" }), 3, &who);
+        merge.journal(3, &json!({ "type": "done", "status": "completed" }), 4, &who);
+        merge.take();
+        (merge, who, crate::threads::TurnGiven::new("chat", "s1", "c1".into(), 3))
+    }
+
+    /// `itm_01MAMQZYN887PR4Y2JNV4FZ1RP`: a message that begins a turn in a
+    /// session already running is no event of the journal, so its start is
+    /// said as the engine has it begun: before the model says anything, once,
+    /// after the message, and after the end of the turn before.
+    #[test]
+    fn a_turn_begun_in_a_live_session_is_open_before_it_says_anything() {
+        let (mut merge, who, turn) = next_turn_given();
+        let mut given = vec![turn];
+        let mut look = |merge: &mut Merge, began: Option<bool>| crate::threads::begin_given(&mut given, merge, 6, &who, |command| { assert_eq!(command, "c1"); Ok(began) }, || true);
+        // The message has not reached the list, then the engine not taken it.
+        assert!(!look(&mut merge, Some(true)));
+        merge.transcript(&user("s1", "the answer", Some("m1")), 5, &who);
+        assert!(!look(&mut merge, None));
+        assert!(look(&mut merge, Some(true)));
+        assert!(merge.turn_open());
+        assert_eq!(kinds(&merge.take().unwrap().pieces), ["message:the answer", "started"]);
+        assert!(!look(&mut merge, Some(true)), "said once");
+
+        // What it says next is the same turn's, its prompt's word too.
+        merge.journal(4, &json!({ "type": "steered", "messageId": "s1" }), 7, &who);
+        merge.journal(5, &json!({ "type": "promptPersisted" }), 8, &who);
+        merge.journal(6, &json!({ "type": "textDelta", "text": "thanks" }), 9, &who);
+        merge.journal(7, &json!({ "type": "done", "status": "completed" }), 10, &who);
+        let batch = merge.take().unwrap();
+        assert_eq!(kinds(&batch.pieces), ["text:thanks", "ended:Completed"]);
+        assert_eq!(batch.answered, ["s1"]);
+    }
+
+    /// The end of the turn before is read first, however late it is read,
+    /// even with the message in the list already.
+    #[test]
+    fn a_live_turns_start_waits_for_the_end_of_the_one_before() {
+        let (mut merge, mut who, _) = setup();
+        who.hub = vec![("m1".into(), "first".into()), ("s1".into(), "the answer".into())];
+        merge.transcript(&user("m1", "first", None), 1, &who);
+        merge.journal(1, &json!({ "type": "textDelta", "text": "asked" }), 2, &who);
+        merge.transcript(&user("s1", "the answer", Some("m1")), 3, &who);
+        merge.take();
+        assert_eq!(merge.start_of("s1", 2), StartOf::Behind);
+        let mut given = vec![crate::threads::TurnGiven::new("chat", "s1", "c1".into(), 2)];
+        assert!(!crate::threads::begin_given(&mut given, &mut merge, 4, &who, |_| panic!("not asked yet"), || true));
+        merge.journal(2, &json!({ "type": "done", "status": "completed" }), 5, &who);
+        assert!(crate::threads::begin_given(&mut given, &mut merge, 6, &who, |_| Ok(Some(true)), || true));
+        assert_eq!(kinds(&merge.take().unwrap().pieces), ["ended:Completed", "started"]);
+    }
+
+    /// No start is said for a turn that never began here: refused, dropped,
+    /// held or begun in a fresh session (whose own start says so), or not to
+    /// be read. Nor for one already said by what it said, or over: a turn
+    /// that came and went as the node looked away is one turn. Nor, the node
+    /// started again, for one said before.
+    #[test]
+    fn no_start_is_said_for_a_turn_that_never_began_or_is_said_already() {
+        let answer = |merge: &mut Merge, who: &Who| {
+            merge.transcript(&user("s1", "the answer", Some("m1")), 5, who);
+            merge.take();
+        };
+        for (what, began, running) in [("not live", Some(false), true), ("over", Some(true), false), ("unread", None, true)] {
+            let (mut merge, who, turn) = next_turn_given();
+            answer(&mut merge, &who);
+            let mut given = vec![turn];
+            let look = |_: &str| if what == "unread" { Err(anyhow::anyhow!("unread")) } else { Ok(began) };
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, look, || running), "{what}");
+            assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none(), "{what}: let go, nothing said");
+            // A later session's own start says that turn, as before.
+            merge.journal(4, &json!({ "type": "sessionStarted", "harness": "antigravity" }), 7, &who);
+            assert_eq!(kinds(&merge.take().unwrap().pieces), ["started"], "{what}");
+        }
+
+        for over in [false, true] {
+            let (mut merge, who, turn) = next_turn_given();
+            answer(&mut merge, &who);
+            if !over {
+                merge.journal(4, &json!({ "type": "textDelta", "text": "thanks" }), 6, &who);
+            }
+            merge.journal(5, &json!({ "type": "done", "status": "completed" }), 7, &who);
+            assert_eq!(merge.start_of("s1", 3), StartOf::Said, "over with nothing said: {over}");
+            // As a node started again reads it back.
+            let state: MergeState = serde_json::from_str(&merge.take().unwrap().state).unwrap();
+            let mut again = Merge::new(who.me.clone(), None, state, HashSet::from(["m1".to_owned(), "s1".to_owned()]));
+            for merge in [&mut merge, &mut again] {
+                let mut given = vec![turn.clone()];
+                assert!(!crate::threads::begin_given(&mut given, merge, 8, &who, |_| panic!("never asked"), || true));
+                assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none());
+            }
+        }
+    }
+
+    /// A thread whose turn runs in a session that lives on, having said
+    /// something (`spoken`) or nothing yet, and a peer's answer (`s1`) given
+    /// into it, in the list and in the transcript. The journal's last event
+    /// is 3 (the turn before's end) or 4 (its first words).
+    fn given_into_a_turn(spoken: bool) -> (Merge, Who, Vec<crate::threads::TurnGiven>) {
+        let (mut merge, who, _) = next_turn_given();
+        if spoken {
+            merge.journal(4, &json!({ "type": "textDelta", "text": "asking" }), 5, &who);
+        }
+        merge.steered("s1", 5, &who);
+        merge.transcript(&user("s1", "the answer", Some("m1")), 5, &who);
+        merge.take();
+        let after = if spoken { 4 } else { 3 };
+        (merge, who, vec![crate::threads::TurnGiven::new("chat", "s1", "c1".into(), after).into_running()])
+    }
+
+    /// Step 4 of `itm_01MAMQZYN887PR4Y2JNV4FZ1RP`: an answer given while a
+    /// turn runs, which the agent reads only once it is over (Antigravity,
+    /// by ACP), begins the next. That turn's start is said as the one before
+    /// ends, the agent having said nothing of the answer yet, and once;
+    /// whether or not the turn it was given into had said anything by then,
+    /// whose own first words are never taken for it.
+    #[test]
+    fn a_steer_its_turn_ended_without_begins_the_next_before_it_says_anything() {
+        for spoken in [true, false] {
+            let (mut merge, who, mut given) = given_into_a_turn(spoken);
+            let unasked = |_: &str| -> anyhow::Result<Option<bool>> { panic!("its turn goes on") };
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, unasked, || true), "{spoken}");
+            merge.journal(5, &json!({ "type": "textDelta", "text": "more" }), 6, &who);
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 6, &who, unasked, || true), "{spoken}");
+            assert_eq!(given.len(), 1, "still looked for: {spoken}");
+            merge.take();
+
+            merge.journal(6, &json!({ "type": "done", "status": "completed" }), 7, &who);
+            assert!(merge.end_untaken());
+            assert_eq!(kinds(&merge.take().unwrap().pieces).last().map(String::as_str), Some("ended:Completed"), "{spoken}");
+            assert!(!merge.end_untaken());
+            assert!(crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true), "{spoken}");
+            assert!(given.is_empty() && merge.turn_open());
+            assert_eq!(kinds(&merge.take().unwrap().pieces), ["started"], "{spoken}");
+
+            merge.journal(7, &json!({ "type": "steered", "messageId": "s1" }), 9, &who);
+            merge.journal(8, &json!({ "type": "textDelta", "text": "thanks" }), 9, &who);
+            merge.journal(9, &json!({ "type": "done", "status": "completed" }), 10, &who);
+            assert_eq!(kinds(&merge.take().unwrap().pieces), ["text:thanks", "ended:Completed"], "said once: {spoken}");
+        }
+    }
+
+    /// Taken at once by a harness parked between turns, the agent's word on
+    /// it comes before the turn says anything: its start is due all the same.
+    #[test]
+    fn a_steer_taken_after_its_turn_ended_has_its_start_said() {
+        let (mut merge, who, mut given) = given_into_a_turn(true);
+        merge.journal(5, &json!({ "type": "done", "status": "completed" }), 6, &who);
+        merge.journal(6, &json!({ "type": "steered", "messageId": "s1" }), 7, &who);
+        merge.take();
+        assert!(crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| Ok(Some(true)), || true));
+        assert_eq!(kinds(&merge.take().unwrap().pieces), ["started"]);
+        assert!(given.is_empty());
+    }
+
+    /// No start is said for a steer that begins no turn: read by the turn it
+    /// was given into (the engine still showing that turn at work as its end
+    /// is read), one the engine dropped with a turn stopped or failed, held,
+    /// or let go as its runtime went; nor for one whose turn's first words
+    /// were read first.
+    #[test]
+    fn no_start_is_said_for_a_steer_that_begins_no_turn_of_its_own() {
+        for spoken in [true, false] {
+            let (mut merge, who, mut given) = given_into_a_turn(spoken);
+            merge.journal(5, &json!({ "type": "steered", "messageId": "s1" }), 6, &who);
+            merge.journal(6, &json!({ "type": "textDelta", "text": "thanks" }), 6, &who);
+            merge.journal(7, &json!({ "type": "done", "status": "completed" }), 7, &who);
+            merge.take();
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| panic!("read by its turn"), || true), "{spoken}");
+            assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none(), "{spoken}");
+        }
+        for (what, status, began, running) in [("stopped", "interrupted", true, true), ("failed", "errored", true, true), ("held", "completed", false, true), ("its runtime gone", "completed", true, false)] {
+            let (mut merge, who, mut given) = given_into_a_turn(true);
+            merge.journal(5, &json!({ "type": "done", "status": status }), 6, &who);
+            merge.take();
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 7, &who, |_| Ok(Some(began)), || running), "{what}");
+            assert!(given.is_empty() && !merge.turn_open() && merge.take().is_none(), "{what}");
+        }
+        let (mut merge, who, mut given) = given_into_a_turn(true);
+        for (seq, event) in [(5, json!({ "type": "done", "status": "completed" })), (6, json!({ "type": "steered", "messageId": "s1" })), (7, json!({ "type": "textDelta", "text": "thanks" }))] {
+            merge.journal(seq, &event, 6, &who);
+        }
+        merge.take();
+        assert!(!crate::threads::begin_given(&mut given, &mut merge, 8, &who, |_| panic!("said already"), || true));
+        assert!(given.is_empty() && merge.turn_open());
+    }
+
+    /// A steer whose turn's start never comes due (its message never in the
+    /// transcript, say) is let go once the engine is long done with it and
+    /// at rest; never while a turn runs, nor while the engine has yet to get
+    /// to it. And only so many are kept, the newest.
+    #[test]
+    fn a_steer_whose_start_never_comes_due_is_not_kept_for_good() {
+        let long = std::time::Duration::from_secs(60);
+        let (mut merge, who, turn) = next_turn_given();
+        for (what, turn, began, running, kept) in [
+            ("just given", turn.clone(), Some(true), false, true),
+            ("a turn runs", turn.clone().given_ago(long), Some(true), true, true),
+            ("not got to", turn.clone().given_ago(long), None, false, true),
+            ("over", turn.clone().given_ago(long), Some(true), false, false),
+            ("over, given into a turn", turn.clone().into_running().given_ago(long), Some(true), false, false),
+        ] {
+            let mut given = vec![turn];
+            assert!(!crate::threads::begin_given(&mut given, &mut merge, 5, &who, |_| Ok(began), || running), "{what}");
+            assert_eq!(given.len(), usize::from(kept), "{what}");
+        }
+        let mut given = Vec::new();
+        for at in 0..200 {
+            crate::threads::note_given(&mut given, crate::threads::TurnGiven::new("chat", &format!("s{at}"), format!("c{at}"), 3));
+        }
+        assert_eq!(given.len(), 64);
+        assert!(format!("{:?}", given.last()).contains("\"s199\"") && format!("{:?}", given.first()).contains("\"s136\""));
     }
 
     /// A steer the node accepted goes into the list at once, mid-turn: what

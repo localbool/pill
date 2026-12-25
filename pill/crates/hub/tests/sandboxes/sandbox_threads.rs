@@ -5744,6 +5744,348 @@ async fn turns_a_sandbox_link_begins_itself_keep_sandbox_workspace_for_unasked_p
     assert_eq!(m.hub.nodes.foreign_link_frames(), 0);
 }
 
+/// The record's row of `thread` now.
+async fn row_of(hub: &Hub, thread: &ThreadId) -> pill_proto::Thread {
+    let t = thread.clone();
+    hub.record.read(move |s| s.find::<pill_proto::Thread>(t.as_str())).await.unwrap().unwrap()
+}
+
+/// Waits until `thread`'s row is as `wanted`.
+async fn row_until(hub: &Hub, thread: &ThreadId, what: &str, wanted: impl Fn(&pill_proto::Thread) -> bool) -> pill_proto::Thread {
+    let until = tokio::time::Instant::now() + WITHIN;
+    loop {
+        let row = row_of(hub, thread).await;
+        if wanted(&row) {
+            return row;
+        }
+        assert!(tokio::time::Instant::now() < until, "waited for {what}: {row:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// How many times the hub said where a turn of `thread` runs
+/// (`hub.turn_started`).
+async fn placings(hub: &Hub, thread: &ThreadId) -> usize {
+    use pill_record::RecordStore;
+    let row = pill_proto::RowRef::new(pill_proto::RowKind::Thread, thread.to_string());
+    hub.record.read(move |s| s.events_of(&row, pill_proto::EventKind::TurnRunning)).await.unwrap().len()
+}
+
+/// Changes `thread`'s row under the hub, as a damaged or older record may
+/// hold it.
+fn change_row(hub: &Hub, thread: &ThreadId, set: &str) {
+    let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(raw.execute(&format!("UPDATE r_thread SET body = {set} WHERE id = ?1"), [thread.as_str()]).unwrap(), 1);
+}
+
+/// Its harness holds background work, or none, as its node says it.
+fn background_frame(thread: &ThreadId, at: i64, state: pill_proto::wire::LiveState, holds: bool) -> NodeFrame {
+    NodeFrame::State(pill_proto::wire::StateFrame { thread: thread.clone(), state, at, last_seq: 0, holds_work: holds, holds_background: holds })
+}
+
+/// `itm_01MAMQZYN887PR4Y2JNV4FZ1RP`: a turn the node began on a sandbox's
+/// link (a peer's answer starting the next turn) is let in and placed in one
+/// write: the record never shows it running nowhere, and is told nothing
+/// more. Work it leaves in the sandbox runs there still between turns, so
+/// what a subagent calls is known to come from there; the turn that work
+/// wakes is placed from its first moment; and with the work over and the
+/// turn ended, the thread runs nowhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_a_sandbox_began_and_the_work_it_leaves_there_are_never_nowhere() {
+    use pill_proto::wire::LiveState;
+    let mut m = setup_many("sandbox-begun-never-nowhere", &[("Lab Sandbox", PRIVATE), ("Mock Cloud", CLOUD)]).await;
+    std::fs::write(m.provs[0].here.join("workspace-at"), "/srv/custom-sbx/workspace\n").unwrap();
+    let lab = m.provs[0].provider.id.clone();
+    let thread = thread_at(&mut m, "Asks a peer", "sandbox:auto");
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    let first = turn_placed(&m.hub, &thread).await;
+    let mut last = end_turn(&mut conn, &thread, seq).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert!(!row_of(&m.hub, &thread).await.turn_in_sandbox, "the premise: idle, it runs nowhere");
+    let told = placings(&m.hub, &thread).await;
+    assert_eq!(told, 1, "the premise: the hub's own turn");
+
+    // Begun by its node: the first row that runs is placed.
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, last + 1, started()))).await;
+    let row = row_until(&m.hub, &thread, "the turn its node began", |row| row.state == pill_proto::ThreadState::Running).await;
+    assert_eq!((row.turn_in_sandbox, row.turn_sandbox_provider.as_ref()), (true, Some(&lab)), "placed as it was let in: {row:?}");
+    assert_eq!(row.turn_sandbox_workspace.as_deref(), Some("/srv/custom-sbx/workspace"), "where it works there: {row:?}");
+    assert_eq!(row.turn_sandbox_workspace, first.turn_sandbox_workspace, "in the workspace the hub's own turn had");
+    placed_at_provider(&m.hub, &thread, &lab, "the turn its node began").await;
+
+    // It leaves work running there, and ends.
+    conn.send(&background_frame(&thread, 1, LiveState::Running, true)).await;
+    row_until(&m.hub, &thread, "word of its work", |row| row.holds_work).await;
+    last = end_turn(&mut conn, &thread, last + 1).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    let row = placed_at_provider(&m.hub, &thread, &lab, "its work between turns").await;
+    assert_ne!(row.state, pill_proto::ThreadState::Running, "the premise: between turns");
+
+    // The work wakes it.
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, last + 1, started()))).await;
+    let row = row_until(&m.hub, &thread, "the turn its work woke", |row| row.state == pill_proto::ThreadState::Running).await;
+    assert_eq!((row.turn_in_sandbox, row.turn_sandbox_provider.as_ref()), (true, Some(&lab)), "{row:?}");
+    last = end_turn(&mut conn, &thread, last + 1).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(placings(&m.hub, &thread).await, told, "nothing told again of a turn placed as it was let in");
+
+    // Its work over, its harness gone (a node that does not say what it holds
+    // in the background, as this one, may hold some for as long as it is up):
+    // nowhere.
+    conn.send(&background_frame(&thread, 2, LiveState::Asleep, false)).await;
+    let row = row_until(&m.hub, &thread, "its work over", |row| !row.holds_work).await;
+    assert_eq!((row.turn_in_sandbox, row.turn_sandbox_provider.clone()), (false, None), "{row:?}");
+    assert_eq!(m.hub.nodes.foreign_link_frames(), 0);
+}
+
+/// The turn's end reaches the hub before word that it left work running
+/// (Defect 4's race): the word says where, so the sandbox is known again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn word_of_work_left_in_a_sandbox_after_its_turn_ended_places_it_there() {
+    let mut m = setup_many("sandbox-work-after-end", &[("Lab Sandbox", PRIVATE)]).await;
+    std::fs::write(m.provs[0].here.join("workspace-at"), "/srv/custom-sbx/workspace\n").unwrap();
+    let lab = m.provs[0].provider.id.clone();
+    let thread = thread_at(&mut m, "Leaves work", "sandbox:auto");
+    let _conn = holding_work_after_a_turn(&mut m, &thread).await;
+    let row = placed_at_provider(&m.hub, &thread, &lab, "the work it left").await;
+    assert_ne!(row.state, pill_proto::ThreadState::Running, "between turns: {row:?}");
+    assert_eq!(row.turn_sandbox_workspace.as_deref(), Some("/srv/custom-sbx/workspace"), "and the workspace it works in: {row:?}");
+}
+
+/// The same word told before with no place (by a hub from before, which knew
+/// none to say), and said again by its node as it comes back, the very
+/// frame: told with where, it is a word of its own, never refused as the
+/// first said otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn word_of_work_told_before_with_no_place_places_it_when_said_again() {
+    let mut m = setup_many("sandbox-work-said-again", &[("Lab Sandbox", PRIVATE)]).await;
+    let lab = m.provs[0].provider.id.clone();
+    let thread = thread_at(&mut m, "Told before", "sandbox:auto");
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    let last = end_turn(&mut conn, &thread, seq).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+
+    let before = Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None });
+    m.hub.record.hub(format!("holds-work:{thread}:true:false:1"), before).await.unwrap();
+    let row = row_of(&m.hub, &thread).await;
+    assert!(row.holds_work && !row.turn_in_sandbox, "the premise: held, nowhere: {row:?}");
+
+    conn.send(&held_work_frame(&thread, 1)).await;
+    placed_at_provider(&m.hub, &thread, &lab, "the work said again").await;
+    let raw = rusqlite::Connection::open(m.hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let told: i64 = raw.query_row("SELECT count(*) FROM commands WHERE id LIKE ?1", [format!("holds-work:{thread}:true:false:1%")], |row| row.get(0)).unwrap();
+    assert_eq!(told, 2, "the same frame, told once each way");
+}
+
+/// A `sandbox:auto` thread that ran a turn there, its next turn wanted with a
+/// message waiting and let in by the record, which does not know where it
+/// runs yet; and its node, meanwhile, beginning a turn of its own. With
+/// `works_on`, the turn before left work running in the sandbox: the record
+/// shows that turn's sandbox still, a stale workspace in it. The runner is
+/// held, so it hears of both at once. The start's piece, and what lets the
+/// runner go.
+async fn wanted_as_its_node_begins(m: &mut Many, title: &str, works_on: bool) -> (ThreadId, Conn, u64, tokio::sync::oneshot::Sender<()>) {
+    let thread = thread_at(m, title, "sandbox:auto");
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    turn_placed(&m.hub, &thread).await;
+    if works_on {
+        leaves_work(&m.hub, &mut conn, &thread).await;
+    }
+    let last = end_turn(&mut conn, &thread, seq).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    m.hub.settle().await;
+
+    let release = m.hub.pause_runner().await;
+    m.member.done("thread.send", json!({ "thread": thread, "text": "And then" }));
+    let want = pill_proto::command::Command::HubTurnWanted(pill_proto::command::TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false });
+    m.hub.record.hub(format!("wanted-{thread}"), want).await.unwrap();
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, last + 1, started()))).await;
+    wait_for("its start to be written", || m.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open && v.started_seq == last + 1)).await;
+    let row = row_of(&m.hub, &thread).await;
+    assert!(row.state == pill_proto::ThreadState::Running && row.turn_unsaid, "the premise: running, not placed: {row:?}");
+    assert_eq!((row.holds_work, row.turn_in_sandbox, row.turn_sandbox_provider.is_some()), (works_on, works_on, works_on), "the premise: nowhere, or where the turn before left work: {row:?}");
+    (thread, conn, last + 1, release)
+}
+
+/// The turn open in `thread` leaves work running in its sandbox as its node
+/// says it, in a workspace the sandbox no longer has: only a turn placed
+/// anew is said the one it has.
+async fn leaves_work(hub: &Hub, conn: &mut Conn, thread: &ThreadId) {
+    conn.send(&background_frame(thread, 1, pill_proto::wire::LiveState::Running, true)).await;
+    row_until(hub, thread, "word of its work", |row| row.holds_work).await;
+    hub.settle().await;
+    change_row(hub, thread, &format!("json_set(body, '$.turn_sandbox_workspace', '{STALE_WORKSPACE}')"));
+}
+
+/// [`leaves_work`]'s.
+const STALE_WORKSPACE: &str = "/srv/an-earlier/workspace";
+
+/// The record runs the thread's turn, not placed yet, as the node begins one
+/// itself (Defect 3): the start says where it runs, so what it calls is
+/// known to come from its sandbox; and the message that waited is given to
+/// the turn after. So too where the record shows the sandbox of the turn
+/// before, for the work it left there: this turn is placed anew all the
+/// same, once, and said to take nothing that waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_finds_its_running_turn_not_placed_and_places_it() {
+    for (name, works_on) in [("sandbox-unplaced-start", false), ("sandbox-unplaced-start-works-on", true)] {
+        let mut m = setup_many(name, &[("Lab Sandbox", PRIVATE)]).await;
+        let lab = m.provs[0].provider.id.clone();
+        let (thread, mut conn, seq, release) = wanted_as_its_node_begins(&mut m, "Began as it was wanted", works_on).await;
+        let told = placings(&m.hub, &thread).await;
+        let _ = release.send(());
+        row_until(&m.hub, &thread, "the turn to be placed", |row| !row.turn_unsaid).await;
+        let row = placed_at_provider(&m.hub, &thread, &lab, "the turn it found running").await;
+        assert_eq!(row.state, pill_proto::ThreadState::Running, "it goes on: {row:?}");
+        assert_eq!(row.turn_sandbox_workspace, m.hub.sandbox_links.workspace_of(&thread), "where this link's sandbox works: {row:?}");
+        assert_ne!(row.turn_sandbox_workspace.as_deref(), Some(STALE_WORKSPACE));
+        assert_eq!((row.turn_message.clone(), row.holds_work), (None, works_on), "{row:?}");
+        assert!(row.queued.iter().any(|q| q.text == "And then"), "what waited waits on: {:?}", row.queued);
+        assert_eq!(placings(&m.hub, &thread).await, told + 1, "placed once");
+        end_turn(&mut conn, &thread, seq).await;
+        let turn = conn.until("the turn after", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
+        assert!(turn.message.text.contains("And then"), "{:?}", turn.message.text);
+    }
+}
+
+/// The thread moved to a machine while the work its last turn left goes on
+/// in its sandbox, and that machine begins its next turn before the hub
+/// placed the one it wanted: the record shows the sandbox still, and is told
+/// the machine, so nothing the turn calls is taken to come from the sandbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_on_the_machine_it_moved_to_leaves_the_sandbox_its_work_is_in() {
+    let mut m = setup_many("sandbox-unplaced-moved", &[("Lab Sandbox", PRIVATE)]).await;
+    let mac: NodeId = IdGen::new().id(1);
+    let key = "the-key-the-mac-was-given";
+    m.member.done("node.pair", json!({ "id": mac, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(key) }));
+    let (mut node, _) = common::StandIn::welcomed(&format!("ws://{}", m.hub.node_address()), mac.as_str(), key).await;
+    let thread = thread_at(&mut m, "Moves to the Mac", "sandbox:auto");
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    turn_placed(&m.hub, &thread).await;
+    leaves_work(&m.hub, &mut conn, &thread).await;
+    let last = end_turn(&mut conn, &thread, seq).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    m.member.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{mac}") }));
+    m.hub.settle().await;
+
+    let release = m.hub.pause_runner().await;
+    let want = Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false });
+    m.hub.record.hub(format!("wanted-{thread}"), want).await.unwrap();
+    m.hub.transcripts.set(&thread, Meta::Link(None));
+    m.hub.transcripts.set(&thread, Meta::Node(mac.clone()));
+    node.send(&NodeFrame::Entry(mark_piece(&thread, last + 1, started()))).await;
+    wait_for("its start to be written", || m.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open && v.started_seq == last + 1)).await;
+    let row = row_of(&m.hub, &thread).await;
+    assert!(row.state == pill_proto::ThreadState::Running && row.turn_unsaid && row.turn_in_sandbox && row.node.is_none(), "the premise: running, shown in the sandbox it left: {row:?}");
+    assert_eq!(m.hub.transcripts.view(&thread).and_then(|v| v.runner()), Some(mac.clone()), "the premise: on the Mac");
+
+    let _ = release.send(());
+    let row = row_until(&m.hub, &thread, "the turn to be placed", |row| !row.turn_unsaid).await;
+    assert_eq!((row.state, row.node.clone()), (pill_proto::ThreadState::Running, Some(mac)), "it goes on, on the Mac: {row:?}");
+    assert_eq!((row.turn_in_sandbox, row.turn_sandbox_provider.clone(), row.turn_sandbox_workspace.clone(), row.sandbox_provider.clone()), (false, None, None, None), "{row:?}");
+    let runtime = m.hub.record.read(move |s| pill_record::runtime_of(s, &row)).await.unwrap();
+    assert!(!matches!(runtime, Some(pill_proto::EffectiveRuntime::Sandbox { .. })), "{runtime:?}");
+}
+
+/// The same, its work come to straddle a sealed wall meanwhile: the record
+/// refuses it its sandbox, so its turn ends and is stopped on the link,
+/// never left running where nothing may know of it. The sandbox the turn
+/// before was let into lets this one in no more than no sandbox does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_whose_sandbox_is_refused_ends_its_turn_and_stops_it() {
+    for (name, works_on) in [("sandbox-unplaced-refused", false), ("sandbox-unplaced-refused-works-on", true)] {
+        refused_as_its_node_begins(name, works_on).await;
+    }
+}
+
+async fn refused_as_its_node_begins(name: &str, works_on: bool) {
+    let mut m = setup_many(name, &[("Lab Sandbox", PRIVATE)]).await;
+    let vault = m.member.created("compartment.create", json!({ "name": "Client A", "sealed": true }));
+    let sealed = m.member.created("project.create", json!({ "name": "Client A work" }));
+    m.member.done("project.set_compartment", json!({ "project": sealed, "compartment": vault }));
+    let open = m.member.created("project.create", json!({ "name": "Spring launch" }));
+    let mut made = |title: &str, project: &str| ThreadId::parse(&m.member.created("thread.create", json!({ "title": title, "harness": "a-harness", "project": project }))).unwrap();
+    let (root, middle) = (made("Sealed root", &sealed), made("Open middle", &open));
+
+    let (thread, mut conn, _, release) = wanted_as_its_node_begins(&mut m, "Straddles as it begins", works_on).await;
+    for (child, parent) in [(&middle, &root), (&thread, &middle)] {
+        change_row(&m.hub, child, &format!("json_set(body, '$.parent', json('{}'))", json!({ "thread": parent, "as": "helper" })));
+    }
+    let _ = release.send(());
+    let stopped = conn
+        .until("its stop", |f| match f {
+            HubFrame::Interrupt(order) if order.thread == thread => Some(Ok(())),
+            HubFrame::StartTurn(t) if t.thread == thread => Some(Err(t.id.clone())),
+            _ => None,
+        })
+        .await;
+    assert_eq!(stopped, Ok(()), "stopped, and no turn sent there");
+    let row = row_until(&m.hub, &thread, "its turn to end", |row| row.state != pill_proto::ThreadState::Running).await;
+    // Only the work the turn before left is still there.
+    assert_eq!((row.turn_in_sandbox, row.turn_sandbox_provider.is_some()), (works_on, works_on), "{row:?}");
+    let over = row.last_turn.expect("a turn, over");
+    assert_eq!(over.how, pill_proto::HowEnded::Failed);
+    assert!(over.reason.as_deref().is_some_and(|why| why.contains(pill_record::SANDBOX_STRADDLES)), "{over:?}");
+}
+
+/// A turn open in its sandbox that the record does not know the place of (a
+/// hub from before kept none) is placed as a hub started again takes its
+/// threads up, with no new start to say so. So is one the record shows in
+/// the sandbox of the turn before, for the work that one left there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_started_again_places_an_open_turn_the_record_did_not() {
+    for (name, works_on) in [("sandbox-unplaced-reconcile", false), ("sandbox-unplaced-reconcile-works-on", true)] {
+        placed_as_the_hub_starts_again(name, works_on).await;
+    }
+}
+
+async fn placed_as_the_hub_starts_again(name: &str, works_on: bool) {
+    let mut m = setup_many(name, &[("Lab Sandbox", PRIVATE)]).await;
+    let lab = m.provs[0].provider.id.clone();
+    let thread = thread_at(&mut m, "Open across a restart", "sandbox:auto");
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    turn_placed(&m.hub, &thread).await;
+    wait_for("the turn to be open", || m.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open && v.last_seq >= seq)).await;
+    m.hub.settle().await;
+    let turn = row_of(&m.hub, &thread).await.turn.expect("a turn");
+    // As a turn begun by its node was left by a hub that stopped before it
+    // said where: placed nowhere, under no word of the hub's.
+    let raw = rusqlite::Connection::open(m.hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let forgot = raw.execute("DELETE FROM commands WHERE id LIKE ?1", [format!("turn-started:{thread}:{turn}:%")]).unwrap();
+    assert!(forgot > 0, "the premise: the hub had said where");
+    drop(raw);
+    if works_on {
+        change_row(&m.hub, &thread, &format!("json_set(body, '$.turn_unsaid', json('true'), '$.holds_work', json('true'), '$.turn_sandbox_workspace', '{STALE_WORKSPACE}')"));
+    } else {
+        change_row(&m.hub, &thread, "json_remove(body, '$.turn_in_sandbox', '$.turn_sandbox_provider', '$.turn_sandbox_workspace')");
+    }
+    let row = row_of(&m.hub, &thread).await;
+    assert_eq!((row.turn_in_sandbox, row.turn_unsaid), (works_on, works_on), "the premise");
+
+    let mut m = m.restart().await;
+    drop(conn);
+    let mut conn = m.provs[0].sandboxd.next().await;
+    row_until(&m.hub, &thread, "the turn to be placed", |row| row.turn_in_sandbox && !row.turn_unsaid).await;
+    let row = placed_at_provider(&m.hub, &thread, &lab, "the turn still open").await;
+    assert_ne!(row.turn_sandbox_workspace.as_deref(), Some(STALE_WORKSPACE), "placed anew: {row:?}");
+    assert_eq!((row.state, row.turn), (pill_proto::ThreadState::Running, Some(turn)), "the same turn goes on");
+    let last = end_turn(&mut conn, &thread, seq).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+}
+
 /// `itm_01MA7THJ7WHEV3QWP0ZVEGP8C1` Step 3 P1-1: a helper begun over the
 /// link of a parent given a folder never takes the sandbox's whole
 /// workspace. The parent works in its folder (told no workspace), so the

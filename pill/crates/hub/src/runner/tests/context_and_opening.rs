@@ -5121,6 +5121,32 @@ fn a_thread_at_a_place_on_no_machine_retargeted_to_a_sandbox_is_told_its_reach()
     assert_eq!(reach_line(&opening_now(&w, &row)).map(String::as_str), Some(ENGINEERING_REACH), "told before its first sandbox turn");
 }
 
+/// A thread's last turn left work in its cloud sandbox, so its row still
+/// names that sandbox between turns and until the next is placed. Moved to a
+/// machine meanwhile, its next opening is the machine's: its target decides,
+/// never where the work runs. A turn placed in the sandbox is told its reach,
+/// holding work or not.
+#[test]
+fn a_thread_with_work_left_in_a_sandbox_opens_its_next_turn_where_its_target_says() {
+    let (mut w, studio, _laptop) = sandbox_world();
+    let workspace = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap();
+    let in_one = |w: &HiveWorld, state: ThreadState, unsaid: bool, holds_work: bool| {
+        let row = Thread { state, turn_unsaid: unsaid, holds_work, node: None, place: None, ..in_sandbox(w.row(&w.task)) };
+        let said = runs_in_sandbox(&w.store, &row, workspace.as_ref()).unwrap();
+        assert_eq!(reach_line(&opening_now(w, &row)).is_some(), said, "its opening says the same");
+        said
+    };
+    w.send(w.me.clone(), sandbox_cmd("thread.set_target", serde_json::json!({ "thread": w.task, "target": format!("node:{studio}") }))).unwrap();
+    assert!(!in_one(&w, ThreadState::Warm, false, true), "between turns, moved to the Studio");
+    assert!(!in_one(&w, ThreadState::Running, true, true), "its next turn wanted, not placed");
+    assert!(in_one(&w, ThreadState::Running, false, true), "a turn placed in the sandbox stays there");
+    assert!(in_one(&w, ThreadState::Running, false, false));
+
+    w.send(w.me.clone(), sandbox_cmd("thread.set_target", serde_json::json!({ "thread": w.task, "target": "sandbox:auto" }))).unwrap();
+    assert!(in_one(&w, ThreadState::Warm, false, true), "its target is the sandbox still");
+    assert!(in_one(&w, ThreadState::Running, true, true));
+}
+
 /// RF-2 per-folder machines (`Sent.folders`): a cloud sandbox's thread is
 /// told each folder bound to a machine it reaches with that machine, and
 /// one on any machine as its path; a folder bound to a machine it does not

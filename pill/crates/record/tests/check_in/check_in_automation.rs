@@ -539,7 +539,7 @@ fn a_busy_or_waiting_claim_is_never_nudged() {
     }
     let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: claimed[0].1.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started);
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: claimed[1].1.clone(), holds_work: true, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: claimed[1].1.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     let mut part = PartKind::Approve.example();
     part["id"] = "p1".into();
     w.ok(
@@ -1109,7 +1109,7 @@ fn a_batch_reclaim_spares_a_thread_holding_background_work() {
     file.auto_dispatch = Some(false);
     let (item, _) = w.file(w.member(), file);
     let worker = worker_claims(&mut w, &project, &workhorse, &item);
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: true, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     let (results, ok, _) = batch(&mut w, World::agent(&hive), json!({ "action": "reclaim", "items": [item] }));
     assert_eq!(ok, 0, "{results:?}");
     assert_eq!(code_of(&results, &item).as_deref(), Some("thread_busy"));
@@ -1264,7 +1264,7 @@ fn fails_holding_work(w: &mut World, project: &ProjectId, outcome: &OutcomeId, w
     let worker = worker_claims(w, project, workhorse, &item);
     let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started);
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: true, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     let turn = thread_row(w, &worker).turn;
     w.hub(Command::HubTurnEnd(TurnEnd { thread: worker.clone(), turn, how: HowEnded::Failed, reason: Some("overloaded".into()) })).unwrap();
     let row = thread_row(w, &worker);
@@ -1274,7 +1274,7 @@ fn fails_holding_work(w: &mut World, project: &ProjectId, outcome: &OutcomeId, w
 
 /// Its background work ends: `settle_after_at` starts afresh from now.
 fn work_ends(w: &mut World, worker: &ThreadId) {
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: false, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: false, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     let row = thread_row(w, worker);
     assert!(!row.holds_work && row.settle_after_at == Some(w.now), "the premise: a fresh window from now: {row:?}");
 }
@@ -1329,7 +1329,7 @@ fn a_failed_claim_with_no_fresh_window_is_taken_back_at_once() {
         let (item, _) = w.file(w.member(), file);
         let worker = worker_claims(&mut w, &project, &workhorse, &item);
         if earlier_work {
-            w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: true, drains: false })).unwrap();
+            w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: worker.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
             work_ends(&mut w, &worker);
         } else {
             assert_eq!(thread_row(&w, &worker).settle_after_at, None, "the premise: no window started");

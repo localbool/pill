@@ -211,7 +211,7 @@ impl Scene {
     }
 
     fn holds_work(&mut self, thread: &ThreadId, on: bool) -> Applied {
-        self.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: on, drains: false })).unwrap()
+        self.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: on, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap()
     }
 
     /// A helper `parent` starts, in `role` (else its parent's).

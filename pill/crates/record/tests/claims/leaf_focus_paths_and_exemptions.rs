@@ -798,7 +798,7 @@ fn told(w: &mut World, thread: &ThreadId, text: &str) {
 
 /// Whether `thread`'s harness holds background work, as its node says.
 fn holds_work(w: &mut World, thread: &ThreadId, holds: bool) {
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: holds, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: holds, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     assert_eq!(thread_row(w, thread).holds_work, holds, "the premise: background work held or not");
 }
 

@@ -661,6 +661,22 @@ fn texts(ctx: &Ctx, sql: &str, params: &[Sql]) -> R<HashSet<String>> {
     Ok(out)
 }
 
+/// Where the background work of a thread the record knows no place for runs,
+/// as the hub names the sandbox its word came from: its turn's end came
+/// before that word did, and took the sandbox with it. Judged as a turn
+/// placed there is ([`run::sandbox_placed`]), and none unless the provider
+/// named stands: never for a thread on a machine or at a place, nor one
+/// asleep or archived, whose sandbox holds nothing.
+fn works_in_sandbox(ctx: &Ctx, row: &Thread, a: &ThreadHoldsWork) -> R<Option<run::SandboxPlaced>> {
+    let known = row.turn_in_sandbox && row.turn_sandbox_provider.is_some();
+    let elsewhere = row.node.is_some() || row.place.is_some() || matches!(row.state, ThreadState::Archived | ThreadState::Asleep);
+    if !a.holds_work || known || elsewhere || a.sandbox_provider.is_none() {
+        return Ok(None);
+    }
+    let placed = run::sandbox_placed(ctx, row, None, false, true, a.sandbox_provider.as_ref(), a.sandbox_workspace.as_deref())?;
+    Ok(placed.ok().filter(|placed| placed.provider.is_some()))
+}
+
 /// Whether a thread's harness holds background work now, as its node said
 /// (`hub.thread_holds_work`). When its work ends, its auto-settle window
 /// starts again from now: a thread whose work ran for hours is not settled
@@ -685,11 +701,23 @@ pub(crate) fn holds_work(ctx: &mut Ctx, a: &ThreadHoldsWork) -> R<Output> {
         return Ok(Output::Skipped { reason: "no such thread".into() });
     };
     let drains = a.holds_work && a.drains;
-    if row.holds_work == a.holds_work && row.holds_work_drains == drains {
+    let changed = row.holds_work != a.holds_work || row.holds_work_drains != drains;
+    let placed = works_in_sandbox(ctx, &row, a)?;
+    if !changed && placed.is_none() {
         return Ok(Output::Skipped { reason: "it is already so".into() });
     }
     if row.state == ThreadState::Archived && a.holds_work {
         return Ok(Output::Skipped { reason: "the thread is settled".into() });
+    }
+    if let Some(placed) = placed {
+        row.turn_in_sandbox = true;
+        row.turn_sandbox_provider = placed.provider;
+        row.turn_sandbox_workspace = placed.workspace;
+    }
+    // Told before, only where it runs was not known.
+    if !changed {
+        ctx.put(&mut row)?;
+        return Ok(Output::Done);
     }
     let was_holding = row.holds_work;
     row.holds_work = a.holds_work;

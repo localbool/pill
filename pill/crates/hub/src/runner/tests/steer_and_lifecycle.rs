@@ -41,6 +41,26 @@ fn a_running_thread_whose_cut_turn_never_carried_on_is_an_orphan() {
     assert!(!post_cut_orphan(&warm, &view, true, true), "not running");
 }
 
+/// Where a thread over a sandbox's link runs is still to be told unless the
+/// record knows both that it is in one and whose: told then, never twice.
+#[test]
+fn a_thread_is_placed_only_once_its_sandbox_and_whose_it_is_are_known() {
+    let id: ThreadId = IdGen::new().id(1_000);
+    let row: Thread = serde_json::from_value(serde_json::json!({
+        "id": id, "title": "Placed", "state": "running", "origin": { "kind": "hub", "why": "a test" }, "rev": 0, "created_rev": 0,
+    }))
+    .unwrap();
+    let provider: pill_proto::SandboxProviderId = "sbx_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+    assert!(unplaced(&row));
+    assert!(unplaced(&Thread { turn_in_sandbox: true, ..row.clone() }), "in one, whose is not known");
+    assert!(unplaced(&Thread { turn_sandbox_provider: Some(provider.clone()), ..row.clone() }));
+    let placed = Thread { turn_in_sandbox: true, turn_sandbox_provider: Some(provider), ..row };
+    assert!(!unplaced(&placed));
+    // The turn before's, kept for the work it left there, is not this one's.
+    assert!(!turn_unplaced(&placed));
+    assert!(turn_unplaced(&Thread { turn_unsaid: true, ..placed }));
+}
+
 /// Words folded from several senders into one message are never told
 /// as one sender's: a carry-on says Pill's note comes first and whose
 /// queued words follow (never "not by the member" over the member's

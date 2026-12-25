@@ -7238,6 +7238,17 @@ pub struct TurnBegun {
     /// same command still.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
+    /// The provider of the sandbox whose link the turn began on, when it
+    /// began in a cloud sandbox of the thread's own: judged and kept as
+    /// [`TurnStart::sandbox_provider`] is, in the same write that lets the
+    /// turn in, so where it runs is known from its first moment. Passed over
+    /// for a turn on a node the record knows, or at a place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_provider: Option<SandboxProviderId>,
+    /// The workspace recorded for that sandbox, as
+    /// [`TurnStart::sandbox_workspace`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_workspace: Option<String>,
 }
 
 /// Where a turn the record let in runs: the thread's row takes its node,
@@ -7330,6 +7341,16 @@ pub struct ThreadHoldsWork {
     /// harness is never held for it. Left out by an older hub: held.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
     pub drains: bool,
+    /// The provider of the cloud sandbox the work runs in, when it holds
+    /// work over a sandbox's link: judged as [`TurnStart::sandbox_provider`]
+    /// is, and kept only where the record does not know where the thread
+    /// runs (its turn's end came before this word did).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_provider: Option<SandboxProviderId>,
+    /// The workspace recorded for that sandbox, as
+    /// [`TurnStart::sandbox_workspace`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_workspace: Option<String>,
 }
 
 /// What a running turn last did. Left out, a value stays as it was.

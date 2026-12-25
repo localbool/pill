@@ -746,26 +746,30 @@ pub(super) fn other_projects_said(store: &SqliteStore, row: &Thread, tools: &Exp
 /// Whether a thread's turn runs in a cloud sandbox of its own (RF-2), as
 /// the record's `hub::cloud_sandbox_providers` judges it when the turn
 /// starts: `ready()` builds the opening before `hub.turn_started`, and the
-/// record clears `turn_in_sandbox` whenever a thread leaves running and
-/// again as each new run starts, so on a fresh turn it is this that
-/// decides, never the mark. One that lives on a machine runs there unless
-/// its own target takes it off it ([`moving_off`], Thread Mobility): a
-/// thread moved Machine→Sandbox is told its sandbox's reach on its first
-/// turn there, before the record clears its `node`. A place alone (one it
-/// was admitted at, on no machine yet) holds it nowhere, as the record
-/// judges it: retargeted to a sandbox, the hub places it there and the
-/// record clears that place (`run::turn_started`). Otherwise what it
-/// inherits (`targets::effective_of`, as the runner places it) must name
-/// a provider that runs threads
-/// (`targets::thread_candidates`), never one that runs jobs alone, whose
-/// pool's node the runner puts it on instead. A turn the record placed in
-/// one and still running (`turn_in_sandbox`, at no node and no place) is
-/// in one.
+/// record clears `turn_in_sandbox` whenever a thread leaves running (save
+/// for work left running there) and again as each new run starts, so on a
+/// fresh turn it is this that decides, never the mark. One that lives on a
+/// machine runs there unless its own target takes it off it
+/// ([`moving_off`], Thread Mobility): a thread moved Machine→Sandbox is
+/// told its sandbox's reach on its first turn there, before the record
+/// clears its `node`. A place alone (one it was admitted at, on no machine
+/// yet) holds it nowhere, as the record judges it: retargeted to a sandbox,
+/// the hub places it there and the record clears that place
+/// (`run::turn_started`). Otherwise what it inherits
+/// (`targets::effective_of`, as the runner places it) must name a provider
+/// that runs threads (`targets::thread_candidates`), never one that runs
+/// jobs alone, whose pool's node the runner puts it on instead. A turn the
+/// record placed in one and still running (`turn_in_sandbox`, at no node
+/// and no place) is in one. Kept past its turn for what its harness left
+/// working there (`holds_work`), the mark says where that work runs, never
+/// where the next turn will: until that one is placed (`turn_unsaid`), its
+/// target decides.
 pub(super) fn runs_in_sandbox(store: &SqliteStore, row: &Thread, workspace: Option<&Workspace>) -> Result<bool, StoreError> {
     if row.node.is_some() && !moving_off(store, row)? {
         return Ok(false);
     }
-    if row.turn_in_sandbox && row.node.is_none() && row.place.is_none() {
+    let of_this_turn = !row.turn_unsaid && (!row.holds_work || row.state == ThreadState::Running);
+    if row.turn_in_sandbox && of_this_turn && row.node.is_none() && row.place.is_none() {
         return Ok(true);
     }
     let Some(workspace) = workspace else { return Ok(false) };

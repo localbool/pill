@@ -207,8 +207,8 @@ fn the_setting_is_a_minute_to_a_year_and_off_and_unchanged_is_skipped() {
     assert!(matches!(r.w.ok(member, set(None)).output, Output::Skipped { .. }));
     // The hub's own command is the hub's alone.
     let t = r.home("Notes");
-    assert!(r.w.send(r.w.member(), Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false })).is_err());
-    assert!(r.w.send(World::agent(&t), Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false })).is_err());
+    assert!(r.w.send(r.w.member(), Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).is_err());
+    assert!(r.w.send(World::agent(&t), Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).is_err());
 }
 
 /// `after_ms` is always said: left out or misspelt is refused, never read
@@ -343,15 +343,15 @@ fn a_snoozed_thread_waits_and_then_the_whole_inactivity_after_its_snooze() {
 fn background_work_keeps_it_and_its_end_starts_a_fresh_window() {
     let mut r = Rec::on("holds-work", HOUR);
     let t = r.home("Long build");
-    let held = r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false })).unwrap();
+    let held = r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     assert_eq!(events_of(&held.events, EventKind::ThreadHoldsWorkSet).len(), 1);
     assert!(r.row(&t).holds_work);
-    assert!(matches!(r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false })).unwrap().output, Output::Skipped { .. }));
+    assert!(matches!(r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap().output, Output::Skipped { .. }));
     r.tick_at(START + 5 * HOUR);
     assert!(!r.settled(&t), "its harness holds background work");
     let ended_at = r.w.now + MINUTE;
     r.w.now = ended_at;
-    r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: false, drains: false })).unwrap();
+    r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: false, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     assert!(!r.row(&t).holds_work);
     assert_eq!(r.row(&t).settle_after_at, Some(ended_at));
     r.tick_at(ended_at + SWEEP);
@@ -360,14 +360,14 @@ fn background_work_keeps_it_and_its_end_starts_a_fresh_window() {
     assert!(r.settled(&t));
     assert!(!r.row(&t).holds_work);
     // Settled, word of background work is not taken; brought back, it is.
-    assert!(matches!(r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false })).unwrap().output, Output::Skipped { .. }));
+    assert!(matches!(r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap().output, Output::Skipped { .. }));
     // A thread the record does not have is skipped, not refused.
     let removed: ThreadId = "thr_01JD0000000000000000000099".parse().unwrap();
-    assert!(matches!(r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: removed, holds_work: false, drains: false })).unwrap().output, Output::Skipped { .. }));
+    assert!(matches!(r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: removed, holds_work: false, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap().output, Output::Skipped { .. }));
 }
 
 fn holds(r: &mut Rec, t: &ThreadId, holds_work: bool, drains: bool) -> Applied {
-    r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work, drains })).unwrap()
+    r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work, drains, sandbox_provider: None, sandbox_workspace: None })).unwrap()
 }
 
 fn claim_on(r: &Rec, item: &ItemId) -> Claim {
@@ -528,7 +528,7 @@ fn background_works_end_crosses_no_wall_and_no_private_conversation() {
 fn a_settled_threads_background_work_is_cleared_with_it() {
     let mut r = Rec::new("archive-clears");
     let t = r.home("Done");
-    r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false })).unwrap();
+    r.w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: t.clone(), holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     r.w.ok(r.w.member(), Command::ThreadArchive(OnThread { thread: t.clone() }));
     assert!(!r.row(&t).holds_work);
     r.w.ok(r.w.member(), Command::ThreadUnarchive(OnThread { thread: t.clone() }));

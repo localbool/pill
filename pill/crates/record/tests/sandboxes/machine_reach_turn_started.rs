@@ -324,7 +324,7 @@ fn a_turn_a_machine_out_of_reach_began_is_not_let_in() {
     let client = w.project("Client E");
     w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: client.clone(), compartment: Some(vault.clone()) }));
     let thread = w.thread(Some(&client), "Ledger");
-    let begin = |node: &NodeId| Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(node.clone()) });
+    let begin = |node: &NodeId| Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(node.clone()), sandbox_provider: None, sandbox_workspace: None });
 
     // A machine with a place of its own that does not reach the sealed
     // compartment: the turn waits on its reach.
@@ -582,7 +582,7 @@ fn a_pool_sandbox_runs_no_turn_once_its_provider_is_narrowed_or_removed() {
     want(&mut w, &thread);
     assert_eq!(row(&w, &thread).state, ThreadState::Running, "the premise: let in");
     let begun = w.thread(Some(&ours), "Began by itself");
-    let begin = |node: &NodeId| Command::HubTurnBegun(TurnBegun { thread: begun.clone(), person_waiting: false, node: Some(node.clone()) });
+    let begin = |node: &NodeId| Command::HubTurnBegun(TurnBegun { thread: begun.clone(), person_waiting: false, node: Some(node.clone()), sandbox_provider: None, sandbox_workspace: None });
 
     // While Pool covers the work, its sandbox takes the turn: the thread
     // lives there now.

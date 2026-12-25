@@ -57,7 +57,7 @@ use tokio::time::Instant;
 
 use crate::drive::SteerTaken;
 use crate::engine;
-use crate::entries::{HubMessage, Merge, MergeState, Senders};
+use crate::entries::{HubMessage, Merge, MergeState, Senders, StartOf};
 use crate::node::{Node, now_ms};
 use crate::store::{MessageRow, ThreadRow};
 
@@ -207,6 +207,10 @@ pub enum Note {
     /// ([`turn_only`]: the hub's own, a question for that turn), which can
     /// miss its turn: it goes into the list when it arrives.
     Steered { message: String },
+    /// A steer was given to the engine to begin a turn, or into one that may
+    /// end before it reads it: the start of the turn it begins is said once
+    /// the engine has it begun ([`begin_given`]).
+    TurnGiven(TurnGiven),
     /// Computer use said something of this thread's: an action, or its
     /// hold on the desktop, said under `key` (again in place).
     Cua { key: String, open: bool, entry: Box<pill_proto::transcript::EntryBody> },
@@ -223,6 +227,111 @@ pub enum Note {
     /// the subagents that worked on there are said ended (`finished`: its
     /// work done, else lost, cut off or stopped).
     DrainEnded { chat: String, finished: bool },
+}
+
+/// A steer given to the engine that begins a turn, or may
+/// ([`Note::TurnGiven`]).
+#[derive(Clone, Debug)]
+pub struct TurnGiven {
+    /// The engine's chat it was given in.
+    chat: String,
+    message: String,
+    /// The engine's command for it.
+    command: String,
+    /// The last event of the chat's run journal before it was given.
+    after: u64,
+    /// Given into a turn that ran: it begins the next only if that one ends
+    /// without having read it ([`Merge::next_start_of`]).
+    into_running: bool,
+    at: Instant,
+}
+
+impl TurnGiven {
+    pub(crate) fn new(chat: &str, message: &str, command: String, after: u64) -> Self {
+        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, at: Instant::now() }
+    }
+
+    /// One given into a turn that ran.
+    pub(crate) fn into_running(self) -> Self {
+        Self { into_running: true, ..self }
+    }
+
+    /// As one given `ago`.
+    #[cfg(test)]
+    pub(crate) fn given_ago(self, ago: Duration) -> Self {
+        Self { at: Instant::now().checked_sub(ago).unwrap(), ..self }
+    }
+
+    /// Whether its start is looked for every [`BEGUN_LOOKED_EVERY`]: not
+    /// while the turn it was given into goes on (`turn_open`), nor once it
+    /// was given a while ago.
+    fn looked_for(&self, turn_open: bool) -> bool {
+        self.at.elapsed() < BEGUN_LOOKED_FOR && !(self.into_running && turn_open)
+    }
+}
+
+/// How many steers wait for their turn's start at most; past that the oldest
+/// is let go, its start said with its first words.
+const GIVEN_KEPT: usize = 64;
+
+/// Adds a steer to those whose turn's start is not said yet.
+pub(crate) fn note_given(given: &mut Vec<TurnGiven>, turn: TurnGiven) {
+    given.push(turn);
+    if given.len() > GIVEN_KEPT {
+        given.remove(0);
+    }
+}
+
+/// How often, and for how long, a steer given to begin a turn is looked at
+/// for its start; after that, with whatever else the thread is.
+const BEGUN_LOOKED_EVERY: Duration = Duration::from_millis(50);
+const BEGUN_LOOKED_FOR: Duration = Duration::from_secs(10);
+
+/// Says the start of a turn that a steer (`given`) began in a session that
+/// lives already. Such a turn has no start of its own in the journal, and
+/// opened by the first thing it says, it would run unknown to the hub while
+/// its model thinks, and its first tool call reach the hub before it did.
+///
+/// Said only once the engine took the steer into its live runtime
+/// (`began_live`, [`engine::Engine::steer_began_live`]) and runs a turn
+/// (`running`), everything before it being read ([`Merge::start_of`]). So is
+/// one given into a turn that ran and ended without it
+/// ([`Merge::next_start_of`]): the engine shows the chat working on while a
+/// steer it accepted is still to be read. Let go with nothing said where its
+/// start is said already, or the engine refused it, dropped it, held it, or
+/// began it in a fresh session, whose own start says so. Let go too when it
+/// was given a while ago ([`BEGUN_LOOKED_FOR`]) and the engine, done with it,
+/// runs no turn: what it waits for never comes. Whether a start was said.
+pub(crate) fn begin_given(given: &mut Vec<TurnGiven>, merge: &mut Merge, now: i64, who: &dyn Senders, began_live: impl Fn(&str) -> anyhow::Result<Option<bool>>, running: impl Fn() -> bool) -> bool {
+    let mut began = false;
+    given.retain(|given| {
+        let start = match given.into_running {
+            true => merge.next_start_of(&given.message, given.after),
+            false => merge.start_of(&given.message, given.after),
+        };
+        match start {
+            StartOf::Said => return false,
+            StartOf::Behind => return given.at.elapsed() < BEGUN_LOOKED_FOR || running() || matches!(began_live(&given.command), Ok(None)),
+            StartOf::Due => {}
+        }
+        match began_live(&given.command) {
+            Ok(None) => true,
+            Ok(Some(live)) => {
+                // Shown running before it is resolved: over by now, what it
+                // said is still to be read, and opens it.
+                if live && running() {
+                    merge.live_turn_began(now, who);
+                    began = true;
+                }
+                false
+            }
+            Err(err) => {
+                tracing::warn!(message = %given.message, command = %given.command, error = %err, "what the engine made of a steer's turn could not be read: its start is said with its first words");
+                false
+            }
+        }
+    });
+    began
 }
 
 pub struct Threads {
@@ -2852,6 +2961,7 @@ enum Chat {
     HoldOver,
     CutDue,
     StateChanged,
+    BegunDue,
     Second,
 }
 
@@ -3076,6 +3186,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
     let far = Duration::from_secs(3600);
     // Stopped for the thread's foreground moving to another chat.
     let mut rechat = false;
+    // Steers that begin a turn, or may, whose start is not said yet; and
+    // whether they are looked at again at once, a turn's end kept first.
+    let mut given: Vec<TurnGiven> = Vec::new();
+    let mut given_again = false;
 
     loop {
         let mut progressed = false;
@@ -3094,6 +3208,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 _ = tokio::time::sleep_until(hold_until.unwrap_or_else(|| Instant::now() + far)), if hold_until.is_some() => Chat::HoldOver,
                 _ = tokio::time::sleep_until(cut_at.unwrap_or_else(|| Instant::now() + far)), if cut_at.is_some() => Chat::CutDue,
                 Ok(()) = state_changed.changed() => Chat::StateChanged,
+                _ = tokio::time::sleep(if given_again { Duration::ZERO } else { BEGUN_LOOKED_EVERY }), if given_again || given.iter().any(|given| given.looked_for(merge.turn_open())) => Chat::BegunDue,
                 _ = second.tick() => Chat::Second,
             }
         })
@@ -3190,6 +3305,13 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             merge.steered(&message, now_ms(), &who);
                         }
                     }
+                    // One given in a chat the thread has left since is not
+                    // this list's to say.
+                    Some(Note::TurnGiven(turn)) => {
+                        if turn.chat == chat {
+                            note_given(&mut given, turn);
+                        }
+                    }
                     Some(Note::Cua { key, open, entry }) => merge.external_entry(&key, open, *entry, now_ms()),
                     Some(Note::Rechat { from, to, drains }) => {
                         // Subagents of a chat left draining work on there:
@@ -3218,6 +3340,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
             Woken::Chat(Chat::StateChanged) => {
                 state_changed.borrow_and_update();
             }
+            Woken::Chat(Chat::BegunDue) => {}
             Woken::Chat(Chat::Second) => {
                 merge.close_returned(now_ms(), RETURN_GRACE_MS);
                 // A turn the list shows as open, with no process and no turn
@@ -3292,6 +3415,14 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                     }
                 }
             }
+        }
+
+        // Never past events still held for their message: they open the turn.
+        // Nor with a turn's end just read: that is kept and settled first, on
+        // its own, and they are looked at again right after.
+        given_again = !given.is_empty() && merge.end_untaken();
+        if !given.is_empty() && !given_again && hold_until.is_none() && unmerged.events.is_empty() {
+            progressed |= begin_given(&mut given, &mut merge, now_ms(), &who, |command| node.engine.steer_began_live(&chat, command), || node.engine.turn_running(&chat));
         }
 
         if progressed {

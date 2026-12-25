@@ -1379,7 +1379,7 @@ mod tests {
         }
 
         async fn holds_work(&mut self, thread: &ThreadId, holds_work: bool) {
-            self.hub(Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work, drains: false })).await;
+            self.hub(Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work, drains: false, sandbox_provider: None, sandbox_workspace: None })).await;
         }
 
         async fn sweep_at(&mut self, at: Millis) -> Swept {

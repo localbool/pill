@@ -101,7 +101,7 @@ fn take_a_turn(w: &mut World, thread: &ThreadId) {
 }
 
 fn holds_work(w: &mut World, thread: &ThreadId, holds_work: bool) {
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     assert_eq!(thread_row(w, thread).holds_work, holds_work, "the premise");
 }
 

@@ -18,12 +18,12 @@ fn wants(thread: &ThreadId) -> Command {
 }
 
 fn begun(thread: &ThreadId) -> Command {
-    Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: None })
+    Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None })
 }
 
 /// Begun on a node the hub names: the one its transcript says runs it.
 fn begun_on(thread: &ThreadId, node: &NodeId) -> Command {
-    Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(node.clone()) })
+    Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(node.clone()), sandbox_provider: None, sandbox_workspace: None })
 }
 
 fn pair(w: &mut World, name: &str, key: &str) -> NodeId {
@@ -126,6 +126,28 @@ fn a_turn_its_node_began_at_a_full_place_is_let_in_over_room_and_counted() {
     w.hub(ends(&woken)).unwrap();
     assert_eq!(state(&w, &later), ThreadState::Running);
     assert_eq!(running_at(&w, &office), 1);
+}
+
+/// Its harness session's clock starts at the first turn its node began, as
+/// at one the hub sends: `hub.turn_started` may never come for it. A later
+/// one keeps it.
+#[test]
+fn the_first_turn_a_node_began_starts_its_sessions_clock() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let research = w.role("research", |_| {});
+    let thread = w.thread_in(&launch, &research, "Woke itself");
+    assert_eq!(row(&w, &thread).rotation.session_started_at, None, "the premise");
+    assert_eq!(w.hub(begun(&thread)).unwrap().output, Output::Started);
+    let first = row(&w, &thread);
+    assert!(first.running_since.is_some());
+    assert_eq!(first.rotation.session_started_at, first.running_since);
+    w.hub(ends(&thread)).unwrap();
+    w.pass(MINUTE);
+    assert_eq!(w.hub(begun(&thread)).unwrap().output, Output::Started);
+    let later = row(&w, &thread);
+    assert_ne!(later.running_since, first.running_since);
+    assert_eq!(later.rotation.session_started_at, first.rotation.session_started_at, "the same session's");
 }
 
 /// Not yet in the queue (a harness woke itself): let in over its role's
@@ -395,6 +417,15 @@ fn a_turn_begun_reads_and_writes_plainly() {
     let on: TurnBegun = serde_json::from_value(serde_json::json!({ "thread": thread, "node": node })).unwrap();
     assert_eq!(on.node, Some(node.clone()));
     assert_eq!(serde_json::to_value(&on).unwrap(), serde_json::json!({ "thread": thread, "person_waiting": false, "node": node }));
+    // Begun in a sandbox, where; read back as sent.
+    let there = serde_json::json!({ "thread": thread, "person_waiting": false, "node": node, "sandbox_provider": "sbx_01ARZ3NDEKTSV4RRFFQ69G5F01", "sandbox_workspace": "/srv/sandbox/workspace" });
+    let begun: TurnBegun = serde_json::from_value(there.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&begun).unwrap(), there);
+    // As is where the work a thread holds runs; not said, not written.
+    let held: ThreadHoldsWork = serde_json::from_value(serde_json::json!({ "thread": thread, "holds_work": true })).unwrap();
+    assert_eq!(serde_json::to_value(&held).unwrap(), serde_json::json!({ "thread": thread, "holds_work": true }));
+    let there = serde_json::json!({ "thread": thread, "holds_work": true, "sandbox_provider": "sbx_01ARZ3NDEKTSV4RRFFQ69G5F01", "sandbox_workspace": "/srv/sandbox/workspace" });
+    assert_eq!(serde_json::to_value(serde_json::from_value::<ThreadHoldsWork>(there.clone()).unwrap()).unwrap(), there);
     assert!(COMMAND_NAMES.contains(&"hub.turn_begun"));
 }
 

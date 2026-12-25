@@ -145,7 +145,7 @@ fn end_job(w: &mut World, job: &JobId) -> Applied {
 }
 
 fn holds_work(w: &mut World, thread: &ThreadId, on: bool) {
-    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: on, drains: false })).unwrap();
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: on, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     assert_eq!(thread_row(w, thread).holds_work, on, "the premise");
 }
 
