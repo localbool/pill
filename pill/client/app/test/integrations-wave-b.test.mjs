@@ -390,6 +390,9 @@ test("a hosted server's sheet starts from the values its manifest still asks for
   assert.deepEqual(C.keptValues(byId("sentry"), { org: "northfield" }), {});
   assert.deepEqual(C.keptValues(byId("posthog"), { host: "https://eu.posthog.com", project_id: "1" }), {}, "PostHog's CLI kept its region and project");
   assert.deepEqual(C.keptValues(byId("intercom"), { region: "eu", org: "northfield" }), { region: "eu" });
+  // A site its manifest no longer offers is let go, so the field starts at its default; one still offered stays.
+  assert.deepEqual(C.keptValues(byId("datadog"), { site: "ddog-gov.com" }), {});
+  assert.deepEqual(C.keptValues(byId("datadog"), { site: "datadoghq.eu" }), { site: "datadoghq.eu" });
   assert.deepEqual(C.keptValues(byId("your-browser"), { browser_id: "b1", browser_app: "chrome" }), { browser_id: "b1", browser_app: "chrome" }, "what a profile is bound to stays");
   assert.deepEqual([C.keptValues(byId("sentry"), undefined), C.keptValues(byId("github"), undefined)], [{}, {}]);
   assert.match(source("settings/integrations/SetupSheet.tsx"), /createSignal<Record<string, string>>\(keptValues\(e, again\?\.fields\), /);

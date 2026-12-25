@@ -105,12 +105,6 @@ pub fn clamp_to_offered(offered: &[CapabilityTier], tier: CapabilityTier) -> Opt
     offered.iter().copied().filter(|t| *t <= tier).max()
 }
 
-/// The least level the integration offers: what an ask that names none
-/// asks for (none offered: `standard`, as before).
-pub fn lowest_offered_tier(offered: &[CapabilityTier]) -> CapabilityTier {
-    offered.iter().copied().min().unwrap_or(CapabilityTier::Standard)
-}
-
 /// The most level the integration offers: what a member, or an ask, that
 /// names none is given (none offered: `standard`). The serde default stays
 /// [`CapabilityTier::Standard`], so a kept row without a level is never
@@ -2067,9 +2061,6 @@ mod tests {
         assert_eq!(clamp_to_offered(&[Standard], Admin), Some(Standard));
         assert_eq!(clamp_to_offered(&[ReadOnly, Admin], Standard), Some(ReadOnly));
         assert_eq!(clamp_to_offered(&[ReadOnly, Standard, Admin], Standard), Some(Standard));
-        assert_eq!(lowest_offered_tier(&[]), Standard);
-        assert_eq!(lowest_offered_tier(&[Admin, Standard]), Standard);
-        assert_eq!(lowest_offered_tier(&[Standard, ReadOnly]), ReadOnly);
         assert_eq!(format_offered_tiers(&[Admin, ReadOnly, Standard]), "read_only, standard, admin");
         assert_eq!(format_offered_tiers(&[]), "");
     }

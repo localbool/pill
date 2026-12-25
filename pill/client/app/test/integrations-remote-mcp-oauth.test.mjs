@@ -1257,6 +1257,20 @@ test("a hosted server is sent only what the chosen way asks for, its ports too; 
   assert.deepEqual(C.keptValues({ ...hosted, tier: "open_source_cli" }, kept, way), kept);
 });
 
+test("a plugin of a hosted server is held to what it asks for too, and a choice no longer offered is let go", () => {
+  const site = { name: "site", type: "select", options: [{ value: "us", label: "US" }, { value: "eu", label: "EU" }] };
+  const setup = { flow: "remote_mcp_oauth", fields: [site, { name: "workspace" }] };
+  const plugin = { tier: "plugin", setup, raw: { runtime: { mode: "remote_mcp" } } };
+  assert.deepEqual(C.keptValues(plugin, { ...STALE, site: "eu", workspace: "acme" }), { site: "eu", workspace: "acme" });
+  assert.deepEqual(C.keptValues(plugin, { site: "gov", workspace: "acme" }), { workspace: "acme" });
+  assert.deepEqual(C.keptValues(plugin, { site: "" }), { site: "" }, "none chosen is no choice gone");
+  assert.deepEqual(C.keptValues({ ...plugin, raw: { runtime: { mode: "cli" } } }, { site: "gov", org: "northfield" }), { site: "gov", org: "northfield" }, "a program keeps every value");
+  // One way in still offers it: kept until that way is the one not chosen.
+  const [old, now] = [{ id: "old", fields: [{ ...site, options: [{ value: "gov", label: "Gov" }] }] }, { id: "now", fields: [site] }];
+  const two = { ...plugin, setup: { providers: [old, now] } };
+  assert.deepEqual([C.keptValues(two, { site: "gov" }), C.keptValues(two, { site: "gov" }, old), C.keptValues(two, { site: "gov" }, now)], [{ site: "gov" }, { site: "gov" }, {}]);
+});
+
 /**
  * The real sheet (`SetupHost` down to its `Frame`) over one profile signed in again: `x`, what it hands the kind, and
  * `updates`, each `profile_update` it sends. Only its own components are drawn; `close` ends its timers.

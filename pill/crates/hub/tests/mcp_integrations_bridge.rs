@@ -21,7 +21,7 @@
 //! - A server added by hand keeps its name while a same-named Integration
 //!   is signed out.
 //! - A hosted (`remote_mcp`) server is given to no turn until it is signed
-//!   in.
+//!   in, nor while its profile keeps a value its manifest no longer takes.
 //!
 //! The catalog is a copy of the bundled Perplexity and Better Stack
 //! manifests, with two more made from Perplexity's: `ex-tools` (Read-only
@@ -379,4 +379,77 @@ async fn a_hosted_servers_sign_in_is_the_hubs_own_secret() {
     let read = worker.ask(json!({ "do": "read", "name": "secrets.list", "args": {} }));
     assert!(read["ok"] == true && !read.to_string().contains("remote_mcp:"), "{read}");
     assert!(pill_proto::ask::secret_name_reserved(&key), "never asked for");
+}
+
+/// A hosted profile keeping a value its manifest no longer takes, under a
+/// name it still asks for (an Intercom region since gone), is given to no turn,
+/// even with a sign-in kept for that very region: no address is made of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hosted_profile_with_a_value_no_longer_offered_is_given_to_no_turn() {
+    use pill_hub::mcp_proxy::{bridged_for, Reach};
+    use pill_hub::remote_mcp::{token_key, RemoteMcpTokenStore, RemoteMcpTokens};
+    use pill_hub::{Config, Hub, ManualClock};
+    use pill_proto::{Actor, Command, EffectiveRuntime, Envelope, IntegrationProfileRow, ProfileAuthState, Thread};
+    let scratch = Scratch::new("bridge1-gone-option");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = pill_hub::now_ms();
+    let clock = std::sync::Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    member.harness("a-harness");
+    let docs = member.created("project.create", json!({ "name": "Docs" }));
+    let thread = member.created("thread.create", json!({ "title": "Reads", "harness": "a-harness", "project": docs }));
+    member.created("integration.connect", json!({ "integration_id": "intercom" }));
+    let work = member.created("integration.profile_add", json!({ "integration_id": "intercom", "name": "Work", "slug": "work", "capability_tier": "standard", "fields": { "region": "eu" } }));
+    grant(&mut member, "intercom", &docs, "standard");
+    signed_in(&hub, &work).await;
+    let keep_for = |host: &str| {
+        let tokens = RemoteMcpTokens {
+            access_token: "at-synthetic-0123456789".into(),
+            refresh_token: None,
+            expires_at_ms: None,
+            token_type: "Bearer".into(),
+            granted_scope: Default::default(),
+            signed_in_scopes: Vec::new(),
+            issuer: String::new(),
+            token_endpoint: String::new(),
+            client_id: String::new(),
+            client_secret: None,
+            auth_method: pill_plugin::integration::TokenEndpointAuthMethod::None,
+            resource: format!("https://{host}/mcp"),
+            token_audiences: Vec::new(),
+            registered_redirect: None,
+            registered_scopes: Vec::new(),
+            bundle_resources: Vec::new(),
+            confidential: None,
+        };
+        RemoteMcpTokenStore::new(hub.keys.clone()).save(&token_key("intercom", Some(&work)), &tokens, t0).unwrap();
+    };
+    // The address of each server a turn is given, and the profile as it is.
+    let given = || {
+        let (bridge, thread, work) = (hub.way.mcp().expect("the hub's own MCP proxy").bridge(), thread.clone(), work.clone());
+        let runtime = EffectiveRuntime::Node { node: "nod_01JD0000000000000000000073".parse().unwrap() };
+        let read = hub.record.read(move |store| {
+            let row = store.find::<Thread>(&thread)?.expect("the thread");
+            let servers = bridged_for(store, &bridge, &row, &runtime, None, false)?;
+            Ok((servers, store.find::<IntegrationProfileRow>(&work)?.expect("the profile")))
+        });
+        async move {
+            let (servers, row) = read.await.unwrap();
+            let urls: Vec<String> = servers.into_iter().map(|server| if let Reach::Remote(plan) = server.reach { plan.url } else { panic!("hosted") }).collect();
+            (urls, row.auth_state)
+        }
+    };
+    keep_for("mcp.eu.intercom.com");
+    assert_eq!(given().await, (vec!["https://mcp.eu.intercom.com/mcp".to_owned()], ProfileAuthState::Ok), "the premise");
+
+    // Straight to the record: the hub refuses this region today.
+    let update: Command = serde_json::from_value(json!({ "name": "integration.profile_update", "args": { "profile": work, "fields": { "region": "ap" } } })).unwrap();
+    hub.record.apply(Envelope::new("gone-option", Actor::Member { member: owner }, update)).await.unwrap();
+    keep_for("mcp.ap.intercom.com");
+    assert_eq!(given().await, (Vec::new(), ProfileAuthState::Ok), "still marked signed in, and given to no turn");
 }

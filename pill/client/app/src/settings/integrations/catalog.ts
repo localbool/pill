@@ -10,7 +10,7 @@
 // - State words, worst first; where it runs; who may use it.
 
 import { cleanDetails, failureCopy, noisy, redact, saysNoMore } from "./failureCopy";
-import type { AccessPolicyRow, AuthKind, Category, CategoryId, ConnectionRow, Entry, Health, Level, Machine, Place, PluginRow, ProfileRow, RawManifest, RawWay, Tier, Trigger } from "./types";
+import type { AccessPolicyRow, AuthKind, Category, CategoryId, ConnectionRow, Entry, Health, Level, Machine, Place, PluginRow, ProfileRow, RawInput, RawManifest, RawWay, Tier, Trigger } from "./types";
 import { AUTH_KINDS, LEVELS, PROFILE_AUTH_STATES, RETIRED_WORD, STATUS_WORD, UNLISTED_WORD } from "./types";
 import { checkFailureWords } from "../../shell/refusals";
 import { midSentence } from "../connections";
@@ -1057,13 +1057,15 @@ export const startLevel = (e: Pick<Entry, "levels">, asked: Level | undefined): 
 /**
  * A kept profile's values, as a sheet that signs it in again starts from them. A vendor's own server is given only what
  * its manifest still asks for: a profile from before its manifest moved on (Sentry's CLI kept an organization slug) never
- * sends back a value no field on the sheet shows, which the hub would refuse. A machine's program keeps all of them, what
- * the profile is bound to among them. `way`: what that one way in asks for alone, once one is chosen.
+ * sends back a value no field on the sheet shows, which the hub would refuse, nor a choice its select no longer offers (the
+ * field starts at its default instead). A machine's program keeps all of them, what the profile is bound to among them.
+ * `way`: what that one way in asks for alone, once one is chosen.
  */
-export function keptValues(e: Pick<Entry, "tier" | "setup">, fields: Readonly<Record<string, string>> | undefined, way?: RawWay): Record<string, string> {
-  if (e.tier !== "remote") return { ...(fields ?? {}) };
-  const asked = new Set((way ? [way] : [e.setup, ...(e.setup.providers ?? [])]).flatMap((w) => (w.fields ?? []).flatMap((f) => [f.name, ...(f.port ? [f.port.name] : [])])));
-  return Object.fromEntries(Object.entries(fields ?? {}).filter(([name]) => asked.has(name)));
+export function keptValues(e: Pick<Entry, "tier" | "setup"> & Partial<Pick<Entry, "raw">>, fields: Readonly<Record<string, string>> | undefined, way?: RawWay): Record<string, string> {
+  if (!hostedByHub(e)) return { ...(fields ?? {}) };
+  const asked = (way ? [way] : [e.setup, ...(e.setup.providers ?? [])]).flatMap((w) => w.fields ?? []);
+  const offered = (f: RawInput, value: string) => f.type !== "select" || !f.options?.length || value === "" || f.options.some((o) => o.value === value);
+  return Object.fromEntries(Object.entries(fields ?? {}).filter(([name, value]) => asked.some((f) => f.port?.name === name || (f.name === name && offered(f, value)))));
 }
 
 /** Raising a level asks for a new sign-in; lowering it is at once (7.2). */

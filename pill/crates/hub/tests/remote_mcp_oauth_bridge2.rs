@@ -12,6 +12,8 @@
 //!   gone.
 //! - A sign-in at a higher level raises the profile's; lowering the level
 //!   lets the sign-in go and tells the profile to sign in again.
+//! - A profile lowered while its sign-in is under way is never raised back,
+//!   nor the broader sign-in kept.
 //! - Removing the profile, or disconnecting, lets its sign-ins go.
 //! - A profile kept from an integration's earlier CLI, with a value its
 //!   hosted server no longer asks for, is checked and signs in again; that
@@ -1152,11 +1154,21 @@ impl Before {
     /// `profile` signed in again with `more` said at its start, through to
     /// done: its row after.
     async fn signed_in(&mut self, profile: &str, more: Value) -> IntegrationProfileRow {
+        let returned = self.started(profile, more);
+        self.finished(profile, returned).await
+    }
+
+    /// A sign-in of `profile` started with `more` said: what finishes it.
+    fn started(&mut self, profile: &str, more: Value) -> Value {
         let mut args = json!({ "integration_id": CIMD_PLUGIN, "profile_id": profile, "callback_origin": ORIGIN });
         args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         let started = self.member.done("integration.remote_mcp_oauth_start", args)["output"].clone();
         let returned = format!("{PASTE}?code=code-again&state={}", param(started["authorize_url"].as_str().unwrap(), "state"));
-        let done = self.member.done("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": returned }))["output"].clone();
+        json!({ "flow_id": started["flow_id"], "returned_url": returned })
+    }
+
+    async fn finished(&mut self, profile: &str, returned: Value) -> IntegrationProfileRow {
+        let done = self.member.done("integration.remote_mcp_oauth_finish", returned)["output"].clone();
         assert_eq!(done["state"], "done", "{done}");
         assert!(kept(&self.hub, &token_key(CIMD_PLUGIN, Some(profile))).is_some(), "its sign-in is kept, never wiped by the change before it");
         wait_row(&self.hub, profile, |row| row.auth_state == ProfileAuthState::Ok).await
@@ -1238,4 +1250,56 @@ async fn a_sign_in_again_keeps_what_is_still_declared_and_never_writes_over_a_pr
     let today = before.profile("today", "standard", json!({ "region": "eu", "workspace": "acme" })).await;
     let row = before.signed_in(&today, json!({ "fields": { "region": "us", "workspace": "other" } })).await;
     assert_eq!(values(&row), json!({ "region": "eu", "workspace": "acme" }));
+}
+
+/// A value kept under a name still asked for, that its select no longer
+/// offers: refused at the start where nothing else is given, and given way to
+/// a value given now, with a leftover name beside it or none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_value_no_longer_offered_is_replaced_by_the_one_a_sign_in_again_is_given() {
+    let asks = json!([{ "name": "region", "label": "Region", "type": "select", "default": "us", "options": [{ "value": "us", "label": "US" }, { "value": "eu", "label": "EU" }] }]);
+    let mut before = Before::new("bridge2-gone-option", asks).await;
+    for (slug, fields) in [("gone", json!({ "region": "gov" })), ("mixed", json!({ "region": "gov", "site": "acme.example.com" }))] {
+        let id = before.profile(slug, "standard", fields.clone()).await;
+        let refused = before.refused(&id, json!({}));
+        assert!(refused.contains("region is not one of its options"), "{slug}: {refused}");
+        assert_eq!(values(&profile(&before.hub, &id).await.unwrap()), fields, "{slug}: as it was");
+        let row = before.signed_in(&id, json!({ "fields": { "region": "eu" } })).await;
+        assert_eq!(values(&row), json!({ "region": "eu" }), "{slug}");
+    }
+}
+
+/// A profile lowered while its sign-in is under way stays lowered: the
+/// broader sign-in ends with why, nothing of it kept. So for one kept at an
+/// `admin` no longer offered, which signs in at `standard`. A level the
+/// sign-in was asked to raise is raised, and one lowered no further than the
+/// sign-in's own is signed in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_profile_lowered_while_it_signs_in_is_never_raised_back() {
+    use pill_proto::CapabilityTier;
+    let mut before = Before::new("bridge2-lowered", json!([])).await;
+    for tier in ["standard", "admin"] {
+        let id = before.profile(tier, tier, json!({})).await;
+        let returned = before.started(&id, json!({}));
+        before.member.done("integration.profile_update", json!({ "profile": id, "capability_tier": "read_only" }));
+        for told in ["finished", "told again"] {
+            let refused = before.member.cmd("integration.remote_mcp_oauth_finish", returned.clone()).unwrap_err().to_string();
+            assert!(refused.contains("the profile's level was lowered while it signed in"), "{tier}, {told}: {refused}");
+        }
+        let row = wait_row(&before.hub, &id, |row| row.auth_state == ProfileAuthState::Expired).await;
+        assert_eq!((row.capability_tier, row.auth_reason.as_deref()), (CapabilityTier::ReadOnly, Some(pill_hub::remote_mcp_oauth::NARROWED_REASON)), "{tier}");
+        assert_eq!(kept(&before.hub, &token_key(CIMD_PLUGIN, Some(&id))), None, "{tier}: nothing kept");
+    }
+
+    let raised = before.profile("raised", "read_only", json!({})).await;
+    let row = before.signed_in(&raised, json!({ "tier": "standard" })).await;
+    assert_eq!(row.capability_tier, CapabilityTier::Standard, "raised, as asked");
+
+    for (slug, tier, asked, to) in [("reads", "standard", json!({ "tier": "read_only" }), "read_only"), ("legacy", "admin", json!({}), "standard")] {
+        let id = before.profile(slug, tier, json!({})).await;
+        let returned = before.started(&id, asked);
+        before.member.done("integration.profile_update", json!({ "profile": id, "capability_tier": to }));
+        let row = before.finished(&id, returned).await;
+        assert_eq!(row.capability_tier.as_str(), to, "{slug}: lowered to the sign-in's own level");
+    }
 }

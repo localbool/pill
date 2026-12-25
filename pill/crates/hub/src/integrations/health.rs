@@ -588,7 +588,14 @@ pub async fn remote_check(way: &WayIn, entry: &Entry, row: &IntegrationProfileRo
     }
     let endpoints = match entry.remote_mcp_endpoints(provider, &entry.kept_fields(Some(row))) {
         Ok(endpoints) => endpoints,
-        Err(why) => return Found::Unknown(why),
+        // A value kept that its manifest no longer takes (a site since gone):
+        // it reaches no server until signed in again, never left as it stood.
+        // One that signs in with nothing has no sign-in to end
+        // ([`classify_reason`]).
+        Err(reason) => {
+            let state = if auth.signs_in { ProfileAuthState::Expired } else { ProfileAuthState::Unreachable };
+            return Found::Broken { state, transient: false, reason };
+        }
     };
     let Some(endpoint) = endpoints.into_iter().next() else { return Found::Unknown("it names no server".into()) };
     let Some(mcp) = way.mcp.get() else { return Found::Unknown("the hub is still starting".into()) };
@@ -2475,6 +2482,35 @@ mod tests {
             let found = remote_check(&hub.way, &entry("notion"), &row, background).await;
             assert_eq!(found, Found::Broken { state: ProfileAuthState::Expired, transient: false, reason: NOT_SIGNED_IN.into() }, "background: {background}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A value kept that its manifest no longer takes, under a name it still
+    /// asks for, reaches no server: found signed out, saying why, in the
+    /// background as in the member's own test, never left as it stood. A
+    /// server that signs in with nothing has no sign-in to end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_value_its_manifest_no_longer_takes_is_found_signed_out() {
+        let dir = std::env::temp_dir().join(format!("pill-health-gone-option-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        // Straight to the record: the hub refuses this site today.
+        let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "datadog", "name": "Work", "slug": "work", "capability_tier": "standard", "fields": { "site": "ddog-gov.com" } } });
+        for (id, command) in [("connect", json!({ "name": "integration.connect", "args": { "integration_id": "datadog" } })), ("add", add)] {
+            hub.record.apply(Envelope::new(id, Actor::Member { member: member.clone() }, serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        }
+        let row = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "datadog").unwrap();
+        for background in [true, false] {
+            let found = remote_check(&hub.way, &entry("datadog"), &row, background).await;
+            assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Expired, transient: false, reason } if reason.contains("site is not one of its options")), "background: {background}: {found:?}");
+        }
+        let mut keyless = entry("datadog");
+        keyless.manifest.auth.flow = Some(AuthFlow::None);
+        let found = remote_check(&hub.way, &keyless, &row, false).await;
+        assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Unreachable, transient: false, .. }), "{found:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
