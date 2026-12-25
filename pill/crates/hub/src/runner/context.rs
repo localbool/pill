@@ -2262,7 +2262,10 @@ pub(super) fn places_and_discussion_rules(store: &SqliteStore, row: &Thread, too
     // told of one.
     let owners = owners_assistant(store.find::<Workspace>(WORKSPACE_KEY)?.as_ref(), row);
     if !is_contacts(row, owners) && seat_of(store, row)? == Seat::Hive {
-        rules.push(fit(DISCUSSION_OUTCOME_RULE, tools));
+        // A contract the Hive keeps whatever it is listed: the sentence
+        // naming `outcome_create` stays where it may call it, listed or run
+        // through `tool_run` (AB-3E, Review 1 M8).
+        rules.push(prompt::fit_reachable(DISCUSSION_OUTCOME_RULE, tools));
     }
     Ok(rules)
 }

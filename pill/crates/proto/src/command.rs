@@ -1114,15 +1114,14 @@ fn default_lease() -> Millis {
 pub struct ItemFile {
     #[serde(default)]
     pub id: Option<ItemId>,
-    /// Left out: outcome's, owing thread's, or caller thread's.
+    /// Left out: outcome's, owing or caller thread's.
     #[serde(default)]
     pub project: Option<ProjectId>,
-    /// The outcome. Left out, the item is unfiled in the project.
+    /// Left out, unfiled in the project.
     #[serde(default)]
     pub outcome: Option<OutcomeId>,
-    /// For an item under no outcome that a thread owes: that thread (one
-    /// outside any project, or a discussion with no outcome). Not used with
-    /// an outcome.
+    /// With no outcome: the thread that owes it (outside any project, or a
+    /// discussion with no outcome).
     #[serde(default)]
     pub thread: Option<ThreadId>,
     pub title: String,
@@ -1618,11 +1617,11 @@ pub struct AskRaise {
     pub id: Option<AskId>,
     #[serde(default)]
     pub item: Option<ItemId>,
-    /// Default: the caller.
+    // Left out, the calling thread (said by no description: AB-3A's
+    // parts and pointer words in the tool's own take its bytes).
     #[serde(default)]
     pub thread: Option<ThreadId>,
-    /// Only if that member alone can decide.
-    /// Left out, a thread under Hive asks Hive.
+    /// Only if that member alone decides; else Hive, if any.
     ///
     /// Set, the ask goes straight to that member's
     /// Inbox, even from a thread under a Hive thread, and only that
@@ -1659,7 +1658,7 @@ pub struct AskRaise {
     // the schema offers the flat shape only.
     #[schemars(schema_with = "crate::ask::parts_tool_schema")]
     pub parts: Vec<NewPart>,
-    /// None acts until every required part is answered.
+    /// None acts until all required are answered.
     #[serde(default, deserialize_with = "null_as_default")]
     pub together: bool,
     /// For a large ask: why it is asked and what was measured, the plan an
@@ -7953,7 +7952,7 @@ commands! {
     "picture.upload" => PictureUpload(PictureUpload), Anyone, None, "Upload a base64 image and get its stored ref. Pass `data` (PNG, JPEG, GIF, WebP <= 1 MiB); returns `at: sha256:...` for icons, inline pictures, or sharing uploaded images.";
     "attachment.upload" => AttachmentUpload(AttachmentUpload), Member, None, "Upload a file for a message to carry: any file, of any size, in base64 in `data`, with its `name` and, optionally, its declared `mime`. A file over 25 MiB goes in pieces: the same `upload_id` on each, `offset` where each begins, `done: false` on all but the last (each answered `done`). The hub keeps it, sniffs its type and answers with its id (`att_…`), name, type, size, class and a picture's width and height. `thread.send_attached` carries it by that id, in `attachments` or inline in its words as `[[pill:att:<id>:<name>]]`: a picture goes to a model that takes pictures as one, natively, and every file is staged onto the turn's machine, or, past what a turn copies (25 MiB a file, 8 files, 50 MiB together), handed to it by its path.";
 
-    "outcome.propose" => OutcomePropose(OutcomePropose), Anyone, None, "Propose an outcome from a discussion, as its project's Hive: a title and a first statement. It raises a `change` ask there; accepted, the outcome is created in the same step and the discussion is linked to it; declined, the same title is not offered in that discussion again.";
+    "outcome.propose" => OutcomePropose(OutcomePropose), Anyone, None, "Propose an outcome from a discussion, as its project's Hive: a title and a first statement (raises a `change` ask; accepted, creates and links it; declined, won't re-offer the same title). If direction or done-criteria are open, raise a `choice` ask first; spend or destructive acts still need an `approve`/`spend` ask.";
     "outcome.create" => OutcomeCreate(OutcomeCreate), Anyone, None, "Create an outcome, or a part of one when a parent is given. From an agent a top-level outcome is refused (one is made by an accepted proposal), and a part is made by the project's Hive alone.";
     "outcome.rename" => OutcomeRename(OutcomeRename), Anyone, None, "Rename an outcome.";
     "outcome.rank" => OutcomeRank(OutcomeRank), Anyone, None, "Move one outcome to a rank among its siblings (e.g. first/top; use `outcome_reorder` to set the full sibling order list).";
@@ -7965,7 +7964,7 @@ commands! {
     "outcome.state" => OutcomeState(OutcomeStatement), Anyone, None, "Write the statement of where an outcome stands.";
     "outcome.close" => OutcomeClose(OnOutcome), Anyone, None, "Mark an outcome done. Refused while anything under it is still owed. Ask the owner first (`ask_raise`) unless just confirmed.";
 
-    "item.file" => ItemFile(ItemFile), Anyone, None, "File one task (`touches` paths); fold 2-5 small related fixes into one call (never split; bulk: `item_batch`). Joins open.";
+    "item.file" => ItemFile(ItemFile), Anyone, None, "File one task (`touches` paths); fold 2-5 small related fixes into one call (never split; bulk: `item_batch`). Joins open. Never file gated, spend or destructive work before an `approve`/`spend` ask's yes.";
     "item.claim" => ItemClaim(ItemClaim), Anyone, None, "Claim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`.\n\nClaim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`. An item whose `gate` is not empty is refused until its gate ask is approved or active standing approvals cover every gate on it, which lifts them as it is claimed; its live holder claims it again all the same.";
     "item.renew" => ItemRenew(ItemClaim), Anyone, None, "Renew the lease on a claimed item, never shortening it; a thread leaves `thread` out. A lapsed lease is not renewed.";
     "item.release" => ItemRelease(ItemRelease), Anyone, None, "Give up your claim; the holder stays for another thread to claim. Not needed after `item_hold`, which clears it.";
@@ -7998,7 +7997,10 @@ commands! {
     "thing.unlink" => ThingUnlink(ThingUnlink), Anyone, None, "Say an item is no longer about a thing.";
     "thing.report" => ThingReport(ThingReport), Anyone, None, "Report a thing's state, its version, an event, or the result of a check on it.";
 
-    "ask.raise" => AskRaise(AskRaise), Anyone, None, "Ask in parts. Bundle setting/rule/project/role: `settings_propose`; goal: `outcome_propose`.";
+    // `ask.raise`: its refusal hint is a second paragraph on purpose, so the
+    // tool, which says its first paragraph alone, spends its 4 KB on the
+    // parts and restraint (AB-3A); the refusal itself says what is missing.
+    "ask.raise" => AskRaise(AskRaise), Anyone, None, "Ask in parts, one per question: `choice` for forks, `approve`/`spend` before gated acts. Not if settled, delegated or asked. Bundle setting/rule/project/role: `settings_propose`; goal: `outcome_propose`.\n\nOne lacking something is refused with what is missing and an example.";
     "ask.answer" => AskAnswer(AskAnswer), Anyone, None, "Answer one part of an ask: the member, or the Hive thread an ask was raised to by a thread under it or another Hive thread of its project (never a draft, a spend or a standing approval).\n\nOf settings a thread asked to change, Hive answers only a sandbox `job_start` raised to it: its yes starts the job.";
     "ask.answer_many" => AskAnswerMany(AskAnswerMany), Anyone, None, "Answer several parts of asks at once.";
     "ask.take_back" => AskTakeBack(AskTakeBack), Anyone, None, "Take an answer back. Refused once it has been used. The member, or the owner's own assistant thread.";

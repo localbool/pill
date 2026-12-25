@@ -3681,11 +3681,11 @@ pub(crate) fn parts_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::
         "kind".into(),
         json!({ "type": "string", "enum": PartKind::ALL.map(|kind| kind.as_str()), "description": format!("Needs: {}.", needs_of(&KINDS_SAID_ON_KIND)) }),
     );
-    properties.insert("id".into(), json!({ "type": "string", "description": "Else p1, p2\u{2026}" }));
+    properties.insert("id".into(), json!({ "type": "string" }));
     properties.insert("required".into(), json!({ "type": "boolean", "default": true }));
     properties.insert(
         "recommended".into(),
-        json!({ "type": "string", "description": "choice: `id`; pick: a `from`; text: your words; else `yes` or `no` (approve). None: private, connect, file, model." }),
+        json!({ "type": "string", "description": "choice: option `id` (set one); pick: a `from`; text: words; else `yes`/`no`. None: private/connect/file/model." }),
     );
     for name in PART_WORDS {
         properties.insert((*name).into(), words());
@@ -3732,7 +3732,7 @@ pub(crate) fn parts_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::
 pub(crate) fn attachments_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schema(serde_json::json!({
         "type": "array",
-        "description": "file {at,title?,note?,media_type?}, picture {at}, page {page,note?}, link {at,title?,note?}.",
+        "description": "file {at,title?,note?,media_type?},picture {at},page {page,note?},link {at,title?,note?}",
         "items": { "type": "object", "required": ["kind"], "properties": { "kind": { "type": "string", "enum": ["file", "picture", "page", "link"] } } },
     }))
 }
@@ -3778,15 +3778,15 @@ pub(crate) fn ask_deliverables_tool_schema(_: &mut schemars::SchemaGenerator) ->
 }
 
 fn figures_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{label, value, note?}." }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{label, value, note?}" }))
 }
 
 fn plan_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{text, stops_if?}." }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{text, stops_if?}" }))
 }
 
 fn not_measured_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{kind: projected|not_checked|pending, text}." }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{kind: projected|not_checked|pending, text}" }))
 }
 
 fn schema_value<T: JsonSchema>() -> Value {
@@ -4641,7 +4641,7 @@ mod tests {
         }
         // `recommended` says what each kind takes.
         let recommended = described(items, "recommended");
-        for wanted in ["`id`", "`from`", "your words", "`yes` or `no`", "approve", "private, connect, file"] {
+        for wanted in ["`id` (set one)", "`from`", "text: words", "else `yes`/`no`", "private/connect/file"] {
             assert!(recommended.contains(wanted), "{wanted}: {recommended}");
         }
         // Every `required` name is a property beside it (some models

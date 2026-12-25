@@ -2400,6 +2400,9 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
         let contract: Vec<&str> = match kind {
             "hive" => [
                 "never run or start untracked ad-hoc project work",
+                // AB-3E: a tiered Hive Discussion keeps the delegation
+                // sentence (`fit_reachable`): `outcome_create` is reached.
+                "Told to make all the decisions, decide, say what you chose, and propose; told to make it now, create it (`outcome_create`).",
                 "Propose a new goal as an outcome first (`outcome_propose`).",
                 "File work under its outcome before anyone starts it (`item_file` with `outcome` and `holder`); its doer claims it (`item_claim`).",
                 "lasting knowledge is the wiki, repeatable multi-role flows its `playbooks/`;",

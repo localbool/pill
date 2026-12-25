@@ -1619,6 +1619,34 @@ pub const DELIVERABLE_REGISTER_HINT: &str = "Then reply in 1-2 lines (never summ
 /// never in the workings behind it. Short: `ask_raise` is at its 4 KB.
 pub const PERSON_HINT: &str = "Plain words at the reader's depth: no raw ids, tool names or role handles.";
 
+/// What a raised ask's answer adds for the thread that raised it (AB-3C):
+/// the ask already carries the options, tradeoffs, recommendation and
+/// context, so the thread's reply points to Inbox and never restates them.
+/// Said in the answer, never in the prompt, so no seat's prompt grows.
+pub const ASK_RAISED_NOTE: &str = "Sent to Inbox with your options, tradeoffs, recommendation and context. Keep this thread's reply to 1-2 short sentences pointing to Inbox\u{2014}do not restate options, recommendations, bullets, tables or questions here.";
+
+/// [`ASK_RAISED_NOTE`] for an ask raised to the thread's Hive (`for_hive`):
+/// it reaches the Hive, never the member's Inbox, so the note says Hive.
+pub const ASK_RAISED_FOR_HIVE_NOTE: &str = "Sent to Hive with your options, tradeoffs, recommendation and context. Keep this thread's reply to 1-2 short sentences pointing to Hive\u{2014}do not restate options, recommendations, bullets, tables or questions here.";
+
+/// The note a tool's answer carries for what it did: on an ask `ask_raise`
+/// raised, [`ASK_RAISED_NOTE`] where it reaches the member's Inbox,
+/// [`ASK_RAISED_FOR_HIVE_NOTE`] where it was raised to the thread's Hive,
+/// and nothing for one not open (e.g. withdrawn by a standing approval as
+/// it was raised: a yes), one held (it reaches nobody yet) or any other
+/// output.
+pub(crate) fn answer_note(tool: &str, output: &pill_proto::Output) -> Option<&'static str> {
+    if tool != "ask_raise" {
+        return None;
+    }
+    match output {
+        pill_proto::Output::Raised { ask } if ask.state != AskState::Open || ask.held.is_some() => None,
+        pill_proto::Output::Raised { ask } if ask.for_hive.is_some() => Some(ASK_RAISED_FOR_HIVE_NOTE),
+        pill_proto::Output::Raised { .. } => Some(ASK_RAISED_NOTE),
+        _ => None,
+    }
+}
+
 /// What a command's tool says beside its own description, where how it
 /// goes with another tool, or with the person who reads what it sends,
 /// is easy to miss. Each is said whole: the description before it is cut
@@ -6029,6 +6057,18 @@ pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<St
     }
 }
 
+/// The note a command's answer carries, and whether it is a retry: a call
+/// the record matched to what this thread made a moment ago
+/// ([`retry_note`], never one replayed by its key already) says so, and
+/// that wins; else what it did says its own ([`answer_note`], a raised
+/// ask's point-to-Inbox note). Neither stomps the other.
+pub(crate) fn command_note(tool: &str, applied: &pill_proto::Applied) -> Option<(String, bool)> {
+    if let Some(note) = retry_note(tool, applied).filter(|_| !applied.replayed) {
+        return Some((note, true));
+    }
+    answer_note(tool, &applied.output).map(|note| (note.to_owned(), false))
+}
+
 /// `job_start(wait_ms)`'s answer, extended by how its wait ended (`said`,
 /// `Ops::wait_job`'s). A retry given back ([`retry_note`], `deduped`) keeps
 /// saying so: a still-running `note` follows the retry's, never replaces
@@ -7999,12 +8039,15 @@ impl Tools {
                     let mut answer = command_answer(&applied);
                     // The record gave back what this thread made a moment
                     // ago (its retry after a call that timed out): said so,
-                    // so it is never read as a new one.
+                    // so it is never read as a new one. Otherwise a raised
+                    // ask's answer carries its point-to-Inbox note (AB-3).
                     let mut deduped = false;
-                    if let Some(note) = retry_note(&frame.tool, &applied).filter(|_| !applied.replayed) {
-                        answer["replayed"] = json!(true);
+                    if let Some((note, retried)) = command_note(&frame.tool, &applied) {
+                        if retried {
+                            answer["replayed"] = json!(true);
+                            deduped = true;
+                        }
                         answer["note"] = json!(note);
-                        deduped = true;
                     }
                     if let pill_proto::Output::Deliverable {
                         deliverable:
@@ -9261,6 +9304,67 @@ mod tests {
         assert_eq!(answer["output"]["ask"]["parts"][0]["spec"]["of"]["setup"], json!({ "name": "Books" }), "{answer}");
     }
 
+    /// AB-3C: a raised ask's answer tells its thread to point to Inbox and
+    /// never restate the ask; no other tool or output carries the note.
+    #[test]
+    fn a_raised_ask_tells_its_thread_to_point_to_inbox_and_nothing_else_does() {
+        let ask: pill_proto::Ask = serde_json::from_value(json!({
+            "id": "ask_01JD0000000000000000000001",
+            "item": "itm_01JD0000000000000000000001",
+            "title": "Which paper?",
+            "state": "open",
+            "parts": [],
+            "raised": { "by": { "kind": "hub" }, "at": 1_900_000_000_000_u64 },
+            "rev": 7,
+            "created_rev": 7
+        }))
+        .expect("an ask");
+        let raised = |ask: &pill_proto::Ask| pill_proto::Output::Raised { ask: Box::new(ask.clone()) };
+        // To the member's Inbox.
+        assert!(ask.for_hive.is_none() && ask.held.is_none(), "the premise");
+        assert_eq!(answer_note("ask_raise", &raised(&ask)), Some(ASK_RAISED_NOTE));
+        // To the thread's Hive: never said to be in the Inbox.
+        let mut for_hive = ask.clone();
+        for_hive.for_hive = Some(serde_json::from_value(json!("thr_01JD0000000000000000000001")).expect("a thread id"));
+        assert_eq!(answer_note("ask_raise", &raised(&for_hive)), Some(ASK_RAISED_FOR_HIVE_NOTE));
+        assert!(!ASK_RAISED_FOR_HIVE_NOTE.contains("Inbox"), "{ASK_RAISED_FOR_HIVE_NOTE}");
+        // Held, to the member or to Hive: it reaches nobody yet.
+        for mut held in [ask.clone(), for_hive.clone()] {
+            held.held = Some(1);
+            assert_eq!(answer_note("ask_raise", &raised(&held)), None);
+        }
+        // Not open, to the member or to Hive: a standing approval withdrew it
+        // as it was raised (a yes), or it is answered. Nobody is to be waited
+        // for, so neither the note nor the answer that carries it says so.
+        for state in [AskState::Withdrawn, AskState::Answered] {
+            for mut settled in [ask.clone(), for_hive.clone()] {
+                settled.state = state;
+                assert_eq!(answer_note("ask_raise", &raised(&settled)), None, "{state:?}");
+                let made = pill_proto::Event {
+                    seq: 1,
+                    rev: pill_proto::Revision(7),
+                    at: 1_900_000_000_000,
+                    actor: Actor::Hub,
+                    cause: pill_proto::Cause::Tick,
+                    kind: pill_proto::EventKind::AskRaised,
+                    row: pill_proto::RowRef::new(pill_proto::RowKind::Ask, settled.id.as_str()),
+                    detail: Value::Null,
+                };
+                let applied = pill_proto::Applied { revision: pill_proto::Revision(7), events: vec![made], output: raised(&settled), replayed: false };
+                assert_eq!(command_note("ask_raise", &applied), None, "{state:?}");
+            }
+        }
+        assert_eq!(answer_note("ask_update", &raised(&ask)), None);
+        assert_eq!(answer_note("ask_raise", &pill_proto::Output::Done), None);
+        assert_eq!(answer_note("item_file", &pill_proto::Output::Done), None);
+        for words in ["Sent to Inbox", "1-2 short sentences pointing to Inbox", "do not restate options"] {
+            assert!(ASK_RAISED_NOTE.contains(words), "{words}");
+        }
+        for words in ["Sent to Hive", "1-2 short sentences pointing to Hive", "do not restate options"] {
+            assert!(ASK_RAISED_FOR_HIVE_NOTE.contains(words), "{words}");
+        }
+    }
+
     /// Contact wikis: a contact's conversation reads where its mode is not
     /// `off`; writes in a 1:1 one whose mode is not `off` and in a group
     /// whose mode writes its people's, never a read-only group; and is
@@ -9716,6 +9820,17 @@ mod tests {
         // replayed by its key already.
         let deduped = applied(Output::Created { row: job.clone() }, Vec::new());
         assert!(!deduped.replayed && command_answer(&deduped).get("replayed").is_none(), "the record's answer is unchanged");
+
+        // AB-3: a retried ask keeps the retry note; a raised one its
+        // point-to-Inbox note; one replayed by its key neither's retry.
+        let (note, retried) = command_note("ask_raise", &applied(raised(), Vec::new())).expect("a deduped ask");
+        assert!(retried && note.contains(ask.id.as_str()), "{note}");
+        let made = applied(raised(), vec![event(EventKind::AskRaised, RowRef::new(RowKind::Ask, ask.id.as_str()))]);
+        assert_eq!(command_note("ask_raise", &made), Some((ASK_RAISED_NOTE.to_owned(), false)));
+        let mut replayed = applied(raised(), Vec::new());
+        replayed.replayed = true;
+        assert_eq!(command_note("ask_raise", &replayed), Some((ASK_RAISED_NOTE.to_owned(), false)));
+        assert_eq!(command_note("item_close", &applied(Output::Done, Vec::new())), None);
     }
 
     /// `job_start(wait_ms)` of a job given back as a retry keeps its retry
@@ -10204,7 +10319,7 @@ mod tests {
             .find(|(tool, _)| tool.name == "ask_raise")
             .expect("ask_raise is offered");
         let sent = tool.input.to_string();
-        for wanted in ["Needs: choice(options)", "approve(action,does,where,undo)", "text|file|model(question)", "sign_off(what,proofs)", "connect(connection|account)", "computer_use(what)", "reply_formats, ask_parts", "else `yes` or `no` (approve)", "text: your words"] {
+        for wanted in ["Needs: choice(options)", "approve(action,does,where,undo)", "text|file|model(question)", "sign_off(what,proofs)", "connect(connection|account)", "computer_use(what)", "reply_formats, ask_parts", "else `yes`/`no`", "text: words", "option `id` (set one)"] {
             assert!(sent.contains(wanted), "ask_raise as sent lacks {wanted:?}: {sent}");
         }
         for never in ["\"oneOf\"", "\"$ref\"", "\"$defs\"", "\"additionalProperties\""] {

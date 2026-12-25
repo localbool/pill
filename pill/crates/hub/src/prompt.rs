@@ -613,8 +613,9 @@ pub(crate) const HIVE_SEAT_RULE: &str = "Your part: this project's Hive and mana
 /// whenever it may call the ledger, listed or not (`fit_reachable`).
 pub(crate) const HIVE_LEDGER_RULE: &str = "Holds, commitments, asks: `project_set_check_in_ledger`. Batch: `item_batch`. Limits/timers: `project_set_check_in_policy`.";
 
-/// What a thread doing focused work in a role is told of its part.
-pub(crate) const WORKER_SEAT_RULE: &str = "Your part: do your focused work in your role directly; hand only other roles' work to them. Bring the Hive's work (outcomes, scope changes, board tasks) to it as an ask (`ask_raise`) or a board post.";
+/// What a thread doing focused work in a role is told of its part: an
+/// owner fork it meets is a `choice` ask (AB-3A).
+pub(crate) const WORKER_SEAT_RULE: &str = "Your part: do your focused work in your role directly; hand only other roles' work to them. Bring the Hive's work (outcomes, scope changes, board tasks) to it as an ask (`ask_raise`; `choice` for forks) or board post.";
 
 /// What the Hive running a wiki review the hub opened is told of its part
 /// ([`Seat::WikiReview`]), first in its brief: it maintains the wiki itself,
@@ -739,7 +740,7 @@ fn autonomy_rule_of(seat: Seat) -> String {
 /// even when told not to ask (PB-4A), in the third sentence, which names
 /// no tool, so every seat told the rule keeps it; routine, mandated
 /// cleanup (a spent sandbox, a dead file) is no data of theirs.
-pub(crate) const PROACTIVE_SUGGESTIONS_RULE: &str = "Offer to take over what the owner does by hand: an integration (see integration_suggest; audited open source first, a CLI over an MCP server) for outside data, a routine or sidebar View for what repeats, is asked again or needs watching, a project with outcomes, a role a multi-role workflow lacks. `channels_catalog`: channels. Once + why (never for one-off Q&A, tasks/wiki or if declined/left); never install software, add creds/channels or spend before they say yes, nor destroy data, even told not to ask; register tools already installed as Integrations says (where MCP servers go). Any owner decision, sign-off or action is an Inbox ask (`ask_raise`, `choice` for options), never loose text or parked silently on them (`holder: member`); on a channel, say it too.";
+pub(crate) const PROACTIVE_SUGGESTIONS_RULE: &str = "Offer to take over what the owner does by hand: an integration (see integration_suggest; audited open source first, a CLI over an MCP server) for outside data, a routine or sidebar View for what repeats, is asked again or needs watching, a project with outcomes, a role a multi-role workflow lacks. `channels_catalog`: channels. Once + why (never for one-off Q&A, tasks/wiki or if declined/left); never install software, add creds/channels or spend before they say yes, nor destroy data, even told not to ask; register tools already installed as Integrations says (where MCP servers go). Any owner decision, fork, sign-off or action is an Inbox ask (`ask_raise`, `choice` for forks), never chat, chosen silently, or parked (`holder: member`); on a channel, say it too.";
 
 /// What every thread working for the owner (a project's, Home, the owner's
 /// own assistant thread; never a contact's conversation) is told of
@@ -1218,17 +1219,25 @@ pub(crate) const CHANNEL_CARDS_ON_REQUEST_TEXT: &str = "Asked for a public link,
 
 /// What a Discussion with Hive is told about opening an outcome (PB-4A):
 /// never for a quick question or work an open outcome covers; proposed
-/// at once when the member gave its goal and what done looks like, else
-/// only after a few short follow-up questions for what is missing; and
-/// decided or created outright when told to. No longer than it was.
-pub(crate) const DISCUSSION_OUTCOME_RULE: &str = "When the member asks to open an outcome, propose it at once if they gave its goal and what done looks like; else ask a few short follow-up questions for what is missing, edge cases too, say it back, then propose. Told to make all the decisions, decide, say what you chose, and propose; told to make it now, create it (`outcome_create`). Never for a quick question or work an open one covers.";
+/// at once when the member gave its goal and what done looks like and no
+/// fork is open, else only after an Inbox ask of follow-up questions on
+/// missing scope, edge cases or open choices; and decided or created
+/// outright when told to: said wherever `outcome_create` is reachable
+/// (`fit_reachable` in `runner::context`), so a tiered Hive keeps the
+/// delegation sentence without loosening the first (AB-3H: AB-3E's first
+/// clause, so a stated goal and done are proposed at once).
+/// At most 406 characters.
+pub(crate) const DISCUSSION_OUTCOME_RULE: &str = "When the member asks to open an outcome, propose it at once if goal and done are given and no fork is open; else raise an Inbox ask with follow-up questions on missing scope, edge cases or open choices before proposing. Told to make all the decisions, decide, say what you chose, and propose; told to make it now, create it (`outcome_create`). Never for a quick question or work an open one covers.";
 
 /// How every thread that may raise an ask writes it: for a person who has
 /// not read its thread (Asks v2). The record refuses an agent's ask whose
 /// `context` cannot be read cold (`pill_proto::check_context`). That a note
 /// given with an answer is part of it is said where a note comes
-/// (`tell_asker`), not here.
-pub(crate) const ASK_CONTEXT_RULE: &str = "Asks (`ask_raise`): the person answering is not in the loop. Give every ask a `context` in plain, everyday words, never raw ids or jargon: what it is about (the message and its sender, the pull request or item), why you ask now, what each answer does, and your recommendation with its tradeoff.";
+/// (`tell_asker`), not here. Once raised, chat points to Inbox (AB-3A):
+/// which parts a fork or a gated act takes, when not to ask, and never
+/// repeating the ask in chat are `ask_raise`'s own description, so no
+/// seat's prompt grows for them.
+pub(crate) const ASK_CONTEXT_RULE: &str = "Asks (`ask_raise`): reader is not in the loop; plain `context` (no ids/jargon): subject, why now, each answer's effect, recommendation + tradeoff. `choice` (`recommended`) for forks; `approve`/`spend` before filing gated acts. In chat, point to Inbox—never repeat options/summaries.";
 
 /// What a thread listed its tier's core tools is told of the rest: a tool
 /// named in its prompt or found by `tool_find` runs through `tool_run`
@@ -2340,6 +2349,81 @@ fn owner_asks_text(channel: &str) -> String {
 /// that, keeping the headroom it had: Hive -1180, workhorse -1202, reader
 /// -650, Home and the owner's assistant -65. What a seat is told once the
 /// first three do apply is held over it ([`applies_room`]).
+///
+/// AB-3A Inbox-first (itm_01MAD5PKGV50QX60EKCSS2CHWA): an ask's parts
+/// (forks a `choice`, gated acts `approve` or `spend` before filing or
+/// dispatching, independent decisions one ask), when not to ask, and chat
+/// only pointing to Inbox are `ask_raise`'s description, beside its person
+/// hint (paid for in that tool's own `thread`, `gate` and part `id`
+/// descriptions, so it stays within its 4 KB); the prompt says only a
+/// pointer. [`ASK_CONTEXT_RULE`] +2 (its
+/// cold-reader words tightened), [`PROACTIVE_SUGGESTIONS_RULE`] +6 (forks
+/// in a `choice`, never picked silently), [`REPLY_FORMATS_RULE`] -10,
+/// [`DISCUSSION_OUTCOME_RULE`] 391 (an Inbox ask for what is missing),
+/// [`WORKER_SEAT_RULE`] +9. Net over `main` `3735e07`
+/// (`job_01MADHB8N8YJQRK7AHDZG6XYK4`: Hive 10251, workhorse tiered 7731,
+/// Home 4251, the owner's assistant 7707): Hive -2, workhorse +7, reader,
+/// Home and the owner's assistant -2, contact 0. No ceiling moves.
+///
+/// AB-3B fix round (Review 1 #48109 and the live AskBench runs): a harness
+/// that defers `ask_raise` behind its tool search never reads its
+/// description before it acts, so [`ASK_CONTEXT_RULE`] itself says the
+/// parts, asking before filing gated work, and never repeating options,
+/// tables or questions in chat (294 -> 283); [`REPLY_FORMATS_RULE`] is
+/// main's again; [`PROACTIVE_SUGGESTIONS_RULE`] -1 (forks, never chat,
+/// chosen silently or parked); [`DISCUSSION_OUTCOME_RULE`] 389 (an Inbox
+/// ask for missing scope, edge cases or open choices; superseded by AB-3D
+/// below); [`WORKER_SEAT_RULE`]
+/// main's words plus `choice` for forks (+18). `item_file` and
+/// `outcome_propose` say the gated-work and open-fork rules on the tools
+/// such a harness loads. Net over `main` `3735e07`: Hive -14, workhorse
+/// +6, reader, Home and the owner's assistant -12, contact 0. No ceiling
+/// moves.
+///
+/// AB-3C: a raised ask's tool answer carries `tools::ASK_RAISED_NOTE` (point
+/// to Inbox, never restate it), in no prompt; [`ASK_CONTEXT_RULE`] names
+/// `approve`/`spend` for gated acts and never repeating options or
+/// summaries in chat (283 -> 279). Hive -18, workhorse +2, reader, Home and
+/// the owner's assistant -16 over `main` `3735e07`. No ceiling moves.
+///
+/// AB-3D (Review 2 #48968 P2-B): [`DISCUSSION_OUTCOME_RULE`] proposed at
+/// once when goal and done were given or left to Hive (superseded by AB-3E).
+///
+/// AB-3E (live AB-3D regressions, Review 1 M8): [`DISCUSSION_OUTCOME_RULE`]
+/// drops "(or left to you)" (398) and is held to what the Hive reaches
+/// (`fit_reachable`), so a tiered Hive keeps "Told to make all the
+/// decisions" (delegated outcomes) without loosening its first sentence;
+/// [`ASK_CONTEXT_RULE`] 282 (`approve`/`spend` before filing gated acts).
+/// Measured by `every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget`.
+/// No ceiling moves.
+///
+/// AB-3F (live AB-3E: a looser first sentence let Fable propose instead of
+/// asking): [`DISCUSSION_OUTCOME_RULE`] (389) and [`ASK_CONTEXT_RULE`] (279)
+/// were AB-3C's words again, with AB-3E's `fit_reachable` keeping delegation
+/// in a tiered Hive and Review 2's Minors kept. Rebased onto `origin/main`
+/// `f4eea9d`. No ceiling moves.
+///
+/// AB-3G (Review 2b #49766 P1): [`ASK_CONTEXT_RULE`] is AB-3E's again
+/// (282: `approve`/`spend` before filing gated acts), and `item_file`, a
+/// Hive core tool, says gated, spend or destructive work is never filed
+/// before an `approve`/`spend` ask's yes; both raised-ask notes drop the
+/// "other finished work" parenthetical. No ceiling moves.
+///
+/// AB-3H (live R3: WayBench `B.PAIR.P04.FIRE` expert 1/3): the first clause
+/// of [`DISCUSSION_OUTCOME_RULE`] is AB-3E's again, "if goal and done are
+/// given and no fork is open" (398), so a stated goal and done are
+/// proposed at once without waiting on a direction. Hive +9, no other seat
+/// moves. No ceiling moves.
+///
+/// AB-3I (`ask_01MAKPSJ9CC1F0F2AGD3FNPY4P`: combine both), over PB-4 Wave 2
+/// (#58531), which had rewritten the same words: PB-4's are the base and
+/// AB-3's ask rules join them. [`WORKER_SEAT_RULE`] 199 -> 217 (`choice` for
+/// forks); [`PROACTIVE_SUGGESTIONS_RULE`] ends in AB-3's last sentence (769
+/// -> 768 over F5-2's words). `item_file` keeps PB-4's words and says gated work is never
+/// filed before a yes; `ask_raise` says when to use each part, PB-4's
+/// `settings_propose` and `outcome_propose` after it. That a chat reply only
+/// points to Inbox is [`ASK_CONTEXT_RULE`]'s and the answer's note's to say.
+/// New words, so no earlier benchmark run covers them. No ceiling moves.
 #[cfg(test)]
 pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)];
 
@@ -2488,7 +2572,7 @@ pub(crate) mod tests {
         "reads_only", "chart", "table", "html-view", "pill-attached", "rules", "playbooks/", "kind: way", "origin", "collection: routines", "scope: workspace", "id", "choice",
         "[id: ...]", "reply_to", "choices", "message_ids", "collection: connections", "context", "![name](path)", "use_when",
         "read_only: true", "blocking: false", "claim_item", "project: \"all\"", "project", "parent: {thread, as: \"helper\"}", "model",
-        "holder: member", "deliverables", "description", "collection: projects", "job_id", "target", "harness", "metadata", "setup_thread", "[[pill:card:crd_...]]", "crd_...", "mode", "vault_locked", "vault_unlock",
+        "holder: member", "deliverables", "description", "collection: projects", "job_id", "target", "harness", "metadata", "setup_thread", "[[pill:card:crd_...]]", "crd_...", "mode", "vault_locked", "vault_unlock", "recommended", "approve", "spend",
     ];
 
     /// Every tool offered: what a thread of work with the full list is.
@@ -2715,16 +2799,16 @@ pub(crate) mod tests {
     /// and every seat's brief reads byte for byte the same with it offered
     /// or not, under the full surface and the tiered one, for every kind of
     /// thread that may reach it; and [`PROACTIVE_SUGGESTIONS_RULE`] is
-    /// pinned to its bytes (769, its SHA-256 below) so no offer wave grows it.
+    /// pinned to its bytes (768, its SHA-256 below) so no offer wave grows it.
     #[test]
     fn workflow_match_grows_no_prompt_and_the_suggestions_rule_is_pinned() {
         use sha2::{Digest, Sha256};
         let tool = crate::workflow_guides::MATCH_TOOL;
         assert!(catalog().contains(tool), "a tool the hub may offer");
-        assert_eq!(PROACTIVE_SUGGESTIONS_RULE.len(), 769);
-        assert_eq!(PROACTIVE_SUGGESTIONS_RULE.chars().count(), 769);
+        assert_eq!(PROACTIVE_SUGGESTIONS_RULE.len(), 768);
+        assert_eq!(PROACTIVE_SUGGESTIONS_RULE.chars().count(), 768);
         let digest: String = Sha256::digest(PROACTIVE_SUGGESTIONS_RULE.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(digest, "3e5c0b643155da36fdef88611e1a7855a71b44624e88762350983a256211a96e", "PROACTIVE_SUGGESTIONS_RULE is byte for byte as it was");
+        assert_eq!(digest, "ef2136d7196b77cc1a2d5bfc0132ec67e6ef942d46b1d9d99b8bd22efe19c988", "PROACTIVE_SUGGESTIONS_RULE is byte for byte as it was");
         for (name, text) in EVERY {
             assert!(!text.contains(tool) && !text.contains(crate::workflow_guides::TOOL), "{name} names a lazy workflow tool");
         }
@@ -3389,22 +3473,35 @@ pub(crate) mod tests {
         assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for PB-4A");
     }
 
-    /// PB-4A: a Discussion proposes an outcome at once when the member
-    /// gave its goal and what done looks like, asks a few short follow-up
-    /// questions only for what is missing, and never opens one for a quick
-    /// question or work an open outcome covers. Its first sentence names no
+    /// PB-4A, AB-3H: a Discussion proposes an outcome at once when the
+    /// member gave its goal and what done looks like and no fork is open, raises
+    /// an Inbox ask of follow-up questions only for what is missing, decides
+    /// when told to (said wherever `outcome_create` is reachable,
+    /// `fit_reachable`), and never opens one for a quick question or work
+    /// an open outcome covers. Its first sentence names no
     /// tool, so it opens the rule under any tool list, and the rule is no
     /// longer than it was (406).
     #[test]
     fn a_discussion_proposes_a_described_outcome_at_once_and_never_one_for_a_quick_question() {
-        let at_once = "When the member asks to open an outcome, propose it at once if they gave its goal and what done looks like;";
+        let at_once = "When the member asks to open an outcome, propose it at once if goal and done are given and no fork is open;";
         for tools in [every_tool(), Exposed::default()] {
             let said = fit(DISCUSSION_OUTCOME_RULE, &tools);
-            assert!(said.starts_with(at_once) && said.contains("else ask a few short follow-up questions for what is missing, edge cases too, say it back, then propose."), "{said}");
+            assert!(said.starts_with(at_once) && said.contains("else raise an Inbox ask with follow-up questions on missing scope, edge cases or open choices before proposing."), "{said}");
             assert!(said.ends_with("Never for a quick question or work an open one covers."), "{said}");
         }
         assert!(DISCUSSION_OUTCOME_RULE.contains("edge cases") && DISCUSSION_OUTCOME_RULE.contains("make all the decisions") && DISCUSSION_OUTCOME_RULE.contains("(`outcome_create`)"));
         assert!(DISCUSSION_OUTCOME_RULE.chars().count() <= 406, "{} characters", DISCUSSION_OUTCOME_RULE.chars().count());
+        // AB-3E: held to what the thread reaches (`runner::context`), a
+        // tiered Hive keeps the delegation sentence; one that cannot reach
+        // `outcome_create` drops it alone.
+        let delegate = "Told to make all the decisions, decide, say what you chose, and propose;";
+        let tiered = Exposed::held(&Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false }, &AssistantCaller::Hive);
+        assert!(tiered.reaches("outcome_create"), "the premise");
+        assert!(fit_reachable(DISCUSSION_OUTCOME_RULE, &tiered).contains(delegate), "{DISCUSSION_OUTCOME_RULE}");
+        let mut unreached = every_tool();
+        unreached.remove("outcome_create");
+        let said = fit_reachable(DISCUSSION_OUTCOME_RULE, &unreached);
+        assert!(!said.contains(delegate) && said.contains("follow-up questions") && said.ends_with("Never for a quick question or work an open one covers."), "{said}");
     }
 
     /// PB-4A: the Hive answers a question the relevance block flags as
@@ -3688,7 +3785,7 @@ pub(crate) mod tests {
     /// to do. Each is a sentence of its own, said only with its tool.
     #[test]
     fn options_are_asks_hive_has_no_limit_by_default_and_hive_knows_its_check_in() {
-        let asks = "Any owner decision, sign-off or action is an Inbox ask (`ask_raise`, `choice` for options), never loose text or parked silently on them (`holder: member`); on a channel, say it too.";
+        let asks = "Any owner decision, fork, sign-off or action is an Inbox ask (`ask_raise`, `choice` for forks), never chat, chosen silently, or parked (`holder: member`); on a channel, say it too.";
         assert!(PROACTIVE_SUGGESTIONS_RULE.ends_with(asks), "{PROACTIVE_SUGGESTIONS_RULE}");
         assert_eq!(sentences(asks).count(), 1, "one sentence, cut whole by `fit`: {asks}");
         assert!(tools_named(asks).eq(["ask_raise"]), "names `ask_raise` alone, so `fit` keeps it exactly where an ask can be raised: {asks}");
@@ -3925,7 +4022,7 @@ pub(crate) mod tests {
     /// told none of it.
     #[test]
     fn every_seat_that_asks_is_told_to_write_for_a_cold_reader() {
-        for words in ["not in the loop", "plain, everyday words", "never raw ids or jargon", "what it is about", "the message and its sender", "the pull request or item", "why you ask now", "what each answer does", "your recommendation with its tradeoff", "`context`"] {
+        for words in ["not in the loop", "plain `context` (no ids/jargon)", "subject, why now, each answer's effect, recommendation + tradeoff", "`choice` (`recommended`) for forks", "`approve`/`spend` before filing gated acts", "In chat, point to Inbox\u{2014}never repeat options/summaries."] {
             assert!(ASK_CONTEXT_RULE.contains(words), "{words}: {ASK_CONTEXT_RULE}");
         }
         for seat in [Seat::Hive, Seat::Worker, Seat::Reader] {
@@ -3939,6 +4036,18 @@ pub(crate) mod tests {
         }
         // The rule's wording and the record's refusal say the same thing.
         assert!(pill_proto::CONTEXT_HOW.contains("not in the loop"));
+        // AB-3A/3B: told before any tool is searched for (a harness that
+        // defers `ask_raise` shows its description only once loaded), and
+        // no longer than main's (294), so no prompt ceiling moves; the
+        // parts and restraint are `ask_raise`'s own description too.
+        assert!(ASK_CONTEXT_RULE.chars().count() <= 294, "{} characters", ASK_CONTEXT_RULE.chars().count());
+        assert!(tools_named(ASK_CONTEXT_RULE).eq(["ask_raise"]), "{ASK_CONTEXT_RULE}");
+        let tool = crate::tools::offered(None).into_iter().map(|(tool, _)| tool).find(|tool| tool.name == "ask_raise").expect("`ask_raise`");
+        for words in ["one per question", "`choice` for forks", "`approve`/`spend` before gated acts", "Not if settled, delegated or asked.", "`settings_propose`", "`outcome_propose`", crate::tools::PERSON_HINT] {
+            assert!(tool.description.contains(words), "{words}: {}", tool.description);
+        }
+        assert!(tool.description.chars().count() <= crate::tools::TOOL_DESCRIPTION_CHARS && !tool.description.contains('\u{2026}'), "{}", tool.description);
+        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for AB-3A");
     }
 
     /// By tier: a project's worker (and reader) is told only of the
@@ -4227,6 +4336,8 @@ pub(crate) mod tests {
         // A worker still brings the Hive what is the Hive's (Review 1 P2-2),
         // and no longer a playbook, which it writes itself.
         assert!(WORKER_SEAT_RULE.contains("Bring the Hive's work (outcomes, scope changes, board tasks) to it") && !WORKER_SEAT_RULE.contains("playbook"), "{WORKER_SEAT_RULE}");
+        // AB-3A: an owner fork a worker meets is a `choice` ask.
+        assert!(WORKER_SEAT_RULE.contains("as an ask (`ask_raise`; `choice` for forks)"), "{WORKER_SEAT_RULE}");
         // A reader keeps the rest of the rule as a worker is told it.
         let held = Exposed::held(catalog(), &worker);
         assert_eq!(fit_reachable(&autonomy_rule_of(Seat::Reader), &held), fit_reachable(PROJECT_AUTONOMY_RULE, &held).replacen(WRITE_PLAYBOOKS, "", 1));
