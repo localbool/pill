@@ -1134,6 +1134,12 @@ impl Devices for PairedDevices {
         Box::pin(async move { intake.answer(frame, peer).await })
     }
 
+    /// How its member's sign-ins under way stand: a page loaded again would
+    /// miss that a return was caught, and wait for good.
+    fn greet(&self, member: &pill_proto::MemberId, push: &mut dyn FnMut(&pill_proto::client::FeedFrame)) {
+        self.way.oauth_capture.greet(member, push);
+    }
+
     /// What a device's line says of its notifications goes to the hub's
     /// notifications, which keep it (a push token sealed, never in the
     /// record); a hub that has not started them lets it go.

@@ -174,7 +174,7 @@ fn a_model_the_chatgpt_backend_refuses_is_off_on_that_sign_in_until_it_signs_in_
     assert!(thread_with(&mut w, "gpt-6.1-terra", Some("codex")).is_err());
 
     // Signed in again (maybe another plan): it is tried again.
-    w.ok(w.member(), Command::AccountSignIn(AccountSignIn { account: "Codex".into(), shape: Some(SignInShape::Paste), helper: None }));
+    w.ok(w.member(), Command::AccountSignIn(AccountSignIn { account: "Codex".into(), shape: Some(SignInShape::Paste), helper: None, redirect_port: None }));
     w.ok(w.member(), Command::AccountFinishSignIn(AccountFinishSignIn { account: "Codex".into(), pasted: Some("the code".into()), caught: None, ..Default::default() }));
     w.hub(Command::HubSignInResult(SignInResult { account: "Codex".into(), credential: Some("sign-ins/codex".into()), plan: Some("Pro".into()), failed: None })).unwrap();
     let row = account(&w, "Codex");
@@ -353,7 +353,7 @@ fn a_hidden_model_the_backend_refuses_is_learned_off_without_being_offered() {
     assert!(account(&w, "Codex").catalog.models["gpt-6.1-terra"].refused.is_some());
     assert!(thread_with(&mut w, "gpt-6.1-terra", Some("codex")).is_err());
     // Signed in again: hidden and served again, still never offered.
-    w.ok(w.member(), Command::AccountSignIn(AccountSignIn { account: "Codex".into(), shape: Some(SignInShape::Paste), helper: None }));
+    w.ok(w.member(), Command::AccountSignIn(AccountSignIn { account: "Codex".into(), shape: Some(SignInShape::Paste), helper: None, redirect_port: None }));
     w.ok(w.member(), Command::AccountFinishSignIn(AccountFinishSignIn { account: "Codex".into(), pasted: Some("the code".into()), caught: None, ..Default::default() }));
     w.hub(Command::HubSignInResult(SignInResult { account: "Codex".into(), credential: Some("sign-ins/codex".into()), plan: Some("Pro".into()), failed: None })).unwrap();
     let row = account(&w, "Codex");
@@ -381,7 +381,7 @@ fn a_refusal_of_a_slug_the_plan_never_hid_bloats_nothing() {
 
 /// Signed in to the Codex sign-in again.
 fn sign_in_again(w: &mut World) {
-    w.ok(w.member(), Command::AccountSignIn(AccountSignIn { account: "Codex".into(), shape: Some(SignInShape::Paste), helper: None }));
+    w.ok(w.member(), Command::AccountSignIn(AccountSignIn { account: "Codex".into(), shape: Some(SignInShape::Paste), helper: None, redirect_port: None }));
     w.ok(w.member(), Command::AccountFinishSignIn(AccountFinishSignIn { account: "Codex".into(), pasted: Some("the code".into()), caught: None, ..Default::default() }));
     w.hub(Command::HubSignInResult(SignInResult { account: "Codex".into(), credential: Some("sign-ins/codex".into()), plan: Some("Pro".into()), failed: None })).unwrap();
 }

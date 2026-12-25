@@ -2103,6 +2103,9 @@ where
     if let Some(frame) = health.borrow_and_update().clone() {
         conn.push_kept(frame);
     }
+    inner.needs.devices.greet(&who.member, &mut |frame| {
+        conn.push_kept(inner.frame(frame));
+    });
 
     let (sink, mut stream) = socket.split();
     let mut tasks: JoinSet<()> = JoinSet::new();

@@ -118,6 +118,7 @@ pub mod notifications;
 pub mod os_permission_asks;
 pub mod push_crypto;
 pub mod oauth;
+pub mod oauth_capture;
 // Operations a thread waits on or stops (`op_wait`, `op_cancel`).
 pub mod ops;
 pub mod phase;
@@ -798,6 +799,7 @@ impl Hub {
             media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
             advertised_features: offered.clone(),
             remote_mcp_oauth: Arc::new(remote_mcp_oauth::RemoteMcpOauthRegistry::default()),
+            oauth_capture: oauth_capture::Captures::default(),
             pages: pages::Pages::new(config.data.join("pages")),
             reader_texts: pages::Pages::new(config.data.join(readers::TEXTS_DIR)),
             pictures: pictures::Pictures::new(config.data.join("pictures")),

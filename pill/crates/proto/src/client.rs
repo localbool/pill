@@ -1253,6 +1253,10 @@ pub enum FeedFrame {
     /// The address a harness's own sign-in on a node asks to be opened:
     /// sent to the member's devices that are connected, kept nowhere.
     SignInLink(SignInLink),
+    /// How the catchers of a sign-in's return stand: sent to the member's
+    /// devices that are connected, kept nowhere. `caught` is the word to
+    /// finish it.
+    OauthCapture(OauthCaptureSaid),
     /// What a node's machine has, for [`Wanted::Found`].
     Found(FoundGot),
     /// What a thread's turn changed, for [`Wanted::Changes`].
@@ -1476,6 +1480,38 @@ pub struct SignInLink {
     pub link: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+}
+
+/// No machine that could catch the return is connected: it is pasted.
+pub const OAUTH_CAPTURE_NONE: &str = "none";
+/// A machine was asked to listen and has not said yet.
+pub const OAUTH_CAPTURE_STARTING: &str = "starting";
+/// Every machine asked said it cannot listen, one at least for another
+/// reason than its port being taken: it is pasted.
+pub const OAUTH_CAPTURE_UNAVAILABLE: &str = "unavailable";
+/// The return was caught and waits with the hub: the member's
+/// `account.finish_sign_in` (with nothing pasted) or
+/// `integration.remote_mcp_oauth_poll` finishes the sign-in with it.
+pub const OAUTH_CAPTURE_CAUGHT: &str = "caught";
+
+/// How the catchers of one sign-in's return stand
+/// ([`FeedFrame::OauthCapture`]): of the account's sign-in `account`, or of
+/// an integration's `flow_id`. Never the return itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthCaptureSaid {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<String>,
+    /// [`OAUTH_CAPTURE_NONE`], [`OAUTH_CAPTURE_STARTING`],
+    /// [`crate::wire::OAUTH_CAPTURE_LISTENING`] (one machine at least does),
+    /// [`crate::wire::OAUTH_CAPTURE_PORT_IN_USE`] (the port is taken on each
+    /// asked), [`OAUTH_CAPTURE_UNAVAILABLE`] or [`OAUTH_CAPTURE_CAUGHT`];
+    /// open, for a newer hub's.
+    pub state: String,
+    /// The port the return comes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 /// One key of a View's store, as it is now: its value (none when
@@ -2816,6 +2852,7 @@ mod tests {
             FeedFrame::Bye(Bye { why: ByeWhy::Token, reason: "not a paired device".into(), to: None }),
             FeedFrame::Health(HealthFrame { row: Health { well: true, at: 7, ..Health::default() } }),
             FeedFrame::SignInLink(SignInLink { account: "gemini".into(), link: "https://a.invalid/sign-in".into(), code: None }),
+            FeedFrame::OauthCapture(OauthCaptureSaid { account: Some("codex".into()), flow_id: None, state: crate::wire::OAUTH_CAPTURE_PORT_IN_USE.into(), port: Some(1455) }),
         ];
         for frame in hub {
             let text = serde_json::to_string(&frame).unwrap();
@@ -2880,6 +2917,7 @@ mod tests {
             FeedFrame::Bye(_) => "bye",
             FeedFrame::Health(_) => "health",
             FeedFrame::SignInLink(_) => "sign_in_link",
+            FeedFrame::OauthCapture(_) => "oauth_capture",
             FeedFrame::Found(_) => "found",
             FeedFrame::Changes(_) => "changes",
             FeedFrame::SinceSeen(_) => "since_seen",

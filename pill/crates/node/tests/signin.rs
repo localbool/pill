@@ -135,3 +135,47 @@ async fn muses_own_account_is_asked_from_the_app_through_the_hub() {
     }
     node.stop();
 }
+
+/// A sign-in's return caught by a real node for the hub: refused with
+/// another `state`, then caught, its query alone handed on; one called off
+/// listens no longer.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_ins_return_is_caught_on_the_machines_loopback_for_the_hub() {
+    use pill_proto::wire::{OauthCaptureCancel, OauthCaptureOrder};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let scratch = Scratch::new("oauth-capture");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[]);
+    hub.hellos(1, SOON).await;
+    let order = |id: &str| HubFrame::OauthCapture(OauthCaptureOrder { id: id.into(), host: "127.0.0.1".into(), port: 0, path: "/callback".into(), state: "state-0123456789".into(), ttl_ms: 60_000 });
+    let listening = |id: &'static str| move |seen: &Seen| seen.oauth_capture_states.iter().find(|said| said.id == id && said.state == "listening").and_then(|said| said.bound_port);
+    let get = |port: u16, state: &'static str| async move {
+        let mut line = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("it listens");
+        line.write_all(format!("GET /callback?code=the-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        line.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    assert!(hub.send(&order("one")));
+    let port = hub.wait("the listener", SOON, listening("one")).await;
+    assert!(get(port, "another").await.starts_with("HTTP/1.1 400 "));
+    assert!(hub.seen(|seen| seen.oauth_caught.is_empty()));
+    assert!(get(port, "state-0123456789").await.starts_with("HTTP/1.1 200 "));
+    let caught = hub.wait("the return", SOON, |seen| seen.oauth_caught.first().cloned()).await;
+    assert_eq!((caught.id.as_str(), caught.query.as_str()), ("one", "code=the-code&state=state-0123456789"));
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "it listens no longer");
+    // The hub's line dropped before it read that: it gives the order again,
+    // and is given the return again.
+    assert!(hub.send(&order("one")));
+    hub.wait("the return again", SOON, |seen| (seen.oauth_caught.len() == 2 && seen.oauth_caught[0] == seen.oauth_caught[1]).then_some(())).await;
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    assert!(!node.log().contains("the-code") && !node.log().contains("state-0123456789"), "neither is logged");
+
+    assert!(hub.send(&order("two")));
+    let port = hub.wait("the second listener", SOON, listening("two")).await;
+    assert!(hub.send(&HubFrame::OauthCaptureCancel(OauthCaptureCancel { id: "two".into() })));
+    hub.wait("its end", SOON, |seen| seen.oauth_capture_states.iter().any(|said| said.id == "two" && said.state == "closed").then_some(())).await;
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    node.stop();
+}

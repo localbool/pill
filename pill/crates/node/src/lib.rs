@@ -100,6 +100,7 @@ pub mod mcp_http;
 pub mod mcp_proxy;
 pub mod node;
 pub mod node_runtime;
+pub mod oauth_capture;
 pub mod os_alerts;
 pub mod page_action;
 pub mod past;

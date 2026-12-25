@@ -349,6 +349,13 @@ impl CliFlows {
         }
     }
 
+    /// Whether the flow `id` still waits for its return: in time, not being
+    /// finished nor ended.
+    pub(crate) fn waits(&self, id: &str) -> bool {
+        let now = Instant::now();
+        self.lock().get(id).is_some_and(|flow| flow.outcome.is_none() && flow.finishing_until.is_none() && now < flow.lapses_at)
+    }
+
     fn holds(&self, id: &str) -> bool {
         self.lock().get(id).is_some_and(|flow| flow.outcome.is_none())
     }
@@ -839,6 +846,20 @@ pub fn redirect_for(pin: pill_plugin::integration::OauthRedirect, origin: Option
     }
 }
 
+/// The authorization servers whose loopback clients take any port (RFC 8252
+/// §7.3): Google's Desktop clients. Any other is sent only the address its
+/// client was made with.
+const ANY_LOOPBACK_PORT: &[&str] = &["https://accounts.google.com"];
+
+/// `redirect` moved to `port`, where the caller listens on it itself: only a
+/// loopback address pasted back, of a server that takes any port.
+fn on_port(mode: CallbackMode, redirect: String, port: Option<u16>, authorize: &str) -> String {
+    match port {
+        Some(port) if mode == CallbackMode::Paste && origin_of(authorize).is_some_and(|origin| ANY_LOOPBACK_PORT.contains(&origin.as_str())) => crate::oauth_capture::client_redirect(port),
+        _ => redirect,
+    }
+}
+
 // ------------------------------------------------------------- commands
 
 fn texts(args: &Value, key: &str) -> Result<BTreeMap<String, String>, Rejected> {
@@ -944,6 +965,7 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
                 return Err(Rejected::invalid("enter the OAuth client secret"));
             }
             let (mode, redirect) = redirect_for(oauth.redirect.unwrap_or_default(), origin.as_deref()).map_err(Rejected::invalid)?;
+            let redirect = on_port(mode, redirect, crate::oauth_capture::client_port_arg(args)?, &authorize);
             oauth_broker::Start { client_id, client_secret, state: random(32)?, vendor_redirect: redirect.clone(), returns_to: redirect, mode, kept: None }
         }
     };
@@ -992,7 +1014,7 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
 
 /// `_poll` and `_finish` of a CLI sign-in.
 pub(crate) async fn settle(way: &WayIn, member: &MemberId, id: &str, returned: Option<String>) -> Result<Output, Rejected> {
-    let said = |state: &str, flow: Option<&CliFlow>| Output::IntegrationRemoteMcpOauth { flow_id: id.to_owned(), state: state.to_owned(), tool_count: None, profile: flow.map(|f| f.profile_id.clone()), integration: flow.map(|f| f.integration_id.clone()) };
+    let said = |state: &str, flow: Option<&CliFlow>| Output::IntegrationRemoteMcpOauth { flow_id: id.to_owned(), state: state.to_owned(), tool_count: None, profile: flow.map(|f| f.profile_id.clone()), integration: flow.map(|f| f.integration_id.clone()), capture: None };
     let flows = &way.remote_mcp_oauth.cli;
     let (flow, returned) = match flows.begin(id, member, returned)? {
         Next::Pending => return Ok(said("pending", None)),
@@ -2584,6 +2606,18 @@ mod tests {
         assert_eq!(wrong_region("http://127.0.0.1:51180/?state=s&code=c&location=eu", eu, "kept".into()), "kept", "the profile's own");
         assert_eq!(wrong_region("http://127.0.0.1:51180/?state=s&code=c", eu, "kept".into()), "kept", "no location said");
         assert_eq!(wrong_region("http://127.0.0.1:51180/?state=s&code=c&location=../x", eu, "kept".into()), "kept");
+    }
+
+    #[test]
+    fn a_callers_own_port_goes_only_to_a_server_that_takes_any() {
+        let google = "https://accounts.google.com/o/oauth2/v2/auth";
+        let at = |mode, port, authorize| on_port(mode, "kept".to_owned(), port, authorize);
+        assert_eq!(at(CallbackMode::Paste, Some(49200), google), "http://127.0.0.1:49200/");
+        assert_eq!(at(CallbackMode::Paste, None, google), "kept");
+        assert_eq!(at(CallbackMode::Hub, Some(49200), google), "kept", "the hub's own callback stays");
+        for other in ["https://login.microsoftonline.com/common/oauth2/v2.0/authorize", "https://accounts.google.com.example.com/auth", "http://accounts.google.com/auth"] {
+            assert_eq!(at(CallbackMode::Paste, Some(49200), other), "kept", "{other}");
+        }
     }
 
     #[test]

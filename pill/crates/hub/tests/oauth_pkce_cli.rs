@@ -74,7 +74,7 @@ use pill_hub::mcp_proxy::{integration_server_id, NOT_GIVEN, SIGNED_OUT};
 use pill_hub::remote_mcp::{token_key, DynTransport, HttpRequest, HttpResponse, RemoteMcpTokenStore, RemoteMcpTokens, Transport};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
-use pill_proto::wire::{HubFrame, NodeFrame, HUB_MCP_PROXY_FEATURE};
+use pill_proto::wire::{HubFrame, NodeFrame, OauthCaptureCaughtFrame, HUB_MCP_PROXY_FEATURE, OAUTH_CAPTURE_FEATURE};
 use pill_proto::{IntegrationProfileRow, McpProxyReply, ProfileAuthState, MCP_ACCESS_DENIED};
 use serde_json::{json, Value};
 
@@ -204,7 +204,7 @@ const STUDIO_KEY: &str = "the-key-of-the-studio";
 /// order sent before that finds it away.
 async fn studio_on(hub: &Hub) -> StandIn {
     let address = format!("ws://{}", hub.node_address());
-    let node = match StandIn::hello_full(&address, STUDIO, STUDIO_KEY, None, false, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE]).await {
+    let node = match StandIn::hello_full(&address, STUDIO, STUDIO_KEY, None, false, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, OAUTH_CAPTURE_FEATURE]).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
@@ -233,6 +233,11 @@ impl World {
 
     /// As [`World::open`], every vendor reached through `transport`.
     async fn open_on(name: &str, zoho: Arc<Zoho>, transport: Arc<dyn DynTransport>) -> World {
+        World::open_offering(name, zoho, transport, None).await
+    }
+
+    /// As [`World::open_on`], on a hub told to offer `features` too.
+    async fn open_offering(name: &str, zoho: Arc<Zoho>, transport: Arc<dyn DynTransport>, features: Option<&str>) -> World {
         plugins();
         let scratch = Scratch::new(name);
         let data = scratch.dir.join("hub");
@@ -244,6 +249,7 @@ impl World {
         // never come due here: the test drives every renewal itself, as it
         // keeps the refresher off.
         config.integration_health_ms = Some(10 * 365 * 24 * 3_600_000);
+        config.features_override = features.map(str::to_owned);
         let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = Hub::start(config, clock.clone()).await.unwrap();
         let who = json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() });
@@ -591,6 +597,49 @@ async fn a_programs_return_is_pasted_as_the_browser_gives_it() {
         assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done", "{shape}");
         let traded = w.zoho.bodies().pop().unwrap();
         assert!(traded.contains(&format!("code=4%2F1000.code-pasted-{n}")) && traded.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A51180%2F"), "{shape}: {traded}");
+    }
+}
+
+/// Its return caught on the studio's loopback (`oauth_loopback_capture`):
+/// nothing pasted. It waits beside its flow as the hub's own callback puts
+/// one, and the owner's poll finishes it through the same steps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_programs_return_caught_on_a_machine_is_finished_by_the_owners_poll() {
+    let zoho = Arc::new(Zoho::default());
+    let mut w = World::open_offering("oauth-pkce-cli-caught", zoho.clone(), zoho, Some("oauth_loopback_capture")).await;
+    let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "zoho-cliq", "profile_id": w.work, "secrets": { "client_secret": SECRET } }))["output"].clone();
+    let (flow, state) = (started["flow_id"].as_str().unwrap().to_owned(), param(started["authorize_url"].as_str().unwrap(), "state"));
+    let order = w.node().until("the return to catch", |frame| if let HubFrame::OauthCapture(order) = frame { Some(order.clone()) } else { None }).await;
+    assert_eq!((order.host.as_str(), order.port, order.path.as_str(), order.state.as_str()), ("127.0.0.1", 51180, "/", state.as_str()));
+    let said = serde_json::to_string(&order).unwrap();
+    assert!(!said.contains(SECRET) && !said.contains(CLIENT), "{said}");
+
+    let query = format!("state={state}&code=1000.code-caught&location=eu");
+    w.node().send(&NodeFrame::OauthCaptureCaught(OauthCaptureCaughtFrame { id: order.id.clone(), query })).await;
+    w.node().until("its listeners called off", |frame| matches!(frame, HubFrame::OauthCaptureCancel(cancel) if cancel.id == order.id).then_some(())).await;
+    assert_eq!(w.zoho.bodies().len(), 0, "nothing traded until the owner's own poll");
+    let done = w.later("integration.remote_mcp_oauth_poll", json!({ "flow_id": flow }));
+    w.keeps().await;
+    assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
+    let traded = w.zoho.bodies();
+    assert!(traded.len() == 1 && traded[0].contains("code=1000.code-caught") && traded[0].contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A51180%2F"), "{traded:?}");
+
+    // A port of the caller's own: a client whose server takes any loopback
+    // port alone is sent there (Google's). This one's address stays, and is
+    // caught as before.
+    let start = |w: &mut World, port: u16| {
+        let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "zoho-cliq", "profile_id": w.work, "secrets": { "client_secret": SECRET }, "redirect_port": port }))["output"].clone();
+        assert_eq!(started["redirect_uri"].as_str(), Some(PASTE));
+        assert_eq!(param(started["authorize_url"].as_str().unwrap(), "redirect_uri"), PASTE);
+        param(started["authorize_url"].as_str().unwrap(), "state")
+    };
+    let state = start(&mut w, 49200);
+    let order = w.node().until("the return to catch", |frame| if let HubFrame::OauthCapture(order) = frame { Some(order.clone()) } else { None }).await;
+    assert_eq!((order.port, order.state.as_str()), (51180, state.as_str()));
+    // Unless it is the very port the caller listens on.
+    start(&mut w, 51180);
+    while let Ok(frame) = w.node().next(std::time::Duration::from_millis(400)).await {
+        assert!(!matches!(frame, HubFrame::OauthCapture(_)), "{frame:?}");
     }
 }
 

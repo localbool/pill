@@ -75,6 +75,7 @@ shell-words = "1"                                                               
 toml_edit = "0.22"                                                                  # MCP servers merged into a harness's TOML settings
 memchr = "2"                                                                        # the usage importer's line and marker search
 xxhash-rust = { version = "0.8", features = ["xxh3"] }                              # the usage importer's check of a file's bytes before its cursor
+subtle = "2"                                                                        # a sign-in's `state` compared in constant time (`oauth_capture`); already in this lockfile
 sha2 = "0.10"                                                                       # the guest image's sums
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }  # a self-update's tarball, from the hub's relay
 flate2 = "1"                                                                        # unpacking it

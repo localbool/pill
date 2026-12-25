@@ -3433,6 +3433,8 @@ impl Inner {
             crate::retention::on_node_welcomed(&way, &node);
             // And what it holds of a sign-in let go while it was away.
             crate::integrations::oauth_pkce::node_back(&way, &node);
+            // The sign-ins' returns it may catch.
+            crate::oauth_capture::node_back(&way, &node).await;
         }
         // A harness the record names that this node has not installed, by
         // what it carries (noted as it was shown): on this connection alone,
@@ -4327,6 +4329,9 @@ impl Inner {
         if self.outbox.holds_line(node) {
             return;
         }
+        // It listens for no sign-in's return: one given it as its line was
+        // put, before it ever showed connected, goes too.
+        self.oauth_capture_gone(node);
         let owed = self.nodes_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(node);
         let was_shown = !self.shown_away(node);
         if !was_shown && !owed {
@@ -4354,6 +4359,14 @@ impl Inner {
             }
         }
         let _ = self.runner.send(Msg::NodeDown { node: node.clone(), at });
+    }
+
+    /// `node` listens for no sign-in's return any more
+    /// ([`crate::oauth_capture::node_gone`]).
+    fn oauth_capture_gone(&self, node: &NodeId) {
+        if let Some(way) = self.skills.get().and_then(|(way, _)| way.upgrade()) {
+            crate::oauth_capture::node_gone(&way, node);
+        }
     }
 
     /// A node or sandbox link welcomed on `conn`: of its threads whose
@@ -4660,6 +4673,7 @@ impl Inner {
         let (now, bound) = (self.clock.now(), self.outbox.is_sandbox_link(link));
         self.gap_closes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id, closes| closes.live(now) && (bound || id != link));
         self.note_hub_skills(link, &[]);
+        self.oauth_capture_gone(link);
         self.files.forget_node(link);
         if self.links_put.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(link) {
             let _ = self.runner.send(Msg::NodeDown { node: link.clone(), at: now });
@@ -4860,6 +4874,9 @@ impl Inner {
                     | NodeFrame::McpProxyReply(_)
                     | NodeFrame::McpProxyServerNotice(_)
                     | NodeFrame::McpTestResult(_)
+                    // No person browses in one: no sign-in comes back there.
+                    | NodeFrame::OauthCaptureState(_)
+                    | NodeFrame::OauthCaptureCaught(_)
             ) {
                 return None;
             }
@@ -5219,6 +5236,13 @@ impl Inner {
             // Answers to a branch handoff's orders (`crate::git_handoff`), to the call waiting.
             frame @ (NodeFrame::GitBundleExported(_) | NodeFrame::GitBundlePiece(_) | NodeFrame::GitBundleBaseChecked(_) | NodeFrame::GitBundleStaged(_) | NodeFrame::GitBundleApplied(_) | NodeFrame::GitCheckpointBranchesResult(_)) => self.files.answered(node, frame),
             NodeFrame::HarnessAnswer(answer) => self.asks.answered(node, answer),
+            // A sign-in's return, or how its listener stands: taken only for
+            // an order this very node was given (`crate::oauth_capture`).
+            frame @ (NodeFrame::OauthCaptureState(_) | NodeFrame::OauthCaptureCaught(_)) => {
+                if let Some(way) = self.skills.get().and_then(|(way, _)| way.upgrade()) {
+                    crate::oauth_capture::heard(&way, node, frame);
+                }
+            }
             // What a job printed, that it started or ended.
             NodeFrame::JobOut(frame) => {
                 if let Some(jobs) = self.files.jobs().cloned() {

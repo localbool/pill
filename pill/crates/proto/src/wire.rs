@@ -599,7 +599,17 @@ pub const FILES_FOLDER_POLICY_FEATURE: &str = "files.folder_policy";
 /// says it ([`HOST_FEATURES`]). A node without it is never sent one.
 pub const FILES_REVEAL_FEATURE: &str = "files_reveal";
 
+/// `oauth_capture`: the node catches a sign-in's return on its machine's
+/// loopback for [`HubFrame::OauthCapture`], and says how that goes
+/// ([`NodeFrame::OauthCaptureState`], [`NodeFrame::OauthCaptureCaught`]).
+/// Never in [`WIRE_FEATURES`]: a node says it only where a person browses
+/// (a desktop, never a headless server or a cloud sandbox), as no browser
+/// comes back to any other ([`HOST_FEATURES`]). A node without it is never
+/// sent one, and the member pastes the address instead.
+pub const OAUTH_CAPTURE_FEATURE: &str = "oauth_capture";
+
 /// Features a node says only when its machine can ([`FILES_REVEAL_FEATURE`],
+/// [`OAUTH_CAPTURE_FEATURE`],
 /// and [`crate::integrations_exec::INTEGRATION_SANDBOX_FEATURE`] with
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
 /// where it can hold a call from elsewhere in the OS's own sandbox and to
@@ -620,6 +630,7 @@ pub const FILES_REVEAL_FEATURE: &str = "files_reveal";
 /// update.
 pub const HOST_FEATURES: &[&str] = &[
     FILES_REVEAL_FEATURE,
+    OAUTH_CAPTURE_FEATURE,
     crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE,
     crate::integrations_exec::INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
     crate::integrations_exec::INTEGRATION_SANDBOX_FEATURE,
@@ -968,6 +979,12 @@ pub enum NodeFrame {
     /// for a [`HarnessUpdatesOrder`] under its id. Sent only when both have
     /// [`HARNESS_UPDATES_FEATURE`].
     HarnessUpdatesState(HarnessUpdatesState),
+    /// How the listener of a [`HubFrame::OauthCapture`] stands, under its
+    /// id. Sent only when both have [`OAUTH_CAPTURE_FEATURE`].
+    OauthCaptureState(OauthCaptureStateFrame),
+    /// The one return a [`HubFrame::OauthCapture`] waited for, under its
+    /// id: the listener is closed already.
+    OauthCaptureCaught(OauthCaptureCaughtFrame),
     /// The answer to [`HubFrame::RevealFile`]: the path shown, or why not.
     FileRevealed(FileRevealed),
     /// The answer to [`HubFrame::FileStat`].
@@ -2286,6 +2303,17 @@ pub enum HubFrame {
     /// called off. Answered by [`NodeFrame::HarnessUpdatesState`] under its
     /// id. Only to a node that says [`HARNESS_UPDATES_FEATURE`].
     HarnessUpdates(HarnessUpdatesOrder),
+    /// Catch one sign-in's return on the machine's own loopback, and
+    /// nowhere else. Answered by [`NodeFrame::OauthCaptureState`] as its
+    /// listener comes and goes, and by [`NodeFrame::OauthCaptureCaught`]
+    /// once. The same id again while it listens is told how it stands
+    /// again, and after it caught its return is given that again: the line
+    /// may have dropped with it. Several may name one port at once. Only to
+    /// a node that says [`OAUTH_CAPTURE_FEATURE`].
+    OauthCapture(OauthCaptureOrder),
+    /// That return is no longer waited for: its listener closes now, and
+    /// what it caught is let go.
+    OauthCaptureCancel(OauthCaptureCancel),
     /// Show a path in the desktop's file manager on the node's machine,
     /// answered by [`NodeFrame::FileRevealed`] under its id. Only to a node
     /// that says [`FILES_REVEAL_FEATURE`].
@@ -6753,6 +6781,130 @@ pub struct HarnessSignInStateFrame {
     pub error: Option<String>,
 }
 
+/// The longest query of a sign-in's return a catcher or the hub takes.
+pub const OAUTH_CAPTURE_QUERY_MOST: usize = 8 * 1024;
+/// The longest a catcher listens for one return, whatever its order says.
+pub const OAUTH_CAPTURE_TTL_MOST_MS: u64 = 15 * 60 * 1000;
+/// The lowest port a sign-in's own loopback redirect may name
+/// (`redirect_port`): a port below it is the system's.
+pub const OAUTH_REDIRECT_PORT_LEAST: u16 = 1024;
+
+/// A catcher listens ([`OauthCaptureStateFrame::state`]).
+pub const OAUTH_CAPTURE_LISTENING: &str = "listening";
+/// Another program on the machine has the port: nothing listens.
+pub const OAUTH_CAPTURE_PORT_IN_USE: &str = "port_in_use";
+/// It could not listen for another reason: `detail` says which.
+pub const OAUTH_CAPTURE_ERROR: &str = "error";
+/// It stopped listening with nothing caught: called off, or out of time.
+pub const OAUTH_CAPTURE_CLOSED: &str = "closed";
+
+/// One sign-in's return to catch ([`HubFrame::OauthCapture`]). It carries
+/// nothing that finishes a sign-in: no PKCE verifier, client secret or
+/// token, only the `state` the return must name. Its `Debug` leaves that
+/// out.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthCaptureOrder {
+    pub id: String,
+    /// The redirect's host, as the browser is sent to it: `127.0.0.1`,
+    /// `localhost` or `[::1]`. Any other is refused.
+    pub host: String,
+    /// The redirect's port. 0: any free one, said in
+    /// [`OauthCaptureStateFrame::bound_port`].
+    #[serde(default)]
+    pub port: u16,
+    /// The redirect's path, from its `/`.
+    pub path: String,
+    /// What the return's `state` must be.
+    pub state: String,
+    /// How long to listen, held to [`OAUTH_CAPTURE_TTL_MOST_MS`].
+    pub ttl_ms: u64,
+}
+
+impl std::fmt::Debug for OauthCaptureOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OauthCaptureOrder").field("id", &self.id).field("host", &self.host).field("port", &self.port).field("path", &self.path).field("ttl_ms", &self.ttl_ms).finish_non_exhaustive()
+    }
+}
+
+/// A return no longer waited for ([`HubFrame::OauthCaptureCancel`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthCaptureCancel {
+    /// The [`OauthCaptureOrder`]'s.
+    pub id: String,
+}
+
+/// How a catcher stands ([`NodeFrame::OauthCaptureState`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthCaptureStateFrame {
+    /// The [`OauthCaptureOrder`]'s.
+    pub id: String,
+    /// [`OAUTH_CAPTURE_LISTENING`], [`OAUTH_CAPTURE_PORT_IN_USE`],
+    /// [`OAUTH_CAPTURE_ERROR`] or [`OAUTH_CAPTURE_CLOSED`]; open, for a
+    /// newer node's.
+    pub state: String,
+    /// The port it listens on, while it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_port: Option<u16>,
+    /// Why, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// The return a catcher waited for ([`NodeFrame::OauthCaptureCaught`]): the
+/// query the browser came back with, as it was sent, and nothing else. It
+/// carries the provider's one-time code, so its `Debug` leaves it out.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthCaptureCaughtFrame {
+    /// The [`OauthCaptureOrder`]'s.
+    pub id: String,
+    /// At most [`OAUTH_CAPTURE_QUERY_MOST`] bytes, without its `?`.
+    pub query: String,
+}
+
+impl std::fmt::Debug for OauthCaptureCaughtFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OauthCaptureCaughtFrame").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// The `state` a sign-in's return (a query) names, percent-decoded; none
+/// where it names none, or names it twice. The hub and its catchers read it
+/// alike.
+pub fn oauth_state_of(query: &str) -> Option<String> {
+    let mut found = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if oauth_percent_decode(key) == "state" {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(oauth_percent_decode(value));
+        }
+    }
+    found.filter(|state| !state.is_empty())
+}
+
+/// One part of a query, decoded: `+` a space, `%XX` its byte, any other
+/// `%` as it is.
+pub fn oauth_percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit() => {
+                let hex = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
+                out.push(hex(bytes[i + 1]) * 16 + hex(bytes[i + 2]));
+                i += 2;
+            }
+            byte => out.push(byte),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// One model a harness signed in on the node's machine serves, as it lists
 /// it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -9749,6 +9901,8 @@ mod tests {
                 usage: Some(HarnessSignInUsage { tier: "pro".into(), windows: vec![HarnessSignInUsageWindow { label: "Session".into(), used_percent: 42.0, resets_at_ms: Some(1000) }] }),
                 ..HarnessSignInStateFrame::default()
             }),
+            NodeFrame::OauthCaptureState(OauthCaptureStateFrame { id: "oc".into(), state: OAUTH_CAPTURE_LISTENING.into(), bound_port: Some(51180), detail: None }),
+            NodeFrame::OauthCaptureCaught(OauthCaptureCaughtFrame { id: "oc".into(), query: "code=c&state=s".into() }),
             NodeFrame::HarnessUpdatesState(HarnessUpdatesState {
                 id: "hu".into(),
                 harness: "codex".into(),
@@ -10157,6 +10311,8 @@ mod tests {
             HubFrame::SignIn(SignInOrder { id: "sign-in:a".into(), account: "gemini".into(), harness: "p".into() }),
             HubFrame::HarnessSignIn(HarnessSignInOrder { id: "hs".into(), harness: "muse".into(), action: HarnessSignInAction::Start }),
             HubFrame::HarnessUpdates(HarnessUpdatesOrder { id: "hu".into(), harness: "codex".into(), action: HarnessUpdatesAction::Apply }),
+            HubFrame::OauthCapture(OauthCaptureOrder { id: "oc".into(), host: "localhost".into(), port: 1455, path: "/auth/callback".into(), state: "s".into(), ttl_ms: 600_000 }),
+            HubFrame::OauthCaptureCancel(OauthCaptureCancel { id: "oc".into() }),
             HubFrame::Settings(Settings {
                 id: "s".into(),
                 harnesses: vec![HarnessSettings {
@@ -10228,6 +10384,40 @@ mod tests {
         assert!(matches!(serde_json::from_str::<Before>(bare).unwrap(), Before::Unknown));
         assert!(WIRE_FEATURES.contains(&HARNESS_SIGN_IN_FEATURE));
         assert_eq!(HARNESS_SIGN_IN_FEATURE, "harness_sign_in");
+    }
+
+    /// Zero-paste OAuth: a node or hub from before reads each frame as one
+    /// it does not know, only a machine a person browses on says it catches,
+    /// and neither the `state` nor the code is ever in a `Debug`.
+    #[test]
+    fn a_sign_ins_return_is_ordered_and_caught_by_frames_an_older_side_passes_over() {
+        assert_eq!(OAUTH_CAPTURE_FEATURE, "oauth_capture");
+        assert!(HOST_FEATURES.contains(&OAUTH_CAPTURE_FEATURE) && !WIRE_FEATURES.contains(&OAUTH_CAPTURE_FEATURE) && known_features().contains(&OAUTH_CAPTURE_FEATURE));
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "frame", rename_all = "snake_case")]
+        enum Before {
+            #[allow(dead_code)]
+            Welcome,
+            #[serde(other)]
+            Unknown,
+        }
+        let order = HubFrame::OauthCapture(OauthCaptureOrder { id: "oc1".into(), host: "127.0.0.1".into(), port: 0, path: "/".into(), state: "state-not-shown".into(), ttl_ms: 1 });
+        let caught = NodeFrame::OauthCaptureCaught(OauthCaptureCaughtFrame { id: "oc1".into(), query: "code=code-not-shown&state=state-not-shown".into() });
+        for (text, debug) in [(serde_json::to_string(&order).unwrap(), format!("{order:?}")), (serde_json::to_string(&caught).unwrap(), format!("{caught:?}"))] {
+            assert!(matches!(serde_json::from_str::<Before>(&text).unwrap(), Before::Unknown), "{text}");
+            assert!(debug.contains("oc1") && !debug.contains("not-shown"), "{debug}");
+        }
+    }
+
+    #[test]
+    fn a_returns_state_is_read_once_and_decoded() {
+        assert_eq!(oauth_state_of("code=a&state=b%2Dc+d").as_deref(), Some("b-c d"));
+        assert_eq!(oauth_state_of("st%61te=x").as_deref(), Some("x"));
+        for none in ["", "code=a", "state=", "state", "state=a&state=a", "state=a&st%61te=b"] {
+            assert_eq!(oauth_state_of(none), None, "{none:?}");
+        }
+        assert_eq!(oauth_percent_decode("%zz%4"), "%zz%4", "a `%` that is no byte stays");
+        assert_eq!(oauth_percent_decode("%41%"), "A%");
     }
 
     /// Track 3: a job's secrets ride in `RunJob::env`, left out when there

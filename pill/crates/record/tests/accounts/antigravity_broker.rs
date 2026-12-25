@@ -160,7 +160,7 @@ fn the_leased_account_is_the_hubs_alone() {
     harnesses(&mut w);
     w.hub(broker(true)).unwrap();
     let says = |r: Rejected| assert!(r.to_string().contains("grant broker"), "{r}");
-    says(w.refused(w.member(), Command::AccountSignIn(AccountSignIn { account: LEASED.into(), shape: None, helper: None })));
+    says(w.refused(w.member(), Command::AccountSignIn(AccountSignIn { account: LEASED.into(), shape: None, helper: None, redirect_port: None })));
     says(w.refused(w.member(), Command::AccountRemove(OnAccount { account: LEASED.into() })));
     says(w.refused(w.member(), Command::AccountDiscoverModels(OnAccount { account: LEASED.into() })));
     says(w.refused(

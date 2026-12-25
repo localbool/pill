@@ -122,6 +122,9 @@ hkdf = "0.12.4"
 ed25519-dalek = { version = "2.2", features = ["zeroize"] }
 ring = "0.17.14"
 base64 = "0.22"
+# A sign-in's `state` compared in constant time (`remote_mcp_oauth::same`);
+# already in the lock through the crates above.
+subtle = "2"
 # pill.link cards (`cards`): a card's password as Argon2id (PHC string,
 # constant-time check). Their sanitiser's patterns use `regex` (above).
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }

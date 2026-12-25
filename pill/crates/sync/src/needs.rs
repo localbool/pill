@@ -278,6 +278,15 @@ pub trait Devices: Send + Sync + 'static {
         Box::pin(async { pill_proto::vault::SecretIntakeReply::refused("this hub takes no secret forms") })
     }
 
+    /// What a device that just connected is told beside its welcome, of
+    /// things kept in no row: each frame `push`ed to its line alone, after
+    /// the welcome. Its line is among the member's by now
+    /// ([`crate::Feed::to_member`]), so what changes from here on reaches it
+    /// too. Never waits.
+    fn greet(&self, member: &MemberId, push: &mut dyn FnMut(&pill_proto::client::FeedFrame)) {
+        let _ = (member, push);
+    }
+
     /// What a device's line says of its notifications: whether it is in
     /// use (`focus`, and an unfocus when the line closes), and its push
     /// registration (`register_push`, `unregister_push`). `device` is the

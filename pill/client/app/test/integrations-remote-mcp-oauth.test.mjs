@@ -950,7 +950,7 @@ async function drawn(folder, { provider, origin = "https://hub.tail", again } = 
 /** A page's address up to its query: Slack's carries a whole app in it. */
 const upToQuery = (l) => l.replace(/\?.*$/, "");
 
-const OWN_APP = { xero: "http://localhost:51122/", hubspot: "http://localhost:51129/callback", front: "http://localhost/callback", pagerduty: "http://localhost:51130/callback" };
+const OWN_APP = { xero: "http://localhost:51122/", hubspot: "http://localhost:51129/callback", front: "http://localhost:51134/callback", pagerduty: "http://localhost:51130/callback" };
 
 /** Where each of them opens the page the app is made on, and the step (from 0) that asks for the redirect address. */
 const PAGE = { xero: "https://developer.xero.com/app/manage", hubspot: "https://app.hubspot.com/l/mcp-auth-apps/", front: "https://app.frontapp.com/settings/developers", pagerduty: "https://app.pagerduty.com/" };
@@ -1084,7 +1084,9 @@ test("Xero's first step makes an app for this profile alone", () => {
 });
 
 test("a client from before the guide still reads the address in the field's note", () => {
-  for (const [id, uri] of [...Object.entries(OWN_APP), ["whoop", "http://localhost:3000/callback"]]) {
+  // Front's note gives the address Front's own guide does: an app registered with it takes any local port, the pinned
+  // one too.
+  for (const [id, uri] of [...Object.entries({ ...OWN_APP, front: "http://localhost/callback" }), ["whoop", "http://localhost:3000/callback"]]) {
     const note = CATALOG.find((e) => e.id === id).setup.fields.find((d) => d.name === "client_id").create_note;
     assert.ok(note?.includes(`${uri} `), `${id}: ${note}`);
   }

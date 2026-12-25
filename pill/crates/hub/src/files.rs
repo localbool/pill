@@ -229,6 +229,10 @@ pub struct Files {
     /// Which nodes said they show a path in their desktop's file manager
     /// ([`pill_proto::wire::FILES_REVEAL_FEATURE`]), as each last said.
     files_reveal: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they catch a sign-in's return on their loopback
+    /// ([`pill_proto::wire::OAUTH_CAPTURE_FEATURE`]), as each last said;
+    /// never a cloud sandbox's link.
+    oauth_capture: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they run integrations they keep for threads
     /// elsewhere ([`pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE`]),
     /// as each last said.
@@ -448,6 +452,7 @@ impl Files {
             harness_updates: Mutex::new(HashMap::new()),
             carries: Mutex::new(HashMap::new()),
             files_reveal: Mutex::new(HashMap::new()),
+            oauth_capture: Mutex::new(HashMap::new()),
             integration_exec: Mutex::new(HashMap::new()),
             integration_sandbox: Mutex::new(HashMap::new()),
             integration_egress: Mutex::new(HashMap::new()),
@@ -873,6 +878,8 @@ impl Files {
         self.harness_updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), UpdatesSaid { supported: updates && !sandbox, sandbox });
         let reveal = !sandbox && features.iter().any(|feature| feature == pill_proto::wire::FILES_REVEAL_FEATURE);
         self.files_reveal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), reveal);
+        let catches = !sandbox && features.iter().any(|feature| feature == pill_proto::wire::OAUTH_CAPTURE_FEATURE);
+        self.oauth_capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), catches);
         // A sandbox's link saves nothing on the owner's machines, as it
         // reveals nothing there.
         self.write.note_features(node, if sandbox { &[] } else { features });
@@ -1000,6 +1007,7 @@ impl Files {
         drop_from(&self.harness_sign_in, node);
         drop_from(&self.harness_updates, node);
         drop_from(&self.files_reveal, node);
+        drop_from(&self.oauth_capture, node);
         drop_from(&self.integration_exec, node);
         drop_from(&self.integration_sandbox, node);
         drop_from(&self.integration_egress, node);
@@ -1066,6 +1074,7 @@ impl Files {
             || has(&self.harness_updates, node)
             || has(&self.carries, node)
             || has(&self.files_reveal, node)
+            || has(&self.oauth_capture, node)
             || has(&self.integration_exec, node)
             || has(&self.integration_sandbox, node)
             || has(&self.integration_egress, node)
@@ -1206,6 +1215,27 @@ impl Files {
     /// and is no cloud sandbox ([`Files::note_features`]).
     pub fn can_reveal(&self, node: &NodeId) -> bool {
         self.files_reveal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node`, connected now, catches a sign-in's return: one that
+    /// says so, and is known to be a machine a person of the workspace's
+    /// paired, never a cloud sandbox nor an Agent-Managed server. A return's
+    /// `state` is told to no other, and to one of these only where it is the
+    /// signing-in member's own ([`crate::oauth_capture`]).
+    pub(crate) fn catches_oauth(&self, node: &NodeId) -> bool {
+        let says = self.oauth_capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false);
+        says && self.is_marked_machine(node) && self.outbox.connected(node)
+    }
+
+    /// Every node that does ([`Files::catches_oauth`]).
+    pub(crate) fn oauth_capture_nodes(&self) -> Vec<NodeId> {
+        self.outbox.nodes().into_iter().filter(|node| self.catches_oauth(node)).collect()
+    }
+
+    /// An order of [`crate::oauth_capture`]'s, to `node`: lost where it is
+    /// away, and given again as it connects.
+    pub(crate) fn send_oauth_capture(&self, node: &NodeId, frame: &HubFrame) {
+        self.outbox.send(node, frame);
     }
 
     /// Refused at once for a node that does not show paths (a headless
@@ -6451,6 +6481,34 @@ mod waiting_tests {
         node: NodeId,
         sent: tokio::sync::mpsc::Receiver<crate::outbox::Out>,
         dir: std::path::PathBuf,
+    }
+
+    /// A sign-in's `state` is sent only to a machine somebody paired
+    /// that says it catches returns and is connected: never one nothing is
+    /// noted of, an Agent-Managed server, or a cloud sandbox, whatever it
+    /// says.
+    #[tokio::test]
+    async fn a_sign_ins_return_is_caught_only_on_paired_machines_that_say_so() {
+        let w = two_projects("oauth-capture").await;
+        let said = [pill_proto::wire::OAUTH_CAPTURE_FEATURE.to_string()];
+        w.files.note_features(&w.node, &said, false);
+        assert!(!w.files.catches_oauth(&w.node), "nothing noted of whose it is");
+        w.files.note_agent_managed(&w.node, Some(None));
+        assert!(!w.files.catches_oauth(&w.node), "a server's");
+        w.files.note_agent_managed(&w.node, None);
+        assert_eq!(w.files.oauth_capture_nodes(), vec![w.node.clone()]);
+        w.files.note_features(&w.node, &said, true);
+        assert!(!w.files.catches_oauth(&w.node), "a cloud sandbox");
+        w.files.note_features(&w.node, &[], false);
+        assert!(!w.files.catches_oauth(&w.node), "one that does not say it");
+        w.files.note_features(&w.node, &said, false);
+        let away: NodeId = pill_proto::IdGen::new().id(2);
+        w.files.note_features(&away, &said, false);
+        w.files.note_agent_managed(&away, None);
+        assert_eq!(w.files.oauth_capture_nodes(), vec![w.node.clone()], "one that is away is given it as it connects");
+        w.files.forget_features(&w.node);
+        assert!(w.files.oauth_capture_nodes().is_empty());
+        let _ = std::fs::remove_dir_all(&w.dir);
     }
 
     /// A node connected with nothing noted of whose it is (no welcome

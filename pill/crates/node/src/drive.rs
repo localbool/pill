@@ -70,7 +70,7 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         // A save is answered under its own id; its stage and lease fence repeats.
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => None,
         // A sign-in is answered by its own frames.
-        HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
+        HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::OauthCapture(_) | HubFrame::OauthCaptureCancel(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
         // A job is answered by its own frames, under its id.
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => None,
         // A branch handoff's order is answered by its own frame, under its id.
@@ -129,7 +129,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         HubFrame::ListFolder(_) | HubFrame::ReadFile(_) | HubFrame::SearchFiles(_) | HubFrame::StopSearch(_) | HubFrame::ListVolumes(_) | HubFrame::FindFiles(_) | HubFrame::RecentFiles(_) | HubFrame::RevealFile(_) => None,
         // A save is answered under its own id; its stage and lease fence repeats.
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => None,
-        HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
+        HubFrame::SignIn(_) | HubFrame::ReadChanges(_) | HubFrame::ReadRewind(_) | HubFrame::Rewind(_) | HubFrame::ForgeCall(_) | HubFrame::CheckConnection(_) | HubFrame::VaultCardFill(_) | HubFrame::VaultLoginFill(_) | HubFrame::VaultSyncProbe(_) | HubFrame::VaultSyncPull(_) | HubFrame::VaultSyncPush(_) | HubFrame::VaultSyncJitFetch(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::OauthCapture(_) | HubFrame::OauthCaptureCancel(_) | HubFrame::RunReader(_) | HubFrame::Integration(_) => None,
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => None,
         HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_) => None,
         HubFrame::Harness(_)
@@ -361,6 +361,8 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::RecentFiles(_) => "RecentFiles",
         HubFrame::HarnessSignIn(_) => "HarnessSignIn",
         HubFrame::HarnessUpdates(_) => "HarnessUpdates",
+        HubFrame::OauthCapture(_) => "OauthCapture",
+        HubFrame::OauthCaptureCancel(_) => "OauthCaptureCancel",
         HubFrame::RevealFile(_) => "RevealFile",
         HubFrame::FileStat(_) => "FileStat",
         HubFrame::FileStage(_) => "FileStage",
@@ -785,6 +787,16 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
     // the app: off the line, answered by its own frame.
     if let HubFrame::HarnessUpdates(order) = frame {
         crate::harness_updates::take(node, order);
+        return;
+    }
+    // A sign-in's return caught on this machine's loopback, or no longer:
+    // off the line, answered by its own frames.
+    if let HubFrame::OauthCapture(order) = frame {
+        crate::oauth_capture::take(node, order);
+        return;
+    }
+    if let HubFrame::OauthCaptureCancel(cancel) = frame {
+        crate::oauth_capture::cancel(&cancel.id);
         return;
     }
     if let HubFrame::LookAround(order) = frame {
@@ -1258,7 +1270,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
             return;
         }
         HubFrame::Harness(_) | HubFrame::ReadSession(_) | HubFrame::LookAround(_) | HubFrame::Welcome(_) | HubFrame::Ack(_) | HubFrame::UsageAck(_) | HubFrame::Unknown => Ok(()),
-        HubFrame::ListFolder(_) | HubFrame::ReadFile(_) | HubFrame::SearchFiles(_) | HubFrame::StopSearch(_) | HubFrame::ListVolumes(_) | HubFrame::FindFiles(_) | HubFrame::RecentFiles(_) | HubFrame::RevealFile(_) | HubFrame::SignIn(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) => Ok(()),
+        HubFrame::ListFolder(_) | HubFrame::ReadFile(_) | HubFrame::SearchFiles(_) | HubFrame::StopSearch(_) | HubFrame::ListVolumes(_) | HubFrame::FindFiles(_) | HubFrame::RecentFiles(_) | HubFrame::RevealFile(_) | HubFrame::SignIn(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::OauthCapture(_) | HubFrame::OauthCaptureCancel(_) => Ok(()),
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => Ok(()),
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => Ok(()),
         HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) | HubFrame::GitCheckpointBranches(_) => Ok(()),

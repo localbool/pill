@@ -211,7 +211,7 @@ async function walk(app, tag, mode, finger) {
   await at("2-hubspot", { rows: ["http://localhost:51129/callback"], steps: 3, links: ["https://app.hubspot.com/l/mcp-auth-apps/"], must: ["Client ID", "Client secret", "Continue to HubSpot"] });
   await copies(app, tag, "http://localhost:51129/callback");
   await openSheet(app, "front");
-  await at("3-front", { rows: ["http://localhost/callback"], steps: 4, links: ["https://app.frontapp.com/settings/developers"], must: ["Client ID", "Client secret", "Continue to Front"] });
+  await at("3-front", { rows: ["http://localhost:51134/callback"], steps: 4, links: ["https://app.frontapp.com/settings/developers"], must: ["Client ID", "Client secret", "Continue to Front"] });
   await openSheet(app, "pagerduty");
   await at("4-pagerduty", { rows: ["http://localhost:51130/callback"], steps: 4, links: ["https://app.pagerduty.com/"], must: ["Service region", "mcp.pagerduty.com", "Continue to PagerDuty"] });
   await region(app, "eu", "Europe");

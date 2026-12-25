@@ -2934,6 +2934,15 @@ pub struct AccountSignIn {
     /// sign-in. Left out, only a member finishes it.
     #[serde(default)]
     pub helper: Option<SignInHelper>,
+    /// The loopback port (1024 or above) the caller listens on for the
+    /// browser's return, where the provider takes any port.
+    ///
+    /// Taken only where the provider's client accepts any loopback port
+    /// (RFC 8252); elsewhere the provider's own address stays. Where that
+    /// address names this very port (Codex's 1455), the caller is taken to
+    /// listen there, and no other machine is asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_port: Option<u16>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -7917,7 +7926,7 @@ commands! {
 
     "account.add" => AccountAdd(AccountAdd), Member, None, "Add a sign-in or a key with a model provider. A provider has one sign-in: a second is refused, and the one there is signed in again (`account.sign_in`) to change it.";
     "account.sign_in" => AccountSignIn(AccountSignIn), Member, None, "Start a sign-in for an account.";
-    "account.finish_sign_in" => AccountFinishSignIn(AccountFinishSignIn), Anyone, Some("the caller is not the hub, sending what the helper named in the sign-in caught"), "Finish a sign-in with what the person pasted, or what a helper caught. Sent by the member, or by the hub for the helper named in the sign-in. What is handed in goes to the provider and is kept in no row.";
+    "account.finish_sign_in" => AccountFinishSignIn(AccountFinishSignIn), Anyone, Some("the caller is not the hub, sending what the helper named in the sign-in caught"), "Finish a sign-in with what the person pasted, or what a helper caught. With neither, the return one of the member's machines caught is used, where one was. Sent by the member, or by the hub for the helper named in the sign-in. What is handed in goes to the provider and is kept in no row.";
     "account.turn_off" => AccountTurnOff(OnAccount), Member, None, "Switch an account off. Its threads move to another account that serves the same model.";
     "account.turn_on" => AccountTurnOn(OnAccount), Member, None, "Switch an account back on.";
     "account.spend_reset" => AccountSpendReset(AccountSpendReset), Member, None, "Spend one saved reset. A repeat of the same command spends nothing more.";

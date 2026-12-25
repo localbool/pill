@@ -1723,6 +1723,10 @@ pub enum Output {
         profile: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         integration: Option<String>,
+        /// While `pending`, on a hub that catches returns: how its catchers
+        /// stand ([`crate::client::OauthCaptureSaid::state`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capture: Option<String>,
     },
     /// `integration.remote_mcp_oauth_cancel`: the flow forgotten
     /// (`cancelled`), or it was gone already.

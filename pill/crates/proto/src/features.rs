@@ -164,6 +164,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // them once the ask is answered, so the app offers them only where said.
     hidden("answered_ask_parts", "On an answered ask, a draft still waiting edited, and a vault unlocked for a lease still waiting"),
     redpill("onboarding_flow", "The rebuilt setup guide: five screens over one capsule, in place of the tour and its sample workspace"),
+    // The hub catches nothing where this is unsaid: no machine is sent a
+    // listener, and every address is pasted as before.
+    hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -347,6 +350,18 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
+        }
+    }
+
+    /// Hidden until it has been lived with on every surface: no build, on
+    /// either track, catches a sign-in's return unless told to by name.
+    #[test]
+    fn oauth_loopback_capture_is_hidden_on_every_track() {
+        let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == "oauth_loopback_capture").expect("in the table");
+        assert_eq!(feature.stage, FeatureStage::Hidden);
+        for channel in [Stable, Redpill] {
+            let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
+            assert!(!says(None) && !says(Some("redpill")) && says(Some("oauth_loopback_capture")), "{channel:?}");
         }
     }
 

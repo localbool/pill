@@ -134,6 +134,9 @@ pub struct Seen {
     /// Answers about files, by the id of what they answer.
     pub folder_pages: HashMap<String, pill_proto::wire::FolderPage>,
     pub volumes_pages: HashMap<String, pill_proto::wire::VolumesPage>,
+    /// What the node said of its catchers of sign-ins' returns, in order.
+    pub oauth_capture_states: Vec<pill_proto::wire::OauthCaptureStateFrame>,
+    pub oauth_caught: Vec<pill_proto::wire::OauthCaptureCaughtFrame>,
     pub harness_sign_ins: HashMap<String, pill_proto::wire::HarnessSignInStateFrame>,
     /// The harnesses' model lists the node sent, in order.
     pub harness_models: Vec<pill_proto::wire::HarnessModelsFrame>,
@@ -1231,6 +1234,8 @@ impl Shared {
             NodeFrame::HarnessSignInState(state) => {
                 seen.harness_sign_ins.insert(state.id.clone(), state);
             }
+            NodeFrame::OauthCaptureState(state) => seen.oauth_capture_states.push(state),
+            NodeFrame::OauthCaptureCaught(caught) => seen.oauth_caught.push(caught),
             NodeFrame::HarnessUpdatesState(state) => {
                 seen.harness_updates.insert(state.id.clone(), state);
             }
@@ -1407,6 +1412,8 @@ fn line_for(frame: &NodeFrame) -> String {
         ),
         NodeFrame::SignInLink(link) => format!("sign-in {} for {}: an address", link.id, link.account),
         NodeFrame::HarnessSignInState(state) => format!("harness sign-in {} for {}: {}", state.id, state.harness, state.state),
+        NodeFrame::OauthCaptureState(state) => format!("oauth capture {}: {}", state.id, state.state),
+        NodeFrame::OauthCaptureCaught(caught) => format!("oauth capture {}: caught", caught.id),
         NodeFrame::HarnessUpdatesState(state) => format!("harness updates {} for {}: {}", state.id, state.harness, state.state),
         NodeFrame::SignInEnded(ended) => format!("sign-in {} for {}: {}", ended.id, ended.account, ended.failed.as_deref().unwrap_or("done")),
         NodeFrame::Changes(changes) => format!("changes {}: {} files{}", changes.id, changes.files.len(), changes.error.as_deref().map(|error| format!(" error {}", short(error))).unwrap_or_default()),

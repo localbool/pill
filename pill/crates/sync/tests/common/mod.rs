@@ -1309,6 +1309,7 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::Bye(_) => "bye",
         FeedFrame::Health(_) => "health",
         FeedFrame::SignInLink(_) => "sign_in_link",
+        FeedFrame::OauthCapture(_) => "oauth_capture",
         FeedFrame::SidebarPageStoreChanged(_) => "sidebar_page_store_changed",
         FeedFrame::ViewContractChanged(_) => "view_contract_changed",
         FeedFrame::SidebarPageAuth(_) => "sidebar_page_auth",
@@ -1660,7 +1661,7 @@ impl Client {
             }
             FeedFrame::Pong(pong) => self.pongs.push(pong.n),
             FeedFrame::Bye(bye) => self.bye = Some(bye.clone()),
-            FeedFrame::SignInLink(_) | FeedFrame::Paired(_) | FeedFrame::PairWaiting(_) | FeedFrame::Notify(_) | FeedFrame::NotifyDismiss(_) | FeedFrame::SidebarPageStoreChanged(_) | FeedFrame::ViewContractChanged(_) | FeedFrame::SidebarPageAuthChanged(_) | FeedFrame::SecretIntakeReply(_) | FeedFrame::Unknown => {}
+            FeedFrame::SignInLink(_) | FeedFrame::OauthCapture(_) | FeedFrame::Paired(_) | FeedFrame::PairWaiting(_) | FeedFrame::Notify(_) | FeedFrame::NotifyDismiss(_) | FeedFrame::SidebarPageStoreChanged(_) | FeedFrame::ViewContractChanged(_) | FeedFrame::SidebarPageAuthChanged(_) | FeedFrame::SecretIntakeReply(_) | FeedFrame::Unknown => {}
         }
     }
 

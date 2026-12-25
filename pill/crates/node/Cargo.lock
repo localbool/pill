@@ -3497,6 +3497,7 @@ dependencies = [
  "sha2 0.10.9",
  "shell-words",
  "socket2",
+ "subtle",
  "sysinfo",
  "tar",
  "tokio",

@@ -2166,8 +2166,8 @@ fn held_catalogs(node: &Node) -> Vec<String> {
 /// [`WIRE_FEATURES`], and `files_reveal` only when its machine has a
 /// desktop to show a path on (`can_reveal`) and it is no cloud sandbox
 /// (`sandbox`: a sandbox server's link, or [`crate::node::Shared::in_sandbox`]);
-/// `vault_card_fill` and `vault_login_fill` likewise, only where it has a
-/// desktop and is no cloud sandbox; `vault_sync` on any machine that is no
+/// `vault_card_fill`, `vault_login_fill` and `oauth_capture` likewise, only
+/// where it has a desktop and is no cloud sandbox; `vault_sync` on any machine that is no
 /// cloud sandbox (a headless one syncs a local password file too).
 /// Where it holds a call from elsewhere (`confines`: how it holds its
 /// network), the sandbox, egress confinement, helper programs and the one
@@ -2184,6 +2184,11 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
         features.push(pill_proto::vault::VAULT_CARD_FILL_FEATURE.to_owned());
         // A vaulted login's field likewise, origin-pinned (VS-1).
         features.push(pill_proto::vault::VAULT_LOGIN_FILL_FEATURE.to_owned());
+    }
+    // A sign-in's return caught on its loopback: only where a person's
+    // browser comes back to.
+    if can_reveal && !sandbox {
+        features.push(pill_proto::wire::OAUTH_CAPTURE_FEATURE.to_owned());
     }
     // A password manager synced on this machine (VS-1): any machine of the
     // owner's, desktop or not, never a cloud sandbox.
@@ -3513,7 +3518,7 @@ mod tests {
         let headless = with_terminal([wire, vec![sync.clone(), jit.clone()]].concat());
         assert_eq!(hello_features(false, false, None), headless);
         let desktop = hello_features(false, true, None);
-        assert_eq!(desktop.len(), always.len() + 5);
+        assert_eq!(desktop.len(), always.len() + 6);
         assert!(desktop.contains(&jit));
         assert!(desktop.contains(&sync) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_LOGIN_FILL_FEATURE));
         assert!(desktop.contains(&reveal) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_CARD_FILL_FEATURE) && always.iter().all(|f| desktop.contains(f)));
@@ -3533,6 +3538,16 @@ mod tests {
             assert!(!hello_features(false, false, confines).iter().any(|f| f == vault), "a headless server: {confines:?}");
             assert!(!hello_features(true, true, confines).iter().any(|f| f == vault), "a sandbox: {confines:?}");
         }
+    }
+
+    /// `oauth_capture` is said only where a person's browser comes back to:
+    /// a sign-in's `state` is sent to no headless server or cloud sandbox.
+    #[test]
+    fn oauth_capture_is_said_only_by_a_desktop_that_is_no_sandbox() {
+        let capture = pill_proto::wire::OAUTH_CAPTURE_FEATURE;
+        assert!(!WIRE_FEATURES.contains(&capture), "never said by every machine");
+        let says = |sandbox, reveal| hello_features(sandbox, reveal, None).iter().any(|f| f == capture);
+        assert!(says(false, true) && !says(false, false) && !says(true, true) && !says(true, false));
     }
 
     /// VS-1: `vault_login_fill` is said only by a desktop that is no

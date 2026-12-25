@@ -96,7 +96,7 @@
       "registration": "byo_client",
       "client_id": "{client_id}",
       "client_secret": "{client_secret}",
-      "redirect_uri": "http://localhost/callback"
+      "redirect_uri": "http://localhost:51134/callback"
     }
   },
   "agent_hints": {

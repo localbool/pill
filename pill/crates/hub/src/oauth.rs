@@ -38,6 +38,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
+use pill_proto::wire::{oauth_percent_decode, oauth_state_of};
 use pill_proto::Millis;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -151,11 +152,19 @@ fn issuer_of(descriptor: &Descriptor) -> Option<String> {
 
 /// A new flow for `account`, and the address the member opens.
 pub fn start(descriptor: &Descriptor, account: &str, lapses_at: Millis) -> Result<(Flow, String), String> {
+    start_on(descriptor, account, lapses_at, None)
+}
+
+/// [`start`], the browser sent back to `port` of its own machine where the
+/// caller listens there and the provider takes any loopback port (RFC 8252):
+/// one whose descriptor writes its whole `redirect_uri` out takes that
+/// address alone, and it stays.
+pub fn start_on(descriptor: &Descriptor, account: &str, lapses_at: Millis, port: Option<u16>) -> Result<(Flow, String), String> {
     if !offers_browser(descriptor) {
         return Err(format!("{} is not signed in through the hub in a browser", descriptor.name));
     }
     let oauth = descriptor.oauth.as_ref().ok_or("the provider has no OAuth client")?;
-    let port = oauth.redirect_port.unwrap_or(DEFAULT_PORT);
+    let port = port.or(oauth.redirect_port).unwrap_or(DEFAULT_PORT);
     let redirect_uri = oauth.redirect_uri.clone().unwrap_or_else(|| format!("http://127.0.0.1:{port}/"));
     let flow = Flow {
         account: account.to_owned(),
@@ -192,29 +201,11 @@ pub fn authorize_url(descriptor: &Descriptor, flow: &Flow) -> String {
     format!("{}?{}", oauth.authorize_url.unwrap_or_default(), query.join("&"))
 }
 
-/// A query's value, decoded.
-fn decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
-                match hex {
-                    Some(b) => {
-                        out.push(b);
-                        i += 2;
-                    }
-                    None => out.push(b'%'),
-                }
-            }
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+/// Whether a code may be traded for `descriptor` at all, before one is: a
+/// token endpoint the hub does not send to costs no sign-in its one code.
+pub(crate) fn may_exchange(descriptor: &Descriptor) -> Result<(), String> {
+    let oauth = descriptor.oauth.as_ref().ok_or("the provider has no OAuth client")?;
+    token_address(&oauth.token_url).map(drop)
 }
 
 /// The code a return carries: from the whole address the browser was sent
@@ -239,7 +230,7 @@ fn code_of_from(pasted: &str, flow: &Flow, issuer: Option<&str>) -> Result<Strin
     // Claude's page shows `code#state`: the code, and the flow's state.
     if !pasted.contains('?') && !pasted.contains('=') && !pasted.contains("://") {
         if let Some((code, state)) = pasted.split_once('#') {
-            if state != flow.state {
+            if !crate::remote_mcp_oauth::same(state.as_bytes(), flow.state.as_bytes()) {
                 return Err("that code is not from this sign-in (its state differs): start the sign-in again and paste the code it shows".into());
             }
             if code.is_empty() || code.chars().any(|c| c.is_whitespace() || c == '&' || c == '#') {
@@ -265,20 +256,21 @@ fn code_of_from(pasted: &str, flow: &Flow, issuer: Option<&str>) -> Result<Strin
     let query = query.split('#').next().unwrap_or(query);
     let mut code = None;
     let mut error = None;
-    let mut state = None;
+    // As the catchers and the hub's own callback read it: its name decoded,
+    // and none where it is named twice.
+    let state = oauth_state_of(query);
     let mut iss = None;
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let v = decode(v);
-        match k {
+        let v = oauth_percent_decode(v);
+        match oauth_percent_decode(k).as_str() {
             "code" => code = Some(v),
             "error" => error = Some(v),
-            "state" => state = Some(v),
             "iss" => iss = Some(v),
             _ => {}
         }
     }
-    if state.as_deref() != Some(flow.state.as_str()) {
+    if !state.is_some_and(|state| crate::remote_mcp_oauth::same(state.as_bytes(), flow.state.as_bytes())) {
         return Err("that address is not from this sign-in (its state differs): start the sign-in again and paste the address it lands on".into());
     }
     if let (Some(iss), Some(issuer)) = (iss, issuer) {
@@ -807,7 +799,7 @@ mod tests {
     }
 
     fn query_of(url: &str) -> std::collections::BTreeMap<String, String> {
-        url.split_once('?').unwrap().1.split('&').map(|p| p.split_once('=').unwrap()).map(|(k, v)| (k.to_owned(), decode(v))).collect()
+        url.split_once('?').unwrap().1.split('&').map(|p| p.split_once('=').unwrap()).map(|(k, v)| (k.to_owned(), oauth_percent_decode(v))).collect()
     }
 
     #[test]
@@ -855,6 +847,18 @@ mod tests {
         assert!(!format!("{flow:?}").contains(&flow.state));
     }
 
+    /// A caller's own port goes where the provider takes any (Google's
+    /// Desktop clients), and nowhere the descriptor writes the address out.
+    #[test]
+    fn a_callers_own_port_is_taken_only_where_any_loopback_port_is() {
+        let (flow, url) = start_on(&descriptor(), "ag-1", 99, Some(49200)).unwrap();
+        assert_eq!(flow.redirect_uri, "http://127.0.0.1:49200/");
+        assert_eq!(query_of(&url)["redirect_uri"], flow.redirect_uri);
+        for (id, pinned) in [("codex", "http://localhost:1455/auth/callback"), ("claude", "https://console.anthropic.com/oauth/code/callback")] {
+            assert_eq!(start_on(&named(id), "one", 99, Some(49200)).unwrap().0.redirect_uri, pinned, "{id}");
+        }
+    }
+
     #[test]
     fn a_return_is_read_from_the_whole_address_or_a_bare_code_and_checked() {
         let (flow, _) = start(&descriptor(), "ag-1", 99).unwrap();
@@ -867,6 +871,10 @@ mod tests {
         // A wrong state, both a code and an error, a foreign issuer, an error, nothing.
         assert!(code_of("http://127.0.0.1:51121/?state=other&code=c", &flow).unwrap_err().contains("state"));
         assert!(code_of("http://127.0.0.1:51121/?code=c", &flow).unwrap_err().contains("state"));
+        // Named as the catchers read it: decoded, and once.
+        assert_eq!(code_of(&format!("http://x/?st%61te={state}&c%6Fde=c1"), &flow).unwrap(), "c1");
+        assert!(code_of(&format!("http://x/?state={state}&st%61te=other&code=c"), &flow).unwrap_err().contains("state"));
+        assert!(code_of(&format!("http://x/?state={state}&state={state}&code=c"), &flow).unwrap_err().contains("state"));
         assert!(code_of(&format!("http://x/?state={state}&code=c&error=access_denied"), &flow).unwrap_err().contains("both"));
         assert!(code_of(&format!("http://x/?state={state}&code=c&iss=https://evil.example"), &flow).unwrap_err().contains("Google"));
         assert!(code_of(&format!("http://x/?state={state}&error=access_denied"), &flow).unwrap_err().contains("access_denied"));

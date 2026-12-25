@@ -92,6 +92,7 @@ fn start(name: &str) -> Command {
         account: name.into(),
         shape: None,
         helper: None,
+        redirect_port: None,
     })
 }
 
@@ -492,6 +493,7 @@ fn a_sign_in_is_finished_by_a_member_or_by_the_hub_for_its_helper() {
             account: plan.into(),
             shape: Some(shape),
             helper: Some(helper.clone()),
+            redirect_port: None,
         })
     };
     assert!(matches!(

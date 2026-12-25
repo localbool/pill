@@ -113,6 +113,10 @@ pub struct WayIn {
     /// waiting for the browser's return: in memory alone, never the
     /// record's. The HTTP front stages a return here ([`crate::front`]).
     pub(crate) remote_mcp_oauth: Arc<crate::remote_mcp_oauth::RemoteMcpOauthRegistry>,
+    /// The sign-ins' returns the member's own machines listen for
+    /// ([`crate::oauth_capture`]), and an account's once caught: in memory
+    /// alone, never the record's.
+    pub(crate) oauth_capture: crate::oauth_capture::Captures,
     /// The content of pages, which the record does not keep.
     pub(crate) pages: crate::pages::Pages,
     /// Readers' texts, kept by their hash (`sha256:`) as pages are.
@@ -349,6 +353,9 @@ fn told_thread(alone: bool, detail: String, restart: bool) -> String {
 /// What the record is given in place of what was pasted for a sign-in the
 /// hub holds.
 const HANDED_IN: &str = "kept by the hub";
+/// A sign-in finished again while its provider has what was handed in, as the
+/// record says it too.
+const WITH_ITS_PROVIDER: &str = "what was handed in is already with the provider";
 /// What the hub hands in for a device-code sign-in the person approved:
 /// never a secret.
 pub(crate) const DEVICE_APPROVED: &str = "approved at the provider";
@@ -3138,6 +3145,7 @@ impl WayIn {
         // the record answers it. Its reach is read first, whatever the
         // name, so how long it takes never tells one there from one not.
         if let Command::AccountSignIn(start) = &mut envelope.command {
+            crate::oauth_capture::client_port(start.redirect_port)?;
             let name = start.account.clone();
             let asker = match &envelope.actor {
                 Actor::Thread { thread } => Some(thread.clone()),
@@ -3712,6 +3720,15 @@ impl WayIn {
             // runs itself: taken, it would wait with the hub for good.
             // Refused, and the member pastes instead.
             let caught = finish.caught.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
+            // Nothing handed in, by the member: the return one of their
+            // machines caught, where one did.
+            if caught.is_none() && matches!(envelope.actor, Actor::Member { .. }) && self.oauth_capture.came(&finish.account) {
+                let handed = built_on_heap(|| self.finish_caught(&finish.account)).await?;
+                if handed.is_some() {
+                    finish.caught = Some(HANDED_IN.to_owned());
+                }
+                return Ok(handed);
+            }
             if let Some(caught) = caught {
                 let name = finish.account.clone();
                 let account = self.record.read(move |store| store.find::<Account>(&name)).await.ok().flatten();
@@ -3722,7 +3739,7 @@ impl WayIn {
                         (Some(descriptor), Some(flow)) => {
                             self.may_sign_in_over(&account).await.map_err(Rejected::invalid)?;
                             descriptor.may_serve(&account.format, &account.address).map_err(Rejected::invalid)?;
-                            let handed = self.finish_oauth(&account, &descriptor, &flow, &caught).await.map_err(Rejected::invalid)?;
+                            let handed = self.finish_handed(&account, &descriptor, &flow, &caught).await?;
                             Ok(Some(handed))
                         }
                         _ => Err(Rejected::invalid("a sign-in the hub holds is finished with what the provider shows: paste the token or the auth file")),
@@ -3758,7 +3775,7 @@ impl WayIn {
         // The address a hub-run sign-in landed on, or its code.
         if let (Some(descriptor), Some(flow)) = (descriptor.as_ref().filter(|d| crate::oauth::runs(d)), self.flow(&account.name)) {
             if !gave_more && looks_like_return(&pasted) {
-                let handed = self.finish_oauth(&account, descriptor, &flow, &pasted).await.map_err(Rejected::invalid)?;
+                let handed = self.finish_handed(&account, descriptor, &flow, &pasted).await?;
                 return Ok(Some(handed));
             }
         }
@@ -3787,6 +3804,51 @@ impl WayIn {
             None => (held, None),
         };
         Ok(Some((account.name, held, plan)))
+    }
+
+    /// Finishes a hub-run sign-in with the return one of the member's
+    /// machines caught ([`crate::oauth_capture`]), taken once and only as its
+    /// code goes to be traded: a sign-in that waits no longer, one with its
+    /// provider already, or a hub that cannot reach the provider at all,
+    /// uses nothing up. None where none was caught for the sign-in under way.
+    async fn finish_caught(&self, account: &str) -> Result<Option<Handed>, Rejected> {
+        let Some(_trading) = self.oauth_capture.trade(account) else { return Err(Rejected::conflict(WITH_ITS_PROVIDER)) };
+        let name = account.to_owned();
+        let rows = self.record.read(move |store| Ok((store.find::<Account>(&name)?, store.find::<SignIn>(&name)?))).await;
+        let Ok((Some(account), Some(sign_in))) = rows else { return Ok(None) };
+        if account.kind != AccountKind::SignIn || account.serves.own_turns() {
+            return Ok(None);
+        }
+        // As the record would refuse it, once the code was spent.
+        match sign_in.state {
+            SignInState::Waiting if self.clock.now() < sign_in.lapses_at => {}
+            SignInState::Waiting => return Err(Rejected::conflict("the sign-in has lapsed; start it again")),
+            SignInState::Checking => return Err(Rejected::conflict(WITH_ITS_PROVIDER)),
+            SignInState::Done => return Err(Rejected::conflict("the sign-in is already done")),
+            SignInState::Failed | SignInState::Lapsed => return Err(Rejected::conflict("the sign-in has ended; start it again")),
+        }
+        let Some(descriptor) = crate::providers::registry().find(&account.provider).filter(|d| crate::oauth::runs(d)) else { return Ok(None) };
+        let Some(flow) = self.flow(&account.name) else { return Ok(None) };
+        self.may_sign_in_over(&account).await.map_err(Rejected::invalid)?;
+        descriptor.may_serve(&account.format, &account.address).map_err(Rejected::invalid)?;
+        crate::oauth::may_exchange(&descriptor).map_err(Rejected::invalid)?;
+        self.google.client().await.map_err(Rejected::invalid)?;
+        let query = match self.oauth_capture.take(&account.name, &flow.state) {
+            crate::oauth_capture::Taken::Return(query) => query,
+            crate::oauth_capture::Taken::Spent => return Err(Rejected::conflict("this sign-in's return was used already; start the sign-in again")),
+            crate::oauth_capture::Taken::None => return Ok(None),
+        };
+        self.finish_oauth(&account, &descriptor, &flow, &format!("{}?{query}", flow.redirect_uri)).await.map(Some).map_err(Rejected::invalid)
+    }
+
+    /// Finishes a hub-run sign-in with what was handed in, pasted or by a
+    /// helper: refused while it is with its provider already, and the return
+    /// a machine caught of it is then used for nothing.
+    async fn finish_handed(&self, account: &Account, descriptor: &crate::providers::Descriptor, flow: &crate::oauth::Flow, landed: &str) -> Result<Handed, Rejected> {
+        let Some(_trading) = self.oauth_capture.trade(&account.name) else { return Err(Rejected::conflict(WITH_ITS_PROVIDER)) };
+        let handed = self.finish_oauth(account, descriptor, flow, landed).await.map_err(Rejected::invalid)?;
+        self.oauth_capture.spend(&account.name, &flow.state);
+        Ok(handed)
     }
 
     /// The hub-run sign-in under way for an account, if one is and has not
@@ -3931,7 +3993,7 @@ impl WayIn {
 
     /// A hub-run sign-in started: its flow is made and kept, the member's
     /// devices are sent the address to open, and the answer carries it.
-    async fn start_oauth(&self, actor: &Actor, account: &str, mut applied: Applied) -> Applied {
+    async fn start_oauth(&self, actor: &Actor, account: &str, port: Option<u16>, mut applied: Applied) -> Applied {
         let name = account.to_owned();
         let Ok((Some(row), Some(sign_in), members)) = self
             .record
@@ -3977,7 +4039,7 @@ impl WayIn {
             let link = started.verification_uri_complete.clone().unwrap_or_else(|| started.verification_uri.clone());
             (flow, link, Some(started.user_code.clone()))
         } else {
-            match crate::oauth::start(&descriptor, &row.name, sign_in.lapses_at) {
+            match crate::oauth::start_on(&descriptor, &row.name, sign_in.lapses_at, port) {
                 Ok((flow, link)) => (flow, link, None),
                 Err(why) => {
                     eprintln!("pill-hub: the sign-in of `{}` could not be started: {why}", row.name);
@@ -3996,16 +4058,22 @@ impl WayIn {
             }
         }
         let frame = pill_proto::client::FeedFrame::SignInLink(pill_proto::client::SignInLink { account: row.name.clone(), link: link.clone(), code: code.clone() });
-        match actor {
-            Actor::Member { member } => {
-                self.lines.to_member(member, &frame);
-            }
+        let told: Vec<pill_proto::MemberId> = match actor {
+            Actor::Member { member } => vec![member.clone()],
             // A thread started it: every member's devices are sent it.
-            _ => {
-                for member in members.iter().filter(|m| !m.revoked) {
-                    self.lines.to_member(&member.id, &frame);
-                }
-            }
+            _ => members.iter().filter(|m| !m.revoked).map(|m| m.id.clone()).collect(),
+        };
+        for member in &told {
+            self.lines.to_member(member, &frame);
+        }
+        // Its return is caught on their machines, unless it is the caller
+        // that listens, or no browser comes back at all (a code to enter).
+        let target = crate::oauth_capture::Target::Account(row.name.clone());
+        if flow.device_code.is_some() || crate::oauth_capture::caller_listens(&flow.redirect_uri, port) {
+            crate::oauth_capture::end(self, &target);
+        } else {
+            let left = Duration::from_millis(u64::try_from(flow.lapses_at - self.clock.now()).unwrap_or(0));
+            crate::oauth_capture::begin(self, target, told, &flow.redirect_uri, &flow.state, left).await;
         }
         applied.output = pill_proto::Output::SignInLink { account: row.name.clone(), link, lapses_at: flow.lapses_at, code };
         applied
@@ -4365,8 +4433,9 @@ impl WayIn {
             (None, None, Err(why)) => (Self::held_under(&row), Some(why)),
         };
         drop(holding);
-        // A hub-run sign-in is over: its flow goes.
+        // A hub-run sign-in is over: its flow goes, and so do its catchers.
         let _ = self.keys.drop_secret(&crate::oauth::kept_under(account));
+        crate::oauth_capture::end(self, &crate::oauth_capture::Target::Account(account.to_owned()));
         let result = pill_proto::command::SignInResult {
             account: account.to_owned(),
             credential: failed.is_none().then(|| credential.clone()),
@@ -5393,12 +5462,13 @@ impl WayIn {
                 return self.locate_beside(id, actor, applied).await;
             }
             Command::AccountSignIn(start) => {
-                return Ok(built_on_heap(|| self.start_oauth(actor, &start.account, applied)).await);
+                return Ok(built_on_heap(|| self.start_oauth(actor, &start.account, start.redirect_port, applied)).await);
             }
             // A sign-in called off: what the hub kept for it goes, and its
             // device code is polled no more.
             Command::AccountCancelSignIn(on) => {
                 let _ = self.keys.drop_secret(&crate::oauth::kept_under(&on.account));
+                crate::oauth_capture::end(self, &crate::oauth_capture::Target::Account(on.account.clone()));
             }
             // The rarer ones below on the heap too (`future_sizes`).
             Command::ApiProviderTest(on) => {
@@ -5707,6 +5777,7 @@ impl WayIn {
                 let row = self.record.read(move |store| store.find::<SignIn>(&name)).await.map_err(failed)?;
                 if row.is_none_or(|row| row.state != SignInState::Waiting) {
                     let _ = self.keys.drop_secret(&crate::oauth::kept_under(&on.account));
+                    crate::oauth_capture::end(self, &crate::oauth_capture::Target::Account(on.account.clone()));
                 }
             }
             Command::HarnessAdd(_) | Command::HarnessSetVersion(_) => {
