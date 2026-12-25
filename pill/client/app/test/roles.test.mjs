@@ -11,6 +11,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { addChain } from "./failover-world.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
+import { rolesPage } from "./layout-lint.mjs";
 import { load } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -1247,7 +1249,7 @@ const stackedEdges = (finger) => `(() => {
 })()`;
 
 /** In the page, a row's craft at any shape, either way it reads: the pal's capsule (what it shows until it is drawn, or
- *  with no WebGL) on the name's line, not low in its box; the figures and the strip's counts in their own order right to
+ *  with no WebGL) on the name's line, not low in its box (with capsules on, `html[data-capsule]`, no pal drawn); the figures and the strip's counts in their own order right to
  *  left (`0 / 4`, `2 active`, `7 roles`, never flipped); a model known by its id whole; every line of when to use it on its start edge; the stepper
  *  inside its column. Stacked, a row with no words on when to use it leaves no empty row over its controls. From 601 up
  *  the Runs on column holds `Workspace default` whole. In two bands (601 to 979) every row shares one set of edges: the
@@ -1614,6 +1616,127 @@ test("where a role runs at its longest: an auto chain and a 60-character machine
     }
   } finally {
     chain?.done();
+    await app.close();
+  }
+});
+
+/** In the page: how far each part of every role's row stands from the row's own start edge (its right edge right to
+ *  left), by part, each a list of the distances found; `why`, a refused removal's line, put in the row to be read. */
+const fromRowStart = `(() => {
+  const out = {};
+  for (const c of document.querySelectorAll('.rlp .rlg>.rlc')) {
+    const rtl = getComputedStyle(c).direction === 'rtl', cr = c.getBoundingClientRect();
+    const why = document.createElement('span');
+    why.className = 'q rl-why';
+    why.textContent = 'Refused';
+    c.append(why);
+    const parts = { pal: c.querySelector(':scope>.rls'), name: c.querySelector('.rlh>b'), when: c.querySelector('.rl-when'), model: c.querySelector('.rlm .u-mp-chip'), figures: c.querySelector('.rl-ld'), why };
+    for (const [k, e] of Object.entries(parts)) {
+      if (!e?.getClientRects().length) continue;
+      const r = e.getBoundingClientRect(), off = Math.round((rtl ? cr.right - r.right : r.left - cr.left) * 10) / 10;
+      (out[k] ??= []).includes(off) || out[k].push(off);
+    }
+    why.remove();
+  }
+  return out;
+})()`;
+
+/** The app on a hub that offers capsules (`feat:capsules`) or does not, at the desktop's frame, its first project's Roles
+ *  open. Each a hub of its own: with capsules on the page makes no pal at all, so taking the attribute off is not "off". */
+async function rolesOn(t, capsules) {
+  const app = await withHubEnv({ PILL_HUB_FEATURES: capsules ? "none,capsules" : "none" }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
+  try {
+    if (capsules) await app.until(`document.documentElement.hasAttribute('data-capsule')`, 30_000);
+    await app.run(`location.hash = ${J(`#/p/${encodeURIComponent(app.world.projects[0])}/roles`)}`);
+    await app.until(`document.querySelectorAll('.rlp .rlc .rl-at select').length >= 3 && document.querySelectorAll('.rlp .rlc .rl-desc').length > 0`, 30_000);
+    assert.equal(await app.run(`document.documentElement.hasAttribute('data-capsule')`), capsules, "what the hub says of capsules");
+    return app;
+  } catch (e) {
+    await app.close();
+    throw e;
+  }
+}
+/** The list held to a width, whatever the window (a page opened again keeps it), with more rules put on it or not. */
+const listAt = async (app, w, more = "") => {
+  await app.run(`(() => { const s = document.getElementById('rl-list') ?? document.head.appendChild(Object.assign(document.createElement('style'), { id: 'rl-list' })); s.textContent = ${J(`.rlp>.rlp-sec{width:${w}px!important;flex:none!important;justify-self:start!important}${more}`)}; return true; })()`);
+  await app.until(`Math.round(document.querySelector('.rlp>.rlp-sec').getBoundingClientRect().width) === ${w}`, 5_000);
+  await new Promise((r) => setTimeout(r, 200));
+};
+
+for (const on of [true, false]) test(`Roles with capsules ${on ? "on: no pal and no gutter where it stood" : "off: the pal keeps its track"}, at every width, either way it reads`, async (t) => {
+  const app = await rolesOn(t, on);
+  try {
+    for (const finger of [false, true]) {
+      await app.send("Emulation.setTouchEmulationEnabled", finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+      await app.send("Emulation.setEmulatedMedia", { features: finger ? [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] : [] });
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1032, deviceScaleFactor: 0, mobile: false });
+      await app.until(`matchMedia('(pointer: coarse)').matches === ${finger}`, 5_000);
+      for (const w of [600, 601, 667, 828, 829, 900, 979, 980]) {
+        await listAt(app, w);
+        // The page draws the pal anew for the list's width (Roles.tsx's PAL, PAL_NARROW), a moment after the row takes its shape.
+        if (!on) await app.until(`[...document.querySelectorAll('.rlp .rlc>.rls>:is(.pps,.ab-av)')].every((e) => Math.round(e.getBoundingClientRect().height) === ${w > 600 ? 54 : 44})`, 10_000);
+        for (const rtl of [false, true]) {
+          await app.run(RTL.attr[rtl ? 0 : 1]);
+          await new Promise((r) => setTimeout(r, 150));
+          const at = `${finger ? "a finger" : "a mouse"}, a list of ${w}${rtl ? ", right to left" : ""}`;
+          const off = await app.run(fromRowStart);
+          const medium = w >= 601 && w < 980;
+          // The pal's track and the gap after it: 36 and 12 in two bands, 36 and 20 wide; stacked, 30 and 12, for the
+          // name alone.
+          const name = on ? 0 : medium ? 48 : w >= 980 ? 56 : 42;
+          assert.deepEqual(off.name, [name], `${at}: the name ${J(off)}`);
+          assert.deepEqual(off.when, [w <= 600 ? 0 : name], `${at}: when to use it ${J(off)}`);
+          assert.equal(!!off.pal, !on, `${at}: the pal ${J(off)}`);
+          // Under who it is, but where wide gives it a column of its own; the figures too, till they stand beside it.
+          if (w < 980) assert.deepEqual(off.model, [medium ? name : 0], `${at}: the model ${J(off)}`);
+          if (w < 829) assert.deepEqual(off.figures, [medium ? name : 0], `${at}: the figures ${J(off)}`);
+          if (on) assert.deepEqual(off.why, [0], `${at}: why a removal was refused ${J(off)}`);
+          // And the rest of the row holds: one set of edges, who it is up to its actions, nothing cut or sideways.
+          assert.deepEqual(await app.run(rowCraft), [], `${at}: its craft`);
+        }
+      }
+      await app.run(RTL.attr[1]);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+/** What layout-lint's own walk of the page (rolesPage) says of its rows' edges, or that it could not read them. */
+const rolesSaid = async (app) => {
+  const findings = [];
+  await rolesPage(app, app.world.projects[0], "1440x900", findings, null);
+  return findings.filter((f) => f.rule === "start-edge" || f.rule === "missing-view");
+};
+// The two bands as roles.css lays them for a pal, laid so with none drawn: 36 and 12 left empty.
+const gutter = (columns, areas) => `html[data-capsule] .rlp.rlp .rlg.rlg{grid-template-columns:${columns}!important}html[data-capsule] .rlp.rlp .rlg>.rlc{grid-template-areas:${areas}!important}`;
+const TWO_BANDS = [
+  [667, gutter("36px fit-content(260px) minmax(0,1fr) var(--rl-act)", '"pal body body act" "pal model where where" "pal cap cap cap"')],
+  [900, gutter("36px fit-content(260px) minmax(0,1fr) minmax(240px,1fr) var(--rl-act)", '"pal body body body act" "pal model where cap cap"')],
+];
+test("layout-lint's Roles walk, capsules on: a two-band row that keeps the pal's gutter is said, one that does not is not", async (t) => {
+  const app = await rolesOn(t, true);
+  try {
+    for (const [w, bad] of TWO_BANDS) {
+      await listAt(app, w);
+      const names = await app.run(`[...document.querySelectorAll('.rlp .rlg>.rlc .rlh>b')].map((b) => b.textContent.trim())`);
+      assert.deepEqual(await rolesSaid(app), [], `a list of ${w}, as it is`);
+      await listAt(app, w, bad);
+      assert.deepEqual(await rolesSaid(app), names.map((n) => ({ view: "Roles [1440x900 ink]", rule: "start-edge", detail: `${n}: the Role box is 48px from the row's start` })), `a list of ${w}, the gutter back`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("layout-lint's Roles walk, capsules off: a name beside its pal is no fault", async (t) => {
+  const app = await rolesOn(t, false);
+  try {
+    for (const [w] of TWO_BANDS) {
+      await listAt(app, w);
+      assert.deepEqual(await rolesSaid(app), [], `a list of ${w}`);
+    }
+  } finally {
     await app.close();
   }
 });

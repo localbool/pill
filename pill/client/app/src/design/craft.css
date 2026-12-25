@@ -95,6 +95,16 @@ html[data-capsule]{
 html[data-capsule] .rlp .rlc>.rls{display:none}
 html[data-capsule] .rlp .rlg>.rlc{--rl-pal:0px}
 @container rlpl (width < 601px){html[data-capsule] .rlp .rlc>.rlb :is(.rlh){margin-inline-start:-12px}}
+/* Medium (roles.css's two bands): the pal's track goes too, and the gap after it, so both bands start on the row's edge.
+   The other tracks and areas are roles.css's own: change one there, change it here. */
+@container rlpl (601px <= width < 980px){
+  html[data-capsule] .rlp .rlg{grid-template-columns:fit-content(260px) minmax(0,1fr) var(--rl-act)}
+  html[data-capsule] .rlp .rlg>.rlc{grid-template-areas:"body body act" "model where where" "cap cap cap"}
+}
+@container rlpl (829px <= width < 980px){
+  html[data-capsule] .rlp .rlg{grid-template-columns:fit-content(260px) minmax(0,1fr) minmax(calc(var(--rl-step) + 138px - var(--rl-act) - var(--rl-gap)),1fr) var(--rl-act)}
+  html[data-capsule] .rlp .rlg>.rlc{grid-template-areas:"body body body act" "model where cap cap"}
+}
 @container rlpl (width >= 980px){
   html[data-capsule] .rlp .rl-led{--rl-cols:0px minmax(200px,1.4fr) minmax(244px,1.2fr) minmax(168px,1fr) minmax(160px,.9fr) var(--rl-act)}
   html[data-capsule] .rlp .rlc>.rlb{margin-inline-start:calc(-1 * var(--rl-gap))}

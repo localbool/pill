@@ -1488,8 +1488,15 @@ async function acrossScroll(app, finger, initialUnsettled = false) {
 const UUX_COVER = { "settled-gap": 0, "pin-rule": 0, "open-fold": 0 };
 
 let MODE = "ink";
-// Where the walk is, for a run that fails part way (main's catch): the viewport set last and the view audited last.
-const WHERE = { viewport: null, view: null, since: 0 };
+// Where the walk is, for a run that fails part way (main's catch): the viewport set last, the view audited last, and
+// whether that view's first settle gave up at its 3s bound (`unsettled`): auditView says so only once a view is read, and
+// a page that stalls may fail before that.
+const WHERE = { viewport: null, view: null, since: 0, unsettled: false };
+/** Where the walk was when it failed, in a line. */
+export function failedAt() {
+  const ago = WHERE.since ? ` (${Math.round((Date.now() - WHERE.since) / 1000)}s before it failed)` : "";
+  return `layout-lint: failed in mode ${MODE} at viewport ${WHERE.viewport ?? "(none set)"}; the view audited last: ${WHERE.view ?? "(none yet)"}${ago}${WHERE.unsettled ? ", not at rest after 3s before its first read" : ""}`;
+}
 
 // ------------------------------------------------------------------ where a step landed
 // A step that clicks a row or goes to an address can land somewhere else (a retired button that no longer exists, a
@@ -1579,6 +1586,7 @@ export async function auditView(app, name, vpLabel, findings, shotName, want, { 
   if (!want) throw new Error(`layout-lint: auditView("${name}") names no landing (want: its address and a landmark), so a wrong screen could be measured as it`);
   WHERE.view = `${name} [${vpLabel} ${MODE}]`;
   WHERE.since = Date.now();
+  WHERE.unsettled = false;
   if (!(await landed(app, want, `${name} [${vpLabel} ${MODE}]`, findings))) {
     dropShots(shotName);
     return 0;
@@ -1590,6 +1598,7 @@ export async function auditView(app, name, vpLabel, findings, shotName, want, { 
   // on, never this first settle alone (acrossScroll), and `after`'s findings where the view the walk left was still
   // moving. The copy and glossary floors read words alone, the same mid-animation, so theirs never carry it.
   const initialUnsettled = (await settleAnimations(app)) === false;
+  WHERE.unsettled = initialUnsettled;
   const issues = await acrossScroll(app, POINTER === "finger", initialUnsettled);
   if (issues.readUnsettled || issues.afterUnsettled) console.log(`layout-lint: ${WHERE.view} was not at rest after 3s: read as it was`);
   for (const k of issues.cover ?? []) UUX_COVER[k] = (UUX_COVER[k] ?? 0) + 1;
@@ -1609,7 +1618,7 @@ export async function auditView(app, name, vpLabel, findings, shotName, want, { 
   // The locked glossary (UUX, held against UUX_DEBT): no retired name drawn anywhere on the view.
   for (const g of await app.run(GLOSSARY_FLOOR)) findings.push({ view: `${name} [${vpLabel}]`, ...g, uux });
   if (after) {
-    for (const f of await after(`${name} [${vpLabel}]`)) findings.push(issues.afterUnsettled && f.detail && !f.detail.endsWith(UNSETTLED) ? { ...f, detail: f.detail + UNSETTLED } : f);
+    for (const f of await after(`${name} [${vpLabel}]`)) findings.push(issues.afterUnsettled && f.detail && typeof f.detail === "string" && !f.detail.endsWith(UNSETTLED) ? { ...f, detail: f.detail + UNSETTLED } : f);
   }
   return issues.length;
 }
@@ -3586,8 +3595,8 @@ async function agentDiscussionsPage(app, project, vp, findings, shot) {
  * bands, no heads), the model's on the role's name's start edge, the place's and the count's each on one edge down the
  * page, the stepper's end on the row's end, who it is right up to its actions, and capacity on one line; stacked (a list of 600 or under), the pal's, when to
  * use it, the model's, the count's, and the place's once it wraps under the model, all on the row's own start edge
- * (no gutter left empty under the pal; with capsules on no pal is drawn, and stacked or wide the role's name takes its
- * place on that edge or its head's); the pal's capsule on the name's line, and wide, an inheriting place's words
+ * (no gutter left empty under the pal; with capsules on no pal is drawn, and at every width the role's name takes its
+ * place: on the row's start edge, or wide, its head's); the pal's capsule on the name's line, and wide, an inheriting place's words
  * never cut; the stepper on the figures' edge (but for medium's one line), and a place's why on its picker's, everywhere. A row is never stretched past what it holds, nothing scrolls sideways, no mid-dot is drawn, and under a finger the model
  * picker, the place picker, the at-once steps, Edit and More are a finger's targets. Then the Add manually sheet.
  */
@@ -3646,8 +3655,9 @@ async function rolesPage(app, project, vp, findings, shot) {
         const desc = c.querySelector('.rl-desc');
         if (desc) edges['When to use it'] = round(desc.getBoundingClientRect().left - r.left);
       }
-      // With no pal, the name itself stands on the start edge: the row's own, or wide, its head's.
-      if (capsuled && !medium) edges.Role = round(b.getBoundingClientRect().left - anchor('Role'));
+      // With no pal, the name itself stands on the start edge: the row's own, or wide, its head's. Never anchor()'s,
+      // which at medium is the name's own edge: 0 wherever it stood.
+      if (capsuled) edges.Role = round(b.getBoundingClientRect().left - (wide ? heads.Role : r.left));
       // A pal not drawn has no box to measure ({0,0,0,0}): that it is (or is not) drawn is held on its own (pal, below).
       const mid = (e) => (e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 2, art = palShown ? pal.querySelector('svg') : null;
       const low = art ? round(mid(art) - mid(b)) : 0;
@@ -3681,7 +3691,7 @@ async function rolesPage(app, project, vp, findings, shot) {
         findings.push({ view, rule: "missing-view", detail: `${r.name}: no ${r.missing.join(", ")}` });
         continue;
       }
-      for (const [col, d] of Object.entries(r.edges)) if (Math.abs(d) > 0.5) findings.push({ view, rule: "start-edge", detail: `${r.name}: the ${col} box is ${d}px from ${col === "Stepper" ? "the figures" : col === "Runs on (why)" ? "its picker" : page.medium && col !== "Model" ? "where a two-band row keeps it" : page.wide ? `the ${col} head` : page.stacked ? "the row's start" : "the name"}` });
+      for (const [col, d] of Object.entries(r.edges)) if (Math.abs(d) > 0.5) findings.push({ view, rule: "start-edge", detail: `${r.name}: the ${col} box is ${d}px from ${col === "Stepper" ? "the figures" : col === "Runs on (why)" ? "its picker" : page.medium && col === "Role" ? "the row's start" : page.medium && col !== "Model" ? "where a two-band row keeps it" : page.wide ? `the ${col} head` : page.stacked ? "the row's start" : "the name"}` });
       if (r.pal) findings.push({ view, rule: "layout", detail: `${r.name}: its pal is ${r.pal}` });
       if (Math.abs(r.low) > 1) findings.push({ view, rule: "layout", detail: `${r.name}: its pal is ${r.low}px off its name's line` });
       if (r.cut) findings.push({ view, rule: "clipped-label", detail: `${r.name}: Runs on cuts ${JSON.stringify(r.cut)} short` });
@@ -5377,14 +5387,14 @@ function tabletDebt(findings) {
 
 // The expressions the scraping suites read out of this file by their text, for layout-lint-uux.test.mjs to hold to it.
 export { AUDIT_EXPR, COPY_FLOOR, FLOORS_EXPR };
-// The walk of New project's sheet, for layout-lint-uux.test.mjs to run on a sheet whose ring is gone or flat.
-export { newProjectViews };
+// The walk of New project's sheet, for layout-lint-uux.test.mjs to run on a sheet whose ring is gone or flat; and the
+// Roles page's, for roles.test.mjs to run on a list whose rows keep an empty pal's gutter.
+export { newProjectViews, rolesPage };
 
 if (isMain)
   main().catch((err) => {
     console.error(err);
     // Said after the error, so the line under it is where the walk was, not only the last view that logged.
-    const ago = WHERE.since ? ` (${Math.round((Date.now() - WHERE.since) / 1000)}s before it failed)` : "";
-    console.error(`layout-lint: failed in mode ${MODE} at viewport ${WHERE.viewport ?? "(none set)"}; the view audited last: ${WHERE.view ?? "(none yet)"}${ago}`);
+    console.error(failedAt());
     process.exit(2);
   });

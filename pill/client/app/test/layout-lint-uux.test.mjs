@@ -31,6 +31,7 @@ import {
   auditView,
   clearModeShots,
   dropShots,
+  failedAt,
   landed,
   landingExpr,
   lintShotsTo,
@@ -1550,6 +1551,32 @@ test("after's findings say it where the view the walk left was not at rest; the 
   assert.deepEqual(await audited(t, { ...scrolled, settle: inTurn(false, false, true) }, { after }), { findings: [atMoving(A), ...floors, ...clean], lines: NOT_AT_REST, seen });
   // With no hook the text floors and the shot still read the view as the walk left it: said.
   assert.deepEqual((await audited(t, { ...scrolled, settle: inTurn(true, true, false) })).lines, NOT_AT_REST);
+});
+
+// Review 1 on #64594 (Minors 1-2).
+test("after's finding whose detail is no string is left as it is, never thrown on, where the view was not at rest", async (t) => {
+  const odd = [{ px: 3 }, 7, ["a"], true].map((detail) => ({ view: INBOX, rule: "update-covers-header", detail }));
+  const said = { view: INBOX, rule: "update-covers-header", detail: "Search is under the banner" };
+  const { findings } = await audited(t, { settle: false }, { after: async () => [...odd, said] });
+  assert.deepEqual(findings, [...odd, { ...said, detail: said.detail + UNSETTLED }]);
+});
+
+test("a walk that fails while a view is read says that view was not at rest, and never of the next one", async (t) => {
+  const gone = () => {
+    throw new Error("the page stopped answering");
+  };
+  const NOTE = /the view audited last: Inbox \[834x1112 ink\] \(\d+s before it failed\), not at rest after 3s before its first read$/;
+  const CLEAN = /the view audited last: \S+ \[834x1112 ink\] \(\d+s before it failed\)$/;
+  await assert.rejects(audited(t, { settle: false, audit: gone }), /the page stopped answering/);
+  assert.match(failedAt(), NOTE);
+  // At rest, then failing at the same read: nothing said of it.
+  await assert.rejects(audited(t, { settle: true, audit: gone }), /the page stopped answering/);
+  assert.match(failedAt(), CLEAN);
+  // Set again, then a view that never lands, so never settles: the one before's is not carried over.
+  await assert.rejects(audited(t, { settle: false, audit: gone }), /the page stopped answering/);
+  assert.match(failedAt(), NOTE);
+  await auditView(fakeApp({ hash: "#/inbox", route: false, landmark: false, drawn: 0 }), "Queue", "834x1112", [], null, { ...QUEUE, ms: 0 });
+  assert.match(failedAt(), CLEAN);
 });
 
 test("M3: the update over offline is placed only past SyncChromeHost's 800ms measure, and read where it stays", async () => {

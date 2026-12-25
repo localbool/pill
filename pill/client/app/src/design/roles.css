@@ -99,7 +99,8 @@
 /* Medium: two bands. The list holds the columns and every row takes them (`subgrid`), so the edges line up down the page
    whatever a row holds: the model's as wide as the widest pill (one past 260 ends in an ellipsis), the place right beside
    it, never a column's void away. Who it is runs right up to the actions, whose track is their own. Capacity is one line
-   (at this file's foot), under the controls, its meter taking the room. */
+   (at this file's foot), under the controls, its meter taking the room. With capsules on no pal is drawn: craft.css says
+   these columns and areas, here and from 829, without its track. */
 @container rlpl (601px <= width < 980px){
   .rlp .rl-led{--rl-gap:12px}
   .rlp .rlg{grid-template-columns:36px fit-content(260px) minmax(0,1fr) var(--rl-act);column-gap:var(--rl-gap)}
