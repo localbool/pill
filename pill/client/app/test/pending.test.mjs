@@ -886,7 +886,7 @@ test("a steer kept through a reload stays drawn when the hub answers, with nothi
     };
     const windows = [];
     const post = (m) => m.op === "values" && windows.push(...m.values.filter((v) => v.sub === 7).map((v) => v.value));
-    engine = new Engine({ url: "wss://hub.example.com/", token: "t", disk, post, socket: Hub, locks: null, waitFirst: 10_000, saveEvery: 600_000, checkpointAfter: 600_000 });
+    engine = new Engine({ url: "wss://hub.example.com/", token: "t", disk, post, socket: Hub, locks: null, waitFirst: 10_000, saveEvery: 600_000, checkpointAfter: 600_000, slowRead: 100 });
     await engine.start();
     await until(() => line?.sent > 0, "the hello");
     line.hub({ t: "welcome", member: "mem_1", rev: 5, version: 1, features: ["catch_up_parts"], hub_key: "hpk_0123456789abcdef0123", device: "dev_1" });
@@ -905,6 +905,10 @@ test("a steer kept through a reload stays drawn when the hub answers, with nothi
     line.hub({ t: "pieces", thread: t, after: 40, pieces: [], live: true });
     await until(() => engine.threads.run(t), "the hub's answer taken");
     await new Promise((r) => setTimeout(r, 20));
+    look();
+    // The device is slow to answer: the window says that it loads.
+    await until(() => windows.length > 0, "said to load");
+    assert.deepEqual([windows.at(-1).loading, windows.at(-1).pieces.length], [true, 0]);
     look();
     release();
     await until(() => windows.at(-1)?.pieces.length === 40, "drawn from the device");

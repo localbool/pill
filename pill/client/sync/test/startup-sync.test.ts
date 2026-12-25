@@ -373,7 +373,7 @@ test("bytes after a message's final DEFLATE block are not read: the frame is the
 });
 
 /** An engine over a device that holds `tails` and reads runs as `loadRuns` says, welcomed by the hub. */
-async function overRuns(tails: Record<string, number>, loadRuns: (threads: string[]) => Promise<Run[]>) {
+async function overRuns(tails: Record<string, number>, loadRuns: (threads: string[]) => Promise<Run[]>, extra: Record<string, unknown> = {}) {
   HubSocket.made = [];
   const first: First = { member: "mem_1", have: { core: 5, open: 5, threads: 5 }, tails, rows: [], outbox: [], deltas: new Map(), slim: [] };
   const disk: Disk = Object.assign(new NoDisk(), {
@@ -381,7 +381,8 @@ async function overRuns(tails: Record<string, number>, loadRuns: (threads: strin
     loadRest: async () => ({ rows: [], deltas: new Map() }) satisfies Rest,
     loadRuns,
   });
-  const { engine, values } = engineOver(disk);
+  // No read is slow here unless the test says so: a busy machine would make one so.
+  const { engine, values } = engineOver(disk, { slowRead: 600_000, ...extra });
   const started = engine.start();
   await started;
   await until(() => HubSocket.made.length === 1 && sock().sent.length > 0, 2_000, "the hello");
@@ -393,7 +394,7 @@ async function overRuns(tails: Record<string, number>, loadRuns: (threads: strin
     s,
     held,
     pages: () => s.sent.filter((f) => f.t === "page"),
-    windows: (sub: number) => values().flatMap((m) => m.values.filter((v) => v.sub === sub).map((v) => v.value as { pieces: unknown[]; loading: boolean; live: boolean })),
+    windows: (sub: number) => values().flatMap((m) => m.values.filter((v) => v.sub === sub).map((v) => v.value as { pieces: unknown[]; loading: boolean; live: boolean; more: boolean })),
   };
 }
 
@@ -475,5 +476,122 @@ test("once a read of the device's runs failed, the next threads are drawn from t
     assert.equal(it.windows(4).length, 1);
   } finally {
     it.engine.stop();
+  }
+});
+
+test("a thread on screen goes on being drawn while a save reads its run from the device again", async () => {
+  const [a, b] = ["thr_03100000000000000000000000", "thr_03200000000000000000000000"] as const;
+  const reads: Array<{ thread: string; ok: (runs: Run[]) => void; no: (e: Error) => void }> = [];
+  const it = await overRuns({ [a]: 1, [b]: 1 }, ([t]) => new Promise((ok, no) => reads.push({ thread: t!, ok, no })));
+  try {
+    it.engine.handle({ op: "sub", sub: 1, what: { thread: a } });
+    it.s.hub({ t: "pieces", thread: a, after: 1, pieces: [threadPiece(2)], live: true });
+    await until(() => it.held.threads.run(a) !== undefined, 2_000, "the hub's answer taken");
+    reads[0]!.no(new Error("did not answer"));
+    await until(() => it.windows(1).at(-1)?.live === true, 2_000, "drawn once its read failed");
+    // Another thread's read tells that the device answers again.
+    it.engine.handle({ op: "sub", sub: 2, what: { thread: b } });
+    reads[1]!.ok([]);
+    await until(() => !it.held.runReads.size, 2_000, "the other read");
+    // The save reads the first one's run before it writes over it.
+    const saved = it.engine.saveNow();
+    await until(() => reads.length === 3, 2_000, "read again by the save");
+    assert.equal(reads[2]!.thread, a);
+    it.s.hub({ t: "piece", thread: a, p: threadPiece(3) });
+    await until(() => it.windows(1).at(-1)?.pieces.length === 2, 2_000, "what comes live is drawn while that read is out");
+    // A second view of it, opened meanwhile, is drawn as the first is.
+    it.engine.handle({ op: "sub", sub: 3, what: { thread: a } });
+    assert.equal(it.windows(3).at(-1)?.pieces.length, 2);
+    reads[2]!.ok([{ thread: a, after: 0, last: 1, pieces: [threadPiece(1)], bytes: 60, live: false, touched: 1 }]);
+    await saved;
+    await until(() => it.windows(1).at(-1)?.pieces.length === 3, 2_000, "joined to what the device held");
+  } finally {
+    it.engine.stop();
+  }
+});
+
+test("offline, a thread whose run is still being read is not drawn empty after another's read failed, and is drawn from the hub once the line is up", async () => {
+  const [a, b, c, d] = ["thr_03100000000000000000000000", "thr_03200000000000000000000000", "thr_03300000000000000000000000", "thr_03400000000000000000000000"] as const;
+  const reads = new Map<string, { ok: (runs: Run[]) => void; no: (e: Error) => void }>();
+  const it = await overRuns({ [a]: 1, [b]: 1, [c]: 1, [d]: 1 }, ([t]) => new Promise((ok, no) => reads.set(t!, { ok, no })), { waitFirst: 600_000 });
+  const run = (thread: string): Run => ({ thread, after: 0, last: 1, pieces: [threadPiece(1)], bytes: 60, live: false, touched: 1 });
+  try {
+    it.s.close(1006, "gone");
+    await until(() => !it.engine.line.open, 2_000, "the line is down");
+    it.engine.handle({ op: "sub", sub: 1, what: { thread: a } });
+    // Opened before the first one's read failed, and after it.
+    it.engine.handle({ op: "sub", sub: 2, what: { thread: b } });
+    reads.get(a)!.no(new Error("did not answer"));
+    await until(() => it.windows(1).length > 0, 2_000, "the first is drawn once its own read failed");
+    it.engine.handle({ op: "sub", sub: 3, what: { thread: c } });
+    it.engine.handle({ op: "sub", sub: 4, what: { thread: d } });
+    await settle();
+    assert.deepEqual([it.windows(2), it.windows(3), it.windows(4)], [[], [], []], "nothing to draw yet, and not said to be empty");
+    reads.get(b)!.ok([run(b)]);
+    await until(() => it.windows(2).at(-1)?.pieces.length === 1, 2_000, "drawn with what the device held");
+    assert.equal(it.windows(2).length, 1);
+    // The device fails again, then the line comes back: the rest wait for no read of their own.
+    reads.get(c)!.no(new Error("did not answer"));
+    await until(() => it.windows(3).length > 0, 2_000, "drawn once its own read failed");
+    assert.equal(it.windows(4).length, 0, "its own read is still out");
+    it.engine.line.nudge();
+    await until(() => HubSocket.made.length === 2 && sock().sent.length > 0, 2_000, "the hello again");
+    sock().hub(welcome(5));
+    sock().hub({ t: "pieces", thread: d, after: 1, pieces: [threadPiece(2)], live: true });
+    await until(() => it.windows(4).at(-1)?.live === true, 2_000, "drawn from the hub while its read is out");
+    assert.ok(it.windows(4).every((w) => w.pieces.length > 0 || w.loading), `never empty as if read: ${JSON.stringify(it.windows(4))}`);
+  } finally {
+    it.engine.stop();
+  }
+});
+
+test("a window drawn from the hub alone does not turn empty when the line drops while its run is still being read", async () => {
+  const [a, b] = ["thr_03100000000000000000000000", "thr_03200000000000000000000000"] as const;
+  const reads = new Map<string, { ok: (runs: Run[]) => void; no: (e: Error) => void }>();
+  const it = await overRuns({ [a]: 1, [b]: 1 }, ([t]) => new Promise((ok, no) => reads.set(t!, { ok, no })), { waitFirst: 600_000 });
+  try {
+    it.engine.handle({ op: "sub", sub: 1, what: { thread: a } });
+    reads.get(a)!.no(new Error("did not answer"));
+    await until(() => it.windows(1).length > 0, 2_000, "drawn once its read failed");
+    it.engine.handle({ op: "sub", sub: 2, what: { thread: b } });
+    await until(() => it.windows(2).at(-1)?.loading === true, 2_000, "the next waits for the hub");
+    const before = it.windows(2).length;
+    it.s.close(1006, "gone");
+    await until(() => it.windows(2).length > before, 2_000, "drawn again as the line dropped");
+    assert.equal(it.windows(2).at(-1)!.loading, true, "still being read");
+    reads.get(b)!.ok([{ thread: b, after: 0, last: 1, pieces: [threadPiece(1)], bytes: 60, live: false, touched: 1 }]);
+    await until(() => it.windows(2).at(-1)?.pieces.length === 1, 2_000, "drawn with what the device held");
+    assert.equal(it.windows(2).at(-1)!.loading, false);
+  } finally {
+    it.engine.stop();
+  }
+});
+
+test("a thread whose run is slow to come from the device says that it loads, whatever the hub sent, and asks for nothing until it is in", async () => {
+  const thread = "thr_03100000000000000000000000";
+  for (const since of [[threadPiece(6)], []]) {
+    const at = `${since.length} new from the hub`;
+    let release!: (runs: Run[]) => void;
+    const it = await overRuns({ [thread]: 5 }, () => new Promise((r) => (release = r)), { slowRead: 50 });
+    try {
+      it.engine.handle({ op: "sub", sub: 1, what: { thread } });
+      it.s.hub({ t: "pieces", thread, after: 5, pieces: since, live: true });
+      await until(() => it.windows(1).length > 0, 2_000, `${at}: said to load`);
+      // A second view, opened once the read is slow, says so at once.
+      it.engine.handle({ op: "sub", sub: 2, what: { thread } });
+      assert.equal(it.windows(2).length, 1, at);
+      for (const w of [...it.windows(1), ...it.windows(2)]) {
+        assert.deepEqual([w.loading, w.pieces.length, w.more, w.live], [true, 0, false, false], `${at}: loading, with no older pieces said to come, and not live`);
+      }
+      assert.equal(it.pages().length, 0, `${at}: nothing asked for while the device is read`);
+      release([{ thread, after: 0, last: 5, pieces: [1, 2, 3, 4, 5].map(threadPiece), bytes: 300, live: false, touched: 1 }]);
+      for (const sub of [1, 2]) {
+        await until(() => it.windows(sub).at(-1)?.live === true, 2_000, `${at}: live once read`);
+        assert.deepEqual([it.windows(sub).at(-1)!.pieces.length, it.windows(sub).at(-1)!.loading], [5 + since.length, false], at);
+      }
+      assert.equal(it.pages().length, 0, `${at}: the thread's start is held`);
+    } finally {
+      it.engine.stop();
+    }
   }
 });

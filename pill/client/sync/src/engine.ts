@@ -67,6 +67,8 @@ export interface EngineOptions {
   /** Thread rows held cut are asked for whole this often while the device is idle, this many at a time. */
   fillEvery?: number;
   fillBatch?: number;
+  /** How long a thread waits for its run on the device before its window says that it loads (`SLOW_READ`). For tests. */
+  slowRead?: number;
   /** The project on screen from the start (`view` later). */
   project?: string | null;
   /** Take a catch-up whole, as one part, with thread rows whole (`parts` in the hello). For tests. */
@@ -223,6 +225,8 @@ interface Sub {
   fromSeq?: number;
   /** The run `fromSeq` was read from: another one (the thread read afresh) lets go of it. */
   fromRun?: Run;
+  /** Of a thread: a window of what is held was drawn, not only one that says it loads (`undrawn`). */
+  drawn?: boolean;
   /**
    * Of a thread: where its reader is (`reading`), the earliest seq of the turn at the top of what is drawn while
    * scrolled up; `null` or unset at the live end. The front cut never lets go of a piece from there on (`window`).
@@ -244,6 +248,8 @@ const CHECKPOINT_AFTER = 750;
  * the default limit of 200, a view of 200 to 400 pieces, cut back to 300.
  */
 const LIVE_HOLD = 200;
+/** How long (milliseconds) a thread waits for its run on the device before its window says that it loads. */
+const SLOW_READ = 150;
 
 /** Where piece `seq` is among `pieces` (the one holding it, else the first after it), or -1. */
 function frontAt(pieces: Piece[], seq: number): number {
@@ -552,12 +558,15 @@ export class Engine {
   private runReads = new Map<string, Promise<void>>();
   /**
    * Of those, the threads not drawn until their run is in, whatever the hub sends meanwhile. Drawn from that alone, a
-   * window would say it is read and lack what the device holds: empty, where the hub had nothing newer.
+   * window would say it is read and lack what the device holds: empty, where the hub had nothing newer. Once the read
+   * is `slow`, a window with nothing in it says that the thread loads.
    */
-  private undrawn = new Set<string>();
+  private undrawn = new Map<string, "reading" | "slow">();
+  /** The waits after which a read still out is `slow`. */
+  private slowWaits = new Set<ReturnType<typeof setTimeout>>();
   /**
    * The last read of runs from the device failed (a database that does not answer, say). Until one is read, threads
-   * are drawn from the hub at once, rather than each wait out a read of its own.
+   * are drawn from the hub at once, rather than each wait out a read of its own (`heldBack`).
    */
   private runsFailed = false;
   /**
@@ -1214,8 +1223,11 @@ export class Engine {
       else if (t in this.savedTails) wanted.push(t);
     }
     if (wanted.length && this.disk.loadRuns) {
+      let slow: ReturnType<typeof setTimeout> | undefined;
       // Over before its threads are drawn: none is while it waits for its read (`undrawn`).
       const over = (failed: boolean) => {
+        clearTimeout(slow);
+        if (slow) this.slowWaits.delete(slow);
         this.runsFailed = failed;
         for (const t of wanted) {
           if (this.runReads.get(t) !== read) continue;
@@ -1226,17 +1238,25 @@ export class Engine {
       const read: Promise<void> = this.disk.loadRuns(wanted).then(
         (runs) => (over(false), this.takeDiskRuns(wanted, runs)),
         // Not read: the runs stay on the device, still counted as there (`savedTails`), and their threads are drawn, with
-        // those of any other read still out.
+        // those of any other read still out that wait for it no longer (`heldBack`).
         () => {
           over(true);
-          const waiting = [...this.undrawn];
-          this.undrawn.clear();
-          this.drawThreads([...wanted, ...waiting]);
+          this.drawThreads([...wanted, ...this.undrawn.keys()]);
         },
       );
       for (const t of wanted) {
         this.runReads.set(t, read);
-        if (!this.runsFailed) this.undrawn.add(t);
+        // One on screen already (its run read again before a save) goes on being drawn as pieces come.
+        if (!this.onScreen(t)) this.undrawn.set(t, "reading");
+      }
+      const waiting = wanted.filter((t) => this.undrawn.has(t));
+      if (waiting.length) {
+        slow = setTimeout(() => {
+          const still = waiting.filter((t) => this.undrawn.has(t));
+          for (const t of still) this.undrawn.set(t, "slow");
+          this.drawThreads(still);
+        }, this.opts.slowRead ?? SLOW_READ);
+        this.slowWaits.add(slow);
       }
       waits.push(read);
     } else if (wanted.length) {
@@ -1260,6 +1280,21 @@ export class Engine {
     }
     this.threads.load(fresh);
     this.drawThreads(asked);
+  }
+
+  /** Whether a watch of this thread has a window of what is held. */
+  private onScreen(thread: string): boolean {
+    for (const id of this.threadSubs.get(thread) ?? []) if (this.subs.get(id)?.drawn) return true;
+    return false;
+  }
+
+  /**
+   * Whether a thread waits for its run on the device before it is drawn (`undrawn`). Not while the device's reads fail
+   * and there is the hub to draw from: the line is up, or a run is held. With neither, it would be drawn empty, as if
+   * that were all of it.
+   */
+  private heldBack(thread: string): boolean {
+    return this.undrawn.has(thread) && !(this.runsFailed && (this.line.open || this.threads.run(thread) !== undefined));
   }
 
   /** Threads watched among these are drawn again at the next flush. */
@@ -2927,23 +2962,35 @@ export class Engine {
     } else if (sub.list) {
       const held = this.lists.get(sub.list);
       if (held) out.push({ sub: sub.sub, value: sub.picks ? this.picksOf(sub, held.list) : held.list.keys });
-    } else if (sub.thread && !this.undrawn.has(sub.thread)) {
-      out.push({ sub: sub.sub, value: this.window(sub.thread, sub.limit ?? 200, sub) });
+    } else if (sub.thread) {
+      this.threadValue(sub, sub.thread, out);
     }
   }
 
+  /** A thread's window; none yet while it waits for its run on the device, or once that is slow, one that says it loads. */
+  private threadValue(sub: Sub, thread: string, out: Value[]) {
+    if (!this.heldBack(thread)) {
+      // Drawn: never held back again by the read still out.
+      this.undrawn.delete(thread);
+      sub.drawn = true;
+    } else if (this.undrawn.get(thread) !== "slow") return;
+    out.push({ sub: sub.sub, value: this.window(thread, sub.limit ?? 200, sub) });
+  }
+
   private window(thread: string, limit: number, sub?: Sub): Window {
-    const run = this.threads.run(thread);
+    // One that waits for its run on the device has nothing to show of it yet, whatever the hub sent (`undrawn`).
+    const waits = this.undrawn.has(thread);
+    const run = waits ? undefined : this.threads.run(thread);
     if (sub && (!run || run.detached || run.pieces.length === 0 || sub.fromRun !== run)) {
       sub.fromSeq = undefined;
       sub.fromRun = undefined;
     }
-    const failed = this.failedOpen.get(thread) ?? (isThreadId(thread) ? undefined : INVALID_ID);
+    const failed = (waits ? undefined : this.failedOpen.get(thread)) ?? (isThreadId(thread) ? undefined : INVALID_ID);
     const gen = this.jumpGen.get(thread);
     const pending = this.pendingJump.get(thread);
     if (!run) {
       return {
-        thread, after: 0, last: 0, pieces: [], more: false, live: false, loading: this.line.open && !failed,
+        thread, after: 0, last: 0, pieces: [], more: false, live: false, loading: (this.line.open || this.runReads.has(thread)) && !failed,
         ...(failed ? { failed } : {}),
         ...(pending && pending.gen === gen ? { jumping: pending.seq } : {}),
       };
@@ -3462,12 +3509,12 @@ export class Engine {
     }
     if (this.touchedThreads.size) {
       for (const thread of this.touchedThreads) {
-        if (this.undrawn.has(thread)) continue;
+        const held = this.heldBack(thread);
         for (const id of this.threadSubs.get(thread) ?? []) {
           const sub = this.subs.get(id);
           if (sub) {
-            this.fill(thread, sub.limit ?? 200);
-            out.push({ sub: id, value: this.window(thread, sub.limit ?? 200, sub) });
+            if (!held) this.fill(thread, sub.limit ?? 200);
+            this.threadValue(sub, thread, out);
           }
         }
       }
@@ -3977,6 +4024,8 @@ export class Engine {
     this.stopped = true;
     this.stopProbe();
     this.multi?.stop();
+    for (const wait of this.slowWaits) clearTimeout(wait);
+    this.slowWaits.clear();
     if (this.progressTimer) clearTimeout(this.progressTimer);
     this.progressTimer = null;
     if (this.saveRetry) clearTimeout(this.saveRetry);
