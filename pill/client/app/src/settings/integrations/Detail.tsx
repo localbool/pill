@@ -36,7 +36,7 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverHost, signsInWith, triggerIn, vaultOpenUntil, vendorOf, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverHost, signsInWith, triggerIn, vaultOpenUntil, vendorOf, versionSays, statusHint, STATUS_WORD, withReason } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, IntegrationIcon, ToolSays } from "./parts";
@@ -67,21 +67,35 @@ export function againWords(e: Pick<Entry, "auth">): [fix: string, gone: string] 
 }
 
 /**
- * A profile's word at the end of its row: its level, or what is wrong in the fault colour. `perLease`: the hub offers a
- * vault's unlock per lease (`vault_lease`), so a vault at rest reads as any profile signed in.
+ * A profile's word at the end of its row: its level while it is signed in, else Needs attention (in the fault colour) or
+ * Disconnected, with the reason ("Signed out", "Locked") as `detail` for the row's second line. `perLease`: the hub offers a vault's
+ * unlock per lease (`vault_lease`), so a vault at rest reads as any profile signed in.
  */
-export function profileState(e: Pick<Entry, "auth" | "tier">, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], online?: boolean, perLease = false): { word: string; fault: boolean } {
+export function profileState(e: Pick<Entry, "auth" | "tier">, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], online?: boolean, perLease = false): { word: string; fault: boolean; detail?: string } {
   const at = profileMachine(k, p);
   const m = machines.find((x) => x.id === at);
-  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return { word: "Not answering", fault: true };
-  if (p.auth_state === "expired") return { word: againWords(e)[1], fault: true };
-  if (e.auth === "extension_pair" && online === false) return { word: "Not answering", fault: true };
-  if (p.auth_state === "permission_revoked") return { word: "Not allowed", fault: true };
+  const wrong = (detail: string, fault = true) => ({ word: fault ? STATUS_WORD.attention : STATUS_WORD.disconnected, fault, detail });
+  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return wrong("Not answering");
+  if (p.auth_state === "expired") return wrong(againWords(e)[1]);
+  if (e.auth === "extension_pair" && online === false) return wrong("Not answering");
+  if (p.auth_state === "permission_revoked") return wrong("Not allowed");
   // Every other state the record keeps says itself (IH-1); only a profile signed in shows its level, a vault at rest
   // among them.
   const st = authStateOf(p);
-  if (st !== "ok" && !(perLease && vaultAtRest(e, p))) return { word: AUTH_STATE_WORD[st], fault: authTone(st) === "fault" };
+  if (st !== "ok" && !(perLease && vaultAtRest(e, p))) return wrong(AUTH_STATE_WORD[st], authTone(st) === "fault");
   return { word: levelWord(p.capability_tier), fault: false };
+}
+
+/** Reasons that are the one profile's own: with a single profile the word says it all, its name nothing more. */
+const ONE_PROFILE_SAYS: ReadonlySet<string> = new Set(["Signed out", "Not paired", "Not allowed", AUTH_STATE_WORD.missing_binary, AUTH_STATE_WORD.unreachable, AUTH_STATE_WORD.unchecked]);
+
+/**
+ * The line under Health's Status: why it is not connected. With one profile the reason alone ("Signed out"); with
+ * several, whose it is too ("Work and Personal are signed out.", or Unchecked with their names). Nothing while it is connected.
+ */
+export function healthDetailLine(h: Pick<Health, "word" | "status" | "why">, profileCount: number): string | undefined {
+  if (h.word !== STATUS_WORD.connected && h.status && profileCount <= 1 && ONE_PROFILE_SAYS.has(h.status)) return h.status;
+  return statusHint(h) || undefined;
 }
 
 /** The machines that keep it: each profile's own where it keeps one for each, else the connection's. */
@@ -244,7 +258,7 @@ export function lastCheckedOf(integration: string, k: Pick<ConnectionRow, "last_
 
 /**
  * "Last error" on an integration's page, where a check failed: the failing profile's error, named by the profile where
- * there are several. Null where none did.
+ * there are several. Null where none did, or where it only says the state again (`errorSaysMore`).
  */
 export function lastErrorOf(profiles: readonly ProfileRow[]): { name: string; text: string; details: string } | null {
   const p = failingProfile(profiles);
@@ -537,7 +551,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
                 const k = () => connectionOf(rows.connections(), x().id);
                 const ps = () => profilesOf(rows.profiles(), x().id);
                 const s = () => health(x(), k(), ps(), machines());
-                return <LRow name={x().name} line={profilesSay(ps()) || undefined} value={s().fault ? (s().status ?? s().word) : undefined} fault={s().fault} onOpen={() => props.go("integrations", [x().id])} />;
+                return <LRow name={x().name} line={profilesSay(ps()) || undefined} value={s().fault ? s().word : undefined} fault={s().fault} onOpen={() => props.go("integrations", [x().id])} />;
               }}
             </For>
           </LRows>
@@ -684,25 +698,21 @@ export function VaultRow(props: { integration: string; profiles: readonly Pick<P
 }
 
 /**
- * Health: the state, when it was last checked, why its last check failed, and the fix as the section's one action;
+ * Health: the state and why, when it was last checked, why its last check failed, and the fix as the section's one action;
  * with nothing to fix, Test connection (every runtime, a hosted server's by the hub). A password vault has its Vault row
  * under them (`VaultRow`): how it stands now, and Lock now (every profile locked, every lease revoked). Where the
  * assistant may sign it in again by itself, the member's switch for that ends it.
  */
 function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readonly ProfileRow[]; h: Health }): JSX.Element {
   const fix = () => healthFix(props.entry, props.h, props.profiles);
-  const quiet = () => !!props.h.status && props.profiles.length === 1;
-  // A vault's `Unlocks per lease in Inbox` is said once, on its Vault row.
+  // A vault at rest is connected, with no line of its own (`healthDetailLine`): its Vault row alone says `Locked`, and that
+  // it `Unlocks per lease in Inbox`.
   const vault = () => hasFeature("vault_lease") && isLeaseVault(props.entry) && props.profiles.length > 0;
-  const why = () => (quiet() || (vault() && props.h.why === VAULT_LOCKED.how) ? "" : props.h.why);
-  // Nor is `Locked`: a vault at rest is connected, and its row alone says how it stands now. `health` says `Locked` only
-  // where no profile has anything else to say, so one that does is never hidden behind it.
-  const state = () => (vault() && props.h.word === VAULT_LOCKED.word ? "Connected" : (props.h.status ?? props.h.word));
   const until = () => {
     const v = props.k.vault_state;
     return v?.state === "unlocked" ? (v.until_ms ?? 0) : 0;
   };
-  const open = () => props.k.vault_state?.state === "unlocked" && props.h.word !== "Locked" && (!until() || until() > Date.now());
+  const open = () => props.k.vault_state?.state === "unlocked" && props.h.status !== VAULT_LOCKED.word && (!until() || until() > Date.now());
   const [testing, setTesting] = createSignal(false);
   const test = async () => {
     if (testing()) return;
@@ -721,15 +731,15 @@ function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readon
     return { label: "Test connection", busy: testing() ? "Testing" : undefined, onPress: () => void test() };
   };
   /** Unchecked, with the sign-in as the section's action: Test connection stays on the Status row, for one that is fine. */
-  const testToo = () => props.h.word === AUTH_STATE_WORD.unchecked && !!fix() && props.profiles.length > 0;
+  const testToo = () => props.h.status === AUTH_STATE_WORD.unchecked && !!fix() && props.profiles.length > 0;
   const err = () => lastErrorOf(props.profiles);
   return (
     <LSection name="Health" id="int-health" action={action()}>
       <LRows label="Health">
         <LRow
           name="Status"
-          line={why() || undefined}
-          value={testing() ? <Spin label="Testing" /> : state()}
+          line={healthDetailLine(props.h, props.profiles.length)}
+          value={testing() ? <Spin label="Testing" /> : props.h.word}
           fault={!testing() && props.h.fault}
           end={
             testToo() && !testing() ? (
@@ -861,8 +871,8 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
       <LRows label="Health">
         <LRow
           name="Status"
-          line={testing() || (props.h.status && props.profiles.length === 1) ? undefined : props.h.why || undefined}
-          value={testing() ? <Spin label="Testing" /> : (props.h.status ?? props.h.word)}
+          line={testing() ? undefined : healthDetailLine(props.h, props.profiles.length)}
+          value={testing() ? <Spin label="Testing" /> : props.h.word}
           fault={!testing() && props.h.fault}
         />
         <LRow name="Last checked" value={testing() ? undefined : checked()} />
@@ -906,7 +916,7 @@ function ProfilesSection(props: { entry: Entry; k: ConnectionRow; profiles: read
           <For each={[...props.profiles]} keyed={(p) => p.id}>
             {(p) => {
               const s = () => profileState(props.entry, props.k, p(), machines(), browserOnline(props.entry.id, p()), hasFeature("vault_lease"));
-              return <LRow name={p().name} line={line(p()) || undefined} value={s().word || undefined} fault={s().fault} onOpen={() => props.go("integrations", [props.entry.id, p().slug || p().id])} detailKey={`intp:${p().id}`} />;
+              return <LRow name={p().name} line={withReason(line(p()), s().detail) || undefined} value={s().word || undefined} fault={s().fault} onOpen={() => props.go("integrations", [props.entry.id, p().slug || p().id])} detailKey={`intp:${p().id}`} />;
             }}
           </For>
           <LegacyGit entry={props.entry} profiles={props.profiles} go={props.go} />

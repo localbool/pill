@@ -108,7 +108,7 @@ export function useConnect(part: () => Row) {
       const c = connRow();
       if (!c) return { word: "", tone: "quiet", state: "" };
       const h = connHealth(c);
-      return { word: h.word, tone: h.bad ? "fault" : h.word === "Working" ? "ok" : "quiet", state: str((c.state as Row | undefined)?.state ?? c.state) };
+      return { word: h.word, tone: h.bad ? "fault" : !h.notYet ? "ok" : "quiet", state: str((c.state as Row | undefined)?.state ?? c.state) };
     }
     // An account named in words alone: nothing here knows its state, so none is said.
     return { word: "", tone: "quiet", state: "" };

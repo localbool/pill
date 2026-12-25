@@ -5,6 +5,8 @@
 
 import type { Row } from "@pill/sync";
 import { plainWords } from "../shell/refusals";
+import { STATUS_WORD } from "./integrations/types";
+import type { StatusWord } from "./integrations/types";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -148,9 +150,9 @@ export function actCommand(act: ConnAct, connection: string): [string, Record<st
 }
 
 export interface ConnHealth {
-  /** One canonical word: Working, In test, Signed out, Not answering, Broken. */
-  word: string;
-  /** What needs saying under it; empty when all is well. */
+  /** One of the three states every integration says: Connected, Needs attention, Disconnected. */
+  word: StatusWord;
+  /** Why it is not connected ("Waiting for approval", "In test", "Timed out"); empty when all is well. */
   line: string;
   bad?: boolean;
   /** The action offered beside its line (Try now, Test now, Approve check). */
@@ -187,19 +189,19 @@ function health(c: Row): ConnHealth {
   const testNow = act({ kind: "test", label: "Test now", aria: `Test ${name} now` });
   const tryNow = act({ kind: "test", label: "Try now", aria: `Try ${name} now` });
   if (kind === "test") {
-    if (waitingApproval(c)) return { word: "In test", line: "Waiting for approval", notYet: true, approve: { kind: "approve", label: "Approve check", aria: `Approve check for ${name}` } };
-    return { word: "In test", line: "", notYet: true, test: act({ kind: "test", label: "Test again", aria: `Test ${name} again` }) };
+    if (waitingApproval(c)) return { word: STATUS_WORD.disconnected, line: "Waiting for approval", notYet: true, approve: { kind: "approve", label: "Approve check", aria: `Approve check for ${name}` } };
+    return { word: STATUS_WORD.disconnected, line: "In test", notYet: true, test: act({ kind: "test", label: "Test again", aria: `Test ${name} again` }) };
   }
-  if (kind === "sign_in") return { word: "Signed out", line: why || "Sign in again", bad: true, fix: testNow };
+  if (kind === "sign_in") return { word: STATUS_WORD.attention, line: why || "Sign in again", bad: true, fix: testNow };
   if (kind === "failing") {
     const s = c.state as Row | string;
     const since = typeof s === "string" ? 0 : Number(s.since ?? 0);
-    return { word: "Not answering", line: why || (raw ? "Health check failed" : since ? `Not answering since ${hhmm(since)}` : "Not answering"), bad: true, fix: tryNow };
+    return { word: STATUS_WORD.attention, line: why || (raw ? "Health check failed" : since ? `Not answering since ${hhmm(since)}` : "Not answering"), bad: true, fix: tryNow };
   }
-  if (kind === "broken") return { word: "Broken", line: why || (raw ? "Health check failed" : "Broken"), bad: true, fix: tryNow };
-  if (kind === "ok") return { word: "Working", line: "", test: testNow };
-  // A state this client does not know yet: never said to be working.
-  return { word: "In test", line: "", notYet: true };
+  if (kind === "broken") return { word: STATUS_WORD.attention, line: why || (raw ? "Health check failed" : "Broken"), bad: true, fix: tryNow };
+  if (kind === "ok") return { word: STATUS_WORD.connected, line: "", test: testNow };
+  // A state this client does not know yet: never said to be connected.
+  return { word: STATUS_WORD.disconnected, line: "In test", notYet: true };
 }
 
 /** What a connection reads, as it declares it. */

@@ -103,8 +103,8 @@ test("the first page (Direction C): wide, the search and Add custom plugin side 
   assert.match(area, /^export type TabId = "connected" \| CategoryId;/m);
 });
 
-test("the Connected table: one table of built-ins, plugins and custom connections, faults first, icons and Custom, the phone's rows", () => {
-  for (const w of ['class="um-int-conn"', 'class="us-table" aria-label="Connected integrations"', ">Integration<", "Profiles", "Runs on", "Triggers", "Status", 'class="us-table-b"', "<RowTitle name={r().name} tier={r().tier} />", "size={26}", "size={28}"]) assert.ok(area.includes(w), w);
+test("the Connected table: one table of built-ins, plugins and custom connections, grouped by state, icons and Custom, the phone's rows", () => {
+  for (const w of ['class="um-int-conn"', 'class="us-table" aria-label="Added integrations"', ">Integration<", "Profiles", "Runs on", "Triggers", "Status", 'class="us-table-b"', "<RowTitle name={r().name} tier={r().tier} />", "size={26}", "size={28}"]) assert.ok(area.includes(w), w);
   // The Triggers column is drawn only while some row has a trigger: header and cells alike.
   assert.ok(area.includes("const triggers = () => !props.rows.every((r) => !r.triggers);"));
   assert.equal((area.match(/<Show when=\{triggers\(\)\}>/g) ?? []).length, 2, "the head's cell and each row's");
@@ -120,7 +120,7 @@ test("the Connected table: one table of built-ins, plugins and custom connection
   // A member's plugin leads with its own icon where it has one (`icon_svg`), else the puzzle glyph.
   assert.match(area, /key: `plugin:\$\{p\.id\}`, name: p\.name, tier: "plugin", icon: \{ kind: "plugin", \.\.\.\(p\.iconSvg \? \{ svg: p\.iconSvg \} : \{\}\) \}/);
   assert.match(area, /key: `git:\$\{str\(g\.id\)\}`, name: gitLabel\(g\), icon: \{ kind: "git" \}/);
-  // Built-ins, the member's plugins and the custom connections from before, in one list, faults first.
+  // Built-ins, the member's plugins and the custom connections from before, in one list, grouped by state.
   // The Git accounts from before Wave B that no profile took over follow them, every forge's (P2-7): a failing one is
   // shown, so the sidebar's count of it has a row here.
   // One held back from the catalog, then one whose integration has left it, come after them all.
@@ -128,7 +128,10 @@ test("the Connected table: one table of built-ins, plugins and custom connection
   assert.ok(area.includes('path: ["git", str(g.id)]'), "a Git account's row opens its page");
   // No way to add a Git account here: the built-in GitHub and GitLab integrations are in the catalog.
   assert.ok(!area.includes('open(["git", "add"])') && !area.includes("Add a Git account"), "no Add a Git account");
-  assert.match(area, /Number\(b\.x\.state\.fault\) - Number\(a\.x\.state\.fault\)/);
+  // Grouped by state, in the order read within each; the one retired row after them all.
+  assert.ok(area.includes(".sort((a, b) => stateRank(a.x.state) - stateRank(b.x.state) || a.i - b.i)"));
+  // A retired row's Disconnect never stands in the chevrons' cell, where it would take its width from every name.
+  assert.match(area, /<td class="um-int-c-do" colspan="2">\s*<span class="um-int-do">\s*<span class="um-int-do-w">\{r\(\)\.state\.word\}<\/span>\s*<LeaveBtn /);
   // The phone: the kit's rows, "Work and Personal, on Mac Studio".
   assert.match(area, /when=\{!phone\(\)\}/);
   // The phone's second line: "Work and Personal, on Mac Studio"; a profile named after its machine is said once, and
@@ -161,7 +164,7 @@ test("the tabs: Connected first while anything is connected (else not there), th
   // Connected leads the row only while anything is connected; the categories follow in their order.
   // Its pill counts every row listed under it, as every other tab's does (itm_01MAESWGCG1G3ZN7BWCZR627RA); the sidebar's
   // "N connected" counts the ready ones alone.
-  assert.ok(area.includes('...(props.rows.length ? [{ id: "connected" as const, name: "Connected", n: props.rows.length }] : []),'));
+  assert.ok(area.includes('...(props.rows.length ? [{ id: "connected" as const, name: "Added", n: props.rows.length }] : []),'));
   assert.doesNotMatch(area, /connectedCount/, "no ready-only count on the tab");
   assert.ok(area.includes("...CATEGORIES.map((c) => ({ id: c.id, name: c.name, n: size(c.id) })),"));
   // The panel: the Connected table alone, else the category's shelf.
@@ -266,7 +269,18 @@ test("every built-in's icon: drawn from the build's data, one for each manifest,
 });
 
 test("Area's pure parts: each built-in connection with its entry and state; a choice of category by address", async () => {
-  const A = await loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str } });
+  const Git = await loadTsx("settings/Git", { "../ui": { str } });
+  const A = await loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str }, "../Git": Git });
+  assert.deepEqual(["Retired", "Disconnected", "Connected", "Needs attention"].sort((a, b) => A.stateRank({ word: a }) - A.stateRank({ word: b })), ["Needs attention", "Connected", "Disconnected", "Retired"]);
+  // Not connected, the reason takes the machine's place; where the machine is what does not answer, it stays.
+  const line = (profiles, on, state) => A.phoneLine({ profiles, on, state: { word: "Needs attention", fault: true, why: "", ...state } });
+  assert.equal(line("Work", "Studio server", { word: "Connected" }), "Work, on Studio server");
+  assert.equal(line("Work", "Studio server", { status: "Signed out", why: "Work is signed out." }), "Work, signed out");
+  assert.equal(line("Work", "Studio server", { status: "Not answering", why: "Studio server is not connected." }), "Work, on Studio server, not answering");
+  assert.equal(line("", "Studio server", { why: "Not answering since 14:02" }), "On Studio server, not answering since 14:02");
+  assert.equal(line("", "Build server", { status: "Not working", why: "Remove it, then add it again." }), "Not working");
+  assert.equal(line("", "", { why: "Its machine was removed" }), "Its machine was removed");
+  assert.equal(line("Phone", "Studio server", { word: "Disconnected", status: "Unchecked", why: "Phone" }), "Phone, unchecked");
   const machines = [{ id: "nod_a", name: "Mac Studio", os: "macOS", connected: true, hub: true, sandboxes: false, screen: true }];
   const conns = [
     { id: "k1", integration_id: "github", default_node_id: "nod_a" },
@@ -284,13 +298,15 @@ test("Area's pure parts: each built-in connection with its entry and state; a ch
   // Moved onto Forgejo's profile too, it is shown once.
   assert.deepEqual(A.gitLeft(accounts, [{ id: "p8", integration_id: "forgejo", name: "Codeberg", git_config: { legacy_git_account: "g2" } }]).map((g) => g.id), ["g1", "g3"]);
   assert.deepEqual(["github", "gitlab", "forgejo", "git", "aws"].map(C.isGitForge), [true, true, true, false, false]);
-  assert.deepEqual(A.gitState(accounts[1]), { word: "Failing", fault: true, why: "" });
-  assert.equal(A.gitState(accounts[0]).word, "Ok");
-  assert.equal(A.gitState(accounts[2]).word, "Not checked yet");
-  // Not checked yet is listed, never counted as connected; Ok and Failing carry no flag.
+  assert.deepEqual(A.gitState(accounts[1]), { word: "Needs attention", fault: true, why: "", status: "Not signing in" }, "no reason kept");
+  // The reason its page says, with no full stop, so a list and the page read the same.
+  assert.equal(A.gitState({ ...accounts[1], reason: "HTTP 401: Bad credentials" }).status, "The forge refused the token");
+  assert.deepEqual(A.gitState(accounts[0]), { word: "Connected", fault: false, why: "" });
+  assert.deepEqual(A.gitState(accounts[2]), { word: "Disconnected", fault: false, why: "", status: "Not checked yet", notYet: true });
+  // Not checked yet is listed, never counted as connected; the other two carry no flag.
   assert.deepEqual([A.gitState(accounts[2]).notYet, A.gitState(accounts[0]).notYet, A.gitState(accounts[1]).notYet], [true, undefined, undefined]);
   const got = A.builtInStates(CAT, conns, profiles, machines, 0);
-  assert.deepEqual(got.map((x) => [x.e.id, x.state.word, x.state.fault]), [["github", "Connected", false], ["uber", "Sign in again", true]], "an id the catalog lacks is left out");
+  assert.deepEqual(got.map((x) => [x.e.id, x.state.word, x.state.fault]), [["github", "Connected", false], ["uber", "Needs attention", true]], "an id the catalog lacks is left out");
   assert.equal(typeof A.chooseCategory, "function");
   assert.equal(A.chooseCategory("no_such_category"), false);
   assert.equal(A.chooseCategory("software_cloud"), true);
@@ -320,7 +336,7 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
     'k: "Kind"',
     'k: "Listed under"',
     'k: "Program"',
-    'k: "Starts", v: "In test", help: "Agents cannot use it until you approve it."',
+    'k: "Starts", v: "Waiting for approval", help: "Agents cannot use it until you approve it."',
     "Add plugin",
     'label="What should it connect to?"',
     "Write the brief",
@@ -492,16 +508,17 @@ test("Settings search in the area: Integrations, Add custom plugin, every catego
   assert.ok(words(F.findSettings("Searchable", false)).includes("system Integrations: Searchable PDFs"));
 });
 
-test("what the list says of the area: the fault's word, n need attention, n connected, r of n connected, Nothing connected", () => {
-  const ok = { health: { word: "Working" } };
+test("what the list says of the area: Needs attention, n need attention, n connected, r of n connected, Nothing connected", () => {
+  const ok = { health: { word: "Connected" } };
   const W = I.integrationsWaiting;
   assert.deepEqual(W([], [], []), { waits: 0, says: "Nothing connected" });
   // A plugin in test is not usable by agents yet: never counted as connected (itm_01MA7KBN3MNKNZXSTJW38FBPSA P2-3).
-  assert.deepEqual(W([], [], [{ word: "Connected", fault: false }, { word: "In test", fault: false, notYet: true }]), { waits: 0, says: "1 of 2 connected" });
+  assert.deepEqual(W([], [], [{ word: "Connected", fault: false }, { word: "Disconnected", fault: false, notYet: true }]), { waits: 0, says: "1 of 2 connected" });
   assert.deepEqual(W([ok], [{ id: "g1", state: "ok" }], [{ word: "Connected", fault: false }]), { waits: 0, says: "3 connected" });
-  assert.deepEqual(W([ok], [], [{ word: "Pair again", fault: true }]), { waits: 1, says: "Pair again" });
-  assert.deepEqual(W([{ health: { word: "Broken", bad: true } }], [], [{ word: "Sign in again", fault: true }, { word: "Not answering", fault: true }]), { waits: 3, says: "3 need attention" });
-  assert.deepEqual(W([ok], [{ state: "failing" }], []), { waits: 1, says: "Git account failing" });
+  assert.deepEqual(W([ok], [], [{ word: "Needs attention", fault: true }]), { waits: 1, says: "Needs attention" });
+  assert.deepEqual(W([{ health: { word: "Needs attention", bad: true } }], [], [{ word: "Needs attention", fault: true }, { word: "Needs attention", fault: true }]), { waits: 3, says: "3 need attention" });
+  assert.deepEqual(W([ok], [{ state: "failing" }], []), { waits: 1, says: "Needs attention" });
+  assert.deepEqual(W([{ health: { word: "Needs attention", bad: true } }, ok], [], []), { waits: 1, says: "Needs attention" });
   // Only the Git accounts no profile took over (`gitLeft`): one moved onto a profile is never counted twice.
   assert.match(ints, /says: \(\) => integrationsWaiting\(connRows\(\)\.connections\(\), gitLeft\(gitRows\(\)\.accounts\(\), integrationRows\(\)\.profiles\(\), useCatalog\(\)\(\)\), waveStates\(\)\)\.says,/);
   assert.match(ints, /waits: \(\) => integrationsWaiting\(connRows\(\)\.connections\(\), gitLeft\(gitRows\(\)\.accounts\(\), integrationRows\(\)\.profiles\(\), useCatalog\(\)\(\)\), waveStates\(\)\)\.waits,/);
@@ -510,7 +527,7 @@ test("what the list says of the area: the fault's word, n need attention, n conn
   assert.deepEqual(I.legacyItem("con:con_1"), ["integrations", "con_1"]);
 });
 
-// The Connected tab's pill against the sidebar's words (itm_01MAESWGCG1G3ZN7BWCZR627RA): the tab counts every row listed
+// The Added tab's pill against the sidebar's words (itm_01MAESWGCG1G3ZN7BWCZR627RA): the tab counts every row listed
 // under it; the sidebar counts the ready ones alone, a custom connection In test (`notYet`) never among them.
 const Conn = await load("settings/connections");
 const IR = await loadTsx("settings/Integrations", { "../ui": { str }, "./connections": Conn, "./integrations/catalog": C, "./integrations/Area": AREA });
@@ -527,24 +544,24 @@ const builtIns = (ready) => AR.builtInStates(
   studio,
   0,
 ).map((x) => x.state);
-/** The Connected tab's rows, as `useConnected` lists them: every built-in, then every custom connection. */
+/** The Added tab's rows, as `useConnected` lists them: every built-in, then every custom connection. */
 const tabRows = (built, customs) => [...built, ...customs.map((c) => ({ word: Conn.connHealth(c).word }))];
 
-test("the Connected tab's pill counts its rows; the sidebar's N connected counts the ready ones, never one In test", () => {
+test("the Added tab's pill counts its rows; the sidebar's N connected counts the ready ones, never one In test", () => {
   // (a) The report: one Unchecked built-in and four custom connections In test. Five rows, none ready.
   const unchecked = builtIns(false);
-  assert.deepEqual(unchecked.map((h) => [h.word, h.fault, C.readyHealth(h)]), [["Unchecked", false, false]]);
+  assert.deepEqual(unchecked.map((h) => [h.word, h.fault, C.readyHealth(h)]), [["Disconnected", false, false]]);
   const inTest = ["c1", "c2", "c3", "c4"].map((id) => custom(id, "test"));
-  for (const c of inTest) assert.deepEqual([Conn.connHealth(c).word, Conn.connHealth(c).notYet], ["In test", true]);
+  for (const c of inTest) assert.deepEqual([Conn.connHealth(c).word, Conn.connHealth(c).line, Conn.connHealth(c).notYet], ["Disconnected", "In test", true]);
   assert.equal(tabRows(unchecked, inTest).length, 5, "the tab's pill: every row listed");
   assert.deepEqual(IR.integrationsWaiting(inTest, [], unchecked), { waits: 0, says: "0 of 5 connected" });
   // A state this client does not know is In test too: never counted.
   assert.deepEqual(IR.integrationsWaiting([custom("c5", "later")], [], []), { waits: 0, says: "0 of 1 connected" });
   // Nothing listed at all: Nothing connected.
   assert.deepEqual(IR.integrationsWaiting([], [], []), { waits: 0, says: "Nothing connected" });
-  // (b) Mixed: one ready built-in, one Unchecked, one Working custom connection, two In test. Five rows, two ready.
+  // (b) Mixed: one ready built-in, one Unchecked, one Connected custom connection, two In test. Five rows, two ready.
   const mixed = builtIns(true);
-  assert.deepEqual(mixed.map((h) => h.word), ["Unchecked", "Connected"]);
+  assert.deepEqual(mixed.map((h) => h.word), ["Disconnected", "Connected"]);
   const customs = [custom("c1", "ok"), custom("c2", "test"), custom("c3", "test")];
   assert.equal(tabRows(mixed, customs).length, 5);
   assert.deepEqual(IR.integrationsWaiting(customs, [], mixed), { waits: 0, says: "2 of 5 connected" });
@@ -563,7 +580,7 @@ test("the Connected tab's pill counts its rows; the sidebar's N connected counts
   const waiting = custom("c6", "test", { backend: { type: "cli", program: "deployctl", health_cmd: ["deployctl", "status"] }, reader: { versions: [MEMBER, THREAD], runs_on: { on: "kind", kind: "any" } } });
   assert.equal(Conn.waitingApproval(waiting), true);
   assert.equal(Conn.connHealth(waiting).notYet, true);
-  assert.deepEqual(IR.integrationsWaiting([waiting], [], []), { waits: 1, says: "In test" });
+  assert.deepEqual(IR.integrationsWaiting([waiting], [], []), { waits: 1, says: "Needs attention" });
   assert.deepEqual(IR.integrationsWaiting([waiting, custom("c1", "ok")], [], unchecked).waits, 1);
   // (d) The Connected table's legacy row carries the flag onto its state.
   assert.ok(area.includes("state: { word: l.word, fault: !!l.bad, why: l.line, ...(l.notYet ? { notYet: true } : {}) }, path: [str(c.id)]"));
@@ -581,14 +598,14 @@ test("a legacy Git account moved onto a forge the catalog lacks stays listed and
   assert.deepEqual(AREA.gitLeft(failing, other), [], "without the catalog, it would be hidden");
   const kept = AREA.gitLeft(failing, other, CAT);
   assert.deepEqual(kept.map((g) => g.id), ["g1"]);
-  assert.deepEqual(IR.integrationsWaiting([], kept, []), { waits: 1, says: "Git account failing" });
-  // (2) A GitHub profile took it over: GitHub's built-in row stands for it (Sign in again), counted once, never twice.
+  assert.deepEqual(IR.integrationsWaiting([], kept, []), { waits: 1, says: "Needs attention" });
+  // (2) A GitHub profile took it over: GitHub's built-in row stands for it (Needs attention), counted once, never twice.
   const github = [{ id: "p2", integration_id: "github", name: "Work", slug: "work", auth_state: "expired", git_config: { legacy_git_account: "g1" } }];
   const states = AREA.builtInStates(CAT, [{ id: "k2", integration_id: "github", default_node_id: "nod_a" }], github, studio, 0).map((x) => x.state);
-  assert.deepEqual(states.map((h) => [h.word, h.fault]), [["Sign in again", true]]);
+  assert.deepEqual(states.map((h) => [h.word, h.fault]), [["Needs attention", true]]);
   const left = AREA.gitLeft(failing, github, CAT);
   assert.deepEqual(left, []);
-  assert.deepEqual(IR.integrationsWaiting([], left, states), { waits: 1, says: "Sign in again" });
+  assert.deepEqual(IR.integrationsWaiting([], left, states), { waits: 1, says: "Needs attention" });
 });
 
 // ------------------------------------------------------------------ a connection whose integration left the catalog
@@ -826,7 +843,7 @@ test("a machine's Integrations kept here: what it keeps, a per-machine entry by 
   assert.match(places, /const here = own \? all\.filter\(\(p\) => profileMachine\(k, p\) === props\.node\) : all;/);
   assert.match(places, /if \(own \? !here\.length : k\.default_node_id !== props\.node\) return \[\];/);
   assert.match(places, /e\.tier === "remote"/, "a vendor's server is kept on no machine");
-  assert.match(places, /value=\{x\(\)\.s\.word \|\| undefined\} fault=\{x\(\)\.s\.fault\}/);
+  assert.match(places, /line=\{withReason\(x\(\)\.line, statusShort\(x\(\)\.s\)\) \|\| undefined\} value=\{x\(\)\.s\.word \|\| undefined\} fault=\{x\(\)\.s\.fault\}/, "its state, and why in its second line");
 });
 
 // ------------------------------------------------------------------ hard rules

@@ -1,7 +1,7 @@
 // Settings → Integrations, the area's first page (INTEGRATIONS_UNIFIED_SPEC 5.1, 5.2; Direction C, waves/active #19564).
 //
 // A wide, cardless ledger (1040px). The search and Add custom plugin first, side by side, so both are in sight on a
-// phone however much is connected; then one row of tabs: Connected first while anything is (and not there at all
+// phone however much is connected; then one row of tabs: Added first while anything is (and not there at all
 // while nothing is), then the eight categories. Under them the one panel: what is connected and whether it is working,
 // in one table of built-ins, the member's plugins and the custom connections made before Wave B, what needs the member
 // first (and a connection whose integration has left the catalog or is held back from it, with its Disconnect: it has
@@ -19,12 +19,12 @@ import { Btn, Confirm, Search, phone, toast } from "../../kit";
 import { plainWords } from "../../shell/refusals";
 import { LPage, LRow, LRows } from "../DetailParts";
 import { connHealth, runsOnLabel } from "../connections";
-import { gitLabel, gitRows } from "../Git";
+import { gitLabel, gitReason, gitRows } from "../Git";
 import type { GoTo } from "../areaPage";
 import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
-import { CATEGORIES, FIRST_CATEGORY, REMOVED, UNLISTED, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf } from "./catalog";
+import { CATEGORIES, FIRST_CATEGORY, REMOVED, UNLISTED, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason } from "./catalog";
 import { StopsRows, hostsOf, stopsWith, wakesOf, wokenNames } from "./Detail";
 import type { StopGroup } from "./Detail";
 import { CatRow, IntegrationIcon, RowTitle } from "./parts";
@@ -33,12 +33,12 @@ import type { AccessPolicyRow, CategoryId, ConnectionRow, Entry, Health, Machine
 
 // ------------------------------------------------------------------ what outlives the page
 
-/** A tab of the first page: Connected, or one of the eight categories. */
+/** A tab of the first page: Added (its id `connected`), or one of the eight categories. */
 export type TabId = "connected" | CategoryId;
 
 const [query, setQuery] = createSignal("", { ownedWrite: true });
 const [chosen, setChosen] = createSignal<TabId>(FIRST_CATEGORY, { ownedWrite: true });
-/** Whether the member chose a tab (a press, an arrow key, a category's address): until then Connected leads. */
+/** Whether the member chose a tab (a press, an arrow key, a category's address): until then Added leads. */
 const [userPicked, setUserPicked] = createSignal(false, { ownedWrite: true });
 
 /**
@@ -69,13 +69,13 @@ export function chooseCategory(id: string | undefined): boolean {
 // ------------------------------------------------------------------ what is connected
 
 /**
- * A legacy Git account's state, in the words its own page uses: "Ok", "Failing" (a fault, so it sorts first and the
- * sidebar's count of it is seen here), or "Not checked yet".
+ * A legacy Git account's state, as its own page says it: Connected, Needs attention when it is failing, with why (a fault,
+ * so it sorts first and the sidebar's count of it is seen here), or Disconnected while it is not checked yet.
  */
 export function gitState(g: Row): Health {
-  if (g.state === "failing") return { word: "Failing", fault: true, why: "" };
+  if (g.state === "failing") return { word: STATUS_WORD.attention, fault: true, why: "", status: gitReason(g.reason) };
   // Not checked yet: listed, never counted as connected (`readyHealth`).
-  return g.state === "ok" ? { word: "Ok", fault: false, why: "" } : { word: "Not checked yet", fault: false, why: "", notYet: true };
+  return g.state === "ok" ? { word: STATUS_WORD.connected, fault: false, why: "" } : { word: STATUS_WORD.disconnected, fault: false, why: "", status: "Not checked yet", notYet: true };
 }
 
 /**
@@ -153,6 +153,10 @@ export const triggersUsed = (routines: readonly Row[], e: Pick<Entry, "id" | "ma
   ...new Set(routines.filter((r) => liveRoutine(r, places)).flatMap((r) => triggerIn(r, e) ?? [])),
 ];
 
+/** The Added list's groups: what needs the member, what works, what is not connected; one with no page of its own (`removed`) after them all. */
+const RANK: Readonly<Record<string, number>> = { [STATUS_WORD.attention]: 0, [STATUS_WORD.connected]: 1, [STATUS_WORD.disconnected]: 2 };
+export const stateRank = (h: Pick<Health, "word">): number => RANK[h.word] ?? 3;
+
 function useConnected() {
   const catalog = useCatalog();
   const plugins = usePlugins();
@@ -177,8 +181,8 @@ function useConnected() {
     const accounts = gitLeft(git.accounts(), r.profiles(), catalog()).map((g): ConnectedRow => ({ key: `git:${str(g.id)}`, name: gitLabel(g), icon: { kind: "git" }, profiles: "Git account", on: "", triggers: "", state: gitState(g), path: ["git", str(g.id)] }));
     const unlisted = unlistedOf(r.connections()).map((x) => unlistedRow(x, r.profiles(), m, routines(), places()));
     const removed = removedOf(r.connections(), shipped()).map((k) => removedRow(k, r.profiles(), m));
-    // What needs the member comes first; otherwise the order they were read in.
-    return [...built, ...own, ...legacy, ...accounts, ...unlisted, ...removed].map((x, i) => ({ x, i })).sort((a, b) => Number(b.x.state.fault) - Number(a.x.state.fault) || a.i - b.i).map(({ x }) => x);
+    // Grouped by state, what needs the member first; in a group, the order they were read in.
+    return [...built, ...own, ...legacy, ...accounts, ...unlisted, ...removed].map((x, i) => ({ x, i })).sort((a, b) => stateRank(a.x.state) - stateRank(b.x.state) || a.i - b.i).map(({ x }) => x);
   });
   /** Each built-in's state on its catalog row, by catalog id. */
   const states = createMemo(() => new Map(builtInStates(catalog(), r.connections(), r.profiles(), machines()).map((x) => [x.e.id, x.state] as const)));
@@ -199,6 +203,15 @@ export function connectedSecond(r: Pick<ConnectedRow, "profiles" | "on">): strin
   return profiles ? [profiles, where].filter(Boolean).join(", ") : cap(where);
 }
 
+/**
+ * That line with its state's reason. The reason takes the machine's place ("Work, signed out"), so the line stays short and
+ * no machine's name is cut in two; the machine is on its page. Where the machine is what does not answer, it stays.
+ */
+export function phoneLine(r: Pick<ConnectedRow, "profiles" | "on" | "state">): string {
+  const why = statusShort(r.state);
+  return withReason(connectedSecond(!why || /^Not answering/.test(why) ? r : { profiles: r.profiles, on: "" }), why);
+}
+
 /** The Disconnect a row with no page to open ends with. */
 function LeaveBtn(props: { row: ConnectedRow; leave: (k: ConnectionRow) => void }): JSX.Element {
   return (
@@ -215,26 +228,26 @@ function RemovedLine(props: { row: ConnectedRow; leave: (k: ConnectionRow) => vo
 
 /**
  * The Connected table: each row's icon, its name with its tier chip, its profiles, where it runs, its triggers (a
- * column only while any row has one) and its state; fewer columns in a narrow column (integrations.css), never the
- * chip. The kit's rows on a phone, each with its icon and its chip. A row with no page (`ConnectedRow.removed`) opens
- * nothing: it ends with its Disconnect (on a phone its state is its second line, which leaves the button its room).
+ * column only while any row has one) and its state, why it is so on hover; fewer columns in a narrow column
+ * (integrations.css), never the chip. The kit's rows on a phone, each with its icon, its chip and its reason in its
+ * second line. A row with no page (`ConnectedRow.removed`) opens nothing: it ends with its Disconnect (on a phone its
+ * state is its second line, which leaves the button its room).
  */
 function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) => void; leave: (k: ConnectionRow) => void }): JSX.Element {
-  const second = connectedSecond;
   // No routine uses a trigger of any of them: the column would be empty, so it is not drawn.
   const triggers = () => !props.rows.every((r) => !r.triggers);
   return (
     <Show
       when={!phone()}
       fallback={
-        <LRows label="Connected integrations" class="um-int-conn-rows">
+        <LRows label="Added integrations" class="um-int-conn-rows">
           <For each={props.rows} keyed={(r) => r.key}>
             {(r) => (
               <LRow
                 class="um-int-row"
                 lead={<IntegrationIcon id={r().icon.id} kind={r().icon.kind} svg={r().icon.svg} size={28} />}
                 name={<RowTitle name={r().name} tier={r().tier} />}
-                line={(r().removed ? r().state.word : second(r())) || undefined}
+                line={(r().removed ? r().state.word : phoneLine(r())) || undefined}
                 value={r().removed ? undefined : r().state.word || undefined}
                 fault={r().state.fault}
                 end={r().removed ? <LeaveBtn row={r()} leave={props.leave} /> : undefined}
@@ -247,7 +260,7 @@ function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) =>
       }
     >
       <div class="um-int-conn">
-        <table class="us-table" aria-label="Connected integrations">
+        <table class="us-table" aria-label="Added integrations">
           <thead>
             <tr>
               <th scope="col">Integration</th>
@@ -271,7 +284,9 @@ function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) =>
           <tbody>
             <For each={props.rows} keyed={(r) => r.key}>
               {(r) => (
-                <tr>
+                // The name's press covers the whole row (.us-table-b::after), so the hover is the row's: a title on the
+                // state's cell alone would never show.
+                <tr title={statusHint(r().state) || undefined}>
                   <th scope="row">
                     <Show
                       when={!r().removed}
@@ -293,12 +308,26 @@ function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) =>
                   <Show when={triggers()}>
                     <td class="um-int-c-trig">{r().triggers}</td>
                   </Show>
-                  <td class={r().state.fault ? "um-int-c-st fault" : "um-int-c-st"}>{r().state.word}</td>
-                  <td class={r().removed ? "end um-int-c-do" : "end"}>
-                    <Show when={r().removed} fallback={<Ic i="i-chev" class="ic s" />}>
-                      <LeaveBtn row={r()} leave={props.leave} />
-                    </Show>
-                  </td>
+                  {/* A retired row's word and its Disconnect share the last two cells: in the chevrons' own cell the
+                      button would take its width from every row's name. */}
+                  <Show
+                    when={r().removed}
+                    fallback={
+                      <>
+                        <td class={r().state.fault ? "um-int-c-st fault" : "um-int-c-st"}>{r().state.word}</td>
+                        <td class="end">
+                          <Ic i="i-chev" class="ic s" />
+                        </td>
+                      </>
+                    }
+                  >
+                    <td class="um-int-c-do" colspan="2">
+                      <span class="um-int-do">
+                        <span class="um-int-do-w">{r().state.word}</span>
+                        <LeaveBtn row={r()} leave={props.leave} />
+                      </span>
+                    </td>
+                  </Show>
                 </tr>
               )}
             </For>
@@ -357,11 +386,11 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
   const mine = (cat: string) => props.plugins.filter((p) => p.cat === cat);
   const size = (cat: string) => inCategory(props.catalog, cat).length + mine(cat).length;
   const active = createMemo(() => activeTabOf(userPicked(), chosen(), props.rows.length));
-  /** Connected first while anything is connected (else not there at all), then the eight categories in their order. */
+  /** Added first while anything is added (else not there at all; its id stays `connected`), then the eight categories in their order. */
   const tabs = createMemo((): Tab[] => [
     // Listed while there is any row (one not ready yet keeps its fix reachable). Its pill counts the rows listed under
     // it, as every other tab's does; the Settings sidebar's "N connected" counts the ready ones alone (`readyHealth`).
-    ...(props.rows.length ? [{ id: "connected" as const, name: "Connected", n: props.rows.length }] : []),
+    ...(props.rows.length ? [{ id: "connected" as const, name: "Added", n: props.rows.length }] : []),
     ...CATEGORIES.map((c) => ({ id: c.id, name: c.name, n: size(c.id) })),
   ]);
   const now = () => categoryOf(active()) ?? CATEGORIES[0]!;
@@ -403,7 +432,7 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
   };
   // The row fades at an edge it can still scroll to (`data-fade`: start, end or both), so a tab cut there reads as more
   // to come; none while it fits.
-  // The strip and each tab are watched: a tab that grows ("Connected 9" to "10", a font come in) moves the edge too.
+  // The strip and each tab are watched: a tab that grows ("Added 9" to "10", a font come in) moves the edge too.
   let sized: ResizeObserver | undefined;
   const fade = () => {
     if (!strip) return;
@@ -426,7 +455,7 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
     gone = true;
     sized?.disconnect();
   });
-  // Keyed on how many tabs there are (Connected come or gone), never on each new list of them.
+  // Keyed on how many tabs there are (Added come or gone), never on each new list of them.
   const tabCount = createMemo(() => tabs().length);
   createEffect(tabCount, () => {
     requestAnimationFrame(watch);
@@ -628,7 +657,7 @@ function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]
 
 // ------------------------------------------------------------------ the page
 
-/** `…/integrations`: the search and Add custom plugin, then the tabs (Connected first while anything is) and their panel. */
+/** `…/integrations`: the search and Add custom plugin, then the tabs (Added first while anything is) and their panel. */
 export function IntegrationsRoot(props: { go: GoTo }): JSX.Element {
   const k = useConnected();
   const typed = () => query().trim();

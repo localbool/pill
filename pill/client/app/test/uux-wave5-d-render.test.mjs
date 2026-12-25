@@ -24,6 +24,7 @@ const STUBS = {
     export const useHealth = () => () => null;
     export const link = () => 0;
     export const status = () => null;
+    export const hubTakesSignInCodes = () => true;
     export const lineDown = () => false;
     export const useRow = (kind) => () => globalThis.__u5d.row[kind] ?? null;
     export const useRows = (kind) => () => globalThis.__u5d.rows[kind] ?? [];
@@ -42,7 +43,7 @@ const STUBS = {
   "shell/Stops": `export const StopsList = () => null;`,
   "settings/Reach": `export const useReaching = () => ({ covers: () => true, ofProject: () => null });`,
   "settings/PlaceTargetPicker": `export const useTargets = () => () => ({ groups: [] });`,
-  "settings/Git": `export const gitLabel = (g) => String(g.login ?? "git"); export const gitWords = (r, f) => f;`,
+  "settings/Git": `export const gitLabel = (g) => String(g.login ?? "git"); export const gitWords = (r, f) => f; export const gitReason = () => "Not signing in";`,
   "thread/Picker": `export const Picker = (p) => "[" + p.label + "]";`,
   "board/RoleBotAvatar": `export const RoleBotAvatar = () => null;`,
   // The kit's Page draws the sync's words and its offline bar: none here (the real module reads the window, via the theme).

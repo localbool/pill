@@ -2632,7 +2632,7 @@ test("Integrations: the catalog with Add custom plugin, then each connection's h
     const title = `document.querySelector('.us-page #us-t')?.textContent`;
     await app.until(`${title} === 'Integrations' && !!${CONNECTED}`, 15_000);
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.us-page .us-col .us-sec')].map((s) => s.dataset.secName)`), [], "no sections of the old page");
-    assert.equal(await app.run(`document.querySelector('.us-page .um-int-tabs [role=tab]')?.id ?? ''`), "um-int-tab-connected", "Connected leads the tabs");
+    assert.equal(await app.run(`document.querySelector('.us-page .um-int-tabs [role=tab]')?.id ?? ''`), "um-int-tab-connected", "Added leads the tabs");
     // No agent button on the page itself: from System Settings an agent is asked only on Add custom plugin's own page
     // (How to add it, Ask an agent), and that brief is for no project, opened unsent.
     const pressable = await app.run(`[...document.querySelectorAll('.us-page button')].map((b) => b.textContent.trim())`);
@@ -2643,7 +2643,7 @@ test("Integrations: the catalog with Add custom plugin, then each connection's h
     // The state is its own cell by class: the Triggers column is drawn only while some row has a trigger.
     const healths = await app.run(`${CONS}.map((b) => b.closest('tr').querySelector('td.um-int-c-st')?.textContent.trim() ?? '')`);
     assert.ok(healths.length >= 4, `the seeded connections: ${J(healths)}`);
-    for (const h of healths) assert.ok(["Working", "In test", "Signed out", "Not answering", "Broken"].includes(h), `health: ${h}`);
+    for (const h of healths) assert.ok(["Connected", "Needs attention", "Disconnected"].includes(h), `health: ${h}`);
     step("Add custom plugin: its own page, nothing made; Ask an agent's brief opens in a new thread for no project, unsent");
     const had = idsOf(app.hub);
     await app.run(`[...document.querySelectorAll('.us-page .um-int-top > .u-btn')].find((b) => b.textContent.trim() === 'Add custom plugin').click()`);

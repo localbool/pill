@@ -41,7 +41,7 @@ import { FailoverBadge, FailoverOrder } from "../thread/FailoverBadge";
 import { LRow, LRows, LSection } from "./DetailParts";
 import { ProjectCards } from "./VaultSection";
 import { discussBrief } from "../route";
-import { gitLabel, gitWords } from "./Git";
+import { gitLabel } from "./Git";
 import { connHealth, connMeta } from "./connections";
 import { newIntegration } from "./briefs";
 import { openSystem } from "./Settings";
@@ -50,9 +50,9 @@ import { lastOn, moved, placesList, unplacedNodes } from "./projectPlaces";
 import { integrationRows, useCatalog } from "./integrations/api";
 import { ActiveLinks, PUBLIC_LINKS_HINT, PUBLIC_LINKS_NAME } from "../chat/SharedLinks";
 import { cardsOnHub } from "../chat/cardsData";
-import { accessSays, entryOf, policyFor } from "./integrations/catalog";
+import { accessSays, entryOf, policyFor, withReason } from "./integrations/catalog";
 import { openIntegrations } from "./integrations/launch";
-import { gitLeft } from "./integrations/Area";
+import { gitLeft, gitState } from "./integrations/Area";
 import type { Badge, Kept, PlaceLine } from "./projectPlaces";
 
 /** Wiki review's "How often", made once: never a new list for the select while a choice is on its way. */
@@ -308,8 +308,9 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
   // Wave B: a connection this project's policy lets it use, and how.
   const catalog = useCatalog();
   const ints = integrationRows();
-  // A Git account moved to its forge's profile is shown once, as that forge's row.
-  const mineGit = createMemo(() => gitLeft(gits(), ints.profiles()).filter(covered));
+  // A Git account moved to its forge's profile is shown once, as that forge's row; one moved onto a forge the catalog
+  // lacks (an Other forge) has no such row, so it stays listed here.
+  const mineGit = createMemo(() => gitLeft(gits(), ints.profiles(), catalog()).filter(covered));
   const mineCon = createMemo(() => connections().filter(covered));
   const mineInt = createMemo(() =>
     ints.connections().flatMap((k) => {
@@ -332,15 +333,14 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
         </For>
         <For each={mineGit()} keyed={(g) => str(g.id)}>
           {(g) => {
-            const failing = () => g().state === "failing";
-            const word = () => (g().state === "ok" ? "Working" : failing() ? "Failing" : "Not checked yet");
-            return <LRow name={gitLabel(g())} line={failing() ? gitWords(g().reason, "Not signing in") : "Git"} lineFault={failing()} value={word()} fault={failing()} onOpen={() => openSystem("Integrations", `git:${str(g().id)}`, true, gitLabel(g()))} />;
+            const s = () => gitState(g());
+            return <LRow name={gitLabel(g())} line={s().fault ? s().status : withReason("Git", s().status)} value={s().word} fault={s().fault} onOpen={() => openSystem("Integrations", `git:${str(g().id)}`, true, gitLabel(g()))} />;
           }}
         </For>
         <For each={mineCon()} keyed={(c) => str(c.id)}>
           {(c) => {
             const l = () => connHealth(c());
-            return <LRow name={str(c().name)} line={connMeta(c())} lineFault={l().bad} value={l().word} fault={l().bad} onOpen={() => openSystem("Integrations", `con:${str(c().id)}`, true, str(c().name))} />;
+            return <LRow name={str(c().name)} line={connMeta(c())} value={l().word} fault={l().bad} onOpen={() => openSystem("Integrations", `con:${str(c().id)}`, true, str(c().name))} />;
           }}
         </For>
         <Show when={none()} fallback={<LRow name="All integrations" onOpen={() => openIntegrations()} />}>

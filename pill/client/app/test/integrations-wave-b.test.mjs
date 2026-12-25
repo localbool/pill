@@ -231,39 +231,40 @@ const M = (over = {}) => ({ id: "nod_a", name: "Mac Studio", os: "macOS", connec
 const K = (over = {}) => ({ id: "icn_1", integration_id: "github", default_node_id: "nod_a", ...over });
 const P = (over = {}) => ({ id: "ipf_1", integration_id: "github", name: "Work", slug: "work", auth_state: "ok", capability_tier: "standard", ...over });
 
-test("state words, the worst first: away hides the rest; Sign in again; Pair again for a browser; Locked; Connected or Added", () => {
+test("states, the worst first, in three words: away hides the rest; signed out; a browser not paired; Locked; Connected", () => {
   const gh = byId("github");
   assert.deepEqual(C.health(gh, undefined, [], [M()]), { word: "", fault: false, why: "" });
   assert.equal(C.health(gh, K(), [P()], [M()]).word, "Connected");
-  assert.equal(C.health(byId("ffmpeg"), K({ integration_id: "ffmpeg" }), [], [M()]).word, "Added");
+  assert.equal(C.health(byId("ffmpeg"), K({ integration_id: "ffmpeg" }), [], [M()]).word, "Connected", "nothing to sign in to");
   const away = C.health(gh, K(), [P({ auth_state: "expired" })], [M({ connected: false, seen: 1000 })], 1000 + 12 * 60_000);
-  assert.deepEqual([away.word, away.fault], ["Not answering", true]);
+  assert.deepEqual([away.word, away.fault, away.status], ["Needs attention", true, "Not answering"]);
   assert.equal(away.why, "Mac Studio is not connected. Last seen 12 minutes ago.");
   const out = C.health(gh, K(), [P({ auth_state: "expired" })], [M()]);
-  assert.deepEqual([out.word, out.fault, out.fix, out.status], ["Sign in again", true, "Sign in again", "Signed out"]);
+  assert.deepEqual([out.word, out.fault, out.fix, out.status], ["Needs attention", true, "Sign in again", "Signed out"]);
   assert.equal(out.why, "Work is signed out.");
   const yb = byId("your-browser");
   const pair = C.health(yb, K({ integration_id: "your-browser" }), [P({ integration_id: "your-browser", name: "Edge", node_id: "nod_a", auth_state: "expired" })], [M()]);
-  assert.deepEqual([pair.word, pair.status], ["Pair again", "Not paired"]);
+  assert.deepEqual([pair.word, pair.fix, pair.status], ["Needs attention", "Pair again", "Not paired"]);
   const edge = P({ integration_id: "your-browser", name: "Edge", node_id: "nod_a", fields: { browser_id: "edge-1" } });
   // Whether a browser answers is what its machine's checklist and tests say, handed in: never a field of the row.
   assert.equal(C.health(yb, K({ integration_id: "your-browser" }), [edge], [M()]).word, "Connected", "nothing heard: no fault");
   const mute = C.health(yb, K({ integration_id: "your-browser" }), [edge], [M({ name: "Sam's MacBook Pro" })], Date.now(), (p) => (p.fields?.browser_id === "edge-1" ? false : undefined));
-  assert.deepEqual([mute.word, mute.fault], ["Not answering", true]);
+  assert.deepEqual([mute.word, mute.fault, mute.status], ["Needs attention", true, "Not answering"]);
   assert.equal(mute.why, "Edge did not answer on Sam's MacBook Pro. Open it, then test again.");
   const bw = byId("bitwarden");
   const locked = C.health(bw, K({ integration_id: "bitwarden", vault_state: { state: "locked" } }), [P({ integration_id: "bitwarden" })], [M()]);
   // No "Unlock" is offered that cannot unlock: the master password would have to be sent (6.2, P1-5).
-  assert.deepEqual([locked.word, locked.fault, locked.fix], ["Locked", false, undefined]);
-  assert.equal(locked.why, "Pill cannot unlock it from here yet, so agents cannot read from it.", "a hub that does not offer the unlock per lease");
+  assert.deepEqual([locked.word, locked.fault, locked.fix, locked.status, locked.notYet], ["Disconnected", false, undefined, "Locked", true]);
+  assert.equal(locked.why, "Pill cannot unlock it from here yet.", "a hub that does not offer the unlock per lease");
   // NI-W4: where it is offered, it stands locked and unlocks per lease in Inbox, said as tokens, never a sentence.
   const vaultAt = (...states) => C.health(bw, K({ integration_id: "bitwarden", vault_state: { state: "locked" } }), states.map((auth_state, i) => P({ integration_id: "bitwarden", id: `ipr_${i}`, name: `Vault ${i + 1}`, auth_state })), [M()], Date.now(), undefined, true);
-  assert.deepEqual(vaultAt("locked", "ok"), { word: "Locked", fault: false, why: "Unlocks per lease in Inbox", status: "Locked" });
+  assert.deepEqual(vaultAt("locked", "ok"), { word: "Connected", fault: false, why: "Unlocks per lease in Inbox", status: "Locked" });
   // A second profile with something of its own to say is never hidden behind a vault at rest.
-  for (const [state, word] of [["unreachable", "Unreachable"], ["unchecked", "Unchecked"], ["a_state_from_later", "Unchecked"], ["expired", "Sign in again"], ["permission_revoked", "Not allowed"], ["missing_binary", "Not installed"]]) {
+  for (const [state, word] of [["unreachable", "Unreachable"], ["unchecked", "Unchecked"], ["a_state_from_later", "Unchecked"], ["expired", "Signed out"], ["permission_revoked", "Not allowed"], ["missing_binary", "Not installed"]]) {
     for (const order of [["locked", state], [state, "locked"]]) {
       const h = vaultAt(...order);
-      assert.equal(h.word, word, order.join());
+      assert.equal(h.status, word, order.join());
+      assert.notEqual(h.word, "Connected", order.join());
       assert.ok(h.why.includes(`Vault ${order.indexOf(state) + 1}`), `${order}: named, ${h.why}`);
     }
   }
@@ -274,17 +275,42 @@ test("state words, the worst first: away hides the rest; Sign in again; Pair aga
   for (const h of [away, out, pair, mute, locked]) assert.ok(!/[·•]/.test(`${h.word} ${h.why}`));
 });
 
-test("a plugin: In test until approved, away when its machine is; the area's sentence for the sidebar", () => {
+test("a plugin: waiting for approval while in test, away when its machine is; the area's sentence for the sidebar", () => {
   const p = { id: "x", name: "Weatherdesk", line: "", type: "cli", node: "nod_a", state: "test" };
-  assert.deepEqual([C.pluginHealth(p, [M()]).word, C.pluginHealth(p, [M()]).fault], ["In test", false]);
-  assert.equal(C.pluginHealth({ ...p, state: "ok" }, [M()]).word, "Added");
-  assert.equal(C.pluginHealth(p, [M({ connected: false })]).word, "Not answering");
+  const says = (h) => [h.word, h.fault, h.status, h.notYet];
+  assert.deepEqual(says(C.pluginHealth(p, [M()])), ["Disconnected", false, "Waiting for approval", true]);
+  assert.deepEqual(says(C.pluginHealth({ ...p, state: "ok" }, [M()])), ["Connected", false, undefined, undefined]);
+  assert.deepEqual(says(C.pluginHealth(p, [M({ connected: false })])), ["Needs attention", true, "Not answering", undefined]);
+  assert.deepEqual(says(C.pluginHealth({ ...p, state: "error" }, [M()])), ["Needs attention", true, "Not working", undefined]);
   const ok = { word: "Connected", fault: false, why: "" };
-  const bad = { word: "Sign in again", fault: true, why: "" };
+  const bad = { word: "Needs attention", fault: true, why: "" };
   assert.deepEqual(C.areaSays([]), { waits: 0, says: "Nothing connected" });
   assert.deepEqual(C.areaSays([ok, ok]), { waits: 0, says: "2 connected" });
-  assert.deepEqual(C.areaSays([bad, ok]), { waits: 1, says: "Sign in again" });
+  assert.deepEqual(C.areaSays([bad, ok]), { waits: 1, says: "Needs attention" });
   assert.deepEqual(C.areaSays([bad, bad, ok]), { waits: 2, says: "2 need attention" });
+});
+
+test("the reason beside the state: short for a second line, in full for a hover, never on what is connected", () => {
+  const gh = byId("github");
+  const two = [P({ auth_state: "expired" }), P({ id: "ipf_2", name: "Personal", auth_state: "expired" })];
+  const at = (ps) => C.health(gh, K(), ps, [M()]);
+  const says = (h) => [C.statusShort(h), C.statusHint(h)];
+  assert.deepEqual(says(at([P()])), ["", ""]);
+  assert.deepEqual(says(at(two)), ["Signed out", "Work and Personal are signed out."], "a sentence that says it stands alone");
+  assert.deepEqual(says(at([P({ auth_state: "missing_binary" })])), ["Not installed", "Not installed: Work"]);
+  assert.deepEqual(says(at([])), ["Not signed in", "Not signed in"]);
+  assert.deepEqual(says(C.pluginHealth({ id: "x", name: "X", line: "", type: "cli", state: "test" }, [])), ["Waiting for approval", "Waiting for approval"]);
+  // Whose it is stands after a colon, however the profile's name ends; a sentence stands on its own.
+  assert.equal(C.statusHint(at([P({ name: "Acme Inc.", auth_state: "missing_binary" })])), "Not installed: Acme Inc.");
+  assert.equal(C.statusHint(at([P({ name: "Acme Inc.", auth_state: "unchecked" })])), "Unchecked: Acme Inc.");
+  assert.equal(C.statusHint(C.pluginHealth({ id: "x", name: "X", line: "", type: "cli", state: "error" }, [])), "Not working. Remove it, then add it again.");
+  // A custom connection from before the integrations says its reason as its why.
+  assert.deepEqual(says({ word: "Disconnected", why: "Waiting for approval" }), ["Waiting for approval", "Waiting for approval"]);
+  assert.equal(C.withReason("Work, on Mac Studio", "Signed out"), "Work, on Mac Studio, signed out");
+  assert.equal(C.withReason("On Mac mini", "MCP server didn't answer"), "On Mac mini, MCP server didn't answer", "an acronym keeps its case");
+  assert.equal(C.withReason("", "Signed out"), "Signed out");
+  assert.equal(C.withReason("Work", undefined), "Work");
+  assert.equal(C.withReason("", ""), "");
 });
 
 test("where it runs: a vendor's servers, each profile's machine for the per-machine four, the reasons a machine cannot", () => {

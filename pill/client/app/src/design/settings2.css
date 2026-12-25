@@ -1035,6 +1035,11 @@ html[data-u-at="phone"] {
   padding: 0;
   text-align: end;
 }
+/* A block, so the cell centres it on the row (an inline icon sits on the text's baseline, low), kept at the end edge. */
+.us-table :is(th, td).end > .ic {
+  display: block;
+  margin-inline-start: auto;
+}
 .us-table.plain :is(th, td):last-child {
   padding-inline-end: 0;
 }

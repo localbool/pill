@@ -205,6 +205,6 @@ test("UX-20(3): the phone's second line keeps a login's case and capitalizes On 
   assert.equal(s("Mac Studio", "Mac Studio"), "On Mac Studio", "a profile named after its machine is said once");
   assert.equal(s("", ""), "");
   const area = read("settings/integrations/Area.tsx");
-  assert.match(area, /const second = connectedSecond;/);
+  assert.match(area, /withReason\(connectedSecond\(/, "the phone's row reads it");
   assert.doesNotMatch(area, /return cap\(\[r\.profiles/, "never the whole line capitalized");
 });

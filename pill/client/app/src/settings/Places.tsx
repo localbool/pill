@@ -10,6 +10,7 @@ import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { NumberInput, NumberInputControl, NumberInputDecrement, NumberInputGroup, NumberInputIncrement } from "@ui-sdk/solid/number-input";
 import type { JSX } from "@solidjs/web";
+import { hasFeature } from "../features";
 import type { ActiveVm, Row } from "@pill/sync";
 import { VM_SLEEP_MINUTES, isMachine, memoryGb, reachOf, sleepMinutes, vmOf, withCurrent } from "@pill/sync";
 import { discussBrief, go, place as where } from "../route";
@@ -46,7 +47,7 @@ import { HUB_LABEL, RUNS_FAIL, hubLabel, seenLabel, slotsLabel, threadsLabel } f
 import { HostedSettings, leaveSettings, shared, titleOf } from "./areaPage";
 import type { AreaDef, AreaProps, GoTo } from "./areaPage";
 import { browserOnline, integrationRows, useCatalog, useMachines, usePlugins } from "./integrations/api";
-import { eachMachine, entryOf, health as integrationHealth, pluginHealth, profileMachine, profilesSay } from "./integrations/catalog";
+import { eachMachine, entryOf, health as integrationHealth, pluginHealth, profileMachine, profilesSay, statusShort, withReason } from "./integrations/catalog";
 import { PermissionList } from "./PermissionRow";
 import type { PermissionItem } from "./PermissionRow";
 import { CUA_WORDS, PLACE_WORDS, leadLine, placeSays } from "../kit/permission";
@@ -2999,7 +3000,7 @@ function KeptHere(props: { node: string; go: GoTo }): JSX.Element {
       const own = eachMachine(e) && all.length;
       const here = own ? all.filter((p) => profileMachine(k, p) === props.node) : all;
       if (own ? !here.length : k.default_node_id !== props.node) return [];
-      const s = integrationHealth(e, k, here, m, Date.now(), (p) => browserOnline(e.id, p));
+      const s = integrationHealth(e, k, here, m, Date.now(), (p) => browserOnline(e.id, p), hasFeature("vault_lease"));
       return [{ key: e.id, name: e.name, line: here.length ? profilesSay(here) : "", s, path: [e.id] }];
     });
     const mine = plugins()
@@ -3012,7 +3013,7 @@ function KeptHere(props: { node: string; go: GoTo }): JSX.Element {
       <LSection name="Integrations kept here">
         <LRows>
           <For each={kept()} keyed={(x) => x.key}>
-            {(x) => <LRow name={x().name} line={x().line || undefined} value={x().s.word || undefined} fault={x().s.fault} onOpen={() => props.go("integrations", x().path)} detailKey={`int:${x().key}`} />}
+            {(x) => <LRow name={x().name} line={withReason(x().line, statusShort(x().s)) || undefined} value={x().s.word || undefined} fault={x().s.fault} onOpen={() => props.go("integrations", x().path)} detailKey={`int:${x().key}`} />}
           </For>
         </LRows>
       </LSection>

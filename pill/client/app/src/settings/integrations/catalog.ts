@@ -11,10 +11,14 @@
 
 import { cleanDetails, failureCopy, noisy, redact, saysNoMore } from "./failureCopy";
 import type { AccessPolicyRow, AuthKind, Category, CategoryId, ConnectionRow, Entry, Health, Level, Machine, Place, PluginRow, ProfileRow, RawManifest, RawWay, Tier, Trigger } from "./types";
-import { AUTH_KINDS, LEVELS, PROFILE_AUTH_STATES } from "./types";
+import { AUTH_KINDS, LEVELS, PROFILE_AUTH_STATES, RETIRED_WORD, STATUS_WORD, UNLISTED_WORD } from "./types";
 import { checkFailureWords } from "../../shell/refusals";
+import { midSentence } from "../connections";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
 import type { ProfileAuthState } from "./types";
+
+export { STATUS_WORD } from "./types";
+export type { StatusWord } from "./types";
 
 /** The built-in forges Pill's Git work runs through: each profile has a Git section, and a Git account moves onto one. */
 export const GIT_FORGES: readonly string[] = ["github", "gitlab", "forgejo"];
@@ -271,7 +275,7 @@ export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry
  * The state of a connection whose built-in is held back from the catalog (`hidden`), made before it was: it still runs,
  * with nothing to fix here, and is never counted as connected.
  */
-export const UNLISTED: Health = { word: "Unlisted", fault: false, why: "", notYet: true };
+export const UNLISTED: Health = { word: UNLISTED_WORD, fault: false, why: "", notYet: true };
 /** The connections made before their built-in was held back, each with its entry: it has no page, so its row disconnects it. */
 export const unlistedOf = (connections: readonly ConnectionRow[]): Array<{ k: ConnectionRow; e: Entry }> =>
   connections.flatMap((k) => {
@@ -281,7 +285,7 @@ export const unlistedOf = (connections: readonly ConnectionRow[]): Array<{ k: Co
 /** Every id the manifests of these lists go by: each one's catalog id and its own. */
 export const shippedIds = (...lists: ReadonlyArray<ReadonlyArray<Pick<RawManifest, "id" | "folder">>>): ReadonlySet<string> => new Set(lists.flatMap((l) => l.flatMap((m) => [m.id, catalogId(m)])));
 /** The state of a connection whose integration no catalog ships any more: nothing to fix, and never counted as connected. */
-export const REMOVED: Health = { word: "Retired", fault: false, why: "", notYet: true };
+export const REMOVED: Health = { word: RETIRED_WORD, fault: false, why: "", notYet: true };
 /** Retired built-ins whose name is not their id's words capitalized, by catalog id. Add such a one in the commit that deletes its manifest. */
 const RETIRED_NAMES: ReadonlyMap<string, string> = new Map([["papis", "papis"]]);
 /** A retired integration's name: its own spelling where kept, else its id's words ("actual-budget" is "Actual Budget"). */
@@ -680,10 +684,19 @@ export function healthErrorDetails(p: Pick<ProfileRow, "last_health_error">): st
   return saysNoMore(whole, healthError(p)) ? "" : whole;
 }
 
+/**
+ * Whether its last check's error is worth a row: there is one, and it says more than the state already does. An error
+ * that is the state's own word ("Locked") with nothing in Details is said by the Status alone.
+ */
+export const errorSaysMore = (p: Pick<ProfileRow, "last_health_error" | "auth_state">): boolean => {
+  const said = healthError(p);
+  return !!said && (!saysNoMore(said, AUTH_STATE_WORD[authStateOf(p)]) || !!healthErrorDetails(p));
+};
+
 /** The profile whose failure the integration's page names: the worst state first, then the newest error. */
 export function failingProfile(profiles: readonly ProfileRow[]): ProfileRow | undefined {
   const rank = (p: ProfileRow) => ({ fault: 0, quiet: 1, ok: 2 })[authTone(authStateOf(p))];
-  return [...profiles].filter((p) => healthError(p)).sort((a, b) => rank(a) - rank(b) || (b.health_incident_at ?? 0) - (a.health_incident_at ?? 0))[0];
+  return [...profiles].filter(errorSaysMore).sort((a, b) => rank(a) - rank(b) || (b.health_incident_at ?? 0) - (a.health_incident_at ?? 0))[0];
 }
 
 // ------------------------------------------------------------------ Assistant auto re-sign-in (IH-2)
@@ -823,7 +836,7 @@ export function notYetWords(auth: string): { word: string; fix: string } {
 
 /**
  * Whether a connection's way signs in to anything (any flow but `none`): one with no profile then is not signed in yet,
- * never "Added". With several ways, the connection's own (`way`); one that names none counts only where every way signs in.
+ * never "Connected". With several ways, the connection's own (`way`); one that names none counts only where every way signs in.
  */
 export function signsIn(e: Pick<Entry, "auth"> & { setup?: Pick<Entry["setup"], "providers"> }, k?: Pick<ConnectionRow, "way">): boolean {
   if (e.auth !== "providers") return e.auth !== "none";
@@ -851,9 +864,10 @@ export function autoReauthAdd(e: Pick<Entry, "id" | "name">): Record<string, unk
 }
 
 /**
- * A connection's state (section 4), the worst first: a machine that is away hides the rest; then a session that
- * ended ("Sign in again", or "Pair again" for a browser); a browser that does not answer; a vault whose time ran out;
- * a machine's own setting taken back; else "Connected" (signed in) or "Added" (nothing to sign in to).
+ * A connection's state (section 4), the worst first: a machine that is away hides the rest; then a session that ended;
+ * a browser that does not answer; a machine's own setting taken back; a tool gone from its machine (each Needs
+ * attention); a vault whose time ran out, a service out of reach, a sign-in not checked or not done yet (each
+ * Disconnected); else Connected, signed in or with nothing to sign in to. `status` says which of them it is.
  *
  * `perLease`: the hub offers a vault's unlock per lease (`vault_lease`). A vault at rest is then how one signed in
  * stands, so a profile that could not be reached or is not checked is said before it, never hidden behind it.
@@ -863,11 +877,11 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
   const pair = e.auth === "extension_pair";
   const hosts = eachMachine(e) && profiles.length ? [...new Set(profiles.map((p) => profileMachine(k, p)))] : k.default_node_id ? [k.default_node_id] : [];
   const gone = e.tier === "remote" ? "" : (hosts.map((id) => awayWhy(machines, id, now)).find(Boolean) ?? "");
-  if (gone) return { word: "Not answering", fault: true, why: gone };
+  if (gone) return { word: STATUS_WORD.attention, fault: true, why: gone, status: "Not answering" };
   const out = profiles.filter((p) => p.auth_state === "expired");
   if (out.length)
     return {
-      word: pair ? "Pair again" : "Sign in again",
+      word: STATUS_WORD.attention,
       fault: true,
       why: `${said(out.map((p) => p.name), "profiles")} ${out.length === 1 ? "is" : "are"} ${pair ? "no longer paired" : "signed out"}.`,
       fix: pair ? "Pair again" : "Sign in again",
@@ -877,62 +891,95 @@ export function health(e: Entry, k: ConnectionRow | undefined, profiles: readonl
   const mute = pair ? profiles.filter((p) => online(p) === false) : [];
   if (mute.length) {
     const on = said([...new Set(mute.map((p) => machineName(machines, profileMachine(k, p))))], "machines");
-    return { word: "Not answering", fault: true, why: `${said(mute.map((p) => p.name), "browsers")} did not answer on ${on}. Open ${mute.length === 1 ? "it" : "them"}, then test again.`, fix: "Test connection" };
+    return { word: STATUS_WORD.attention, fault: true, why: `${said(mute.map((p) => p.name), "browsers")} did not answer on ${on}. Open ${mute.length === 1 ? "it" : "them"}, then test again.`, fix: "Test connection", status: "Not answering" };
   }
   const revoked = profiles.filter((p) => p.auth_state === "permission_revoked");
-  if (revoked.length) return { word: "Not allowed", fault: true, why: `${said(revoked.map((p) => p.name), "profiles")} lost a permission on its machine.`, fix: "Allow again", status: "Not allowed" };
+  if (revoked.length) return { word: STATUS_WORD.attention, fault: true, why: `${said(revoked.map((p) => p.name), "profiles")} lost a permission on its machine.`, fix: "Allow again", status: "Not allowed" };
   // Its tool is gone from its machine (IH-1): a fault, never "Connected". Install it again, then test.
   const missing = profiles.filter((p) => authStateOf(p) === "missing_binary");
-  if (missing.length) return { word: AUTH_STATE_WORD.missing_binary, fault: true, why: said(missing.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.missing_binary };
+  if (missing.length) return { word: STATUS_WORD.attention, fault: true, why: said(missing.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.missing_binary };
   const vault = k.vault_state;
   const shut = profiles.some((p) => p.auth_state === "locked") || vault?.state === "locked" || (vault?.state === "unlocked" && !!vault.until_ms && vault.until_ms <= now);
+  // Where the hub does not offer the unlock per lease, nothing here can unlock it: not usable, so never counted as ready.
   const rests = perLease && isLeaseVault(e);
-  if (shut && !rests) return { word: VAULT_LOCKED.word, fault: false, why: `${VAULT_CANNOT}, so agents cannot read from it.`, status: VAULT_LOCKED.word };
+  if (shut && !rests) return { word: STATUS_WORD.disconnected, fault: false, why: `${VAULT_CANNOT}.`, status: VAULT_LOCKED.word, notYet: true };
   // Two checks in a row did not reach it: still usable, so quiet, but never said to be connected and well.
   const away = profiles.filter((p) => authStateOf(p) === "unreachable");
-  if (away.length) return { word: AUTH_STATE_WORD.unreachable, fault: false, why: said(away.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unreachable };
+  if (away.length) return { word: STATUS_WORD.disconnected, fault: false, why: said(away.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unreachable };
   // Not checked yet (a sign-in left before it was done, moved in from Git, or a state this client does not know): said
   // as that, never "Connected", with the sign-in that puts it right beside Test connection.
   const unchecked = profiles.filter((p) => authStateOf(p) === "unchecked");
-  if (unchecked.length) return { word: AUTH_STATE_WORD.unchecked, fault: false, why: said(unchecked.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unchecked, fix: notYetWords(flowOf(e, k)).fix, notYet: true };
-  // A vault stands locked (NI-W4), every profile of it signed in: it is unlocked for one lease at a time in Inbox, with
-  // its credential typed there and never kept, and locks again once the item is fetched. Nothing here offers an unlock.
-  if (shut) return { word: VAULT_LOCKED.word, fault: false, why: VAULT_LOCKED.how, status: VAULT_LOCKED.word };
-  // Nothing signed in yet where there is something to sign in to: never "Added", never "Connected".
+  if (unchecked.length) return { word: STATUS_WORD.disconnected, fault: false, why: said(unchecked.map((p) => p.name), "profiles"), status: AUTH_STATE_WORD.unchecked, fix: notYetWords(flowOf(e, k)).fix, notYet: true };
+  // A vault stands locked (NI-W4), every profile of it signed in: connected, and usable. It is unlocked for one lease at a
+  // time in Inbox, with its credential typed there and never kept, and locks again once the item is fetched. Nothing here
+  // offers an unlock. With no profile left it is not signed in, as below.
+  if (shut && profiles.length) return { word: STATUS_WORD.connected, fault: false, why: VAULT_LOCKED.how, status: VAULT_LOCKED.word };
+  // Nothing signed in yet where there is something to sign in to: never "Connected".
   if (!profiles.length && signsIn(e, k)) {
     const not = notYetWords(flowOf(e, k));
-    return { word: not.word, fault: false, why: "", fix: not.fix, status: not.word, notYet: true };
+    return { word: STATUS_WORD.disconnected, fault: false, why: "", fix: not.fix, status: not.word, notYet: true };
   }
-  return { word: profiles.length ? "Connected" : "Added", fault: false, why: "" };
+  return { word: STATUS_WORD.connected, fault: false, why: "" };
 }
 
-/** A plugin's state: away, In test until approved, else Added. */
+/** A plugin's state: failing its checks or away (Needs attention), waiting for approval while in test (Disconnected), else Connected. */
 export function pluginHealth(p: PluginRow, machines: readonly Machine[]): Health {
-  if (p.state === "error") return { word: "Not working", fault: true, why: "It no longer passes its checks. Remove it, then add it again.", fix: "Remove" };
+  if (p.state === "error") return { word: STATUS_WORD.attention, fault: true, why: "Remove it, then add it again.", fix: "Remove", status: "Not working" };
   const n = machines.find((m) => m.id === p.node);
-  if (p.node && n?.heard !== false && !n?.connected) return { word: "Not answering", fault: true, why: n ? `${n.name} is not connected.` : "Its machine is gone." };
-  if (p.state === "test") return { word: "In test", fault: false, why: "Agents cannot use it until you approve it.", fix: "Approve", notYet: true };
-  return { word: "Added", fault: false, why: "" };
+  if (p.node && n?.heard !== false && !n?.connected) return { word: STATUS_WORD.attention, fault: true, why: n ? `${n.name} is not connected.` : "Its machine is gone.", status: "Not answering" };
+  if (p.state === "test") return { word: STATUS_WORD.disconnected, fault: false, why: "", fix: "Approve", status: "Waiting for approval", notYet: true };
+  return { word: STATUS_WORD.connected, fault: false, why: "" };
+}
+
+/**
+ * A line with its reason after it, as plain text: "Work, on Mac Studio, signed out" (a name or an acronym keeps its
+ * case); either alone, as it is, where the other is empty.
+ */
+export const withReason = (line: string, reason: string | undefined): string => (line && reason ? `${line}, ${midSentence(reason)}` : line || reason || "");
+
+/** Statuses whose `why` is whose it is, the profiles' names: never read as a sentence, however a name ends ("Acme Inc."). */
+const WHY_NAMES: ReadonlySet<string> = new Set([AUTH_STATE_WORD.missing_binary, AUTH_STATE_WORD.unreachable, AUTH_STATE_WORD.unchecked]);
+
+/** A status and more of it: whose it is ("Unchecked: Work"), or a sentence after it ("Not working. Remove it, then add it again."). */
+export const statusWith = (status: string, more: string): string => (!status || !more ? status || more : WHY_NAMES.has(status) ? `${status}: ${more}` : `${status}. ${more}`);
+
+/**
+ * Why a row is not connected, short enough for its second line: "Signed out", "Waiting for approval", a custom
+ * connection's own reason ("In test"); "" when it is connected.
+ */
+export const statusShort = (h: Pick<Health, "word" | "status" | "why">): string => (h.word === STATUS_WORD.connected ? "" : h.status || h.why);
+
+/** Statuses whose `why` is a sentence that already says them ("Work is signed out."): the sentence stands alone. */
+const WHY_SAYS_IT: ReadonlySet<string> = new Set(["Signed out", "Not paired", "Not allowed", "Not answering"]);
+
+/**
+ * Why it is not connected, in full (a table row's hover, a plugin's page): the reason, then whose it is or what to do
+ * ("Not installed" and the profile's name), or a sentence that says both ("Work is signed out."); "" when connected.
+ */
+export function statusHint(h: Pick<Health, "word" | "status" | "why">): string {
+  if (h.word === STATUS_WORD.connected) return "";
+  if (!h.status || !h.why) return h.status || h.why;
+  return WHY_SAYS_IT.has(h.status) ? h.why : statusWith(h.status, h.why);
 }
 
 /**
  * Whether a connection's or a plugin's state counts as connected: never one not usable yet (`Health.notYet`: Unchecked,
  * Not signed in, Not paired, Not allowed before a first Allow, In test). Read off the state's own flag, never its word
  * (a permission taken back is "Not allowed" too, a fault, and counts in the faults instead). The Settings sidebar's
- * "N connected" counts the ready ones alone; the Connected tab's pill counts every row listed under it (Review 1 P2-3),
+ * "N connected" counts the ready ones alone; the Added tab's pill counts every row listed under it (Review 1 P2-3),
  * a row not ready yet listed with its honest word so its Sign in, Test connection or Approve stays a tap away.
  */
 export const readyHealth = (h: Pick<Health, "notYet">): boolean => !h.notYet;
 
 /**
- * What the Settings sidebar says of the area (2): the fault's word when there is one, "3 need attention"; else "10
+ * What the Settings sidebar says of the area (2): "Needs attention" for one fault, "3 need attention"; else "10
  * connected" when every state is ready, "2 of 5 connected" when some are not ready yet ("0 of 1 connected" when none
  * is), or "Nothing connected" when there is none; and how many wait. One Unchecked, Not signed in, Not paired, Not
  * allowed or In test never counts as connected (`readyHealth`), as `integrationsWaiting` counts them.
  */
 export function areaSays(states: readonly Health[]): { waits: number; says: string } {
   const faults = states.filter((s) => s.fault);
-  if (faults.length === 1) return { waits: 1, says: faults[0]!.word };
+  if (faults.length === 1) return { waits: 1, says: STATUS_WORD.attention };
   if (faults.length > 1) return { waits: faults.length, says: `${faults.length} need attention` };
   const ready = states.filter(readyHealth).length;
   const all = states.length;

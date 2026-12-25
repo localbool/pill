@@ -36,7 +36,7 @@ import { ProfilePage } from "./integrations/Profile";
 import { PluginDetail } from "./integrations/PluginDetail";
 import { SetupHost } from "./integrations/SetupSheet";
 import { integrationRows, profileBySlug, useCatalog, usePlugins } from "./integrations/api";
-import { CATEGORIES, categoryOf, entryOf, others, readyHealth } from "./integrations/catalog";
+import { CATEGORIES, categoryOf, entryOf, others, readyHealth, STATUS_WORD } from "./integrations/catalog";
 import { replaceIntegrations } from "./integrations/launch";
 import { TierChip } from "./integrations/parts";
 import type { Health } from "./integrations/types";
@@ -226,7 +226,7 @@ const connRows = shared(() => {
 /**
  * What waits for the member in Integrations (7.12; spec 2): a custom connection whose health stands in the way or
  * waits for an approval, each Git account that is failing, and (`states`) each built-in connection and plugin in a
- * fault. Its words: the one thing's, "{n} need attention"; else "N connected" when every row listed is ready, "R of N
+ * fault. Its words: "Needs attention" for one, "{n} need attention"; else "N connected" when every row listed is ready, "R of N
  * connected" when some are not ready yet ("0 of N connected" when none is), and "Nothing connected" when none is listed.
  * A row counts as ready only by `readyHealth`: never a built-in Unchecked or not signed in yet, a custom connection In
  * test (`notYet`: under test, waiting for approval, or a state this client does not know), or a Git account not checked
@@ -238,7 +238,7 @@ export function integrationsWaiting(connections: Row[], accounts: Row[], states:
   const failing = accounts.filter((g) => g.state === "failing");
   const faults = states.filter((h) => h.fault);
   const waits = waiting.length + failing.length + faults.length;
-  if (waits === 1) return { waits, says: faults[0]?.word ?? waiting[0]?.word ?? "Git account failing" };
+  if (waits === 1) return { waits, says: STATUS_WORD.attention };
   if (waits > 1) return { waits, says: `${waits} need attention` };
   const ready = healths.filter(readyHealth).length + accounts.filter((g) => readyHealth(gitState(g))).length + states.filter(readyHealth).length;
   const all = connections.length + accounts.length + states.length;
@@ -285,7 +285,7 @@ function ConnectionPage(props: { id: string; go: AreaProps["go"] }): JSX.Element
           <LPage lead={str(c().summary).trim() || undefined}>
             <LSection name="Integration" id="con-h">
               <LRows>
-                <LRow name="State" line={l().line || undefined} lineFault={l().bad} value={l().word} fault={l().bad} end={l().test ? test : undefined} />
+                <LRow name="Status" line={l().line || undefined} value={l().word} fault={l().bad} end={l().test ? test : undefined} />
                 <Show when={l().fix || l().approve}>
                   <li class="us-row-x">{l().fix ? fix : approve}</li>
                 </Show>

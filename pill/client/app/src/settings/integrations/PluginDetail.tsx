@@ -19,8 +19,8 @@ import { LSwitch } from "../Form";
 import type { GoTo } from "../areaPage";
 import { plainWords } from "../../shell/refusals";
 import { PLUGINS_NOT_HERE, connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, pluginApprove, pluginRemove, profilesOf, reloadCatalog, sandboxesIntegrations, updateConnection, useListsPlugins, useMachines, usePlugins } from "./api";
-import { accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor } from "./catalog";
-import type { ConnectionRow, Machine, PluginRow, PluginRuns } from "./types";
+import { accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor, statusHint } from "./catalog";
+import type { ConnectionRow, Health, Machine, PluginRow, PluginRuns } from "./types";
 import { AccessSheet, placesUsing, toolAccessSays, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { StopsRows, UNHEARD_HOST, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
@@ -50,6 +50,9 @@ export const pluginLevel = (p: PluginRow & { level?: string; capability_tier?: s
 
 /** What Access says while the plugin is in test: no place can be given it until it is approved. */
 export const APPROVE_FIRST_SAYS = "Approve this plugin to give projects access.";
+
+/** The line under Health's Status: the reason, and what to do about it. */
+export const pluginDetailLine = (h: Pick<Health, "word" | "status" | "why">): string | undefined => statusHint(h) || undefined;
 
 /** What the page says where the plugin is not found: the hub lists none yet, or it is gone. */
 export const pluginMissingSays = (lists: boolean): string => (lists ? "This plugin is no longer here." : "This hub does not list your own plugins yet.");
@@ -245,7 +248,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
       </Show>
       <LSection name="Health" id="plg-health">
         <LRows label="Health">
-          <LRow name="Status" line={h().why || undefined} value={h().word} fault={h().fault} />
+          <LRow name="Status" line={pluginDetailLine(h())} value={h().word} fault={h().fault} />
         </LRows>
       </LSection>
       <LSection name="Plugin" id="plg-facts">

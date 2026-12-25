@@ -376,7 +376,7 @@ for (const [name, env, want] of [
   [
     "a hub that does not offer the unlock per lease shows none of it in Settings",
     {},
-    () => ({ page: { status: { says: "Locked", cannot: false }, row: false }, profile: { status: { says: "Locked", cannot: true }, row: false }, token: false, perLease: false, cannot: true }),
+    () => ({ page: { status: { says: "Disconnected", cannot: true }, row: false }, profile: { status: { says: "Disconnected", cannot: true }, row: false }, token: false, perLease: false, cannot: true }),
   ],
   [
     "a hub told to offer it shows each vault Connected, with its Vault row, and OpenBao's verify token",
@@ -525,8 +525,8 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     }, 15_000);
     const polls = (await pairCalls(app, look)).filter((c) => c.name.startsWith("read:"));
     assert.ok(polls.length >= 2 && polls.every((c) => c.args.profile === edgeId || c.args.profile === chrome.id), `one poll for each browser, each named: ${J(polls.map((c) => c.args))}`);
-    const mute = await until(() => app.run(`/Not answering/.test(document.querySelector('.us-page')?.innerText ?? '')`), 15_000);
-    assert.ok(mute, `an offline browser reads Not answering: ${(await app.run(`document.querySelector('.us-page')?.innerText ?? ''`)).slice(0, 600)}`);
+    const mute = await until(() => app.run(`/, not answering$/m.test(document.querySelector('.us-page section[data-sec-name="Profiles"]')?.innerText ?? '')`), 15_000);
+    assert.ok(mute, `an offline browser's row says it is not answering: ${(await app.run(`document.querySelector('.us-page')?.innerText ?? ''`)).slice(0, 600)}`);
     step("Test connection: each browser by its profile");
     const before = (await sentList(app)).length;
     assert.ok(await press(app, 'section[data-sec-name="Health"]', /^Test connection$/), "Health offers Test connection");

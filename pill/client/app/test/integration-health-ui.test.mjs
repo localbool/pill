@@ -4,7 +4,7 @@
 // module compiled with its JSX and its imports stood in for), `api.ts` with the hub's line stood in, and what the
 // screens send and say is read from the source text.
 //
-// Pinned here: all seven `ProfileAuthState`s said as themselves everywhere, `missing_binary` and `unreachable` never as
+// Pinned here: all seven `ProfileAuthState`s said as one of three states with the reason beside it, `missing_binary` and `unreachable` never as
 // signed in or connected (P2-6); Last checked and the last error as structured rows; Test connection on every runtime,
 // a hosted server's naming no machine; Assistant auto re-sign-in as the member's standing rule
 // (`integration.auto_reauth:<id>`), turned on by `rule.add` and off by `rule.remove`; a sign-in part's action, Not now,
@@ -98,43 +98,50 @@ test("the integration's state: missing_binary and unreachable are never Connecte
   const gh = byId("github");
   const at = (s, extra = {}) => C.health(gh, conn(), [prof({ auth_state: s, ...extra })], [mac("n1", "Studio")]);
   assert.equal(at("ok").word, "Connected");
-  assert.deepEqual(pick(at("missing_binary")), { word: "Not installed", fault: true, status: "Not installed" });
-  assert.deepEqual(pick(at("unreachable")), { word: "Unreachable", fault: false, status: "Unreachable" });
-  assert.deepEqual(pick(at("unchecked")), { word: "Unchecked", fault: false, status: "Unchecked" });
+  assert.deepEqual(pick(at("missing_binary")), { word: "Needs attention", fault: true, status: "Not installed" });
+  assert.deepEqual(pick(at("unreachable")), { word: "Disconnected", fault: false, status: "Unreachable" });
+  assert.deepEqual(pick(at("unchecked")), { word: "Disconnected", fault: false, status: "Unchecked" });
+  assert.deepEqual(STATES.map((s) => [s, at(s).word]), [["ok", "Connected"], ["expired", "Needs attention"], ["locked", "Disconnected"], ["permission_revoked", "Needs attention"], ["unchecked", "Disconnected"], ["missing_binary", "Needs attention"], ["unreachable", "Disconnected"]]);
+  // Unchecked is not ready yet, nor a vault nothing here can unlock; Unreachable is still usable (`authUsable`).
+  assert.deepEqual(STATES.filter((s) => at(s).notYet), ["locked", "unchecked"]);
   assert.equal(at("expired").status, "Signed out");
   assert.equal(at("permission_revoked").status, "Not allowed");
   assert.equal(at("locked").status, "Locked");
   for (const s of STATES.filter((x) => x !== "ok")) assert.notEqual(at(s).word, "Connected", s);
   // The worst first: a fault before a quiet state, whichever profile holds it.
   const two = C.health(gh, conn(), [prof({ auth_state: "unreachable" }), prof({ id: "ipr_2", name: "Home", auth_state: "missing_binary" })], [mac("n1", "Studio")]);
-  assert.deepEqual([two.word, two.fault, two.why], ["Not installed", true, "Home"], "the profile named, never a sentence");
+  assert.deepEqual([two.word, two.status, two.fault, two.why], ["Needs attention", "Not installed", true, "Home"], "the profile named, never a sentence");
   // A fault counts toward the sidebar's waiting; a quiet state does not.
-  assert.deepEqual(C.areaSays([at("missing_binary"), at("unreachable")]), { waits: 1, says: "Not installed" });
+  assert.deepEqual(C.areaSays([at("missing_binary"), at("unreachable")]), { waits: 1, says: "Needs attention" });
 });
 const pick = (h) => ({ word: h.word, fault: h.fault, status: h.status });
 
-test("a profile's row and its Sign-in say each state as itself", () => {
+test("a profile's row and its Sign-in say one of the three states, and why beside it", () => {
   const gh = byId("github");
   const rows = STATES.map((s) => [s, D.profileState(gh, conn(), prof({ auth_state: s }), [mac("n1", "Studio")])]);
-  assert.deepEqual(Object.fromEntries(rows.map(([s, v]) => [s, [v.word, v.fault]])), {
-    ok: ["Standard", false],
-    expired: ["Signed out", true],
-    locked: ["Locked", false],
-    permission_revoked: ["Not allowed", true],
-    unchecked: ["Unchecked", false],
-    missing_binary: ["Not installed", true],
-    unreachable: ["Unreachable", false],
+  assert.deepEqual(Object.fromEntries(rows.map(([s, v]) => [s, [v.word, v.fault, v.detail]])), {
+    ok: ["Standard", false, undefined],
+    expired: ["Needs attention", true, "Signed out"],
+    locked: ["Disconnected", false, "Locked"],
+    permission_revoked: ["Needs attention", true, "Not allowed"],
+    unchecked: ["Disconnected", false, "Unchecked"],
+    missing_binary: ["Needs attention", true, "Not installed"],
+    unreachable: ["Disconnected", false, "Unreachable"],
   });
   const sign = Object.fromEntries(STATES.map((s) => [s, P.signInState(gh, conn(), prof({ auth_state: s }), [mac("n1", "Studio")])]));
-  assert.equal(sign.ok.word, "Signed in");
-  for (const s of ["missing_binary", "unreachable", "unchecked"]) {
-    assert.notEqual(sign[s].word, "Signed in", s);
-    assert.equal(sign[s].why, "", `${s}: no sentence under it`);
-  }
+  assert.deepEqual(Object.fromEntries(STATES.map((s) => [s, [sign[s].word, sign[s].why, sign[s].fault]])), {
+    ok: ["Connected", "", false],
+    expired: ["Needs attention", "Signed out", true],
+    locked: ["Disconnected", "Locked. Pill cannot unlock it from here yet.", false],
+    permission_revoked: ["Needs attention", "Not allowed", true],
+    unchecked: ["Disconnected", "Unchecked", false],
+    missing_binary: ["Needs attention", "Not installed", true],
+    unreachable: ["Disconnected", "Unreachable", false],
+  });
   for (const s of ["missing_binary", "unreachable"]) assert.equal(sign[s].fix, undefined, `${s}: Test connection is its way on, not a sign-in`);
   // Unchecked (a setup left before it finished): its sign-in is offered, as the integration's Health offers it, with
   // Test connection kept on its Status row (Review 1 note 5).
-  assert.deepEqual(sign.unchecked, { word: "Unchecked", why: "", fault: false, fix: "Sign in" });
+  assert.deepEqual(sign.unchecked, { word: "Disconnected", why: "Unchecked", fault: false, fix: "Sign in" });
   assert.match(source("settings/integrations/Profile.tsx"), /const testToo = \(\) => authStateOf\(props\.p\) === "unchecked" && !!s\(\)\.fix && !pair\(\);/);
   // One whose way signs in to nothing has no sign-in to offer.
   assert.equal(P.signInState({ auth: "none", tier: "open_source_cli" }, conn(), prof({ auth_state: "unchecked" }), [mac("n1", "Studio")]).fix, undefined);
@@ -193,7 +200,7 @@ test("Last error never shows the node's raw HTTP body, docs link, ids or code (i
   }
   // Every Last error row reads it through healthError: Health, Sign-in and Inbox's sign-in part.
   assert.match(source("settings/integrations/Detail.tsx"), /text: healthError\(p\)/);
-  assert.match(source("settings/integrations/Profile.tsx"), /const err = \(\) => healthError\(props\.p\);/);
+  assert.match(source("settings/integrations/Profile.tsx"), /const err = \(\) => \(errorSaysMore\(props\.p\) \? healthError\(props\.p\) : ""\);/);
   assert.match(source("asks/ConnectPart.tsx"), /const err = p \? healthError\(p\) : "";/);
 });
 
@@ -475,20 +482,20 @@ test("the surface's own rules: no mid-dot, no status dot, no prose for a state, 
 
 // ------------------------------------------------------------------ no phantom "Connected" (itm_01MA7KBN3MNKNZXSTJW38FBPSA)
 
-test("a connection with nothing signed in yet is never Added or Connected, and an unchecked one is never counted as connected", () => {
+test("a connection with nothing signed in yet is never Connected, and an unchecked one is never counted as connected", () => {
   const wa = byId("wacli");
   const studio = [mac("n1", "Studio")];
   const k = (id) => conn({ integration_id: id });
   // No profile on a way that signs in: its own words, by how it signs in, with the sign-in that starts it.
-  assert.deepEqual(pick(C.health(wa, k("wacli"), [], studio)), { word: "Not signed in", fault: false, status: "Not signed in" });
+  assert.deepEqual(pick(C.health(wa, k("wacli"), [], studio)), { word: "Disconnected", fault: false, status: "Not signed in" });
   assert.equal(C.health(wa, k("wacli"), [], studio).fix, "Sign in");
   assert.deepEqual(C.notYetWords("extension_pair"), { word: "Not paired", fix: "Pair" });
   assert.deepEqual(C.notYetWords("local_permission"), { word: "Not allowed", fix: "Allow" });
   assert.deepEqual(C.notYetWords("qr_code"), { word: "Not signed in", fix: "Sign in" });
-  // Nothing to sign in to: Added, as before.
+  // Nothing to sign in to: Connected.
   const none = CAT.find((e) => e.auth === "none");
   assert.ok(none, "an entry with nothing to sign in to");
-  assert.equal(C.health(none, k(none.id), [], studio).word, "Added");
+  assert.equal(C.health(none, k(none.id), [], studio).word, "Connected");
   assert.equal(C.signsIn(none), false);
   assert.equal(C.signsIn(wa), true);
   // Several ways: the connection's own way decides; one that names none counts only where every way signs in.
@@ -499,7 +506,7 @@ test("a connection with nothing signed in yet is never Added or Connected, and a
   assert.equal(C.signsIn({ auth: "providers", setup: { providers: [{ id: "a", flow: "device_code" }, { id: "b", flow: "oauth_pkce" }] } }), true);
   // An unchecked profile (a setup left before it finished): Unchecked, never Connected, with Sign in offered.
   const left = C.health(wa, k("wacli"), [prof({ integration_id: "wacli", auth_state: "unchecked", name: "Phone" })], studio);
-  assert.deepEqual(pick(left), { word: "Unchecked", fault: false, status: "Unchecked" });
+  assert.deepEqual(pick(left), { word: "Disconnected", fault: false, status: "Unchecked" });
   assert.equal(left.fix, "Sign in");
   // The sidebar's count: only a ready connection is connected.
   const ready = C.health(wa, k("wacli"), [prof({ integration_id: "wacli", auth_state: "ok" })], studio);
@@ -509,18 +516,18 @@ test("a connection with nothing signed in yet is never Added or Connected, and a
   assert.deepEqual(C.areaSays([ready, ready]), { waits: 0, says: "2 connected" });
   assert.deepEqual(C.areaSays([]), { waits: 0, says: "Nothing connected" });
   // A plugin not approved yet is In test: agents cannot use it, so never counted as connected (Review 1 P2-3).
-  // Read off the state's own flag (`notYet`), never its word (Review 2 minor 1): a permission never allowed yet and one
+  // Read off the state's own flag (`notYet`), never its reason (Review 2 minor 1): a permission never allowed yet and one
   // taken back are both "Not allowed", but only the first is not ready; the second is a fault.
   const im = byId("imessage");
   const notAllowedYet = C.health(im, k("imessage"), [], studio);
   const revoked = C.health(im, k("imessage"), [prof({ integration_id: "imessage", auth_state: "permission_revoked", name: "Mac" })], studio);
-  assert.deepEqual([notAllowedYet.word, notAllowedYet.fault, revoked.word, revoked.fault], ["Not allowed", false, "Not allowed", true]);
+  assert.deepEqual([notAllowedYet.word, notAllowedYet.status, notAllowedYet.fault, revoked.word, revoked.status, revoked.fault], ["Disconnected", "Not allowed", false, "Needs attention", "Not allowed", true]);
   const inTest = C.pluginHealth({ state: "test" }, []);
   for (const [h, is] of [[left, false], [C.health(wa, k("wacli"), [], studio), false], [notAllowedYet, false], [inTest, false], [ready, true], [revoked, true]]) {
     assert.equal(C.readyHealth(h), is, `${h.word}${h.fault ? " (fault)" : ""}`);
   }
-  assert.equal(C.readyHealth({ word: "Unchecked" }), true, "a word alone says nothing: only the flag does");
-  // The Connected tab lists an abandoned WhatsApp setup and a plugin in test with their honest word, and its pill counts
+  assert.equal(C.readyHealth({ word: "Disconnected" }), true, "a word alone says nothing: only the flag does");
+  // The Added tab lists an abandoned WhatsApp setup and a plugin in test with their honest word, and its pill counts
   // every row listed (itm_01MAESWGCG1G3ZN7BWCZR627RA); the sidebar counts the ready ones alone (Review 1 P2-3).
   const rows = [ready, left, C.health(wa, k("wacli"), [], studio), inTest];
   assert.deepEqual(rows.map(C.readyHealth), [true, false, false, false]);
@@ -528,7 +535,7 @@ test("a connection with nothing signed in yet is never Added or Connected, and a
   assert.equal(C.areaSays([left]).says, "0 of 1 connected");
   assert.equal("connectedCount" in C, false, "no ready-only tab count");
   const area = source("settings/integrations/Area.tsx");
-  assert.match(area, /name: "Connected", n: props\.rows\.length \}/, "the tab's pill is every row listed");
+  assert.match(area, /name: "Added", n: props\.rows\.length \}/, "the tab's pill is every row listed");
 });
 
 test("Health's action for an unchecked profile is its sign-in (Test connection stays on the Status row); none yet starts one", () => {
@@ -548,6 +555,153 @@ test("Health's action for an unchecked profile is its sign-in (Test connection s
   const ok = prof({ integration_id: "wacli", auth_state: "ok" });
   assert.equal(D.healthFix(wa, C.health(wa, k, [ok], studio), [ok]), null);
   const detail = source("settings/integrations/Detail.tsx");
-  assert.match(detail, /const testToo = \(\) => props\.h\.word === AUTH_STATE_WORD\.unchecked && !!fix\(\) && props\.profiles\.length > 0;/);
+  assert.match(detail, /const testToo = \(\) => props\.h\.status === AUTH_STATE_WORD\.unchecked && !!fix\(\) && props\.profiles\.length > 0;/);
   assert.match(detail, /testToo\(\) && !testing\(\) \? \(\n\s*<button type="button" class="u-btn" onClick=\{\(\) => void test\(\)\}>\n\s*Test connection/);
+});
+
+// ------------------------------------------------------------------ the three states (itm_01MAF8Q5CRF15PPC2A9WX1FAP8)
+
+test("Health's line says why, once: the reason alone with one profile, whose it is with several", () => {
+  const gh = byId("github");
+  const studio = [mac("n1", "Studio")];
+  const line = (states, k = conn()) => {
+    const ps = states.map((s, i) => prof({ id: `ipr_${i}`, name: ["Work", "Personal"][i], auth_state: s }));
+    return D.healthDetailLine(C.health(gh, k, ps, studio), ps.length);
+  };
+  assert.equal(line(["ok"]), undefined);
+  assert.equal(line(["expired"]), "Signed out");
+  assert.equal(line(["expired", "expired"]), "Work and Personal are signed out.");
+  assert.equal(line(["permission_revoked"]), "Not allowed");
+  assert.equal(line(["permission_revoked", "ok"]), "Work lost a permission on its machine.");
+  assert.equal(line(["missing_binary"]), "Not installed");
+  assert.equal(line(["missing_binary", "ok"]), "Not installed: Work");
+  assert.equal(line(["unreachable"]), "Unreachable");
+  assert.equal(line(["unreachable", "ok"]), "Unreachable: Work");
+  assert.equal(line(["unchecked"]), "Unchecked");
+  assert.equal(line(["unchecked", "unchecked"]), "Unchecked: Work and Personal");
+  assert.equal(line(["locked"]), "Locked. Pill cannot unlock it from here yet.");
+  assert.equal(line([]), "Not signed in");
+  assert.equal(D.healthDetailLine(C.health(gh, conn(), [prof({ auth_state: "ok" })], [mac("n1", "Studio", false)]), 1), "Studio is not connected.");
+  const pair = byId("your-browser");
+  assert.equal(D.healthDetailLine(C.health(pair, conn({ integration_id: "your-browser" }), [prof({ integration_id: "your-browser", name: "Edge", node_id: "n1", auth_state: "expired" })], studio), 1), "Not paired");
+});
+
+test("the page reads the reason, never the state's word, where it decides: the vault's timer and Test connection", () => {
+  const detail = source("settings/integrations/Detail.tsx");
+  assert.ok(detail.includes('const open = () => props.k.vault_state?.state === "unlocked" && props.h.status !== VAULT_LOCKED.word && (!until() || until() > Date.now());'));
+  assert.doesNotMatch(detail, /h\.word [!=]== (?!STATUS_WORD)/, "no check on a word that is one of three");
+  assert.equal(detail.match(/value=\{testing\(\) \? <Spin label="Testing" \/> : props\.h\.word\}/g).length, 2, "Health and a paired browser's");
+  // A vault whose time ran out is no longer open: the state it is read from still says Locked.
+  const bw = byId("bitwarden");
+  const k = conn({ integration_id: "bitwarden", vault_state: { state: "unlocked", until_ms: 1 } });
+  const shut = C.health(bw, k, [prof({ integration_id: "bitwarden" })], [mac("n1", "Studio")]);
+  assert.deepEqual([shut.word, shut.status], ["Disconnected", "Locked"]);
+});
+
+test("no row of any integration says a fourth state: built-ins, plugins, custom connections, Git accounts", async () => {
+  const three = Object.values(C.STATUS_WORD);
+  assert.deepEqual(three, ["Connected", "Needs attention", "Disconnected"]);
+  const Conn = await load("settings/connections");
+  const Area = await loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str } });
+  const machines = [[mac("n1", "Studio")], [mac("n1", "Studio", false)]];
+  const seen = new Set();
+  for (const e of CAT) for (const ms of machines) for (const s of [undefined, ...STATES, "a_state_from_later"]) {
+    const ps = s ? [prof({ integration_id: e.id, node_id: "n1", auth_state: s })] : [];
+    const h = C.health(e, conn({ integration_id: e.id }), ps, ms);
+    assert.ok(three.includes(h.word), `${e.id} ${s}: ${h.word}`);
+    // A state that is not Connected always says why.
+    if (h.word !== "Connected") assert.ok(C.statusShort(h), `${e.id} ${s}: no reason`);
+    assert.equal(h.fault, h.word === "Needs attention", `${e.id} ${s}: the fault colour is Needs attention's alone`);
+    if (s) assert.ok(three.includes(P.signInState(e, conn({ integration_id: e.id }), ps[0], ms).word), `${e.id} ${s}`);
+    seen.add(h.word);
+  }
+  for (const state of ["ok", "test", "error"]) for (const ms of machines) assert.ok(three.includes(C.pluginHealth({ id: "x", state, node: "n1" }, ms).word), state);
+  for (const state of ["ok", "test", "sign_in", "failing", "broken", "later"]) for (const type of ["cli", "mcp", "reader"]) {
+    const h = Conn.connHealth({ id: "con_1", name: "Tool", state: { state }, backend: { type } });
+    assert.ok(three.includes(h.word), `${type} ${state}: ${h.word}`);
+    assert.equal(!!h.line, h.word !== "Connected", `${type} ${state}: its reason`);
+    assert.equal(!!h.bad, h.word === "Needs attention", `${type} ${state}`);
+  }
+  for (const state of ["ok", "failing", "unknown"]) assert.ok(three.includes(Area.gitState({ state }).word), state);
+  assert.deepEqual([...seen].sort(), [...three].sort(), "every state is reached");
+  // Two rows say something else. A connection whose integration has left the catalog needs no one, and is never ready.
+  assert.deepEqual(C.REMOVED, { word: "Retired", fault: false, why: "", notYet: true });
+  assert.deepEqual([C.statusShort(C.REMOVED), C.statusHint(C.REMOVED)], ["", ""], "its word says it all");
+  // The other: one made before its integration was held back from the catalog, with no page either.
+  assert.deepEqual(C.UNLISTED, { word: "Unlisted", fault: false, why: "", notYet: true });
+  assert.deepEqual([C.statusShort(C.UNLISTED), C.statusHint(C.UNLISTED)], ["", ""]);
+  assert.ok([C.REMOVED, C.UNLISTED].every((h) => Area.stateRank(h) > Area.stateRank({ word: "Disconnected" })), "both after the three states");
+});
+
+test("a sign-in part's chip for a custom connection: ok once it is connected, quiet while it is not ready, a fault in the fault's colour", async () => {
+  const part = source("asks/ConnectPart.tsx");
+  const tone = /tone: (h\.bad \? "fault" : !h\.notYet \? "ok" : "quiet")/.exec(part)?.[1];
+  assert.ok(tone, "read off the flags, never the word");
+  const of = new Function("h", `return ${tone};`);
+  const Conn = await load("settings/connections");
+  const at = (state) => of(Conn.connHealth({ id: "con_1", name: "Tool", state: { state }, backend: { type: "mcp", server: "docs" } }));
+  assert.deepEqual(["ok", "test", "later", "sign_in", "failing", "broken"].map(at), ["ok", "quiet", "quiet", "fault", "fault", "fault"]);
+});
+
+test("a project's Git rows: one moved onto a forge the catalog lacks stays listed; one GitHub took over is GitHub's row alone", async () => {
+  const src = source("settings/ProjectParts.tsx");
+  assert.ok(src.includes("const mineGit = createMemo(() => gitLeft(gits(), ints.profiles(), catalog()).filter(covered));"), "the catalog given, as Integrations gives it");
+  const Git = await loadTsx("settings/Git", { "../ui": { str } });
+  const { gitLeft, gitState } = await loadTsx("settings/integrations/Area", { "./catalog": C, "../../ui": { str }, "../Git": Git });
+  const accounts = [{ id: "g1", forge: "other", login: "lab", state: "failing" }, { id: "g2", forge: "github", login: "octo", state: "ok" }, { id: "g3", forge: "gitlab", login: "new", state: "unchecked" }];
+  const profiles = [
+    { id: "p1", integration_id: "git", name: "Lab", git_config: { legacy_git_account: "g1" } },
+    { id: "p2", integration_id: "github", name: "octo", git_config: { legacy_git_account: "g2" } },
+  ];
+  const left = gitLeft(accounts, profiles, CAT);
+  assert.deepEqual(left.map((g) => [g.id, gitState(g).word]), [["g1", "Needs attention"], ["g3", "Disconnected"]]);
+  assert.ok(src.includes('line={s().fault ? s().status : withReason("Git", s().status)}'), "why, in its second line");
+  assert.equal(gitState({ state: "failing", reason: "HTTP 401: Bad credentials" }).status, "The forge refused the token");
+  assert.equal(C.withReason("Git", gitState(accounts[2]).status), "Git, not checked yet");
+  assert.equal(C.withReason("Git", gitState(accounts[1]).status), "Git");
+});
+
+test("Last error: no row where it only says the state again; kept where it, its details or another profile says more", () => {
+  const at = (auth_state, last_health_error, more = {}) => prof({ auth_state, last_health_error, ...more });
+  assert.equal(D.lastErrorOf([at("locked", "Locked")]), null);
+  assert.equal(D.lastErrorOf([at("locked", "locked.")]), null, "its case and its full stop aside");
+  assert.equal(D.lastErrorOf([at("locked", "")]), null);
+  assert.equal(D.lastErrorOf([at("locked", "The vault did not answer")])?.text, "The vault did not answer");
+  assert.equal(D.lastErrorOf([at("expired", "Locked")])?.text, "Locked", "another state's word is news");
+  assert.equal(D.lastErrorOf([at("locked", "Locked"), at("unreachable", "Connection timed out", { id: "ipr_2", name: "Personal" })])?.name, "Last error: Personal");
+  assert.ok(source("settings/integrations/Profile.tsx").includes('const err = () => (errorSaysMore(props.p) ? healthError(props.p) : "");'), "the profile's page alike");
+});
+
+test("a reason is never in the fault's colour: red is the state's word alone", () => {
+  for (const f of ["settings/integrations/Profile.tsx", "settings/integrations/Detail.tsx", "settings/integrations/PluginDetail.tsx", "settings/integrations/Area.tsx", "settings/Integrations.tsx", "settings/Git.tsx", "settings/ProjectParts.tsx"]) assert.ok(!code(f).includes("lineFault"), f);
+});
+
+test("a locked vault: not ready where the hub offers no unlock per lease, connected where it does (itm_01MAF5CJ5M0X79GQZW5TVBBSGM)", () => {
+  const studio = [mac("n1", "Studio")];
+  for (const id of ["bitwarden", "openbao"]) {
+    const e = byId(id);
+    const k = conn({ integration_id: id, vault_state: { state: "locked" } });
+    const at = (perLease, ...states) => C.health(e, k, states.map((s, i) => prof({ id: `ipr_${i}`, integration_id: id, name: `Vault ${i + 1}`, auth_state: s })), studio, Date.now(), undefined, perLease);
+    // Not offered: nothing here can unlock it, so agents cannot use it.
+    const shut = at(false, "locked");
+    assert.deepEqual([shut.word, shut.status, shut.fault, shut.notYet], ["Disconnected", "Locked", false, true], id);
+    assert.equal(D.healthDetailLine(shut, 1), "Locked. Pill cannot unlock it from here yet.");
+    assert.deepEqual(C.areaSays([shut]), { waits: 0, says: "0 of 1 connected" });
+    // Offered: locked is how it stands between leases. Its Vault row says so, so its Status has no line, nor its row.
+    const rests = at(true, "locked");
+    assert.deepEqual(rests, { word: "Connected", fault: false, why: "Unlocks per lease in Inbox", status: "Locked" }, id);
+    assert.equal(C.readyHealth(rests), true);
+    assert.equal(D.healthDetailLine(rests, 1), undefined, "said once, on the Vault row");
+    assert.deepEqual([C.statusShort(rests), C.statusHint(rests)], ["", ""]);
+    assert.deepEqual(C.areaSays([rests]), { waits: 0, says: "1 connected" });
+    // Unreachable is still usable either way, and is never hidden behind the lock where the unlock is offered.
+    const away = at(true, "locked", "unreachable");
+    assert.deepEqual([away.word, away.status, away.notYet], ["Disconnected", "Unreachable", undefined], id);
+    assert.deepEqual(C.areaSays([away]), { waits: 0, says: "1 connected" });
+    // A vault with no profile left is not signed in, whatever its last state was: never Connected.
+    const none = at(true);
+    assert.deepEqual([none.word, none.status, none.notYet], ["Disconnected", "Not signed in", true], id);
+  }
+  // Every screen that says a built-in's state reads the same flag, so one vault never says two things.
+  for (const f of ["settings/integrations/Area.tsx", "settings/integrations/Detail.tsx", "settings/integrations/ThreadSuggestCard.tsx", "settings/Places.tsx"]) assert.ok(code(f).includes('hasFeature("vault_lease")'), f);
 });

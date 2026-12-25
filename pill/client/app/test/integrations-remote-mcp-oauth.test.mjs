@@ -345,11 +345,11 @@ test("lowering a hosted MCP server's level asks first, and its signed-out row sa
   assert.match(PROFILE, /if \(lowerSignsOut\(props\.entry, props\.p\)\) \{\n\s+setWhy\(""\);\n\s+return void setLowering\(to\);/);
   const k = { id: "con_1", integration_id: "notion" };
   const reason = "Level lowered, sign in again";
-  assert.deepEqual(P.signInState(hosted, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: reason }, []), { word: "Signed out", why: reason, fault: true, fix: "Sign in again" });
-  assert.equal(P.signInState(hosted, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: "Signed out" }, []).why, "", "never said twice");
+  assert.deepEqual(P.signInState(hosted, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: reason }, []), { word: "Needs attention", why: `Signed out. ${reason}`, fault: true, fix: "Sign in again" });
+  assert.equal(P.signInState(hosted, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: "Signed out" }, []).why, "Signed out", "never said twice");
   // The way the profile took decides (wayOf), as lowerSignsOut: a key way of a hosted integration says no reason.
-  assert.equal(P.signInState(byWay, k, { id: "ipr_1", name: "Work", provider: "oauth", auth_state: "expired", auth_reason: reason }, []).why, reason);
-  assert.equal(P.signInState(byWay, k, { id: "ipr_1", name: "Work", provider: "key", auth_state: "expired", auth_reason: "probe: HTTP 401" }, []).why, "");
+  assert.equal(P.signInState(byWay, k, { id: "ipr_1", name: "Work", provider: "oauth", auth_state: "expired", auth_reason: reason }, []).why, `Signed out. ${reason}`);
+  assert.equal(P.signInState(byWay, k, { id: "ipr_1", name: "Work", provider: "key", auth_state: "expired", auth_reason: "probe: HTTP 401" }, []).why, "Signed out");
   // The server named as the way's selects fill it, at their defaults on the entry's page.
   const pagerduty = { fields: [{ name: "region", type: "select", default: "us", options: [{ value: "us", vars: { mcp: "mcp.pagerduty.com" } }, { value: "eu", vars: { mcp: "mcp.eu.pagerduty.com" } }] }] };
   assert.equal(C.serverHost("{region.mcp}", pagerduty), "mcp.pagerduty.com");
@@ -357,7 +357,7 @@ test("lowering a hosted MCP server's level asks first, and its signed-out row sa
   assert.equal(C.serverHost("mcp.notion.com", {}), "mcp.notion.com");
   assert.equal(C.serverHost("{nope.x}", pagerduty), "", "never a raw placeholder");
   assert.match(source("settings/integrations/Detail.tsx"), /serverHost\(e\(\)\.runs\.host, e\(\)\.setup\)/);
-  assert.equal(P.signInState({ auth: "api_key_guided", tier: "remote" }, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: "probe: HTTP 401 from api.example.com" }, []).why, "", "another kind's reason (a probe's output) is never shown");
+  assert.equal(P.signInState({ auth: "api_key_guided", tier: "remote" }, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: "probe: HTTP 401 from api.example.com" }, []).why, "Signed out", "another kind's reason (a probe's output) is never shown");
 });
 
 // ------------------------------------------------------------------ a sign-in that could not start leaves nothing behind (#26251)

@@ -91,28 +91,28 @@ test("where it runs, by name, as the hub picks a machine (of_kind): never a raw 
 
 test("CLI and MCP health in the canonical words, and Test now or Try now in every state that can use it", () => {
   for (const backend of [{ type: "cli", program: "deployctl", health_cmd: [] }, { type: "mcp", server: "docs" }]) {
-    assert.deepEqual(C.connHealth(conn({ backend })), { word: "Working", line: "", test: { kind: "test", label: "Test now", aria: "Test Tool now" } });
-    assert.deepEqual(C.connHealth(conn({ backend, state: { state: "test" } })), { word: "In test", line: "", notYet: true, test: { kind: "test", label: "Test again", aria: "Test Tool again" } });
+    assert.deepEqual(C.connHealth(conn({ backend })), { word: "Connected", line: "", test: { kind: "test", label: "Test now", aria: "Test Tool now" } });
+    assert.deepEqual(C.connHealth(conn({ backend, state: { state: "test" } })), { word: "Disconnected", line: "In test", notYet: true, test: { kind: "test", label: "Test again", aria: "Test Tool again" } });
     const failing = C.connHealth(conn({ backend, state: { state: "failing", since: Date.UTC(2026, 0, 1, 9, 5) } }));
-    assert.equal(failing.word, "Not answering");
+    assert.equal(failing.word, "Needs attention");
     assert.match(failing.line, /^Not answering since \d\d:\d\d$/);
     assert.deepEqual([failing.bad, failing.fix], [true, { kind: "test", label: "Try now", aria: "Try Tool now" }]);
     const broken = C.connHealth(conn({ backend, state: { state: "broken" }, last_reason: "node is revoked" }));
-    assert.deepEqual([broken.word, broken.line, broken.bad, broken.fix?.label, broken.test], ["Broken", "Its machine was removed", true, "Try now", undefined]);
-    // Only In test is not ready yet: Working and every fault leave the flag out altogether.
+    assert.deepEqual([broken.word, broken.line, broken.bad, broken.fix?.label, broken.test], ["Needs attention", "Its machine was removed", true, "Try now", undefined]);
+    // Only In test is not ready yet: Connected and every fault leave the flag out altogether.
     for (const h of [C.connHealth(conn({ backend })), failing, broken]) assert.equal("notYet" in h, false, h.word);
     assert.equal(C.connHealth(conn({ backend, state: { state: "broken" } })).line, "Broken");
     // Signed out: Test now, with a credential or without one; nothing signs it in yet.
     for (const credential of [undefined, "deploy-key"]) {
       const out = C.connHealth(conn({ backend, credential, state: { state: "sign_in" } }));
-      assert.deepEqual([out.word, out.line, out.bad, out.fix, out.test], ["Signed out", "Sign in again", true, { kind: "test", label: "Test now", aria: "Test Tool now" }, undefined]);
+      assert.deepEqual([out.word, out.line, out.bad, out.fix, out.test], ["Needs attention", "Sign in again", true, { kind: "test", label: "Test now", aria: "Test Tool now" }, undefined]);
       assert.equal("notYet" in out, false, "Signed out is a fault, not not-yet");
     }
   }
-  // A state this client does not know is never said to be working.
-  assert.deepEqual(C.connHealth(conn({ state: { state: "later" }, backend: { type: "mcp", server: "docs" } })), { word: "In test", line: "", notYet: true });
-  assert.deepEqual(C.connHealth(conn({ state: undefined, backend: { type: "mcp", server: "docs" } })), { word: "In test", line: "", notYet: true });
-  assert.equal(C.connHealth(conn({ state: "ok", backend: { type: "mcp", server: "docs" } })).word, "Working", "a bare state string reads the same");
+  // A state this client does not know is never said to be connected.
+  assert.deepEqual(C.connHealth(conn({ state: { state: "later" }, backend: { type: "mcp", server: "docs" } })), { word: "Disconnected", line: "In test", notYet: true });
+  assert.deepEqual(C.connHealth(conn({ state: undefined, backend: { type: "mcp", server: "docs" } })), { word: "Disconnected", line: "In test", notYet: true });
+  assert.equal(C.connHealth(conn({ state: "ok", backend: { type: "mcp", server: "docs" } })).word, "Connected", "a bare state string reads the same");
 });
 
 test("a reader is offered nothing in any state: the hub never checks one", () => {
@@ -122,11 +122,11 @@ test("a reader is offered nothing in any state: the hub never checks one", () =>
     const h = reader(s);
     assert.equal(h.fix, undefined, `${s.state}: a fix`);
     assert.equal(h.test, undefined, `${s.state}: a test`);
-    assert.ok(["Working", "In test", "Signed out", "Not answering", "Broken"].includes(h.word), s.state);
+    assert.ok(["Connected", "Needs attention", "Disconnected"].includes(h.word), s.state);
   }
   // A reader a thread wrote waits on nothing: approving it would change nothing.
   const byThread = reader({ state: "test" }, { reader: { versions: [version({ kind: "thread", thread: THR })], runs_on: { on: "kind", kind: "any" } } });
-  assert.deepEqual(byThread, { word: "In test", line: "", notYet: true });
+  assert.deepEqual(byThread, { word: "Disconnected", line: "In test", notYet: true });
   assert.equal(reader({ state: "broken" }, { last_reason: "reader checks are not supported yet" }).line, "Checks aren't available for readers yet");
 });
 
@@ -180,7 +180,7 @@ test("a thread's CLI probe in test waits for approval: calm, Approve check write
   assert.equal(C.waitingApproval(waiting), true);
   const h = C.connHealth(waiting);
   // Approve check is its page's alone (beside the quoted check), never its row's quick fix.
-  assert.deepEqual(h, { word: "In test", line: "Waiting for approval", notYet: true, approve: { kind: "approve", label: "Approve check", aria: "Approve check for Tool" } });
+  assert.deepEqual(h, { word: "Disconnected", line: "Waiting for approval", notYet: true, approve: { kind: "approve", label: "Approve check", aria: "Approve check for Tool" } });
   assert.equal(h.fix, undefined, "no inline approve on the row");
   assert.notEqual(h.bad, true, "calm, not a fault");
   assert.equal(C.connMeta(waiting), "Waiting for approval");
@@ -379,11 +379,11 @@ async function openSettings(app, area, ...path) {
 /** An integration's page is a ledger (7.12, A page is a ledger): its section "Integration" holds its state and facts as rows. */
 const SEC = `document.querySelector('.us-page .us-sec[data-sec-name="Integration"]')`;
 /** Each row of that section by its name: its value, else its second line (the health check's command); State apart. */
-const factsOf = `Object.fromEntries([...${SEC}.querySelectorAll(':scope > .us-rows > li')].map((li) => [li.querySelector('.us-row-n')?.textContent.trim() ?? '', (li.querySelector('.us-row-v')?.textContent ?? li.querySelector('.us-row-s')?.textContent ?? '').trim()]).filter(([k]) => k && k !== 'State'))`;
+const factsOf = `Object.fromEntries([...${SEC}.querySelectorAll(':scope > .us-rows > li')].map((li) => [li.querySelector('.us-row-n')?.textContent.trim() ?? '', (li.querySelector('.us-row-v')?.textContent ?? li.querySelector('.us-row-s')?.textContent ?? '').trim()]).filter(([k]) => k && k !== 'Status'))`;
 /** A row of that section by its name. */
 const factRow = (k) => `[...${SEC}.querySelectorAll(':scope > .us-rows > li')].find((li) => li.querySelector('.us-row-n')?.textContent.trim() === ${J(k)})`;
-/** The state row: its word, its line and whether the line is in the fault colour. */
-const stateOf = `(() => { const li = ${factRow("State")}; const s = li?.querySelector('.us-row-s'); return { word: li?.querySelector('.us-row-v')?.textContent.trim() ?? '', line: s?.textContent.trim() ?? '', fault: !!s?.classList.contains('fault') }; })()`;
+/** The state row: its word, its line, whether the word is in the fault colour, and whether the line is (`red`: never). */
+const stateOf = `(() => { const li = ${factRow("Status")}; const s = li?.querySelector('.us-row-s'); return { word: li?.querySelector('.us-row-v')?.textContent.trim() ?? '', line: s?.textContent.trim() ?? '', fault: !!li?.querySelector('.us-row-v')?.classList.contains('fault'), red: !!s?.classList.contains('fault') }; })()`;
 /** The buttons of the section "Integration": Test now, Try now or Approve check, whichever its state offers. */
 const secButtons = `[...${SEC}.querySelectorAll('button')].map((b) => b.textContent.trim())`;
 /** Back, up to Integrations: the page's own (opened cold, the sidebar folded), else the sidebar header's beside it (#38479). */
@@ -415,8 +415,8 @@ test("Settings > Integrations: a CLI, an MCP server and a reader, each page's fa
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.us-page .us-col .us-sec')].map((s) => s.dataset.secName)`), []);
     assert.ok(await app.run(`!!${button(`document.querySelector('.us-page .um-int-top')`, "Add custom plugin")}`));
     const tabs = await app.run(`[...document.querySelectorAll('.us-page .um-int-tabs [role=tab]')].map((t) => [t.querySelector('.um-int-tab-t')?.textContent, t.getAttribute('aria-selected')])`);
-    assert.deepEqual(tabs[0], ["Connected", "true"], JSON.stringify(tabs));
-    assert.equal(tabs.length, 9, "Connected and the eight categories");
+    assert.deepEqual(tabs[0], ["Added", "true"], JSON.stringify(tabs));
+    assert.equal(tabs.length, 9, "Added and the eight categories");
     // Every custom connection says Custom beside its name.
     assert.ok(await app.run(`[...${CONNECTED}.querySelectorAll('button.us-table-b, .us-rows > li > button.us-row')].filter((b) => b.dataset.detailKey?.startsWith('con:')).every((b) => b.querySelector('.um-int-tier-custom')?.textContent.trim() === 'Custom')`), "Custom on each custom connection");
     assert.ok(!(await app.run(`!!${button("document.querySelector('.us-page')", "Add a custom plugin with agent")}`)), "the old words");
@@ -425,16 +425,16 @@ test("Settings > Integrations: a CLI, an MCP server and a reader, each page's fa
     await app.until(`!!${connRow("Docs server")} && !!${connRow("Deploy tool")} && !!${connRow("Cliq")}`, 15_000);
     const listed = (await app.run(connRows)).filter((l) => l.key.startsWith("con:"));
     for (const l of listed) {
-      assert.ok(["Working", "In test", "Signed out", "Not answering", "Broken"].includes(l.state), J(l));
+      assert.ok(["Connected", "Needs attention", "Disconnected"].includes(l.state), J(l));
       assert.match(l.key, /^con:con_/, "the row keeps its detail key");
       // The table holds state words alone (5.1): a row's quick fix lives on its page.
       assert.equal(l.buttons, 1, `${l.name}: a button beside its name ${J(l)}`);
     }
     const by = (name) => listed.find((l) => l.name === name);
-    assert.equal(by("Docs server").state, "Broken");
+    assert.equal(by("Docs server").state, "Needs attention");
     // The member's own probe: no machine here answers checks, so it stays in test.
-    assert.deepEqual([by("Deploy tool").state, by("Deploy tool").on], ["In test", w.studio.name]);
-    assert.equal(by("Cliq").state, "In test");
+    assert.deepEqual([by("Deploy tool").state, by("Deploy tool").on], ["Disconnected", w.studio.name]);
+    assert.equal(by("Cliq").state, "Disconnected");
     for (const n of ["Cobalt only", "Elsewhere only", "All but Cobalt"]) assert.ok(by(n), `${n}: every custom connection is listed, whatever it reaches ${J(listed)}`);
     // What needs the member comes first (5.1): every row in a fault before every row that is not.
     assert.equal(by("Docs server").fault, true);
@@ -448,7 +448,7 @@ test("Settings > Integrations: a CLI, an MCP server and a reader, each page's fa
     const cli = await app.run(factsOf);
     // m7 (#26009): a tool from before integrations says it is reached from its own machine alone.
     assert.deepEqual(cli, { Type: "CLI", Program: "deployctl", Skill: "deploying", "Health check": "deployctl status", "Runs on": w.studio.name, "Remote access": "Host machine only", "Last checked": "Not yet", Category: "deploy" });
-    assert.equal((await app.run(stateOf)).word, "In test");
+    assert.deepEqual(await app.run(stateOf), { word: "Disconnected", line: "In test", fault: false, red: false });
     // What it is for: the page's one sentence before its sections (7.12, A page is a ledger), not a fact among the rows.
     assert.equal(await app.run(`document.querySelector('.us-page .us-col > .us-lead')?.textContent`), "Ships builds to staging");
     const pageText = await app.run(`document.querySelector('.us-page .us-col').innerText`);
@@ -476,7 +476,7 @@ test("Settings > Integrations: a CLI, an MCP server and a reader, each page's fa
     const tested = w.con("Docs server");
     const pageRev = `Number(__pill.the().row('connection', ${J(tested.id)})?.rev ?? 0)`;
     await app.until(`${pageRev} >= ${Number(tested.rev)}`);
-    await app.until(`${stateOf}.word === 'Broken'`);
+    await app.until(`${stateOf}.word === 'Needs attention'`);
     const mcp = await app.run(factsOf);
     assert.deepEqual([mcp.Type, mcp.Server, mcp["Health tool"], mcp["Runs on"], mcp.Summary], ["MCP", "docs", "search", w.home.name, undefined]);
     assert.equal(await app.run(`document.querySelector('.us-page .us-col > .us-lead')?.textContent`), "Searches the team docs");
@@ -491,14 +491,14 @@ test("Settings > Integrations: a CLI, an MCP server and a reader, each page's fa
     assert.equal(ticked.row, true, `the Server row rebuilt by the tick ${J(ticked)}`);
     assert.equal(ticked.value, true, `the Server row's value rebuilt by the tick ${J(ticked)}`);
     // What is wrong: the state row's second line, in the fault colour (never calm).
-    assert.deepEqual(await app.run(stateOf), { word: "Broken", line: "Its machine was removed", fault: true });
+    assert.deepEqual(await app.run(stateOf), { word: "Needs attention", line: "Its machine was removed", fault: true, red: false });
     assert.deepEqual(await app.run(secButtons), ["Try now"]);
     assert.deepEqual(hygiene(await app.run(readable(".us-page"))), []);
 
     step("back on the list, the broken one still says so");
     await app.run(`${BACK}.click()`);
     await app.until(`!!${connRow("Docs server")}`);
-    assert.equal((await app.run(connRows)).find((l) => l.name === "Docs server")?.state, "Broken");
+    assert.equal((await app.run(connRows)).find((l) => l.name === "Docs server")?.state, "Needs attention");
 
     step("a reader's page: what it reads and its routines, and nothing to test");
     await app.until(`!!${connRow("Cliq")}`);
@@ -772,10 +772,10 @@ test("a project's page: its sections, Memory's ask, Integrations, then Pause, St
     // Each row: its health word at its end, and its line: what is wrong, else its summary.
     const value = (n) => `${projRow(SEC, n)}.querySelector('.us-row-v')?.textContent.trim()`;
     const line = (n) => `${projRow(SEC, n)}.querySelector('.us-row-s')?.textContent.trim()`;
-    assert.equal(await app.run(value("Docs server")), "Broken");
+    assert.equal(await app.run(value("Docs server")), "Needs attention");
     assert.equal(await app.run(line("Docs server")), "Its machine was removed");
-    assert.equal(await app.run(`${projRow(SEC, "Docs server")}.querySelector('.us-row-v').classList.contains('fault')`), true, "Broken in the fault colour");
-    assert.equal(await app.run(line("Deploy tool")), "Ships builds to staging");
+    assert.equal(await app.run(`${projRow(SEC, "Docs server")}.querySelector('.us-row-v').classList.contains('fault')`), true, "Needs attention in the fault colour");
+    assert.equal(await app.run(line("Deploy tool")), "In test", "why it is Disconnected, before what it is for");
     assert.equal(await app.run(value("GitHub")), "octo, standard", "how the project may use GitHub: its octo profile, standard");
     assert.deepEqual(hygiene(await app.run(readable(".main .pji"))), []);
 
@@ -1357,7 +1357,7 @@ const layoutOf = ({ page = ".us-page", col = ".us-page .us-col", facts = "Integr
   const sec = ${facts ? `qa('.us-sec').find((s) => s.dataset.secName === ${J(facts)})` : "null"};
   const lis = sec ? [...sec.querySelectorAll(':scope > .us-rows > li')] : [];
   const nameOf = (li) => li.querySelector('.us-row-n')?.textContent.trim() ?? '';
-  const stateLi = lis.find((li) => nameOf(li) === 'State');
+  const stateLi = lis.find((li) => nameOf(li) === 'Status');
   const rows = qa('.stfr').filter((r) => r.getClientRects().length && r.querySelector(':scope>.ilb .kl') && r.querySelector(':scope>.stfv')).map((r) => {
     const kl = r.querySelector(':scope>.ilb .kl');
     const inf = r.querySelector(':scope>.ilb .inf');
@@ -1391,12 +1391,13 @@ const layoutOf = ({ page = ".us-page", col = ".us-page .us-col", facts = "Integr
     summaryInFacts: lis.some((li) => nameOf(li) === 'Summary') || !!sec?.querySelector('.us-lead'),
     summaryW: R(lead)?.width ?? 0,
     // Each fact (State and its quick-fix row apart): its name on the column's start edge, what it ends with on the end
-    // edge, and a value on its name's line.
+    // edge, and a value on its name's line, or level with the two where a line stands under the name
+    // (but a row that holds its value to the name's line, us-row-lvl).
     facts: lis.filter((li) => li !== stateLi && !li.classList.contains('us-row-x')).map((li) => {
       const n = li.querySelector('.us-row-n'), v = li.querySelector('.us-row-v'), e = li.querySelector('.us-row-e');
-      return { k: nameOf(li), start: R(n).left - C.left, end: v ? C.right - R(e).right : null, level: v ? Math.abs(mid(R(v)) - words(n)) : null, top: R(li).top };
+      return { k: nameOf(li), start: R(n).left - C.left, end: v ? C.right - R(e).right : null, level: v ? Math.abs(mid(R(v)) - (li.querySelector('.us-row-s') && !li.classList.contains('us-row-lvl') ? mid(R(li.querySelector('.us-row-t'))) : words(n))) : null, top: R(li).top };
     }),
-    test: btn && { inRow: btn.closest('li') === stateLi && !!btn.closest('.us-row-e'), h: R(btn).height, right: C.right - R(btn).right, left: R(btn).left - C.left, mid: mid(R(btn)) - mid(R(stateName)), sameLine: R(btn).top < R(stateName).bottom },
+    test: btn && { inRow: btn.closest('li') === stateLi && !!btn.closest('.us-row-e'), h: R(btn).height, right: C.right - R(btn).right, left: R(btn).left - C.left, mid: mid(R(btn)) - mid(R(stateLi.querySelector('.us-row-s') ? stateLi.querySelector('.us-row-t') : stateName)), sameLine: R(btn).top < R(stateName).bottom },
     note: { text: note?.textContent ?? '', left: note ? R(note).left - C.left : null, inRow: !!stateLi?.querySelector('.why') },
     rows,
     used: dsn && { valueX: R(dsn.querySelector('.vt')).left, labelX: R(dsn.querySelector('.kl')).left, gap: R(dsn.querySelector('.vt')).top - R(dsn.querySelector('.kl')).bottom, kl: getComputedStyle(dsn.querySelector('.kl')).font === getComputedStyle(q('.dsa .stfr .kl')).font },
@@ -1447,7 +1448,7 @@ async function at(app, width, height, mode, finger) {
   await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
 }
 /** The State row's own action (Test now, Test again), at its end. */
-const TEST_NOW = `${factRow("State")}?.querySelector('.us-row-e .btn')`;
+const TEST_NOW = `${factRow("Status")}?.querySelector('.us-row-e .btn')`;
 /** A refusal it said: under the section, on a line of its own. */
 const REFUSAL = `${SEC}?.querySelector(':scope > .why')`;
 
@@ -1500,7 +1501,7 @@ test("an integration's page lines up at 1440, an iPad's 834 (finger and mouse), 
         assert.deepEqual(m.command.args.filter(([, n]) => n !== 1), [], `${at_}: an argument split across lines`);
         if (width === 390) assert.ok(m.command.lines > 1, `${at_}: the command never wrapped, so no split was tried`);
         // The short facts' even columns were the window's head (a grid of facts); a ledger's facts are rows (7.12).
-        // Test now: the State row's end, on the column's end edge, level with the row's name.
+        // Test now: the State row's end, on the column's end edge, level with the row's words (its name, and why under it).
         assert.ok(m.test?.inRow, `${at_}: Test now ${J(m.test)}`);
         assert.ok(m.test.sameLine && Math.abs(m.test.right - (m.phone ? 16 : 0)) <= 1 && Math.abs(m.test.mid) <= 2, `${at_}: Test now off the State row's line or the end edge ${J(m.test)}`);
         assert.equal(m.test.h >= 44, big, `${at_}: Test now is ${m.test.h}px tall`);

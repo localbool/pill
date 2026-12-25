@@ -634,19 +634,19 @@ test("Settings 10: Integrations is its own module, keyed on its first part, the 
   assert.match(g, /export function GitPart\(\): JSX\.Element \{\s*return <><\/>;\s*\}/);
   assert.match(g, /<LRow name="Status"/, "the account page says Status (7.12)");
   // P2-6: what waits in Integrations, as the list of areas says it.
-  const ok = { health: { word: "Working" } };
+  const ok = { health: { word: "Connected" } };
   assert.deepEqual(integrations.integrationsWaiting([ok, ok], []), { waits: 0, says: "2 connected" });
   assert.deepEqual(integrations.integrationsWaiting([], []), { waits: 0, says: "Nothing connected" });
   // A custom connection In test (or in a state this client does not know) is not ready yet: never N connected.
-  assert.deepEqual(integrations.integrationsWaiting([ok, { health: { word: "In test", notYet: true } }], []), { waits: 0, says: "1 of 2 connected" });
-  assert.deepEqual(integrations.integrationsWaiting([{ health: { word: "In test", notYet: true } }], []), { waits: 0, says: "0 of 1 connected" });
-  assert.deepEqual(integrations.integrationsWaiting([{ health: { word: "Sign in again", bad: true } }, ok], []), { waits: 1, says: "Sign in again" });
-  assert.deepEqual(integrations.integrationsWaiting([ok], [{ state: "failing" }]), { waits: 1, says: "Git account failing" });
-  assert.deepEqual(integrations.integrationsWaiting([{ health: { word: "Approve check", approve: {} } }], [{ state: "failing" }]), { waits: 2, says: "2 need attention" });
+  assert.deepEqual(integrations.integrationsWaiting([ok, { health: { word: "Disconnected", notYet: true } }], []), { waits: 0, says: "1 of 2 connected" });
+  assert.deepEqual(integrations.integrationsWaiting([{ health: { word: "Disconnected", notYet: true } }], []), { waits: 0, says: "0 of 1 connected" });
+  assert.deepEqual(integrations.integrationsWaiting([{ health: { word: "Needs attention", bad: true } }, ok], []), { waits: 1, says: "Needs attention" });
+  assert.deepEqual(integrations.integrationsWaiting([ok], [{ state: "failing" }]), { waits: 1, says: "Needs attention" });
+  assert.deepEqual(integrations.integrationsWaiting([{ health: { word: "Disconnected", approve: {} } }], [{ state: "failing" }]), { waits: 2, says: "2 need attention" });
   // Integrations Wave B: each built-in connection's and plugin's fault counts too (INTEGRATIONS_UNIFIED_SPEC 2).
   assert.match(s, /says: \(\) => integrationsWaiting\(connRows\(\)\.connections\(\), gitLeft\(gitRows\(\)\.accounts\(\), integrationRows\(\)\.profiles\(\), useCatalog\(\)\(\)\), waveStates\(\)\)\.says,/);
-  assert.deepEqual(integrations.integrationsWaiting([ok], [], [{ word: "Sign in again", fault: true }, { word: "Connected", fault: false }]), { waits: 1, says: "Sign in again" });
-  assert.deepEqual(integrations.integrationsWaiting([], [], [{ word: "Connected", fault: false }, { word: "Added", fault: false }]), { waits: 0, says: "2 connected" });
+  assert.deepEqual(integrations.integrationsWaiting([ok], [], [{ word: "Needs attention", fault: true }, { word: "Connected", fault: false }]), { waits: 1, says: "Needs attention" });
+  assert.deepEqual(integrations.integrationsWaiting([], [], [{ word: "Connected", fault: false }, { word: "Connected", fault: false }]), { waits: 0, says: "2 connected" });
 });
 
 // ------------------------------------------------------------------ Delta 5: Updates

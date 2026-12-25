@@ -27,8 +27,8 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, LEVEL_WORD, VAULT_CANNOT, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile } from "./catalog";
-import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay } from "./types";
+import { AUTH_STATE_WORD, LEVEL_WORD, VAULT_CANNOT, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore } from "./catalog";
+import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord } from "./types";
 import { openIntegrations, openSetup } from "./launch";
 import { ErrorDetailsRow, Scopes, scopesFor } from "./parts";
 import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
@@ -115,33 +115,37 @@ export function fieldFacts(way: RawWay, kept: Readonly<Record<string, string>> |
 export const signInTitle = (e: Pick<Entry, "auth">): string => (e.auth === "extension_pair" ? "Pairing" : e.auth === "local_permission" ? "Permission" : "Sign-in");
 
 /**
- * A profile's sign-in, in words: its state, why, and the fix where one is the member's to make. `perLease`: the hub
- * offers a vault's unlock per lease (`vault_lease`), so one signed in reads `Connected`, as its integration does, and
- * its Vault row alone says it is `Locked` and how it unlocks.
+ * A profile's sign-in, in words: its state (Connected, Needs attention, Disconnected), why ("Signed out", with what the
+ * hub says of it where it says more), and the fix where one is the member's to make. `perLease`: the hub offers a
+ * vault's unlock per lease (`vault_lease`), so one signed in reads Connected, as its integration does, and its Vault row
+ * alone says it is `Locked` and how it unlocks.
  */
-export function signInState(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry, "setup">>, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], online?: boolean, perLease = false): { word: string; why: string; fault: boolean; fix?: string } {
+export function signInState(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry, "setup">>, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], online?: boolean, perLease = false): { word: StatusWord; why: string; fault: boolean; fix?: string } {
   const [fix, gone] = againWords(e);
   const at = profileMachine(k, p);
   const m = machines.find((x) => x.id === at);
   const pair = e.auth === "extension_pair";
-  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return { word: "Not answering", why: `${m.name} is not connected.`, fault: true };
-  if (pair && online === false) return { word: "Not answering", why: `${p.name} is closed, or its extension is off.`, fault: true };
+  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return { word: STATUS_WORD.attention, why: `${m.name} is not connected.`, fault: true };
+  if (pair && online === false) return { word: STATUS_WORD.attention, why: `${p.name} is closed, or its extension is off.`, fault: true };
   if (p.auth_state === "expired") {
     // A hosted MCP server's sign-in run by the hub says why, where it says more than the word ("Level lowered, sign
     // in again"); any other kind's reason (a probe's own output) is never shown here.
     const reason = shownReason(e, p);
-    return { word: gone, why: reason && reason !== gone ? reason : "", fault: true, fix: pair ? `Pair ${p.name} again` : fix };
+    return { word: STATUS_WORD.attention, why: reason && reason !== gone ? `${gone}. ${reason}` : gone, fault: true, fix: pair ? `Pair ${p.name} again` : fix };
   }
-  if (perLease && isLeaseVault(e) && (p.auth_state === "locked" || authStateOf(p) === "ok")) return { word: "Connected", why: "", fault: false };
-  if (p.auth_state === "locked") return { word: VAULT_LOCKED.word, why: `${VAULT_CANNOT}.`, fault: false };
-  if (p.auth_state === "permission_revoked") return { word: "Not allowed", why: "", fault: true, fix: "Allow again" };
-  // Not installed, Unreachable, Unchecked (IH-1): each its own word, never "Signed in". Test connection is the way on;
+  if (perLease && isLeaseVault(e) && (p.auth_state === "locked" || authStateOf(p) === "ok")) return { word: STATUS_WORD.connected, why: "", fault: false };
+  if (p.auth_state === "locked") return { word: STATUS_WORD.disconnected, why: statusWith(VAULT_LOCKED.word, `${VAULT_CANNOT}.`), fault: false };
+  if (p.auth_state === "permission_revoked") return { word: STATUS_WORD.attention, why: "Not allowed", fault: true, fix: "Allow again" };
+  // Not installed, Unreachable, Unchecked (IH-1): each said as why, never Connected. Test connection is the way on;
   // an Unchecked one whose way signs in (a setup left before it finished) is offered its sign-in too, as the
   // integration's Health offers it (Review 1 note 5).
   const st = authStateOf(p);
-  if (st === "unchecked" && signsIn(e, k)) return { word: AUTH_STATE_WORD[st], why: "", fault: false, fix: pair ? `Pair ${p.name} again` : notYetWords(flowOf(e, k)).fix };
-  if (st !== "ok") return { word: AUTH_STATE_WORD[st], why: "", fault: authTone(st) === "fault" };
-  return { word: pair ? "Paired" : e.auth === "local_permission" ? "Allowed" : "Signed in", why: "", fault: false };
+  if (st === "unchecked" && signsIn(e, k)) return { word: STATUS_WORD.disconnected, why: AUTH_STATE_WORD[st], fault: false, fix: pair ? `Pair ${p.name} again` : notYetWords(flowOf(e, k)).fix };
+  if (st !== "ok") {
+    const fault = authTone(st) === "fault";
+    return { word: fault ? STATUS_WORD.attention : STATUS_WORD.disconnected, why: AUTH_STATE_WORD[st], fault };
+  }
+  return { word: STATUS_WORD.connected, why: "", fault: false };
 }
 
 /** Assistant auto re-sign-in on a profile's page: on for the whole integration, for this profile alone, or off. */
@@ -325,7 +329,7 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   };
   const testToo = () => authStateOf(props.p) === "unchecked" && !!s().fix && !pair();
   const checked = () => checkedSays(lastTested(`${props.entry.id}/${props.p.id}`, checkedAt(props.p)));
-  const err = () => healthError(props.p);
+  const err = () => (errorSaysMore(props.p) ? healthError(props.p) : "");
   const rules = useRules();
   const reauth = () => autoReauthSays(autoReauthOf(rules.rows(), props.entry.id, props.p.slug));
   return (
@@ -348,7 +352,6 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
         <LRow
           name="Status"
           line={s().why || undefined}
-          lineFault={s().fault && !!s().why}
           value={testing() ? <Spin label="Testing" /> : s().word}
           fault={!testing() && s().fault}
           end={

@@ -289,7 +289,7 @@ test("a browser's liveness is what the machine's checklist and tests say, by the
   assert.equal(A.browserOnline("your-browser", p), true);
   A.noteTested("your-browser", ["chrome-1"]);
   const h = C.health(yb, k, [{ ...p, integration_id: "your-browser", name: "Chrome", node_id: "nod_a" }], m, Date.now(), (x) => A.browserOnline("your-browser", x));
-  assert.equal(h.word, "Not answering");
+  assert.deepEqual([h.word, h.status], ["Needs attention", "Not answering"]);
   assert.match(h.why, /^Chrome did not answer on Studio\./);
 });
 

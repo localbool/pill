@@ -1,5 +1,5 @@
 // Settings → Integrations on a real hub: a connection made before its built-in was held back from the catalog. It still
-// runs, so the Connected tab lists it Unlisted, by its own name and icon, and disconnects it from its row; nothing
+// runs, so the Added tab lists it Unlisted, by its own name and icon, and disconnects it from its row; nothing
 // offers it anywhere else, before or after. And each confirm, its own and a shipped built-in's, names the routines the
 // integration's triggers set off, as the hub keeps them (`when: { kind: "integration_trigger" }`), and what becomes of
 // them; so do a profile's Remove (those that watch it alone, never one that is off) and a custom plugin's.

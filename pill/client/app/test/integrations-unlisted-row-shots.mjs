@@ -1,5 +1,5 @@
 // Pictures for the UI quality gate (engineering/ui-quality-gate, Layer 3) of a connection made before its built-in was
-// held back from the catalog, and of what a confirm says stops: the Connected tab with its Unlisted row, that row found
+// held back from the catalog, and of what a confirm says stops: the Added tab with its Unlisted row, that row found
 // by the search, its confirm, and a shipped built-in's confirm (GitHub's page), each naming the routines its triggers
 // set off; on Desktop and Phone, a custom plugin's Remove confirm too. On the real app and a real hub (demo/run.mjs, target/release/pill-hub), Desktop 1440x900 (a mouse), Tablet
 // 834x1194 and Phone 390x844 (a finger), Dark and Light. Not a test: what it could not reach, or what does not measure
@@ -26,7 +26,7 @@ const type = (q) => `(() => { const i = document.querySelector('.um-int-top inpu
 
 /** The least room between one cell's words and the next's, along the Unlisted row (the table only). */
 const GAPS = `(() => {
-  const words = [...(${BTN}.closest('tr')?.querySelectorAll('td[class*="um-int-c-"]:not(.um-int-c-do)') ?? [])].filter((c) => c.offsetParent && c.textContent.trim()).map((c) => { const r = document.createRange(); r.selectNodeContents(c); return r.getBoundingClientRect(); });
+  const words = [...(${BTN}.closest('tr')?.querySelectorAll('td[class*="um-int-c-"]:not(.um-int-c-do), .um-int-do-w') ?? [])].filter((c) => c.offsetParent && c.textContent.trim()).map((c) => { const r = document.createRange(); r.selectNodeContents(c); return r.getBoundingClientRect(); });
   return words.slice(1).map((w, i) => Math.round(w.left - words[i].right));
 })()`;
 
@@ -51,7 +51,7 @@ for (const [view, width, height, finger] of [["desktop", 1440, 900, false], ["ta
   try {
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     const { node, project } = seedUnlisted(app.hub);
-    // The plugin last, on a pass of its own: it is one more row of the Connected tab.
+    // The plugin last, on a pass of its own: it is one more row of the Added tab.
     for (const [mode, own] of [["ink", false], ["paper", false], ...(view === "tablet" ? [] : [["ink", true], ["paper", true]])]) {
       if (own && mode === "ink") await seedPlugin(app, node, project);
       const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;

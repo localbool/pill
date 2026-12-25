@@ -18,6 +18,7 @@
 
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { hasFeature } from "../../features";
 import type { Row } from "@pill/sync";
 import { Btn, toast } from "../../kit";
 import { Ic } from "../../ui";
@@ -241,7 +242,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
   /** Its connection's state now (`health`), as Settings says it: ready only when a profile is signed in and checked. */
   const stateOf = (x: Entry) => {
     const k = connectionOf(rows.connections(), x.id);
-    return k ? health(x, k, profilesOf(rows.profiles(), x.id), machines()) : undefined;
+    return k ? health(x, k, profilesOf(rows.profiles(), x.id), machines(), Date.now(), undefined, hasFeature("vault_lease")) : undefined;
   };
   // A connection whose profiles are all Unchecked (or signed out, or not installed) is never said Connected: it is listed
   // with its own word (Review: itm_01MACQPEW11Z32P18T5JZ460FE, itm_01MAC5AX2KN3E9VK3SH8X41BVQ). Before the rows come, the

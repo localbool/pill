@@ -20,6 +20,7 @@ import { Confirm } from "./Overlay";
 import { LOST_TARGET } from "../thread/lostTarget";
 import { shared, titleOf } from "./areaPage";
 import type { GoTo } from "./areaPage";
+import { STATUS_WORD } from "./integrations/types";
 import "../design/memory.css";
 
 type ForgeKey = "github" | "gitlab" | "forgejo";
@@ -81,6 +82,9 @@ export function gitWords(reason: unknown, fallback = "Couldn't sign in."): strin
   }
   return plainWords(r, fallback);
 }
+
+/** Why a Git account fails, beside its state: the hub's words with no full stop, the same in a list and on its page. */
+export const gitReason = (reason: unknown): string => gitWords(reason, "Not signing in").replace(/\.$/, "");
 
 /** One choice of the wizard's: a flat row with its radio on the start edge, its name and an optional second line. */
 function GitOpt(props: { name: string; value: string; current: string; title: string; sub?: string; onPick: (v: string) => void }): JSX.Element {
@@ -492,7 +496,7 @@ function useGitAccounts() {
   const signInWords = (s: Row | undefined) =>
     s?.kind === "cli" ? `${str(s.program) || "Its CLI"} on ${nodeName(str(s.node))}` : s?.kind === "app" || s?.kind === "token" ? HOW[str(s.how) || "token"] ?? "Token" : "";
   const of = (id: string) => accounts().find((g) => str(g.id) === id);
-  const stateOf = (g: Row) => (g.state === "ok" ? { word: "Ok", ok: true } : g.state === "failing" ? { word: "Failing", bad: true } : { word: "Not checked yet" });
+  const stateOf = (g: Row) => (g.state === "ok" ? { word: STATUS_WORD.connected } : g.state === "failing" ? { word: STATUS_WORD.attention, line: gitReason(g.reason) } : { word: STATUS_WORD.disconnected, line: "Not checked yet" });
   return { accounts, loaded, signInWords, of, stateOf };
 }
 
@@ -530,7 +534,7 @@ export function GitArea(props: { path: string[]; go: GoTo; root: () => JSX.Eleme
       <LPage>
         <LSection name="Account" id="gita-h">
           <LRows>
-            <LRow name="Status" line={failing() ? gitWords(g().reason, "Not signing in") : undefined} lineFault={failing()} value={g0.stateOf(g()).word} fault={failing()} />
+            <LRow name="Status" line={g0.stateOf(g()).line} value={g0.stateOf(g()).word} fault={failing()} />
             <LRow name="Forge" value={FORGE[str(g().forge)] ?? str(g().forge)} />
             <LRow name="Host" value={hostOf(g())} />
             <LRow name="Signs in" value={g0.signInWords(g().sign_in as Row | undefined)} onOpen={() => props.go("integrations", ["git", str(g().id), "connection"])} />

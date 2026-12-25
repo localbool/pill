@@ -17,7 +17,7 @@ import type { Entry, Health, Level, RawWay, Tier } from "./types";
 
 /**
  * The tier, as a chip: Custom, and only Custom. Open source is the rule and says nothing, unless `always`; a vendor's
- * hosted server says nothing even then. Custom has a crisp outline of its own, so a member's own plugin reads apart.
+ * hosted server says nothing even then. Custom sits on a flat tone step of its own, so a member's own plugin reads apart.
  */
 export function TierChip(props: { tier: Tier; always?: boolean }): JSX.Element {
   const word = () => tierChip(props.tier) || (props.always && (props.tier === "cli" || props.tier === "mcp") ? TIER_WORD.open : "");

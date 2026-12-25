@@ -665,9 +665,6 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.vt-table td.end > .ic {
-  display: block;
-}
 .vt-results > .us-acts {
   margin-top: 16px;
 }

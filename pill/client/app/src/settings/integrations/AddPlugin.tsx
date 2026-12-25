@@ -257,7 +257,7 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
                     ...(d().category ? [{ k: "Listed under", v: d().category }] : []),
                     // What it runs says its program, with its arguments, below; a hub that says nothing of it, here.
                     ...(d().program && !d().runs ? [{ k: "Program", v: <code>{d().program}</code> }] : []),
-                    { k: "Starts", v: "In test", help: "Agents cannot use it until you approve it." },
+                    { k: "Starts", v: "Waiting for approval", help: "Agents cannot use it until you approve it." },
                   ]}
                 />
               </LSection>

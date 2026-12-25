@@ -560,10 +560,10 @@ async function runCell(cell, picked, opts) {
         if (opts.progress) console.error(`[${tag}] macos ${m.id}: ${rec.findings.length ? rec.findings.map((f) => f.sev + " " + f.code).join(", ") : "ok"} (${rec.ms}ms)`);
       }
     }
-    // The list at the end: no Connected row the sweep left behind.
+    // The list at the end: no row the sweep left behind in Added.
     await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: [] })} }), true)`);
     await sleep(1500);
-    const listed = String(await app.run(`(document.querySelector('[aria-label="Connected integrations"]')?.innerText ?? '')`).catch(() => ""));
+    const listed = String(await app.run(`(document.querySelector('[aria-label="Added integrations"]')?.innerText ?? '')`).catch(() => ""));
     const added = new Set(records.flatMap((r) => (r.checks?.steps ?? []).filter((s) => /^Add /.test(s)).map(() => r.id)));
     let left = rows("integration_connection").map((c) => c.integration_id).filter((id) => !baseline.conns.includes(id));
     // A tool a sheet's own "Add <tool>" step connected on purpose (Uber adds Web Browser) stays: a note, not a phantom.
@@ -571,7 +571,7 @@ async function runCell(cell, picked, opts) {
       records.push({ id: "agent-browser", cell: tag, phase: "end", findings: [], ux: [{ code: "added-tool-stays", what: `Web Browser stays connected after ${[...added].join(", ")}'s sheet was cancelled: its "Add Web Browser" step connected it` }] });
       left = left.filter((id) => id !== "agent-browser");
     }
-    notes.push(`after the sweep: Connected list ${J(listed.replace(/\s+/g, " ").slice(0, 600))}; hub connections not seeded ${J(left)}`);
+    notes.push(`after the sweep: Added list ${J(listed.replace(/\s+/g, " ").slice(0, 600))}; hub connections not seeded ${J(left)}`);
     records.push(...leftoverRecords(left, tag));
     const errors = app.said.filter((s) => s.level === "error").map((s) => s.text.slice(0, 300));
     notes.push(`page errors: ${errors.length}${errors.length ? ` (first: ${J(errors.slice(0, 5))})` : ""}`);
@@ -625,7 +625,7 @@ async function macStandIn(app, live) {
 // ------------------------------------------------------------------ one manifest
 
 /** How often the page's words say it is connected or signed in ("Not connected" aside). */
-const claims = (w) => ((w ?? "").replace(/Not connected|Connected integrations/g, "").match(/\b(Connected|Signed in)\b/g) ?? []).length;
+const claims = (w) => ((w ?? "").replace(/Not connected|Added integrations/g, "").match(/\b(Connected|Signed in)\b/g) ?? []).length;
 
 const text = (sel) => `(document.querySelector(${J(sel)})?.innerText ?? '')`;
 const SHEET = `[...document.querySelectorAll('.u-sheet')].some((s) => s.getClientRects().length)`;

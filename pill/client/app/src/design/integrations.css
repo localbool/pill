@@ -302,15 +302,16 @@ html[data-mode="paper"] .um-int-ic {
 /* A row whose integration has left the catalog opens nothing and ends with its Disconnect. A finger's button is 44 round
    a smaller pill: that is its room, so the row adds none and stands as tall as its neighbours. */
 .um-int-conn tbody > tr > .um-int-c-do {
-  padding-block: 0;
+  padding: 0;
+}
+.um-int-do {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 :is(.um-int-conn-rows, .um-int-found) .us-row:has(> .us-row-e > .u-btn) {
   padding-block: 4px;
-}
-/* The other rows' chevrons: centred on the row, as the button is. */
-.um-int-conn td.end > .ic {
-  display: block;
-  margin-inline-start: auto;
 }
 /* Values side by side with no line between them: each stands clear of the next. */
 .um-int-conn :is(.um-int-c-prof, .um-int-c-on, .um-int-c-trig) {

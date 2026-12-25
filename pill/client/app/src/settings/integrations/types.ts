@@ -550,19 +550,43 @@ export type PairStep = "open_store" | "start" | "test" | "revoke" | "cancel";
 
 // ------------------------------------------------------------------ state, in words
 
-/** A connection's or a plugin's state (section 4): one word, whether it is a fault, why, and the action that fixes it. */
+/**
+ * The three states an integration's row says, on every screen: Connected (agents can use it), Needs attention (a fault
+ * the member fixes) or Disconnected (nothing is broken, but it is not known to work: most cannot be used yet (`notYet`); one
+ * that is only Unreachable, agents may still use). Why it is so ("Signed out", "Not installed", "Waiting for
+ * approval") is said in the row's second line or on its page (`Health.status`, `Health.why`), never as the state itself.
+ */
+export const STATUS_WORD = {
+  connected: "Connected",
+  attention: "Needs attention",
+  disconnected: "Disconnected",
+} as const;
+export type StatusWord = (typeof STATUS_WORD)[keyof typeof STATUS_WORD];
+
+/**
+ * The two rows that say none of the three, each a connection with no page left, only its Disconnect: one whose integration
+ * has left the catalog (`REMOVED`), and one made before its integration was held back from it (`UNLISTED`). No integration
+ * the catalog offers ever says either.
+ */
+export const RETIRED_WORD = "Retired";
+export const UNLISTED_WORD = "Unlisted";
+
+/** A connection's or a plugin's state (section 4): one of the three words, whether it is a fault, why, and its fix. */
 export interface Health {
-  word: string;
+  /** One of the three (or `RETIRED_WORD`, `UNLISTED_WORD`); "" only where there is no connection to speak of. */
+  word: StatusWord | typeof RETIRED_WORD | typeof UNLISTED_WORD | "";
   fault: boolean;
   why: string;
   /** "Sign in again", "Pair again", "Approve", "Allow again": what the page's action reads. */
   fix?: string;
-  /** The word the integration's and the profile's own page say ("Signed out", "Not paired"). */
+  /** The reason in a word or two ("Signed out", "Not paired", "Waiting for approval"): beside the state, never in its place. */
   status?: string;
   /**
    * Not usable yet, so never counted as connected: a sign-in not done or not checked yet (Unchecked, Not signed in,
-   * Not paired, Not allowed before a first Allow), or a plugin In test. Said by the state itself, never read off its
-   * word: a permission taken back is "Not allowed" too, and is a fault instead (Review 2 minor 1).
+   * Not paired, Not allowed before a first Allow), a plugin or a custom connection in test, a Git account not checked
+   * yet, or a locked vault on a hub that offers no unlock per lease (one that does counts it connected: it unlocks in
+   * Inbox). Said by the state itself, never read off its reason: a permission taken back is "Not allowed" too, and is a
+   * fault instead (Review 2 minor 1). Unreachable is not among them: agents may still use it (`authUsable`).
    */
   notYet?: boolean;
 }
