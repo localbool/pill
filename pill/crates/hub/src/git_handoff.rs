@@ -731,7 +731,10 @@ pub(crate) struct Lineage {
     /// Its project's items still owed (open or parked) other than the ones
     /// it, or the thread that started it, holds: another line's work not
     /// done yet, held or between claims, whose pushes a pull request's tie
-    /// never opens. A worker's alone (`PushPolicy::WipOnly`).
+    /// never opens. Less those suspended on an item it holds itself
+    /// ([`waiting_on_own`]: a Step 1 kept open for its merge while its fix
+    /// round works), whose pushes still move on by that tie alone. A
+    /// worker's alone (`PushPolicy::WipOnly`).
     pub owed_other_items: Vec<String>,
     /// The threads other than it holding the live claim (its lease not run
     /// out) of an open item of its project it does not hold: their pushes
@@ -751,6 +754,39 @@ pub(crate) struct Lineage {
     /// work. Never a Hive's, always at work somewhere. Read only with a tie
     /// to read.
     pub active_other_workers: Vec<String>,
+    /// The pull requests a `PrLink` it may see ties an item of its own to,
+    /// read or not, open or not: why none of them ties a branch
+    /// ([`not_its_line`]), and which are still to be read
+    /// ([`unread_ties`]), the newest tied first. They grant nothing:
+    /// [`Lineage::pr_ties`] alone does.
+    pub own_prs: Vec<OwnPr>,
+    /// It holds no item of its own, as the record has it (never so where no
+    /// line of work was read).
+    pub holds_nothing: bool,
+}
+
+/// A pull request a `PrLink` ties an item of the caller's own to, as the
+/// caller may see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnPr {
+    pub link: pill_proto::PrLinkId,
+    /// Its account's forge host ([`forge_host`]).
+    pub host: String,
+    pub repo: String,
+    pub number: u64,
+    pub state: pill_proto::PrState,
+    /// Whether its forge ever read it.
+    pub read: bool,
+    /// Its head branch and whether that is a fork's, once read.
+    pub branch: Option<String>,
+    pub fork: Option<bool>,
+}
+
+impl OwnPr {
+    /// Whether it is a pull request of the repository at `url`.
+    fn of_repo(&self, url: &str) -> bool {
+        host_matches(url, &self.host) && repo_matches(url, &self.repo)
+    }
 }
 
 /// An open pull request a caller's own claimed item is tied to, as the
@@ -774,10 +810,10 @@ pub(crate) struct PrTie {
     /// a PR `Thing` the forge read no head of, tying `items` alone.
     pub branch: Option<String>,
     /// With no head read: the project's items no longer owed (closed or
-    /// dropped) linked to the same open PR `Thing` (`ItemThing`, the
-    /// Hive's to make), never the caller's own, and never by a `PrLink`
-    /// (a worker's own say) naming it alone. A push for one of them
-    /// matches.
+    /// dropped), or suspended on the caller's own ([`waiting_on_own`]),
+    /// linked to the same open PR `Thing` (`ItemThing`, the Hive's to
+    /// make), never the caller's own, and never by a `PrLink` (a worker's
+    /// own say) naming it alone. A push for one of them matches.
     pub items: Vec<String>,
 }
 
@@ -872,6 +908,81 @@ pub(crate) fn other_work(items: &[pill_proto::Item], project: &ProjectId, thread
     threads.sort();
     threads.dedup();
     (owed, threads)
+}
+
+/// The items of `project` suspended on the caller's own work at `now`: open
+/// (never parked), held by no other thread's live claim, and waiting, by a
+/// wait still open, on an item of `own` (what `thread` itself holds) or on
+/// another item so suspended (walked back from `own`, at most
+/// [`WAITS_DEPTH_MOST`] steps and [`WAITS_ITEMS_MOST`] items, cycle-safe).
+/// Never one of `own`. Past either bound an item reads as not suspended, so
+/// its pushes stay walled.
+///
+/// It grants nothing by itself: such an item is not another line at work
+/// ([`Lineage::owed_other_items`]), and its branch still moves on only by a
+/// pull request's tie, so an item another merely depends on never pushes
+/// to that one's branch. Who may say what an item waits on is held to its
+/// own line (`WayIn::item_waits_its_own`).
+pub(crate) fn waiting_on_own(items: &[pill_proto::Item], project: &ProjectId, own: &[String], thread: &ThreadId, now: i64) -> Vec<String> {
+    let idle = |item: &pill_proto::Item| item.state == pill_proto::ItemState::Open && item.claim.as_ref().is_none_or(|claim| claim.lease_until <= now || claim.thread == *thread);
+    // Each suspendable item, by the items it waits on.
+    let mut waiters: HashMap<&str, Vec<&str>> = HashMap::new();
+    for item in items.iter().filter(|item| item.project.as_ref() == Some(project) && idle(item)) {
+        for wait in item.waits_on.iter().filter(|wait| wait.open()) {
+            if let pill_proto::WaitOn::Item { item: on } = &wait.on {
+                waiters.entry(on.as_str()).or_default().push(item.id.as_str());
+            }
+        }
+    }
+    let mut seen: std::collections::HashSet<&str> = own.iter().map(String::as_str).collect();
+    let mut frontier: Vec<&str> = items.iter().filter(|item| item.project.as_ref() == Some(project)).map(|item| item.id.as_str()).filter(|id| seen.contains(id)).collect();
+    let mut waiting = Vec::new();
+    'walk: for _ in 0..WAITS_DEPTH_MOST {
+        let mut next = Vec::new();
+        for on in frontier {
+            for waiter in waiters.get(on).into_iter().flatten() {
+                if !seen.insert(*waiter) {
+                    continue;
+                }
+                if waiting.len() >= WAITS_ITEMS_MOST {
+                    break 'walk;
+                }
+                waiting.push((*waiter).to_owned());
+                next.push(*waiter);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    waiting.sort();
+    waiting
+}
+
+/// The pull requests `links` (as the caller may see them) tie its `own`
+/// items to in `project` ([`Lineage::own_prs`]), each on the host of the
+/// account it is read with, the newest tied first; one of an account
+/// unknown is left out.
+pub(crate) fn own_prs_of(project: &ProjectId, own: &[String], links: &[pill_proto::PrLink], accounts: &[pill_proto::GitAccount]) -> Vec<OwnPr> {
+    let mut links: Vec<&pill_proto::PrLink> = links.iter().filter(|link| link.project.as_ref() == Some(project) && link.item.as_ref().is_some_and(|item| own.iter().any(|held| held == item.as_str()))).collect();
+    links.sort_by(|a, b| (b.created_rev, &b.id).cmp(&(a.created_rev, &a.id)));
+    links
+        .into_iter()
+        .filter_map(|link| {
+            let host = accounts.iter().find(|account| account.id == link.git_account).and_then(|account| forge_host(&account.host))?;
+            Some(OwnPr {
+                link: link.id.clone(),
+                host,
+                repo: normalize_repo_slug(&link.repo),
+                number: link.number,
+                state: link.state,
+                read: link.checked_at.is_some(),
+                branch: pr_head_branch(link.branch.as_deref()),
+                fork: link.fork,
+            })
+        })
+        .collect()
 }
 
 /// A repository path as compared with a pull request's: no surrounding
@@ -1036,7 +1147,8 @@ fn pr_head_branch(branch: Option<&str>) -> Option<String> {
 ///   `PrLink.fork` is `Some(false)`), on the host of the account it was
 ///   read with (`accounts`), so only that branch of that repository on
 ///   that host matches, whatever item it was pushed for;
-/// - with none read, one tying the project's items no longer owed that are
+/// - with none read, one tying the project's items no longer owed, or
+///   `waiting` on the caller's own ([`waiting_on_own`]), that are
 ///   linked to the same PR `Thing` (`ItemThing`, the Hive's to make; a PR
 ///   `Thing` naming no repository and number ties by itself the same way),
 ///   and only when there are any. A `PrLink` the forge read no head of (a
@@ -1053,10 +1165,12 @@ fn pr_head_branch(branch: Option<&str>) -> Option<String> {
 /// A pull request the forge or its `Thing` says is closed or merged ties
 /// nothing: one closed on its host; one closed by a link of an account
 /// unknown, or for a key with no host one closed on any, on every host.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pr_ties_of(
     items: &[pill_proto::Item],
     project: &ProjectId,
     own: &[String],
+    waiting: &[String],
     pr_links: &[pill_proto::PrLink],
     item_things: &[pill_proto::ItemThing],
     things: &[pill_proto::Thing],
@@ -1115,9 +1229,9 @@ pub(crate) fn pr_ties_of(
     // The open PR things each item of the project is linked to.
     let pr_things: Vec<(&str, &pill_proto::Thing)> =
         item_things.iter().filter(|link| ours.contains_key(link.item.as_str())).filter_map(|link| things.get(link.thing.as_str()).filter(|thing| is_pr_thing(thing)).map(|thing| (link.item.as_str(), *thing))).collect();
-    // A peer of a tie with no head read: an item no longer owed, never the
-    // caller's own.
-    let finished = |item: &str| !own.contains(item) && ours.get(item).is_some_and(|item| !item.state.owed());
+    // A peer of a tie with no head read: an item no longer owed, or
+    // suspended on the caller's own, never the caller's own.
+    let finished = |item: &str| !own.contains(item) && ours.get(item).is_some_and(|row| !row.state.owed() || waiting.iter().any(|waits| waits == item));
 
     // The caller's own pull requests: by its PrLinks (of an account known),
     // by its PR things (those naming no repository and number, by the
@@ -2051,6 +2165,10 @@ pub(crate) fn caller_from_store(store: &pill_record::SqliteStore, thread: &Threa
             let items = store.all::<pill_proto::Item>()?;
             let mut lineage = lineage_of(&items, &project, &own, parents);
             (lineage.owed_other_items, lineage.active_other_threads) = other_work(&items, &project, thread, &claimed, now);
+            // Suspended on its own work: no line still at work, though owed.
+            let waiting = waiting_on_own(&items, &project, &own, thread, now);
+            lineage.owed_other_items.retain(|owed| !waiting.contains(owed));
+            lineage.holds_nothing = own.is_empty();
             if !own.is_empty() {
                 // The project's pull request ties, as this thread may see
                 // them (a sealed compartment's account or PR never
@@ -2074,7 +2192,8 @@ pub(crate) fn caller_from_store(store: &pill_record::SqliteStore, thread: &Threa
                 for id in ids {
                     accounts.extend(store.find::<pill_proto::GitAccount>(id)?);
                 }
-                lineage.pr_ties = pr_ties_of(&items, &project, &own, &links, &item_things, &things, &accounts);
+                lineage.own_prs = own_prs_of(&project, &own, &links, &accounts);
+                lineage.pr_ties = pr_ties_of(&items, &project, &own, &waiting, &links, &item_things, &things, &accounts);
                 if !lineage.pr_ties.is_empty() {
                     for other in &lineage.active_other_threads {
                         // A claim's thread the record no longer has reads
@@ -2687,7 +2806,7 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
     };
     let store = store_of(way)?;
     let remotes = WayRemotes { way, project: who.project.clone(), thread: thread.clone(), write: tool == PUSH };
-    let flow = Flow {
+    let mut flow = Flow {
         store,
         project: who.project,
         thread: thread.clone(),
@@ -2718,6 +2837,19 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
         }
         _ => {
             let id = format!("ghp_{}", way.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ulid(flow.now));
+            // Refused, but for a pull request of its item no forge read yet:
+            // read now, all at once, and who calls read again, once.
+            if let Some(forges) = way.forges.get() {
+                let unread = unread_ties(&flow, args).await;
+                let read = futures_util::future::join_all(unread.iter().map(|link| crate::follow::check_pr_link_now(&way.record, forges, &way.outbox, link))).await;
+                if read.contains(&true) {
+                    let again = caller(way, thread, true).await?;
+                    if again.project != flow.project {
+                        return Err("this thread moved to another project as it pushed: publish the branch there".into());
+                    }
+                    (flow.policy, flow.parent, flow.claimed_items, flow.lineage, flow.capped) = (again.policy, again.parent, again.claimed_items, again.lineage, again.capped);
+                }
+            }
             push_with(&flow, args, id).await
         }
     }
@@ -3750,26 +3882,27 @@ fn filter_of(args: &Value) -> Result<Filter, String> {
     Ok(Filter { branch, commit, item: arg(args, "item").map(str::to_owned), repo: arg(args, "repo").map(str::to_owned), thread: arg(args, "thread").map(str::to_owned), limit, include_auto })
 }
 
+/// The way on from a branch another line of work pushed, whatever ties the
+/// caller to it.
+const WAY_ON: &str = "push to a wip/<slug> of your own, or have the Hive push it";
+
+/// The refusal of a branch another line of work pushed, and the way on
+/// whatever ties the caller to it. A capped Hive is told it is capped.
 fn another_line(branch: &str, prior: &PushRecord, capped: Option<&str>) -> String {
     match capped {
         Some(cap) => format!("{branch} was pushed by thread {}, another line of work: this Hive thread is capped as a worker is ({cap}); push to a wip/<slug> of your own", prior.thread),
-        None => format!("{branch} was pushed by thread {}, another line of work: push to a wip/<slug> of your own, or have the Hive push it", prior.thread),
+        None => format!("{branch} was pushed by thread {}, another line of work: {WAY_ON}", prior.thread),
     }
 }
 
 /// [`another_line`] for a push that is no line of the caller's at all
-/// ([`Continuation::No`]), naming the tie to its pull request that would
-/// make it one, only where such a tie opens it ([`line_of`]): a worker's
-/// push (`Some(false)`: never the Hive's, nor one from before the ledger
-/// kept who pushed), its line not still at work ([`at_work`]), for a caller
-/// that is no capped Hive.
-fn no_line(flow: &Flow<'_>, branch: &str, prior: &PushRecord) -> String {
-    let why = another_line(branch, prior, flow.capped);
-    if flow.capped.is_none() && prior.any_branch == Some(false) && !at_work(flow, prior) {
-        format!("{why} (or tie your item to its pull request)")
-    } else {
-        why
+/// ([`Continuation::No`]), saying what keeps it from being one
+/// ([`not_its_line`]), for a caller that is no capped Hive.
+fn no_line(flow: &Flow<'_>, repo: &str, branch: &str, prior: &PushRecord) -> String {
+    if flow.capped.is_some() {
+        return another_line(branch, prior, flow.capped);
     }
+    format!("{branch} was pushed by thread {}, another line of work: {}", prior.thread, not_its_line(&flow.lineage, repo, branch, prior))
 }
 
 /// Whether the line of work that pushed `prior` is still at it, so a pull
@@ -3782,11 +3915,72 @@ fn no_line(flow: &Flow<'_>, branch: &str, prior: &PushRecord) -> String {
 /// and so is a sibling of the caller's while the starter they share is at
 /// other work. The direct starter alone, never walked further up. A Hive
 /// that started it never holds it so, being at work always.
-fn at_work(flow: &Flow<'_>, prior: &PushRecord) -> bool {
+fn at_work(lineage: &Lineage, prior: &PushRecord) -> bool {
     match prior.item.as_deref().filter(|item| !item.is_empty()) {
-        Some(item) => flow.lineage.owed_other_items.iter().any(|owed| owed == item),
-        None => flow.lineage.active_other_threads.contains(&prior.thread) || prior.parent.as_ref().is_some_and(|parent| flow.lineage.active_other_workers.contains(parent)),
+        Some(item) => lineage.owed_other_items.iter().any(|owed| owed == item),
+        None => lineage.active_other_threads.contains(&prior.thread) || prior.parent.as_ref().is_some_and(|parent| lineage.active_other_workers.contains(parent)),
     }
+}
+
+/// Why `prior`'s branch (`branch` of `repo`) is not the caller's line of
+/// work, and what would make it so, from what ties it to pull requests as
+/// it may see them alone: a tie that covers the branch but is walled off
+/// (its last push not a worker's, or its line still at work), else why none
+/// of its own pull requests of this repository covers it (not read yet, a
+/// fork's, another head branch, or no longer open), else how to tie one,
+/// only where a tie would open it ([`line_of`]).
+fn not_its_line(lineage: &Lineage, repo: &str, branch: &str, prior: &PushRecord) -> String {
+    let tied = lineage.pr_ties.iter().any(|tie| pr_tie_matches(tie, repo, branch, prior));
+    let prs: Vec<&OwnPr> = lineage.own_prs.iter().filter(|pr| pr.of_repo(repo)).collect();
+    if prior.any_branch != Some(false) {
+        if !tied && prs.is_empty() {
+            return WAY_ON.to_owned();
+        }
+        let whose = if prior.any_branch == Some(true) { "the Hive's" } else { "made before Pill kept who pushed" };
+        return format!("its last push was {whose}, which no pull request opens to your item: {WAY_ON}");
+    }
+    if tied && at_work(lineage, prior) {
+        return match prior.item.as_deref().filter(|item| !item.is_empty()) {
+            Some(item) => format!(
+                "your item's pull request matches it, but `{item}`, which its last push was for, is still owed: parked, held by another thread, or not waiting on your item. Close `{item}`, have the Hive make it wait on your item (open and unclaimed), or have the Hive push it"
+            ),
+            None => format!("your item's pull request matches it, but thread {} (or the thread that started it) still holds live work: wait for its claim to end, or have the Hive push it", prior.thread),
+        };
+    }
+    // Its own open pull requests of this repository, the one nearest to
+    // tying the branch first: a fork's head of the same name, one not read,
+    // one read whose forge left out what a tie needs, then any other head
+    // or fork's. Of several as near, the newest tied.
+    let nearness = |pr: &OwnPr| match (pr.read, pr.fork, pr.branch.as_deref()) {
+        (true, Some(true), Some(head)) if head == branch => 0,
+        (false, ..) => 1,
+        (true, Some(true), _) => 4,
+        (true, _, Some(head)) if head != branch => 3,
+        (true, ..) => 2,
+    };
+    if let Some(pr) = prs.iter().filter(|pr| pr.state.open()).min_by_key(|pr| nearness(pr)) {
+        let number = pr.number;
+        return match &pr.branch {
+            _ if !pr.read => format!("your item is tied to pull request #{number}, but its head branch was not read from the forge yet (its sync is pending, or failed): retry once it is, or have the Hive push it"),
+            _ if pr.fork == Some(true) => format!("your item is tied to pull request #{number}, but it is from a fork, so its head is not in this repository: {WAY_ON}"),
+            None => format!("your item is tied to pull request #{number}, but the forge named no head branch for it: {WAY_ON}"),
+            Some(head) if head != branch => format!("your item is tied to pull request #{number}, but its head branch is {head}, not {branch}: push there, {WAY_ON}"),
+            _ if pr.fork.is_none() => format!("your item is tied to pull request #{number}, but the forge did not say whether its head is in this repository or a fork: {WAY_ON}"),
+            _ => format!("your item's pull request #{number} does not open it: {WAY_ON}"),
+        };
+    }
+    // None open: the newest tied.
+    if let Some(pr) = prs.first() {
+        let state = if pr.state == pill_proto::PrState::Merged { "merged" } else { "closed" };
+        return format!("your item is tied to pull request #{}, but it is {state} (only an open pull request continues another line's branch): {WAY_ON}", pr.number);
+    }
+    if at_work(lineage, prior) {
+        return WAY_ON.to_owned();
+    }
+    if lineage.holds_nothing {
+        return format!("{WAY_ON} (or claim your item with `item_claim` and tie it to its pull request with `pr_link`)");
+    }
+    format!("{WAY_ON} (or tie your item to its pull request)")
 }
 
 /// How a worker's line of work stands to `prior`, the last push of
@@ -3797,8 +3991,8 @@ fn at_work(flow: &Flow<'_>, prior: &PushRecord) -> bool {
 /// it alone, and never while that push's item is still owed, nor its
 /// thread (for a push for no item) at other work, nor the worker that
 /// started that thread directly, the caller's own starter included
-/// ([`Lineage::owed_other_items`], [`Lineage::active_other_threads`],
-/// [`Lineage::active_other_workers`]).
+/// ([`at_work`]). An item still open but suspended on one the caller holds
+/// is not owed by another line so ([`waiting_on_own`]).
 ///
 /// Any other branch is held tighter. Never a push recorded `Some(true)`
 /// (the uncapped Hive's or the member's, [`PushPolicy::AnyBranch`]: one
@@ -3814,7 +4008,7 @@ fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord)
     let started_by = flow.parent.as_ref().is_some_and(|parent| parent.as_str() == prior.thread);
     // A worker's push of a pull request an item it holds is tied to: never
     // while the line of work that pushed it is still at it.
-    let pr_tied = || prior.any_branch == Some(false) && !at_work(flow, prior) && flow.lineage.pr_ties.iter().any(|tie| pr_tie_matches(tie, repo, &target.branch, prior));
+    let pr_tied = || prior.any_branch == Some(false) && !at_work(&flow.lineage, prior) && flow.lineage.pr_ties.iter().any(|tie| pr_tie_matches(tie, repo, &target.branch, prior));
     let tied = |prior: &PushRecord| match continuation(prior, flow.thread.as_str(), &flow.claimed_items, &flow.lineage) {
         Continuation::No if pr_tied() => Continuation::IfBuiltOn,
         line => line,
@@ -3825,17 +4019,17 @@ fn line_of(flow: &Flow<'_>, repo: &str, target: &PushTarget, prior: &PushRecord)
     let own = prior.thread == flow.thread.as_str();
     match prior.any_branch {
         Some(true) => Err(format!("{} was last pushed by thread {} as the Hive: {}; push to a branch of your own (a new name, or a wip/<slug>)", target.branch, prior.thread, hive_alone(flow.capped, "moves, replaces or deletes it"))),
-        None if !own => Err(no_line(flow, &target.branch, prior)),
+        None if !own => Err(no_line(flow, repo, &target.branch, prior)),
         None => Ok(Continuation::Yes),
         Some(false) if started_by => Ok(Continuation::Yes),
         // A Hive capped to wip and its own branches never gains a worker's
         // branch for having started it: by its own ties alone.
         Some(false) if flow.capped.is_some() && prior.parent.as_deref() == Some(flow.thread.as_str()) => match tied(&PushRecord { parent: None, ..prior.clone() }) {
-            Continuation::No => Err(no_line(flow, &target.branch, prior)),
+            Continuation::No => Err(no_line(flow, repo, &target.branch, prior)),
             line => Ok(line),
         },
         Some(false) => match tied(prior) {
-            Continuation::No => Err(no_line(flow, &target.branch, prior)),
+            Continuation::No => Err(no_line(flow, repo, &target.branch, prior)),
             line => Ok(line),
         },
     }
@@ -3866,8 +4060,35 @@ fn owned(flow: &Flow<'_>, repo: &str, target: &PushTarget, live: Option<&PushRec
     match line_of(flow, repo, target, prior)? {
         Continuation::Yes => Ok(None),
         Continuation::IfBuiltOn => Ok(Some(prior.clone())),
-        Continuation::No => Err(no_line(flow, &target.branch, prior)),
+        Continuation::No => Err(no_line(flow, repo, &target.branch, prior)),
     }
+}
+
+/// The most pull requests one push reads from their forge before it is
+/// refused.
+const ON_DEMAND_PR_CHECKS_MOST: usize = 4;
+
+/// The caller's own open pull requests of the pushed repository that no
+/// forge read yet, when the push `args` ask for would be refused as another
+/// line's: read now, one may tie the branch ([`flow_call`]). At most
+/// [`ON_DEMAND_PR_CHECKS_MOST`], the newest tied first
+/// ([`Lineage::own_prs`]), so one just tied never waits behind older ones
+/// its forge keeps failing; none for a push that passes, that a tie
+/// never opens (its last one not a worker's), or that [`push_with`] refuses
+/// for another reason, which says it.
+async fn unread_ties(flow: &Flow<'_>, args: &Value) -> Vec<pill_proto::PrLinkId> {
+    let unread = |pr: &&OwnPr| !pr.read && pr.state.open();
+    if flow.policy != PushPolicy::WipOnly || !flow.lineage.own_prs.iter().any(|pr| unread(&pr)) {
+        return Vec::new();
+    }
+    let Some(remote_branch) = arg(args, "remote_branch") else { return Vec::new() };
+    let Ok(target) = push_target(flow.policy, remote_branch) else { return Vec::new() };
+    let Ok(handoff) = resolve(&flow.store, flow.project.as_str(), arg(args, "handoff"), arg(args, "branch"), arg(args, "commit"), flow.now) else { return Vec::new() };
+    let Ok(Some(prior)) = live_push(flow, &handoff.repo, &target).await else { return Vec::new() };
+    if prior.any_branch != Some(false) || matches!(line_of(flow, &handoff.repo, &target, &prior), Ok(Continuation::Yes | Continuation::IfBuiltOn)) {
+        return Vec::new();
+    }
+    flow.lineage.own_prs.iter().filter(unread).filter(|pr| pr.of_repo(&handoff.repo)).take(ON_DEMAND_PR_CHECKS_MOST).map(|pr| pr.link.clone()).collect()
 }
 
 /// The item the branch's live push through Pill (`live`, [`live_push`])
@@ -3913,7 +4134,7 @@ fn replaceable(flow: &Flow<'_>, repo: &str, target: &PushTarget, expected: Optio
         // Its last push said by a prefix alone, as every refusal says a
         // commit: the lease is the caller's to know, never one to copy.
         Continuation::IfBuiltOn => Err(format!("{}; a follow-up replaces or deletes it only leased at its last push through Pill (the full commit of {})", another_line(&target.branch, prior, flow.capped), &prior.new[..prior.new.len().min(12)])),
-        Continuation::No => Err(no_line(flow, &target.branch, prior)),
+        Continuation::No => Err(no_line(flow, repo, &target.branch, prior)),
     }
 }
 

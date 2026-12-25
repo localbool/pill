@@ -6672,7 +6672,7 @@ fn a_callers_pr_ties_are_the_forges_head_or_the_hives_finished_peers_alone() {
     let (step1, victim) = (thread_n(81), thread_n(85));
     let s4 = [item_id(4).to_string()];
     let accounts = [test_account("github.com")];
-    let ties = |own: &[String], links: &[pill_proto::PrLink], links_to: &[pill_proto::ItemThing], things: &[pill_proto::Thing]| pr_ties_of(&items, &project, own, links, links_to, things, &accounts);
+    let ties = |own: &[String], links: &[pill_proto::PrLink], links_to: &[pill_proto::ItemThing], things: &[pill_proto::Thing]| pr_ties_of(&items, &project, own, &[], links, links_to, things, &accounts);
     let pr_thing = thing_of(1, "pr", "github.com/acme/site/pull/1", Some("https://github.com/acme/site/pull/1"), Some("open"));
     let none: Vec<PrTie> = Vec::new();
 
@@ -6744,7 +6744,7 @@ fn a_callers_pr_ties_are_the_forges_head_or_the_hives_finished_peers_alone() {
     // project: never.
     let their_link = pr_link_of(5, &other, "acme/site", 1, Some(90), None, Some("feat/evil"), "open");
     assert_eq!(ties(&s4, &[their_link], &[item_thing(2, 1), item_thing(4, 1), item_thing(90, 1)], std::slice::from_ref(&pr_thing)), vec![tie(Some("acme/site"), None, &[2])]);
-    assert_eq!(pr_ties_of(&items, &project, &[item_id(90).to_string()], std::slice::from_ref(&step1_link), &[item_thing(90, 1)], std::slice::from_ref(&pr_thing), &accounts), none);
+    assert_eq!(pr_ties_of(&items, &project, &[item_id(90).to_string()], &[], std::slice::from_ref(&step1_link), &[item_thing(90, 1)], std::slice::from_ref(&pr_thing), &accounts), none);
     // Holding nothing, or an item tied to no pull request: nothing; a PR
     // another item of the project is tied to is never the caller's.
     assert_eq!(ties(&[], std::slice::from_ref(&step1_link), &[item_thing(4, 1)], std::slice::from_ref(&pr_thing)), none);
@@ -6833,7 +6833,7 @@ fn a_fork_pull_request_ties_no_branch_of_the_base_repository_of_the_same_name() 
     let items = vec![kin_item(&base, 1, None, Open, &[]), kin_item(&base, 4, None, Open, &[])];
     let s4 = [item_id(4).to_string()];
     let accounts = [test_account("github.com"), account_on("gac_01JD0000000000000000000002", "https://GitLab.Example.com:8443")];
-    let ties = |links: &[pill_proto::PrLink]| pr_ties_of(&items, &project, &s4, links, &[], &[], &accounts);
+    let ties = |links: &[pill_proto::PrLink]| pr_ties_of(&items, &project, &s4, &[], links, &[], &[], &accounts);
     let link = |n: u32, fork: Option<bool>| {
         let mut link = pr_link_of(n, &project, "acme/site", 1, Some(4), None, Some("feat/pr-1"), "open");
         link.fork = fork;
@@ -6893,7 +6893,7 @@ fn the_same_path_and_number_on_two_forges_are_two_pull_requests() {
     let s4 = [item_id(4).to_string()];
     let lab = "gac_01JD0000000000000000000002";
     let accounts = [test_account("github.com"), account_on(lab, "gitlab.example.com")];
-    let ties = |links: &[pill_proto::PrLink], links_to: &[pill_proto::ItemThing], things: &[pill_proto::Thing]| pr_ties_of(&items, &project, &s4, links, links_to, things, &accounts);
+    let ties = |links: &[pill_proto::PrLink], links_to: &[pill_proto::ItemThing], things: &[pill_proto::Thing]| pr_ties_of(&items, &project, &s4, &[], links, links_to, things, &accounts);
     let github = |n: u32, item: Option<u32>, state: &str| pr_link_of(n, &project, "acme/site", 1, item, None, Some("feat/pr-1"), state);
     let gitlab = |n: u32, item: Option<u32>, state: &str| {
         let mut link = pr_link_of(n, &project, "acme/site", 1, item, None, Some("feat/lab"), state);
@@ -6963,7 +6963,7 @@ fn a_fork_pull_request_with_a_hive_thing_ties_its_finished_peers_alone() {
     let mut fork = pr_link_of(1, &project, "acme/site", 1, Some(2), None, Some("feat/pr-1"), "open");
     fork.fork = Some(true);
     let pr_thing = thing_of(1, "pr", "github.com/acme/site/pull/1", Some("https://github.com/acme/site/pull/1"), Some("open"));
-    let ties = pr_ties_of(&items, &project, &s4, std::slice::from_ref(&fork), &[item_thing(4, 1), item_thing(2, 1)], std::slice::from_ref(&pr_thing), &accounts);
+    let ties = pr_ties_of(&items, &project, &s4, &[], std::slice::from_ref(&fork), &[item_thing(4, 1), item_thing(2, 1)], std::slice::from_ref(&pr_thing), &accounts);
     assert_eq!(ties, vec![tie(Some("acme/site"), None, &[2])]);
     assert!(ties.iter().all(|t| t.branch.is_none()), "never the fork's head");
     assert!(!pr_tie_matches(&ties[0], "https://github.com/acme/site", "feat/pr-1", &push_for(9)), "a push for another item on the fork's head name");
@@ -7565,8 +7565,8 @@ async fn a_fix_round_tied_to_step_ones_pull_request_moves_its_branch_on_built_on
         let (owed, threads) = other_work(&items, &wp, &step4, &s4, 4);
         let unread = |n: u32, item: u32, thread: Option<&ThreadId>| pr_link_of(n, &wp, "acme/site", 999_999, Some(item), thread, None, "open");
         let accounts = [test_account("github.com")];
-        let self_said = pr_ties_of(&items, &wp, &s4, &[unread(10, 4, None), unread(11, 1, Some(&step1))], &[], &[], &accounts);
-        let headed = pr_ties_of(&items, &wp, &s4, &[pr_link_of(12, &wp, "acme/site", 1, Some(1), Some(&step1), Some("feat/pr-1"), "open"), pr_link_of(13, &wp, "acme/site", 1, Some(4), None, None, "open")], &[], &[], &accounts);
+        let self_said = pr_ties_of(&items, &wp, &s4, &[], &[unread(10, 4, None), unread(11, 1, Some(&step1))], &[], &[], &accounts);
+        let headed = pr_ties_of(&items, &wp, &s4, &[], &[pr_link_of(12, &wp, "acme/site", 1, Some(1), Some(&step1), Some("feat/pr-1"), "open"), pr_link_of(13, &wp, "acme/site", 1, Some(4), None, None, "open")], &[], &[], &accounts);
         (owed, threads, self_said, headed)
     };
     assert_eq!((owed.as_slice(), threads.as_slice()), (std::slice::from_ref(&i1), [step1.to_string()].as_slice()));
@@ -8159,4 +8159,544 @@ async fn old_work_merged_with_the_new_main_never_brings_the_old_history_up() {
         }
         assert!(!git.has_commit(&bare, &secret));
     }
+}
+
+// ------------------- a Step 1 kept open, waiting on its fix round's item
+
+/// An open item of `base`'s project waiting (its waits open) on `waits`.
+fn waiting_item(base: &pill_proto::Item, n: u32, waits: &[u32]) -> pill_proto::Item {
+    let mut item = kin_item(base, n, None, pill_proto::ItemState::Open, waits);
+    for wait in &mut item.waits_on {
+        wait.resolved = None;
+    }
+    item
+}
+
+#[test]
+fn an_open_item_no_one_holds_waiting_on_the_callers_own_is_suspended_on_it_and_no_other_is() {
+    let mut w = world();
+    let project = world_project(&w);
+    let base_id = file_for_agents(&mut w, None, "A stand-in", &[]);
+    let base = w.store.find::<pill_proto::Item>(&base_id).unwrap().unwrap();
+    let (me, other) = (thread_n(84), thread_n(81));
+    let own = [item_id(4).to_string()];
+    let ids = |of: &[u32]| of.iter().map(|n| item_id(*n).to_string()).collect::<Vec<_>>();
+    let waiting = |items: &[pill_proto::Item]| waiting_on_own(items, &project, &own, &me, 1_000);
+    let held = |mut item: pill_proto::Item, by: &ThreadId, until: i64| {
+        item.claim = Some(pill_proto::Claim::new(by.clone(), until, 1, 1));
+        item
+    };
+    let mine = || held(waiting_item(&base, 4, &[]), &me, 5_000);
+
+    // Directly; through another open item no one holds; its lease run out,
+    // or a claim of the caller's own thread.
+    assert_eq!(waiting(&[mine(), waiting_item(&base, 1, &[4])]), ids(&[1]));
+    assert_eq!(waiting(&[waiting_item(&base, 1, &[2]), waiting_item(&base, 2, &[4]), mine()]), ids(&[1, 2]), "transitively");
+    assert_eq!(waiting(&[mine(), held(waiting_item(&base, 1, &[4]), &other, 1_000)]), ids(&[1]), "a claim run out");
+    assert_eq!(waiting(&[mine(), held(waiting_item(&base, 1, &[4]), &me, 5_000)]), ids(&[1]), "its own claim");
+
+    // Never one another thread holds now, nor through it; parked or
+    // closed; its wait resolved; waiting on something else, or nothing.
+    assert!(waiting(&[mine(), held(waiting_item(&base, 1, &[4]), &other, 1_001)]).is_empty(), "held by another");
+    assert!(waiting(&[mine(), waiting_item(&base, 1, &[2]), held(waiting_item(&base, 2, &[4]), &other, 5_000)]).is_empty(), "through one held by another");
+    for state in [pill_proto::ItemState::Later, pill_proto::ItemState::Closed, pill_proto::ItemState::Dropped] {
+        let mut item = waiting_item(&base, 1, &[4]);
+        item.state = state;
+        assert!(waiting(&[mine(), item.clone()]).is_empty(), "{state:?}");
+        assert!(waiting(&[mine(), waiting_item(&base, 3, &[1]), item]).is_empty(), "through one {state:?}");
+    }
+    assert!(waiting(&[mine(), kin_item(&base, 1, None, pill_proto::ItemState::Open, &[4])]).is_empty(), "its wait resolved");
+    assert!(waiting(&[mine(), waiting_item(&base, 1, &[7]), waiting_item(&base, 7, &[])]).is_empty(), "unrelated");
+    // Another project's, or holding nothing.
+    let mut theirs = waiting_item(&base, 1, &[4]);
+    theirs.project = Some("prj_01JD0000000000000000000099".parse().unwrap());
+    assert!(waiting(&[mine(), theirs]).is_empty(), "another project's");
+    assert!(waiting_on_own(&[mine(), waiting_item(&base, 1, &[4])], &project, &[], &me, 1_000).is_empty(), "nothing of its own");
+
+    // A ring ends, the caller's own never in it; a chain and a crowd are
+    // walked so far alone, the rest as walled as ever.
+    assert_eq!(waiting(&[waiting_item(&base, 4, &[1]), waiting_item(&base, 1, &[2, 4]), waiting_item(&base, 2, &[1, 2])]), ids(&[1, 2]));
+    let chain: Vec<_> = std::iter::once(waiting_item(&base, 100, &[4])).chain((101..130).map(|n| waiting_item(&base, n, &[n - 1]))).chain([mine()]).collect();
+    assert_eq!(waiting(&chain).len(), WAITS_DEPTH_MOST);
+    let crowd: Vec<_> = (200..300).map(|n| waiting_item(&base, n, &[4])).chain([mine()]).collect();
+    assert_eq!(waiting(&crowd).len(), WAITS_ITEMS_MOST);
+}
+
+/// A world with Step 1's item (claimed, then let go by [`TiedWorld::free`])
+/// and Step 4's (claimed by its own thread), and a Git account.
+struct TiedWorld {
+    w: World,
+    step1: ThreadId,
+    step4: ThreadId,
+    s1: String,
+    s4: String,
+    account: String,
+}
+
+const FAR: i64 = 9_999_999_999_999;
+
+impl TiedWorld {
+    fn new() -> TiedWorld {
+        let mut w = world();
+        let step1 = w.workhorse.clone();
+        let step4 = hub_started(&mut w, "Step 4", None);
+        let s1 = file_for_agents(&mut w, None, "Step 1: build it", &[]);
+        let s4 = file_for_agents(&mut w, None, "Step 4: fix it", &[]);
+        for (item, thread) in [(&s1, &step1), (&s4, &step4)] {
+            record_command(&mut w, "item.claim", json!({ "item": item, "thread": thread, "lease": 3_600_000 }));
+        }
+        let account = made(&mut w, "git_account.add", json!({ "forge": "github", "login": "acme", "sign_in": { "kind": "app", "secret_ref": "git:acme" } }));
+        TiedWorld { w, step1, step4, s1, s4, account }
+    }
+
+    /// A pull request of `acme/site` tied to `item`, never read.
+    fn link(&mut self, item: &str, number: u64) -> String {
+        let account = self.account.clone();
+        made(&mut self.w, "pr.link", json!({ "repo": "acme/site", "number": number, "git_account": account, "item": item }))
+    }
+
+    /// The forge says of `link`: its state, head branch and whether that is
+    /// a fork's.
+    fn said(&mut self, link: &str, state: pill_proto::PrState, branch: &str, fork: bool) {
+        let checked = pill_proto::command::PrChecked { pr_link: link.parse().unwrap(), state, title: None, url: None, branch: Some(branch.into()), fork: Some(fork), checks: Vec::new(), reviews: Vec::new() };
+        self.w.apply(Actor::Hub, pill_proto::Command::HubPrChecked(checked));
+    }
+
+    /// `item` waits on `on` and nothing else, as the member says.
+    fn waits(&mut self, item: &str, on: &[&str]) {
+        let on: Vec<Value> = on.iter().map(|on| json!({ "on": { "kind": "item", "item": on } })).collect();
+        record_command(&mut self.w, "item.wait", json!({ "item": item, "on": on, "replace": true }));
+    }
+
+    /// Step 1's item let go: open, no one's.
+    fn free(&mut self) {
+        let s1 = self.s1.clone();
+        record_command(&mut self.w, "item.release", json!({ "item": s1 }));
+        let row = self.w.store.find::<pill_proto::Item>(&s1).unwrap().unwrap();
+        assert!(row.state == pill_proto::ItemState::Open && row.claim.is_none(), "{row:?}");
+    }
+
+    fn lineage(&self) -> Lineage {
+        caller_of(&self.w, &self.step4, true).lineage
+    }
+}
+
+fn made(w: &mut World, name: &str, args: Value) -> String {
+    match record_command(w, name, args) {
+        pill_proto::Output::Created { row } => row.id,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// How `thread` of `w`'s record stands to the push of `branch` of
+/// `acme/site` by `by` for `item`.
+fn stands(w: &World, thread: &ThreadId, branch: &str, by: &ThreadId, item: &str) -> Result<Continuation, String> {
+    let tmp = Tmp::new();
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let node = EngineNode { repos: HashMap::new(), dir: tmp.0.join("node"), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let origin = LocalOrigin(tmp.0.join("origin.git"));
+    let who = caller_of(w, thread, true);
+    let flow = Flow { store, project: who.project, thread: thread.clone(), policy: who.policy, parent: who.parent, claimed_items: who.claimed_items, lineage: who.lineage, capped: who.capped, now: w.now, node: &node, remotes: &origin };
+    let prior = PushRecord { thread: by.to_string(), parent: Some(w.hive.to_string()), item: Some(item.to_owned()), remote_ref: format!("refs/heads/{branch}"), ..push_for(1) };
+    line_of(&flow, "https://github.com/acme/site", &push_target(PushPolicy::WipOnly, branch).unwrap(), &prior)
+}
+
+/// Step 1's item kept open for its merge, no one's, waiting on the fix
+/// round's: the fix round's own tie to the pull request (its head read, or
+/// the Hive's PR thing on both) opens its branch, built on its last push;
+/// never while a thread holds it, parked, not waiting, or with no tie.
+#[test]
+fn a_fix_round_moves_the_branch_of_a_step_one_kept_open_waiting_on_it_by_its_pull_request_alone() {
+    let mut t = TiedWorld::new();
+    let (step1, step4, s1, s4) = (t.step1.clone(), t.step4.clone(), t.s1.clone(), t.s4.clone());
+    let now = |t: &TiedWorld| stands(&t.w, &step4, "feat/pr-7", &step1, &s1);
+    let refused = |t: &TiedWorld| now(t).unwrap_err();
+    let link = t.link(&s4, 7);
+    t.said(&link, pill_proto::PrState::Open, "feat/pr-7", false);
+
+    // Step 1 at work: refused, though its item waits on the fix round's.
+    assert!(refused(&t).contains("still owed"));
+    t.waits(&s1, &[&s4]);
+    assert_eq!(t.lineage().owed_other_items, std::slice::from_ref(&s1), "held by Step 1");
+    assert!(refused(&t).contains(&format!("`{s1}`, which its last push was for, is still owed")));
+    // Let go: suspended on the fix round, moved on built on its push.
+    t.free();
+    assert!(t.lineage().owed_other_items.is_empty());
+    assert_eq!(now(&t), Ok(Continuation::IfBuiltOn));
+    assert!(stands(&t.w, &step4, "feat/other", &step1, &s1).unwrap_err().contains("not feat/other"), "that branch alone");
+    // Not waiting on it any more, or on something else: walled again.
+    let unrelated = file_for_agents(&mut t.w, None, "Something else", &[]);
+    for on in [vec![], vec![unrelated.as_str()]] {
+        t.waits(&s1, &on);
+        assert!(refused(&t).contains("still owed"), "{on:?}");
+    }
+    // Through an open item no one holds.
+    t.waits(&unrelated, &[&s4]);
+    assert_eq!(now(&t), Ok(Continuation::IfBuiltOn), "transitively");
+    t.waits(&s1, &[&s4]);
+    // Parked, it is walled; brought back, not.
+    record_command(&mut t.w, "item.park", json!({ "item": s1, "until": FAR }));
+    assert!(refused(&t).contains("still owed"), "parked");
+    record_command(&mut t.w, "item.resume", json!({ "item": s1 }));
+    assert_eq!(now(&t), Ok(Continuation::IfBuiltOn));
+
+    // An item Step 1's only depends on, tied to no pull request: never.
+    let dep = hub_started(&mut t.w, "A prerequisite", None);
+    let dep_item = file_for_agents(&mut t.w, None, "What Step 1 needs first", &[]);
+    record_command(&mut t.w, "item.claim", json!({ "item": dep_item, "thread": dep, "lease": 3_600_000 }));
+    t.waits(&s1, &[&s4, &dep_item]);
+    assert!(!caller_of(&t.w, &dep, true).lineage.owed_other_items.contains(&s1), "the premise: suspended on it too");
+    let why = stands(&t.w, &dep, "feat/pr-7", &step1, &s1).unwrap_err();
+    assert!(why.ends_with(&format!("{WAY_ON} (or tie your item to its pull request)")), "{why}");
+
+    // A fork's head, or closed or merged: no tie, though it waits.
+    t.said(&link, pill_proto::PrState::Open, "feat/pr-7", true);
+    assert!(refused(&t).contains("pull request #7, but it is from a fork"));
+    for (state, said) in [(pill_proto::PrState::Merged, "it is merged"), (pill_proto::PrState::Closed, "it is closed")] {
+        t.said(&link, state, "feat/pr-7", false);
+        assert!(refused(&t).contains(said), "{state:?}");
+    }
+
+    // No PrLink, the Hive's PR thing on both: Step 1's open item a peer
+    // while it waits on the fix round's, and never otherwise.
+    record_command(&mut t.w, "pr.unlink", json!({ "pr_link": link }));
+    let pr = "https://github.com/acme/site/pull/7";
+    let thing = made(&mut t.w, "thing.upsert", json!({ "key": pr, "kind": "pr", "url": pr, "state": "open" }));
+    record_command(&mut t.w, "thing.link", json!({ "item": s4, "thing": thing }));
+    assert!(now(&t).is_err(), "the thing on its own item alone");
+    record_command(&mut t.w, "thing.link", json!({ "item": s1, "thing": thing }));
+    assert_eq!(t.lineage().pr_ties, vec![PrTie { host: Some("github.com".into()), repo: Some("acme/site".into()), branch: None, items: vec![s1.clone()] }]);
+    assert_eq!(now(&t), Ok(Continuation::IfBuiltOn));
+    t.waits(&s1, &[]);
+    assert!(t.lineage().pr_ties.is_empty());
+    assert!(now(&t).is_err());
+}
+
+/// The same, pushed: refused while Step 1's item waits on nothing, then a
+/// fast-forward built on Step 1's push, and a replace leased at the last
+/// push alone.
+#[tokio::test]
+async fn a_fix_rounds_push_moves_a_waiting_step_ones_branch_on_built_on_it_or_leased_at_it() {
+    let tmp = Tmp::new();
+    let (bare, _dev, a, b0, _e1) = pr_world(&tmp);
+    let c1 = commit(&a, "x.txt", "x\n", "C1");
+    let mut t = TiedWorld::new();
+    let (step1, step4, s1, s4) = (t.step1.clone(), t.step4.clone(), t.s1.clone(), t.s4.clone());
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos: [&step1, &step4].into_iter().map(|t| (t.clone(), a.clone())).collect(), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let flow = |t: &TiedWorld, thread: &ThreadId, now: i64| {
+        let who = caller_of(&t.w, thread, true);
+        Flow { store: store.clone(), project: who.project, thread: thread.clone(), policy: who.policy, parent: None, claimed_items: who.claimed_items, lineage: who.lineage, capped: None, now, node: &node, remotes: &origin }
+    };
+    let to = |handoff: &str| json!({ "handoff": handoff, "remote_branch": "feat/pr-1" });
+    let leased = |handoff: &str, lease: &str| json!({ "handoff": handoff, "remote_branch": "feat/pr-1", "force_with_lease": lease });
+    let tip = || on_origin(&bare, "feat/pr-1");
+
+    publish_with(&flow(&t, &step1, 1), &json!({}), "gho_1".into()).await.unwrap();
+    push_with(&flow(&t, &step1, 2), &to("gho_1"), "ghp_1".into()).await.unwrap();
+    let link = t.link(&s4, 1);
+    t.said(&link, pill_proto::PrState::Open, "feat/pr-1", false);
+    t.free();
+    let c2 = commit(&a, "x.txt", "x\ny\n", "C2");
+    publish_with(&flow(&t, &step4, 3), &json!({}), "gho_2".into()).await.unwrap();
+    for args in [to("gho_2"), leased("gho_2", &c1)] {
+        let why = push_with(&flow(&t, &step4, 4), &args, "ghp_n".into()).await.unwrap_err();
+        assert!(why.contains("another line of work") && why.contains(&s1), "{why}");
+    }
+    assert_eq!(tip().as_deref(), Some(c1.as_str()));
+
+    t.waits(&s1, &[&s4]);
+    let why = push_with(&flow(&t, &step4, 5), &leased("gho_2", &b0), "ghp_n".into()).await.unwrap_err();
+    assert!(why.contains("only leased at its last push through Pill"), "{why}");
+    let moved = push_with(&flow(&t, &step4, 6), &to("gho_2"), "ghp_2".into()).await.unwrap();
+    assert_eq!((moved["old"].as_str(), moved["new"].as_str()), (Some(c1.as_str()), Some(c2.as_str())));
+    assert_eq!(tip().as_deref(), Some(c2.as_str()));
+}
+
+/// Every reason a branch is another line's, said as it stands, after the
+/// same first words; a capped Hive told it is capped alone.
+#[test]
+fn a_refusal_of_another_lines_branch_says_which_pull_request_tie_is_missing_and_why() {
+    let (i1, i4) = (item_id(1).to_string(), item_id(4).to_string());
+    let repo = "https://github.com/acme/site";
+    let prior = PushRecord { item: Some(i1.clone()), ..push_for(1) };
+    let said = |lineage: &Lineage, prior: &PushRecord| not_its_line(lineage, repo, "feat/x", prior);
+    let pr = |number: u64, state: pill_proto::PrState, read: bool, branch: Option<&str>, fork: Option<bool>| OwnPr {
+        link: format!("prl_01JD{number:022}").parse().unwrap(),
+        host: "github.com".into(),
+        repo: "acme/site".into(),
+        number,
+        state,
+        read,
+        branch: branch.map(str::to_owned),
+        fork,
+    };
+    use pill_proto::PrState::{Closed, Draft, Merged, Open};
+    let own = |prs: Vec<OwnPr>| Lineage { own_prs: prs, ..Lineage::default() };
+    let head = || tie(Some("acme/site"), Some("feat/x"), &[]);
+
+    // Tied, its line still at work.
+    let owed = Lineage { owed_other_items: vec![i1.clone()], ..tied_by(vec![head()]) };
+    let why = said(&owed, &prior);
+    assert!(why.contains(&format!("Close `{i1}`")) && why.contains("not waiting on your item") && why.contains("have the Hive push it"), "{why}");
+    let none = PushRecord { item: None, ..prior.clone() };
+    for busy in [Lineage { active_other_threads: vec![prior.thread.clone()], ..tied_by(vec![head()]) }, Lineage { active_other_workers: vec!["thr_starter".into()], ..tied_by(vec![head()]) }] {
+        let why = said(&busy, &PushRecord { parent: Some("thr_starter".into()), ..none.clone() });
+        assert!(why.contains(&format!("thread {} (or the thread that started it) still holds live work", prior.thread)), "{why}");
+    }
+    // Tied, its last push never a pull request's to open.
+    for (any_branch, whose) in [(Some(true), "was the Hive's"), (None, "made before Pill kept who pushed")] {
+        let why = said(&tied_by(vec![head()]), &PushRecord { any_branch, ..prior.clone() });
+        assert!(why.contains(whose) && !why.contains("tie your item"), "{why}");
+    }
+
+    // Its own pull request ties nothing: not read, half read, a fork's,
+    // another head, closed or merged.
+    for state in [Open, Draft] {
+        assert!(said(&own(vec![pr(7, state, false, None, None)]), &prior).contains("pull request #7, but its head branch was not read from the forge yet"));
+    }
+    // Read, but the forge left out its head, or whether that is a fork's:
+    // never said to be unread.
+    for (branch, fork, what) in [
+        (None, None, "the forge named no head branch for it"),
+        (None, Some(false), "the forge named no head branch for it"),
+        (None, Some(true), "it is from a fork"),
+        (Some("feat/x"), None, "the forge did not say whether its head is in this repository or a fork"),
+        (Some("feat/y"), None, "its head branch is feat/y, not feat/x"),
+    ] {
+        let why = said(&own(vec![pr(7, Open, true, branch, fork)]), &prior);
+        assert!(why.contains(&format!("pull request #7, but {what}")) && !why.contains("not read from the forge yet"), "{why}");
+    }
+    assert!(said(&own(vec![pr(7, Open, true, Some("feat/x"), Some(true))]), &prior).contains("pull request #7, but it is from a fork"));
+    assert!(said(&own(vec![pr(7, Open, true, Some("feat/y"), Some(false))]), &prior).contains("pull request #7, but its head branch is feat/y, not feat/x"));
+    assert!(said(&own(vec![pr(7, Merged, true, Some("feat/x"), Some(false))]), &prior).contains("pull request #7, but it is merged (only an open pull request continues another line's branch)"));
+    assert!(said(&own(vec![pr(7, Closed, true, Some("feat/x"), Some(false))]), &prior).contains("it is closed"));
+    // Of several, the one nearest to tying it; an open one before a closed.
+    assert!(said(&own(vec![pr(6, Merged, true, Some("feat/x"), Some(false)), pr(8, Open, true, Some("feat/y"), Some(false)), pr(7, Open, false, None, None)]), &prior).contains("#7"));
+
+    let (half, other) = (pr(9, Open, true, None, None), pr(8, Open, true, Some("feat/y"), Some(false)));
+    assert!(said(&own(vec![other.clone(), half.clone(), pr(7, Open, false, None, None)]), &prior).contains("#7"), "one not read before one half read");
+    assert!(said(&own(vec![other, half]), &prior).contains("#9"), "one half read before another head");
+    // As near, or none open: the newest tied, as they come.
+    assert!(said(&own(vec![pr(5, Open, false, None, None), pr(7, Open, false, None, None)]), &prior).contains("#5"));
+    assert!(said(&own(vec![pr(5, Closed, true, None, None), pr(7, Merged, true, None, None)]), &prior).contains("#5, but it is closed"));
+
+    // None of this repository: how to tie one, only where that opens it;
+    // holding nothing, claim one first.
+    for (lineage, prior) in [
+        (Lineage { owed_other_items: vec![i1.clone()], ..Lineage::default() }, prior.clone()),
+        (Lineage::default(), PushRecord { any_branch: Some(true), ..prior.clone() }),
+        (Lineage::default(), PushRecord { any_branch: None, ..prior.clone() }),
+    ] {
+        assert_eq!(said(&lineage, &prior), WAY_ON);
+    }
+    let generic = format!("{WAY_ON} (or tie your item to its pull request)");
+    assert_eq!(said(&Lineage::default(), &prior), generic);
+    let elsewhere = [OwnPr { repo: "acme/other".into(), ..pr(7, Open, false, None, None) }, OwnPr { host: "gitlab.example.com".into(), ..pr(7, Open, false, None, None) }];
+    assert_eq!(said(&own(elsewhere.to_vec()), &prior), generic);
+    let why = said(&Lineage { holds_nothing: true, ..Lineage::default() }, &prior);
+    assert!(why.contains("item_claim") && why.contains("pr_link"), "{why}");
+
+    // The first words, and a capped Hive's.
+    let first = format!("feat/x was pushed by thread {}, another line of work: ", prior.thread);
+    assert_eq!(another_line("feat/x", &prior, None), format!("{first}{WAY_ON}"));
+    let tmp = Tmp::new();
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let node = EngineNode { repos: HashMap::new(), dir: tmp.0.join("node"), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let origin = LocalOrigin(tmp.0.join("origin.git"));
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let flow = |lineage: &Lineage, capped| Flow { lineage: lineage.clone(), capped, ..flow_of(&store, &project, &origin, &node, &thread_n(84), false, 1) };
+    assert_eq!(no_line(&flow(&owed, None), repo, "feat/x", &prior), format!("{first}{}", said(&owed, &prior)));
+    let capped = no_line(&flow(&owed, Some(ROUTINE_CAP)), repo, "feat/x", &prior);
+    assert!(capped.contains(ROUTINE_CAP) && !capped.contains(&i1) && !capped.contains(&i4), "{capped}");
+}
+
+/// A pull request whose account is kept behind a sealed wall is never named
+/// in a refusal, nor read for a push, though the caller's own item has it.
+#[test]
+fn a_pull_request_across_a_sealed_wall_is_never_named_in_a_refusal() {
+    let mut t = TiedWorld::new();
+    let (step1, step4, s1, s4) = (t.step1.clone(), t.step4.clone(), t.s1.clone(), t.s4.clone());
+    let link = t.link(&s4, 4_242);
+    assert_eq!(t.lineage().own_prs.iter().map(|pr| (pr.number, pr.read)).collect::<Vec<_>>(), [(4_242, false)], "the premise: seen, not read");
+    assert!(stands(&t.w, &step4, "feat/pr-7", &step1, &s1).unwrap_err().contains("#4242"));
+    let elsewhere = made(&mut t.w, "project.create", json!({ "name": "Elsewhere" }));
+    let sealed = made(&mut t.w, "compartment.create", json!({ "name": "A client", "sealed": true }));
+    record_command(&mut t.w, "project.set_compartment", json!({ "project": elsewhere, "compartment": sealed }));
+    let reach = pill_proto::Reach { projects: pill_proto::ProjectReach::Compartments { compartments: vec![sealed.parse().unwrap()] }, ..pill_proto::Reach::nowhere() };
+    let (me, account) = (t.w.me.clone(), t.account.parse().unwrap());
+    t.w.apply(me, pill_proto::Command::ReachSet(pill_proto::command::ReachSet { inherit: false, target: pill_proto::ReachTarget::GitAccount { git_account: account }, reach: Some(reach), force: true }));
+    for said in [None, Some("feat/secret")] {
+        if let Some(branch) = said {
+            t.said(&link, pill_proto::PrState::Open, branch, false);
+        }
+        assert!(t.lineage().own_prs.is_empty() && t.lineage().pr_ties.is_empty(), "{said:?}");
+        let why = stands(&t.w, &step4, "feat/pr-7", &step1, &s1).unwrap_err();
+        assert!(!why.contains("4242") && !why.contains("feat/secret") && why.ends_with(&format!("another line of work: {WAY_ON}")), "{why}");
+    }
+}
+
+/// A push reads the caller's own unread pull requests of its repository
+/// only where it would be refused as another line's, at most four.
+#[tokio::test]
+async fn a_refused_push_names_its_own_unread_pull_requests_to_read_at_most_four() {
+    let tmp = Tmp::new();
+    let (bare, _dev, a, _b0, _e1) = pr_world(&tmp);
+    commit(&a, "x.txt", "x\n", "C1");
+    let (step1, step4) = (thread_n(81), thread_n(84));
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos: [&step1, &step4].into_iter().map(|t| (t.clone(), a.clone())).collect(), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let flow = |thread: &ThreadId, item: u32, lineage: Lineage| Flow { claimed_items: vec![item_id(item).to_string()], lineage, ..flow_of(&store, &project, &origin, &node, thread, false, 2) };
+    let id = |n: u32| -> pill_proto::PrLinkId { format!("prl_01JD{n:022}").parse().unwrap() };
+    let own = |n: u32, repo: &str, state, read| OwnPr { link: id(n), host: "github.com".into(), repo: repo.into(), number: n.into(), state, read, branch: None, fork: None };
+    use pill_proto::PrState::{Merged, Open};
+    let mut prs = vec![own(1, "acme/other", Open, false), own(2, "acme/site", Merged, false), own(3, "acme/site", Open, true)];
+    prs.extend((10..20).map(|n| own(n, "acme/site", Open, false)));
+    let unread = Lineage { own_prs: prs, ..Lineage::default() };
+    let to = |branch: &str| json!({ "handoff": "gho_1", "remote_branch": branch });
+
+    publish_with(&flow(&step1, 1, Lineage::default()), &json!({}), "gho_1".into()).await.unwrap();
+    assert!(unread_ties(&flow(&step4, 4, unread.clone()), &to("feat/pr-1")).await.is_empty(), "no push of it yet: no one's");
+    push_with(&flow(&step1, 1, Lineage::default()), &to("feat/pr-1"), "ghp_1".into()).await.unwrap();
+    assert_eq!(unread_ties(&flow(&step4, 4, unread.clone()), &to("feat/pr-1")).await, [id(10), id(11), id(12), id(13)]);
+    // Its own branch, tied already, or any branch its to push: none.
+    assert!(unread_ties(&flow(&step1, 1, unread.clone()), &to("feat/pr-1")).await.is_empty());
+    let tied = Lineage { pr_ties: vec![tie(Some("acme/site"), Some("feat/pr-1"), &[])], ..unread.clone() };
+    assert!(unread_ties(&flow(&step4, 4, tied), &to("feat/pr-1")).await.is_empty());
+    let hive = Flow { policy: PushPolicy::AnyBranch, ..flow(&step4, 4, unread.clone()) };
+    assert!(unread_ties(&hive, &to("feat/pr-1")).await.is_empty());
+    for args in [json!({}), to("main"), json!({ "handoff": "gho_none", "remote_branch": "feat/pr-1" })] {
+        assert!(unread_ties(&flow(&step4, 4, unread.clone()), &args).await.is_empty(), "{args}");
+    }
+}
+
+/// The caller's own pull requests, as the record has them, come newest tied
+/// first: the four a push reads are never the oldest, whatever their ids or
+/// numbers.
+#[test]
+fn a_callers_own_pull_requests_come_the_newest_tied_first() {
+    let mut t = TiedWorld::new();
+    let s4 = t.s4.clone();
+    for number in [30, 12, 77, 5, 41, 9] {
+        t.link(&s4, number);
+    }
+    let order = |t: &TiedWorld| t.lineage().own_prs.iter().map(|pr| pr.number).collect::<Vec<_>>();
+    assert_eq!(order(&t), [9, 41, 5, 77, 12, 30]);
+    // Read since, an old one stays old.
+    let old = t.w.store.all::<pill_proto::PrLink>().unwrap().into_iter().find(|link| link.number == 30).unwrap();
+    t.said(old.id.as_str(), pill_proto::PrState::Open, "feat/old", false);
+    assert_eq!(order(&t), [9, 41, 5, 77, 12, 30]);
+}
+
+/// A `pr.link` skipped as made already stands on the tie the record skipped
+/// it for, one its thread sees: a duplicate through an account kept behind a
+/// sealed wall, made first and never read, is none to it, so a thread that
+/// has its own read already waits on nothing.
+#[test]
+fn a_pull_request_tied_again_is_the_one_its_thread_sees_and_never_one_across_a_sealed_wall() {
+    use pill_proto::Output::{Created, Skipped};
+    let mut t = TiedWorld::new();
+    let (step4, s4, me) = (t.step4.clone(), t.s4.clone(), t.w.me.clone());
+    let kept = made(&mut t.w, "git_account.add", json!({ "forge": "github", "login": "client", "sign_in": { "kind": "app", "secret_ref": "git:client" } }));
+    let tie = |account: Option<&str>| -> pill_proto::command::PrLinkAdd { serde_json::from_value(json!({ "repo": "Acme/Site", "number": 7, "git_account": account, "item": s4 })).unwrap() };
+    let hidden = made(&mut t.w, "pr.link", json!(tie(Some(&kept))));
+    let elsewhere = made(&mut t.w, "project.create", json!({ "name": "Elsewhere" }));
+    let sealed = made(&mut t.w, "compartment.create", json!({ "name": "A client", "sealed": true }));
+    record_command(&mut t.w, "project.set_compartment", json!({ "project": elsewhere, "compartment": sealed }));
+    let reach = pill_proto::Reach { projects: pill_proto::ProjectReach::Compartments { compartments: vec![sealed.parse().unwrap()] }, ..pill_proto::Reach::nowhere() };
+    t.w.apply(me.clone(), pill_proto::Command::ReachSet(pill_proto::command::ReachSet { inherit: false, target: pill_proto::ReachTarget::GitAccount { git_account: kept.parse().unwrap() }, reach: Some(reach), force: true }));
+
+    let by = Actor::Thread { thread: step4.clone() };
+    let own = t.account.clone();
+    let again = |t: &TiedWorld, actor: &Actor, account: Option<&str>| crate::way_in::tied_already(&t.w.store, actor, &tie(account), t.w.now).unwrap().map(|link| link.to_string());
+    assert_eq!(again(&t, &by, None), None, "the hidden one alone: nothing to read or wait on");
+    // Its own is made beside the hidden one, then skipped as made already:
+    // its own is the one to read, never the hidden one made before it.
+    let Created { row } = t.w.apply(by.clone(), pill_proto::Command::PrLink(tie(Some(&own)))) else { panic!("told of a tie it does not see") };
+    assert!(matches!(t.w.apply(by.clone(), pill_proto::Command::PrLink(tie(Some(&own)))), Skipped { .. }));
+    let visible = row.id;
+    assert_ne!(visible, hidden);
+    for account in [None, Some(own.as_str())] {
+        assert_eq!(again(&t, &by, account), Some(visible.clone()), "{account:?}");
+    }
+    assert_eq!(again(&t, &by, Some(&kept)), None, "nor by naming its account");
+    // The member sees both, and an account named picks its own.
+    assert_eq!((again(&t, &me, Some(&kept)), again(&t, &me, Some(&own))), (Some(hidden.clone()), Some(visible.clone())));
+    // Its own read: nothing, though the hidden one never was.
+    t.said(&visible, pill_proto::PrState::Open, "feat/pr-7", false);
+    assert!(matches!(t.w.apply(by.clone(), pill_proto::Command::PrLink(tie(Some(&own)))), Skipped { .. }));
+    for account in [None, Some(own.as_str()), Some(kept.as_str())] {
+        assert_eq!(again(&t, &by, account), None, "{account:?}");
+    }
+    assert_eq!(again(&t, &me, None), Some(hidden), "the premise: still unread");
+
+    // Tied to the caller alone, neither an item nor a thread named.
+    let bare: pill_proto::command::PrLinkAdd = serde_json::from_value(json!({ "repo": "acme/site", "number": 8, "git_account": own })).unwrap();
+    let Created { row } = t.w.apply(by.clone(), pill_proto::Command::PrLink(bare.clone())) else { panic!() };
+    let found = |actor: &Actor| crate::way_in::tied_already(&t.w.store, actor, &bare, t.w.now).unwrap().map(|link| link.to_string());
+    assert_eq!(found(&by), Some(row.id));
+    assert_eq!(found(&Actor::Thread { thread: t.step1.clone() }), None, "another thread's");
+}
+
+/// Who says what an item waits on: the thread owing or holding it, a helper
+/// of its holder, the project's Hive; never another worker, a sibling or a
+/// handoff. What the record answers itself is left to it.
+#[test]
+fn only_an_items_own_line_or_the_hive_says_what_it_waits_on() {
+    let mut t = TiedWorld::new();
+    let (step1, step4, s1, s4, hive, home) = (t.step1.clone(), t.step4.clone(), t.s1.clone(), t.s4.clone(), t.w.hive.clone(), t.w.home.clone());
+    let helper = hub_started(&mut t.w, "A helper", Some((&step1, pill_proto::ParentAs::Helper)));
+    let helpers = hub_started(&mut t.w, "Its helper", Some((&helper, pill_proto::ParentAs::Helper)));
+    let handoff = hub_started(&mut t.w, "A handoff", Some((&step1, pill_proto::ParentAs::Handoff)));
+    let may = |t: &TiedWorld, thread: &ThreadId, item: &str| crate::way_in::may_set_item_waits(&t.w.store, thread, &item.parse().unwrap()).unwrap();
+    for (what, thread, yes) in [("its holder", &step1, true), ("a helper", &helper, true), ("a helper's helper", &helpers, true), ("the Hive", &hive, true), ("Home", &home, true), ("another worker", &step4, false), ("a handoff", &handoff, false)] {
+        assert_eq!(may(&t, thread, &s1), yes, "{what}");
+    }
+    // No one's: the Hive's alone to say, whoever held it.
+    t.free();
+    for (what, thread, yes) in [("its last holder", &step1, false), ("its helper", &helper, false), ("another worker", &step4, false), ("the Hive", &hive, true)] {
+        assert_eq!(may(&t, thread, &s1), yes, "{what}, once let go");
+    }
+    // A helper in no project of its own is its starter's project's work, as
+    // the record has it: held as any worker; Home's helper is not.
+    let project = world_project(&t.w);
+    for (what, under, yes) in [("a worker's", &step4, false), ("Home's", &home, true)] {
+        let create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "In no project", "origin": { "kind": "hub", "why": "dispatched" }, "parent": { "thread": under, "as": "helper" } })).unwrap();
+        let pill_proto::Output::Created { row } = t.w.apply(Actor::Hub, pill_proto::Command::ThreadCreate(create)) else { panic!("{what}") };
+        let loose: ThreadId = row.id.parse().unwrap();
+        assert_eq!(t.w.row(&loose).project, None, "the premise, {what}");
+        assert_eq!(may(&t, &loose, &s1), yes, "{what} helper in no project");
+        assert!(may(&t, &loose, &s4), "{what}: its starter's claim, or Home's to say");
+    }
+    // Owed by a thread: that thread's.
+    let owed = filed(&mut t.w, json!({ "project": project, "title": "Owed by Step 1", "thread": step1 }));
+    assert!(may(&t, &step1, &owed) && !may(&t, &step4, &owed));
+
+    // The record's to answer: no such item, another project's, one closed,
+    // and one the thread does not see (its owing thread moved behind a
+    // sealed wall), said by the record as one that is not there.
+    let elsewhere = made(&mut t.w, "project.create", json!({ "name": "Elsewhere" }));
+    let theirs = filed(&mut t.w, json!({ "project": elsewhere, "title": "Theirs" }));
+    assert!(may(&t, &step4, item_id(77).as_str()) && may(&t, &step4, &theirs));
+    let sealed = made(&mut t.w, "compartment.create", json!({ "name": "A client", "sealed": true }));
+    record_command(&mut t.w, "project.set_compartment", json!({ "project": elsewhere, "compartment": sealed }));
+    let talk: ThreadId = made(&mut t.w, "thread.create", json!({ "project": project, "title": "A discussion" })).parse().unwrap();
+    let kept = filed(&mut t.w, json!({ "project": project, "title": "Owed by the discussion", "thread": talk }));
+    assert!(!may(&t, &step4, &kept), "seen: refused as any other line's");
+    record_command(&mut t.w, "thread.move", json!({ "thread": talk, "project": elsewhere }));
+    let row = t.w.store.find::<pill_proto::Item>(&kept).unwrap().unwrap();
+    assert_eq!((row.project.as_ref(), row.thread.as_ref()), (Some(&project), Some(&talk)), "the premise: the project's still, its owing thread behind the wall");
+    assert!(may(&t, &step4, &kept), "kept from the thread: the record's to answer");
+    let command: pill_proto::Command = serde_json::from_value(json!({ "name": "item.wait", "args": { "item": kept, "on": [{ "on": { "kind": "item", "item": s4 } }] } })).unwrap();
+    let said = pill_record::RecordStore::apply(&mut t.w.store, &pill_proto::Envelope::new("hidden", Actor::Thread { thread: step4.clone() }, command), t.w.now).unwrap_err();
+    assert!(matches!(said, pill_proto::Rejected::NotFound { .. }), "{said:?}");
+    close(&mut t.w, &s1);
+    assert!(may(&t, &step4, &s1), "closed");
 }

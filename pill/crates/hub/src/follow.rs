@@ -10,8 +10,11 @@
 //! - **Git accounts.** A CLI account is checked from what its node last
 //!   found; an app account by asking its forge who its token is, once per
 //!   version of the kept token and again on the slow tick while it fails.
-//! - **Pull requests.** One never read is read at once; open ones again on
-//!   the slow tick (`hub.pr_checked`).
+//! - **Pull requests.** One never read is read at once, ahead of the open
+//!   ones read again on the slow tick (`hub.pr_checked`). One just tied is
+//!   read before its `pr.link` answers, and one still unread as a push
+//!   stands on it ([`check_pr_link_now`]): beside this loop, never twice at
+//!   once.
 //! - **Connections.** One in test is checked at once on its node; good,
 //!   failing and signed-out ones again on the slow tick
 //!   (`crate::connections`, `hub.connection_checked`).
@@ -40,7 +43,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use pill_proto::ask::{Ask, AskState, PartSpec};
@@ -57,6 +60,126 @@ use crate::setup::Setup;
 
 /// A short pause after a wake, so a burst of commits is one pass.
 const GATHER: Duration = Duration::from_millis(150);
+
+/// The longest a caller waits on [`check_pr_link_now`].
+pub(crate) const PR_CHECK_NOW_WAIT: Duration = Duration::from_secs(8);
+
+/// The first reads of pull requests under way, each with what ends as its
+/// read does: a link is read for the first time by one at once, whoever
+/// asks (its `pr.link`, a push standing on it, or [`Follow`]'s own pass),
+/// so its forge is never asked twice over.
+static FIRST_READS: LazyLock<Mutex<HashMap<PrLinkId, tokio::sync::watch::Receiver<()>>>> = LazyLock::new(Mutex::default);
+
+/// One first read under way, over when this goes, however it ends.
+struct FirstRead {
+    link: PrLinkId,
+    /// Closed as this goes, after the link is out of [`FIRST_READS`].
+    _reading: tokio::sync::watch::Sender<()>,
+}
+
+impl FirstRead {
+    /// The first read of `link`, begun; or, one under way already, what
+    /// ends with it.
+    fn begin(link: &PrLinkId) -> Result<(FirstRead, tokio::sync::watch::Receiver<()>), tokio::sync::watch::Receiver<()>> {
+        let mut reads = FIRST_READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(under_way) = reads.get(link) {
+            return Err(under_way.clone());
+        }
+        let (reading, ended) = tokio::sync::watch::channel(());
+        reads.insert(link.clone(), ended.clone());
+        Ok((FirstRead { link: link.clone(), _reading: reading }, ended))
+    }
+}
+
+impl Drop for FirstRead {
+    fn drop(&mut self) {
+        FIRST_READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.link);
+    }
+}
+
+/// `link` as the record has it now, while it is open and its forge never
+/// read it, with the account it is read with: a moved one signing in as its
+/// profile does ([`git::as_its_profile`]), as [`Follow::pass`] reads it.
+/// None once it is read, closed, untied, or its account is gone.
+async fn never_read(record: &Record, link: &PrLinkId) -> Option<(PrLink, GitAccount)> {
+    let id = link.clone();
+    let read = record
+        .read(move |store| {
+            let Some(link) = store.find::<PrLink>(id.as_str())?.filter(|link| link.state.open() && link.checked_at.is_none()) else { return Ok(None) };
+            let Some(account) = store.find::<GitAccount>(link.git_account.as_str())? else { return Ok(None) };
+            let account = git::as_its_profile(&account, &store.all::<pill_proto::IntegrationProfileRow>()?);
+            Ok(Some((link, account)))
+        })
+        .await;
+    read.unwrap_or_else(|why| {
+        eprintln!("pill-hub: pull request tie {link} was not read from the record: {why}");
+        None
+    })
+}
+
+/// Whether `account` can be asked now: a CLI's only while its node is here.
+fn reachable(outbox: &Outbox, account: &GitAccount) -> bool {
+    match &account.sign_in {
+        GitSignIn::Cli { node, .. } => outbox.connected(node),
+        GitSignIn::App { .. } => true,
+    }
+}
+
+/// What the forge says of `link` now, asked with `account` and kept in the
+/// record where it changed. A forge not reached, or a write refused, is
+/// logged and left to the next read.
+async fn read_and_keep(record: &Record, forges: &Forges, link: &PrLink, account: &GitAccount) {
+    match forges.read(link, account).await {
+        Ok(read) => {
+            let Some(checked) = git::checked(&link.id, &read) else { return };
+            if !git::same(link, &checked) {
+                if let Err(why) = record.hub(command_id(&format!("pr:{}", link.id), record.revision()), Command::HubPrChecked(checked)).await {
+                    eprintln!("pill-hub: pull request {} #{} was not kept: {why:?}", link.repo, link.number);
+                }
+            }
+        }
+        Err(why) => eprintln!("pill-hub: pull request {} #{} was not read: {why}", link.repo, link.number),
+    }
+}
+
+/// Reads an open pull request its forge never read, now, and says whether
+/// the record has it read: before `pr.link` answers, so the caller's next
+/// call (a `branch_push` its head ties) already stands on it, and again as
+/// a push finds one still unread. Nothing is asked of a CLI whose node is
+/// away, nor of a link read or closed already.
+///
+/// The caller waits [`PR_CHECK_NOW_WAIT`] at most, and never fails for it:
+/// a read slower than that goes on beside it to its own forge's limits and
+/// is kept when it answers; one that fails is [`Follow`]'s to try again. A
+/// read under way already is waited on, never begun a second time.
+pub(crate) async fn check_pr_link_now(record: &Record, forges: &Arc<Forges>, outbox: &Outbox, link: &PrLinkId) -> bool {
+    check_pr_link_within(record, forges, outbox, link, PR_CHECK_NOW_WAIT).await
+}
+
+/// [`check_pr_link_now`], its caller waiting `wait` at most.
+async fn check_pr_link_within(record: &Record, forges: &Arc<Forges>, outbox: &Outbox, link: &PrLinkId, wait: Duration) -> bool {
+    let mut ended = match FirstRead::begin(link) {
+        Ok((reading, ended)) => {
+            let (record, forges, outbox) = (record.clone(), forges.clone(), outbox.clone());
+            tokio::spawn(async move {
+                if let Some((link, account)) = never_read(&record, &reading.link).await {
+                    if reachable(&outbox, &account) {
+                        read_and_keep(&record, &forges, &link, &account).await;
+                    }
+                }
+                drop(reading);
+            });
+            ended
+        }
+        Err(under_way) => under_way,
+    };
+    // Nothing is ever sent on it: it errs as the read goes.
+    if tokio::time::timeout(wait, ended.changed()).await.is_err() {
+        return false;
+    }
+    let id = link.clone();
+    record.read(move |store| Ok(store.find::<PrLink>(id.as_str())?.is_some_and(|link| link.checked_at.is_some()))).await.unwrap_or(false)
+}
 
 pub struct Follow {
     pub record: Record,
@@ -242,30 +365,23 @@ impl Follow {
     }
 
     async fn prs(&self, state: &mut State, links: &[PrLink], accounts: &[GitAccount], full: bool) {
-        for link in links {
-            let new = link.checked_at.is_none() && !state.tried.contains(&link.id);
-            if !new && !(full && link.state.open()) {
+        for link in pr_order(links, &state.tried, full) {
+            let Some(account) = accounts.iter().find(|account| account.id == link.git_account) else { continue };
+            // Read once its node is here.
+            if !reachable(&self.outbox, account) {
                 continue;
             }
-            let Some(account) = accounts.iter().find(|account| account.id == link.git_account) else { continue };
-            if let GitSignIn::Cli { node, .. } = &account.sign_in {
-                // Read once its node is here.
-                if !self.outbox.connected(node) {
-                    continue;
-                }
+            if link.checked_at.is_some() {
+                read_and_keep(&self.record, &self.forges, link, account).await;
+                continue;
             }
+            // Being read already (`check_pr_link_now`): left to that read,
+            // and to the next pass should it fail.
+            let Ok((_reading, _)) = FirstRead::begin(&link.id) else { continue };
             state.tried.insert(link.id.clone());
-            match self.forges.read(link, account).await {
-                Ok(read) => {
-                    let Some(checked) = git::checked(&link.id, &read) else { continue };
-                    if !git::same(link, &checked) {
-                        if let Err(why) = self.record.hub(self.id(&format!("pr:{}", link.id)), Command::HubPrChecked(checked)).await {
-                            eprintln!("pill-hub: pull request {} #{} was not kept: {why:?}", link.repo, link.number);
-                        }
-                    }
-                }
-                Err(why) => eprintln!("pill-hub: pull request {} #{} was not read: {why}", link.repo, link.number),
-            }
+            // As it is now: one read since this pass began is not read again.
+            let Some((link, account)) = never_read(&self.record, &link.id).await else { continue };
+            read_and_keep(&self.record, &self.forges, &link, &account).await;
         }
         state.tried.retain(|id| links.iter().any(|link| &link.id == id));
     }
@@ -286,6 +402,14 @@ impl Follow {
             }
         }
     }
+}
+
+/// The pull requests a pass reads, in order: those never read nor `tried`
+/// first, so one just tied never waits behind every open one a `full` pass
+/// reads again.
+fn pr_order<'a>(links: &'a [PrLink], tried: &HashSet<PrLinkId>, full: bool) -> Vec<&'a PrLink> {
+    let (new, rest): (Vec<&PrLink>, Vec<&PrLink>) = links.iter().partition(|link| link.checked_at.is_none() && !tried.contains(&link.id));
+    new.into_iter().chain(rest.into_iter().filter(|link| full && link.state.open())).collect()
 }
 
 /// When the reconciler, if there is one, wants a pass: never without one.
@@ -387,5 +511,171 @@ mod tests {
             // revision field `:7:` and make a substring check flake.
             assert_eq!(id.split(':').nth(1), Some(nonce), "{id}");
         }
+    }
+
+    /// A record with a thread and a Git account signed in by `gh` on a
+    /// node, that node's line, and the pull requests its `gh` was asked of.
+    /// Each answers with head `feat/x` once `answers` is on.
+    struct Site {
+        record: Record,
+        forges: Arc<Forges>,
+        outbox: Outbox,
+        node: pill_proto::NodeId,
+        me: pill_proto::Actor,
+        thread: String,
+        account: String,
+        answers: tokio::sync::watch::Sender<bool>,
+        asked: Arc<Mutex<Vec<String>>>,
+        dir: std::path::PathBuf,
+        _transcripts: crate::transcripts::Transcripts,
+    }
+
+    impl Drop for Site {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn made(record: &Record, by: &pill_proto::Actor, name: &str, args: serde_json::Value) -> String {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+        let id = format!("t{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let done = record.apply(pill_proto::Envelope::new(id, by.clone(), command)).await.unwrap_or_else(|why| panic!("{name}: {why:?}"));
+        serde_json::to_value(&done.output).unwrap()["row"]["id"].as_str().unwrap_or_else(|| panic!("{name}: {:?}", done.output)).to_owned()
+    }
+
+    impl Site {
+        async fn new(name: &str) -> Site {
+            let dir = std::env::temp_dir().join(format!("pill-follow-{name}-{}", crate::keys::random_hex(6).unwrap()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+            let path = dir.join("record.db");
+            let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+            let outbox = Outbox::default();
+            let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, outbox.clone(), tx.clone()).unwrap();
+            let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+            let me = pill_proto::Actor::Member { member: owner };
+            let node = made(&record, &me, "node.pair", json!({ "name": "the laptop", "public_key": format!("sha256:{}", "cd".repeat(32)) })).await;
+            let thread = made(&record, &me, "thread.create", json!({ "title": "The site" })).await;
+            let account = made(&record, &me, "git_account.add", json!({ "forge": "github", "login": "acme", "sign_in": { "kind": "cli", "node": node, "program": "gh" } })).await;
+
+            let keys = Arc::new(Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), crate::keys::Kek::random().unwrap()).unwrap());
+            let shapes = crate::forges::load(None).unwrap();
+            let files = crate::files::Files::new(outbox.clone(), keys.clone());
+            let forges = Forges::new(files.clone(), Arc::new(Setup::with_forges(shapes.clone())), keys, shapes, Vec::new());
+            let node: pill_proto::NodeId = node.parse().unwrap();
+            let (line, mut sent) = outbox.line();
+            outbox.put(&node, 1, line);
+            let (answers, on) = tokio::sync::watch::channel(true);
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (calls, of) = (asked.clone(), node.clone());
+            tokio::spawn(async move {
+                while let Some(out) = sent.recv().await {
+                    let crate::outbox::Out::Frame(text) = out else { continue };
+                    let order: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if order["frame"] != "forge_call" {
+                        continue;
+                    }
+                    let items = if order["call"] == "pr" {
+                        calls.lock().unwrap().push(order["pr"].as_str().unwrap().to_owned());
+                        json!([{ "title": "A fix", "state": "OPEN", "head": "feat/x", "fork": false }])
+                    } else {
+                        json!([])
+                    };
+                    let said = pill_proto::wire::ForgeFrame { id: order["id"].as_str().unwrap().into(), items: serde_json::from_value(items).unwrap(), error: None };
+                    let (files, of, mut on) = (files.clone(), of.clone(), on.clone());
+                    tokio::spawn(async move {
+                        if on.wait_for(|on| *on).await.is_ok() {
+                            files.answered(&of, pill_proto::wire::NodeFrame::Forge(said));
+                        }
+                    });
+                }
+            });
+            Site { record, forges, outbox, node, me, thread, account, answers, asked, dir, _transcripts: transcripts }
+        }
+
+        async fn link(&self, number: u64) -> PrLinkId {
+            made(&self.record, &self.me, "pr.link", json!({ "repo": "acme/site", "number": number, "git_account": self.account, "thread": self.thread })).await.parse().unwrap()
+        }
+
+        async fn row(&self, link: &PrLinkId) -> PrLink {
+            let id = link.clone();
+            self.record.read(move |store| store.find::<PrLink>(id.as_str())).await.unwrap().unwrap()
+        }
+
+        async fn check(&self, link: &PrLinkId, wait: Duration) -> bool {
+            check_pr_link_within(&self.record, &self.forges, &self.outbox, link, wait).await
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    /// A pull request never read is read once, its head branch kept by the
+    /// time its check answers, whoever else asks meanwhile; one read, closed
+    /// or untied asks its forge nothing.
+    #[tokio::test]
+    async fn a_pull_request_never_read_is_read_now_and_once_whoever_asks() {
+        let site = Site::new("now").await;
+        let link = site.link(7).await;
+        assert!(site.row(&link).await.branch.is_none());
+        let (one, two) = tokio::join!(site.check(&link, LONG), site.check(&link, LONG));
+        assert!(one && two);
+        let row = site.row(&link).await;
+        assert_eq!((row.branch.as_deref(), row.fork, row.state, row.checked_at.is_some()), (Some("feat/x"), Some(false), pill_proto::PrState::Open, true));
+        assert!(site.check(&link, LONG).await, "read already");
+        assert_eq!(site.asked(), ["7"], "asked once");
+        let gone: PrLinkId = "prl_01JD0000000000000000000099".parse().unwrap();
+        assert!(!site.check(&gone, LONG).await, "no such tie");
+        assert_eq!(site.asked(), ["7"]);
+        assert!(!FIRST_READS.lock().unwrap().contains_key(&link) && !FIRST_READS.lock().unwrap().contains_key(&gone), "none left under way");
+    }
+
+    /// A caller waits so long alone: the read goes on beside it, no second
+    /// one is begun, and what it finds is kept.
+    #[tokio::test]
+    async fn a_slow_forge_holds_no_one_and_is_kept_once_it_answers() {
+        let site = Site::new("slow").await;
+        site.answers.send(false).unwrap();
+        let link = site.link(8).await;
+        assert!(!site.check(&link, Duration::from_millis(200)).await);
+        assert!(!site.check(&link, Duration::from_millis(50)).await, "waited on, never asked again");
+        assert!(FirstRead::begin(&link).is_err(), "a pass leaves it to the read under way");
+        assert!(site.row(&link).await.checked_at.is_none());
+        site.answers.send(true).unwrap();
+        assert!(site.check(&link, LONG).await);
+        assert_eq!((site.row(&link).await.branch.as_deref(), site.asked()), (Some("feat/x"), vec!["8".to_owned()]));
+    }
+
+    /// A CLI's node away: nothing is asked and no one waits, and it is read
+    /// once the node is back.
+    #[tokio::test]
+    async fn an_accounts_node_away_is_asked_nothing_and_waited_on_never() {
+        let site = Site::new("away").await;
+        let link = site.link(9).await;
+        let away = Outbox::default();
+        assert!(!away.connected(&site.node) && site.outbox.connected(&site.node), "the premise");
+        assert!(!check_pr_link_within(&site.record, &site.forges, &away, &link, LONG).await);
+        assert!(site.asked().is_empty());
+        assert!(site.check(&link, LONG).await);
+    }
+
+    /// One never read goes ahead of every open one a full pass reads again;
+    /// one tried and still unread waits for a full pass.
+    #[test]
+    fn a_pull_request_just_tied_is_read_before_the_open_ones_read_again() {
+        let link = |n: u32, state: &str, read: bool| -> PrLink {
+            serde_json::from_value(json!({ "id": format!("prl_01JD{n:022}"), "git_account": "gac_01JD0000000000000000000001", "repo": "acme/site", "number": n, "state": state, "checked_at": read.then_some(1), "rev": 1, "created_rev": 1 })).unwrap()
+        };
+        let links = [link(1, "open", true), link(2, "open", false), link(3, "merged", true), link(4, "draft", true), link(5, "open", false)];
+        let tried = HashSet::from([links[1].id.clone()]);
+        let order = |full: bool| pr_order(&links, &tried, full).iter().map(|link| link.number).collect::<Vec<_>>();
+        assert_eq!(order(true), [5, 1, 2, 4]);
+        assert_eq!(order(false), [5]);
     }
 }

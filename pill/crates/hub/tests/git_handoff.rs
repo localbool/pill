@@ -33,6 +33,11 @@
 //!   open and claimed (whatever `pr.link`s and PR things say), never once
 //!   the pull request is merged, never a branch the Hive pushed, nor for a
 //!   thread tied to none.
+//! - Step 1's item kept open for its merge, no one's, waiting on the fix
+//!   round's: that branch passes the gate for the fix round as soon as its
+//!   own `pr_link` answers (its head read from the forge by then, or as the
+//!   push finds it unread); a worker never says itself that another's item
+//!   waits on its own.
 //!
 //! Run with `cargo test -p pill-hub --test git_handoff`.
 
@@ -46,7 +51,7 @@ use base64::Engine as _;
 use common::*;
 use pill_git_handoff::{unique_name, ApplyRequest, BridgeFiles, ExportRequest, Git};
 use pill_proto::wire::{
-    Carries, GitBundleApplied, GitBundleBaseChecked, GitBundleExported, GitBundlePiece, GitBundleStaged, GitPayload, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE,
+    Carries, ForgeFrame, GitBundleApplied, GitBundleBaseChecked, GitBundleExported, GitBundlePiece, GitBundleStaged, GitPayload, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE,
     GIT_HANDOFF_INLINE_MOST,
 };
 use pill_proto::ThreadId;
@@ -90,6 +95,11 @@ struct Node {
     /// The folder each export was asked for.
     folders: Vec<Option<String>>,
     seqs: HashMap<ThreadId, u64>,
+    /// The head branch its forge tool says of a pull request, by number: of
+    /// any other it says nothing but an error.
+    heads: HashMap<String, String>,
+    /// The pull requests its forge tool was asked for.
+    forge_asked: Vec<String>,
 }
 
 impl Node {
@@ -110,6 +120,17 @@ impl Node {
                 HubFrame::GitBundleExport(_) | HubFrame::GitBundleReadPiece(_) | HubFrame::GitBundleCheckBase(_) | HubFrame::GitBundleStagePiece(_) | HubFrame::GitBundleApply(_) => {
                     let answer = self.answer(frame);
                     self.stand.send(&answer).await;
+                }
+                HubFrame::ForgeCall(o) => {
+                    let mut said = ForgeFrame { id: o.id.clone(), items: Vec::new(), error: None };
+                    if o.call == "pr" {
+                        self.forge_asked.push(o.pr.clone());
+                        match self.heads.get(&o.pr) {
+                            Some(head) => said.items.push(serde_json::from_value(json!({ "title": "A fix", "state": "OPEN", "head": head, "fork": false })).unwrap()),
+                            None => said.error = Some("could not resolve to a PullRequest".into()),
+                        }
+                    }
+                    self.stand.send(&NodeFrame::Forge(said)).await;
                 }
                 _ => {}
             }
@@ -346,7 +367,7 @@ async fn a_worker_publishes_the_hive_fetches_and_each_passes_its_own_push_gate()
     let mut repos = HashMap::new();
     repos.insert(worker.clone(), worker_repo.clone());
     repos.insert(hive.clone(), hive_repo.clone());
-    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new() };
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
     node.turn(&mut client, &hive).await;
     node.turn(&mut client, &worker).await;
 
@@ -492,7 +513,7 @@ async fn a_node_from_before_handoffs_is_told_to_update_and_asked_nothing() {
     let stand = node_saying(&hub, "an old laptop", &["thread_entry"]).await;
     let (project, _) = client.project_with("Launch", json!({ "harness": "claude-code" }));
     let thread = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Hive", "harness": "claude-code" })));
-    let mut node = Node { stand, repos: HashMap::new(), dir: scratch.dir.clone(), exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new() };
+    let mut node = Node { stand, repos: HashMap::new(), dir: scratch.dir.clone(), exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
     node.turn(&mut client, &thread).await;
     let why = refused(&node.call(&thread, "branch_publish", json!({})).await);
     assert!(why.contains("update it"), "{why}");
@@ -527,7 +548,7 @@ async fn a_routine_never_pushes_main_and_its_test_runs_and_own_threads_push_noth
     let (workhorse, hive_role) = (role_of(&mut client, &project, "workhorse"), role_of(&mut client, &project, "hive"));
     client.done("role.update", json!({ "role": workhorse, "harness": "claude-code" }));
     let hive = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Hive", "harness": "claude-code" })));
-    let mut node = Node { stand, repos: HashMap::new(), dir: scratch.dir.clone(), exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new() };
+    let mut node = Node { stand, repos: HashMap::new(), dir: scratch.dir.clone(), exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
     node.turn(&mut client, &hive).await;
     let push = |remote_branch: &str| json!({ "branch": "feat/x", "remote_branch": remote_branch });
     // A plain worker, no routine's: wip/<slug> and other unprotected
@@ -670,7 +691,7 @@ async fn a_step_fours_thread_and_a_closed_items_follow_up_pass_the_push_gate_of_
     let node_dir = scratch.dir.join("node");
     std::fs::create_dir_all(&node_dir).unwrap();
     let repos: HashMap<ThreadId, PathBuf> = [&hive, &step1, &step4, &follow, &sibling, &helper].into_iter().map(|t| (t.clone(), worker_repo.clone())).collect();
-    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new() };
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
     for thread in [&hive, &step1, &step4, &follow, &sibling, &helper] {
         node.turn(&mut client, thread).await;
     }
@@ -834,7 +855,7 @@ async fn with_its_cli_away_a_warm_cache_serves_the_repositorys_own_folder_and_ne
     let node_dir = scratch.dir.join("node");
     std::fs::create_dir_all(&node_dir).unwrap();
     let repos = HashMap::from([(publisher.clone(), publisher_repo.clone()), (receiver.clone(), ws.clone())]);
-    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new() };
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
     node.turn(&mut client, &publisher).await;
     node.turn(&mut client, &receiver).await;
 
@@ -952,7 +973,7 @@ async fn a_local_clones_origin_is_warned_of_refused_or_resolved_and_a_fetch_brid
     let mut repos = HashMap::new();
     repos.insert(worker.clone(), wt.clone());
     repos.insert(hive.clone(), hive_repo.clone());
-    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new() };
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
     node.turn(&mut client, &hive).await;
     node.turn(&mut client, &worker).await;
 
@@ -1023,7 +1044,7 @@ async fn a_fix_rounds_item_tied_to_step_ones_pull_request_passes_the_push_gate_o
     let node_dir = scratch.dir.join("node");
     std::fs::create_dir_all(&node_dir).unwrap();
     let repos: HashMap<ThreadId, PathBuf> = [&hive, &step1, &step4, &stranger].into_iter().map(|t| (t.clone(), worker_repo.clone())).collect();
-    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new() };
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
     for thread in [&hive, &step1, &step4, &stranger] {
         node.turn(&mut client, thread).await;
     }
@@ -1119,6 +1140,161 @@ async fn a_fix_rounds_item_tied_to_step_ones_pull_request_passes_the_push_gate_o
         let why = refused(&node.call(&step4, "branch_push", args).await);
         assert!(gated(&why), "once merged: {why}");
     }
+}
+
+/// The production case (reporting#343): the Hive keeps Step 1's item open
+/// for its merge, no one's, waiting on the fix round's. The fix round ties
+/// its own item to the pull request and pushes at once. Each refusal on the
+/// way says what is missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fix_round_pushes_as_soon_as_it_ties_its_item_while_step_ones_stays_open_waiting_on_it() {
+    let scratch = Scratch::new("git-handoff-pr-now");
+    std::fs::create_dir_all(scratch.dir.join("acme")).unwrap();
+    let bare = scratch.dir.join("acme").join("site.git");
+    sh(&scratch.dir, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    let dev = scratch.dir.join("dev");
+    let url = format!("file://{}", bare.display());
+    sh(&scratch.dir, &["clone", "-q", &url, dev.to_str().unwrap()]);
+    sh(&dev, &["checkout", "-q", "-b", "main"]);
+    let b0 = commit(&dev, "README.md", "hi\n", "B0");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let worker_repo = scratch.dir.join("worker");
+    sh(&scratch.dir, &["clone", "-q", "--depth=1", &url, worker_repo.to_str().unwrap()]);
+    sh(&worker_repo, &["checkout", "-q", "-b", "feat/pr-7"]);
+    let c1 = commit(&worker_repo, "x.txt", "x\n", "C1");
+
+    let (hub, mut client, stand, project) = launch(&scratch).await;
+    let workhorse = role_of(&mut client, &project, "workhorse");
+    client.done("role.update", json!({ "role": workhorse, "harness": "claude-code" }));
+    let hive = thread_id(&client.created("thread.create", json!({ "project": project, "title": "Hive", "harness": "claude-code" })));
+    let mut hive_seat = seat(&hub, &hive);
+    let mut worker = |title: &str| thread_id(&hive_seat.created("thread.create", json!({ "project": project, "title": title, "role": workhorse, "harness": "claude-code" })));
+    let (step1, step4) = (worker("Step 1"), worker("Step 4: fix round"));
+    let node_dir = scratch.dir.join("node");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    let repos: HashMap<ThreadId, PathBuf> = [&hive, &step1, &step4].into_iter().map(|t| (t.clone(), worker_repo.clone())).collect();
+    let mut node = Node { stand, repos, dir: node_dir, exports: HashMap::new(), staged: HashMap::new(), orders: Vec::new(), folders: Vec::new(), seqs: HashMap::new(), heads: HashMap::new(), forge_asked: Vec::new() };
+    for thread in [&hive, &step1, &step4] {
+        node.turn(&mut client, thread).await;
+    }
+    let mut file = |title: &str, claim: &ThreadId| -> String {
+        let args = json!({ "project": project, "title": title, "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": claim, "lease": 3_600_000 } });
+        client.done("item.file", args)["output"]["item"].as_str().unwrap().to_owned()
+    };
+    let s1 = file("Step 1: build the KYC cleanup", &step1);
+    let s4 = file("Step 4: fix the KYC cleanup", &step4);
+    let handoff = ok(&node.call(&step1, "branch_publish", json!({})).await);
+    let (handoff, repo) = (handoff["handoff"].as_str().unwrap().to_owned(), handoff["repo"].as_str().unwrap().to_owned());
+    let ledger = pill_hub::git_handoff::Store::open(&hub.data).unwrap();
+    for branch in ["feat/pr-7", "feat/pr-8", "feat/pr-9"] {
+        let push = pill_hub::git_handoff::PushRecord {
+            id: format!("ghp_{branch}"),
+            project: project.clone(),
+            thread: step1.to_string(),
+            parent: Some(hive.to_string()),
+            item: Some(s1.clone()),
+            handoff: handoff.clone(),
+            repo: repo.clone(),
+            remote_ref: format!("refs/heads/{branch}"),
+            old: None,
+            new: c1.clone(),
+            at: 1,
+            any_branch: Some(false),
+        };
+        ledger.record_push(&push).unwrap();
+    }
+    // Step 1 done: its item left open for the merge, no one's.
+    client.done("item.release", json!({ "item": s1 }));
+    let laptop = client.get("rows", json!({ "kind": "node" })).as_array().unwrap().iter().map(|r| &r["row"]).find(|r| r["name"] == "the laptop").and_then(|r| r["id"].as_str()).unwrap().to_owned();
+    let account = client.created("git_account.add", json!({ "forge": "github", "login": "acme", "sign_in": { "kind": "cli", "node": laptop, "program": "gh" } }));
+    let tie = |number: u64| json!({ "repo": "acme/site", "number": number, "git_account": account, "item": s4 });
+    let push = |branch: &str| json!({ "handoff": handoff, "remote_branch": branch });
+    let waits = |item: &str, on: &str| json!({ "item": item, "on": [{ "on": { "kind": "item", "item": on } }] });
+    let gated = |why: &str| why.contains(&format!("was pushed by thread {step1}, another line of work: "));
+
+    // The fix round never says itself that Step 1's item waits on its own,
+    // by either command; its own item's waits are its to say.
+    const NOT_ITS_LINE: &str = "only the thread holding a claim on this item";
+    let why = refused(&node.call(&step4, "item_wait", waits(&s1, &s4)).await);
+    assert!(why.contains(NOT_ITS_LINE), "{why}");
+    for (name, args) in [("item.wait", waits(&s1, &s4)), ("wait.add", json!({ "waiter": { "kind": "item", "item": s1 }, "on": { "kind": "item", "item": s4 } }))] {
+        let why = seat(&hub, &step4).cmd(name, args).expect_err("another line's item").to_string();
+        assert!(why.contains(NOT_ITS_LINE), "{name}: {why}");
+    }
+    ok(&node.call(&step4, "item_wait", json!({ "item": s4, "on": [{ "on": { "kind": "event", "pattern": "ci.passed" } }] })).await);
+
+    // Tied, but its forge could not say its head: refused, saying so, the
+    // forge asked again by the push itself.
+    ok(&node.call(&step4, "pr_link", tie(7)).await);
+    let before = node.forge_asked.len();
+    assert!(before >= 1, "read before `pr_link` answered");
+    let why = refused(&node.call(&step4, "branch_push", push("feat/pr-7")).await);
+    assert!(gated(&why) && why.contains("pull request #7, but its head branch was not read from the forge yet"), "{why}");
+    assert!(node.forge_asked.len() > before, "asked again as the push needs it");
+    // It can now: read by the push, whose tie then stands. Step 1's item is
+    // still another line's while it waits on nothing.
+    node.heads.insert("7".into(), "feat/pr-7".into());
+    let why = refused(&node.call(&step4, "branch_push", push("feat/pr-7")).await);
+    assert!(gated(&why) && why.contains(&format!("`{s1}`, which its last push was for, is still owed")), "{why}");
+    // The Hive has it wait on the fix round's: passed, a fast-forward or
+    // leased at Step 1's push, and only there.
+    ok(&node.call(&hive, "item_wait", waits(&s1, &s4)).await);
+    let leased = |lease: &str| json!({ "handoff": handoff, "remote_branch": "feat/pr-7", "force_with_lease": lease });
+    for args in [push("feat/pr-7"), leased(&c1)] {
+        let why = refused(&node.call(&step4, "branch_push", args).await);
+        assert!(why.contains(LOCAL_ORIGIN), "past the gate: {why}");
+    }
+    let why = refused(&node.call(&step4, "branch_push", leased(&b0)).await);
+    assert!(gated(&why) && why.contains("only leased at its last push through Pill"), "{why}");
+
+    // Another pull request, its forge answering: its head is kept as
+    // `pr_link` answers, so the very next push passes. Tied again, it is
+    // tied already.
+    let why = refused(&node.call(&step4, "branch_push", push("feat/pr-8")).await);
+    assert!(gated(&why) && why.contains("pull request #7, but its head branch is feat/pr-7, not feat/pr-8"), "{why}");
+    node.heads.insert("8".into(), "feat/pr-8".into());
+    ok(&node.call(&step4, "pr_link", tie(8)).await);
+    let row = client.get("rows", json!({ "kind": "pr_link" })).as_array().unwrap().iter().map(|r| r["row"].clone()).find(|r| r["number"] == 8).unwrap();
+    assert_eq!((&row["branch"], &row["fork"], row["checked_at"].is_number()), (&json!("feat/pr-8"), &json!(false), true), "{row}");
+    let why = refused(&node.call(&step4, "branch_push", push("feat/pr-8")).await);
+    assert!(why.contains(LOCAL_ORIGIN), "past the gate: {why}");
+    ok(&node.call(&step4, "pr_link", tie(8)).await);
+    assert_eq!(node.forge_asked.iter().filter(|pr| *pr == "8").count(), 1, "read once: {:?}", node.forge_asked);
+
+    // One its forge could not read as it was tied: a replace leased at the
+    // last push reads it as a fast-forward does, and passes.
+    ok(&node.call(&step4, "pr_link", tie(9)).await);
+    let replace = json!({ "handoff": handoff, "remote_branch": "feat/pr-9", "force_with_lease": c1 });
+    let why = refused(&node.call(&step4, "branch_push", replace.clone()).await);
+    assert!(gated(&why) && why.contains("pull request #9, but its head branch was not read from the forge yet"), "{why}");
+    node.heads.insert("9".into(), "feat/pr-9".into());
+    let why = refused(&node.call(&step4, "branch_push", replace).await);
+    assert!(why.contains(LOCAL_ORIGIN), "past the gate: {why}");
+    // One never read, tied again: read before that answers too.
+    ok(&node.call(&step4, "pr_link", tie(10)).await);
+    node.heads.insert("10".into(), "feat/pr-10".into());
+    ok(&node.call(&step4, "pr_link", tie(10)).await);
+    let row = client.get("rows", json!({ "kind": "pr_link" })).as_array().unwrap().iter().map(|r| r["row"].clone()).find(|r| r["number"] == 10).unwrap();
+    assert_eq!(row["branch"], "feat/pr-10", "{row}");
+
+    // A member's is answered at once, its forge silent (its node reads
+    // nothing meanwhile): only a thread waits on the read.
+    let begun = Instant::now();
+    client.created("pr.link", tie(11));
+    assert!(begun.elapsed() < Duration::from_secs(8), "answered after {:?}", begun.elapsed());
+
+    // The waits the fix round set on its own item while it held it, told
+    // again under the same id once it let go: answered as they were the
+    // first time; under a new id, refused.
+    let mut fixer = seat(&hub, &step4);
+    let mut told = |id: &str| fixer.ask(json!({ "do": "command", "id": id, "name": "item.wait", "args": { "item": s4, "on": [{ "on": { "kind": "event", "pattern": "ci.green" } }] } }));
+    let first = told("fix-round-waits-1");
+    assert_eq!(first["ok"], true, "{first}");
+    client.done("item.release", json!({ "item": s4 }));
+    let again = told("fix-round-waits-1");
+    assert_eq!((&again["ok"], &again["result"]["output"]), (&json!(true), &first["result"]["output"]), "{again}");
+    let new = told("fix-round-waits-2");
+    assert!(new["ok"] != true && new.to_string().contains(NOT_ITS_LINE), "{new}");
 }
 
 /// As a node answers a folder with no repository yet (its

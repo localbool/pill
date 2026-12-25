@@ -2766,6 +2766,60 @@ impl WayIn {
         }
     }
 
+    /// Refuses a project's worker that would set what an item waits on when
+    /// it neither owes nor holds it, nor helps (through helpers) the thread
+    /// holding it: a push of a pull request's branch is let past an open
+    /// item that waits on the pusher's own (`git_handoff::waiting_on_own`),
+    /// so a worker never says that of another line's. Both ways to say it:
+    /// `item.wait`, and `wait.add` of an item on an item (its other waits
+    /// open nothing). The project's Hive, the member and work outside
+    /// projects are not held here.
+    ///
+    /// An item that is not there, no longer owed, of another project, or
+    /// not seen from the thread (as the record's `Viewer::sees_place` has
+    /// it) goes on to the record, whose own answer is the only one given;
+    /// so does a command it took already, told again.
+    async fn item_waits_its_own(&self, envelope: &Envelope) -> Result<(), Rejected> {
+        let Actor::Thread { thread } = &envelope.actor else { return Ok(()) };
+        let item = match &envelope.command {
+            Command::ItemWait(a) => &a.item,
+            Command::WaitAdd(pill_proto::command::WaitAdd { waiter: pill_proto::command::Waiter::Item { item }, on: pill_proto::WaitOn::Item { .. }, .. }) => item,
+            _ => return Ok(()),
+        };
+        let (thread, item, id) = (thread.clone(), item.clone(), envelope.id.to_string());
+        let may = self.record.read(move |store| Ok(may_set_item_waits(store, &thread, &item)? || store.recorded(&id)?)).await.map_err(failed)?;
+        if may {
+            Ok(())
+        } else {
+            Err(Rejected::not_allowed("only the thread holding a claim on this item, its helper, or the project's Hive sets waits on it"))
+        }
+    }
+
+    /// A pull request the record just tied, or had tied already
+    /// ([`tied_already`]), read from its forge now where it never was
+    /// ([`crate::follow::check_pr_link_now`]): never the command's failure.
+    /// A thread waits for it, so long at most, as its next call may stand on
+    /// it. Anyone else is answered at once, the read beside it: a member's
+    /// screen sends its commands one after another.
+    async fn read_tied_pr(&self, actor: &Actor, command: &Command, applied: &Result<Applied, Rejected>) {
+        let (Command::PrLink(a), Ok(done), Some(forges)) = (command, applied, self.forges.get()) else { return };
+        let link = match &done.output {
+            pill_proto::Output::Created { row } if row.kind == RowKind::PrLink => pill_proto::PrLinkId::parse(&row.id).ok(),
+            pill_proto::Output::Skipped { .. } => {
+                let (actor, a, now) = (actor.clone(), a.clone(), self.clock.now());
+                self.record.read(move |store| tied_already(store, &actor, &a, now)).await.unwrap_or_default()
+            }
+            _ => None,
+        };
+        let Some(link) = link else { return };
+        if matches!(actor, Actor::Thread { .. }) {
+            crate::follow::check_pr_link_now(&self.record, forges, &self.outbox, &link).await;
+        } else {
+            let (record, forges, outbox) = (self.record.clone(), forges.clone(), self.outbox.clone());
+            tokio::spawn(async move { crate::follow::check_pr_link_now(&record, &forges, &outbox, &link).await });
+        }
+    }
+
     /// The record told a command. A rewind's hold (`held`) is kept until it
     /// answers and let go here; the files its node put back are kept, or,
     /// the record refusing it, put back as the safety snapshot has them
@@ -3150,6 +3204,9 @@ impl WayIn {
                 return Err(Rejected::not_allowed(pill_record::WORKSPACE_ROUTINE_CHANNEL_REFUSED));
             }
         }
+        // What another line's item waits on is that line's to say: refused
+        // here for a worker (`item_waits_its_own`), before the record.
+        built_on_heap(|| self.item_waits_its_own(&envelope)).await?;
         // A note left on a deliverable's head, or a pin of it, while it has
         // no revision yet: its first committed from its bytes now (best
         // effort), so the note or pin names a real revision. On the heap
@@ -3391,6 +3448,9 @@ impl WayIn {
             applied = self.record.apply(again).await;
         }
         drop(answering);
+        // A pull request just tied is read from its forge before this
+        // answers: the caller's next call stands on its head branch.
+        built_on_heap(|| self.read_tied_pr(&actor, &command, &applied)).await;
         // The files kept for an ask the record refused, or answered from an
         // earlier try (which named its own): let go, so none is left that
         // no ask names.
@@ -10511,6 +10571,74 @@ pub(crate) fn made_in_of(actor: &Actor) -> Option<ThreadId> {
         Actor::Thread { thread } => Some(thread.clone()),
         _ => None,
     }
+}
+
+/// The open tie, never read from its forge, that a `pr.link` of `actor`'s
+/// was skipped for, as made already: the same repository, number, item and
+/// thread (with neither named, the caller's own, as the record ties it),
+/// and the account where it names one. For a thread, among those it sees
+/// alone, as the record skips it for no other: one kept from it is never
+/// read for it, nor waited on, so nothing tells it such a tie is there.
+pub(crate) fn tied_already(store: &pill_record::SqliteStore, actor: &Actor, a: &pill_proto::command::PrLinkAdd, now: pill_proto::Millis) -> Result<Option<pill_proto::PrLinkId>, pill_record::StoreError> {
+    let caller = match actor {
+        Actor::Thread { thread } => Some(thread),
+        _ => None,
+    };
+    let thread = a.thread.as_ref().or(caller.filter(|_| a.item.is_none()));
+    let mut links = store.all::<pill_proto::PrLink>()?;
+    links.retain(|link| {
+        link.checked_at.is_none()
+            && link.state.open()
+            && link.repo.eq_ignore_ascii_case(a.repo.trim())
+            && link.number == a.number
+            && link.item == a.item
+            && link.thread.as_ref() == thread
+            && a.git_account.as_ref().is_none_or(|account| link.git_account == *account)
+    });
+    if let Some(caller) = caller {
+        links = store.pr_links_seen_by(caller, links, now)?;
+    }
+    Ok(links.into_iter().next().map(|link| link.id))
+}
+
+/// Whether `thread` may say what `item` waits on, or the record alone is to
+/// answer ([`WayIn::item_waits_its_own`]). Its project is its work's, as the
+/// record has it (`reduce::item::thread_owns`): a helper in no project under
+/// a project's thread is that project's.
+pub(crate) fn may_set_item_waits(store: &pill_record::SqliteStore, thread: &ThreadId, item: &pill_proto::ItemId) -> Result<bool, pill_record::StoreError> {
+    let Some(row) = store.find::<pill_proto::Thread>(thread.as_str())? else { return Ok(true) };
+    let Some(project) = crate::reach::reaching(store, &row)?.own.project else { return Ok(true) };
+    let Some(item) = store.find::<pill_proto::Item>(item.as_str())?.filter(|item| item.project.as_ref() == Some(&project) && item.state.owed()) else { return Ok(true) };
+    let holder = item.claim.as_ref().map(|claim| &claim.thread);
+    if item.thread.as_ref() == Some(thread) || holder == Some(thread) || crate::tools::hive_seat(store, &row)? {
+        return Ok(true);
+    }
+    if let Some(holder) = holder {
+        if helps(store, &row, holder)? {
+            return Ok(true);
+        }
+    }
+    // Not seen: the record says so, as of one that is not there.
+    let owner = match &item.thread {
+        Some(owner) => store.find::<pill_proto::Thread>(owner.as_str())?.map(|owner| owner.id),
+        None => None,
+    };
+    let sight = crate::reads::sight_among(store, &row, owner.clone())?;
+    Ok(!sight.sees_project(&project) || owner.is_some_and(|owner| !sight.sees_thread_id(&owner)))
+}
+
+/// Whether `helper` is a helper of `of`, directly or through helpers, as
+/// the record has it of a claim's (`reduce::item::helps`).
+fn helps(store: &pill_record::SqliteStore, helper: &pill_proto::Thread, of: &ThreadId) -> Result<bool, pill_record::StoreError> {
+    let mut parent = helper.parent.clone();
+    for _ in 0..8 {
+        let Some(under) = parent.filter(|under| under.parent_as == pill_proto::ParentAs::Helper) else { return Ok(false) };
+        if under.thread == *of {
+            return Ok(true);
+        }
+        parent = store.find::<pill_proto::Thread>(under.thread.as_str())?.and_then(|row| row.parent);
+    }
+    Ok(false)
 }
 
 /// A thread's sender, from whether it is the owner's own assistant, the
