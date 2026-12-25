@@ -96,8 +96,9 @@ async function press(app, scope, words) {
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
   return true;
 }
-/** The page's primary (Connect, Add, Set up). */
-const pagePrimary = (app) => app.run(`(() => { const b = document.querySelector('.us-page .u-btn.pri, .us-page button.pri'); if (!b) return false; b.click(); return true; })()`);
+/** Presses the page's primary (Connect, Add, Set up) once it is there to press (the title comes before the rows and machines it waits on); false when none comes. */
+const pagePrimary = (app, ms = 10_000) =>
+  until(() => app.run(`(() => { const b = [...document.querySelectorAll('.us-page .u-btn.pri, .us-page button.pri')].find((b) => b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true'); if (!b) return false; b.click(); return true; })()`), ms);
 /** The sheet's own primary, in its foot. */
 const sheetPrimary = (app) => app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn.pri, .u-sheet .u-btn.pri')].filter((b) => b.getClientRects().length).at(-1); if (!b || b.disabled) return b ? 'disabled' : false; b.click(); return (b.textContent || '').trim(); })()`);
 /** Types into the element `sel` (its first visible match) as a keyboard does. */
@@ -445,7 +446,7 @@ test("Your Browser on a workspace with none: the connection and the profile are 
     await settings(app, "your-browser");
     await app.until(PAGE, 15_000);
     step("Connect Your Browser, fresh");
-    assert.ok((await press(app, ".us-page", /^(Connect|Set up|Add Your Browser|Pair)/)) || (await pagePrimary(app)), "Your Browser's page offers to connect it");
+    assert.ok((await until(() => press(app, ".us-page", /^(Connect|Set up|Add Your Browser|Pair)/), 10_000)) || (await pagePrimary(app)), "Your Browser's page offers to connect it");
     const test0 = await pairThrough(app);
     const list = await sentList(app);
     const at = (pred) => list.findIndex(pred);
@@ -495,7 +496,7 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     await app.until(PAGE, 15_000);
     step("Pair another browser");
     const from = (await sentList(app)).length;
-    assert.ok((await press(app, ".us-page", /^(Pair another browser|Add Your Browser|Set up|Connect)/)) || (await pagePrimary(app)), "Your Browser's page offers to pair a browser");
+    assert.ok((await until(() => press(app, ".us-page", /^(Pair another browser|Add Your Browser|Set up|Connect)/), 10_000)) || (await pagePrimary(app)), "Your Browser's page offers to pair a browser");
     const tested = await pairThrough(app);
     const [add] = await waitSent(app, "integration.profile_add", 10_000);
     assert.equal(add.args.node, studio.id, "the new browser's profile is on the chosen machine");

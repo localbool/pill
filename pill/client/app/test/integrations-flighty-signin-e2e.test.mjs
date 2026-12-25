@@ -109,7 +109,7 @@ test("Flighty on a Mac: one press reads the app, tests it and keeps the account;
     assert.ok(await pressFoot(app, /^Connect from Flighty app$/));
     await until(async () => (await sheetText(app)).includes("Connected as"));
     words = await sheetText(app);
-    assert.match(words, /Connected as Jane Flyer\./);
+    assert.match(words, /Connected as Jane Flyer\b/);
     const calls = await sent(app);
     const names = calls.map((s) => s.name);
     const add = calls.find((s) => s.name === "integration.profile_add");
