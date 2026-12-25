@@ -72,6 +72,11 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     to
 }
 
+/// Held by every test here that probes. The probe folders are named by
+/// the process, so under `cargo test` a sibling test's probe still running
+/// would read as one left behind.
+static PROBING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The throwaway folders of this process's probes still on disk.
 fn probe_folders() -> Vec<PathBuf> {
     let mine = format!("pill-probe-{}-", std::process::id());
@@ -89,6 +94,7 @@ fn pids(dir: &Path) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_probe_runs_the_plugin_on_its_own_check_only_and_leaves_nothing_behind() {
+    let _probing = PROBING.lock().await;
     let data = scratch("probe");
     let package = prober(&data);
     let pid_dir = data.join("pids");
@@ -244,6 +250,7 @@ const BLOCKED: &str = "http://127.0.0.1:9";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_address_the_plugin_may_not_reach_is_said_at_its_setting_never_as_refused_keys() {
+    let _probing = PROBING.lock().await;
     let data = scratch("probe-blocked");
     let package = asker(&data);
     let host = Host::new(Arc::new(StandInBook::default()), Options { built_in_programs: vec![programs()], ..Options::default() });
