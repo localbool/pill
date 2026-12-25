@@ -282,7 +282,7 @@ export function placeOf(all: readonly Landmark[], id: string | null): ScrubPlace
 }
 
 /**
- * Which way the capsule's figure rolls from the landmark it said (`was`) to the one it says now: the way the thread went.
+ * Which way the capsule's mark rolls from the landmark it stood for (`was`) to the one it stands for now: the way the thread went.
  * Not at all for the same landmark, nor when earlier turns read in above gave every landmark a new number: the reader
  * has gone nowhere then.
  */
@@ -291,20 +291,6 @@ export function rollOf(all: readonly Landmark[], was: { id: string | null; at: n
   if (placeOf(all, was.id).at !== was.at) return 0;
   return now.at > was.at ? 1 : -1;
 }
-
-/**
- * A count as the capsule draws it: whole to 999, then in thousands ("1.2k", never rounded up), so it is never more than
- * four characters. The reader's figure and the count under it are cut the same way, so it never reads as past the count.
- * Said in full where it is read aloud, and in the Outline's own rows.
- */
-export function shortCount(n: number): string {
-  if (n < 1000) return `${n}`;
-  const tenths = Math.floor(n / 100);
-  return n >= 10_000 || tenths % 10 === 0 ? `${Math.floor(n / 1000)}k` : `${Math.floor(tenths / 10)}.${tenths % 10}k`;
-}
-
-/** From this many landmarks the capsule's figures run to three digits, and are drawn a step smaller to stand clear of its sides. */
-export const LONG_COUNT = 100;
 
 /** How far a press on the Turn Scrubber moves before it is a drag, never a click: a finger wanders as it taps (the kit's
  * own `TAP_SLOP`, sheetDrag.ts), a mouse hardly does. */
@@ -373,10 +359,10 @@ export function railShown(i: { phone: boolean; covered: boolean; width: number; 
 
 /**
  * The scrubber's own box, what is pressed (`w` by `h`), and how far in from it the capsule is drawn, at its sides and at its
- * ends (`side`, `cap`: thread-ergonomics.css's `--_side` and `--_cap`). A mouse's is 28 by 76, drawn 28 by 64, each part
- * 24px at least; a finger's 44 by 132, drawn 32 by 72, each part 44.
+ * ends (`side`, `cap`: thread-ergonomics.css's `--_side` and `--_cap`). A mouse's is 28 by 76, drawn 18 by 56, each part
+ * 24px at least; a finger's 44 by 132, drawn 22 by 72, each part 44.
  */
-export const RAIL_SIZE = { fine: { w: 28, h: 76, side: 0, cap: 6 }, coarse: { w: 44, h: 132, side: 6, cap: 30 } } as const;
+export const RAIL_SIZE = { fine: { w: 28, h: 76, side: 5, cap: 10 }, coarse: { w: 44, h: 132, side: 11, cap: 30 } } as const;
 
 /** The Outline beside the capsule at its tallest: its head, its filter, its list's own room and fifteen rows of a mouse's. */
 export const OUTLINE_MOST = 568;
@@ -399,7 +385,7 @@ export const JUMP_BAND = 50;
 /**
  * The messages' height as the scrubber stands in it: less Jump to latest's band, there (`band`, its height) or not. That
  * band comes the moment a step back leaves the thread's end and takes its height from the messages, so a capsule centred in
- * what is left would move from under the pointer, and the next press on back would fall on the figures.
+ * what is left would move from under the pointer, and the next press on back would fall on the mark.
  */
 export const steadyHeight = (messages: number, band: number): number => Math.max(0, messages - Math.max(0, JUMP_BAND - band));
 

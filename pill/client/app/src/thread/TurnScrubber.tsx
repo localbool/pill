@@ -1,13 +1,16 @@
 // The Turn Scrubber: where the reader is in a long thread, and the way to anywhere else in it. One capsule at the end of
-// the pane says it as a fraction (3 over 12: the third landmark of twelve) between a press back and a press on, so it
-// reads the same whether a thread has two landmarks or two hundred. A landmark is one of the member's prompts, an ask
-// raised here or a deliverable made here (`turnScrubberModel.ts`); the walk to one is `Thread.tsx`'s (`jumpToLandmark`).
+// the pane holds a mark between a press back and a press on: the reader's own turn, a small filled pill, between a thin
+// line for the one before it and one for the one after. It rolls the way the thread goes, and the line past the first
+// turn or the last dims, so it reads the same whether a thread has two landmarks or two hundred. No number is drawn
+// (owner's choice): which of how many is the mark's name, read aloud, and the Outline's rows. A landmark is one of the
+// member's prompts, an ask raised here or a deliverable made here (`turnScrubberModel.ts`); the walk to one is
+// `Thread.tsx`'s (`jumpToLandmark`).
 //
-// Its figures open the Turn Outline, the landmarks in words, each with the number the capsule counts by: a hover peeks at
-// it, a press keeps it, and a drag from the figures runs through its rows, the thread going to the one let go on. Back and
-// on never open it, for it would lie over the turn they go to: a hover on one lights the row it goes to where the Outline
-// is open already, and a press puts a peek away. The reader's place in the Outline is one mark: it glides as they read,
-// and goes with the hand that drags. While the thread has turns not read in, the Outline starts with Show earlier.
+// The mark opens the Turn Outline, the landmarks in words, each with its number: a hover peeks at it, a press keeps it,
+// and a drag from the mark runs through its rows, the thread going to the one let go on. Back and on never open it, for
+// it would lie over the turn they go to: a hover on one lights the row it goes to where the Outline is open already, and a
+// press puts a peek away. The reader's place in the Outline is one fill: it glides as they read, and goes with the hand
+// that drags. While the thread has turns not read in, the Outline starts with Show earlier.
 //
 // Beside a wide pane the Outline floats at the capsule's inline start. A narrow pane has no gutter for the capsule: the
 // Outline is opened from More and lies over the pane's end; on a phone it is a sheet from the foot, pulled down to close
@@ -19,7 +22,7 @@ import type { JSX } from "@solidjs/web";
 import { SheetGrab } from "../kit/Sheet";
 import { hapticTick } from "../platform/haptics";
 import { Ic } from "../ui";
-import { KIND_WORD, LONG_COUNT, RAIL_SIZE, dragEnd, filterLandmarks, hopTarget, outlineFilters, outlineMost, placeOf, rollOf, scrubFrom, scrubPull, scrubSlop, scrubTo, shortCount } from "./turnScrubberModel";
+import { KIND_WORD, RAIL_SIZE, dragEnd, filterLandmarks, hopTarget, outlineFilters, outlineMost, placeOf, rollOf, scrubFrom, scrubPull, scrubSlop, scrubTo } from "./turnScrubberModel";
 import type { Landmark, LandmarkKind, OutlineFilter } from "./turnScrubberModel";
 import "./thread-ergonomics.css";
 
@@ -27,12 +30,12 @@ import "./thread-ergonomics.css";
 // state, a file's revision), so they read apart from it.
 const KIND_ICON: Readonly<Record<Exclude<LandmarkKind, "prompt">, string>> = { ask: "i-ask", deliverable: "i-doc" };
 
-/** A hover rests on the figures this long before the Outline peeks out, and is away this long before it goes. */
+/** A hover rests on the mark this long before the Outline peeks out, and is away this long before it goes. */
 const PEEK_MS = 140;
 const LEAVE_MS = 240;
 
 export interface TurnScrubberProps {
-  /** Its own id: the Outline's, which the figures and More control. */
+  /** Its own id: the Outline's, which the mark and More control. */
   id: string;
   landmarks: Accessor<readonly Landmark[]>;
   active: Accessor<string | null>;
@@ -85,15 +88,15 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   const lit = createMemo(() => scrubbed() ?? (toward() < 0 ? back()?.id : toward() > 0 ? on()?.id : null) ?? null);
 
   const place = createMemo(() => placeOf(props.landmarks(), scrubbed() ?? props.active()), { equals: (a, b) => a.at === b.at && a.of === b.of });
-  /** The figure, whose it is, and which way it came, so it rolls the way the thread went (never as it is counted anew). */
-  const figure = createMemo<{ id: string | null; at: number; way: -1 | 0 | 1 }>((was) => {
+  /** Whose turn the mark stands for, and which way it came, so it rolls the way the thread went (never as it is counted anew). */
+  const mark = createMemo<{ id: string | null; at: number; way: -1 | 0 | 1 }>((was) => {
     const id = scrubbed() ?? props.active();
     const at = place().at;
     if (was?.at === at && was.id === id) return was;
     return { id, at, way: rollOf(props.landmarks(), was, { id, at }) };
   });
 
-  // A hover's peek: opened a moment after the pointer comes onto the figures, closed a moment after it leaves the capsule
+  // A hover's peek: opened a moment after the pointer comes onto the mark, closed a moment after it leaves the capsule
   // and the Outline both. A press keeps it (`pinned`). Any pointer that hovers has it, a trackpad beside a finger too.
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
   const clearPeek = () => {
@@ -125,10 +128,10 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
     props.setOpen(true, true);
   };
 
-  // ── A drag from the figures: through the rows with the hand, the thread left be until it lets go ──
+  // ── A drag from the mark: through the rows with the hand, the thread left be until it lets go ──
   let drag: { pointer: number; y: number; slop: number; rows: readonly Landmark[]; from: number; at: number; moved: boolean; strayed: boolean; opened: boolean } | null = null;
   /** The last press was a drag, landed or given up: the click its release ends in, however late, is no press on the
-   * figures. The next press clears it. A click of the keys' own (`detail` 0) is none of its. */
+   * mark. The next press clears it. A click of the keys' own (`detail` 0) is none of its. */
   let dropped = false;
   const clicked = (e: MouseEvent) => {
     if (e.detail === 0) return toggle();
@@ -403,8 +406,6 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
           data-coarse={props.coarse() ? "" : undefined}
           data-open={props.open() ? "" : undefined}
           data-scrub={scrubbed() ? "" : undefined}
-          data-two={place().of >= 10 ? "" : undefined}
-          data-long={place().of >= LONG_COUNT ? "" : undefined}
           style={railStyle()}
           onPointerEnter={(e) => void (e.pointerType !== "touch" && props.open() && clearPeek())}
           onPointerLeave={hoverOut}
@@ -425,13 +426,21 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
             onPointerCancel={(e) => letGo(e, false)}
             onLostPointerCapture={(e) => letGo(e, false)}
           >
-            <span class="te-at" aria-hidden="true">
-              <For each={[figure()]}>{(f) => <span data-way={f.way || undefined}>{f.at ? shortCount(f.at) : ""}</span>}</For>
-            </span>
-            <span class="te-bar" aria-hidden="true" />
-            <span class="te-of" dir="ltr" aria-hidden="true">
-              {shortCount(place().of)}
-            </span>
+            {/* Drawn anew for each turn gone to, so its roll plays from the start. */}
+            <For each={[mark()]}>
+              {(m) => (
+                <span
+                  class="te-rows"
+                  aria-hidden="true"
+                  data-way={m.way || undefined}
+                  data-none={m.at ? undefined : ""}
+                  data-first={place().at <= 1 ? "" : undefined}
+                  data-last={place().at >= place().of ? "" : undefined}
+                >
+                  <span class="te-now" />
+                </span>
+              )}
+            </For>
           </button>
           {step(1)}
         </div>
@@ -464,7 +473,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
                 {keyHint}
               </span>
             </Show>
-            {/* Beside the capsule its figures close it, and Escape, and a press anywhere else. A screen reader under a
+            {/* Beside the capsule its mark closes it, and Escape, and a press anywhere else. A screen reader under a
                 finger has none of those inside it: a Close it reads, never drawn and never a stop for Tab. */}
             <Show
               when={props.mode() !== "pop"}

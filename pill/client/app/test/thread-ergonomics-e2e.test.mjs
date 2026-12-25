@@ -1,7 +1,7 @@
 // Long-thread ergonomics in a real Chromium on the real demo hub (Wave N13, waves/active #38323): a long thread whose
 // turns the virtual list draws only near the screen. Ctrl+↑ / Ctrl+↓ (⌘ on a Mac; this browser runs on Linux) hop
 // landmark to landmark, walking the list to turns it had not drawn, each landing under the pane's top and the end let
-// go of; at either end they stay. The Turn Scrubber's capsule says where the reader is and of how many, steps, peeks
+// go of; at either end they stay. The Turn Scrubber's capsule marks where the reader is (its name says of how many), steps, peeks
 // under a hover and runs through the rows under a drag; its Turn Outline opens beside it, filters by kind and jumps. The head's
 // Deliverables and files opens in the one side region, filters, jumps to a chart and opens a deliverable beside the
 // thread (the drawer stepping aside); the Lineage control takes the region back. An upright tablet has no rail: More
@@ -9,12 +9,13 @@
 // back. A phone has both as sheets from the foot, a finger's 44px throughout. The pure rules are
 // thread-ergonomics.test.mjs; the pictures are thread-ergonomics-shots.mjs. Follow-up 3: the side region over the pane
 // (the lineage, a file, Find's linked results, the drawer's sheet) has the keys with the focus on <body>, and of two
-// panes side by side only the active one hops.
+// panes side by side only the active one hops. The mark itself, which draws no number: through forty turns, at both
+// ends, with less motion, in High Contrast and right to left.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { FACTS, PROMPTS, PNG_BASE64, checkGrid, checkRest, hop, seedLongThread } from "./thread-ergonomics-shots.mjs";
+import { FACTS, MARK, PLACE, PROMPTS, PNG_BASE64, checkGrid, checkMark, checkPainted, checkRest, checkRtl, hop, paintedMark, seedLongThread, seedPrompts } from "./thread-ergonomics-shots.mjs";
 import { TALL_ASK, newThread, told } from "./deliverables-inline-seed.mjs";
 
 // The stand-in node says it runs computer use, so a hold can put its preview in the thread (the Tile test): set before
@@ -112,6 +113,9 @@ async function more(app) {
   await app.until(`!!${menuOpen}`);
 }
 
+/** Each of the browser's own runs seeds a long thread first, then walks it: minutes, past the 180s a test has by default. */
+const LONG = { timeout: 900_000 };
+
 let world;
 const seeded = async (app) => {
   // Seeded once per hub: each test opens its own demo, so the long thread is made again in each.
@@ -121,134 +125,40 @@ const seeded = async (app) => {
   return world;
 };
 
-/** What the capsule could say: its figure, its count, and how many landmarks that is. */
-const COUNTS = [["2", "3", 3], ["8", "14", 14], ["9", "9", 9], ["11", "14", 14], ["11", "40", 40], ["23", "40", 40], ["40", "40", 40], ["99", "99", 99], ["100", "100", 100], ["444", "444", 444], ["999", "999", 999], ["1k", "1k", 1000], ["1.2k", "1.2k", 1240], ["1.9k", "1.9k", 1999], ["12k", "12k", 12345]];
-/**
- * How the capsule's two numbers stand, for every one of COUNTS, in px. Each by its digits alone: the middle of their edges
- * (`mid`) and of their ink (`mass`), to the right of the capsule's own; how far they are from its drawn sides (`side`) and
- * out past the line between them (`past`, under 0 inside it) and past the round of the figures' own fill, drawn or not
- * (`over`, under 0 inside it: what a hover would show standing out of it), and how far it stands from the line (`gap`).
- * Its drawn sides are the fill's own, in from a finger's box (`--_side`). Read from the pixels, as an eye would: a copy for each in a row over the messages, drawn eight times the size,
- * ink told from the capsule's own fill. (A box round the words is no measure of it: a digit's own room is not even on both
- * sides.)
- */
-async function figures(app) {
-  const at = await app.run(`(() => {
-    const rail = document.querySelector('.th > .te-rail'), pane = rail.parentElement.getBoundingClientRect(), top = parseFloat(rail.style.top);
-    const boxes = ${J(COUNTS)}.map(([at, of, n], i) => {
-      const c = rail.cloneNode(true);
-      c.dataset.ruler = '';
-      Object.assign(c.style, { insetInlineEnd: 'auto', left: 16 + i * 56 + 'px', top: top + 'px', zIndex: 99, pointerEvents: 'none' });
-      c.toggleAttribute('data-two', n >= 10);
-      c.toggleAttribute('data-long', n >= 100);
-      c.querySelector('.te-at').innerHTML = '<span>' + at + '</span>';
-      c.querySelector('.te-of').textContent = of;
-      rail.parentElement.append(c);
-      const r = (el) => { const b = el.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; };
-      const [l, t, e, b] = r(c), side = parseFloat(getComputedStyle(c).getPropertyValue('--_side'));
-      return { key: at + '/' + of, box: [l + side, t, e - side, b], bar: r(c.querySelector('.te-bar')), fill: (() => { const f = c.querySelector('.te-trg'), [x, y] = r(f), s = getComputedStyle(f, '::before'); return [x + parseFloat(s.left), y + parseFloat(s.top), parseFloat(s.width), parseFloat(s.height)]; })(), rows: [r(c.querySelector('.te-at')), r(c.querySelector('.te-of'))] };
-    });
-    return { x: boxes[0].box[0], y: boxes[0].box[1], w: boxes.at(-1).box[2] - boxes[0].box[0], h: boxes[0].box[3] - boxes[0].box[1], room: pane.right - boxes.at(-1).box[2], boxes };
-  })()`);
-  assert.ok(at.room >= 0, `the copies stand in the pane: ${J(at.room)}`);
-  await sleep(200);
-  const shot = await app.send("Page.captureScreenshot", { format: "png", clip: { x: at.x, y: at.y, width: at.w, height: at.h, scale: 4 } });
-  return app.run(`(async () => {
-    const at = ${J(at)};
-    document.querySelectorAll('.te-rail[data-ruler]').forEach((c) => c.remove());
-    const img = await createImageBitmap(new Blob([Uint8Array.from(atob(${J(shot.data)}), (c) => c.charCodeAt(0))], { type: 'image/png' }));
-    const pen = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d', { willReadFrequently: true });
-    pen.drawImage(img, 0, 0);
-    const px = pen.getImageData(0, 0, img.width, img.height).data, k = img.width / at.w, round = (v) => Math.round(v * 100) / 100;
-    const tone = (x, y) => { const i = (y * img.width + x) * 4; return 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]; };
-    // The ink between two places on one row: its edges, and its middle by weight.
-    const ink = (c, [, t, , b], from, to) => {
-      const fill = Math.round((c.box[0] - at.x + 2) * k);
-      let l = Infinity, r = -Infinity, u = Infinity, d_ = -Infinity, sum = 0, at_ = 0, over = -Infinity;
-      const [fx, fy, fw, fh] = c.fill, round_ = Math.min(fw, fh) / 2;
-      for (let y = Math.ceil((t - at.y) * k); y < Math.floor((b - at.y) * k); y++) for (let x = Math.round((from - at.x) * k); x < Math.round((to - at.x) * k); x++) {
-        const d = Math.abs(tone(x, y) - tone(fill, y));
-        if (d > 6) { sum += d; at_ += d * (x + 0.5); }
-        if (d > 24) {
-          l = Math.min(l, x); r = Math.max(r, x + 1); u = Math.min(u, y); d_ = Math.max(d_, y + 1);
-          const dx = Math.abs(at.x + (x + 0.5) / k - fx - fw / 2) - (fw / 2 - round_), dy = Math.abs(at.y + (y + 0.5) / k - fy - fh / 2) - (fh / 2 - round_);
-          over = Math.max(over, Math.hypot(Math.max(0, dx), Math.max(0, dy)) - round_);
-        }
-      }
-      const [L, R] = [at.x + l / k, at.x + r / k], mid = (c.box[0] + c.box[2]) / 2;
-      return { ink: round(R - L), mid: round((L + R) / 2 - mid), mass: round(at.x + at_ / sum / k - mid), side: round(Math.min(L - c.box[0], c.box[2] - R)), past: round(Math.max(c.bar[0] - L, R - c.bar[2])), over: round(over), gap: round(Math.max(c.bar[1] - (at.y + d_ / k), at.y + u / k - c.bar[3])) };
-    };
-    const out = {};
-    for (const c of at.boxes) {
-      const [from, to] = [c.box[0] + 2, c.box[2] - 2];
-      out[c.key] = [ink(c, c.rows[0], from, to), ink(c, c.rows[1], from, to)];
-    }
-    return { k, out };
-  })()`);
-}
-/**
- * The capsule's numbers as they should stand, or what is wrong with each. The digits: on the capsule's middle within half a
- * pixel, by their edges and their ink taken together (a 1 leans one way by its flag, the other by its stem); the two numbers
- * on each other's within half a pixel, twice over: by their edges, and by the average of edges and ink. Never by ink alone:
- * 8 over 14 stands 0.54px apart by that (0.70 under a finger), the 4 the heavier on its right, and passes. Inside their
- * line, and as far over it as under it within half a pixel (polish #60964); and nothing within `least` of a side or out of the round of the figures' own fill.
- */
-function misplaced({ k, out }, least) {
-  const bad = [];
-  if (!(k >= 4)) bad.push(`drawn too small to tell: ${k} to a px`);
-  const lean = (n) => (n.mid + n.mass) / 2;
-  for (const [at, of] of COUNTS) {
-    const key = `${at}/${of}`, two = out[key];
-    if (!two) { bad.push(`${key}: not drawn`); continue; }
-    for (const [i, n] of two.entries()) {
-      // A digit is 4px wide at the least: no ink, or all of it one tone with the fill, is no reading.
-      if (!(n.ink >= 3 && n.side >= least && n.past <= 0.5 && n.over <= 0.1 && Math.abs(n.mid) <= 0.6 && Math.abs(lean(n)) <= 0.5)) bad.push(`${key}, ${i ? "the count" : "the figure"}: ${J(n)}`);
-    }
-    const [f, c] = two;
-    if (!(Math.abs(f.mid - c.mid) <= 0.5 && Math.abs(lean(f) - lean(c)) <= 0.5)) bad.push(`${key}: one number off the other's middle: ${J([f.mid - c.mid, lean(f) - lean(c)])}`);
-    if (!(Math.abs(f.gap - c.gap) <= 0.5)) bad.push(`${key}: the line nearer one number: ${f.gap} under the figure, ${c.gap} over the count`);
-  }
-  return bad;
+/** The capsule's place and its mark, read together once the mark has rolled to rest: a step's walk may take a while to set
+ * off, so a wait by the clock alone can end in the middle of the roll. (A roll done still holds its last frame, `finished`.) */
+const RESTED = `(() => { const t = document.querySelector('.th > .te-rail .te-trg'); return !!t && t.getAnimations({ subtree: true }).every((a) => a.playState === 'finished') && { place: ${PLACE}, mark: ${MARK} }; })()`;
+const rested = (app) => app.until(RESTED, 5_000);
+
+/** The mark where the reader is, whole, on its middle and seen as painted, or what is wrong with it. */
+async function misdrawn(app, coarse, least = 3) {
+  const { place, mark } = await rested(app);
+  const ink = await paintedMark(app);
+  return { place, mark, ink, bad: [...checkMark(mark, place, coarse), ...checkPainted(ink, place, least)] };
 }
 
-/** How far the line between the capsule's two numbers stands out from the fill over it, in tone (0 to 255), by the pixels. */
-async function lineTone(app) {
-  const at = await app.run(`(() => { const b = document.querySelector('.th > .te-rail .te-bar').getBoundingClientRect(); return { x: b.left, y: b.top - 1.5, width: b.width, height: b.height + 1.5 }; })()`);
-  const shot = await app.send("Page.captureScreenshot", { format: "png", clip: { ...at, scale: 4 } });
-  return app.run(`(async () => {
-    const img = await createImageBitmap(new Blob([Uint8Array.from(atob(${J(shot.data)}), (c) => c.charCodeAt(0))], { type: 'image/png' }));
-    const pen = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
-    pen.drawImage(img, 0, 0);
-    const tone = (y) => { const p = pen.getImageData(Math.floor(img.width / 2), y, 1, 1).data; return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]; };
-    return Math.round(Math.max(...Array.from({ length: img.height }, (_, y) => Math.abs(tone(y) - tone(0)))));
-  })()`);
-}
-
-// Owner, round 2: "Numbers don't look centered against each other with double digits". What that round drew, as the ruler
-// reads it: the count's digits stood 3px off the figure's. It passes no more.
-test("the capsule's ruler fails a count pushed aside", () => {
-  const n = (ink, mid, mass) => ({ ink, mid, mass, side: 9, past: -1, over: -1, gap: 2.5 });
-  const drawn = (count) => ({ k: 8, out: Object.fromEntries(COUNTS.map(([at, of]) => [`${at}/${of}`, [n(9, -0.3, 0.5), n(10, ...count)]])) });
-  assert.deepEqual(misplaced(drawn([-0.1, 0.5]), 5), []);
-  const round2 = misplaced(drawn([-2.94, -2.33]), 5).filter((x) => x.startsWith("11/14"));
-  assert.equal(round2.length, 2, J(round2));
-  assert.match(round2[1], /one number off the other's middle/);
-  const near = drawn([-0.1, 0.5]);
-  near.out["999/999"][1].side = 3;
-  assert.equal(misplaced(near, 5).length, 1);
-  // 27 over 40 as this capsule was first drawn small: its corners stood out of the fill a hover shows.
-  const out = drawn([-0.1, 0.5]);
-  out.out["40/40"][0].over = 0.6;
-  assert.equal(misplaced(out, 5).length, 1);
-  // The line as it stood then, 3.5px under the figure and 2.6 over the count (polish #60964).
-  const line = drawn([-0.1, 0.5]);
-  Object.assign(line.out["40/40"][0], { gap: 3.5 });
-  Object.assign(line.out["40/40"][1], { gap: 2.6 });
-  assert.equal(misplaced(line, 5).length, 1);
+// The owner chose no numbers: the reader's turn a pill between the two beside it. What the ruler must not let by.
+test("the capsule's ruler fails a number, a menu's three lines, a mark off its middle, an end that does not dim and a part not painted", () => {
+  const drawn = (more = {}, now = {}) => ({ words: "", marks: 1, moving: [], way: null, now: { x: 0, y: 0, left: 9, top: 36, w: 10, h: 4, ...now }, by: [{ w: 6, h: 1, dim: 1 }, { w: 6, h: 1, dim: 1 }], clear: [3, 3], ...more });
+  const mid = { at: 3, of: 40 };
+  assert.deepEqual(checkMark(drawn(), mid, false), []);
+  assert.equal(checkMark(drawn({ words: "3" }), mid, false).length, 1);
+  assert.equal(checkMark(drawn({ now: null }), mid, false).length, 1);
+  assert.equal(checkMark(drawn({}, { w: 6, h: 1 }), mid, false).length, 1);
+  assert.equal(checkMark(drawn({}, { x: 1 }), mid, false).length, 1);
+  assert.equal(checkMark(drawn({ clear: [3, 4] }), mid, false).length, 1);
+  const dim = (...d) => ({ by: d.map((o) => ({ w: 6, h: 1, dim: o })) });
+  assert.deepEqual(checkMark(drawn(dim(0.45, 1)), { at: 1, of: 40 }, false), []);
+  assert.deepEqual(checkMark(drawn(dim(1, 0.45)), { at: 40, of: 40 }, false), []);
+  assert.equal(checkMark(drawn(), { at: 1, of: 40 }, false).length, 1, "the first turn's end not dimmed");
+  assert.equal(checkMark(drawn(dim(0.45, 1)), mid, false).length, 1, "an end dimmed in the middle");
+  assert.equal(checkMark(drawn(dim(0, 1)), { at: 1, of: 40 }, false).length, 1, "gone, not dimmed");
+  assert.deepEqual(checkPainted({ before: 2.1, now: 12, after: 5 }, { at: 1, of: 40 }), []);
+  assert.equal(checkPainted({ before: 1, now: 1, after: 21 }, mid, 7).length, 2, "the pill and a line vanished, as High Contrast once drew it");
 });
 
 // #44531 M3: the folded-rest picture is held to rest, not only to the head's checks.
-test("the folded-rest shot fails an open Outline or figures left on", () => {
+test("the folded-rest shot fails an open Outline or a mark left on", () => {
   const rest = { rail: { w: 44 }, trigger: { w: 44, h: 60 }, outline: null, triggerOn: false, triggerExpanded: "false" };
   assert.deepEqual(checkRest(rest), []);
   assert.equal(checkRest({ ...rest, outline: { mode: "pop" } }).length, 1);
@@ -256,7 +166,7 @@ test("the folded-rest shot fails an open Outline or figures left on", () => {
   assert.equal(checkRest({ ...rest, rail: null, trigger: null, triggerOn: null, triggerExpanded: null }).length, 4);
 });
 
-test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long thread; the rail's Outline; Deliverables and files beside", async (t) => {
+test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long thread; the rail's Outline; Deliverables and files beside", LONG, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     await app.listen();
@@ -284,7 +194,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
 
     const mouse = (type, x, y, more = {}) => app.send("Input.dispatchMouseEvent", { type, x, y, ...more });
     const part = (sel) => app.run(`(() => { const b = document.querySelector('.th > .te-rail ${sel}').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
-    const place = () => app.run(`(() => { const t = document.querySelector('.th > .te-rail .te-trg'); return { at: Number(t.querySelector('.te-at').textContent), of: parseInt(t.querySelector('.te-of').textContent, 10) }; })()`);
+    const place = () => app.run(PLACE);
     const key = async (k, vk, text) => {
       await app.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code: k, windowsVirtualKeyCode: vk, ...(text ? { text } : {}) });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: vk });
@@ -312,12 +222,12 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
       }
       assert.ok(came, "earlier rows read in");
       await sleep(150);
-      const now = await app.run(`(() => { const l = document.querySelector('.th > .te-ol .te-ol-list'); const top = l.getBoundingClientRect().top; const h = l.querySelector('.te-here'), c = l.querySelector('.te-row[aria-current=location]'); return { no: Number(__first.querySelector('.te-no').textContent), y: __first.getBoundingClientRect().top - top, scrolled: l.scrollTop, rows: l.querySelectorAll('.te-row').length, here: h && c ? h.getBoundingClientRect().top - c.getBoundingClientRect().top : null, way: document.querySelector('.th > .te-rail .te-at > *').dataset.way ?? null, over: !!l.querySelector('.te-earlier'), held: document.activeElement === __first }; })()`);
+      const now = await app.run(`(() => { const l = document.querySelector('.th > .te-ol .te-ol-list'); const top = l.getBoundingClientRect().top; const h = l.querySelector('.te-here'), c = l.querySelector('.te-row[aria-current=location]'); return { no: Number(__first.querySelector('.te-no').textContent), y: __first.getBoundingClientRect().top - top, scrolled: l.scrollTop, rows: l.querySelectorAll('.te-row').length, here: h && c ? h.getBoundingClientRect().top - c.getBoundingClientRect().top : null, way: document.querySelector('.th > .te-rail .te-rows').dataset.way ?? null, over: !!l.querySelector('.te-earlier'), held: document.activeElement === __first }; })()`);
       console.log(`earlier ${J({ was, now })}`);
       assert.ok(now.rows > was.rows, `earlier rows came: ${J({ was, now })}`);
       assert.ok(Math.abs(now.y - was.y) <= 1.5, `the row that was first stays where it was: ${J({ was, now })}`);
       assert.ok(now.here !== null && Math.abs(now.here) <= 1, `the mark on its row at once, never gliding after it: ${J(now)}`);
-      assert.equal(now.way, null, "the figure counted anew, never rolled");
+      assert.equal(now.way, null, "the mark counted anew, never rolled");
       return { ...now, came: now.rows - was.rows };
     };
 
@@ -349,7 +259,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await app.until(LANDED, 6_000);
     assert.deepEqual(await says(), { name: "Turn outline, 3 of 3", off: [null, "true"] });
 
-    step("Step 4: Show earlier heads the Outline's rows; many read in above, the row that was first stays where it was, the figure never rolls");
+    step("Step 4: Show earlier heads the Outline's rows; many read in above, the row that was first stays where it was, the mark never rolls");
     const d0 = await deep;
     await app.run(`__pill.go({ project: ${J(d0.project)}, screen: { kind: "thread", id: ${J(d0.thread)} } })`);
     await app.until(`[...document.querySelectorAll('.th .msgs > article.me')].some((a) => a.textContent.includes('Week 16 update')) && !!document.querySelector('.th > .te-rail')`, 30_000);
@@ -395,8 +305,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     step("the rail in the end gutter: clear of the reading column and the pane's edge");
     const f0 = await app.run(FACTS);
     assert.ok(f0.rail, `a rail: ${J(f0)}`);
-    assert.ok(parseInt(f0.place.of, 10) >= 6 && Number(f0.place.at) >= 1, `where the reader is, of how many: ${J(f0.place)}`);
-    assert.equal(f0.place.name, `Turn outline, ${f0.place.at} of ${f0.place.of}`);
+    assert.ok(f0.place?.of >= 6 && f0.place.at >= 1, `named for where the reader is, of how many: ${J(f0.place)}`);
     assert.ok(f0.column && f0.rail.left >= f0.column.right + 8, `clear of the column: ${J({ rail: f0.rail, column: f0.column })}`);
     assert.ok(f0.rail.right <= f0.pane.right - 8, `clear of the pane's edge: ${J({ rail: f0.rail, pane: f0.pane })}`);
     assert.equal(f0.rawId, null);
@@ -405,31 +314,19 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     const fig = await part(".te-trg");
     const back = await part('.te-step[data-dir="back"]');
 
-    step("Step 4: opened at its live end the thread is at its last landmark; no count comes near the capsule's sides");
+    step("Step 4: opened at its live end the thread is at its last landmark; the mark whole on the capsule's middle, no number drawn");
     const end0 = await place();
     assert.equal(end0.at, end0.of, `at the end: ${J(end0)}`);
-    const clear = await figures(app);
-    console.log(`the numbers ${J(clear.out)}`);
-    assert.deepEqual(misplaced(clear, 3), []);
-
-    step("Windows High Contrast: the line between the two numbers is still drawn");
-    for (const look of ["light", "dark"]) {
-      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: look }] });
-      await sleep(400);
-      assert.equal(await app.run(`matchMedia('(forced-colors: active)').matches`), true);
-      const tone = await lineTone(app);
-      console.log(`the line in forced colours, ${look}: ${tone}`);
-      assert.ok(tone >= 120, `the line stands out in forced colours (${look}): ${tone}`);
-    }
-    await app.send("Emulation.setEmulatedMedia", { features: [] });
-    await sleep(400);
+    const clear = await misdrawn(app, false);
+    console.log(`the mark ${J(clear)}`);
+    assert.deepEqual(clear.bad, []);
 
     step("Step 4: the last of the earlier turns read in, Show earlier goes and the focus in it goes to the row that was first");
     await openByKeys();
     // Owner: "Remove the + from turn scrubber". Turns not read in are the Outline's to say, by Show earlier.
-    const unread = await app.run(`(() => { const t = document.querySelector('.th > .te-rail .te-trg'); return { of: t.querySelector('.te-of').textContent.trim(), name: t.getAttribute('aria-label'), plus: !!document.querySelector('.te-plus'), earlier: document.querySelector('.th > .te-ol .te-earlier')?.textContent.trim() ?? null }; })()`);
+    const unread = await app.run(`(() => { const t = document.querySelector('.th > .te-rail .te-trg'); return { drawn: t.textContent.trim(), name: t.getAttribute('aria-label'), plus: !!document.querySelector('.te-plus'), earlier: document.querySelector('.th > .te-ol .te-earlier')?.textContent.trim() ?? null }; })()`);
     assert.equal(unread.earlier, "Show earlier", `the long thread opens with earlier turns not read in: ${J(unread)}`);
-    assert.ok(!unread.plus && /^\d+$/.test(unread.of) && !unread.name.includes("+"), `and the capsule draws and says no plus: ${J(unread)}`);
+    assert.ok(!unread.plus && unread.drawn === "" && !unread.name.includes("+"), `and the capsule draws no word and says no plus: ${J(unread)}`);
     const whole = await ends();
     assert.ok(whole.past <= 0 && !whole.above && !whole.below, `fourteen rows and Show earlier stand whole at 1440 by 900, none cut: ${J(whole)}`);
     const last = await readEarlier();
@@ -452,7 +349,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await app.until(`document.activeElement?.classList.contains('te-trg')`, 2_000);
     await app.run(`(document.activeElement?.blur?.(), true)`);
 
-    step("Step 4: a hover on back alone opens nothing over the turn it goes to; from the figures' peek it lights its row");
+    step("Step 4: a hover on back alone opens nothing over the turn it goes to; from the mark's peek it lights its row");
     await mouse("mouseMoved", back.x, back.y);
     await sleep(600);
     assert.equal(await app.run(`!!document.querySelector('.th > .te-ol')`), false, "no peek from back");
@@ -468,11 +365,11 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     assert.equal(lit.focus, false, "a peek takes no focus");
     assert.ok(Math.abs(lit.fill - 0.12) < 0.015 && Math.abs(lit.mark - 0.04) < 0.015, `one row lit, the reader's own stepped back: ${J(lit)}`);
 
-    step("#49480: a step back goes where it was lit, its figure said at once, and the peek goes with it");
+    step("#49480: a step back goes where it was lit, its mark moved at once, and the peek goes with it");
     await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), true)`);
     await mouse("mousePressed", back.x, back.y, { button: "left", buttons: 1, clickCount: 1 });
     await mouse("mouseReleased", back.x, back.y, { button: "left", clickCount: 1 });
-    await app.until(`Number(document.querySelector('.th > .te-rail .te-at').textContent) === ${lit.lit}`, 1_500);
+    await app.until(`(${PLACE})?.at === ${lit.lit}`, 1_500);
     await app.until(LANDED, 6_000);
     assert.equal((await place()).at, lit.lit, "and still once it lands");
     assert.equal(await app.run(`!!document.querySelector('.th > .te-ol')`), false, "the peek closes on a step");
@@ -484,9 +381,9 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     // Pressed again where it is, it steps again.
     await mouse("mousePressed", back.x, back.y, { button: "left", buttons: 1, clickCount: 1 });
     await mouse("mouseReleased", back.x, back.y, { button: "left", clickCount: 1 });
-    await app.until(`Number(document.querySelector('.th > .te-rail .te-at').textContent) === ${lit.lit - 1}`, 3_000);
+    await app.until(`(${PLACE})?.at === ${lit.lit - 1}`, 3_000);
     await sleep(900);
-    assert.equal(await app.run(`!!document.querySelector('.th > .te-ol')`), false, "a second press on back is no press on the figures");
+    assert.equal(await app.run(`!!document.querySelector('.th > .te-ol')`), false, "a second press on back is no press on the mark");
 
     step("Step 4: kept open by a press, the Outline stays through a step");
     await mouse("mouseMoved", fig.x, fig.y);
@@ -508,7 +405,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await mouse("mouseMoved", 5, 5);
     await sleep(400);
 
-    step("#49480: a drag from the figures runs through the rows; the thread waits, then goes to the one let go on");
+    step("#49480: a drag from the mark runs through the rows; the thread waits, then goes to the one let go on");
     await mouse("mouseMoved", fig.x, fig.y);
     await sleep(900);
     const topD = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
@@ -518,9 +415,10 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
       await mouse("mouseMoved", fig.x, fig.y + dy, { button: "left", buttons: 1 });
       await sleep(40);
     }
-    await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]')`, 2_000);
-    const mid = await app.run(`({ at: Number(document.querySelector('.th > .te-rail .te-at').textContent), lit: Number(document.querySelector('.th > .te-ol .te-row[data-lit] .te-no').textContent), top: Math.round(document.querySelector('.th .msgs').scrollTop) })`);
-    assert.ok(mid.at < from && mid.at === mid.lit, `the figure and the lit row go with the hand: ${J({ from, mid })}`);
+    // The hand's last move said, not one before it: 56px up, less a mouse's 5px slop, is three rows of 18px (or 17).
+    await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]') && (${PLACE})?.at === ${from - 3}`, 2_000);
+    const mid = await app.run(`({ at: (${PLACE}).at, lit: Number(document.querySelector('.th > .te-ol .te-row[data-lit] .te-no').textContent), top: Math.round(document.querySelector('.th .msgs').scrollTop) })`);
+    assert.ok(mid.at < from && mid.at === mid.lit, `the capsule's name and the lit row go with the hand: ${J({ from, mid })}`);
     assert.ok(Math.abs(mid.top - topD) <= 2, `the thread waits: ${J({ topD, mid })}`);
     await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), true)`);
     await mouse("mouseReleased", fig.x, fig.y - 56, { button: "left", clickCount: 1 });
@@ -574,7 +472,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await app.until(`!!document.querySelector('.th > .te-rail')`, 5_000);
     await sleep(900);
     assert.equal(await app.run(`!!document.querySelector('.th > .te-rail[data-scrub]')`), false, "no drag left");
-    assert.deepEqual(await place(), was, "the figure is the reader's own landmark");
+    assert.deepEqual(await place(), was, "the capsule is at the reader's own landmark");
     await mouse("mouseMoved", fig.x, fig.y);
     await app.until(`document.querySelector('.th > .te-ol')?.dataset.mode === 'pop'`, 3_000);
     assert.equal(await app.run(`document.querySelector('.th > .te-ol .te-row[data-lit]') === null`), true, "no row lit by a drag that is over");
@@ -619,7 +517,9 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     const top0 = await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
     assert.equal(await hopped(app, -1), null, "nothing landed");
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.th > .te-rail .te-step')].map((b) => b.getAttribute('aria-disabled'))`), ["true", null], "the capsule's step back has nowhere to go");
-    assert.equal(await app.run(`document.querySelector('.th > .te-rail .te-at').textContent`), "1");
+    assert.equal((await place()).at, 1);
+    const first = await misdrawn(app, false);
+    assert.deepEqual(first.bad, [], `the line before the first dims: ${J(first)}`);
     assert.ok(Math.abs((await app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`)) - top0) <= 2, "the pane stayed");
 
     step("Ctrl+↓ goes on to the next one");
@@ -812,7 +712,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
   }
 });
 
-test("an upright tablet and a phone: no rail; More's Turn outline over the pane or from the foot; the drawer over it, 44px throughout", async (t) => {
+test("an upright tablet and a phone: no rail; More's Turn outline over the pane or from the foot; the drawer over it, 44px throughout", LONG, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     await app.listen();
@@ -937,7 +837,7 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     await openThread(app, w.project, w.thread);
     const l0 = await app.run(FACTS);
     assert.ok(l0.rail && l0.parts.length === 3 && l0.parts.every((p) => p.w >= 44 && p.h >= 44), J(l0.parts));
-    assert.deepEqual([l0.drawn.w, l0.drawn.h], [32, 72], "drawn smaller than it is pressed");
+    assert.deepEqual([l0.drawn.w, l0.drawn.h], [22, 72], "drawn smaller than it is pressed");
     const touch = (type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
     const tx = l0.trigger.left + l0.trigger.w / 2;
     const ty = l0.trigger.top + l0.trigger.h / 2;
@@ -947,9 +847,10 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
       await touch("touchMove", tx, ty + dy);
       await sleep(40);
     }
-    await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]') && !!document.querySelector('.th > .te-ol .te-row[data-lit]')`, 3_000);
-    const under = await app.run(`Number(document.querySelector('.th > .te-rail .te-at').textContent)`);
-    assert.ok(under < Number(l0.place.at), `up with the finger: ${J({ under, from: l0.place })}`);
+    // Read once the finger's last move is said, never at the one before it: its 44px is two rows up, its 56px three (less
+    // a finger's 10px slop, 18px or 17 a row). Read too soon it said 12, and the finger let go on 11 (#67506).
+    const under = l0.place.at - 3;
+    await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]') && (${PLACE})?.at === ${under} && Number(document.querySelector('.th > .te-ol .te-row[data-lit] .te-no')?.textContent) === ${under}`, 3_000);
     const held1 = (await app.run(FACTS)).outline;
     console.log(`outline under a drag ${J({ h: held1.h, list: held1.list, cut: held1.cut })}`);
     assert.ok(held1.list.past > 0, `a list longer than it is tall: ${J(held1.list)}`);
@@ -957,7 +858,8 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     await touch("touchEnd");
     await app.until(LANDED, 6_000);
     await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
-    assert.equal(await app.run(`Number(document.querySelector('.th > .te-rail .te-at').textContent)`), under, "landed where the finger let go");
+    const let1 = await app.run(PLACE);
+    assert.equal(let1.at, under, `landed where the finger let go: ${J({ let1, from: l0.place })}`);
     // A tap keeps the Outline open, its rows a finger's; a tap again closes it.
     const tap = async () => { await touch("touchStart", tx, ty); await touch("touchEnd"); };
     await sleep(200);
@@ -977,7 +879,7 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     await wander([-4, -8]);
     await sleep(100);
     assert.equal(await app.run(`!!document.querySelector('.th > .te-rail[data-scrub]')`), false, "8px is no drag under a finger");
-    // Its click is the browser's to send: a press of the figures, as ever.
+    // Its click is the browser's to send: a press of the mark, as ever.
     await app.run(`(__up(), document.querySelector('.th > .te-rail .te-trg').click(), true)`);
     await app.until(`document.querySelector('.th > .te-rail .te-trg').classList.contains('on')`, 3_000);
     await tap();
@@ -1028,9 +930,9 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
     await sleep(600);
     assert.equal(await app.run(`!!document.querySelector('.th .msgs [data-te-landed]')`), false, "no landing");
     assert.ok(Math.abs((await topT()) - stood) <= 2, "the thread stayed");
-    const clearT = await figures(app);
-    console.log(`the numbers under a finger ${J(clearT.out)}`);
-    assert.deepEqual(misplaced(clearT, 4), []);
+    const clearT = await misdrawn(app, true);
+    console.log(`the mark under a finger ${J(clearT)}`);
+    assert.deepEqual(clearT.bad, []);
     await app.run(`(localStorage.removeItem("pill.sidebar.collapsed.v1"), true)`);
 
     step("a phone (390, a finger): no rail; both as sheets from the foot, clear of the home bar");
@@ -1103,7 +1005,217 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
   }
 });
 
-test("P1-1: a computer use preview in its Tile form holds the end gutter; the rail gives way, More and the keys stay", async (t) => {
+test("the mark, no number drawn, through forty turns: each step, both ends, a drag; less motion, High Contrast and right to left, under a mouse and a finger", LONG, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await app.listen();
+    const { project, thread } = await seedPrompts(app.hub, app.world.projects[0], "Launch desk", 40);
+    const mouse = (type, x, y, more = {}) => app.send("Input.dispatchMouseEvent", { type, x, y, ...more });
+    const touch = (type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+    const media = (...features) => app.send("Emulation.setEmulatedMedia", { features: features.map(([name, value]) => ({ name, value })) });
+    const place = () => app.run(PLACE);
+    const part = (sel) => app.run(`(() => { const b = document.querySelector('.th > .te-rail ${sel}').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    const off = () => app.run(`[...document.querySelectorAll('.th > .te-rail .te-step')].map((b) => b.getAttribute('aria-disabled') === 'true')`);
+    const show = async () => {
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } })`);
+      await app.until(`!!document.querySelector('.th .msgs > article.ag') && !!document.querySelector('.th > .te-rail .te-now')`, 30_000);
+      await sleep(1_500);
+    };
+    /** The mark at rest, held to every rule: laid out, painted, dimmed at an end alone. */
+    const whole = async (what, coarse, least) => {
+      const m = await misdrawn(app, coarse, least);
+      assert.deepEqual(m.bad, [], `${what}: ${J(m)}`);
+      return m;
+    };
+    /** A step pressed, and the mark in the very frame the capsule's name changes: which way it goes, and what moves of it. */
+    const stepped = async (dir) => {
+      const got = await app.run(`(async () => { const at = () => ${PLACE}; const was = at(); document.querySelector('.th > .te-rail .te-step[data-dir="${dir}"]').click(); for (let i = 0; i < 180 && at()?.at === was.at; i++) await new Promise(requestAnimationFrame); return { was, now: at(), mark: ${MARK} }; })()`);
+      await sleep(1_100);
+      return got;
+    };
+    /** Dragged from the mark by a mouse or a finger to `want`, held there and looked at, then let go: it lands there. */
+    const drag = async (dy, want, coarse) => {
+      const at = await part(".te-trg");
+      const move = (y) => (coarse ? touch("touchMove", at.x, y) : mouse("mouseMoved", at.x, y, { button: "left", buttons: 1 }));
+      if (coarse) await touch("touchStart", at.x, at.y);
+      else {
+        await mouse("mouseMoved", at.x, at.y);
+        await mouse("mousePressed", at.x, at.y, { button: "left", buttons: 1, clickCount: 1 });
+      }
+      for (const f of [0.15, 0.4, 0.7, 1]) {
+        await move(at.y + dy * f);
+        await sleep(40);
+      }
+      const said = `!!document.querySelector('.th > .te-rail[data-scrub]') && (${PLACE})?.at === ${want}`;
+      await app.until(said, 3_000).catch(async () => assert.fail(`dragged ${dy}px: ${J(await place())}, not ${want}`));
+      await sleep(400);
+      const lit = await app.run(`Number(document.querySelector('.th > .te-ol .te-row[data-lit] .te-no')?.textContent)`);
+      assert.equal(lit, want, "the row under the hand is the one the capsule names");
+      await whole(`dragged to ${want}`, coarse);
+      await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), true)`);
+      if (coarse) await touch("touchEnd");
+      else await mouse("mouseReleased", at.x, at.y + dy, { button: "left", clickCount: 1 });
+      await app.until(LANDED, 8_000);
+      if (!coarse) await mouse("mouseMoved", 5, 5);
+      await app.until(`!document.querySelector('.th > .te-ol')`, 4_000);
+      await sleep(900);
+      assert.deepEqual(await place(), { at: want, of: 40 }, "landed on the turn let go on");
+      await whole(`landed on ${want}`, coarse);
+    };
+    await show();
+
+    step("at the live end the mark is at the last turn: the line after it dims, as On does");
+    const end = await place();
+    assert.equal(end.at, end.of, J(end));
+    assert.deepEqual(await off(), [false, true]);
+    await whole("at the last turn", false);
+
+    step("Back, one turn at a time to the first of forty: none skipped, the name true at each, the mark never out of shape");
+    let was = end;
+    const ways = new Set();
+    for (let i = 0; i < 90 && !(was.at === 1 && was.of === 40); i++) {
+      await app.run(`(document.querySelector('.th > .te-rail .te-step[data-dir="back"]').click(), true)`);
+      await sleep(420);
+      const { place: now, mark } = await rested(app);
+      // From the end, for earlier turns read in number every turn anew. A press inside a turn goes to its own top first.
+      const gone = now.of - now.at - (was.of - was.at);
+      assert.ok(gone === 0 || gone === 1, `one turn back at a time: ${J({ was, now })}`);
+      assert.deepEqual(checkMark(mark, now, false), [], J({ now, mark }));
+      if (gone) ways.add(mark.way);
+      was = now;
+    }
+    assert.deepEqual(was, { at: 1, of: 40 }, "the first of all forty");
+    assert.ok(ways.has("-1") && !ways.has("1"), `it rolls back, never on: ${J([...ways])}`);
+    await sleep(900);
+    assert.deepEqual(await off(), [true, false], "nothing before the first");
+    const one = await whole("at the first turn", false);
+    assert.ok(one.ink.before < one.ink.after, `the line before the first is the dim one: ${J(one.ink)}`);
+
+    step("a drag from the first turn to the middle, past the last and back past the first: held at both ends");
+    // Forty rows are 240px of the hand's: 6.15px each, past a mouse's 5px slop.
+    await drag(128, 21, false);
+    await drag(300, 40, false);
+    await drag(-300, 1, false);
+    await drag(128, 21, false);
+
+    step("a step moves the mark's three parts, on and back; with less motion none moves, and all three are there at once");
+    const moving = ["te-row-new", "te-row-now", "te-row-was"];
+    for (const [dir, way, want] of [["on", "1", 22], ["back", "-1", 21]]) {
+      const s = await stepped(dir);
+      assert.deepEqual([s.now, s.mark.way, [...s.mark.moving].sort()], [{ at: want, of: 40 }, way, moving], J(s));
+      await whole(`stepped ${dir}`, false);
+    }
+    await media(["prefers-reduced-motion", "reduce"]);
+    assert.equal(await app.run(`matchMedia('(prefers-reduced-motion: reduce)').matches`), true);
+    for (const [dir, want] of [["on", 22], ["back", 21]]) {
+      const s = await stepped(dir);
+      assert.deepEqual([s.now, s.mark.moving], [{ at: want, of: 40 }, []], J(s));
+      assert.deepEqual(checkMark(s.mark, s.now, false), [], `whole in the frame it changes: ${J(s)}`);
+      await whole(`less motion, stepped ${dir}`, false);
+    }
+
+    step("High Contrast, its light and its dark: all three parts painted, stepped too and at both ends");
+    for (const scheme of ["light", "dark"]) {
+      await media(["forced-colors", "active"], ["prefers-color-scheme", scheme]);
+      await sleep(400);
+      assert.equal(await app.run(`matchMedia('(forced-colors: active)').matches`), true);
+      for (const [dir, want] of [["on", 22], ["back", 21]]) {
+        const s = await stepped(dir);
+        assert.deepEqual([s.now, s.mark.moving], [{ at: want, of: 40 }, []], J(s));
+        const m = await whole(`forced colours, ${scheme}, stepped ${dir}`, false, 7);
+        console.log(`forced colours ${scheme} ${dir}: ${J(m.ink)}`);
+      }
+      // A drag there and back to each end, let go where it set out: nothing moves but the mark.
+      const at = await part(".te-trg");
+      for (const [dy, want] of [[-300, 1], [300, 40]]) {
+        await mouse("mouseMoved", at.x, at.y);
+        await mouse("mousePressed", at.x, at.y, { button: "left", buttons: 1, clickCount: 1 });
+        for (const y of [dy / 2, dy]) await mouse("mouseMoved", at.x, at.y + y, { button: "left", buttons: 1 });
+        await app.until(`(${PLACE})?.at === ${want}`, 3_000);
+        await sleep(400);
+        await whole(`forced colours, ${scheme}, at ${want}`, false, 7);
+        await mouse("mouseMoved", at.x, at.y, { button: "left", buttons: 1 });
+        await app.until(`(${PLACE})?.at === 21`, 3_000);
+        await mouse("mouseReleased", at.x, at.y, { button: "left", clickCount: 1 });
+        await mouse("mouseMoved", 5, 5);
+        await app.until(`!document.querySelector('.th > .te-ol')`, 4_000);
+        await sleep(300);
+      }
+    }
+    await media();
+    await sleep(300);
+
+    step("right to left: the capsule in the pane's own end gutter, its mark on its middle, the Outline 8px off on the other side");
+    const turn = (dir) => app.run(`(document.documentElement.dir = ${J(dir)}, true)`).then(() => sleep(700));
+    await turn("rtl");
+    await whole("right to left", false);
+    const fig = await part(".te-trg");
+    await mouse("mouseMoved", fig.x, fig.y);
+    await app.until(`document.querySelector('.th > .te-ol')?.dataset.mode === 'pop'`, 3_000);
+    await sleep(500);
+    const rtl = await app.run(FACTS);
+    assert.deepEqual([...checkRtl(rtl), ...checkGrid(rtl)], [], J({ rail: rtl.rail, drawn: rtl.drawn, outline: rtl.outline && { left: rtl.outline.left, right: rtl.outline.right } }));
+    assert.deepEqual(rtl.place, { at: 21, of: 40 }, "named the same");
+    await mouse("mouseMoved", 5, 5);
+    await app.until(`!document.querySelector('.th > .te-ol')`, 4_000);
+    assert.deepEqual((await stepped("on")).now, { at: 22, of: 40 }, "On still goes on");
+    await drag(-11, 21, false);
+    await turn("ltr");
+
+    step("an iPad on its side, a finger: the same forty turns, the mark a finger's size; to both ends, less motion, High Contrast and right to left");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1194, height: 834, deviceScaleFactor: 2, mobile: false });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.run(`(localStorage.setItem("pill.sidebar.collapsed.v1", "1"), true)`);
+    await reload(app);
+    await show();
+    // Its earlier turns read in as the reader comes to its top, then back to its end.
+    const scrollTo = (top) => app.run(`(document.querySelector('.th .msgs').scrollTop = ${top}, true)`);
+    for (let i = 0; i < 40 && (await place())?.of !== 40; i++) {
+      await scrollTo("0");
+      await sleep(400);
+    }
+    assert.equal((await place()).of, 40, "all forty read in");
+    for (let i = 0; i < 20 && (await place()).at !== 40; i++) {
+      await scrollTo("1e7");
+      await sleep(400);
+    }
+    assert.equal((await place()).at, 40, "at the thread's end");
+    await sleep(900);
+    await whole("a finger's, at the last turn", true);
+    await drag(-300, 1, true);
+    assert.deepEqual(await off(), [true, false]);
+    // Twenty rows of 6.15px past a finger's 10px slop.
+    await drag(133, 21, true);
+    await media(["prefers-reduced-motion", "reduce"]);
+    const still = await stepped("on");
+    assert.deepEqual([still.now, still.mark.moving], [{ at: 22, of: 40 }, []], J(still));
+    await whole("a finger's, less motion", true);
+    for (const scheme of ["light", "dark"]) {
+      await media(["forced-colors", "active"], ["prefers-color-scheme", scheme]);
+      await sleep(400);
+      const s = await stepped(scheme === "light" ? "back" : "on");
+      assert.deepEqual(s.mark.moving, [], J(s));
+      await whole(`a finger's, forced colours, ${scheme}`, true, 7);
+    }
+    await media();
+    await turn("rtl");
+    await whole("a finger's, right to left", true);
+    const tap = await part(".te-trg");
+    await touch("touchStart", tap.x, tap.y);
+    await touch("touchEnd");
+    await app.until(`document.querySelector('.th > .te-ol')?.dataset.mode === 'pop'`, 3_000);
+    await sleep(500);
+    const rtlT = await app.run(FACTS);
+    assert.deepEqual([...checkRtl(rtlT), ...checkGrid(rtlT)], [], J({ rail: rtlT.rail, drawn: rtlT.drawn, outline: rtlT.outline && { left: rtlT.outline.left, right: rtlT.outline.right } }));
+    await touch("touchStart", tap.x, tap.y);
+    await touch("touchEnd");
+    await app.until(`!document.querySelector('.th > .te-ol')`, 3_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("P1-1: a computer use preview in its Tile form holds the end gutter; the rail gives way, More and the keys stay", LONG, async (t) => {
   const app = await openApp({ width: 1920, height: 1080, hover: true, signal: t.signal });
   try {
     await app.listen();

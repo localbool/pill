@@ -17,19 +17,20 @@ const here = dirname(fileURLToPath(import.meta.url));
 // (its opacity multiplies into all it holds), or one that reaches any of its parts. A selector's state is read outside
 // its :not(), so `.te-trg:not(.on)` rests; an opacity is read in every declaration (spaced or not, a number, a
 // percentage, a variable: what it comes to cannot be read here, so it is a fade). A step with nowhere to go is dimmed as
-// every control that cannot be pressed is (#44531 M1).
+// every control that cannot be pressed is (#44531 M1), and with it the mark's line past the thread's first or last turn:
+// that line alone, never the mark it is part of.
 function restingFades(rules) {
   const out = [];
   const flat = (sel) => { let s = sel, t; while ((t = s.replace(/\([^()]*\)/g, "")) !== s) s = t; return s; };
   const topLevel = (sel) => { const parts = []; let depth = 0, at = 0; for (let i = 0; i < sel.length; i++) { const c = sel[i]; if (c === "(") depth++; else if (c === ")") depth--; else if (c === "," && !depth) { parts.push(sel.slice(at, i)); at = i + 1; } } parts.push(sel.slice(at)); return parts.map((p) => p.trim()).filter(Boolean); };
-  const state = (sel) => /:hover|:focus|:active|\.on\b|\[data-(?:open|scrub)\]|\[aria-disabled="true"\]/.test(sel.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, ""));
+  const state = (sel) => /:hover|:focus|:active|\.on\b|\[data-(?:open|scrub)\]|\[aria-disabled="true"\]|\[data-first\]::before|\[data-last\]::after/.test(sel.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, ""));
   for (const [, prelude, body] of rules.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
     const values = [...body.matchAll(/(?:^|;)\s*opacity\s*:\s*(?:([\d.]+)(%?)|var\()/g)].map(([, n, pct]) => (n === undefined ? 0 : Number(n) / (pct ? 100 : 1)));
     if (!values.length || Math.min(...values) >= 1) continue;
     for (const sel of topLevel(prelude)) {
       if (state(sel)) continue;
       const subject = flat(sel).split(/\s*[\s>+~]\s*/).pop();
-      if (/\.te-(?:trg|step|at|of)(?![\w-])/.test(sel) || /\.te-rail(?![\w-])/.test(subject)) out.push(`${sel} fades the capsule to ${Math.min(...values)}`);
+      if (/\.te-(?:trg|step|rows|now)(?![\w-])/.test(sel) || /\.te-rail(?![\w-])/.test(subject)) out.push(`${sel} fades the capsule to ${Math.min(...values)}`);
     }
   }
   return out;
@@ -273,7 +274,7 @@ describe("the Turn Scrubber", () => {
     assert.equal(S.dragEnd({ from: 4, at: -1, strayed: false }, true), "stay");
   });
 
-  test("the figure rolls the way the thread went, and never as earlier turns only count it anew", () => {
+  test("the mark rolls the way the thread went, and never as earlier turns only count it anew", () => {
     const at = (list, id) => ({ id, at: S.placeOf(list, id).at });
     const [a, b, , d] = all.map((l) => l.id);
     assert.equal(S.rollOf(all, at(all, b), at(all, d)), 1);
@@ -310,31 +311,19 @@ describe("the Turn Scrubber", () => {
     }
   });
 
-  test("a count is drawn in four characters at most: whole to 999, then in thousands, never rounded up", () => {
-    for (const [n, want] of [[1, "1"], [40, "40"], [999, "999"], [1000, "1k"], [1099, "1k"], [1234, "1.2k"], [1999, "1.9k"], [12345, "12k"]]) assert.equal(S.shortCount(n), want, `${n}`);
+  // dec_01MAN2HKA8RV27ZAKDEA0XT70J (ask_01MAN22CGHVJMABMD7E1DGW7WK): the owner chose "Switch to No numbers".
+  test("the capsule draws no number: which of how many is its name, however long the thread", () => {
     const scrub = read("thread/TurnScrubber.tsx");
-    // The figure and the count are cut the same way, so it never reads as past it (1240 of 1240: 1.2k over 1.2k).
-    const said = (t) => Number.parseFloat(t) * (t.endsWith("k") ? 1000 : 1);
-    for (const [at, of] of [[1240, 1240], [1999, 1999], [999, 1000], [9999, 10400], [12345, 12345]]) assert.ok(said(S.shortCount(at)) <= said(S.shortCount(of)), `${at} of ${of}: ${S.shortCount(at)} over ${S.shortCount(of)}`);
-    assert.match(scrub, /shortCount\(f\.at\)/);
-    assert.match(scrub, /<span class="te-of" dir="ltr" aria-hidden="true">\s*\{shortCount\(place\(\)\.of\)\}\s*<\/span>/, "the count alone, no mark after it");
-    assert.doesNotMatch(scrub, /te-plus/);
-    assert.match(scrub, /`Turn outline, \$\{place\(\)\.at\} of \$\{place\(\)\.of\}`/, "read aloud in full");
-    assert.match(scrub, /data-two=\{place\(\)\.of >= 10 \? "" : undefined\}\s*data-long=\{place\(\)\.of >= LONG_COUNT \? "" : undefined\}/);
-    // The line by the count's digits, one to three, a finger's too; the longer after, so it is the one that holds.
     const rules = read("thread/thread-ergonomics.css").replace(/\/\*[\s\S]*?\*\//g, "");
-    const bar = (sel) => { const at = rules.indexOf(`\n.th>.te-rail${sel}{`); assert.ok(at >= 0, sel); return { at, w: Number(rules.slice(at, rules.indexOf("}", at)).match(/--_bar:(\d+)px/)?.[1]) }; };
-    for (const [finger, want] of [["", [10, 14, 18]], ["[data-coarse]", [11, 16, 20]]]) {
-      const [one, two, long] = ["", "[data-two]", "[data-long]"].map((s) => bar(`${finger}${s}`));
-      assert.deepEqual([one.w, two.w, long.w], want);
-      assert.ok(one.at < two.at && two.at < long.at, "in that order");
+    assert.match(scrub, /aria-label=\{place\(\)\.at \? `Turn outline, \$\{place\(\)\.at\} of \$\{place\(\)\.of\}` : "Turn outline"\}/, "read aloud in full");
+    // Forty turns, a hundred, a thousand: the place is counted whole, and nothing of the capsule is set by how many.
+    for (const n of [2, 40, 150, 1240]) {
+      const many = Array.from({ length: n }, (_, i) => ({ id: `p:${i}` }));
+      assert.deepEqual([S.placeOf(many, "p:0"), S.placeOf(many, `p:${n - 1}`), S.placeOf(many, null)], [{ at: 1, of: n }, { at: n, of: n }, { at: 0, of: n }]);
     }
-    // Each number stands alone on its middle: the font's own figures, never a column's.
-    assert.match(rules, /\n\.te-trg>\.te-at,\.te-trg>\.te-of\{font-variant-numeric:proportional-nums\}/);
-    assert.doesNotMatch(rules, /\n\.te-(?:at|of)\{[^}]*tabular-nums/);
-    // Owner: "Remove the + from turn scrubber". The digits stand where the font puts them, on no nearest pixel.
-    assert.doesNotMatch(rules, /\.te-plus/);
-    assert.match(rules, /\n\.te-rail>\.te-trg\{[^}]*text-rendering:geometricPrecision\}/);
+    // The numbers' look, its sizes and the draft's switch are gone, not left beside it.
+    assert.doesNotMatch(scrub + rules, /te-(?:at|of|bar|plus|roll)(?![\w-])|te-roll|data-two|data-long|data-look|pill[.:]te/);
+    for (const gone of ["shortCount", "LONG_COUNT", "RAIL_LOOK", "railLook"]) assert.equal(S[gone], undefined, gone);
   });
 
   test("the capsule stands still as Jump to latest's band comes and goes", () => {
@@ -750,27 +739,25 @@ describe("the wiring, read from its source", () => {
     assert.deepEqual(hues, [], "only tokens (a scrim's fallback aside)");
     assert.doesNotMatch(rules, /(^|[;{\s])(left|right|margin-left|margin-right|padding-left|padding-right)\s*:/m, "logical properties only");
     assert.match(rules, /@media \(pointer:coarse\)\{[\s\S]*\.te-row\{min-height:44px\}[\s\S]*\.te-pill\{height:38px;/);
-    // Owner: "Make this much smaller". What is drawn is half what it was (36 by 92, 44 by 116); what is pressed is not: each
+    // Owner: "Make this much smaller". What is drawn is a third of what it was (36 by 92, 44 by 116); what is pressed is not: each
     // part 24px at least each way, 44 under a finger. The model's figures and the stylesheet's are the same ones.
-    assert.deepEqual(S.RAIL_SIZE, { fine: { w: 28, h: 76, side: 0, cap: 6 }, coarse: { w: 44, h: 132, side: 6, cap: 30 } });
-    for (const [size, sel, drawn, was, least] of [[S.RAIL_SIZE.fine, "", [28, 64], 36 * 92, 24], [S.RAIL_SIZE.coarse, "[data-coarse]", [32, 72], 44 * 116, 44]]) {
+    assert.deepEqual(S.RAIL_SIZE, { fine: { w: 28, h: 76, side: 5, cap: 10 }, coarse: { w: 44, h: 132, side: 11, cap: 30 } });
+    for (const [size, sel, drawn, was, least] of [[S.RAIL_SIZE.fine, "", [18, 56], 36 * 92, 24], [S.RAIL_SIZE.coarse, "[data-coarse]", [22, 72], 44 * 116, 44]]) {
       const at = rules.indexOf(`\n.th>.te-rail${sel}{`);
       const own = rules.slice(at, rules.indexOf("}", at));
       const v = (name) => Number(own.match(new RegExp(`--_${name}:([\\d.]+)px(?:;|$)`))?.[1]);
       assert.deepEqual([v("side"), v("cap")], [size.side, size.cap], sel);
       assert.deepEqual([size.w - 2 * size.side, size.h - 2 * size.cap], drawn, sel);
-      assert.ok(drawn[0] * drawn[1] <= was * 0.55, `${sel}: ${drawn[0] * drawn[1]} of ${was}px²`);
-      const figures = size.h - 2 * v("step");
-      assert.ok(size.w >= least && v("step") >= least && figures >= least, `${sel}: ${v("step")} and ${figures}px to press`);
-      // A step's disc stands 2px in from the capsule's end, its mark on its middle, and ends where the figures' fill begins.
-      assert.ok(size.cap + 2 + v("disc") <= v("step") + v("trgb"), `${sel}: a step's fill over the figures'`);
+      assert.ok(drawn[0] * drawn[1] <= was / 3, `${sel}: ${drawn[0] * drawn[1]} of ${was}px²`);
+      const middle = size.h - 2 * v("step");
+      assert.ok(size.w >= least && v("step") >= least && middle >= least, `${sel}: ${v("step")} and ${middle}px to press`);
+      // A step's disc stands 2px in from the capsule's end, its mark on its middle, and ends where the middle's fill begins.
+      assert.ok(size.cap + 2 + v("disc") <= v("step") + v("trgb"), `${sel}: a step's fill over the middle's`);
       assert.equal((v("step") + v("edge")) / 2, size.cap + 2 + v("disc") / 2, `${sel}: the mark on its disc's middle`);
     }
     assert.match(rules, /\n\.te-rail::before\{inset:var\(--_cap\) var\(--_side\);/);
     assert.match(rules, /\n\.te-rail>button::before\{inset:var\(--_trgb\) calc\(var\(--_side\) \+ 2px\);/);
     assert.match(rules, /\n\.te-rail>\.te-step\{flex:none;align-content:center;height:var\(--_step\)\}/);
-    // Polish #60964: the line as far under the figure as over the count; the margins cancel, so nothing else moves.
-    assert.match(rules, /\n\.te-at\{[^}]*margin-block:1px -1px;/);
     // The Outline stands off the capsule as drawn, not a finger's wider box.
     assert.match(scrub, /"inset-inline-end": `\$\{b\.end \+ s\.w - s\.side \+ 8\}px`/);
     assert.match(rules, /@media \(pointer:coarse\)\{\.th \.thh \.te-ab\{min-width:44px;height:44px\}\}/);
@@ -795,8 +782,26 @@ describe("the wiring, read from its source", () => {
     // R2 (owner: "way more minimal and beautiful"): lineless and quiet. No rule under a head or over a foot, no box
     // round the field, no ring round a chosen pill, no count beside Close, no key-cap bar.
     assert.doesNotMatch(rules, /border-(bottom|top):1px/);
-    // #49480 (owner: "terribly designed and so confusing"): figures, never marks a reader has to decode.
-    assert.doesNotMatch(rules + scrub, /te-tick|te-track/);
+    // The owner's choice (dec_01MAN2HKA8RV27ZAKDEA0XT70J, ask_01MAN22CGHVJMABMD7E1DGW7WK), in place of #49480's "figures,
+    // never marks": one mark and no number, the reader's own turn a filled pill between two thinner, shorter lines, so
+    // never a menu's three lines alike. Still never the rail the owner called "so confusing": no ticks, no track, no thumb.
+    assert.match(scrub, /<For each=\{\[mark\(\)\]\}>\s*\{\(m\) => \(\s*<span\s*class="te-rows"\s*aria-hidden="true"[^>]*(?:>=[^>]*)*>\s*<span class="te-now" \/>\s*<\/span>\s*\)\}\s*<\/For>\s*<\/button>/);
+    assert.doesNotMatch(rules + scrub, /te-tick|te-track|te-thumb/);
+    const markSize = (sel) => { const m = rules.match(new RegExp(`\\n${sel}\\{--_now:(\\d+);--_by:(\\d+);(?:--_tall:(\\d+);)?--_clear:(\\d+)[;}]`)); assert.ok(m, sel); return m.slice(1).map((n) => (n === undefined ? null : Number(n))); };
+    assert.deepEqual(markSize("\\.te-rows"), [10, 6, 4, 3], "a mouse's: 10 by 4 between two of 6 by 1, 3px apart");
+    assert.deepEqual(markSize("\\.te-rail\\[data-coarse\\] \\.te-rows"), [12, 8, null, 4], "a finger's: 12 by 4 between two of 8 by 1, 4px apart");
+    assert.match(rules, /\n\.te-rows::before,\.te-rows::after\{content:"";width:calc\(var\(--_by\)\*1px\);height:1px;border-radius:var\(--u-r-pill,999px\);background:currentColor\}/);
+    assert.match(rules, /\n\.te-now\{width:calc\(var\(--_now\)\*1px\);height:calc\(var\(--_tall\)\*1px\);border-radius:var\(--u-r-pill,999px\);background:var\(--u-text,var\(--text\)\)\}/);
+    // At the first turn the line before it dims, at the last the one after, as the step that goes nowhere does.
+    assert.match(scrub, /data-first=\{place\(\)\.at <= 1 \? "" : undefined\}\s*data-last=\{place\(\)\.at >= place\(\)\.of \? "" : undefined\}/);
+    assert.match(rules, /\n\.te-rows\[data-first\]::before,\.te-rows\[data-last\]::after\{opacity:var\(--u-dim,\.45\)\}/);
+    // It rolls the way the thread went: all three parts, and the way back is the same roll turned over.
+    for (const [way, was, fresh] of [["1", "before", "after"], ["-1", "after", "before"]]) {
+      assert.ok(rules.includes(`.te-rows[data-way="${way}"]::${was}`) && rules.includes(`.te-rows[data-way="${way}"]::${fresh}`), way);
+    }
+    assert.match(rules, /\n\.te-rows\[data-way\]>\.te-now\{animation:te-row-now 200ms/);
+    assert.match(rules, /\n\.te-rows\[data-way="1"\]::before,\.te-rows\[data-way="-1"\]::after\{animation:te-row-was 200ms/);
+    assert.match(rules, /\n\.te-rows\[data-way="1"\]::after,\.te-rows\[data-way="-1"\]::before\{animation:te-row-new 200ms/);
     // Pill geometry, flat tone: every part of the scrubber and every row a capsule, what floats lifted by its shade
     // alone, no ring round anything.
     const own = rules.slice(rules.indexOf(".th>.te-rail{"), rules.indexOf("\n.te-hd{"));
@@ -815,8 +820,8 @@ describe("the wiring, read from its source", () => {
     assert.match(scrub, /<Show when=\{l\(\)\.kind !== "prompt"\}>/, "a prompt row is its words alone");
     // Less motion: nothing rolls, glides or slides in.
     const less = rules.slice(rules.indexOf("@media (prefers-reduced-motion:reduce)"));
-    assert.match(less, /\.te-at>\*\{animation:none!important\}/);
-    assert.match(less, /\.te-here,[^{]*\{transition:none\}/);
+    assert.match(less, /\.te-now,\.te-rows::before,\.te-rows::after\{animation:none!important\}/);
+    assert.match(less, /\.te-rows,\.te-here,[^{]*\{transition:none\}/);
     for (const drawn of [".te-row::before", ".te-earlier::before", ".te-seg>.te-pill::before", ".te-rail>button::before"]) assert.ok(less.includes(drawn), `${drawn} still under reduced motion`);
     // Jump to turn comes with the row's hover under a fine pointer, drawn all the while (never display:none).
     assert.match(rules, /@media \(hover:hover\) and \(pointer:fine\)\{\s*\.th \.te-rj\{opacity:0;/);
@@ -838,7 +843,7 @@ describe("the wiring, read from its source", () => {
   });
 
   // itm_01MACDS9 (layout-lint on main): what the capsule draws at rest is read in Dark and Light on its own fill: its
-  // figures and its marks are the second ink whole, never faded, so 4.5:1 for the words and 3:1 for the marks (WCAG 2.1
+  // lines and its steps are the second ink whole, never faded, and the reader's turn the first, so 3:1 and more (WCAG 2.1
   // SC 1.4.3, 1.4.11). A step with nowhere to go is dimmed as every control that cannot be pressed is (K21).
   test("the capsule at rest holds 4.5:1 in Dark and Light, and the Outline's quiet words with it", () => {
     const uni = read("design/unified.css");
@@ -872,10 +877,10 @@ describe("the wiring, read from its source", () => {
       const fill = fills[mode];
       assert.ok(ratio(fill, hex(role(block, "ground"))) >= 1.2, `${mode}: the capsule off the ground ${ratio(fill, hex(role(block, "ground"))).toFixed(2)}:1`);
       assert.ok(ratio(quiet, fill) >= 4.5, `${mode}: the capsule's second ink ${ratio(quiet, fill).toFixed(2)}:1`);
-      // Hovered (8%) and pressed, open or dragged (12%), the count's 80% of the first ink.
+      // Hovered (8%) and pressed, open or dragged (12%), the lines' 80% of the first ink.
       for (const f of [0.08, 0.12]) {
         const under = over(ink, f, fill);
-        assert.ok(ratio(over(ink, 0.8, under), under) >= 4.5, `${mode}: the count on the ${f * 100}% fill`);
+        assert.ok(ratio(over(ink, 0.8, under), under) >= 4.5, `${mode}: the lines on the ${f * 100}% fill`);
       }
       // The Outline's floating card, the reader's row (9%) under its number and its token.
       const card = hex(role(block, "control"));
@@ -903,9 +908,9 @@ describe("the wiring, read from its source", () => {
     assert.match(hovers, kind);
     assert.doesNotMatch(rules.replace(hovers, ""), kind);
     const lifted = "color:color-mix\\(in srgb,var\\(--u-text,var\\(--text\\)\\) 80%,transparent\\)\\}";
-    assert.match(rules, new RegExp(`\\.te-rail>\\.te-trg:hover>\\.te-of\\{${lifted}`));
-    assert.match(rules, new RegExp(`\\.te-trg:is\\(:focus-visible,:active,\\.on\\)>\\.te-of,\\.te-rail\\[data-scrub\\]>\\.te-trg>\\.te-of\\{${lifted}`));
-    // Nothing of the capsule's is faded but a step that goes nowhere, nor the capsule it all stands in.
+    assert.match(rules, new RegExp(`\\.te-rail>\\.te-trg:hover>\\.te-rows\\{${lifted}`));
+    assert.match(rules, new RegExp(`\\.te-trg:is\\(:focus-visible,:active,\\.on\\)>\\.te-rows,\\.te-rail\\[data-scrub\\]>\\.te-trg>\\.te-rows\\{${lifted}`));
+    // Nothing of the capsule's is faded but a step that goes nowhere and the line beside it, nor the capsule it all stands in.
     assert.deepEqual(restingFades(rules), []);
     assert.match(rules, /\.te-step\[aria-disabled="true"\]>\.ic\{opacity:var\(--u-dim,\.45\)\}/);
   });
@@ -923,11 +928,15 @@ describe("the wiring, read from its source", () => {
       ".te-rail>.te-step:not([aria-disabled=\"true\"]){opacity:.4}",
       ".te-rail>.te-trg{ opacity : .4 }",
       ".te-trg{color:red;\n  opacity:.4}",
-      ".te-at{opacity:1;opacity:.4}",
-      ".te-of{opacity:40%}",
-      ".te-of{opacity:var(--u-dim,.45)}",
+      ".te-rows{opacity:1;opacity:.4}",
+      ".te-now{opacity:40%}",
+      ".te-now{opacity:var(--u-dim,.45)}",
+      ".te-rows::before{opacity:.6}",
+      ".te-rows[data-first]::after{opacity:.45}",
+      ".te-rows[data-first]{opacity:.45}",
+      ".te-rows[data-last]>.te-now{opacity:.45}",
       ".te-step>.ic{opacity:.7}",
-      ".te-x,.te-rail .te-of{opacity:.5}",
+      ".te-x,.te-rail .te-now{opacity:.5}",
       "@media (pointer:coarse){\n  .te-rail .te-trg{opacity:.5}\n}",
     ];
     for (const rule of fades) assert.equal(restingFades(rule).length, 1, rule);
@@ -936,13 +945,15 @@ describe("the wiring, read from its source", () => {
       ".te-rail .te-trg{opacity:100%}",
       ".te-rail:hover .te-trg{opacity:.5}",
       ".te-trg:focus-visible{opacity:.5}",
-      ".te-trg.on>.te-of{opacity:.5}",
+      ".te-trg.on>.te-rows{opacity:.5}",
+      ".te-rows[data-first]::before{opacity:var(--u-dim,.45)}",
+      ".te-rows[data-last]::after{opacity:var(--u-dim,.45)}",
       ".te-rail[data-open]{opacity:.5}",
       ".te-rail[data-scrub]>.te-step{opacity:.5}",
       ".te-step[aria-disabled=\"true\"]>.ic{opacity:var(--u-dim,.45)}",
       ".te-rail+.te-x{opacity:.55}",
       ".te-trg{transition:opacity 140ms ease}",
-      "@keyframes te-roll-on{from{opacity:0}}",
+      "@keyframes te-row-new{from{opacity:0}}",
     ];
     for (const rule of holds) assert.deepEqual(restingFades(rule), [], rule);
   });
@@ -950,7 +961,7 @@ describe("the wiring, read from its source", () => {
   test("Step 4 polish: back and on open nothing; the row a step goes to is the one lit; Show earlier heads the rows", () => {
     const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
     const src = code(scrub);
-    // Only the figures open the peek: the capsule round them calls a closing off, and a step ends it.
+    // Only the mark opens the peek: the capsule round them calls a closing off, and a step ends it.
     const rail = src.slice(src.indexOf('class="te-rail"'), src.indexOf("{step(-1)}"));
     assert.doesNotMatch(rail, /hoverIn/);
     assert.match(rail, /onPointerEnter=\{\(e\) => void \(e\.pointerType !== "touch" && props\.open\(\) && clearPeek\(\)\)\}/);
@@ -1014,12 +1025,12 @@ describe("the wiring, read from its source", () => {
     assert.ok(row + 8 > 16);
   });
 
-  test("round 2: one grid, three sizes, two inks; the fraction in the capsule, no word stood on end", () => {
+  test("round 2: one grid, three sizes, two inks; the mark alone in the capsule, no word stood on end", () => {
     const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
     const src = code(scrub);
     const rail = src.slice(src.indexOf('class="te-rail"'), src.indexOf("{step(1)}"));
-    assert.doesNotMatch(rail, /<br|>\s*of\s*</, "no \"of\" between the figures");
-    assert.match(rail, /class="te-at"[\s\S]*class="te-bar"[\s\S]*class="te-of"/);
+    assert.doesNotMatch(rail, /<br|>\s*of\s*<|>\s*\{(?:place|mark)\(\)/, "no word and no number drawn");
+    assert.match(rail, /class="te-rows"[\s\S]*class="te-now"/);
     // What is read starts 20px in: the head, the filter's track (8), its padding (2) and a kind's (10), a row's 8 and 12.
     assert.match(rules, /\n\.te-ol \.te-hd\{min-height:44px;padding-block:4px 0;padding-inline:20px\}/);
     assert.match(rules, /\n\.te-seg\{[^}]*justify-content:space-between;[^}]*padding-inline:2px\}/);
@@ -1050,8 +1061,9 @@ describe("the wiring, read from its source", () => {
     assert.doesNotMatch(rules, /\.phn \.te-row/, "a phone's rows are a finger's");
     // A phone's frame in a narrow window has a mouse and Close's 44px alike: its glyph is on the grid there too.
     assert.match(rules, /\n\.phn \.te-ol\[data-mode="sheet"\] \.te-hd\{padding-inline-end:5px\}/);
-    // Forced colours: the fraction keeps its line, in the ink of the button's own words.
-    assert.match(rules, /@media \(forced-colors:active\)\{\.te-bar\{background:ButtonText\}\}/);
+    // Forced colours: every part of the mark in the ink of the button's own words, and still (a background an animation
+    // holds is forced to the page's own there, and the part is gone).
+    assert.match(rules, /@media \(forced-colors:active\)\{\.te-rows::before,\.te-rows::after,\.te-now,\.te-rows\[data-none\]>\.te-now\{background:ButtonText;animation:none!important\}\}/);
   });
 
   test("P2-1: the capsule gone mid-drag ends the drag, the hover and a peek; at the thread's end the last landmark is the reader's", () => {

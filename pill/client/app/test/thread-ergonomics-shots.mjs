@@ -5,22 +5,23 @@
 // (1194 by 834, a finger), upright (834 by 1194, a finger) and a phone (390 by 844, a finger), in Dark and in Light.
 // Each shot is checked: what opened stands where the spec puts it (a popover beside the rail, the drawer beside, over
 // or from the foot), nothing cut at the screen's edges or scrolling sideways, a finger's 44px (38px pills), the capsule
-// clear of the reading column and the pane's edge by 8px, one size however long the thread, saying where the reader is
-// and of how many, no mid-dot and no raw id in what is drawn. Each miss is a FAIL line and in manifest.json `fails`, and
+// clear of the reading column and the pane's edge by 8px, one size however long the thread, its mark whole and on its middle
+// (`checkMark`) and seen as painted (`paintedMark`), named for where the reader is and of how many, no mid-dot and no raw
+// id in what is drawn. Each miss is a FAIL line and in manifest.json `fails`, and
 // the run exits 1.
 //
 //   CHROME=… [SHOT_DEVICES=desktop,phone] [SHOT_SCENES=outline] [SHOT_SCALE=2] [SHOT_CLOSE=1] node test/thread-ergonomics-shots.mjs <folder> [png|webp]
 //
 // Writes <device>-<mode>-<scene>.<ext> (device: desktop-1440x900, desktop-1920x1080 (the Outline alone), tablet-land-1194x834-coarse, tablet-834x1194-coarse,
 // phone-390x844-coarse; mode: dark, light) and manifest.json. Scenes: head (nothing open: the capsule at rest where there
-// is room), outline (kept open by a press, or from More), assets; on the desktop short (three landmarks, at rest),
-// short-peek and peek (hovered), step (from the figures onto back: the row it goes to lit), earlier (the list at its top,
+// is room), outline (kept open by a press, or from More), assets; on the desktop short (three landmarks, at rest at the
+// first), end (at the last),
+// short-peek and peek (hovered), step (from the mark onto back: the row it goes to lit), earlier (the list at its top,
 // Show earlier over the first row), scrub (dragged, not let go), many (forty
 // landmarks, hovered), rtl (right to left, hovered), tile (a computer use preview as a Tile, the capsule given way); on its side with the sidebar
-// folded, folded-rest, folded-short, folded (the Outline by a tap), folded-scrub and folded-scrub-many (dragged by a finger, the
+// folded, folded-rest, folded-short, folded-end, folded (the Outline by a tap), folded-scrub and folded-scrub-many (dragged by a finger, the
 // second through forty landmarks). forced and folded-forced: the capsule in Windows High Contrast. In a narrow window
-// (window-560x900, a mouse) the Outline as a sheet. of-14, of-40, of-99, of-444 and of-999: those counts at rest; of-444-hover
-// and of-999-hover: the figures' fill under them. Also exports the seeds the browser test uses (`seedLongThread`, `seedPrompts`).
+// (window-560x900, a mouse) the Outline as a sheet. of-14 and of-40: the eleventh of so many, at rest. Also exports the seeds the browser test uses (`seedLongThread`, `seedPrompts`).
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
@@ -145,6 +146,74 @@ export async function seedPrompts(hub, project, title, count) {
 }
 const MORE_PROMPTS = ["Move the keynote to 10:15", "Swap the second and third demos", "Ask the caterer for a vegan option", "Shorten the welcome note", "Check the projector booking", "Send the volunteers their shifts"];
 
+// ------------------------------------------------------------------------------------------------- the capsule's mark
+
+/** Which landmark of how many the capsule is at, by its name (it draws no number): `{ at, of }`, null while it says neither. */
+export const PLACE = `(() => { const m = /^Turn outline, (\\d+) of (\\d+)$/.exec(document.querySelector('.th > .te-rail .te-trg')?.getAttribute('aria-label') ?? ''); return m && { at: Number(m[1]), of: Number(m[2]) }; })()`;
+
+/** The mark as laid out: the reader's turn (`now`) from the capsule's own middle, the lines either side of it (`by`, the
+ * one before and the one after), what moves of it, and any word drawn in the capsule. */
+export const MARK = `(() => {
+  const rail = document.querySelector('.th > .te-rail'), t = rail?.querySelector('.te-trg'), m = t?.querySelector(':scope > .te-rows'), n = m?.querySelector('.te-now');
+  if (!rail) return null;
+  const moving = t.getAnimations({ subtree: true }).flatMap((a) => a.animationName ? [a.animationName] : []);
+  const words = rail.innerText.trim(), marks = t.childElementCount;
+  if (!n) return { words, marks, moving, now: null, by: [] };
+  const c = rail.getBoundingClientRect(), b = m.getBoundingClientRect(), p = n.getBoundingClientRect();
+  const by = ['::before', '::after'].map((e) => { const s = getComputedStyle(m, e); return { w: parseFloat(s.width), h: parseFloat(s.height), dim: Number(s.opacity) }; });
+  return { words, marks, moving, way: m.dataset.way ?? null, now: { x: (p.left + p.right - c.left - c.right) / 2, y: (p.top + p.bottom - c.top - c.bottom) / 2, left: p.left, top: p.top, w: p.width, h: p.height }, by, clear: [p.top - b.top - by[0].h, b.bottom - p.bottom - by[1].h] };
+})()`;
+
+/** The mark at rest, or what is wrong with it: the reader's turn a pill on the capsule's own middle and on whole pixels, a
+ * thinner and shorter line either side at one distance, only the one past the thread's first or last turn dimmed. */
+export function checkMark(m, place, coarse) {
+  if (!m?.now) return ["no mark in the capsule"];
+  const out = [];
+  const say = (ok, what) => void (ok || out.push(what));
+  const [pill, line, clear] = coarse ? [[12, 4], [8, 1], 4] : [[10, 4], [6, 1], 3];
+  const near = (a, b) => Math.abs(a - b) <= 0.05;
+  say(m.words === "", `words in the capsule: ${m.words}`);
+  say(m.marks === 1, `${m.marks} marks in the capsule, not one`);
+  say(near(m.now.w, pill[0]) && near(m.now.h, pill[1]), `the reader's turn ${m.now.w}x${m.now.h}, not ${pill.join("x")}`);
+  say(near(m.now.x, 0) && near(m.now.y, 0), `the reader's turn ${m.now.x}, ${m.now.y} off the capsule's middle`);
+  say([m.now.left, m.now.top].every((v) => near(v, Math.round(v))), `the reader's turn off the pixels: ${m.now.left}, ${m.now.top}`);
+  for (const [i, what] of ["before", "after"].entries()) {
+    say(near(m.by[i].w, line[0]) && near(m.by[i].h, line[1]), `the line ${what} ${m.by[i].w}x${m.by[i].h}, not ${line.join("x")}`);
+    say(near(m.clear[i], clear), `the line ${what} ${m.clear[i]}px from the reader's turn, not ${clear}`);
+    const past = !!place && (i ? place.at >= place.of : place.at <= 1);
+    say(m.by[i].dim < 1 === past, `the line ${what} at opacity ${m.by[i].dim}, ${J(place)}`);
+    say(m.by[i].dim >= 0.4, `the line ${what} all but gone: ${m.by[i].dim}`);
+  }
+  return out;
+}
+
+/** The mark as painted, from the page's own pixels: each part's contrast on the fill it stands on. What a style says is not
+ * always what is painted (forced colours paint a fill the page's own). */
+export async function paintedMark(app) {
+  const at = await app.run(`(() => { const r = (s) => { const b = document.querySelector('.th > .te-rail ' + s).getBoundingClientRect(); return { left: b.left, top: b.top, w: b.width, h: b.height }; }; return { now: r('.te-now'), mark: r('.te-rows') }; })()`);
+  const clip = { x: at.now.left - 2, y: at.mark.top - 1, width: at.now.w + 4, height: at.mark.h + 2 };
+  const shot = await app.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 4 } });
+  return app.run(`(async () => {
+    const img = await createImageBitmap(new Blob([Uint8Array.from(atob(${J(shot.data)}), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+    const pen = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d', { willReadFrequently: true });
+    pen.drawImage(img, 0, 0);
+    const k = img.width / ${clip.width};
+    const light = (x, y) => [...pen.getImageData(Math.floor(x * k), Math.floor(y * k), 1, 1).data].slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const mid = ${clip.width / 2}, pill = ${at.now.top + at.now.h / 2 - clip.y}, under = light(1, pill);
+    const ratio = (y) => { const [a, b] = [light(mid, y), under].sort((p, q) => q - p); return Math.round((a + 0.05) / (b + 0.05) * 100) / 100; };
+    return { before: ratio(1.5), now: ratio(pill), after: ratio(${clip.height} - 1.5) };
+  })()`);
+}
+
+/** The painted mark's misses: every part at `least` to 1 on its fill, the line past an end (dimmed on purpose) at 1.5. */
+export function checkPainted(ink, place, least = 3) {
+  return Object.entries(ink).flatMap(([part, v]) => {
+    const past = !!place && ((part === "before" && place.at <= 1) || (part === "after" && place.at >= place.of));
+    const want = past ? 1.5 : least;
+    return v >= want ? [] : [`${part} painted at ${v}:1, under ${want}`];
+  });
+}
+
 // ------------------------------------------------------------------------------------------------- the pictures
 
 /** The page's facts a shot is checked against. */
@@ -185,7 +254,8 @@ export const FACTS = `(() => {
     triggerOn: th?.querySelector(':scope > .te-rail .te-trg')?.classList.contains('on') ?? null,
     triggerExpanded: th?.querySelector(':scope > .te-rail .te-trg')?.getAttribute('aria-expanded') ?? null,
     parts: [...(th?.querySelectorAll(':scope > .te-rail > button') ?? [])].map(r),
-    place: (() => { const t = th?.querySelector(':scope > .te-rail .te-trg'); return t ? { at: t.querySelector('.te-at').textContent.trim(), of: t.querySelector('.te-of').textContent.trim(), name: t.getAttribute('aria-label') } : null; })(),
+    place: ${PLACE},
+    mark: ${MARK},
     outline: ol ? { ...r(ol), mode: ol.dataset.mode, cut: (() => {
       // Rows cut at either end of the list: more of one in sight than the 8px left over and under them, and not all of it.
       const l = ol.querySelector('.te-ol-list').getBoundingClientRect();
@@ -246,11 +316,11 @@ export function checkShot(f, device, scene) {
   if (!railExpected && f.rail) out.push("a rail where the gutter has no room");
   if (device.rail === false && f.rail) out.push("a rail on a narrow pane");
   if (f.rail) {
-    if (f.parts.length !== 3) out.push(`${f.parts.length} parts in the capsule, not back, the figures and on`);
+    if (f.parts.length !== 3) out.push(`${f.parts.length} parts in the capsule, not back, the mark and on`);
     for (const p of f.parts) if (p.w < tap || p.h < tap) out.push(`a part of the capsule ${p.w}x${p.h}, under ${tap}px`);
     const size = coarse ? [44, 132] : [28, 76];
     if (f.rail.w !== size[0] || f.rail.h !== size[1]) out.push(`the capsule's box ${f.rail.w}x${f.rail.h}, not ${size.join("x")}: one size however long the thread`);
-    const look = coarse ? [32, 72] : [28, 64];
+    const look = coarse ? [22, 72] : [18, 56];
     if (f.drawn.w !== look[0] || f.drawn.h !== look[1]) out.push(`the capsule drawn ${f.drawn.w}x${f.drawn.h}, not ${look.join("x")}`);
     if (f.drawn.left - f.rail.left !== f.rail.right - f.drawn.right || f.drawn.top - f.rail.top !== f.rail.bottom - f.drawn.bottom) out.push(`the capsule off its box's middle: ${J({ drawn: f.drawn, box: f.rail })}`);
     for (const p of f.fills) {
@@ -262,8 +332,8 @@ export function checkShot(f, device, scene) {
     if (f.column && f.rail.left < f.column.right + 8) out.push(`the rail within 8px of the reading column (${f.rail.left} vs ${f.column.right})`);
     const end = f.assets && f.assets.mode === "beside" ? f.assets.left : f.pane.right;
     if (f.rail.right > end - 8) out.push(`the rail within 8px of the pane's edge (${f.rail.right} vs ${end})`);
-    if (!f.place || !(Number(f.place.at) >= 1) || !(parseInt(f.place.of, 10) >= Number(f.place.at))) out.push(`the capsule does not say where the reader is: ${J(f.place)}`);
-    else if (f.place.name !== `Turn outline, ${f.place.at} of ${f.place.of}`) out.push(`the capsule's name: ${f.place.name}`);
+    if (!f.place || !(f.place.at >= 1) || !(f.place.of >= f.place.at)) out.push(`the capsule does not say where the reader is: ${J(f.place)}`);
+    out.push(...checkMark(f.mark, f.place, coarse));
   }
   if (scene === "outline") {
     if (!f.outline) out.push("the Turn Outline did not open");
@@ -360,15 +430,15 @@ export function checkGrid(f) {
   return out;
 }
 
-/** The folded-rest shot (#44531 M3): the capsule a finger is shown at rest, so nothing opened: it stands with its figures,
- * the Turn Outline closed, the figures neither on nor expanded. */
+/** The folded-rest shot (#44531 M3): the capsule a finger is shown at rest, so nothing opened: it stands with its mark,
+ * the Turn Outline closed, the mark neither on nor expanded. */
 export function checkRest(f) {
   const out = [];
   if (!f.rail) out.push("no rail in the end gutter at rest");
-  if (!f.trigger) out.push("no figures on the rail at rest");
+  if (!f.trigger) out.push("no mark on the rail at rest");
   if (f.outline != null) out.push(`the Turn Outline open at rest (${f.outline.mode})`);
-  if (f.triggerOn !== false) out.push(`the figures at rest are ${f.triggerOn === true ? "on" : "missing"}`);
-  if (f.triggerExpanded !== "false") out.push(`the figures at rest are aria-expanded=${f.triggerExpanded}`);
+  if (f.triggerOn !== false) out.push(`the mark at rest is ${f.triggerOn === true ? "on" : "missing"}`);
+  if (f.triggerExpanded !== "false") out.push(`the mark at rest is aria-expanded=${f.triggerExpanded}`);
   return out;
 }
 
@@ -465,10 +535,10 @@ async function main() {
       }
       await sleep(1_700);
     };
-    /** Up the thread by the keys to the landmark `n` of `of`, as the capsule says them: a long thread opens with its last turns
+    /** Up the thread by the keys to the landmark `n` of `of`, as the capsule's name says them: a long thread opens with its last turns
      * alone (20 or more), so it passes `n` once before the earlier ones are read in and counted. */
     const hopTo = async (n, of) => {
-      const said = () => app.run(`['.te-at', '.te-of'].map((s) => document.querySelector('.th > .te-rail ' + s)?.textContent.trim()).join('/')`);
+      const said = () => app.run(PLACE).then((p) => (p ? `${p.at}/${p.of}` : null));
       for (let i = 0; i < 70 && (await said()) !== `${n}/${of}`; i++) {
         await hop(app, -1);
         await sleep(450);
@@ -499,11 +569,11 @@ async function main() {
         // On its side, the sidebar folded too: the pane's whole width, the rail's 44px trigger in its gutter.
         const own = [
           ...scenes,
-          // Nothing opened (the capsule a finger is shown, at rest), a tap on its figures, and a finger's drag.
-          ...(device.name.startsWith("tablet-land") ? ["folded-rest", "folded-short", "folded", "folded-scrub", "folded-of-14", "folded-of-40", "folded-of-99", "folded-scrub-many", "folded-forced"].filter(wants) : []),
+          // Nothing opened (the capsule a finger is shown, at rest), a tap on its mark, and a finger's drag.
+          ...(device.name.startsWith("tablet-land") ? ["folded-rest", "folded-short", "folded-end", "folded", "folded-scrub", "folded-of-14", "folded-of-40", "folded-scrub-many", "folded-forced"].filter(wants) : []),
           // The tile: a computer use preview in its Tile form beside the column (P1-1), the sidebar folded, the pane wide
           // enough (1264px beside the 768 column; shot at Full HD).
-          ...(device.name.startsWith("desktop") ? ["short", "short-peek", "peek", "step", "earlier", "scrub", "many", "rtl", "of-14", "of-40", "of-99", "of-444", "of-444-hover", "of-999", "of-999-hover", "forced"].filter(wants) : []),
+          ...(device.name.startsWith("desktop") ? ["short", "short-peek", "end", "peek", "step", "earlier", "scrub", "many", "rtl", "of-14", "of-40", "forced"].filter(wants) : []),
           ...(device.name.startsWith("desktop") && device.width >= 1920 ? ["tile"].filter(wants) : []),
         ];
         // A device's `only`: its scenes alone (the others are another device's).
@@ -516,23 +586,9 @@ async function main() {
           let after = null;
           try {
             const on = scene.includes("short") ? short.thread : scene.endsWith("many") || scene.endsWith("of-40") ? many.thread : scene.endsWith("of-14") ? fourteen.thread : w.thread;
-            await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$/.test(scene) ? 0 : 3);
-            // Two numbers of two digits over each other (owner, round 2): 11 of 14 and 11 of 40, threads of so many turns.
+            await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$|end$/.test(scene) ? 0 : 3);
+            // The same mark however long the thread: 11 of 14 and 11 of 40.
             if (/of-(14|40)$/.test(scene)) missing = await hopTo(11, scene.slice(-2));
-            // 99 of 99, 444 of 444, 999 of 999: no seed opens at them, so the capsule's own two numbers, its name and
-            // what their length sets (`data-two`, `data-long`) are set to it here, in the page.
-            const set = scene.match(/of-(99|444|999)(?:-hover)?$/)?.[1];
-            if (set) missing = await app.run(`(() => { const n = '${set}', r = document.querySelector('.th > .te-rail'), t = r.querySelector('.te-trg'); r.toggleAttribute('data-two', n >= 10); r.toggleAttribute('data-long', n >= 100); t.querySelector('.te-at > span').textContent = n; [...t.querySelector('.te-of').childNodes].find((x) => x.nodeType === 3 && x.data.trim()).data = n; t.setAttribute('aria-label', 'Turn outline, ' + n + ' of ' + n); const said = t.querySelector('.te-at').textContent.trim() + '/' + t.querySelector('.te-of').textContent.trim(); return said === n + '/' + n ? null : 'the capsule says ' + said; })()`);
-            // Hovered in style alone (`:hover` forced): a pointer would open the Outline, whose rows are the seed's own few.
-            if (!missing && scene.endsWith("-hover")) {
-              await app.send("DOM.enable");
-              await app.send("CSS.enable");
-              const { root } = await app.send("DOM.getDocument", { depth: 0 });
-              const { nodeId } = await app.send("DOM.querySelector", { nodeId: root.nodeId, selector: ".th > .te-rail .te-trg" });
-              await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["hover"] });
-              await sleep(300);
-              missing = await app.run(`getComputedStyle(document.querySelector('.th > .te-rail .te-trg'), '::before').backgroundColor`).then((c) => (/^rgba\(0, 0, 0, 0\)$|^transparent$/.test(c) ? "no fill under the hover" : null));
-            }
             // Windows High Contrast, as the browser stands in for it, its own light and dark.
             if (scene.endsWith("forced")) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: mode }] });
             if (scene === "rtl") await app.run(`(document.documentElement.dir = "rtl", true)`).then(() => sleep(600));
@@ -540,7 +596,7 @@ async function main() {
               const at = await partAt(".te-trg");
               await mouse("mouseMoved", at.x, at.y);
               missing = await app.until(`!!document.querySelector('.th > .te-ol')`, 5_000).then(() => null, () => "a hover never opened the Outline");
-              // Only the figures open it: from them onto back, which lights the row it goes to.
+              // Only the mark opens it: from it onto back, which lights the row it goes to.
               if (!missing && scene === "step") {
                 const back = await partAt('.te-step[data-dir="back"]');
                 await mouse("mouseMoved", back.x, back.y);
@@ -591,10 +647,11 @@ async function main() {
             missing = `failed: ${String(e?.message ?? e).slice(0, 300)}`;
           }
           const f = await app.run(FACTS).then((x) => ({ ...x, bare: scene.includes("short") || scene.endsWith("many") || /of-(14|40)$/.test(scene) })).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) }));
+          const ink = f.rail ? await paintedMark(app).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) })) : null;
           const file = `${device.name}-${mode}-${scene}.${format}`;
           const g = await app.send("Page.captureScreenshot", format === "png" ? { format: "png" } : { format: "webp", quality: 80 });
           writeFileSync(join(out, file), Buffer.from(g.data, "base64"));
-          // The capsule close to (SHOT_CLOSE=1): its figures, its marks and its fill, four times the size. 7px round it:
+          // The capsule close to (SHOT_CLOSE=1): its mark, its steps and its fill, four times the size. 7px round it:
           // the Outline begins 8px to one side of it, and this browser's scroll bar (a Mac draws none at rest) 8px to the other.
           if (process.env.SHOT_CLOSE && f.rail) {
             const c = await app.send("Page.captureScreenshot", { format: "png", clip: { x: f.rail.left - 7, y: f.rail.top - 7, width: f.rail.w + 14, height: f.rail.h + 14, scale: 4 } });
@@ -604,14 +661,14 @@ async function main() {
           if (scene.endsWith("forced")) await app.send("Emulation.setEmulatedMedia", { features: [] });
           const failed = f.error
             ? [`no facts: ${f.error}`]
-            : [...(missing ? [missing] : []), ...(scene === "tile" ? checkTile(f) : scene === "rtl" ? checkRtl(f) : checkShot(f, scene.startsWith("folded") ? { ...device, rail: true } : device, ["folded", "folded-scrub", "folded-scrub-many", "peek", "short-peek", "many", "step", "earlier", "scrub"].includes(scene) ? "outline" : scene === "assets" || scene === "outline" ? scene : "head")), ...(scene === "folded-rest" ? checkRest(f) : []), ...checkEnds(f, device, scene), ...checkGrid(f)];
+            : [...(missing ? [missing] : []), ...(scene === "tile" ? checkTile(f) : scene === "rtl" ? checkRtl(f) : checkShot(f, scene.startsWith("folded") ? { ...device, rail: true } : device, ["folded", "folded-scrub", "folded-scrub-many", "peek", "short-peek", "many", "step", "earlier", "scrub"].includes(scene) ? "outline" : scene === "assets" || scene === "outline" ? scene : "head")), ...(ink ? (ink.error ? [`the mark's pixels: ${ink.error}`] : checkPainted(ink, f.place, scene.endsWith("forced") ? 7 : 3)) : []), ...(scene === "folded-rest" ? checkRest(f) : []), ...checkEnds(f, device, scene), ...checkGrid(f)];
           if (scene === "tile") await cuaHold({});
           for (const m of failed) {
             fails.push(`${file}: ${m}`);
             console.log(`FAIL ${file}: ${m}`);
           }
-          manifest.push({ file, device: device.name, mode, scene, missing, facts: f, fails: failed });
-          console.log(`${file}: ${failed.length ? "FAIL" : "ok"} ${J({ rail: f.rail, drawn: f.drawn, outline: f.outline && { mode: f.outline.mode, rows: f.outline.rows?.length }, assets: f.assets && { mode: f.assets.mode, rows: f.assets.rows?.length }, button: f.button })}`);
+          manifest.push({ file, device: device.name, mode, scene, missing, facts: f, ink, fails: failed });
+          console.log(`${file}: ${failed.length ? "FAIL" : "ok"} ${J({ place: f.place, ink, rail: f.rail, drawn: f.drawn, outline: f.outline && { mode: f.outline.mode, rows: f.outline.rows?.length }, assets: f.assets && { mode: f.assets.mode, rows: f.assets.rows?.length }, button: f.button })}`);
           // Wave N13 follow-up Fix 1: on a computer, a chosen filter pill keyboard-focused (its 9% fill kept), drawn too.
           if (scene === "outline" && !missing && device.name.startsWith("desktop")) {
             const pill = await app.run(`(() => { const p = [...document.querySelectorAll('.th > .te-ol .te-pill')][1]; if (!p) return false; p.click(); p.focus({ preventScroll: true }); return true; })()`).catch(() => false);
