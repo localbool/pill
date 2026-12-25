@@ -1392,6 +1392,7 @@ fn asks(w: &mut World, thread: &ThreadId, title: &str) -> AskId {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: Some("pick".into()),
             spec: PartSpec::Choice {

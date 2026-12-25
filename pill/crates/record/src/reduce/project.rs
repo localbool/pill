@@ -1334,6 +1334,7 @@ pub(crate) fn outcome_propose(ctx: &mut Ctx, a: &OutcomePropose) -> R<Output> {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Change {
@@ -1900,6 +1901,7 @@ pub(crate) fn propose(ctx: &mut Ctx, a: &ProjectPropose) -> R<Output> {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Change {

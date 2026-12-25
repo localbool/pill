@@ -738,6 +738,7 @@ fn a_cut_turn_kept_for_its_carry_on_outlasts_a_blocking_ask() {
         attachments: Vec::new(),
         blocking: true,
         gate: None,
+        gates: Vec::new(),
         parts: Vec::new(),
         together: false,
         brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

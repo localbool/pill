@@ -227,6 +227,7 @@ fn raise(title: &str) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Text { question: title.into(), multiline: false, initial: String::new(), placeholder: String::new() },

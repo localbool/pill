@@ -259,6 +259,7 @@ fn raise(item: Option<&ItemId>, title: &str, parts: Vec<NewPart>) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: pill_proto::ask::Brief { context: "The nightly sync needs a fresh sign-in before tonight's run.".into(), ..Default::default() },

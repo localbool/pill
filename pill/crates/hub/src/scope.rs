@@ -752,6 +752,7 @@ mod tests {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             state: AskState::Open,
             parts: vec![which(WHICH)],
             together: false,

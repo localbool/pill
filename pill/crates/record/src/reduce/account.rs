@@ -1211,6 +1211,7 @@ fn raise_connect_ask(ctx: &mut Ctx, account: &Account) -> R<()> {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         state: AskState::Open,
         parts: vec![Part {
             id: "p1".into(),

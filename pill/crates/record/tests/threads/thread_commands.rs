@@ -59,6 +59,7 @@ fn question(thread: &ThreadId, title: &str, parts: &[&str]) -> AskRaise {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: parts.iter().map(|id| text_part(id)).collect(),
         together: false,
         brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

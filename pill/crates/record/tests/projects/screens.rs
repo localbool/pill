@@ -76,6 +76,7 @@ fn a_seen_row_says_when_and_a_collection_reads_as_it_is() {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Text {

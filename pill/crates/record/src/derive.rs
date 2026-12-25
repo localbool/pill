@@ -476,10 +476,14 @@ pub(crate) fn resolve_always_scope(conn: &Connection, ask: &Ask) -> R<ResolvedAl
 
 /// What the hub keeps on an ask for a client: where `always` would hold
 /// ([`resolve_always_scope`]), or that it is refused. None for an ask that
-/// names no gate, where `always` is never offered.
+/// names no gate, where `always` is never offered. Refused for one that is
+/// for several: a standing approval is for one gate (`rule::always`).
 pub(crate) fn ask_always_scope(conn: &Connection, ask: &Ask) -> R<Option<AlwaysScope>> {
-    if ask.gate.is_none() {
+    if !ask.has_gate() {
         return Ok(None);
+    }
+    if ask.all_gates().len() > 1 {
+        return Ok(Some(AlwaysScope::Refused));
     }
     Ok(Some(match resolve_always_scope(conn, ask)? {
         ResolvedAlwaysScope::Scope(Scope::Workspace) => AlwaysScope::Workspace,

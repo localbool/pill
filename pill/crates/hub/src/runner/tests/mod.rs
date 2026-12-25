@@ -615,6 +615,7 @@ fn text_ask(title: &str) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![serde_json::from_value(part).unwrap()],
         together: false,
         // A thread's ask is written for someone not in the loop.

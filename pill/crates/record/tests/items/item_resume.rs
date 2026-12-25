@@ -184,6 +184,7 @@ fn question(thread: &ThreadId, item: &ItemId, title: &str) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![serde_json::from_value(part).unwrap()],
         together: false,
         brief: Brief { context: "A thread asks about its item so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

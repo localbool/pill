@@ -40,6 +40,7 @@ fn question_with(thread: &ThreadId, title: &str, parts: Vec<serde_json::Value>) 
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: parts.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect(),
         together: false,
         brief: Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

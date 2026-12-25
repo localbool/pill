@@ -40,6 +40,7 @@ fn ask_for(thread: &ThreadId, title: &str, parts: Vec<NewPart>) -> AskRaise {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: Brief { context: "The launch thread is about to publish the announcement and wants the member's word first.".into(), ..Default::default() },

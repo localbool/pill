@@ -127,6 +127,7 @@ pub(crate) fn set(ctx: &mut Ctx, a: &ProjectSetMemory) -> R<Output> {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![part],
         together: false,
         brief: Default::default(),

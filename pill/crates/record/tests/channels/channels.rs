@@ -4536,6 +4536,7 @@ fn asking(thread: &ThreadId, parts: Vec<NewPart>) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: Brief {

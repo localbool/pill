@@ -796,6 +796,7 @@ impl Files {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![pill_proto::NewPart {
                 id: Some(HOST_FILE_PART.to_owned()),
                 spec: pill_proto::PartSpec::Approve { action: what.to_owned(), does: does.to_owned(), place: machine.to_owned(), undo: "This once: the next is asked again".to_owned() },

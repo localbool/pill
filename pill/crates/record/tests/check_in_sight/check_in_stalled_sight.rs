@@ -661,6 +661,7 @@ fn micro_about(far: bool) -> (String, ThreadId, ThreadId, ItemId) {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![serde_json::from_value(part).unwrap()],
             together: false,
             brief: pill_proto::Brief { context: "A worker asks Hive so its work can go on: a test fixture.".into(), ..Default::default() },

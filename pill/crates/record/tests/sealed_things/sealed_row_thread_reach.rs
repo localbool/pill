@@ -153,6 +153,7 @@ fn ask(thread: Option<&ThreadId>, item: Option<&ItemId>, title: &str) -> Command
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![serde_json::from_value(part).unwrap()],
         together: false,
         brief: Brief { context: CONTEXT.into(), ..Default::default() },

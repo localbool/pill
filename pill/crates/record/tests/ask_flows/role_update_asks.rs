@@ -844,6 +844,7 @@ fn a_plain_ask_cannot_carry_a_roles_change() {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![serde_json::from_value(part).unwrap()],
         together: false,
         brief: pill_proto::Brief { context: "The reviewer role needs a stronger model for long diffs: this ask is a test fixture.".into(), ..Default::default() },

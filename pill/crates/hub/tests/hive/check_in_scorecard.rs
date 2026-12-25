@@ -79,6 +79,7 @@ fn ask_about(thread: &ThreadId, item: Option<&str>, title: &str) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![serde_json::from_value(part).unwrap()],
         together: false,
         brief: Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

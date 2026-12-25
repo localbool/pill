@@ -45,6 +45,7 @@ fn ask_for(thread: &ThreadId, title: &str, parts: Vec<NewPart>) -> AskRaise {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: Brief { context: "The bookkeeping thread reconciles November and needs the bank's statement to go on.".into(), ..Default::default() },

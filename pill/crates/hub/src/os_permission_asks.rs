@@ -363,6 +363,7 @@ pub fn raise_of(node: &NodeId, machine: &str, cua_enabled: bool, owner: Option<&
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart { id: Some(part_id(node, &alert.key)), spec: part, required: true, recommended: None, on: None, blocks: Vec::new(), when: None }],
         together: false,
         brief: Brief { context: clipped(&context, pill_proto::ask::BRIEF_CONTEXT_MOST), ..Brief::default() },

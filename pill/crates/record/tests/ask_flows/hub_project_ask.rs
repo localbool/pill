@@ -46,6 +46,7 @@ fn confirm(w: &World, project: Option<&ProjectId>) -> AskRaise {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: Some("confirm".into()),
             spec: PartSpec::Approve { action: "set_state row I_1 (work.items@1)".into(), does: "state: open \u{2192} done".into(), place: "View \u{b7} Books".into(), undo: "Change it back from the View".into() },

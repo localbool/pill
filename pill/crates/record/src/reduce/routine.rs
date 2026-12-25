@@ -1761,6 +1761,7 @@ pub(crate) fn propose(ctx: &mut Ctx, a: &RoutineCreate) -> R<Output> {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![part],
         together: false,
         brief: Default::default(),
@@ -4371,6 +4372,7 @@ fn raise_failing(ctx: &mut Ctx, row: &Routine, what: &str, error: Option<&str>) 
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Change {

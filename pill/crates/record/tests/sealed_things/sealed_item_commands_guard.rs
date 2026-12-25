@@ -115,6 +115,7 @@ fn raise_on(item: &ItemId, title: &str) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: if title.is_empty() {
             Vec::new()
         } else {

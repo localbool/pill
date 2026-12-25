@@ -1263,6 +1263,7 @@ fn approve_raise(gate: Option<&str>, action: &str) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: gate.map(str::to_owned),
+        gates: Vec::new(),
         parts: vec![approve_part("p1", action)],
         together: false,
         brief: Brief { context: "The thread runs it once it is approved: a test fixture.".into(), ..Default::default() },

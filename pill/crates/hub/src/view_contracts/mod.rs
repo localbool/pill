@@ -1854,6 +1854,7 @@ impl ViewContracts {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![pill_proto::NewPart {
                 id: Some("confirm".into()),
                 spec: pill_proto::PartSpec::Approve {

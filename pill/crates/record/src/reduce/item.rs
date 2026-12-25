@@ -3182,6 +3182,7 @@ pub(crate) fn past_its_limit(ctx: &mut Ctx, item: &mut Item) -> R<Option<Output>
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Approve {

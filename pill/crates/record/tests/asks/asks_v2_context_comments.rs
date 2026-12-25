@@ -41,6 +41,7 @@ fn raise(thread: &ThreadId, title: &str, parts: Vec<NewPart>, context: &str) -> 
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: Brief { context: context.into(), ..Brief::default() },

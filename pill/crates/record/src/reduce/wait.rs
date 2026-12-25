@@ -648,6 +648,7 @@ fn held_too_long(ctx: &mut Ctx, row: &mut Routine) -> R<()> {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Choice {

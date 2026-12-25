@@ -49,12 +49,19 @@ pub(crate) fn always(
     limits: &Limits,
     remote_part: bool,
 ) -> R<RuleId> {
-    let Some(gate) = &ask.gate else {
+    let Some(gate) = ask.all_gates().first().map(|gate| (*gate).to_owned()) else {
         return invalid(
             "`always` is for a gate, and this ask names none; answer `yes`, or add a standing approval",
         );
     };
-    if super::remote::is_key(gate) != remote_part {
+    // One approval is made for one gate: an ask for several names none that
+    // this answer could be for alone.
+    if ask.all_gates().len() > 1 {
+        return invalid(
+            "`always` is for one gate at a time, and this ask covers multiple gates; answer `yes`, or add a standing approval for each gate in Rules",
+        );
+    }
+    if super::remote::is_key(&gate) != remote_part {
         return invalid("`always` here makes no standing approval for remote commands: answer `yes`");
     }
     // An action naming a key Pill keeps for its own asks (a remote
@@ -67,7 +74,7 @@ pub(crate) fn always(
     // `always` on a send to one recipient covers that recipient alone
     // (`channel::send_key`), never the whole gate: only on a send the
     // record raised.
-    let gate = if ask.record_raised && super::channel::is_send_key(action) { action.to_owned() } else { gate.clone() };
+    let gate = if ask.record_raised && super::channel::is_send_key(action) { action.to_owned() } else { gate };
     let standing = Standing {
         gate,
         limits: limits.clone(),

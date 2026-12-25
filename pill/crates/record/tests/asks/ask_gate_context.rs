@@ -51,6 +51,7 @@ fn ask_for(thread: Option<&ThreadId>, item: Option<&ItemId>, gate: &str) -> Comm
         attachments: Vec::new(),
         blocking: false,
         gate: Some(gate.into()),
+        gates: Vec::new(),
         parts: vec![serde_json::from_value(PartKind::Approve.example()).expect("an example is a part")],
         together: false,
         brief: Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

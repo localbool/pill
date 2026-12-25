@@ -238,6 +238,7 @@ fn a_routine_is_made_by_asking_and_the_members_yes() {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![NewPart {
                 id: None,
                 spec: plain.parts[0].spec.clone(),

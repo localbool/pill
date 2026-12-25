@@ -279,6 +279,7 @@ fn approval(title: &str) -> AskRaise {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![serde_json::from_value(PartKind::Approve.example()).expect("an example is a part")],
         together: false,
         brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

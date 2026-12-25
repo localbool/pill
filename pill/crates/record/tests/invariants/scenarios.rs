@@ -238,6 +238,7 @@ fn an_answer_is_given_the_thing_changes_and_the_answer_is_not_used() {
             attachments: Vec::new(),
             blocking: true,
             gate: Some("outside".into()),
+            gates: Vec::new(),
             parts: vec![draft],
             together: false,
             brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

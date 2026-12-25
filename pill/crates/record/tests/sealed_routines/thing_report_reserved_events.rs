@@ -49,6 +49,7 @@ fn raise(thread: &ThreadId) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![text_part("p1")],
         together: false,
         brief: pill_proto::Brief {

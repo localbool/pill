@@ -126,6 +126,7 @@ fn raising(thread: Option<&ThreadId>, item: &ItemId, blocking: bool, gate: Optio
         attachments: Vec::new(),
         blocking,
         gate: gate.map(str::to_owned),
+        gates: Vec::new(),
         parts: vec![part],
         together: false,
         brief: Brief { context: "The release goes out once it is approved: a test fixture.".into(), ..Default::default() },

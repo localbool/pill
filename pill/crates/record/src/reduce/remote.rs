@@ -783,6 +783,7 @@ pub(crate) fn ask_gate(ctx: &Ctx, caller: &Thread, a: &JobStart, node: &NodeId) 
 /// starts the command and adds the standing approval.
 pub(crate) fn always_part(ask: &Ask, spec: &PartSpec) -> bool {
     ask.record_raised
+        && ask.gates.is_empty()
         && ask.gate.as_deref().is_some_and(is_key)
         && matches!(spec, PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } if matches!(&**command, Command::JobStart(JobStart { sandbox: None, node: Some(_), .. })))
 }

@@ -97,6 +97,7 @@ fn raise(title: &str, thread: Option<&ThreadId>, parts: Vec<NewPart>) -> Command
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: pill_proto::ask::Brief { context: "Uber is signed out: rides and receipts stop until it is signed in again.".into(), ..Default::default() },

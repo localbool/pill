@@ -1534,6 +1534,7 @@ fn a_view_asks_only_plain_parts_with_inline_blocks_and_says_where_from() {
     for extra in [
         json!({ "id": "ask_01JD0000000000000000000001" }),
         json!({ "gate": "deploy" }),
+        json!({ "gates": ["outside"] }),
         json!({ "blocking": true }),
         json!({ "to": bea }),
         json!({ "to": null }),

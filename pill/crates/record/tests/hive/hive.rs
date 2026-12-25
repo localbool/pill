@@ -354,6 +354,7 @@ fn an_outcome_is_made_when_the_member_accepts_what_hive_proposes() {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Change {

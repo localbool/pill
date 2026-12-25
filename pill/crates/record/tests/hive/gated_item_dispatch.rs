@@ -198,6 +198,7 @@ impl Lab {
                 attachments: Vec::new(),
                 blocking: false,
                 gate: gate.map(str::to_owned),
+                gates: Vec::new(),
                 parts,
                 together: false,
                 brief: Brief { context: "The release goes out once it is approved: a test fixture.".into(), ..Default::default() },
@@ -2169,6 +2170,7 @@ fn gate_ask(thread: Option<&ThreadId>, to: Option<&MemberId>, item: &ItemId, par
         attachments: Vec::new(),
         blocking: false,
         gate: Some(DEPLOY.into()),
+        gates: Vec::new(),
         parts,
         together: false,
         brief: Brief { context: "The release goes out once it is approved: a test fixture.".into(), ..Default::default() },
@@ -3596,6 +3598,7 @@ fn a_rule_added_never_answers_an_ask_for_another_gate_too() {
             attachments: Vec::new(),
             blocking: false,
             gate: Some(DEPLOY.into()),
+            gates: Vec::new(),
             parts,
             together: false,
             brief: Brief { context: "The release goes out once it is approved: a test fixture.".into(), ..Default::default() },
@@ -3866,4 +3869,330 @@ fn a_rule_added_never_answers_an_item_sent_back_unjudged() {
         assert_eq!(uses_on(&lab, &holds, &item).iter().map(|u| u.item_round).collect::<Vec<_>>(), vec![Some(1)], "{what}: one use");
         assert_eq!(use_notices(&lab).len(), notices + 1, "{what}: its notice");
     }
+}
+
+// ------------------------------- 20. one ask for several of an item's gates
+
+const OUTSIDE: &str = "outside";
+const IRREVERSIBLE: &str = "irreversible";
+const SPENDS: &str = "spends";
+const REVIEW: &str = "review";
+const RULES: &str = "rules";
+
+/// An ask about `item` for all of `gates` at once.
+fn gates_ask(item: &ItemId, gates: &[&str], parts: Vec<NewPart>) -> Command {
+    let Command::AskRaise(mut ask) = gate_ask(None, None, item, parts, Vec::new()) else { unreachable!() };
+    ask.gate = None;
+    ask.gates = gates.iter().map(|g| (*g).to_owned()).collect();
+    Command::AskRaise(ask)
+}
+
+/// `by` asks for all of `gates` of `item` in one approval, in words.
+fn ask_gates(lab: &mut Lab, by: &ThreadId, item: &ItemId, gates: &[&str]) -> Ask {
+    let applied = lab.w.ok(World::agent(by), gates_ask(item, gates, vec![approve("p1", IN_WORDS)]));
+    let Output::Raised { ask } = applied.output else { panic!("not raised: {:?}", applied.output) };
+    *ask
+}
+
+fn named(gates: &[&str]) -> Vec<String> {
+    gates.iter().map(|g| (*g).to_owned()).collect()
+}
+
+/// The live miss: an item takes two gates and one ask covers both. One yes
+/// lifts both in that step, uses its approval, and the item is claimed or
+/// started; a gate put back after is never lifted by that yes again.
+#[test]
+fn one_yes_lifts_every_gate_its_ask_names_and_never_again() {
+    let (mut lab, path) = disk_lab("several-gates");
+    let project = lab.project.clone();
+    let workhorse = lab.workhorse.clone();
+    let member = lab.w.member();
+    let hive = lab.hive();
+    let worker = lab.worker("Getting it ready");
+    for start in [true, false] {
+        let item = parked(&mut lab, "Release and deploy", &[OUTSIDE, IRREVERSIBLE], &[]);
+        refused_cleanly(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, GATED, "before");
+        let ask = ask_gates(&mut lab, &hive, &item, &[OUTSIDE, IRREVERSIBLE]);
+        assert_eq!((ask.gate.as_deref(), &ask.gates), (Some(OUTSIDE), &named(&[OUTSIDE, IRREVERSIBLE])));
+        lab.w.ok(member.clone(), answer(&ask.id, "p1", AnswerValue::Yes, ""));
+        assert!(lab.gate(&item).is_empty(), "both lift: {:?}", lab.gate(&item));
+        assert!(used(&lab.w.ask(&ask.id), "p1").is_some(), "its approval is used");
+
+        regate(&path, &item, &[IRREVERSIBLE, OUTSIDE]);
+        stays_gated(&mut lab, &item, "put back");
+        regate(&path, &item, &[]);
+        if start {
+            lab.w.ok(World::agent(&hive), start_on(&project, &workhorse, &item, "Release"));
+        } else {
+            lab.w.ok(World::agent(&worker), claim_cmd(&item, None));
+        }
+        assert!(lab.claimer(&item).is_some());
+    }
+
+    // Left for the hub to start: the yes starts it, told of what approved it.
+    let auto = lab.gated("Release by itself", &[OUTSIDE, IRREVERSIBLE], true, None);
+    let ask = ask_gates(&mut lab, &hive, &auto, &[OUTSIDE, IRREVERSIBLE]);
+    let applied = lab.w.ok(member, answer(&ask.id, "p1", AnswerValue::Yes, "After six"));
+    let started = dispatched(&applied, &auto).expect("started on the yes");
+    let told = handoff(&lab, &started);
+    assert!(told.contains("for `outside`, `irreversible`; with: After six"), "{told}");
+}
+
+/// A no to one ask for several gates lifts none of them.
+#[test]
+fn a_no_to_an_ask_for_several_gates_lifts_none() {
+    let mut lab = lab(any_member);
+    let member = lab.w.member();
+    let hive = lab.hive();
+    let item = parked(&mut lab, "Release and deploy", &[OUTSIDE, DEPLOY], &[]);
+    let ask = ask_gates(&mut lab, &hive, &item, &[OUTSIDE, DEPLOY]);
+    lab.w.ok(member, answer(&ask.id, "p1", AnswerValue::No, ""));
+    assert_eq!(lab.gate(&item), named(&[OUTSIDE, DEPLOY]));
+}
+
+/// Gates the ask does not name stay on, and hold the item, until each is
+/// approved too.
+#[test]
+fn an_ask_for_some_of_an_items_gates_leaves_the_others() {
+    let mut lab = lab(any_member);
+    let member = lab.w.member();
+    let hive = lab.hive();
+    let worker = lab.worker("Getting it ready");
+    let item = parked(&mut lab, "Release, deploy and pay", &[OUTSIDE, IRREVERSIBLE, SPENDS], &[]);
+    let ask = ask_gates(&mut lab, &hive, &item, &[OUTSIDE, IRREVERSIBLE]);
+    lab.w.ok(member, answer(&ask.id, "p1", AnswerValue::Yes, ""));
+    assert_eq!(lab.gate(&item), named(&[SPENDS]));
+    refused_cleanly(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, GATED, "one gate left");
+    lab.approved(&hive, &item, SPENDS);
+    assert!(lab.gate(&item).is_empty());
+    lab.w.ok(World::agent(&worker), claim_cmd(&item, None));
+}
+
+/// An ask for a gate Hive decides and one the member does is the member's,
+/// whichever is named first; one for gates all Hive's is Hive's. Each gate
+/// lifts only on the yes of who decides it.
+#[test]
+fn an_ask_for_several_gates_is_the_members_if_any_is_and_each_lifts_by_its_decider() {
+    let (mut lab, path) = disk_lab("several-deciders");
+    let sam = second_member(&lab, &path);
+    let member = lab.w.member();
+    let project = lab.project.clone();
+    let worker = lab.worker("Getting it ready");
+    for gates in [[REVIEW, DEPLOY], [DEPLOY, REVIEW]] {
+        let item = parked(&mut lab, "Review and deploy", &gates, &[]);
+        let ask = ask_gates(&mut lab, &worker, &item, &gates);
+        assert_eq!(ask.for_hive, None, "{gates:?}: never Hive's to answer");
+        assert!(ask.surfaced_at.is_some(), "{gates:?}: in the Inbox");
+    }
+
+    // `deploy` is the owner's alone: another member's yes lifts `review` only.
+    let owner = lab.w.owner.clone();
+    let mut gates = default_gates();
+    gates.push(Gate { name: DEPLOY.into(), decides: Decides::Ask { member: Some(owner) } });
+    gates.push(Gate { name: REVIEW.into(), decides: Decides::Hive });
+    gates.push(Gate { name: "staging".into(), decides: Decides::Hive });
+    lab.w.ok(member.clone(), Command::ProjectSetGates(ProjectSetGates { project, gates }));
+    let item = parked(&mut lab, "Review and deploy", &[REVIEW, DEPLOY], &[]);
+    let ask = ask_gates(&mut lab, &worker, &item, &[REVIEW, DEPLOY]);
+    lab.w.ok(Actor::Member { member: sam }, answer(&ask.id, "p1", AnswerValue::Yes, ""));
+    assert_eq!(lab.gate(&item), named(&[DEPLOY]), "the owner's gate stays");
+    refused_cleanly(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, GATED, "the owner's gate");
+
+    let item = parked(&mut lab, "Review and stage", &[REVIEW, "staging"], &[]);
+    let ask = ask_gates(&mut lab, &worker, &item, &[REVIEW, "staging"]);
+    let hive = ask.for_hive.clone().expect("Hive decides both");
+    lab.w.ok(World::agent(&hive), answer(&ask.id, "p1", AnswerValue::Yes, ""));
+    assert!(lab.gate(&item).is_empty(), "{:?}", lab.gate(&item));
+}
+
+/// Of several gates the strictest is kept in `gate`, all a client from before
+/// `gates` reads, so it never offers in one press what goes outside, cannot
+/// be undone or spends; gates alike in that keep the order they were sent in.
+#[test]
+fn the_strictest_of_an_asks_gates_is_kept_first() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let all = [RULES, DEPLOY, REVIEW, SPENDS, OUTSIDE, IRREVERSIBLE];
+    let item = parked(&mut lab, "Release, deploy and pay", &all, &[]);
+    let cases: [(&[&str], &[&str], bool); 8] = [
+        (&[SPENDS, IRREVERSIBLE], &[IRREVERSIBLE, SPENDS], true),
+        (&[RULES, OUTSIDE], &[OUTSIDE, RULES], true),
+        (&[RULES, SPENDS], &[SPENDS, RULES], false),
+        (&[OUTSIDE, IRREVERSIBLE], &[OUTSIDE, IRREVERSIBLE], true),
+        (&[IRREVERSIBLE, OUTSIDE], &[IRREVERSIBLE, OUTSIDE], true),
+        (&[DEPLOY, REVIEW], &[DEPLOY, REVIEW], false),
+        (&[REVIEW, DEPLOY], &[REVIEW, DEPLOY], false),
+        (&all, &[OUTSIDE, IRREVERSIBLE, SPENDS, RULES, DEPLOY, REVIEW], true),
+    ];
+    for (sent, kept, alone) in cases {
+        let ask = ask_gates(&mut lab, &hive, &item, sent);
+        assert_eq!((ask.gate.as_deref(), &ask.gates), (Some(kept[0]), &named(kept)), "{sent:?}");
+        assert_eq!(ask.outside_or_deleting(), alone, "{sent:?}");
+        // As the store gives it back, too.
+        assert_eq!(lab.w.ask(&ask.id).gates, named(kept), "{sent:?}");
+    }
+
+    // Named in `gate`, a laxer one still comes after.
+    let Command::AskRaise(mut raise) = gates_ask(&item, &[IRREVERSIBLE], vec![approve("p1", "Another approval in words")]) else { unreachable!() };
+    raise.gate = Some(SPENDS.into());
+    let Output::Raised { ask } = lab.w.ok(World::agent(&hive), Command::AskRaise(raise)).output else { panic!("not raised") };
+    assert_eq!((ask.gate.as_deref(), &ask.gates), (Some(IRREVERSIBLE), &named(&[IRREVERSIBLE, SPENDS])));
+}
+
+/// A standing approval for one gate never answers an ask for that gate and
+/// another, whichever is named first and whichever is kept first: not as the
+/// ask is raised, nor as the rule is added (even one said to answer that
+/// ask), nor as the rule lifts its own gate in a claim.
+#[test]
+fn a_standing_approval_for_one_gate_never_answers_an_ask_for_several() {
+    // The rule's gate, those asked for, and the one kept in `gate`, which is
+    // what a rule finds the asks for its gate by.
+    for (ruled, gates, first) in [
+        (DEPLOY, [DEPLOY, OUTSIDE], OUTSIDE),
+        (DEPLOY, [OUTSIDE, DEPLOY], OUTSIDE),
+        (DEPLOY, [DEPLOY, REVIEW], DEPLOY),
+        (DEPLOY, [REVIEW, DEPLOY], REVIEW),
+        (SPENDS, [RULES, SPENDS], SPENDS),
+        (IRREVERSIBLE, [SPENDS, IRREVERSIBLE], IRREVERSIBLE),
+        (SPENDS, [SPENDS, IRREVERSIBLE], IRREVERSIBLE),
+    ] {
+        let what = format!("{ruled} of {gates:?}");
+        let rule_for = |lab: &Lab, answers: Vec<AskId>| {
+            let Command::RuleAdd(mut add) = standing_rule(lab, in_lab(lab), None, Limits::default(), Vec::new()) else { unreachable!() };
+            let RuleKind::Standing { standing } = &mut add.kind else { unreachable!() };
+            standing.gate = ruled.into();
+            add.answers = answers;
+            Command::RuleAdd(add)
+        };
+        let still_open = |lab: &Lab, ask: &Ask, when: &str| {
+            let ask = lab.w.ask(&ask.id);
+            assert_eq!((ask.state, ask.withdrawn.is_some()), (AskState::Open, false), "{what}: {when}");
+            assert!(ask.surfaced_at.is_some(), "{what}: {when}: in the Inbox");
+        };
+
+        // The rule comes after the ask, then is there before the next.
+        let mut lab = lab(any_member);
+        let worker = lab.worker("Getting it ready");
+        let item = parked(&mut lab, "Release and deploy", &gates, &[]);
+        let before = ask_gates(&mut lab, &worker, &item, &gates);
+        assert_eq!(before.gate.as_deref(), Some(first), "{what}: the premise: kept first");
+        let (member, add) = (lab.w.member(), rule_for(&lab, Vec::new()));
+        let rule: RuleId = made(&lab.w.ok(member, add));
+        still_open(&lab, &before, "a rule added after it");
+        let next = parked(&mut lab, "Release and deploy again", &gates, &[]);
+        let after = ask_gates(&mut lab, &worker, &next, &gates);
+        still_open(&lab, &after, "a rule there before it");
+        for item in [&item, &next] {
+            assert_eq!(lab.gate(item), named(&gates), "{what}: nothing lifted");
+        }
+        assert!(all_uses(&lab).is_empty(), "{what}: nothing used");
+
+        // Of an item with the rule's gate alone, the rule lifts it in the
+        // claim, and the ask for the other gate too stays the member's.
+        let only = parked(&mut lab, "Its gate alone", &[ruled], &[]);
+        let wider = ask_gates(&mut lab, &worker, &only, &gates);
+        still_open(&lab, &wider, "on an item with the rule's gate alone");
+        lab.w.ok(World::agent(&worker), claim_cmd(&only, None));
+        assert_eq!(uses_on(&lab, &rule, &only).len(), 1, "{what}: the premise: the rule lifted it");
+        still_open(&lab, &wider, "its item claimed");
+        assert!(told(&lab, &worker).iter().all(|t| !t.contains(GO_ON)), "{what}: {:?}", told(&lab, &worker));
+
+        // Said to answer that very ask.
+        let mut lab = self::lab(any_member);
+        let worker = lab.worker("Getting it ready");
+        let item = parked(&mut lab, "Release and deploy", &gates, &[]);
+        let ask = ask_gates(&mut lab, &worker, &item, &gates);
+        let (member, add) = (lab.w.member(), rule_for(&lab, vec![ask.id.clone()]));
+        lab.w.ok(member, add);
+        still_open(&lab, &ask, "named by the rule");
+        assert_eq!(lab.gate(&item), named(&gates), "{what}: named by the rule");
+    }
+}
+
+/// `always` makes a standing approval for one gate, so an ask for several
+/// takes none: it says so from its first write, and one given is refused
+/// with nothing kept.
+#[test]
+fn always_is_refused_on_an_ask_for_several_gates() {
+    let mut lab = lab(any_member);
+    let member = lab.w.member();
+    let hive = lab.hive();
+    let item = parked(&mut lab, "Release and deploy", &[OUTSIDE, DEPLOY], &[]);
+    let ask = ask_gates(&mut lab, &hive, &item, &[OUTSIDE, DEPLOY]);
+    assert_eq!(ask.always_scope, Some(AlwaysScope::Refused));
+    let rev = lab.w.store.revision();
+    let refused = lab.w.refused(member.clone(), answer(&ask.id, "p1", AnswerValue::Always { limits: Limits::default() }, ""));
+    assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("one gate at a time")), "{refused:?}");
+    assert_eq!(lab.w.store.revision(), rev, "nothing was written");
+    assert!(lab.w.store.all::<Rule>().unwrap().iter().all(|r| r.standing().is_none()), "no standing approval");
+    assert_eq!((lab.w.ask(&ask.id).state, lab.gate(&item)), (AskState::Open, named(&[OUTSIDE, DEPLOY])));
+
+    // One gate, however it is sent, takes it still.
+    let one = parked(&mut lab, "Deploy", &[DEPLOY], &[]);
+    let ask = ask_gates(&mut lab, &hive, &one, &[DEPLOY, DEPLOY]);
+    assert_eq!((ask.gate.as_deref(), ask.gates.len()), (Some(DEPLOY), 0), "kept as an ask for one gate is");
+    assert!(matches!(ask.always_scope, Some(AlwaysScope::Project { .. })), "{:?}", ask.always_scope);
+    lab.w.ok(member, answer(&ask.id, "p1", AnswerValue::Always { limits: Limits::default() }, ""));
+    assert!(lab.gate(&one).is_empty());
+}
+
+/// Every gate named is held to what one alone is: known here, never one
+/// Pill keeps for its own asks, never blank, with a required part that
+/// acts. Refused, nothing is written. Raised, it is never rewritten.
+#[test]
+fn every_gate_of_an_ask_is_checked_and_the_ask_never_rewritten() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let member = lab.w.member();
+    let item = parked(&mut lab, "Release and deploy", &[OUTSIDE, DEPLOY], &[]);
+    let yes = || vec![approve("p1", IN_WORDS)];
+    let many: Vec<String> = (0..17).map(|n| format!("gate-{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let optional = || {
+        let mut part = approve("p2", IN_WORDS);
+        part.required = false;
+        vec![approve("p1", IN_WORDS), part]
+    };
+    let remote = format!("job.remote:{}:-", lab.mac);
+    for (gates, parts, says) in [
+        (vec![OUTSIDE, "launch"], yes(), "`launch` is not one of the project's gates"),
+        (vec![OUTSIDE, ""], yes(), "has a name"),
+        (vec!["  ", OUTSIDE], yes(), "has a name"),
+        (vec![OUTSIDE, remote.as_str()], yes(), "a gate Pill keeps for its own asks"),
+        (vec![remote.as_str(), OUTSIDE], yes(), "a gate Pill keeps for its own asks"),
+        (vec![OUTSIDE, "channel.send:x:y"], yes(), "a gate Pill keeps for its own asks"),
+        (many, yes(), "at most 16 gates"),
+        (vec![OUTSIDE, DEPLOY], vec![choice("p1")], "at least one required approval"),
+        // Only the second gate is one the item takes.
+        (vec![SPENDS, DEPLOY], vec![choice("p1")], "`deploy` gate needs at least one required approval"),
+        (vec![OUTSIDE, DEPLOY], optional(), "no optional ones"),
+    ] {
+        for by in [World::agent(&hive), member.clone()] {
+            let (asks, rev) = (lab.w.store.all::<Ask>().unwrap().len(), lab.w.store.revision());
+            let refused = lab.w.refused(by, gates_ask(&item, &gates, parts.clone()));
+            assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains(says)), "{gates:?}: {refused:?}");
+            assert_eq!((lab.w.store.all::<Ask>().unwrap().len(), lab.w.store.revision()), (asks, rev), "{gates:?}: nothing was written");
+        }
+    }
+
+    let ask = ask_gates(&mut lab, &hive, &item, &[OUTSIDE, DEPLOY]);
+    let update: Command = serde_json::from_value(serde_json::json!({ "name": "ask.update", "args": { "ask": ask.id, "reason": "Said more gently", "title": "All good?" } })).unwrap();
+    let rev = lab.w.store.revision();
+    let refused = lab.w.refused(World::agent(&hive), update);
+    assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("an ask for a gate stays as it was raised")), "{refused:?}");
+    assert_eq!(lab.w.store.revision(), rev, "nothing was written");
+}
+
+/// A blind retry of an ask for several gates is the ask it repeats; one for
+/// the same first gate and another second is an ask of its own.
+#[test]
+fn a_retried_ask_for_several_gates_is_the_same_ask() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let item = parked(&mut lab, "Release and deploy", &[OUTSIDE, DEPLOY], &[]);
+    let first = ask_gates(&mut lab, &hive, &item, &[OUTSIDE, DEPLOY]);
+    assert_eq!(ask_gates(&mut lab, &hive, &item, &[OUTSIDE, DEPLOY]).id, first.id);
+    let other = ask_gates(&mut lab, &hive, &item, &[OUTSIDE, SPENDS]);
+    let one = ask_gates(&mut lab, &hive, &item, &[OUTSIDE]);
+    assert!(other.id != first.id && one.id != first.id && one.id != other.id);
 }

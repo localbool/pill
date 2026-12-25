@@ -31,6 +31,7 @@ fn ask_with(title: &str, parts: Vec<NewPart>) -> AskRaise {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
@@ -200,6 +201,7 @@ fn a_thread_claims_only_what_its_role_picks_up() {
             attachments: Vec::new(),
             blocking: false,
             gate: Some("outside".into()),
+            gates: Vec::new(),
             parts: vec![NewPart {
                 id: Some("p1".into()),
                 spec: PartSpec::Approve {

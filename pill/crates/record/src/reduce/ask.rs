@@ -446,7 +446,7 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // So what routes to the member is: `to`, a part only the member answers
     // (a draft, a spend, a secret, computer use to set up, a setting, a
     // scope), the ask's own gate when the
-    // member decides it (`a.gate`; the gate of the item being worked on is
+    // member decides it, or any of several (`ask_gates`; the gate of the item being worked on is
     // never read here, so a plain question about a gated item stays
     // Hive's), or a reader's leave to act. Everything else is Hive's.
     //
@@ -475,12 +475,10 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // that sends a folder from it or brings files back): never a Hive's in
     // an Isolated VM to decide (`hive_takes_job`).
     let asks_on_machine = a.parts.iter().any(|part| matches!(&part.spec, PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } if matches!(&**command, Command::JobStart(job) if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine))));
-    let gated_in = match &a.gate {
-        Some(_) => gate_project(ctx, item.as_ref(), thread.as_ref(), in_project.as_ref())?,
-        None => None,
-    };
+    let ask_gates = gates_asked(a)?;
+    let gated_in = if ask_gates.is_empty() { None } else { gate_project(ctx, item.as_ref(), thread.as_ref(), in_project.as_ref())? };
     let member_only = member_only
-        || gate_asks_member(a.gate.as_deref(), gated_in.as_ref())
+        || ask_gates.iter().any(|gate| gate_asks_member(Some(gate.as_str()), gated_in.as_ref()))
         || (a.parts.iter().any(|part| matches!(part.spec, PartSpec::Approve { .. }))
             && match &thread {
                 Some(thread) => reads_only(ctx, thread)?,
@@ -494,15 +492,17 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
         }
         _ => None,
     };
-    if let Some(gate) = &a.gate {
+    for gate in &ask_gates {
         let known = match &gated_in {
             Some(project) => project.settings.gates.iter().any(|g| &g.name == gate),
             None => BUILT_IN_GATES.contains(&gate.as_str()),
         };
         // A remote command's key is a gate the record raises its own asks
         // under (`setting::by_thread`), never one a thread names; nor is a
-        // send's, whatever a project's gates say.
-        if super::remote::reserved_gate(gate) && !record {
+        // send's, whatever a project's gates say. Nor is either ever one of
+        // several, the record's own asks included: what each allows is
+        // judged by that key alone.
+        if super::remote::reserved_gate(gate) && (!record || ask_gates.len() > 1) {
             return invalid(format!("`{gate}` is a gate Pill keeps for its own asks: name one of the project's gates"));
         }
         let known = known || (record && item.is_none() && super::remote::is_key(gate));
@@ -579,11 +579,11 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
     // acts, and each one must be answered. The gate waits for a yes on every
     // one asked (`hub::ask_satisfies_gate`), so with none, or with one that
     // may be skipped, the ask could be answered and the item stay gated.
-    if let (Some(gate), Some(item)) = (&a.gate, &item) {
+    if let Some(gate) = item.as_ref().and_then(|item| ask_gates.iter().find(|gate| item.gate.contains(gate))) {
         let acting: Vec<&Part> = parts.iter().filter(|p| p.spec.acts()).collect();
         // Those that may be skipped, each named by its id and kind.
         let optional: Vec<String> = acting.iter().filter(|p| !p.required).map(|p| format!("part `{}` (`{}`)", p.id, p.spec.kind().as_str())).collect();
-        if item.gate.iter().any(|g| g == gate) && (acting.is_empty() || !optional.is_empty()) {
+        if acting.is_empty() || !optional.is_empty() {
             let found = if optional.is_empty() { String::new() } else { format!(" (optional here: {})", optional.join(", ")) };
             return invalid(format!(
                 "an ask for an item's `{gate}` gate needs at least one required approval or other part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease` or `vault_unlock`), and no optional ones{found}: the gate lifts only once each one asked is answered yes, never on a choice or words alone (make every such part required, alongside a choice or `when` its proceed option is chosen, or omit `gate` for a plain question)"
@@ -636,6 +636,9 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
         }
     }
     let id = ctx.new_id(RowKind::Ask, &a.id)?;
+    // Kept one way however it was sent: one gate in `gate` alone, as every
+    // ask was before; several all in `gates`, the strictest in `gate` too.
+    let (gate, gates) = (ask_gates.first().cloned(), if ask_gates.len() > 1 { ask_gates } else { Vec::new() });
     let mut ask = Ask {
         retention_sources: super::retention::sources(&a.retention_sources)?,
         id,
@@ -649,7 +652,8 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
         title: a.title.clone(),
         attachments: a.attachments.clone(),
         blocking: a.blocking,
-        gate: a.gate.clone(),
+        gate,
+        gates,
         state: AskState::Open,
         parts,
         together: a.together,
@@ -912,6 +916,7 @@ fn thread_retry_of(ctx: &Ctx, ask: &Ask, pinned: &[DeliverableRefBlock], routed:
                 && kept.to == ask.to
                 && kept.blocking == ask.blocking
                 && kept.gate == ask.gate
+                && kept.gates == ask.gates
                 && kept.together == ask.together
                 && kept.project == ask.project
                 // Held by a pause now as it was then: a held ask is never
@@ -939,7 +944,7 @@ fn thread_retry_of(ctx: &Ctx, ask: &Ask, pinned: &[DeliverableRefBlock], routed:
         // is one for a gate, on either side (`merge_target`): the same words
         // raised again for a gate are an ask of their own, whose yes lifts
         // it, never the merged one, which is for none.
-        let mergeable = |x: &Ask| x.to_send() && x.gate.is_none() && !x.blocking && x.for_hive.is_none() && x.held.is_none() && x.blocks.is_empty() && x.parts.iter().all(|p| p.when.is_none());
+        let mergeable = |x: &Ask| x.to_send() && !x.has_gate() && !x.blocking && x.for_hive.is_none() && x.held.is_none() && x.blocks.is_empty() && x.parts.iter().all(|p| p.when.is_none());
         // Nor is one bringing deliverables (`merge_target`). The ask it
         // merged into may have been pinned since: still where it went.
         if !mergeable(ask)
@@ -1543,7 +1548,7 @@ fn parts_fit_together(into: &[Part], new: &[Part]) -> bool {
 /// lift nothing; and one folded into a gated ask would be answered under a
 /// gate it was not raised for, its no keeping that gate on.
 fn merge_target(ctx: &Ctx, new: &Ask) -> R<Option<Ask>> {
-    if new.gate.is_some() {
+    if new.has_gate() {
         return Ok(None);
     }
     // Blocks on an ask belong to its own question: an ask showing any is
@@ -1587,7 +1592,7 @@ fn merge_target(ctx: &Ctx, new: &Ask) -> R<Option<Ask>> {
         if !ask.to_send()
             || ask.blocking
             || ask.for_hive.is_some()
-            || ask.gate.is_some()
+            || ask.has_gate()
             || ask.held.is_some()
             || ask.to != new.to
             || ask.project != new.project
@@ -1957,7 +1962,7 @@ pub(crate) fn update(ctx: &mut Ctx, a: &AskUpdate) -> R<Output> {
     if ask.record_raised || recorded || send {
         return not_allowed("the record raised this ask for a gate or a command: it is not changed here");
     }
-    if ask.gate.is_some() {
+    if ask.has_gate() {
         return not_allowed("an ask for a gate stays as it was raised: withdraw it and raise a new one");
     }
     // An ask rewritten without end is no longer the question it was.
@@ -2782,6 +2787,7 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
             attachments: Vec::new(),
             blocking: false,
             gate: ask.gate.clone(),
+            gates: ask.gates.clone(),
             state: AskState::Open,
             parts: vec![part],
             together: false,
@@ -6947,6 +6953,42 @@ fn caller_sees(ctx: &Ctx, row: &Thread) -> R<bool> {
     Ok(sees_thread(&super::reach::reaching(ctx, &caller)?, &super::reach::reaching(ctx, row)?))
 }
 
+/// The most gates one ask is for.
+const ASK_GATES_MOST: usize = 16;
+
+/// Where a gate comes among several an ask is for: what goes outside or
+/// cannot be undone, then what spends, then any other.
+fn gate_rank(gate: &str) -> u8 {
+    match gate {
+        "outside" | "irreversible" => 0,
+        "spends" => 1,
+        _ => 2,
+    }
+}
+
+/// Every gate an ask is raised for (`gate`, then `gates`), each once, the
+/// strictest first ([`gate_rank`]) and otherwise as sent: the first is kept
+/// in `gate`, all that a client from before `gates` reads, and it must not
+/// take such an ask for one it may answer in one press. A name that is
+/// blank, or more than [`ASK_GATES_MOST`], refuses it.
+fn gates_asked(a: &AskRaise) -> R<Vec<String>> {
+    let mut gates: Vec<String> = Vec::new();
+    for gate in a.gate.iter().chain(&a.gates) {
+        if gate.trim().is_empty() {
+            return invalid("an ask's gate has a name: leave out `gate` and `gates` for a plain question");
+        }
+        if gates.contains(gate) {
+            continue;
+        }
+        if gates.len() == ASK_GATES_MOST {
+            return invalid(format!("an ask is for at most {ASK_GATES_MOST} gates"));
+        }
+        gates.push(gate.clone());
+    }
+    gates.sort_by_key(|gate| gate_rank(gate));
+    Ok(gates)
+}
+
 /// Whether an ask's gate is one the member decides (`ask`) in the project
 /// it is asked in ([`gate_project`]). Outside a project the built-in gates
 /// ask the member.
@@ -7033,6 +7075,7 @@ mod secret_part_tests {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![serde_json::from_value(part).unwrap()],
             together: false,
             brief: Brief { context: "The release job opens pull requests and no token is kept for it yet.".into(), ..Brief::default() },
@@ -7144,6 +7187,7 @@ mod secret_part_tests {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![NewPart {
                 id: None,
                 spec: PartSpec::Choice {
@@ -7343,6 +7387,7 @@ mod member_ask_routing_tests {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![NewPart { id: None, spec, required: true, recommended: None, on: None, blocks: Vec::new(), when: None }],
             together: false,
             brief: Brief { context: "A worker asks so its work can go on: this ask is a test fixture.".into(), ..Brief::default() },

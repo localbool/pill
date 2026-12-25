@@ -315,6 +315,7 @@ pub fn raise_of(thread: &ThreadId, form: &Form, server: &str, to: &MemberId) -> 
         // wait ends, so it never holds up a later one.
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together,
         brief: Default::default(),
@@ -485,6 +486,7 @@ mod tests {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             state,
             parts,
             together: raise.together,

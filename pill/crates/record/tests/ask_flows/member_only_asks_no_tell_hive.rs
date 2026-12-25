@@ -92,6 +92,7 @@ fn question(thread: &ThreadId, title: &str, parts: Vec<NewPart>) -> AskRaise {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

@@ -115,6 +115,7 @@ fn raise(thread: &ThreadId) -> AskRaise {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![serde_json::from_value(PartKind::Approve.example()).unwrap()],
         together: false,
         brief: Brief { context: "The supplier asks whether we accept the revised delivery terms; a yes ships the spring order this week.".into(), ..Brief::default() },

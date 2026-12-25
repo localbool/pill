@@ -385,6 +385,7 @@ fn ask_bringing(by: &ThreadId, page: &PageId) -> Command {
         attachments: vec![Attachment::Page { page: page.clone(), note: "The plan".into() }],
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![part],
         together: false,
         brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

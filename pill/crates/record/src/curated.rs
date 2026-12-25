@@ -404,7 +404,7 @@ fn doc_of(around: &mut Around<'_>, kind: RowKind, body: &str) -> R<Option<Doc>> 
                 title: line_of(&ask.title, TITLE_MOST),
                 heading: asked,
                 body: text,
-                alias: ask.gate.clone().unwrap_or_default(),
+                alias: ask.all_gates().join(", "),
                 answered_by: Some(if by_owner { "owner" } else { "hive" }.to_owned()),
                 ..Doc::default()
             })

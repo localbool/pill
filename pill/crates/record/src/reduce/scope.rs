@@ -117,6 +117,7 @@ pub(crate) fn integration_ask(ctx: &mut Ctx, a: &IntegrationAsk) -> R<Output> {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: Some(WHICH.into()),
             spec: PartSpec::Choice {

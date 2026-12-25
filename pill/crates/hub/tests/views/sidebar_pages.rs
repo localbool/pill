@@ -832,6 +832,8 @@ async fn a_view_raises_an_ask_as_itself_within_its_walls_s2c() {
     for (extra, said) in [
         (json!({ "id": "ask_01M9A5T4XQ0S44Q5BAK8ENDVZC" }), "without an `id`"),
         (json!({ "gate": "deploy" }), "no `gate`"),
+        (json!({ "gates": ["outside"] }), "a view raises an ask for no `gate`"),
+        (json!({ "gate": ["outside", "irreversible"] }), "a view raises an ask for no `gate`"),
         (json!({ "blocking": true }), "`blocking`"),
         (json!({ "to": "mem_01M9A5T4XQ0S44Q5BAK8ENDVZC" }), "never another member"),
         (json!({ "attachments": [{ "kind": "page", "page": "pag_01M9A5T4XQ0S44Q5BAK8ENDVZC" }] }), "no `attachments`"),

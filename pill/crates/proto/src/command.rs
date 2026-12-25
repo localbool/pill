@@ -1608,7 +1608,7 @@ pub struct AskRaise {
     /// Default: the caller.
     #[serde(default)]
     pub thread: Option<ThreadId>,
-    /// Only if that member alone can decide: straight to their Inbox.
+    /// Only if that member alone can decide.
     /// Left out, a thread under Hive asks Hive.
     ///
     /// Set, the ask goes straight to that member's
@@ -1636,6 +1636,10 @@ pub struct AskRaise {
     // 4 KiB as sent, so `reply_formats`' `ask_parts` says it.
     #[serde(default)]
     pub gate: Option<String>,
+    // Its gates, for an ask that covers several of its item's at once
+    // (`gate`, if named too, is one of them). No doc comment, as above.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<String>,
     // Said flat and small (`ask::parts_tool_schema`): each kind's whole
     // schema is `reply_formats`' `ask_parts`. A part nested as an ask's row
     // reads it (`{"id", "spec": {"kind", ...}}`) is taken too (B114), but
@@ -1682,6 +1686,18 @@ pub struct AskRaise {
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     #[schemars(skip)]
     pub retention_sources: Vec<crate::integrations::RetentionSource>,
+}
+
+impl AskRaise {
+    /// Every gate it names, each once: `gate` first, then `gates` in order.
+    pub fn all_gates(&self) -> Vec<&str> {
+        crate::ask::each_gate(self.gate.as_deref(), &self.gates)
+    }
+
+    /// Whether it names a gate at all, in `gate` or in `gates`.
+    pub fn has_gate(&self) -> bool {
+        self.gate.is_some() || !self.gates.is_empty()
+    }
 }
 
 /// A file an ask names by a path where its thread runs, or a wiki's picture
@@ -8849,6 +8865,32 @@ mod tests {
         ] {
             let error = raise(bad.clone()).expect_err("refused, never an empty brief");
             assert!(error.to_string().contains(says), "{bad}: {error}");
+        }
+    }
+
+    /// `ask.raise` names its gate in `gate`, or several in `gates`: left out
+    /// of what is sent where there are none, and read each once, in order.
+    #[test]
+    fn an_ask_raise_names_one_gate_or_several() {
+        let raise = |gates: Value| {
+            let mut args = serde_json::json!({ "title": "Ship it?", "parts": [], "context": "" });
+            args.as_object_mut().unwrap().extend(gates.as_object().unwrap().clone());
+            let Command::AskRaise(raise) = command("ask.raise", args).expect("an ask") else { unreachable!() };
+            let sent = serde_json::to_value(&raise).unwrap();
+            assert_eq!(serde_json::from_value::<AskRaise>(sent.clone()).unwrap(), raise, "{sent}");
+            (raise, sent)
+        };
+        for (sent, wanted, written) in [
+            (serde_json::json!({}), vec![], false),
+            (serde_json::json!({ "gates": null }), vec![], false),
+            (serde_json::json!({ "gate": "outside" }), vec!["outside"], false),
+            (serde_json::json!({ "gates": ["outside", "irreversible"] }), vec!["outside", "irreversible"], true),
+            (serde_json::json!({ "gate": "spends", "gates": ["outside", "spends", "outside"] }), vec!["spends", "outside"], true),
+        ] {
+            let (raise, kept) = raise(sent.clone());
+            assert_eq!(raise.all_gates(), wanted, "{sent}");
+            assert_eq!(raise.has_gate(), !wanted.is_empty(), "{sent}");
+            assert_eq!(kept.get("gates").is_some(), written, "{sent}: {kept}");
         }
     }
 

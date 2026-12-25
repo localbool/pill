@@ -232,6 +232,7 @@ fn answered_ask(w: &mut World, thread: &ThreadId, title: &str, said: &str) -> As
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![text_part("p1", title)],
         together: false,
         brief: Brief { context: format!("About {title}"), ..Default::default() },

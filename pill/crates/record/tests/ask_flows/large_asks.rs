@@ -120,6 +120,7 @@ fn raise(
         attachments,
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief,

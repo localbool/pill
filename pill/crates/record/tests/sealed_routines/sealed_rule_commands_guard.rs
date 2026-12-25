@@ -152,6 +152,7 @@ fn raising(title: &str, parts: Vec<NewPart>) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: pill_proto::ask::Brief { context: "Client A's contract review needs the clause numbered before it is sent back.".into(), ..Default::default() },

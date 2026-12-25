@@ -687,6 +687,7 @@ fn ask_for(thread: &ThreadId) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![part],
         together: false,
         brief: Brief { context: "The charts need a venue to print for; pick one so the run can go ahead.".into(), ..Default::default() },

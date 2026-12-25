@@ -2118,6 +2118,7 @@ mod tests {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             for_hive: None,
             for_hive_sandbox: None,
             via: None,

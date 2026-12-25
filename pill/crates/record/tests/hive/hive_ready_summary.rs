@@ -508,6 +508,7 @@ fn a_gated_item_with_an_open_ask_is_left_out() {
             attachments: Vec::new(),
             blocking: false,
             gate: Some("outside".into()),
+            gates: Vec::new(),
             parts: vec![serde_json::from_value(part).unwrap()],
             together: false,
             brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

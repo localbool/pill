@@ -3061,6 +3061,10 @@ pub struct Ask {
     /// The gate it is for.
     #[serde(default)]
     pub gate: Option<String>,
+    /// All gates when an ask is for more than one gate (the first is also in `gate`).
+    /// Empty for zero- or single-gate asks so older rows and clients stay byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<String>,
     pub state: AskState,
     pub parts: Vec<Part>,
     /// The asker says the parts go together: none acts until all required
@@ -3308,6 +3312,17 @@ pub fn parse_channel_prompt_key(key: &str) -> Option<(AskId, String, u8)> {
     bits.next().is_none().then_some((ask, part, again))
 }
 
+/// `gate`, then each of `gates` not named yet, in order.
+pub(crate) fn each_gate<'a>(gate: Option<&'a str>, gates: &'a [String]) -> Vec<&'a str> {
+    let mut each: Vec<&str> = Vec::new();
+    for gate in gate.into_iter().chain(gates.iter().map(String::as_str)) {
+        if !each.contains(&gate) {
+            each.push(gate);
+        }
+    }
+    each
+}
+
 impl Ask {
     /// The thread it is asked for: the one it stands in, else the one that
     /// raised it.
@@ -3316,6 +3331,28 @@ impl Ask {
             Actor::Thread { thread } => Some(thread),
             _ => None,
         })
+    }
+
+    /// Every gate it is for, each once, in order: none, the one in `gate`,
+    /// or all of `gates`. Whatever judges an ask by its gate reads this,
+    /// never `gate` alone, which names only the first of several.
+    pub fn all_gates(&self) -> Vec<&str> {
+        each_gate(self.gate.as_deref(), &self.gates)
+    }
+
+    /// Whether it is for any gate.
+    pub fn has_gate(&self) -> bool {
+        self.gate.is_some() || !self.gates.is_empty()
+    }
+
+    /// Whether `gate` is one it is for.
+    pub fn names_gate(&self, gate: &str) -> bool {
+        self.all_gates().contains(&gate)
+    }
+
+    /// Whether it is for a gate other than `gate`, beside it or instead.
+    pub fn has_other_gate(&self, gate: &str) -> bool {
+        self.all_gates().iter().any(|named| *named != gate)
     }
 
     /// When it last reached the member's Inbox, else when it was raised:
@@ -3379,12 +3416,12 @@ impl Ask {
     }
 
     /// What "Take all" never takes: a draft that goes outside, an ask for
-    /// the `outside` or `irreversible` gate, an approval that deletes
+    /// the `outside` or `irreversible` gate (among others or alone), an approval that deletes
     /// something, or computer use to set up on a machine (answered by
     /// itself once the machine is ready). The member answers each of these
     /// himself.
     pub fn outside_or_deleting(&self) -> bool {
-        matches!(self.gate.as_deref(), Some("outside" | "irreversible"))
+        self.all_gates().iter().any(|gate| matches!(*gate, "outside" | "irreversible"))
             || self.parts.iter().any(|p| match &p.spec {
                 PartSpec::Draft { .. }
                 | PartSpec::ComputerUse { .. }
@@ -3741,15 +3778,15 @@ pub(crate) fn ask_deliverables_tool_schema(_: &mut schemars::SchemaGenerator) ->
 }
 
 fn figures_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "Each {label, value, note?}." }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{label, value, note?}." }))
 }
 
 fn plan_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "Steps: {text, stops_if?}." }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{text, stops_if?}." }))
 }
 
 fn not_measured_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "Each {kind: projected|not_checked|pending, text}." }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{kind: projected|not_checked|pending, text}." }))
 }
 
 fn schema_value<T: JsonSchema>() -> Value {
@@ -3876,7 +3913,7 @@ pub fn ask_parts_format() -> Value {
     let needs: serde_json::Map<String, Value> =
         PartKind::ALL.iter().map(|kind| (kind.as_str().to_owned(), json!(if *kind == PartKind::Connect { CONNECT_NEEDS } else { kind.required_fields() }))).collect();
     json!({
-        "how": "Each of `ask_raise`'s `parts` is one flat object: its `kind` and the fields of that kind side by side, never nested under `spec`, with `id`, `required`, `recommended`, `on`, `blocks` and `when` beside them. A part that lacks what its kind needs is refused with what is missing and an example. A `connect` part needs its `connection` or its `account`, or, for an integration profile's sign-in, its `integration_id` and `integration_profile`. A `computer_use` part asks the member, in Inbox, to turn on computer use or grant OS `permissions` on a machine (`node`; left out, the asking thread's), and is answered yes by itself once that machine reports it ready: wait for the answer, then use the desktop again. An outcome, a routine, a role, a project's memory or a whole new project's setup is changed through its own command, never a `change` part. A model is asked for with a `model` part: what you suggest goes in `suggested`, never `recommended`. A `text` part may start filled with an editable proposal in `initial`. An ask with a `gate` may come back `withdrawn` at once, naming a standing approval: that is a yes, on that approval's terms. One naming its item's own `gate` needs at least one part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease` or `vault_unlock`), each such part required; a `choice` may sit beside it, or open it with `when`, since a choice or words alone never lift a gate: leave `gate` out of a plain question.",
+        "how": "Each of `ask_raise`'s `parts` is one flat object: its `kind` and the fields of that kind side by side, never nested under `spec`, with `id`, `required`, `recommended`, `on`, `blocks` and `when` beside them. A part that lacks what its kind needs is refused with what is missing and an example. A `connect` part needs its `connection` or its `account`, or, for an integration profile's sign-in, its `integration_id` and `integration_profile`. A `computer_use` part asks the member, in Inbox, to turn on computer use or grant OS `permissions` on a machine (`node`; left out, the asking thread's), and is answered yes by itself once that machine reports it ready: wait for the answer, then use the desktop again. An outcome, a routine, a role, a project's memory or a whole new project's setup is changed through its own command, never a `change` part. A model is asked for with a `model` part: what you suggest goes in `suggested`, never `recommended`. A `text` part may start filled with an editable proposal in `initial`. An ask with a `gate` may come back `withdrawn` at once, naming a standing approval: that is a yes, on that approval's terms. One naming its item's own `gate` needs at least one part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease` or `vault_unlock`), each such part required; a `choice` may sit beside it, or open it with `when`, since a choice or words alone never lift a gate: leave `gate` out of a plain question. To ask for several of its gates at once, list them in `gates`: a yes lifts each one its answerer decides, and no standing approval answers it or is made from it.",
         "part": part,
         "needs": needs,
         "examples": PartKind::ALL.map(|kind| kind.example()),
@@ -3893,6 +3930,49 @@ pub fn ask_parts_format() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gates an ask is for, on the wire: with none or one, a row reads
+    /// and writes as one from before `gates` does; with several, the first
+    /// is in `gate` too, for a client that knows only that.
+    #[test]
+    fn an_asks_gates_keep_their_wire_shape() {
+        let row = |gate: serde_json::Value, gates: Option<serde_json::Value>| {
+            let mut row = serde_json::json!({
+                "id": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "title": "Ship it?", "state": "open", "parts": [], "gate": gate,
+                "raised": { "by": serde_json::to_value(crate::rows::Actor::Hub).unwrap(), "at": 1 }, "rev": 1, "created_rev": 1,
+            });
+            if let Some(gates) = gates {
+                row["gates"] = gates;
+            }
+            serde_json::from_value::<Ask>(row).expect("a row")
+        };
+        let none = row(serde_json::Value::Null, None);
+        assert!(!none.has_gate() && none.all_gates().is_empty() && !none.names_gate("outside") && !none.has_other_gate("outside"));
+        let one = row("outside".into(), None);
+        assert_eq!(one.all_gates(), ["outside"]);
+        assert!(one.has_gate() && one.names_gate("outside") && !one.has_other_gate("outside") && one.has_other_gate("spends"));
+        for ask in [&none, &one] {
+            let kept = serde_json::to_value(ask).unwrap();
+            assert!(kept.get("gates").is_none(), "left out: {kept}");
+            assert_eq!(&serde_json::from_value::<Ask>(kept).unwrap(), ask);
+        }
+        let two = row("outside".into(), Some(serde_json::json!(["outside", "irreversible"])));
+        assert_eq!(two.all_gates(), ["outside", "irreversible"], "each once");
+        assert!(two.names_gate("irreversible") && two.has_other_gate("outside") && two.has_other_gate("irreversible"));
+        let kept = serde_json::to_value(&two).unwrap();
+        assert_eq!((&kept["gate"], &kept["gates"]), (&serde_json::json!("outside"), &serde_json::json!(["outside", "irreversible"])));
+        assert_eq!(serde_json::from_value::<Ask>(kept).unwrap(), two);
+
+        // Take all leaves one of these wherever it is named.
+        for (gate, gates, left) in [
+            ("spends", serde_json::json!(["spends", "irreversible"]), true),
+            ("spends", serde_json::json!(["spends", "outside"]), true),
+            ("outside", serde_json::json!([]), true),
+            ("spends", serde_json::json!(["spends", "rules"]), false),
+        ] {
+            assert_eq!(row(gate.into(), Some(gates.clone())).outside_or_deleting(), left, "{gates}");
+        }
+    }
 
     /// Where `always` holds, as the hub keeps it on an ask: the words a
     /// client reads (`kind`, `project`), left out when none, and none when

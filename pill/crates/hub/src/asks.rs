@@ -127,6 +127,7 @@ pub fn raise_of(thread: &ThreadId, ask: &AskId, detail: &AskDetail, place: &str)
         // withdrawn when that turn ends, so it never holds up a later one.
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: Default::default(),
@@ -326,6 +327,7 @@ mod tests {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             state,
             parts,
             together: false,

@@ -449,7 +449,11 @@ impl pill_proto::ReadArgs for WithPath {
 /// and an error inside it comes with no path; read on its own, the brief
 /// says where (`not_measured[0]: missing field `kind``). An error the brief
 /// does not explain (no `title`, say) is the ask's own.
-fn ask_raise(args: &Value) -> Result<pill_proto::command::AskRaise, String> {
+///
+/// `gate` sent as a list, as `item_file` takes it, is read as `gates`.
+fn ask_raise(mut args: Value) -> Result<pill_proto::command::AskRaise, String> {
+    gate_list_as_gates(&mut args);
+    let args = &args;
     serde_path_to_error::deserialize(args).map_err(|err| {
         if let Some(why) = null_listed::<pill_proto::command::AskRaise>(err.path(), args.clone()) {
             return why;
@@ -465,12 +469,27 @@ fn ask_raise(args: &Value) -> Result<pill_proto::command::AskRaise, String> {
     })
 }
 
+/// `gate: [...]` moved into `gates`, before any it names already. Beside a
+/// `gates` that is no list, both are left as sent, for serde to refuse; what
+/// is in the list is not judged here.
+fn gate_list_as_gates(args: &mut Value) {
+    let Some(fields) = args.as_object_mut() else { return };
+    if !fields.get("gate").is_some_and(Value::is_array) || !matches!(fields.get("gates"), None | Some(Value::Null | Value::Array(_))) {
+        return;
+    }
+    let Some(Value::Array(mut gates)) = fields.remove("gate") else { return };
+    if let Some(Value::Array(named)) = fields.remove("gates") {
+        gates.extend(named);
+    }
+    fields.insert("gates".to_owned(), Value::Array(gates));
+}
+
 /// The command `name` with `args`, as the record reads it; refused, why,
 /// with where in `args` it went wrong when that is known.
 pub(crate) fn command(name: &str, args: Value) -> Result<pill_proto::Command, String> {
     use serde::Deserialize;
     if name == "ask.raise" {
-        return ask_raise(&args).map(pill_proto::Command::AskRaise);
+        return ask_raise(args).map(pill_proto::Command::AskRaise);
     }
     match pill_proto::Command::read_with(name, args, &mut WithPath) {
         Some(read) => read,
@@ -1478,6 +1497,47 @@ mod tests {
         assert!(matches!(&ask.parts[0].spec, pill_proto::PartSpec::Choice { options, .. } if options[0].blocks.len() == 1));
         assert!(ask.parts[0].on.as_ref().is_some_and(|on| on.last_message.as_deref() == Some("Ready?")));
         assert!(ask.parts[6].when.is_some() && ask.parts[0].blocks.len() == 1);
+    }
+
+    /// Several gates read alike however an agent sends them: in `gates`, as
+    /// the list `item_file` takes in `gate`, as a string holding the list,
+    /// or in both. What is no list of names is refused, saying where.
+    #[test]
+    fn an_asks_gates_are_read_however_they_are_sent() {
+        let ask = |extra: Value| {
+            let mut args = json!({ "title": "Ship it?", "context": "The release goes out.", "parts": [approve_part()] });
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            super::command("ask.raise", read("ask_raise", args))
+        };
+        let both = ["outside", "irreversible"];
+        for (sent, wanted) in [
+            (json!({ "gates": both }), &both[..]),
+            (json!({ "gate": both }), &both[..]),
+            (json!({ "gate": both, "gates": null }), &both[..]),
+            (json!({ "gates": "[\"outside\",\"irreversible\"]" }), &both[..]),
+            (json!({ "gate": "outside", "gates": ["irreversible"] }), &both[..]),
+            (json!({ "gate": ["outside"], "gates": ["irreversible", "outside"] }), &both[..]),
+            (json!({ "gate": "outside" }), &both[..1]),
+            (json!({ "gate": ["outside"] }), &both[..1]),
+            (json!({ "gate": [] }), &[]),
+            (json!({ "gate": null }), &[]),
+        ] {
+            let Ok(Command::AskRaise(raise)) = ask(sent.clone()) else { panic!("{sent}: {:?}", ask(sent.clone())) };
+            assert_eq!(raise.all_gates(), wanted, "{sent}");
+        }
+        for (sent, says) in [
+            (json!({ "gate": ["outside", 7] }), "integer"),
+            (json!({ "gate": { "name": "outside" } }), "map"),
+            (json!({ "gate": ["outside"], "gates": "irreversible" }), "gate"),
+            (json!({ "gates": "irreversible" }), "gates"),
+        ] {
+            let why = ask(sent.clone()).expect_err("refused");
+            assert!(why.contains(says), "{sent}: {why}");
+        }
+    }
+
+    fn approve_part() -> Value {
+        json!({ "kind": "approve", "action": "Ship it", "does": "Ships it.", "where": "The site", "undo": "Roll back." })
     }
 
     #[test]

@@ -64,6 +64,7 @@ fn ask_of(thread: Option<&ThreadId>, title: &str, context: &str, parts: Vec<NewP
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: pill_proto::Brief { context: context.into(), ..Default::default() },

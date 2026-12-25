@@ -802,6 +802,7 @@ fn ask_for_pinned(ctx: &mut Ctx, wiki: &Wiki, page: &WikiPage, a: &WikiWrite, su
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Change {
@@ -1920,6 +1921,7 @@ fn ask_for_pinned_move(ctx: &mut Ctx, wiki: &Wiki, moving: &[WikiPage], targets:
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: None,
             spec: PartSpec::Change {

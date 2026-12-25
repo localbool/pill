@@ -1679,7 +1679,7 @@ pub(crate) fn page_ask_held(a: &AskRaise, member: &MemberId) -> R<()> {
     if a.thread.is_some() {
         return invalid("a view's ask names no `thread`: read the answer in the view and pass it on with `thread.send`");
     }
-    if a.gate.is_some() {
+    if a.has_gate() {
         return invalid("a view raises an ask for no `gate`");
     }
     if a.blocking {

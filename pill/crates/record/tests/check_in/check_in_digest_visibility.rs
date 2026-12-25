@@ -190,6 +190,7 @@ fn a_reclaim_is_said_due_only_where_the_sweep_takes_it_back() {
             attachments: Vec::new(),
             blocking: true,
             gate: None,
+            gates: Vec::new(),
             parts: vec![serde_json::from_value(part).unwrap()],
             together: false,
             brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

@@ -243,6 +243,7 @@ fn raise(thread: Option<&ThreadId>, title: &str, part: NewPart) -> Command {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![part],
         together: false,
         brief: pill_proto::ask::Brief { context: CONTEXT.into(), ..Default::default() },

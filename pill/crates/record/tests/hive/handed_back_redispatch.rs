@@ -655,6 +655,7 @@ fn ask_about(w: &mut World, thread: &ThreadId, item: &ItemId, blocking: bool) {
             attachments: Vec::new(),
             blocking,
             gate: None,
+            gates: Vec::new(),
             parts: vec![serde_json::from_value(part).unwrap()],
             together: false,
             brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },

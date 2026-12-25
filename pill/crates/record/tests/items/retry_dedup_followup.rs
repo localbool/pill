@@ -409,6 +409,7 @@ fn a_question_retry_while_the_peer_is_held_by_its_own_ask_is_the_question() {
             attachments: Vec::new(),
             blocking: true,
             gate: None,
+            gates: Vec::new(),
             parts: vec![serde_json::from_value(PartKind::Text.example()).unwrap()],
             together: false,
             brief: pill_proto::Brief { context: CONTEXT.into(), ..Default::default() },

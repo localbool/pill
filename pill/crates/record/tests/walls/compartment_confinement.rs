@@ -1020,6 +1020,7 @@ fn the_owners_assistant_approves_no_work_or_files_on_a_machine() {
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart { id: Some(pill_proto::ask::HOST_FILE_PART.into()), spec: PartSpec::Approve { action: "Read /repo/.env on MacBook Pro".into(), does: "It reads all of it.".into(), place: "MacBook Pro".into(), undo: "This once".into() }, required: true, recommended: None, on: None, blocks: Vec::new(), when: None }],
         together: false,
         brief: Default::default(),

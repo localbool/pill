@@ -638,6 +638,7 @@ pub fn text_ask(thread: &ThreadId, to: Option<&MemberId>, title: &str) -> AskRai
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![NewPart {
             id: Some("p1".into()),
             spec: PartSpec::Text { question: "What should it say?".into(), multiline: false, initial: String::new(), placeholder: String::new() },

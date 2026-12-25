@@ -58,6 +58,7 @@ fn raise_about(thread: Option<&ThreadId>, item: Option<&ItemId>, parts: Vec<NewP
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts,
         together: false,
         brief: pill_proto::Brief {

@@ -142,6 +142,7 @@ fn raising(thread: Option<&ThreadId>, item: Option<&ItemId>, title: &str, part: 
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![part],
         together: false,
         brief: pill_proto::Brief { context: CONTEXT.into(), ..Default::default() },

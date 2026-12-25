@@ -415,6 +415,7 @@ fn raise(thread: &ThreadId, title: &str, context: &str, sources: Vec<RetentionSo
         attachments: Vec::new(),
         blocking: false,
         gate: None,
+        gates: Vec::new(),
         parts: vec![text_part("p1", &format!("{title}: what should it say?"))],
         together: false,
         brief: Brief { context: context.into(), ..Default::default() },

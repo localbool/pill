@@ -2132,7 +2132,7 @@ fn decider_gave(ctx: &Ctx, ask: &Ask, given: &PartAnswer, decides: &Decides) -> 
 }
 
 /// Whether an answered ask approves the gate `gate` of `item`: it is about
-/// that item and for that gate (its own gate, or with none, an approval of
+/// that item and for that gate (one of its own gates, or with none, an approval of
 /// that action); it has at least one part that acts (an approval, a draft
 /// or a spend), each answered yes (or yes from now on) that did not lapse;
 /// no part of it was declined; and each yes was given by who decides the
@@ -2167,12 +2167,13 @@ pub(crate) fn ask_satisfies_gate(ctx: &Ctx, ask: &Ask, item: &Item, gate: &str) 
     Ok(true)
 }
 
-/// Whether `ask` is about gate `gate` at all: its own gate, or with none,
-/// an approval of that action.
+/// Whether `ask` is about gate `gate` at all: one of its own gates, or with
+/// none, an approval of that action.
 fn ask_for_gate(ask: &Ask, gate: &str) -> bool {
-    match ask.gate.as_deref() {
-        Some(named) => named == gate,
-        None => ask.active_parts().iter().any(|p| matches!(&p.spec, PartSpec::Approve { action, .. } if action == gate)),
+    if ask.has_gate() {
+        ask.names_gate(gate)
+    } else {
+        ask.active_parts().iter().any(|p| matches!(&p.spec, PartSpec::Approve { action, .. } if action == gate))
     }
 }
 
@@ -2437,7 +2438,7 @@ fn withdraw_lifted_asks(ctx: &mut Ctx, item: &Item, lifted: &[(RuleId, Vec<Optio
                 continue;
             }
             if rule_covers_approval(&rule, &ask)
-                && ask.gate.as_deref().is_none_or(|named| named == gate)
+                && !ask.has_other_gate(gate)
                 && ask.to.as_ref().is_none_or(|to| *to == rule.origin.member)
                 && !names_another_gate(ctx, &ask, Some(item), gate, &active)?
                 && ask_in_scope(ctx, &ask, &rule)?
@@ -2691,7 +2692,7 @@ fn approvals_of(ctx: &Ctx, item: &Item) -> R<Vec<String>> {
     // Every gate an answered ask is about, in the order they are read.
     let mut gates: Vec<&str> = Vec::new();
     for ask in &asks {
-        if let Some(gate) = ask.gate.as_deref() {
+        for gate in ask.all_gates() {
             if !gates.contains(&gate) {
                 gates.push(gate);
             }
@@ -3814,6 +3815,11 @@ fn rule_added(ctx: &mut Ctx, id: &str) -> R<()> {
             &[Sql::Text(standing.gate.clone())],
         )?;
         for ask in for_gate {
+            // The column holds the first of several gates: an ask for
+            // another too is the member's, never answered by a rule for one.
+            if ask.has_other_gate(&standing.gate) {
+                continue;
+            }
             if asks.iter().any(|a| a.id == ask.id)
                 || Some(&ask.id) == made_by.as_ref()
                 || !ask_in_scope(ctx, &ask, &rule)?
@@ -3924,7 +3930,9 @@ fn projects_it_may_start(ctx: &Ctx, rule: &Rule) -> R<Vec<ProjectId>> {
 /// ask for its gate (or one whose every part approves an action behind
 /// it), asking only for approval ([`only_approvals`]), none of it declined
 /// or answered in words. What an approval's `action` says is its asker's
-/// words, never matched to the gate when the ask names one.
+/// words, never matched to the gate when the ask names one. An ask for
+/// several gates is never covered: a rule is for one, and a yes to that one
+/// is no yes to the others.
 fn rule_covers_approval(rule: &Rule, ask: &Ask) -> bool {
     let parts = ask.active_parts();
     let approvals = only_approvals(ask);
@@ -3933,9 +3941,12 @@ fn rule_covers_approval(rule: &Rule, ask: &Ask) -> bool {
     let refused = parts
         .iter()
         .any(|p| p.answer.as_ref().is_some_and(|a| matches!(a.value, AnswerValue::No | AnswerValue::Text { .. })));
+    // A send the record asks for names its gate and, as its action, its
+    // recipient's key: a rule for that key covers it too.
     rule.standing().is_some_and(|standing| {
-        ask.gate.as_deref() == Some(standing.gate.as_str())
-            || parts.iter().all(|p| matches!(&p.spec, PartSpec::Approve { action, .. } if *action == standing.gate))
+        ask.all_gates().len() <= 1
+            && (ask.gate.as_deref() == Some(standing.gate.as_str())
+                || parts.iter().all(|p| matches!(&p.spec, PartSpec::Approve { action, .. } if *action == standing.gate)))
     }) && approvals
         && !refused
 }
@@ -4026,7 +4037,12 @@ fn judge_lift(ctx: &Ctx, rule: &Rule, ask: &Ask, active: &[Rule], added: bool) -
     let Some(standing) = rule.standing() else {
         return Ok(Lift::Nothing);
     };
-    if !rule_covers_approval(rule, ask) || ask.gate.as_deref().is_some_and(|gate| gate != standing.gate) {
+    // For several gates: left whole for the member, even one the rule was
+    // said to answer.
+    if ask.all_gates().len() > 1 {
+        return Ok(Lift::Refused);
+    }
+    if !rule_covers_approval(rule, ask) || ask.has_other_gate(&standing.gate) {
         return Ok(Lift::Nothing);
     }
     let item = match &ask.item {
@@ -4194,7 +4210,7 @@ pub(crate) fn rule_answering_raised(ctx: &Ctx, ask: &Ask) -> R<Option<Rule>> {
         if ask.to.as_ref().is_some_and(|to| *to != rule.origin.member) || !rule_covers_approval(rule, ask) || !ask_in_scope(ctx, ask, rule)? {
             continue;
         }
-        if ask.gate.as_deref().is_some_and(|named| named != gate) || names_another_gate(ctx, ask, Some(&item), gate, &rules)? {
+        if ask.has_other_gate(gate) || names_another_gate(ctx, ask, Some(&item), gate, &rules)? {
             continue;
         }
         if !matches!(judge_lift(ctx, rule, ask, &rules, false)?, Lift::Lifts { .. }) && !lifted_already(ctx, rule, &item)? {
@@ -4290,7 +4306,7 @@ fn told_rule_withdrew(ctx: &Ctx, rule: &Rule, ask: &Ask) -> R<String> {
     let declined = parts
         .iter()
         .any(|p| p.answer.as_ref().is_some_and(|a| matches!(a.value, AnswerValue::No | AnswerValue::Text { .. })));
-    let remote_covered = rule.standing().is_some_and(|standing| crate::reduce::remote::is_key(&standing.gate) && ask.gate.as_deref() == Some(standing.gate.as_str())) && !declined;
+    let remote_covered = rule.standing().is_some_and(|standing| crate::reduce::remote::is_key(&standing.gate) && ask.gates.is_empty() && ask.gate.as_deref() == Some(standing.gate.as_str())) && !declined;
     if remote_covered {
         return Ok(format!(
             "Your ask \u{201c}{title}\u{201d} is answered by a rule the member added: {said}. Nothing was run: call `job_start` again with the same command, and it runs without asking."
@@ -14849,6 +14865,7 @@ mod reserved_event_tests {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![serde_json::from_value(part).unwrap()],
             together: false,
             brief: Brief {
@@ -15427,6 +15444,7 @@ mod item_target_wall_tests {
                 attachments: Vec::new(),
                 blocking: false,
                 gate: None,
+                gates: Vec::new(),
                 parts: vec![serde_json::from_value(part).unwrap()],
                 together: false,
                 brief: Brief { context: "A test fixture.".into(), ..Default::default() },

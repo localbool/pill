@@ -454,6 +454,7 @@ fn the_members_choice_between_level_inboxes_is_kept_on_the_thread() {
             attachments: Vec::new(),
             blocking: false,
             gate: None,
+            gates: Vec::new(),
             parts: vec![NewPart {
                 id: Some("which".into()),
                 spec: ask.parts[0].spec.clone(),

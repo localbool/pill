@@ -3484,7 +3484,7 @@ pub const WIKI_REVIEW_OMITTED: &[(&str, &[&str])] = &[
     ("recall_read", &["project", "exclude_projects", "contact", "exclude_contacts", "context", "line", "recall", "fields"]),
     ("files_list_on_node", &["place", "include_hidden", "include_ignored"]),
     ("files_read_from_node", &["place", "offset", "length", "line_numbers"]),
-    ("ask_raise", &["attachments", "blocks", "figures", "plan", "not_measured", "gate", "item", "thread", "to", "together", "blocking"]),
+    ("ask_raise", &["attachments", "blocks", "figures", "plan", "not_measured", "gate", "gates", "item", "thread", "to", "together", "blocking"]),
 ];
 
 /// What a project's Hive check-in is listed beyond its tier's core

@@ -908,7 +908,7 @@ fn ask_raise_held(page: &SidebarPage, member: &MemberId, args: &mut Value) -> Re
     if asked.thread.is_some() {
         return Err("a view's ask names no `thread`: read the answer in the view and pass it on with `thread.send`".into());
     }
-    if asked.gate.is_some() {
+    if asked.has_gate() {
         return Err("a view raises an ask for no `gate`".into());
     }
     if asked.blocking {
