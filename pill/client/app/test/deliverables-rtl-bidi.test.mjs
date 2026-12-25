@@ -42,7 +42,24 @@ test("the bar's name takes its own direction, figures are isolated left to right
   assert.match(read("adapters/MediaAdapter.tsx"), /<span class="dla-readout" aria-live="off">\s*<bdi dir="ltr">\{`\$\{formatUs\(secondsToUs\(time\(\)\)\)\} \/ \$\{formatUs\(secondsToUs\(duration\(\)\)\)\}`\}<\/bdi>/);
   assert.match(read("office/DocumentEditor.tsx"), /<span class="dlv-docs-tablesize dlv-docs-num" aria-hidden="true"><bdi dir="ltr">\{`\$\{pick\(\)\.rows\} × \$\{pick\(\)\.cols\}`\}<\/bdi><\/span>/);
 
+  // Docs' and Compare's own counts and words: each isolated inside a readout that keeps the app's direction.
+  const docs = read("office/DocumentEditor.tsx");
+  assert.match(docs, /<span class="dlv-doc-table-more-n"><bdi dir="ltr">\{words\(\)\}<\/bdi><\/span>/);
+  // Find's count is empty before anything is typed, and hidden so (`:empty`): no wrapper stands in it then.
+  assert.match(docs, /dlv-docfind-count" aria-live="polite">\s*(?:\{\/\*[^*]*\*\/\}\s*)?<Show when=\{findCountWord\([^\n]*findQuery\(\)\)\}>\{\(n\) => <bdi dir="ltr">\{n\(\)\}<\/bdi>\}<\/Show>\s*<\/span>/);
+  assert.match(read("office/css/office.css"), /\.dlv-mfind-n\{unicode-bidi:plaintext\}/, "a phone's, in its own order by the stylesheet");
+  assert.match(read("office/OfficeView.tsx"), /<span class="dlv-office-diff-sum"><bdi dir="ltr">\{d\(\)\.summary\}<\/bdi><\/span>/);
+  assert.match(docs, /<bdi dir="ltr">Showing the first \{DOC_BLOCKS_MOST/);
+  const foot = docs.slice(docs.indexOf("const statusBar = () => ("), docs.indexOf("const page = () => ("));
+  assert.equal((foot.match(/dlv-docs-num"/g) ?? []).length, 12);
+  assert.equal((foot.match(/dlv-docs-num"><bdi dir="ltr">/g) ?? []).length, 12, "every count, and the zoom");
+  const compare = read("CompareView.tsx");
+  for (const words of ["{h().name}", "{stepperWords(props.at, total())}", "{here()!.where} {here()!.how}", "{`${x.c.where} ${x.c.how}`}"]) assert.ok(compare.includes(`<bdi dir="ltr">${words}</bdi>`), words);
+  assert.doesNotMatch(foot + compare, /<(?:footer|p|div|dl|dd)[^>]* dir=/, "no readout of its own turned");
+
   const css = read("deliverables.css");
+  assert.equal((css.match(/\.dlv-para \.dlv-marker\{[^}]*margin-inline-start:/g) ?? []).length, 2, "a note's number a little after the words, on either side");
+  assert.doesNotMatch(css, /\.dlv-para \.dlv-marker\{[^}]*margin-(?:left|right)/);
   assert.match(css, /\n\.dlv-note-body,\.dlv-reply>span:not\(\.dlv-note-by\),\.dlv-notes textarea\.dlv-input\{unicode-bidi:plaintext\}/);
   assert.match(css, /\n\.dlv-note-body,\.dlv-note-by\{margin-block:4px 0;margin-inline:30px 0;/);
   assert.match(css, /\n\.dlv-replies\{margin-block:6px 0;margin-inline:30px 0;/);

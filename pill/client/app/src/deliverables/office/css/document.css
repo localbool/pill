@@ -110,27 +110,50 @@
 .dlv-office-doc .dlv-para{min-height:1.6em;border-radius:2px}
 .dlv-office-doc[data-editable=true] .dlv-para{cursor:text}
 .dlv-office-doc[data-editable=true] .dlv-para.is-kept{cursor:default}
-/* The paragraph the tools act on: a bar at its start, never a focus ring. */
+/* The paragraph the tools act on: a bar at the edge its words are set against, never a focus ring. It stays while the
+   paragraph is open, the crisp mark of where the typing goes; the ground round the words is one soft tone running a
+   little past them (a spread, which moves no line), never a frame they touch. */
 .dlv-office-doc .dlv-para.is-current::before{content:"";position:absolute;inset-block:2px;inset-inline-start:-14px;width:3px;border-radius:2px;background:#3A6DB8}
-.dlv-office-doc .dlv-para.is-editing{box-shadow:0 0 0 2px #3A6DB8;background:#F6F8FC}
+.dlv-office-doc .dlv-para.is-current.is-set-end::before{inset-inline:auto -14px}
+.dlv-office-doc .dlv-para.is-editing{border-radius:6px;background:var(--doc-edit);box-shadow:0 0 0 6px var(--doc-edit)}
 /* Kept as it is: a quiet dotted rule at its start. */
 .dlv-office-doc .dlv-para.is-kept::after,.dlv-office-tablewrap.is-kept::after{content:"";position:absolute;inset-block:2px;inset-inline-start:-8px;border-inline-start:2px dotted #A9AAA2}
-.dlv-office-doc .dlv-para.is-list{padding-inline-start:1.4em}
+/* A list item: its marker, then its words hanging from one edge, at the file's indent (`--_ind`, `paragraphCss`) as
+   Pages prints them. The marker's column is a gutter within that indent (`--_gutter`, in the paragraph's own em), the
+   rest of the indent (`--_room`) before the item. A marker wider than the gutter takes that room first (its negative
+   margin), and only past it moves the words on, so it never leaves the paper; a long one (`Article IV.`) has the item
+   take the whole indent, its bar and open ground round the marker too. With no indent the marker starts at
+   the page's margin, as other paragraphs do. The marker's glyph is set as the words' first
+   run is, on a line as tall as theirs (the open box's, `lineAsDrawn`), so the two share a baseline. One line apart as Pages sets them: no floor over a line's own height. */
+.dlv-office-doc .dlv-para.is-list{--_gutter:2.1em;--_room:max(0px,var(--_ind,0px) - var(--_gutter));display:grid;grid-template-columns:minmax(var(--_gutter),max-content) minmax(0,1fr);align-items:start;min-height:1lh;margin-block-end:.7em;margin-inline-start:var(--_room)}
+.dlv-office-doc .dlv-para.is-list.has-long-marker{--_room:0px;grid-template-columns:minmax(max(var(--_ind,0px),var(--_gutter)),max-content) minmax(0,1fr)}
+.dlv-para.is-list>*{grid-column:2}
+.dlv-para.is-list>.dlv-list-marker{grid-column:1}
+.dlv-list-marker{justify-self:end;box-sizing:border-box;min-inline-size:var(--_gutter);margin-inline-start:calc(-1*var(--_room));padding-inline:min(.5em,var(--_ind,0px)) .2em;text-align:start;white-space:nowrap;pointer-events:none;user-select:none;-webkit-user-select:none}
+.dlv-list-marker>span::before{content:attr(data-marker)}
+.dlv-para.is-editing>.dlv-list-marker>span{display:block;line-height:var(--_line,inherit)}
+/* Set against its end or in the middle, the marker goes with the words, as Word has it; its open box has the column. */
+.dlv-office-doc .dlv-para.is-list:is(.is-set-end,.is-set-center):not(.is-editing){display:block;margin-inline-start:var(--_ind,0px)}
+.dlv-para.is-list:is(.is-set-end,.is-set-center):not(.is-editing)>.dlv-list-marker{display:inline-block;min-inline-size:0;margin:0;padding-inline:0 .6em}
 /* The edit box sets the words in the paragraph's own font and size (`paragraphEditStyle`), never the page's Georgia.
    No floor of its own: 1.6em of a 20pt line's size stood taller than the line drawn, so the paragraph jumped as the box
-   opened; `.dlv-para` keeps its 1.6em floor in its own size, and `rows=1` with `grow` one line at least. */
-.dlv-office-edit{display:block;width:100%;box-sizing:border-box;min-height:0;margin:0;padding:0;border:0;outline:0;background:transparent;color:inherit;font:inherit;font-family:var(--dlv-edit-font,inherit);font-size:var(--dlv-edit-size,inherit);line-height:inherit;letter-spacing:inherit;resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word}
+   opened; `.dlv-para` keeps its 1.6em floor in its own size, and `rows=1` with `grow` one line at least. Its lines stand
+   where the paragraph's do (`match-parent`, which Chrome and Safari take under their prefix): a side the file sets,
+   else the paragraph's own start. */
+.dlv-office-edit{display:block;width:100%;box-sizing:border-box;min-height:0;margin:0;padding:0;border:0;outline:0;text-align:-webkit-match-parent;text-align:match-parent;background:transparent;color:inherit;caret-color:var(--doc-cell-at);font:inherit;font-family:var(--dlv-edit-font,inherit);font-size:var(--dlv-edit-size,inherit);line-height:inherit;letter-spacing:inherit;resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word}
 
 .dlv-office-tablewrap{position:relative;max-width:100%;overflow-x:auto;overflow-y:hidden}
 .dlv-office-doc .dlv-doc-table td{min-width:48px}
 .dlv-office-doc .dlv-doc-table td.is-editable{cursor:text}
 .dlv-office-doc .dlv-doc-table td.is-editing{padding:0}
-.dlv-office-cell-edit{display:block;width:100%;box-sizing:border-box;min-height:28px;padding:4px 8px;border:0;outline:0;background:#F6F8FC;color:inherit;font:inherit}
+.dlv-office-cell-edit{display:block;width:100%;box-sizing:border-box;min-height:28px;padding:4px 8px;border:0;outline:0;text-align:-webkit-match-parent;text-align:match-parent;background:var(--doc-edit);color:inherit;font:inherit}
 
 /* Narrow: the page fills the width with a phone's margins. */
 @container (max-width: 599px){
   .dlv-office-doc{margin:8px;padding:24px 20px;font-size:16px}
   .dlv-office-doc .dlv-para.is-current::before{inset-inline-start:-10px}
+  .dlv-office-doc .dlv-para.is-current.is-set-end::before{inset-inline:auto -10px}
+  .dlv-office-doc .dlv-para.is-editing{border-radius:8px;box-shadow:0 0 0 4px var(--doc-edit)}
 }
 
 @media (pointer:coarse){
@@ -140,25 +163,27 @@
   .dlv-office-tools .dlv-office-viewswitch .dlv-tool{border-radius:var(--u-r-pill)}
   .dlv-office-tools .dlv-office-viewswitch .dlv-tool{min-height:44px}
   .dlv-office-outline-item{min-height:44px}
-  .dlv-office-cell-edit{min-height:44px;font-size:16px}
-  /* At least 16px so iOS never zooms in on it; a larger size of the paragraph's own (a heading) is kept, over the app's
-     every-field 16px under a finger (design/app.css), which would set a 20pt heading's box at 16px. */
-  .dlv-office-doc textarea.dlv-office-edit{font-size:max(16px, var(--dlv-edit-size, 1em)) !important}
+  /* No finger's floor on its height: the tap has landed on the cell already, and the row would grow under it. */
+  .dlv-office-doc .dlv-office-cell-edit{font-size:inherit !important}
+  /* The size its words are drawn at, over the app's every-field 16px under a finger (design/app.css): they never grow,
+     nor wrap anew, as they are tapped. The page allows no zoom of its own (index.html `maximum-scale=1`), so a smaller
+     field brings none on focus; a file opened over another screen does allow it (`DeliverableOverlay`, `allowZoom`). */
+  .dlv-office-doc textarea.dlv-office-edit{font-size:var(--dlv-edit-size,inherit) !important}
 }
 
 /* A table (Iter 2C): the cell the caret is in (its row and column tools act on it) a hairline in the caret's blue; a
    cell the engine cut or left out (Iter 3E `cut_cells`) is drawn as it is, on a quiet ground, and never opens a box. The
    paper's own colours (it is paper in both modes), named once (Review 1 M7). */
-.dlv-office-doc{--doc-cell-at:#3A6DB8;--doc-cell-kept:#F6F6F2;--doc-cell-kept-ink:#4A4B45;--doc-more-pill:#E8E8E2;--doc-more-pill-on:#DDDDD6;--doc-rule:#9A9B94;--doc-select:rgba(17,85,204,0.22)}
+.dlv-office-doc{--doc-cell-at:#3A6DB8;--doc-edit:#EDF2FA;--doc-cell-kept:#F6F6F2;--doc-cell-kept-ink:#4A4B45;--doc-more-pill:#E8E8E2;--doc-more-pill-on:#DDDDD6;--doc-rule:#9A9B94;--doc-select:rgba(17,85,204,0.22)}
 .dlv-office-doc .dlv-doc-table td.is-at{box-shadow:inset 0 0 0 1px var(--doc-cell-at)}
 .dlv-office-doc .dlv-doc-table td.is-cut{cursor:default;background:var(--doc-cell-kept);color:var(--doc-cell-kept-ink)}
 /* A table past the engine's bound (500 rows, 50 columns): what is left undrawn counted under it as quiet tokens on the
    kept cells' paper tone, with a pill to Pages (which draws it whole). A flat tone step: no rule, ring or shadow. It
-   stays at the table's start as the table scrolls sideways. It sits close under its table (6px) and the table's own
+   stays in sight as the table scrolls sideways, held at both edges: the scroller runs as its table does, it as the app. It sits close under its table (6px) and the table's own
    1em before the next block moves below it (`has-more`), so it reads as the table's and never kisses what follows. */
 .dlv-office-tablewrap.has-more>.dlv-doc-table{margin-bottom:0}
 .dlv-office-tablewrap.has-more{margin-bottom:1em}
-.dlv-office-doc .dlv-doc-table-more{position:sticky;inset-inline-start:0;display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;box-sizing:border-box;max-width:100%;margin-top:6px;padding-block:6px;padding-inline:14px;border-radius:var(--u-r-panel,12px);background:var(--doc-cell-kept);color:var(--doc-cell-kept-ink);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-office-doc .dlv-doc-table-more{position:sticky;inset-inline:0;display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;box-sizing:border-box;max-width:100%;margin-top:6px;padding-block:6px;padding-inline:14px;border-radius:var(--u-r-panel,12px);background:var(--doc-cell-kept);color:var(--doc-cell-kept-ink);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .dlv-office-doc .dlv-doc-table-more-n{min-width:0}
 .dlv-office-doc .dlv-doc-table-more-pages{flex:none;min-height:28px;margin:0;margin-inline:auto -8px;padding:0 14px;border:0;border-radius:var(--u-r-pill,999px);background:var(--doc-more-pill);color:var(--doc-cell-kept-ink);font:var(--u-t-small);cursor:pointer}
 @media (hover:hover){.dlv-office-doc .dlv-doc-table-more-pages:hover{background:var(--doc-more-pill-on)}}

@@ -115,6 +115,7 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
 .dlv-docs-ruler-margin.is-end{inset-inline-end:0}
 .dlv-docs-ruler-ticks{position:absolute;top:0;inset-inline-start:0;width:816px;height:16px;fill:none;stroke:color-mix(in srgb,var(--u-text) 34%,transparent);stroke-width:1}
 .dlv-docs-ruler-n{position:absolute;top:1px;transform:translateX(-50%);color:var(--u-text-2);font:9px/1 var(--u-sans);font-variant-numeric:tabular-nums}
+.dlv-docs-ruler-track[dir=rtl]>.dlv-docs-ruler-n{transform:translateX(50%)}
 
 /* Show outline unchecked: gone beside the page too. Beside the page it sticks under the head. */
 .dlv-office-docwrap[data-outline=off] .dlv-office-outline{display:none}
@@ -141,7 +142,7 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
 .dlv-docs-wc-title{margin:0 0 8px;font:var(--u-t-name);color:var(--u-text)}
 .dlv-docs-wc-rows{display:grid;grid-template-columns:1fr auto;gap:6px 24px;margin:0}
 .dlv-docs-wc-rows dt{color:var(--u-text-2);font:var(--u-t-ui)}
-.dlv-docs-wc-rows dd{margin:0;text-align:end;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
+.dlv-docs-wc-rows dd{margin:0;text-align:right;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
 
 /* --------------------------------------------------------------------------------------------- narrower surfaces */
 

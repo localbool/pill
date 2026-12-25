@@ -112,7 +112,7 @@ test("in Chrome: a selection on the paper is one blue in Dark and in Light, and 
         return { ground: getComputedStyle(t, "::selection").backgroundColor, under: getComputedStyle(t.closest(".dlv-para")).backgroundColor, row: { x: r.left + 2, y: r.top + 2, w: 180, h: Math.min(r.height, line) - 4 } };
       })()`);
       assert.equal(box.ground, SELECT, at("in the box: the paper's blue"));
-      assert.equal(box.under, "rgb(246, 248, 252)", at("the box's own ground"));
+      assert.equal(box.under, "rgb(237, 242, 250)", at("the box's own ground"));
       const boxed = census((await picture()).img, box.row, page.scale, INKS);
       assert.ok(apart(boxed.ground, ON_BOX) <= 3, at(`in the box the words stand on the blue (${boxed.ground}, wanted ${ON_BOX})`));
       assert.ok(boxed.counts.ink > 40, at(`and keep the paper's ink (${boxed.counts.ink} pixels of it)`));

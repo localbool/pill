@@ -464,7 +464,7 @@ describe("a finger's press on a workbook's filter and its notes is 44 by 44 (#29
     // Review 1 Minor 3: side by side, touch areas never reach the next badge; a slide's markers stay under the deck's own
     // selection and handles.
     assert.match(coarse, /\.dlv-slide-markers\{gap:16px\}/);
-    assert.match(coarse, /\.dlv-para \.dlv-marker\{margin-left:16px\}/);
+    assert.match(coarse, /\.dlv-para \.dlv-marker\{margin-inline-start:16px\}/);
     assert.match(coarse, /\.dlv-slide-markers \.dlv-marker\{z-index:auto\}/);
     // The sheet's heads stay over a marker scrolled under them; the grid's layers stay inside it (the Notes sheet, 3,
     // lies over the whole grid).

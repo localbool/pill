@@ -17,7 +17,7 @@ export const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessin
 /** The paper's selection, as a page computes it, and as it lands on the paper's white and on an open box's ground. */
 export const SELECT = "rgba(17, 85, 204, 0.22)";
 export const ON_PAPER = [203, 218, 244];
-export const ON_BOX = [196, 212, 241];
+export const ON_BOX = [189, 207, 240];
 /** The inks a selection must leave alone: the paper's own, a link's (Word's Hyperlink style) and a word set in red. */
 export const INK = [18, 19, 17];
 export const LINK_INK = [5, 99, 193];

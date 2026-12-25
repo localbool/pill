@@ -21,7 +21,7 @@ export function CompareSideHead(props: { revision: DeliverableRevisionRecord | n
   const h = () => compareHead(props.revision, props.who, props.latest);
   return (
     <p class="dlv-cmp-head" data-side={props.side}>
-      <strong>{h().name}</strong>
+      <strong><bdi dir="ltr">{h().name}</bdi></strong>
       <Show when={h().line}>
         <span>{h().line}</span>
       </Show>
@@ -46,11 +46,11 @@ export function CompareStepper(props: CompareStepperProps) {
         <Menu onAction={(v: string) => props.onStep(Number(v))}>
           <MenuTrigger class="dlv-btn dlv-step-pill">
             <span role="status" aria-live="polite">
-              {stepperWords(props.at, total())}
+              <bdi dir="ltr">{stepperWords(props.at, total())}</bdi>
             </span>
             <Show when={here()}>
               <span class="dlv-step-where">
-                {here()!.where} {here()!.how}
+                <bdi dir="ltr">{here()!.where} {here()!.how}</bdi>
               </span>
             </Show>
           </MenuTrigger>
@@ -58,7 +58,7 @@ export function CompareStepper(props: CompareStepperProps) {
             <For each={props.changes.map((c, i) => ({ c, i }))}>
               {(x) => (
                 <MenuItem class="mi" value={String(x.i)}>
-                  {`${x.c.where} ${x.c.how}`}
+                  <bdi dir="ltr">{`${x.c.where} ${x.c.how}`}</bdi>
                 </MenuItem>
               )}
             </For>

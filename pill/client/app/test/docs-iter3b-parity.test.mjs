@@ -592,7 +592,7 @@ describe("Iter 3B · the view, read as source", () => {
     assert.equal(rule("::highlight(dlv-docfind)"), "background-color:#FCE8B2");
     // One frame for a cell being typed in, on its box; one ground for it.
     assert.equal(rule(".dlv-office-doc .dlv-doc-table td.is-editing"), "padding:0");
-    assert.match(rule(".dlv-office-cell-edit"), /background:#F6F8FC;/, "the paragraph box's own ground");
+    assert.match(rule(".dlv-office-cell-edit"), /background:var\(--doc-edit\);/, "the paragraph box's own ground");
     assert.doesNotMatch(css, /#F7F9FD/i);
     assert.match(src, /<IconTool icon="i-upc" label=\{DOCS_WORDS\.prevMatch\}/);
     assert.match(src, /<IconTool icon="i-down" label=\{DOCS_WORDS\.nextMatch\}/);
@@ -653,11 +653,11 @@ describe("Iter 3B · the view, read as source", () => {
     assert.match(body, /const to = e\.repeat \? null : cellTarget\(e\.shiftKey \? "prev" : "next"\);\s*if \(to\) void moveCell\(to\);/);
     assert.match(body, /const to = cellTarget\(e\.key === "ArrowUp" \? "up" : "down"\);\s*if \(to\) \{\s*e\.preventDefault\(\);/);
     assert.match(body, /\(e\.key === "ArrowUp" \|\| e\.key === "ArrowDown"\) && plain && !e\.shiftKey\) \{/, "a Tab's selection never stops the arrows");
-    assert.match(src, /if \(now && now\.block === b\.block_index && now\.row === r\(\) && now\.col === c\(\)\) commitCell\(\);/);
+    assert.match(src, /if \(now && now\.block === b\.block_index && now\.row === r && now\.col === c\) commitCell\(\);/);
     assert.match(src, /const ops = tableRowOps\("insert", at\.block, rows, rows\);/, "a row appended at the end");
-    assert.match(src, /data-cell=\{`\$\{r\(\)\}:\$\{c\(\)\}`\}/);
-    assert.match(src, /title=\{editable\(\) && !kept\(\) && cell\.readOnly \? KEPT_WORDS : undefined\}/, "the kept words only on a cut or absent cell");
-    assert.match(src, /<table class="dlv-doc-table" style=\{font\(\)\}>/);
+    assert.match(src, /data-cell=\{`\$\{r\}:\$\{c\}`\}/);
+    assert.match(src, /title=\{editable\(\) && !kept\(\) && cell\(\)\.readOnly \? KEPT_WORDS : undefined\}/, "the kept words only on a cut or absent cell");
+    assert.match(src, /<table class="dlv-doc-table" style=\{font\(\)\} dir=/);
   });
 
   test("Tab in a paragraph indents half an inch (Shift+Tab out, never past the margin), as the indent tools do", () => {
@@ -1575,7 +1575,7 @@ describe("Track 5A · the view, read as source", () => {
     assert.match(src, /void docxPictures\(bytes, \(key\) => pictureUrls\.has\(key\), /);
     assert.match(src, /URL\.revokeObjectURL\(url\);/);
     assert.match(src, /<img class="dlv-doc-pic" src=\{p\.url\} alt=\{p\.alt\} draggable="false"/);
-    assert.ok(src.indexOf('<span class="dlv-doc-pics"') < src.indexOf("<span data-text>"));
+    assert.ok(src.indexOf('<span class="dlv-doc-pics"') >= 0 && src.indexOf('<span class="dlv-doc-pics"') < src.indexOf("<span data-text "));
     assert.match(parity, /\.dlv-office-doc \.dlv-doc-pic\{display:inline-block;max-width:100%;height:auto;/);
   });
 

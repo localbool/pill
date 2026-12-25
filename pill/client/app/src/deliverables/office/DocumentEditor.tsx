@@ -31,6 +31,7 @@ import { noteSelectorFor } from "../types";
 import { blockFor, compareTarget, markChange, selectorKey } from "../compareMark";
 import { stepMatch } from "../findInFile";
 import { revealRange } from "../../thread/search/highlight";
+import { isRtl } from "../../kit/ContextMenu";
 import { anchorFromText } from "./anchors";
 import { altPanelPlace, dragCorner, pictureToolsPlace, shiftInside, type AltPlace } from "./pictureChrome";
 import {
@@ -46,6 +47,8 @@ import {
   blockLocked,
   bodyFontCss,
   bodySizePt,
+  cellBidi,
+  columnsRtl,
   countWord,
   countWords,
   docFindKey,
@@ -62,9 +65,12 @@ import {
   apple,
   clearFormat,
   indentOf,
+  keepSame,
   isRule,
   keyTip,
   lineSpacingShown,
+  leansRtl,
+  listMarker,
   nextParagraphStyle,
   ownFormat,
   ownRunValue,
@@ -73,10 +79,12 @@ import {
   paragraphEditStyle,
   editBoxStyleSizePt,
   replaceOps,
+  sameParagraph,
   selectionFont,
   selectionFormat,
   selectionHighlight,
   selectionLook,
+  setAside,
   shownRuns,
   splitAt,
   stepFontSize,
@@ -94,6 +102,8 @@ import {
   tablePickStep,
   tableShape,
   tableView,
+  textDirection,
+  unworded,
   verticalCell,
   wordAt,
   wordStats,
@@ -472,7 +482,12 @@ const pickMoved = (s: PickedAt, now: PickedAt | null): boolean => {
 
 export default function DocumentEditor(props: OfficeEditorProps) {
   const projection = createEngineProjection();
+  /** The drawing engine's last finished drawing, kept while the next is made (`draw`); the first one as it comes. */
   const [engineBlocks, setEngineBlocks] = createSignal<EngineDocBlock[]>([], { ownedWrite: true });
+  /** The next drawing is on its way: what is kept is the page's to show, and says nothing of the document now. */
+  const [redrawing, setRedrawing] = createSignal(false, { ownedWrite: true });
+  /** The bytes the last drawing was made from. */
+  const [drawnBytes, setDrawnBytes] = createSignal<Uint8Array | null>(null, { ownedWrite: true });
   const [editing, setEditing] = createSignal<{ block: number; caret: number; end?: number } | null>(null, { ownedWrite: true });
   const [draft, setDraft] = createSignal("", { ownedWrite: true });
   const [cellEdit, setCellEdit] = createSignal<{ block: number; row: number; col: number } | null>(null, { ownedWrite: true });
@@ -576,8 +591,11 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   /** A cell box's selection, kept as it moves (the Link tool reads it). */
   const trackCell = (el: HTMLInputElement) => setCellSel({ from: el.selectionStart ?? el.value.length, to: el.selectionEnd ?? el.value.length });
 
+  const viewNow = createMemo(() => props.api.view());
   const doc = () => props.api.view().inspection.document;
-  const allBlocks = createMemo<DocBlock[]>(() => doc()?.blocks ?? []);
+  /** Every edit brings the whole document anew: a block that reads as it did is the same object, so it is not drawn again. */
+  let readBlocks: DocBlock[] = [];
+  const allBlocks = createMemo<DocBlock[]>(() => (readBlocks = keepSame(readBlocks, doc()?.blocks ?? [])));
   /**
    * The blocks drawn. While a box is open (a paragraph's, or a table cell's), its block keeps the object it was drawn
    * from (#43660 Step 4b P1-B): the box's own auto-save stages its words and the view moves on, but the block holding
@@ -598,7 +616,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     return p;
   };
   const blocks = createMemo(() => {
-    let next = allBlocks().slice(0, DOC_BLOCKS_MOST);
+    // A table keeps its block whatever its cells say (`table` reads them for itself): typing in one, or a press on the
+    // next, never takes its cells away.
+    let next = allBlocks().slice(0, DOC_BLOCKS_MOST).map((b, i) => (b.kind === "table" && shownBlocks[i]?.kind === "table" && shownBlocks[i]!.block_index === b.block_index ? shownBlocks[i]! : b));
     const open = heldBlock();
     if (open !== null) {
       const was = shownBlocks.find((b) => b.block_index === open);
@@ -618,12 +638,52 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     shownTables = next;
     return next;
   });
-  const aligned = createMemo(() => alignBlocks(blocks(), engineBlocks()));
-  const engineOf = createMemo(() => {
-    const m = new Map<number, EngineDocBlock | null>();
-    blocks().forEach((b, i) => m.set(b.block_index, aligned()[i] ?? null));
+  /**
+   * The engine's drawing of each block for the page to show, matched to the document's words as they stand now, never to
+   * the open block's as held (`blocks`): the engine draws what the box's own auto-save staged, and a held block would
+   * match nothing. While the engine draws again every block keeps what was last drawn of it, so no list blinks as an edit
+   * lands; a paragraph whose words changed keeps its marker, its indent and its side, its words plain until drawn; the
+   * open one keeps it all under the caret.
+   */
+  let shownEngine: ReadonlyMap<number, EngineDocBlock | null> = new Map();
+  let shownLive: readonly DocBlock[] = [];
+  const shownOf = createMemo(() => {
+    const live = allBlocks().slice(0, DOC_BLOCKS_MOST);
+    const aligned = alignBlocks(live, engineBlocks());
+    const late = drawnBytes() !== viewNow().bytes;
+    const moved = live.length !== shownLive.length;
+    const m = new Map<number, EngineDocBlock | null>(live.map((b, i) => [b.block_index, aligned[i] ?? (late && sameParagraph(shownLive[i], b, moved) ? unworded(shownEngine.get(b.block_index)) : null)]));
+    const open = heldBlock();
+    const was = open !== null ? shownEngine.get(open) : undefined;
+    if (open !== null && was && m.has(open) && !aligned[live.findIndex((b) => b.block_index === open)]) m.set(open, was);
+    shownEngine = m;
+    shownLive = live;
     return m;
   });
+  /**
+   * The same for what acts on the document (the tools, Find and Replace): nothing of a block while its next drawing is on
+   * its way, but the open one's, so no tool reads a list, a size or a side an edit has just changed.
+   */
+  const engineOf = createMemo<ReadonlyMap<number, EngineDocBlock | null>>(() => {
+    const shown = shownOf();
+    if (!redrawing()) return shown;
+    const open = heldBlock();
+    return new Map([...shown.keys()].map((i) => [i, i === open ? (shown.get(i) ?? null) : null]));
+  });
+  /** Whether the document mostly reads right to left: what a number alone, or nothing yet, takes its side from. */
+  const docRtl = createMemo(() => documentRtl(allBlocks()));
+  /** Whether each table drawn sets its columns right to left, as the file says (`w:bidiVisual`), never the app. */
+  const rtlTables = createMemo(() => {
+    const rtl = facts()?.rtlTables ?? [];
+    const drawn = allBlocks().filter((b) => b.kind === "table");
+    return new Set(drawn.filter((_, k) => rtl[k]).map((b) => b.block_index));
+  });
+  /**
+   * How a paragraph is laid out: by the file's word for it, else its words, or those in its box while it is open.
+   * Never `dir="auto"`: that reads a picked picture's tools ("Alt text") and never a box's words, so an Arabic
+   * paragraph's pictures and bar would go to the left.
+   */
+  const directionOf = (b: DocBlock) => textDirection(shownOf().get(b.block_index)?.ps?.bidi, (editing()?.block === b.block_index && draft()) || b.text, docRtl());
   /**
    * The document as the session holds it now (a plain value, current the moment an edit is staged): what edits read,
    * never a memo that may not have redrawn yet.
@@ -633,7 +693,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const editable = () => props.api.canEdit() && !props.compact;
   /** Which chrome is drawn (Iter 1.5 P2-1): the edit tools where the file may be edited here at all, a save on its way included. */
   const chromeEdit = () => props.api.mayEdit() && !props.compact;
-  const lockedAt = (index: number) => blockLocked(props.api.locked(), index, engineOf().get(index));
+  const lockedAt = (index: number) => blockLocked(props.api.locked(), index, shownOf().get(index));
   const outline = createMemo(() => docOutline(allBlocks()));
   const pagesOn = () => !props.compact && view() === "pages";
   /**
@@ -647,6 +707,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   /** Each open is a turn: a later one supersedes it. Blocks streamed by an older document never match by text. */
   let turn = 0;
   const heard = new WeakSet<object>();
+  /** The drawing on its way, block by block; shown as it comes only until one was ever finished. */
+  let coming: EngineDocBlock[] = [];
+  let finished = false;
   async function draw(bytes: Uint8Array): Promise<void> {
     const t = ++turn;
     try {
@@ -661,12 +724,25 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       if (!c || t !== turn) return;
       if (!heard.has(c)) {
         heard.add(c);
-        c.on("docx:blocks", (b) => setEngineBlocks((prev) => (prev.length >= DOC_BLOCKS_MOST ? prev : [...prev, ...(b as unknown as EngineDocBlock[])].slice(0, DOC_BLOCKS_MOST))));
+        c.on("docx:blocks", (b) => {
+          if (coming.length >= DOC_BLOCKS_MOST) return;
+          coming = [...coming, ...(b as unknown as EngineDocBlock[])].slice(0, DOC_BLOCKS_MOST);
+          if (!finished && coming.length > untrack(engineBlocks).length) setEngineBlocks(coming);
+        });
       }
-      setEngineBlocks([]);
-      // It answers once every block is streamed (each sent before the answer).
+      coming = [];
+      setRedrawing(finished);
+      // It answers once every block is streamed (each sent before the answer): the whole drawing takes the last one's
+      // place at once, a block drawn as it was staying the same object, so the page draws again only what changed.
       await c.call("docx.start").catch(() => undefined);
+      if (t !== turn) return;
+      finished = true;
+      setEngineBlocks((prev) => keepSame(prev, coming));
     } finally {
+      if (t === turn) {
+        setRedrawing(false);
+        setDrawnBytes(bytes);
+      }
       settle(t, bytes);
     }
   }
@@ -696,7 +772,6 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   }
   // Keyed on memos of the view (effects never compare, `engineering/solid-2-ui-hazards` §1): a session update that keeps
   // the view (a save landing by itself) never draws the document again nor reads its styles, lists or pictures again.
-  const viewNow = createMemo(() => props.api.view());
   /** The view's bytes, for what only a full editor reads (its styles and lists, its pictures); null on a card. */
   const viewBytes = createMemo(() => (props.compact ? null : viewNow().bytes));
   createEffect(viewNow, (view) => void draw(view.bytes));
@@ -705,11 +780,12 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     props.onOutlineChange?.(items);
   });
 
-  // The file's styles and lists, read again whenever the bytes change (only a full editor needs them). An older read
-  // that ends after a newer one began is dropped.
+  // The file's styles, lists and table directions, read again whenever the bytes change (a card draws only the last of
+  // them, so it reads them where it has a table). An older read that ends after a newer one began is dropped.
+  const factsBytes = createMemo(() => (props.compact && !viewNow().inspection.document?.tables?.length ? null : viewNow().bytes));
   let factsTurn = 0;
   createEffect(
-    viewBytes,
+    factsBytes,
     (bytes) => {
       if (!bytes) return;
       const t = ++factsTurn;
@@ -789,7 +865,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
    * another style of its own (Quote, Caption) the size its style gives; body text the document's body size.
    */
   const editStyle = (b: DocBlock) =>
-    paragraphEditStyle(engineOf().get(b.block_index), ownFormat(b), bodyFont(), editBoxStyleSizePt(facts() ?? null, b.style_id, !!headingLevel(b.style_id ?? undefined), bodySize()));
+    paragraphEditStyle(shownOf().get(b.block_index), ownFormat(b), bodyFont(), editBoxStyleSizePt(facts() ?? null, b.style_id, !!headingLevel(b.style_id ?? undefined), bodySize()));
 
   /** The counts the status bar and Tools › Word count give. */
   const stats = createMemo(() => wordStats(allBlocks()));
@@ -995,7 +1071,21 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     }
   };
 
+  /**
+   * The box's lines are as tall as the paragraph's drawn: words smaller than the page's own size (11pt on a phone's
+   * 16px) stand in its taller lines, so opening the box never draws them closer.
+   */
+  const lineAsDrawn = (ta: HTMLTextAreaElement) => {
+    const drawn = ta.closest(".dlv-para");
+    if (!drawn) return;
+    ta.style.lineHeight = "";
+    const line = parseFloat(getComputedStyle(drawn).lineHeight);
+    if (line > parseFloat(getComputedStyle(ta).lineHeight)) ta.style.lineHeight = `${line}px`;
+    // A list item's marker stands on a line as tall, so it keeps the words' baseline.
+    drawn.querySelector<HTMLElement>(".dlv-list-marker")?.style.setProperty("--_line", getComputedStyle(ta).lineHeight);
+  };
   const grow = (ta: HTMLTextAreaElement) => {
+    lineAsDrawn(ta);
     ta.style.height = "auto";
     ta.style.height = `${ta.scrollHeight}px`;
   };
@@ -1045,6 +1135,26 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     void commitEdit();
     cellPlace = place;
     editCell({ block: index, row, col }, text);
+  }
+  /**
+   * A cell pressed on the page. The press has just closed the box typed in before it, whose words may still be on their
+   * way: the cell is marked at once and opens as soon as they have landed (as `moveCell` waits), on what it holds then,
+   * unless another place was pressed or opened meanwhile. A press in the cell's own open box only moves its caret.
+   */
+  let cellPressed: object | null = null;
+  async function pressCell(block: number, row: number, col: number): Promise<void> {
+    if (cellNow && cellNow.block === block && cellNow.row === row && cellNow.col === col) return;
+    const text = () => editableCellText(liveTable(block), row, col);
+    const press = {};
+    cellPressed = press;
+    const waits = untrack(props.api.busy);
+    startCellEdit(block, row, col, text());
+    if (!waits) return;
+    for (let behind: Promise<unknown> | null = null; behind !== pendingCommit; ) {
+      behind = pendingCommit;
+      await behind.catch(() => undefined);
+    }
+    if (cellPressed === press && !cellNow && !editNow) startCellEdit(block, row, col, text());
   }
   /** A cell opened for typing (`startCellEdit`), or false where it opened none. */
   function openCell(index: number, row: number, col: number, text: string | null): boolean {
@@ -1223,6 +1333,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   let pressInSel: { x: number; y: number; anchor: Node | null; anchorOffset: number; focus: Node | null; focusOffset: number } | null = null;
   const onDocMouseDown = (ev: MouseEvent) => {
     pressInSel = null;
+    cellPressed = null;
     if (ev.button !== 0 || ev.detail > 1 || ev.shiftKey) return;
     const s = window.getSelection();
     if (!s || s.rangeCount === 0 || s.isCollapsed) return;
@@ -1364,7 +1475,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   /** The alignment of the paragraph the tools act on, for the tool that is on. */
   const toolAlign = createMemo(() => {
     const b = toolParagraph();
-    return b ? alignmentShown(engineOf().get(b.block_index)) : null;
+    return b ? alignmentShown(engineOf().get(b.block_index), directionOf(b).dir) : null;
   });
 
   /** The edit box's selection, kept as it moves, so the tools show what it holds. */
@@ -1668,6 +1779,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     return ok;
   }
 
+  /** A column tool by the side it is named for, as the columns are drawn: a table set right to left has the next column on the left. */
+  const asDrawn = (id: TableTool, block: number): TableTool => (!rtlTables().has(block) ? id : id === "col-left" ? "col-right" : id === "col-right" ? "col-left" : id);
   /** What a table tool stages for the cell the caret is in: nothing where the engine would refuse it (a table's only row or column). */
   const tableToolOps = (id: TableTool, at: { block: number; row: number; col: number }, rows: number, cols: number): OfficePatch[] => {
     switch (id) {
@@ -1691,7 +1804,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     // A cell past the rows (or columns) drawn is never acted on: its tools are off.
     if (!at || !t || noInsert() || lockedAt(at.block) || !tableCellDrawn(t, at)) return true;
     const { rows, cols } = tableShape(t);
-    return tableToolOps(id, at, rows, cols).length === 0;
+    return tableToolOps(asDrawn(id, at.block), at, rows, cols).length === 0;
   };
   /** A row or column in or out of the table the caret is in, one undo step; the caret stays in its cell as it moves. */
   async function tableTool(id: TableTool): Promise<boolean> {
@@ -1703,10 +1816,11 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const t = (liveDoc()?.tables ?? []).find((x) => x.block_index === at.block);
     if (!t || lockedAt(at.block)) return false;
     const { rows, cols } = tableShape(t);
-    const ops = tableToolOps(id, at, rows, cols);
+    const drawn = untrack(() => asDrawn(id, at.block));
+    const ops = tableToolOps(drawn, at, rows, cols);
     if (!ops.length || !(await props.api.stage(TABLE_TOOLS.find((x) => x.id === id)!.label, ops, entered))) return false;
     // The cell moves with what was put in or taken out; moved past the rows (or columns) drawn, the tools go with it.
-    const next = cellAfterTableTool(t as DocTableWithCells, id, at);
+    const next = cellAfterTableTool(t as DocTableWithCells, drawn, at);
     setTableAt(next ? { block: at.block, ...next } : null);
     return true;
   }
@@ -1737,10 +1851,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     return true;
   }
 
-  // The engine draws an edited paragraph again (its blocks emptied, then streamed back): each time, the words formatted
-  // a moment ago are selected again on what is drawn now, so the highlight never falls away under the next tool.
+  // An edited paragraph is drawn again, by the document's own word and then by the engine's: each time, the words
+  // formatted a moment ago are selected again on what is drawn now, so the highlight never falls away under the next tool.
   createEffect(
-    () => engineBlocks(),
+    () => ({ page: blocks(), drawn: engineBlocks() }),
     () => {
       const held = pendingSel;
       if (!held) return;
@@ -2011,7 +2125,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const ownFind = () => !props.compact && props.placement !== "compare";
   /** The drawing as Find reads it (`DrawnOf`): each block's engine block, or `undefined` while nothing is drawn. */
   const shownDrawn = createMemo<DrawnOf>(() => {
-    if (!engineBlocks().length) return () => undefined;
+    if (!engineBlocks().length || redrawing()) return () => undefined;
     const of = engineOf();
     return (index) => (of.has(index) ? (of.get(index) ?? null) : undefined);
   });
@@ -2025,7 +2139,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const d = liveDoc();
     const live = new Map<number, DocTableWithCells>((d?.tables ?? []).map((t) => [t.block_index, t as DocTableWithCells]));
     const list = (d?.blocks ?? []).slice(0, DOC_BLOCKS_MOST);
-    const drawn = untrack(engineBlocks);
+    const drawn = untrack(redrawing) ? [] : untrack(engineBlocks);
     const aligned = drawn.length ? alignBlocks(list, drawn) : [];
     const at = new Map(list.map((b, k) => [b.block_index, k]));
     const of: DrawnOf = (index) => (!drawn.length || !at.has(index) ? undefined : (aligned[at.get(index)!] ?? null));
@@ -2472,7 +2586,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   // The paragraph or the document changes under it (an undo, a save): a link panel on words no longer there goes.
   // Its words painted on the page while it is open, again whenever the paragraph is drawn again.
   createEffect(
-    () => ({ t: linkTarget(), drawn: engineBlocks(), box: editing() }),
+    () => ({ t: linkTarget(), page: blocks(), drawn: engineBlocks(), box: editing() }),
     (s) => {
       const t = s.t;
       if (!t || t.to <= t.from) {
@@ -3290,18 +3404,23 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   // ------------------------------------------------------------------------------------------------ drawing
 
   const paragraph = (b: DocBlock) => {
-    const engine = () => engineOf().get(b.block_index) ?? null;
+    // One memo each: a drawing that says the same of this paragraph draws nothing of it again.
+    const engine = createMemo(() => shownOf().get(b.block_index) ?? null);
     const level = headingLevel(b.style_id ?? undefined);
-    const kept = () => lockedAt(b.block_index);
+    const kept = createMemo(() => lockedAt(b.block_index));
     const isEditing = () => editing()?.block === b.block_index;
     const here = () => blockNotes(props.notes, b.text, props.revision?.id);
-    const runs = () => linkedPieces(shownRuns(engine()), b.text, paragraphLinks(b, safeLinkUrl));
+    const runs = createMemo(() => linkedPieces(shownRuns(engine()), b.text, paragraphLinks(b, safeLinkUrl)));
     const pics = () => pictures().get(b.block_index);
+    const look = createMemo(() => directionOf(b), { equals: (was, now) => was.dir === now.dir && was.isolate === now.isolate });
+    const marker = createMemo(() => listMarker(engine()));
+    /** Set against its end or the middle: its bar stands there with its words, and a list's marker joins their line. */
+    const aside = () => setAside(engine(), look().dir === "rtl");
     return (
       <div
-        class={["dlv-para", { [`is-h${level}`]: level > 0, "is-kept": kept(), "is-current": current() === b.block_index && editable() && picSel()?.block !== b.block_index, "is-editing": isEditing(), "is-list": !!engine()?.lst, "is-rule": isRule(b, engine()) }]}
+        class={["dlv-para", { [`is-h${level}`]: level > 0, "is-kept": kept(), "is-current": current() === b.block_index && editable() && picSel()?.block !== b.block_index, "is-editing": isEditing(), "is-list": !!engine()?.lst, "has-long-marker": !!marker()?.long, "is-set-end": aside() === "end", "is-set-center": aside() === "center", "is-rule": isRule(b, engine()) }]}
         data-block={String(b.block_index)}
-        dir={engine()?.ps?.bidi ? "rtl" : "auto"}
+        dir={look().dir}
         role={level ? "heading" : undefined}
         aria-level={level || undefined}
         title={kept() && editable() ? KEPT_WORDS : undefined}
@@ -3309,10 +3428,21 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       >
         {/* Its pictures (Track 5A), at their size on the page, never wider than it; outside the words, so offsets hold. */}
         <Show when={pics()}>{(list) => pictureRow(b, list)}</Show>
+        {/* Its marker holds no text of its own (the stylesheet draws `data-marker`): the words' offsets, copies and Find
+            never meet it. */}
+        <Show when={marker()}>
+          {(m) => (
+            <span class="dlv-list-marker" aria-hidden="true" data-find-skip>
+              <span data-marker={m().text} style={m().css} />
+            </span>
+          )}
+        </Show>
+        {/* The words and their notes' numbers, one box: a list item sets it beside its marker. */}
+        <span class="dlv-para-words">
         <Show
           when={isEditing()}
           fallback={
-            <span data-text>
+            <span data-text dir={look().isolate ? "ltr" : undefined}>
               <Show when={runs().length > 0} fallback={b.text}>
                 <For each={runs()}>
                   {(r) => (
@@ -3340,7 +3470,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           <textarea
             ref={mountEditor}
             class="dlv-office-edit"
-            dir="auto"
+            dir={look().isolate ? "ltr" : look().dir}
             rows={1}
             aria-label={level ? "Heading" : "Paragraph"}
             style={editStyle(b)}
@@ -3363,6 +3493,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           />
         </Show>
         <Show when={here().length > 0 && !isEditing()}>{markerButton(here())}</Show>
+        </span>
       </div>
     );
   };
@@ -3370,48 +3501,64 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const table = (b: DocBlock) => {
     // Its cells as the engine gives them (in full once it sends `cells`), each row as long as it is; a cell it cut or
     // left out is drawn and kept as it is (`cellReadOnly`), never written back.
-    const grid = () => tableView(tables().get(b.block_index));
+    // Its rows and cells stay as they are drawn, by their place, and only their words follow an edit: made anew, they
+    // would take away an open box as it saves itself, its caret and an input method's word with it, and the cell under a
+    // press that closes one before the press is a click.
+    const shown = createMemo(() => tables().get(b.block_index));
+    const grid = createMemo(() => tableView(shown()));
     const overflow = () => tableOverflow(tables().get(b.block_index));
-    const kept = () => lockedAt(b.block_index);
+    const kept = createMemo(() => lockedAt(b.block_index));
     // Its cells set in the font the drawing engine draws them in, else the document's body font (Iter 3B): never the
     // page's fallback serif beside paragraphs drawn in the file's own.
+    const engine = createMemo(() => shownOf().get(b.block_index));
     const font = () => {
-      const f = tableFontCss(engineOf().get(b.block_index)) || bodyFont();
+      const f = tableFontCss(engine()) || bodyFont();
       return f ? `font-family:${f}` : undefined;
     };
+    const rtl = () => rtlTables().has(b.block_index);
+    const texts = createMemo(() => grid().map((row) => row.map((c) => c.text)));
+    const bidiAt = (r: number, c: number) => cellBidi(engine(), r, c, texts()[r]?.length ?? 0);
+    /**
+     * The side a number alone stands at: its column's (under its header), else the table's own (set right to left, else
+     * by its words), else the document's.
+     */
+    const columns = createMemo(() => columnsRtl(texts(), bidiAt));
+    const numbersRtl = createMemo(() => rtl() || (leansRtl(texts().flat()) ?? docRtl()));
     return (
-      <div class={["dlv-office-tablewrap", { "is-kept": kept(), "is-at": tableAt()?.block === b.block_index, "has-more": !!tableOverflowWords(overflow()) }]} data-table={String(b.block_index)} title={kept() && editable() ? KEPT_WORDS : undefined}>
-        <table class="dlv-doc-table" style={font()}>
+      // The scroller runs as its table does, so a wide one opens at its first column; the count under it, as the app does.
+      <div class={["dlv-office-tablewrap", { "is-kept": kept(), "is-at": tableAt()?.block === b.block_index, "has-more": !!tableOverflowWords(overflow()) }]} dir={rtl() ? "rtl" : "ltr"} data-table={String(b.block_index)} title={kept() && editable() ? KEPT_WORDS : undefined}>
+        <table class="dlv-doc-table" style={font()} dir={rtl() ? "rtl" : "ltr"}>
           <tbody>
-            <For each={grid()}>
+            <For each={grid()} keyed={false}>
               {(row, r) => (
                 <tr>
-                  <For each={row}>
+                  <For each={row()} keyed={false}>
                     {(cell, c) => {
                       const on = () => {
                         const e = cellEdit();
-                        return !!e && e.block === b.block_index && e.row === r() && e.col === c();
+                        return !!e && e.block === b.block_index && e.row === r && e.col === c;
                       };
                       const at = () => {
                         const t = tableAt();
-                        return !!t && t.block === b.block_index && t.row === r() && t.col === c();
+                        return !!t && t.block === b.block_index && t.row === r && t.col === c;
                       };
+                      const look = createMemo(() => textDirection(bidiAt(r, c), on() ? cellDraft() : cell().text, columns()[c] ?? numbersRtl()));
                       return (
                         <td
-                          dir="auto"
-                          data-cell={`${r()}:${c()}`}
-                          class={{ "is-editable": editable() && !kept() && !cell.readOnly, "is-cut": editable() && !kept() && cell.readOnly, "is-at": at() && !on(), "is-editing": on() }}
-                          aria-readonly={editable() && cell.readOnly ? "true" : undefined}
-                          title={editable() && !kept() && cell.readOnly ? KEPT_WORDS : undefined}
-                          onClick={() => startCellEdit(b.block_index, r(), c(), cell.readOnly ? null : cell.text)}
+                          dir={look().dir}
+                          data-cell={`${r}:${c}`}
+                          class={{ "is-editable": editable() && !kept() && !cell().readOnly, "is-cut": editable() && !kept() && cell().readOnly, "is-at": at() && !on(), "is-editing": on() }}
+                          aria-readonly={editable() && cell().readOnly ? "true" : undefined}
+                          title={editable() && !kept() && cell().readOnly ? KEPT_WORDS : undefined}
+                          onClick={() => void pressCell(b.block_index, r, c)}
                         >
-                          <Show when={on()} fallback={cell.text}>
+                          <Show when={on()} fallback={<Show when={look().isolate} fallback={cell().text}><bdi dir="ltr">{cell().text}</bdi></Show>}>
                             <input
                               ref={mountCell}
                               class="dlv-office-cell-edit"
-                              dir="auto"
+                              dir={look().isolate ? "ltr" : look().dir}
                               size={1}
-                              aria-label={`Row ${r() + 1}, column ${c() + 1}`}
+                              aria-label={`Row ${r + 1}, column ${c + 1}`}
                               value={cellDraft()}
                               onInput={(e) => {
                                 cellDraftNow = e.currentTarget.value;
@@ -3453,7 +3600,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                               onBlur={() => {
                                 // Only the cell still being typed in commits on leaving: a move has committed it already.
                                 const now = cellNow;
-                                if (now && now.block === b.block_index && now.row === r() && now.col === c()) commitCell();
+                                if (now && now.block === b.block_index && now.row === r && now.col === c) commitCell();
                               }}
                             />
                           </Show>
@@ -3470,8 +3617,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             draws the whole table. */}
         <Show when={tableOverflowWords(overflow())}>
           {(words) => (
-            <div class="dlv-doc-table-more" role="note">
-              <span class="dlv-doc-table-more-n">{words()}</span>
+            <div class="dlv-doc-table-more" role="note" dir={isRtl() ? "rtl" : "ltr"}>
+              <span class="dlv-doc-table-more-n"><bdi dir="ltr">{words()}</bdi></span>
               <Show when={!props.compact}>
                 <button type="button" class="dlv-doc-table-more-pages" title={DOCS_WORDS.printPreview} onClick={() => void showPages()}>
                   {VIEW_WORDS.pages}
@@ -4378,7 +4525,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             }}
           />
           <span class="dlv-readout dlv-docfind-count" aria-live="polite">
-            {findCountWord(Math.min(findAt(), Math.max(0, matches().length - 1)), matches().length, findQuery())}
+            {/* Nothing in it before anything is typed: the stylesheet hides it `:empty`. */}
+            <Show when={findCountWord(Math.min(findAt(), Math.max(0, matches().length - 1)), matches().length, findQuery())}>{(n) => <bdi dir="ltr">{n()}</bdi>}</Show>
           </span>
           <button type="button" class="dlv-tool is-icon dlv-docfind-case" aria-label={DOCS_WORDS.matchCase} title={DOCS_WORDS.matchCase} aria-pressed={matchCase() ? "true" : "false"} onClick={() => setMatchCase(!matchCase())}>
             <span aria-hidden="true">Aa</span>
@@ -4416,10 +4564,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
               }}
             />
             <Show when={findKept() > 0}>
-              <span class="dlv-docfind-kept" title={KEPT_WORDS}>{`${countWord(findKept())} ${DOCS_WORDS.kept}`}</span>
+              <span class="dlv-docfind-kept" title={KEPT_WORDS}><bdi dir="ltr">{`${countWord(findKept())} ${DOCS_WORDS.kept}`}</bdi></span>
             </Show>
             <Show when={findLeft() > 0}>
-              <span class="dlv-docfind-kept" title={SESSION_WORDS.tooMany}>{`${countWord(findLeft())} ${DOCS_WORDS.left}`}</span>
+              <span class="dlv-docfind-kept" title={SESSION_WORDS.tooMany}><bdi dir="ltr">{`${countWord(findLeft())} ${DOCS_WORDS.left}`}</bdi></span>
             </Show>
             <button type="button" class="dlv-tool dlv-docfind-act" disabled={replaceOff() || !activeMatch()?.editable} aria-busy={replacing() ? "true" : undefined} title={activeMatch() && !activeMatch()!.editable ? KEPT_WORDS : undefined} onClick={() => void replaceCurrent()}>
               {DOCS_WORDS.replaceOne}
@@ -4489,10 +4637,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
               note: (
                 <>
                   <Show when={findKept() > 0}>
-                    <span class="dlv-docfind-kept" title={KEPT_WORDS}>{`${countWord(findKept())} ${DOCS_WORDS.kept}`}</span>
+                    <span class="dlv-docfind-kept" title={KEPT_WORDS}><bdi dir="ltr">{`${countWord(findKept())} ${DOCS_WORDS.kept}`}</bdi></span>
                   </Show>
                   <Show when={findLeft() > 0}>
-                    <span class="dlv-docfind-kept" title={SESSION_WORDS.tooMany}>{`${countWord(findLeft())} ${DOCS_WORDS.left}`}</span>
+                    <span class="dlv-docfind-kept" title={SESSION_WORDS.tooMany}><bdi dir="ltr">{`${countWord(findLeft())} ${DOCS_WORDS.left}`}</bdi></span>
                   </Show>
                 </>
               ),
@@ -4502,10 +4650,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     />
   );
 
-  /** The ruler over the paper: inches at the page's width, its one-inch margins shaded. Drawn, never read. */
+  /** The ruler over the paper: inches at the page's width from the side the document reads from, its one-inch margins shaded. Drawn, never read. */
   const ruler = () => (
     <div class="dlv-docs-ruler" aria-hidden="true">
-      <div class="dlv-docs-ruler-track">
+      <div class="dlv-docs-ruler-track" dir={docRtl() ? "rtl" : "ltr"}>
         <span class="dlv-docs-ruler-margin is-start" />
         <span class="dlv-docs-ruler-margin is-end" />
         <svg class="dlv-docs-ruler-ticks" width="816" height="16" viewBox="0 0 816 16">
@@ -4523,16 +4671,16 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         <PopoverTrigger class="dlv-docs-status-counts" aria-label={`${DOCS_WORDS.wordCount}: ${plural(stats().words, "word")}`}>
           {/* The counts are clipped on a line of their own, so the button's press may reach past it under a finger. */}
           <span class="dlv-docs-status-text">
-          <span class="dlv-docs-num">{selectedWords() === null ? plural(stats().words, "word") : `${countWord(selectedWords()!)} of ${plural(stats().words, "word")}`}</span>
+          <span class="dlv-docs-num"><bdi dir="ltr">{selectedWords() === null ? plural(stats().words, "word") : `${countWord(selectedWords()!)} of ${plural(stats().words, "word")}`}</bdi></span>
           <span class="dlv-docs-dot" aria-hidden="true">·</span>
-          <span class="dlv-docs-num">{plural(stats().characters, "character")}</span>
+          <span class="dlv-docs-num"><bdi dir="ltr">{plural(stats().characters, "character")}</bdi></span>
           <Show when={stats().headings > 0}>
             <span class="dlv-docs-dot" aria-hidden="true">·</span>
-            <span class="dlv-docs-num">{plural(stats().headings, "heading")}</span>
+            <span class="dlv-docs-num"><bdi dir="ltr">{plural(stats().headings, "heading")}</bdi></span>
           </Show>
           <Show when={stats().tables > 0}>
             <span class="dlv-docs-dot" aria-hidden="true">·</span>
-            <span class="dlv-docs-num">{plural(stats().tables, "table")}</span>
+            <span class="dlv-docs-num"><bdi dir="ltr">{plural(stats().tables, "table")}</bdi></span>
           </Show>
           </span>
         </PopoverTrigger>
@@ -4541,24 +4689,24 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           <dl class="dlv-docs-wc-rows">
             <Show when={position()}>
               <dt>Pages</dt>
-              <dd class="dlv-docs-num">{countWord(position()!.total)}</dd>
+              <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(position()!.total)}</bdi></dd>
             </Show>
             <dt>Words</dt>
-            <dd class="dlv-docs-num">{selectedWords() === null ? countWord(stats().words) : `${countWord(selectedWords()!)} of ${countWord(stats().words)}`}</dd>
+            <dd class="dlv-docs-num"><bdi dir="ltr">{selectedWords() === null ? countWord(stats().words) : `${countWord(selectedWords()!)} of ${countWord(stats().words)}`}</bdi></dd>
             <dt>Characters</dt>
-            <dd class="dlv-docs-num">{countWord(stats().characters)}</dd>
+            <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().characters)}</bdi></dd>
             <dt>Characters excluding spaces</dt>
-            <dd class="dlv-docs-num">{countWord(stats().charactersNoSpaces)}</dd>
+            <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().charactersNoSpaces)}</bdi></dd>
             <dt>Paragraphs</dt>
-            <dd class="dlv-docs-num">{countWord(stats().paragraphs)}</dd>
+            <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().paragraphs)}</bdi></dd>
             <dt>Headings</dt>
-            <dd class="dlv-docs-num">{countWord(stats().headings)}</dd>
+            <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().headings)}</bdi></dd>
             <dt>Tables</dt>
-            <dd class="dlv-docs-num">{countWord(stats().tables)}</dd>
+            <dd class="dlv-docs-num"><bdi dir="ltr">{countWord(stats().tables)}</bdi></dd>
           </dl>
         </PopoverContent>
       </Popover>
-      <span class="dlv-docs-status-zoom dlv-docs-num">{zoomWord(zoom())}</span>
+      <span class="dlv-docs-status-zoom dlv-docs-num"><bdi dir="ltr">{zoomWord(zoom())}</bdi></span>
     </footer>
   );
 
@@ -4567,7 +4715,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       <For each={blocks()}>{(b) => (b.kind === "table" ? table(b) : paragraph(b))}</For>
       <Show when={allBlocks().length > DOC_BLOCKS_MOST}>
         <p class="dlv-state" role="note">
-          Showing the first {DOC_BLOCKS_MOST.toLocaleString("en-US")} blocks.
+          <bdi dir="ltr">Showing the first {DOC_BLOCKS_MOST.toLocaleString("en-US")} blocks.</bdi>
         </p>
       </Show>
     </article>

@@ -478,7 +478,7 @@ test("the toolbar: Docs' order, every tool through the same path as its key, ali
   assert.match(src, /if \(box && box\.from === box\.to\) \{\s*if \(!editNow\) startEdit\(box\.block, box\.from, true\);\s*\} else if \(r && typeof r === "object" && r\.to > r\.from\) reselect\(r\);/);
   // R2-P2-3: the words formatted are selected again each time the engine draws the paragraph anew, for a while.
   assert.match(src, /export const RESELECT_MS = 2000;/);
-  assert.match(src, /createEffect\(\s*\(\) => engineBlocks\(\),\s*\(\) => \{\s*const held = pendingSel;[\s\S]{0,260}requestAnimationFrame\(\(\) => \{\s*if \(pendingSel === held\) applySel\(held\.r\);/);
+  assert.match(src, /createEffect\(\s*\(\) => \(\{ page: blocks\(\), drawn: engineBlocks\(\) \}\),\s*\(\) => \{\s*const held = pendingSel;[\s\S]{0,260}requestAnimationFrame\(\(\) => \{\s*if \(pendingSel === held\) applySel\(held\.r\);/);
   assert.match(src, /const onDocMouseUp = \(ev: MouseEvent\) => \{\s*captured = null;\s*pendingSel = null;/, "a new selection of the person's own ends it");
   // M-c: Delete paragraph never acts on the opening default, only on a paragraph the person picked.
   assert.match(src, /destructive disabled=\{!chosen\(\) \|\| !toolParagraph\(\)/);
@@ -548,7 +548,7 @@ test("the status bar: words, characters, headings and tables as counts; Tools 鈥
   assert.match(src, /selectedWords\(\) === null \? plural\(stats\(\)\.words, "word"\) : `\$\{countWord\(selectedWords\(\)!\)\} of \$\{plural\(stats\(\)\.words, "word"\)\}`/, "Docs' 12 of 340 words");
   for (const row of ["<dt>Words</dt>", "<dt>Characters</dt>", "<dt>Characters excluding spaces</dt>", "<dt>Paragraphs</dt>", "<dt>Headings</dt>", "<dt>Tables</dt>"]) assert.ok(src.includes(row), row);
   assert.match(src, /<Popover open=\{wordCountOpen\(\)\} onOpenChange=\{\(open: boolean\) => setWordCountOpen\(open\)\}>/);
-  assert.match(src, /<span class="dlv-docs-status-zoom dlv-docs-num">\{zoomWord\(zoom\(\)\)\}<\/span>/);
+  assert.match(src, /<span class="dlv-docs-status-zoom dlv-docs-num"><bdi dir="ltr">\{zoomWord\(zoom\(\)\)\}<\/bdi><\/span>/);
   const css = raw("docs-parity.css");
   assert.match(css, /\.dlv-docs-status\{position:sticky;bottom:0;/);
   assert.match(css, /\.dlv-docs-wc-rows dd\{[^}]*font-variant-numeric:tabular-nums\}/);
@@ -797,7 +797,7 @@ test("table overflow in the view: a footer of tokens under the table, a pill to 
   const table = src.slice(src.indexOf("const table = (b: DocBlock) => {"), src.indexOf("const viewSwitch = () => ("));
   assert.match(table, /const overflow = \(\) => tableOverflow\(tables\(\)\.get\(b\.block_index\)\);/);
   assert.match(table, /<\/table>\s*(\{\}\s*)?<Show when=\{tableOverflowWords\(overflow\(\)\)\}>/, "directly under the table, only when something is left undrawn");
-  assert.match(table, /<div class="dlv-doc-table-more" role="note">/);
+  assert.match(table, /<div class="dlv-doc-table-more" role="note" dir=\{isRtl\(\) \? "rtl" : "ltr"\}>/);
   assert.match(table, /<Show when=\{!props\.compact\}>\s*<button type="button" class="dlv-doc-table-more-pages" title=\{DOCS_WORDS\.printPreview\} onClick=\{\(\) => void showPages\(\)\}>\s*\{VIEW_WORDS\.pages\}/, "Pages where Pages is offered, by its own switch");
   const css = raw("css/document.css");
   const rules = css.split("\n").filter((l) => l.includes(".dlv-doc-table-more"));
@@ -814,9 +814,9 @@ test("table overflow in the view: a footer of tokens under the table, a pill to 
   assert.match(css, /\.dlv-office-doc\{[^}]*--doc-more-pill:#E8E8E2;--doc-more-pill-on:#DDDDD6;/);
   // A table tool never leaves its cell on a row past those drawn: it goes (Review 1 M2).
   assert.match(src, /lockedAt\(at\.block\) \|\| !tableCellDrawn\(t, at\)\) return true;/);
-  assert.match(src, /const next = cellAfterTableTool\(t as DocTableWithCells, id, at\);\s*setTableAt\(next \? \{ block: at\.block, \.\.\.next \} : null\);/);
+  assert.match(src, /const next = cellAfterTableTool\(t as DocTableWithCells, drawn, at\);\s*setTableAt\(next \? \{ block: at\.block, \.\.\.next \} : null\);/);
   assert.match(css, /\.dlv-doc-table-more-pages\{[^}]*border-radius:var\(--u-r-pill,999px\)/, "a pill");
-  assert.match(css, /\.dlv-doc-table-more\{[^}]*position:sticky;inset-inline-start:0;/, "at the table's start as it scrolls sideways");
+  assert.match(css, /\.dlv-doc-table-more\{[^}]*position:sticky;inset-inline:0;/, "in sight as the table scrolls sideways, whichever way it runs");
   assert.match(css, /@media \(pointer:coarse\)\{\.dlv-office-doc \.dlv-doc-table-more-pages\{min-height:44px;/);
 });
 
@@ -853,9 +853,12 @@ test("1E in the view: every tool through the session as one step; the table tool
   const format = src.slice(src.indexOf("const formatItems = () => ("), src.indexOf("const toolsItems = () => ("));
   for (const s of ["{spacingItems()}", "{DOCS_WORDS.indentMore}", "{DOCS_WORDS.indentLess}", "{tableItems()}"]) assert.ok(format.includes(s), s);
   // The table's cells: ragged and kept as the engine says, written only against their whole text (never a hash).
-  assert.match(src, /const grid = \(\) => tableView\(tables\(\)\.get\(b\.block_index\)\);/);
-  assert.match(src, /aria-readonly=\{editable\(\) && cell\.readOnly \? "true" : undefined\}/);
-  assert.match(src, /onClick=\{\(\) => startCellEdit\(b\.block_index, r\(\), c\(\), cell\.readOnly \? null : cell\.text\)\}/);
+  assert.match(src, /const grid = createMemo\(\(\) => tableView\(shown\(\)\)\);/);
+  assert.match(src, /aria-readonly=\{editable\(\) && cell\(\)\.readOnly \? "true" : undefined\}/);
+  // A cell pressed opens once the words just typed elsewhere have landed, on its whole text as it is then.
+  assert.match(src, /onClick=\{\(\) => void pressCell\(b\.block_index, r, c\)\}/);
+  assert.match(src, /const text = \(\) => editableCellText\(liveTable\(block\), row, col\);/);
+  assert.match(src, /await behind\.catch\(\(\) => undefined\);\s*\}\s*if \(cellPressed === press && !cellNow && !editNow\) startCellEdit\(block, row, col, text\(\)\);/);
   assert.match(src, /const before = editableCellText\(/);
   assert.doesNotMatch(src, /expected_hash/, "the editor never sends a hash precondition");
   // The table tools outlive the cell's box (a press blurs it) and go when a paragraph is picked.
@@ -961,7 +964,7 @@ test("Iter 2C 路 the font read back is the family the file names, never the draw
 
 test("Iter 2C 路 a table cell open for typing never widens its column (its box sized by the cell, not by its own default)", () => {
   const src = readFileSync(resolve(HERE, "../src/deliverables/office/DocumentEditor.tsx"), "utf8");
-  assert.match(src, /class="dlv-office-cell-edit"\s*dir="auto"\s*size=\{1\}/);
+  assert.match(src, /class="dlv-office-cell-edit"\s*dir=\{look\(\)\.isolate \? "ltr" : look\(\)\.dir\}\s*size=\{1\}/);
 });
 
 test("Iter 2C Step 4 路 P1-2 路 a run's font is drawn from the drawing engine's stack, each family checked, the file's first", () => {

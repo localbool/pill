@@ -174,10 +174,12 @@ test("the box reads the paragraph's font and size after `font: inherit`, falling
   assert.match(css, /\.dlv-office-doc \.dlv-para\{min-height:1\.6em/, "the paragraph keeps its own floor");
 });
 
-test("under a finger the box keeps 16px at least, and a larger size of its own", () => {
+test("under a finger the box keeps the size its words are drawn at, over the app's every-field 16px", () => {
   const coarse = [...css.matchAll(/@media \(pointer:coarse\)\{([\s\S]*?)\n\}/g)].map((m) => m[1]).join("\n");
   // Over design/app.css's `:is(…, textarea, …){font-size:16px !important}` (specificity 0,1,1): important, and more specific.
-  assert.match(coarse, /\.dlv-office-doc textarea\.dlv-office-edit\{font-size:max\(16px, var\(--dlv-edit-size, 1em\)\) !important\}/);
+  assert.match(coarse, /\.dlv-office-doc textarea\.dlv-office-edit\{font-size:var\(--dlv-edit-size,inherit\) !important\}/);
+  // A field under 16px brings iOS's zoom on focus only where the page may zoom: it may not.
+  assert.match(readFileSync(new URL("../index.html", import.meta.url), "utf8"), /<meta name="viewport" content="[^"]*maximum-scale=1[,"]/);
   assert.doesNotMatch(coarse, /\.dlv-office-edit\{[^}]*font-family/, "the paragraph's font is kept under a finger");
 });
 
@@ -185,7 +187,7 @@ test("the view gives the box its look as an object, and grows it again when that
   const view = read("DocumentEditor.tsx");
   assert.match(
     view,
-    /const editStyle = \(b: DocBlock\) =>\s*paragraphEditStyle\(engineOf\(\)\.get\(b\.block_index\), ownFormat\(b\), bodyFont\(\), editBoxStyleSizePt\(facts\(\) \?\? null, b\.style_id, !!headingLevel\(b\.style_id \?\? undefined\), bodySize\(\)\)\)/,
+    /const editStyle = \(b: DocBlock\) =>\s*paragraphEditStyle\(shownOf\(\)\.get\(b\.block_index\), ownFormat\(b\), bodyFont\(\), editBoxStyleSizePt\(facts\(\) \?\? null, b\.style_id, !!headingLevel\(b\.style_id \?\? undefined\), bodySize\(\)\)\)/,
   );
   assert.match(view, /const bodySize = createMemo\(\(\) => bodySizePt\(engineBlocks\(\)\)\)/);
   assert.match(view, /class="dlv-office-edit"[\s\S]{0,200}style=\{editStyle\(b\)\}/);
@@ -255,7 +257,7 @@ test("a bare click into words still selected opens the box where it landed (note
   const view = read("DocumentEditor.tsx");
   assert.match(view, /onMouseDown=\{onDocMouseDown\} onMouseUp=\{onDocMouseUp\}/);
   // The press notes the selection it found, a plain left press only (never a double click or Shift-extend).
-  assert.match(view, /const onDocMouseDown = \(ev: MouseEvent\) => \{\s*pressInSel = null;\s*if \(ev\.button !== 0 \|\| ev\.detail > 1 \|\| ev\.shiftKey\) return;/);
+  assert.match(view, /const onDocMouseDown = \(ev: MouseEvent\) => \{\s*pressInSel = null;\s*cellPressed = null;\s*if \(ev\.button !== 0 \|\| ev\.detail > 1 \|\| ev\.shiftKey\) return;/);
   // A drag or a new selection is never taken for a click: the pointer stayed within 3px and the selection is the same.
   assert.match(view, /Math\.abs\(ev\.clientX - press\.x\) > 3 \|\| Math\.abs\(ev\.clientY - press\.y\) > 3/);
   assert.match(view, /s\.anchorNode === press\.anchor && s\.anchorOffset === press\.anchorOffset && s\.focusNode === press\.focus && s\.focusOffset === press\.focusOffset/);

@@ -11,8 +11,8 @@
 //   - Words selected on the page (a size on all of a paragraph leaves them so, never selected again by the test): one
 //     real click into them opens the box on that first click, its caret at the click; a real press on a button in the
 //     page, and on a note's own marker (which selects its note), leaves them selected.
-//   - Under a finger (a tablet upright, 834×1194, and a phone, 390×844): the box keeps the paragraph's font, never
-//     below 16px (iOS zooms in on smaller), and a 20pt line keeps its own size.
+//   - Under a finger (a tablet upright, 834×1194, and a phone, 390×844): the box keeps the paragraph's font
+//     and the size its words are drawn at.
 //
 //   CHROME=… node --test test/docs-edit-box-font-browser.test.mjs
 //
@@ -162,12 +162,12 @@ test("in Chrome: a paragraph's edit box is set in the paragraph's own font and s
         assert.ok(body.drawn && /Calibri/.test(body.drawn.family), at(`the body is drawn in Calibri (${body.drawn?.family})`));
         assert.equal(body.box.family, body.drawn.family, at("the box is set in the drawn words' font"));
         assert.ok(!isGeorgia(body.box.family), at(`never the page's Georgia (${body.box.family})`));
-        if (device.touch) assert.ok(px(body.box.size) >= 16, at(`under a finger the box is 16px at least (${body.box.size})`));
-        else assert.equal(body.box.size, body.drawn.size, at("the box is the drawn words' size (11pt)"));
+        // Under a finger too: words never grow, nor wrap anew, as they are tapped (index.html's `maximum-scale=1` keeps a
+        // field under 16px from bringing iOS's zoom on focus).
+        assert.equal(body.box.size, body.drawn.size, at("the box is the drawn words' size (11pt)"));
         assert.ok(body.box.height >= body.box.scroll - 1, at(`the box fits its words (${body.box.height} for ${body.box.scroll})`));
         console.log(`# ${at(`body height drawn ${body.was.h} · open ${body.now.h}`)}`);
-        // Under a finger the box's words are 16px, larger than the drawn 11pt: taller by design.
-        if (!device.touch) sameHeight(body, "the body paragraph");
+        sameHeight(body, "the body paragraph");
       });
 
       await part(at("20pt line"), async () => {
@@ -185,8 +185,8 @@ test("in Chrome: a paragraph's edit box is set in the paragraph's own font and s
         const h1 = await open(B.h1);
         console.log(`# ${at(`heading 1 drawn ${J(h1.drawn)} ${h1.was.h} · box ${J(h1.box)} ${h1.now.h}`)}`);
         assert.equal(h1.box.family, h1.drawn.family, at("the heading's box keeps its font"));
-        if (!device.touch || px(h1.drawn.size) >= 16) assert.equal(h1.box.size, h1.drawn.size, at(`the heading's box keeps its size (${h1.box.size} for ${h1.drawn.size})`));
-        if (!device.touch) sameHeight(h1, "the Heading 1");
+        assert.equal(h1.box.size, h1.drawn.size, at(`the heading's box keeps its size (${h1.box.size} for ${h1.drawn.size})`));
+        sameHeight(h1, "the Heading 1");
       });
 
       if (device.touch) continue;

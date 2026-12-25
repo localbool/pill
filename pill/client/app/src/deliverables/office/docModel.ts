@@ -62,6 +62,8 @@ export interface EngineDocBlock {
   ro?: boolean;
   lst?: "bullet" | "number";
   ilvl?: number;
+  /** A list item's marker as the file numbers it (its start, restarts, format, a style's list): what Pages prints too. */
+  marker?: { text?: string; s?: EngineRunStyle; tab?: boolean };
   rows?: { cells: { blocks: EngineDocBlock[] }[] }[];
 }
 
@@ -116,6 +118,34 @@ export function alignBlocks(blocks: readonly DocBlock[], engine: readonly Engine
   }
   return out;
 }
+
+/** Two values as the engines send them (plain data), the same throughout. */
+function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => k in b && sameData((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
+/**
+ * `next`, each item that says what the one before it in its place did (`was`) being that same object: both engines send
+ * the whole document again for every edit, and what is drawn from an object is drawn again only for another.
+ */
+export function keepSame<T>(was: readonly T[], next: readonly T[]): T[] {
+  return next.map((v, i) => (i < was.length && sameData(was[i], v) ? was[i]! : v));
+}
+
+/**
+ * Whether `now` is the paragraph that stood in its place before an edit (`was`), its words changed. Where blocks came or
+ * went (`moved`) the place says little: only one whose words were added to or cut is the same, never a new empty one.
+ */
+export function sameParagraph(was: DocBlock | undefined, now: DocBlock, moved: boolean): boolean {
+  if (was?.kind !== "paragraph" || now.kind !== "paragraph") return false;
+  return !moved || (!!was.text && !!now.text && (was.text.startsWith(now.text) || now.text.startsWith(was.text)));
+}
+
+/** A paragraph as last drawn without its words (they changed since): its marker, its indent and its side. */
+export const unworded = (e: EngineDocBlock | null | undefined): EngineDocBlock | null => (e?.t === "p" ? { ...e, runs: undefined } : null);
 
 const HEX = /^#?([0-9a-f]{6})$/i;
 
@@ -228,16 +258,21 @@ export function styleLabel(styleId: string | null | undefined): string {
   return "Text";
 }
 
-/** Whether the document mostly reads right to left: more paragraphs open with a right-to-left letter than a left-to-right one. */
-export function documentRtl(blocks: readonly DocBlock[]): boolean {
+/** Whether more of the texts open with a right-to-left letter than with a left-to-right one; null for as many of each (none). */
+export function leansRtl(texts: Iterable<string>): boolean | null {
   let rtl = 0;
   let ltr = 0;
-  for (const b of blocks) {
-    if (b.kind !== "paragraph" || !/\p{L}/u.test(b.text)) continue;
-    if (isRtlText(b.text)) rtl++;
+  for (const t of texts) {
+    if (!/\p{L}/u.test(t)) continue;
+    if (isRtlText(t)) rtl++;
     else ltr++;
   }
-  return rtl > ltr;
+  return rtl === ltr ? null : rtl > ltr;
+}
+
+/** Whether the document mostly reads right to left, by its paragraphs. */
+export function documentRtl(blocks: readonly DocBlock[]): boolean {
+  return leansRtl(blocks.filter((b) => b.kind === "paragraph").map((b) => b.text)) === true;
 }
 
 export type ParagraphAlignment = "left" | "center" | "right" | "justify";
@@ -245,16 +280,19 @@ export type ParagraphAlignment = "left" | "center" | "right" | "justify";
 /**
  * The alignment a paragraph's tools show as on, or null when none is: what the engine says it is ("distribute" and
  * "both" read as justify), and left where it says none. A right-to-left paragraph shows only centre and justify: its
- * "left" is its start, drawn at the right, so neither side's tool is pressed for it.
+ * "left" is its start, drawn at the right, so neither side's tool is pressed for it. Nor is one for a paragraph with
+ * neither a direction nor an alignment of its own that is drawn at the right (`dir`, `textDirection`: Arabic words, or
+ * a number alone in an Arabic document); one set to the left stands there, and says so.
  */
-export function alignmentShown(engine: EngineDocBlock | null | undefined): ParagraphAlignment | null {
+export function alignmentShown(engine: EngineDocBlock | null | undefined, dir?: "rtl" | "ltr"): ParagraphAlignment | null {
   if (!engine) return null;
   const a = engine.ps?.align;
   if (a === "center" || a === "justify") return a;
   if (a === "distribute" || a === "both") return "justify";
   if (engine.ps?.bidi) return null;
   if (a === "right") return "right";
-  return a === undefined || a === "left" ? "left" : null;
+  if (a === undefined) return dir === "rtl" ? null : "left";
+  return a === "left" ? "left" : null;
 }
 
 /**
@@ -265,6 +303,82 @@ export function paragraphBidi(engine: EngineDocBlock | null | undefined, text: s
   if (typeof engine?.ps?.bidi === "boolean") return engine.ps.bidi;
   if (text && /\p{L}/u.test(text)) return isRtlText(text);
   return docRtl;
+}
+
+/** How words are laid out on the page: the side they start from, and whether they are kept left to right within it. */
+export interface TextDirection {
+  dir: "rtl" | "ltr";
+  /** A figure or a sign alone at a right-to-left start: it stands at the right but reads left to right (`-42`, never `42-`). */
+  isolate: boolean;
+}
+
+/**
+ * The direction a paragraph or a table cell is drawn in: the file's own word for it (`bidi`) when it has one, else its
+ * letters', else (a number, a sign, nothing yet) `fallbackRtl`, what it stands in: its table, the document.
+ */
+export function textDirection(bidi: boolean | null | undefined, text: string, fallbackRtl: boolean): TextDirection {
+  const letters = /\p{L}/u.test(text);
+  const rtl = typeof bidi === "boolean" ? bidi : letters ? isRtlText(text) : fallbackRtl;
+  return { dir: rtl ? "rtl" : "ltr", isolate: rtl && !letters && text.trim() !== "" };
+}
+
+/** Which edge other than its start a paragraph's words are set against, as the file says: its end, or the middle. */
+export function setAside(engine: EngineDocBlock | null | undefined, rtl: boolean): "end" | "center" | null {
+  const a = engine?.ps?.align;
+  if (a === "center") return "center";
+  // Word's `left` is a right-to-left paragraph's start; it is the end of Arabic words with no direction of their own.
+  return (rtl ? a === "left" && !engine?.ps?.bidi : a === "right") ? "end" : null;
+}
+
+/** A list item's marker as the page draws it: its words, its look as `style` text, and whether it is long (`Article IV.`). */
+export interface ListMarker {
+  text: string;
+  css: string;
+  long: boolean;
+}
+
+/** A glyph of a symbol font (Wingdings, Symbol) with no character of its own: nothing any other font draws. */
+const PRIVATE_USE = /[\uE000-\uF8FF]/g;
+const SYMBOL_FONT = /symbol|wingdings|webdings/i;
+/** The most characters of a marker that keeps to its item's own gutter and indent (`xviii.`, `10.12.`). */
+const MARKER_SHORT = 6;
+
+/**
+ * A list item's marker: the drawing engine's own, which says one for every item it reads (the file's numbering read
+ * once, so Edit, Text, Compare, a card and Pages all agree). Null for no item, and for a level numbered `none`.
+ */
+export function listMarker(engine: EngineDocBlock | null | undefined): ListMarker | null {
+  const text = engine?.lst ? (engine.marker?.text ?? "").replace(PRIVATE_USE, "•").trim() : "";
+  if (!text) return null;
+  const s = engine?.marker?.s;
+  return { text, css: runCss(s && { b: s.b, i: s.i, color: s.color, sz: s.sz, font: SYMBOL_FONT.test(s.font ?? "") ? undefined : s.font }), long: [...text].length > MARKER_SHORT };
+}
+
+/**
+ * The file's own word for a table cell's direction (its first paragraph's `bidi`), by its place: read only where the
+ * engine's row has as many cells as the row drawn (`cells`), since a merged row's stand at other places. Never by the
+ * cell's text, which an open box is ahead of.
+ */
+export function cellBidi(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number): boolean | undefined {
+  const r = table?.rows?.[row];
+  return r?.cells.length === cells ? r.cells[col]?.blocks.find((p) => p.t === "p")?.ps?.bidi : undefined;
+}
+
+/**
+ * The side each of a table's columns reads from, by its first cell with letters in it (a header, as a rule): what a
+ * number alone in that column stands under. Undefined for a column with none. Only the rows as long as the widest are
+ * read: a merged row's cells stand at other columns.
+ */
+export function columnsRtl(rows: readonly (readonly string[])[], bidiAt: (row: number, col: number) => boolean | undefined): (boolean | undefined)[] {
+  const widest = rows.reduce((n, r) => Math.max(n, r.length), 0);
+  const out: (boolean | undefined)[] = Array.from({ length: widest }, () => undefined);
+  rows.forEach((row, r) => {
+    if (row.length !== widest) return;
+    row.forEach((text, c) => {
+      if (out[c] === undefined && /\p{L}/u.test(text)) out[c] = textDirection(bidiAt(r, c), text, false).dir === "rtl";
+    });
+  });
+  return out;
 }
 
 // ------------------------------------------------------------------------------------------------ Docs / Word parity
@@ -380,6 +494,8 @@ export interface DocxFacts {
   defaultSizePt: number;
   /** The first list (`numId`) the file defines whose top level is a bullet, and the first that is numbered. */
   lists: { bullet: number | null; number: number | null } | null;
+  /** Whether each of the body's tables, in order, sets its columns right to left (`parseTableDirections`). */
+  rtlTables: readonly boolean[];
 }
 
 /** One start, end or empty tag of an XML text: its local name (no prefix) and its attributes, as written. */
@@ -671,17 +787,34 @@ async function zipEntryBytes(bytes: Uint8Array, e: ZipEntry, most: number): Prom
 
 const STYLES_PART = "word/styles.xml";
 const NUMBERING_PART = "word/numbering.xml";
-/** The last file's facts, by its two parts' CRCs: an edit touches neither, so they are read once per file. */
-let lastFacts: { key: string; facts: DocxFacts } | null = null;
+const DOCUMENT_PART = "word/document.xml";
+/**
+ * The last file's facts, by its styles' and lists' CRCs (an edit touches neither, so they are read once per file) and
+ * by its document's (`doc`), which its tables' directions are read from.
+ */
+let lastFacts: { key: string; doc: string; facts: DocxFacts } | null = null;
 
-/** The facts of a `.docx`: its styles and lists from `word/styles.xml` and `word/numbering.xml`. Null when it is not a zip. */
+/**
+ * The facts of a `.docx`: its styles and lists from `word/styles.xml` and `word/numbering.xml`, its tables' directions
+ * from `word/document.xml`. Null when it is not a zip.
+ */
 export async function docxFacts(bytes: Uint8Array): Promise<DocxFacts | null> {
   // A zip starts with a local header (`PK\x03\x04`): anything else is not a `.docx`.
   if (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) return null;
-  const entries = zipEntries(bytes, new Set([STYLES_PART, NUMBERING_PART]));
+  const entries = zipEntries(bytes, new Set([STYLES_PART, NUMBERING_PART, DOCUMENT_PART]));
   if (!entries) return null;
-  const key = entries.map((e) => `${e.name}:${e.crc}:${e.usize}`).sort().join("|") || "none";
-  if (lastFacts && lastFacts.key === key) return lastFacts.facts;
+  const keyOf = (list: readonly ZipEntry[]) => list.map((e) => `${e.name}:${e.crc}:${e.usize}`).sort().join("|") || "none";
+  const key = keyOf(entries.filter((e) => e.name !== DOCUMENT_PART));
+  const document = entries.find((e) => e.name === DOCUMENT_PART);
+  const doc = keyOf(document ? [document] : []);
+  if (lastFacts && lastFacts.key === key && lastFacts.doc === doc) return lastFacts.facts;
+  const xml = document ? await zipEntryBytes(bytes, document, PICTURES_MOST.document) : null;
+  const rtlTables = xml ? parseTableDirections(decodeText(xml)) : [];
+  if (lastFacts && lastFacts.key === key) {
+    const facts: DocxFacts = { ...lastFacts.facts, rtlTables };
+    lastFacts = { key, doc, facts };
+    return facts;
+  }
   const parts = await zipTexts(bytes, [STYLES_PART, NUMBERING_PART]);
   if (!parts) return null;
   const read = parts.texts.has(STYLES_PART) ? parseStylesXml(parts.texts.get(STYLES_PART)!) : null;
@@ -690,8 +823,9 @@ export async function docxFacts(bytes: Uint8Array): Promise<DocxFacts | null> {
     defaultStyle: read?.defaultStyle ?? "Normal",
     defaultSizePt: read?.defaultSizePt ?? 10,
     lists: parts.unreadable.has(NUMBERING_PART) ? null : parts.texts.has(NUMBERING_PART) ? parseNumberingXml(parts.texts.get(NUMBERING_PART)!) : { bullet: null, number: null },
+    rtlTables,
   };
-  lastFacts = { key, facts };
+  lastFacts = { key, doc, facts };
   return facts;
 }
 
@@ -1076,17 +1210,22 @@ export function isRule(b: DocBlock | null | undefined, engine?: EngineDocBlock |
 /** The line height CSS draws a multiple of single at: Word's single line is about 1.2 of the font's size. */
 const SINGLE_LINE = 1.2;
 
-/** A paragraph's own look as `style` text: its alignment, its line spacing and its left indent. Nothing else. */
+/**
+ * A paragraph's own look as `style` text: its alignment, its line spacing and its left indent. Nothing else. Word's
+ * `left` is a right-to-left paragraph's start, which the page gives it already; any other stands at the left, its words
+ * Arabic or not.
+ */
 export function paragraphCss(engine: EngineDocBlock | null | undefined, own?: DocBlockFormat | null): string {
   const parts: string[] = [];
   const a = engine?.ps?.align;
-  if (a && a !== "left") parts.push(`text-align:${a === "distribute" || a === "both" ? "justify" : a}`);
+  if (a && !(a === "left" && engine?.ps?.bidi)) parts.push(`text-align:${a === "distribute" || a === "both" ? "justify" : a}`);
   const ps = engine?.ps;
   const m = lineSpacingOf(engine, own);
   if (m !== null) parts.push(`line-height:${Math.round(Math.min(10, Math.max(0.5, m)) * SINGLE_LINE * 1000) / 1000}`);
   else if (ps?.lineRule === "exact" && finite(ps.line) && ps.line > 0 && ps.line <= 1584) parts.push(`line-height:${ps.line}pt`);
   const ind = indentOf(engine, own);
-  if (ind > 0 && ind <= INDENT_MOST_PT) parts.push(`margin-inline-start:${ind}pt`);
+  // A list item's words stand at its indent, its marker before them within it: the stylesheet shares it out (`--_ind`).
+  if (ind > 0 && ind <= INDENT_MOST_PT) parts.push(`${engine?.lst ? "--_ind" : "margin-inline-start"}:${ind}pt`);
   return parts.join(";");
 }
 
@@ -1849,6 +1988,40 @@ export function textWidthAt(sections: readonly DocSection[], block: number): num
 /** Elements a body block may sit in and still be one (`crates/office` `push_blocks`): content controls, custom XML. */
 const BLOCK_HOSTS = new Set(["sdt", "sdtContent", "customXml"]);
 
+/**
+ * Whether each table of the body, in order, sets its columns right to left (`w:bidiVisual` in its own properties): the
+ * tables `crates/office` counts as blocks, never one inside a cell or a text box, nor the properties a tracked change
+ * keeps from before. Empty where no table says so.
+ */
+export function parseTableDirections(documentXml: string): boolean[] {
+  if (!documentXml.includes("bidiVisual")) return [];
+  const out: boolean[] = [];
+  const stack: string[] = [];
+  let inBody = false;
+  /** The depth the table being read opened at; null outside one. */
+  let table: number | null = null;
+  for (const t of tags(documentXml)) {
+    if (!inBody) {
+      if (t.open && t.name === "body") inBody = !t.close;
+      continue;
+    }
+    if (!t.open) {
+      if (t.name === "body" && stack.length === 0) break;
+      stack.pop();
+      if (stack.length === table) table = null;
+      continue;
+    }
+    if (t.name === "tbl" && table === null && stack.every((n) => BLOCK_HOSTS.has(n))) {
+      out.push(false);
+      if (!t.close) table = stack.length;
+    } else if (t.name === "bidiVisual" && table !== null && stack.length === table + 2 && stack[table + 1] === "tblPr") {
+      out[out.length - 1] = !/^(?:0|false|off)$/i.test(ATTR(t.attrs, "val") ?? "");
+    }
+    if (!t.close) stack.push(t.name);
+  }
+  return out;
+}
+
 /** A relationship target as a zip name (from `word/`), lower case; null for one outside the package. */
 function relPart(target: string): string | null {
   const parts = target.startsWith("/") ? [] : ["word"];
@@ -2120,7 +2293,6 @@ export function pictureUrl(bytes: Uint8Array, mime: string): string {
 const PICTURE_TYPES: Readonly<Record<string, string>> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", jpe: "image/jpeg", gif: "image/gif", bmp: "image/bmp", webp: "image/webp" };
 /** Bounds on the readback: a part as big as the engine writes, so many pictures, so much in all. */
 export const PICTURES_MOST = { part: 16 << 20, count: 64, total: 96 << 20, document: 32 << 20 } as const;
-const DOCUMENT_PART = "word/document.xml";
 const DOCUMENT_RELS = "word/_rels/document.xml.rels";
 
 const isZip = (bytes: Uint8Array) => bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;

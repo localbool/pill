@@ -409,7 +409,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-left:6px;padding-right:30px}
 :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list:not(.is-editing){padding-left:24px}
 :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:6px;padding-right:48px}
-.dlv-para .dlv-marker{position:static;margin-left:6px;vertical-align:super}
+.dlv-para .dlv-marker{position:static;margin-inline-start:6px;vertical-align:super}
 /* A slide's own notes stand on the stage, not on the paper: their numbers take the theme's ink, or in Dark the disc is the
    colour behind it. */
 .dlv-slide-markers .dlv-marker{position:static;background:var(--u-text);color:var(--u-ground)}
@@ -912,7 +912,7 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
   /* Side by side, two markers' touch areas never reach the next badge; a slide's stay in tree order, under the deck's
      own selection, handles and text box. */
   .dlv-slide-markers{gap:16px}
-  .dlv-para .dlv-marker{margin-left:16px}
+  .dlv-para .dlv-marker{margin-inline-start:16px}
   .dlv-slide-markers .dlv-marker{z-index:auto}
   .dlv-grid td.has-note{overflow:visible}
   .dlv-marker::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
@@ -997,6 +997,8 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
 .dlv-rev-row>.ic{color:var(--u-text-2)}
 /* Back to latest points back along the line of reading: the other way in right to left. */
 .dlv-rev-back>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
+/* So do the bar's own Back and Compare's Previous and Next. */
+:is(.dlv-stepper>.dlv-tool,.dlv-back)>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
 .dlv-rev-check{display:inline-grid;place-items:center;flex:none;width:16px;height:16px}
 .dlv-rev-check:not([data-checked]) .ic{visibility:hidden}
 .dlv-rev-seq{flex:none;font-variant-numeric:tabular-nums}

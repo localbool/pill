@@ -780,7 +780,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
           <details class="dlv-office-diff">
             <summary>
               {OFFICE_WORDS.changes}
-              <span class="dlv-office-diff-sum">{d().summary}</span>
+              <span class="dlv-office-diff-sum"><bdi dir="ltr">{d().summary}</bdi></span>
               {/* It opens: the list of what changed is under it. */}
               <Ic i="i-down" class="ic dlv-office-diff-i" />
             </summary>
@@ -790,14 +790,14 @@ export default function OfficeView(props: DeliverableAdapterProps) {
                   const line = changeLine(c);
                   return (
                     <li>
-                      <strong>{line.where}</strong> {line.what}
+                      <bdi dir="ltr"><strong>{line.where}</strong> {line.what}</bdi>
                     </li>
                   );
                 }}
               </For>
             </ul>
             <Show when={d().truncated || d().changes.length > 50}>
-              <p class="dlv-office-diff-more">And {Math.max(0, (d().total_changes ?? d().changes.length) - Math.min(50, d().changes.length))} more</p>
+              <p class="dlv-office-diff-more"><bdi dir="ltr">And {Math.max(0, (d().total_changes ?? d().changes.length) - Math.min(50, d().changes.length))} more</bdi></p>
             </Show>
           </details>
         )}
