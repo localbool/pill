@@ -84,7 +84,7 @@ pub(super) fn note_hub(data: &Path, features: &[String]) {
 
 /// Whether the hub of the node at `data` sends the ask ([`note_hub`]). One
 /// that has not said is taken to: no question is raised on a guess.
-fn hub_asks(data: &Path) -> bool {
+pub(super) fn hub_asks(data: &Path) -> bool {
     HUBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(data).copied().unwrap_or(true)
 }
 
@@ -252,6 +252,36 @@ const ASK_WAIT: std::time::Duration = std::time::Duration::from_millis(pill_prot
 #[cfg(any(target_os = "macos", test))]
 const ASK_DEADLINE: std::time::Duration = std::time::Duration::from_millis(pill_proto::integrations_exec::LOCAL_PERMISSION_ASK_DEADLINE_MS);
 
+/// Whose question is on this Mac's screen. A press takes one turn at a
+/// time, its answer waited on. Messages' own question, asked behind its
+/// check with nobody waiting ([`ask`]), has a turn of its own: it may stay
+/// up for all of [`ASK_DEADLINE`], and a press for another app meanwhile is
+/// asked all the same.
+#[cfg(any(target_os = "macos", test))]
+struct Turns {
+    press: tokio::sync::Semaphore,
+    behind: tokio::sync::Semaphore,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Turns {
+    const fn new() -> Self {
+        Self { press: tokio::sync::Semaphore::const_new(1), behind: tokio::sync::Semaphore::const_new(1) }
+    }
+
+    /// The owner's press: none while another press's question is up.
+    fn press(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        self.press.try_acquire().ok()
+    }
+
+    /// A question nobody waits on: none while any other is up. The press's
+    /// turn is only looked at, never taken, so no press is refused for it.
+    fn behind(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        let turn = self.behind.try_acquire().ok()?;
+        (self.press.available_permits() > 0).then_some(turn)
+    }
+}
+
 /// The script that reads EventKit's authorization for `entity` (0 events,
 /// 1 reminders) and asks nothing: a status read never prompts.
 #[cfg(any(target_os = "macos", test))]
@@ -375,8 +405,8 @@ pub(super) async fn preflight(integration_id: &str, data: &Path) -> Option<Strin
 /// macOS asked for what a built-in needs, on this Mac's screen, where it
 /// has not been asked yet: what still keeps the integration from working
 /// once it is answered, or has waited [`ASK_WAIT`], all of it within
-/// [`ASK_DEADLINE`]. One question at a time on a machine. Only for the
-/// owner's own press.
+/// [`ASK_DEADLINE`]. One press's question at a time on a machine
+/// ([`Turns`]). Only for the owner's own press.
 ///
 /// Messages' Automation, for sending, is asked for beside its Full Disk
 /// Access, for which macOS has no question: nobody waits on its answer,
@@ -398,7 +428,7 @@ mod macos {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::{automation_of, automation_reason, eventkit_ask_script, eventkit_reason, eventkit_status_script, messages_db, messages_db_reason, unsaid, Consent, Pane, ASK_DEADLINE, ASK_WAIT};
+    use super::{automation_of, automation_reason, eventkit_ask_script, eventkit_reason, eventkit_status_script, messages_db, messages_db_reason, unsaid, Consent, Pane, Turns, ASK_DEADLINE, ASK_WAIT};
     use crate::cua::os_permissions::macos::{automation, launch_hidden, Automation};
 
     /// How long a read of the Messages database, EventKit's status or
@@ -409,8 +439,8 @@ mod macos {
     const LOOK_EVERY: Duration = Duration::from_millis(500);
     const ANSWER_EVERY: Duration = Duration::from_secs(2);
 
-    /// One question on this Mac's screen at a time.
-    static ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// This Mac's one screen.
+    static ASKING: Turns = Turns::new();
 
     /// A program of the system's own, with none of the node's variables (a
     /// home and the system's folders), ended with its wait: what it
@@ -533,7 +563,7 @@ mod macos {
             // Asked for behind the check, which waits on none of it.
             "imessage" => {
                 tokio::spawn(async {
-                    if let Ok(_one) = ASKING.try_lock() {
+                    if let Some(_turn) = ASKING.behind() {
                         let _ = tokio::time::timeout(ASK_DEADLINE, automation_ask("Messages")).await;
                     }
                 });
@@ -543,7 +573,7 @@ mod macos {
         };
         // Another press's question is up: this one only says how its own
         // permission stands, which may well be given.
-        let Ok(_one) = ASKING.try_lock() else { return (false, preflight(integration_id, true).await) };
+        let Some(_turn) = ASKING.press() else { return (false, preflight(integration_id, true).await) };
         let asking = async {
             match pane {
                 Pane::Calendars => eventkit_ask(pane, 0).await,
@@ -707,6 +737,21 @@ mod tests {
         }
         assert_eq!(pane_url(Unknown), None);
         assert!(pane_refused(Unknown, true, Some(501)).unwrap().contains("update Pill"));
+    }
+
+    /// Messages' question, which nobody waits on, never keeps a press for
+    /// another app from asking; it waits its own turn behind any other.
+    #[test]
+    fn a_question_nobody_waits_on_never_holds_back_a_press() {
+        let turns = Turns::new();
+        let messages = turns.behind().expect("nothing is up");
+        assert!(turns.behind().is_none(), "Messages is asked for once at a time");
+        let calendar = turns.press().expect("a press is asked while Messages' question is up");
+        assert!(turns.press().is_none(), "one press at a time");
+        drop(messages);
+        assert!(turns.behind().is_none(), "never put up over a press's question");
+        drop(calendar);
+        assert!(turns.behind().is_some() && turns.press().is_some(), "every turn is given back");
     }
 
     #[tokio::test]

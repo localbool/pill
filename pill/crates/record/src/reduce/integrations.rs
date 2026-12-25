@@ -770,6 +770,14 @@ pub(crate) fn profile_checked(ctx: &mut Ctx, a: &IntegrationProfileChecked) -> R
         ctx.put(&mut row)?;
         return Ok(Output::Done);
     }
+    // Moved while it was checked: what was found is of the place it left,
+    // so where it runs now stays not checked. Compared here, in the write
+    // itself: a move between the check's last read and this is seen too.
+    if let Some(at) = &a.checked_at {
+        if *at != IntegrationCheckedAt::of(connection_of(ctx, &row.integration_id)?.as_ref(), &row) {
+            return skipped("it moved to another machine or way in while it was checked");
+        }
+    }
     let passed = a.auth_state == ProfileAuthState::Ok;
     let reason = a.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(health_words);
     let found = health_found(&row, a.auth_state, a.transient);
@@ -901,6 +909,11 @@ fn unusable_words(row: &IntegrationProfileRow, in_vm: bool) -> String {
         ProfileAuthState::MissingBinary => format!("{} is not installed on its machine: the member installs it in Settings", row.name),
         ProfileAuthState::PermissionRevoked => format!("{} is missing a permission on its machine: the member allows it again in Settings", row.name),
         ProfileAuthState::Locked => format!("{} is locked: the member unlocks it in Inbox", row.name),
+        // Its check found a permission macOS has not asked for. No test has
+        // macOS ask: only the member's press in its setup does.
+        ProfileAuthState::Unchecked if row.auth_reason.as_deref().is_some_and(|reason| reason.contains(integrations_exec::LOCAL_PERMISSION_NOT_ASKED)) => {
+            format!("{} needs a permission macOS has not asked for yet: the member chooses Allow access in its setup in Settings, then Allow on that Mac's screen (a test never has macOS ask)", row.name)
+        }
         // A new profile that signs in starts here until a check of it passes
         // (`itm_01MA7KBN3MNKNZXSTJW38FBPSA`): one test is all it needs.
         ProfileAuthState::Unchecked if in_vm => format!("{} is not checked yet: the member runs Test connection in Settings", row.name),

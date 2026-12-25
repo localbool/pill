@@ -62,7 +62,7 @@ use pill_proto::assistant::{A2aKind, A2aParty, A2aSend};
 use pill_proto::ask::{AnswerValue, Ask, AskState, PartSpec};
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, McpProbe};
 use pill_proto::{
-    Command, Compartment, Connection, ConnectionBackend, ConnectionId, ConnectionState, HubState, IntegrationAccessPolicy, IntegrationConnectionRow, IntegrationPlace, IntegrationProfileChecked,
+    Command, Compartment, Connection, ConnectionBackend, ConnectionId, ConnectionState, HubState, IntegrationAccessPolicy, IntegrationCheckedAt, IntegrationConnectionRow, IntegrationPlace, IntegrationProfileChecked,
     IntegrationProfileId, IntegrationProfileRow, Millis, ProfileAuthState, Project, ProjectState, Reach, RuleId, ThreadReach, Workspace, WORKSPACE_KEY,
 };
 use pill_record::{RecordStore, SqliteStore, StoreError};
@@ -229,6 +229,12 @@ impl Found {
             Found::Broken { state, transient, reason } => Some(IntegrationProfileChecked { transient: *transient, ..IntegrationProfileChecked::found(profile.clone(), *state, Some(reason.clone())) }),
             Found::Unknown(_) => None,
         }
+    }
+
+    /// [`Found::command`] of a check that began with the profile at `at`:
+    /// the record keeps nothing of it where the profile has moved since.
+    pub fn command_at(&self, profile: &IntegrationProfileId, at: IntegrationCheckedAt) -> Option<IntegrationProfileChecked> {
+        self.command(profile).map(|checked| IntegrationProfileChecked { checked_at: Some(at), ..checked })
     }
 }
 
@@ -656,11 +662,15 @@ fn hold_metered_ok(entry: &Entry, state: ProfileAuthState, found: Found) -> Foun
 
 /// A permission macOS has not asked for ([`classify_reason`]'s
 /// `unchecked`), by how the profile stood: one not checked yet stays so,
-/// with nothing told; one that stood any other way has lost what it had (a
-/// privacy reset, a new Mac, Pill Node under another identity), so it is
-/// its permission taken back, an incident told as any other, for the same
-/// reason. Its last good check is no word on this: it outlives a move to
-/// another machine. Any other finding is as found.
+/// with nothing told; one that stood any other way is said to be missing
+/// its permission (`permission_revoked`), for the same reason. For one that
+/// worked, that is what it had, lost (a privacy reset, a new Mac, Pill Node
+/// under another identity): an incident, told as any other. For one that
+/// never did (its program was missing until now), nothing was lost: it
+/// reads the same, since its way on is the same, and the record opens no
+/// incident for a profile no check has found good. Its last good check is
+/// not looked at here: it outlives a move to another machine. Any other
+/// finding is as found.
 fn unasked_of(state: ProfileAuthState, found: Found) -> Found {
     match found {
         Found::Broken { state: ProfileAuthState::Unchecked, transient, reason } if state != ProfileAuthState::Unchecked => Found::Broken { state: ProfileAuthState::PermissionRevoked, transient, reason },
@@ -668,15 +678,31 @@ fn unasked_of(state: ProfileAuthState, found: Found) -> Found {
     }
 }
 
-/// [`unasked_of`], by the profile's state as the check ends: `row` was read
-/// before it, and macOS's question may have waited a minute between.
+/// What is said of a profile removed while it was checked: nothing.
+const REMOVED_MEANWHILE: &str = "its profile was removed while it was checked";
+
+/// A profile's state as its check ends, never the one `row` was read with
+/// before it: none once it is removed, `row`'s where the record is not read.
+async fn state_now(record: &crate::record::Record, row: &IntegrationProfileRow) -> Option<ProfileAuthState> {
+    let id = row.id.clone();
+    match record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await {
+        Ok(now) => now.map(|now| now.auth_state),
+        Err(_) => Some(row.auth_state),
+    }
+}
+
+/// [`unasked_of`], by the profile's state as the check ends ([`state_now`]):
+/// macOS's question may have waited a minute between. Nothing is said of
+/// one removed meanwhile. One moved after this is the record's to see
+/// ([`IntegrationProfileChecked::checked_at`]).
 pub(super) async fn settled(record: &crate::record::Record, row: &IntegrationProfileRow, found: Found) -> Found {
     if !matches!(found, Found::Broken { state: ProfileAuthState::Unchecked, .. }) {
         return found;
     }
-    let id = row.id.clone();
-    let now = record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await.ok().flatten();
-    unasked_of(now.map_or(row.auth_state, |now| now.auth_state), found)
+    match state_now(record, row).await {
+        Some(state) => unasked_of(state, found),
+        None => Found::Unknown(REMOVED_MEANWHILE.into()),
+    }
 }
 
 /// One check of a profile, as the background runs it: a hosted server's
@@ -692,13 +718,10 @@ async fn check_once(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, nod
     // Its state read again as the check ends, never the one it was
     // scheduled with: a member's own test that failed while this one waited
     // its turn or ran (it signed the profile out) is never written over.
-    let id = row.id.clone();
-    let state = match way.record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await {
-        Ok(Some(now)) => now.auth_state,
-        Ok(None) => return Found::Unknown("its profile was removed while it was checked".into()),
-        Err(_) => row.auth_state,
-    };
-    hold_metered_ok(entry, state, found)
+    match state_now(&way.record, row).await {
+        Some(state) => hold_metered_ok(entry, state, found),
+        None => Found::Unknown(REMOVED_MEANWHILE.into()),
+    }
 }
 
 /// [`check_once`], as found.
@@ -1262,11 +1285,12 @@ impl IntegrationHealth {
                 seen.tried.insert(row.id.clone(), Instant::now());
             }
             let quiet = self.every.unwrap_or_else(|| interval(&entry, row.provider.as_deref(), row.auth_state));
-            self.start(entry, row, node, quiet);
+            let at = IntegrationCheckedAt::of(connection, &row);
+            self.start(entry, row, node, at, quiet);
         }
     }
 
-    fn start(&self, entry: Entry, row: IntegrationProfileRow, node: Option<pill_proto::NodeId>, quiet: Duration) {
+    fn start(&self, entry: Entry, row: IntegrationProfileRow, node: Option<pill_proto::NodeId>, at: IntegrationCheckedAt, quiet: Duration) {
         let way = self.way.clone();
         let seen = self.seen.clone();
         let going = Going { seen: self.seen.clone(), id: row.id.clone(), telling: false };
@@ -1275,7 +1299,7 @@ impl IntegrationHealth {
         self.under_way.spawn(async move {
             let _room = room.acquire_owned().await;
             let found = check_once(&way, &entry, &row, node.as_ref()).await;
-            match found.command(&row.id) {
+            match found.command_at(&row.id, at) {
                 Some(checked) => {
                     if let Err(why) = way.record.hub(command_id("integration-health", row.id.as_str()), Command::HubIntegrationProfileChecked(checked)).await {
                         eprintln!("pill-hub: profile {}'s health check was not kept: {why:?}", row.id);
@@ -1295,6 +1319,13 @@ impl IntegrationHealth {
             woken.notify_one();
         });
     }
+}
+
+/// Where `row` stands now ([`IntegrationCheckedAt`]), for a check about to
+/// begin.
+pub(crate) fn checked_at(store: &SqliteStore, row: &IntegrationProfileRow) -> Result<IntegrationCheckedAt, StoreError> {
+    let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
+    Ok(IntegrationCheckedAt::of(connection.as_ref(), row))
 }
 
 /// The profile a hosted server's test names (by id or slug), as `by` (a
@@ -1327,14 +1358,18 @@ pub async fn manual_remote_test(way: &WayIn, args: &Value, by: Option<&pill_prot
     }
     let named = super::opt_text(args, "profile_id")?.ok_or_else(|| Rejected::invalid("name the `profile_id`"))?;
     let (key, wanted, thread) = (entry.id.clone(), named.clone(), by.cloned());
-    let row = way
+    let (row, at) = way
         .record
-        .read(move |store| remote_test_row(store, &key, &wanted, thread.as_ref()))
+        .read(move |store| {
+            let Some(row) = remote_test_row(store, &key, &wanted, thread.as_ref())? else { return Ok(None) };
+            let at = checked_at(store, &row)?;
+            Ok(Some((row, at)))
+        })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })?
         .ok_or_else(|| Rejected::invalid(format!("{} has no profile {named:?}", entry.name())))?;
     let found = remote_check(way, &entry, &row, false).await;
-    if let Some(checked) = found.command(&row.id) {
+    if let Some(checked) = found.command_at(&row.id, at) {
         if let Err(why) = way.record.hub(command_id("integration-tested", row.id.as_str()), Command::HubIntegrationProfileChecked(checked)).await {
             eprintln!("pill-hub: profile {}'s check could not be kept: {why:?}", row.id);
         }
@@ -2272,6 +2307,11 @@ mod tests {
         moved.health_last_ok_at = Some(1);
         assert_eq!(moved.auth_state, ProfileAuthState::Unchecked);
         assert!(matches!(settled(&w.record, &moved, not_asked(true)).await, Found::Broken { state: ProfileAuthState::Unchecked, .. }), "never its last good check");
+        // Removed meanwhile: nothing is said of it, as of a metered one.
+        w.member(Command::IntegrationProfileRemove(pill_proto::IntegrationProfileRemove { profile: id.clone() })).await;
+        let gone = settled(&w.record, &moved, not_asked(true)).await;
+        assert_eq!(gone, Found::Unknown(REMOVED_MEANWHILE.into()));
+        assert!(gone.command(&id).is_none(), "and nothing is kept");
         // Nothing else is read again.
         for state in [ProfileAuthState::Ok, ProfileAuthState::Unchecked] {
             for found in [Found::Ok, Found::Unknown("away".into()), Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason: "timed out".into() }] {

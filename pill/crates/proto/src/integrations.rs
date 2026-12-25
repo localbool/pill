@@ -1415,12 +1415,34 @@ pub struct IntegrationProfileChecked {
     /// narrowed): kept as found, and no health incident is opened for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// Where the profile stood as the check began: one moved to another
+    /// machine or way in since is left as it is, for what was found is of
+    /// the place it left. None: not compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<IntegrationCheckedAt>,
+}
+
+/// The machine a profile runs on (its own, else its connection's) and the
+/// way in it signs in with, as a check of it read them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IntegrationCheckedAt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+impl IntegrationCheckedAt {
+    pub fn of(connection: Option<&IntegrationConnectionRow>, profile: &IntegrationProfileRow) -> IntegrationCheckedAt {
+        let node = profile.node_id.clone().or_else(|| connection.and_then(|c| c.default_node_id.clone()));
+        IntegrationCheckedAt { node, provider: profile.provider.clone() }
+    }
 }
 
 impl IntegrationProfileChecked {
     /// What one check found: neither transient nor a mark of an incident told.
     pub fn found(profile: IntegrationProfileId, auth_state: ProfileAuthState, reason: Option<String>) -> IntegrationProfileChecked {
-        IntegrationProfileChecked { profile, auth_state, reason, transient: false, notified_epoch: None, quiet: false }
+        IntegrationProfileChecked { profile, auth_state, reason, transient: false, notified_epoch: None, quiet: false, checked_at: None }
     }
 
     /// [`IntegrationProfileChecked::found`] of the member's own doing

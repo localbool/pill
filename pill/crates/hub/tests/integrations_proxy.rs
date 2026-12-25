@@ -4820,6 +4820,20 @@ async fn a_macs_permission_is_asked_for_at_the_owners_press_and_its_settings_ope
     asked.await.unwrap().unwrap();
     let now = stood(&mut client);
     assert_eq!((now.0.as_str(), now.1), ("unchecked", 1), "no incident more, though it was good once");
+    // Moved while a check of it runs: what the Mac it left says, good or
+    // not, is not kept of the one it runs on now.
+    let mut at = &mac_id;
+    for answer in [ok(), refused(closed)] {
+        let (stand, to) = if at == &mac_id { (&mut old, &mac_id) } else { (&mut mac, &old_id) };
+        let asked = send("integration.profile_test", json!({ "integration_id": "apple-calendar", "profile_id": "studio" }));
+        let order = tokio::time::timeout(QUICK, stand.until("the machine's order", order_of)).await.expect("the machine is asked");
+        client.done("integration.profile_update", json!({ "profile": studio, "node": to }));
+        stand.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: answer })).await;
+        asked.await.unwrap().unwrap();
+        let now = stood(&mut client);
+        assert_eq!((now.0.as_str(), now.1), ("unchecked", 1), "moved meanwhile: not checked where it runs now");
+        at = &old_id;
+    }
 
     // The pane, opened there; and why not, as the Mac says it. The machine is
     // named as `node_id` or `node`.

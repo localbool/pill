@@ -3797,18 +3797,10 @@ mod tests {
         assert!(!link.has_terminals(), "kept while the line was down");
     }
 
-    /// A hub's terminal order can come right behind its welcome, and be
-    /// answered before the session's writer first runs: the answer is sent
-    /// all the same, and nothing the last line left waiting is.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_terminals_answer_given_before_the_writer_starts_is_sent() {
-        use pill_proto::terminal::{NodeTerminalFrame, TerminalEventKind, TerminalReply};
-        use tokio_tungstenite::tungstenite::protocol::Role;
-        let dir = std::env::temp_dir().join(format!("pill-link-line-up-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let _dir = TempDir(dir.clone());
+    /// A node of its own at `dir`, with no hub to dial.
+    async fn node_at(dir: &std::path::Path) -> Arc<Node> {
         let config = crate::node::Config {
-            data: dir.clone(),
+            data: dir.to_path_buf(),
             hub: "ws://127.0.0.1:9".into(),
             key: "a-key".into(),
             node: None,
@@ -3824,7 +3816,60 @@ mod tests {
         let shared = Arc::new(crate::node::Shared::open(config, store, pill_proto::wire::Settings::default()).unwrap());
         let options = engine::Options { data_dir: dir.join("engine"), port: 0, feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
         let engine = engine::Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
-        let node = Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(&dir).unwrap()));
+        Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(dir).unwrap()))
+    }
+
+    /// Wave 4C: whether a hub has macOS asked by an order of its own is
+    /// taken from each welcome of a session, so a check never holds back
+    /// the first question of a hub that will not ask it, nor lets a test
+    /// raise one behind a hub that will.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_welcome_says_whether_its_hub_asks_for_a_macs_permission() {
+        use pill_proto::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE as NATIVE;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let dir = std::env::temp_dir().join(format!("pill-link-permission-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _dir = TempDir(dir.clone());
+        let node = node_at(&dir).await;
+        assert!(crate::integrations::hub_asks_permission(&dir), "not heard yet: no question is raised on a guess");
+        // A hub from before, one updated, and one put back.
+        for (features, asks) in [(vec![], false), (vec![NATIVE.to_owned()], true), (vec!["another".to_owned()], false)] {
+            let (node_end, hub_end) = tokio::io::duplex(1 << 20);
+            let (node_end, progress) = Tracked::new(node_end);
+            let node_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(node_end, Role::Client, None).await;
+            let mut hub_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(hub_end, Role::Server, None).await;
+            let (stop, stop_rx) = watch::channel(false);
+            let session = {
+                let node = node.clone();
+                tokio::spawn(async move { serve_ws(&node, node_ws, progress, stop_rx).await })
+            };
+            let hello = tokio::time::timeout(Duration::from_secs(10), hub_ws.next()).await.expect("the node says hello").unwrap().unwrap();
+            assert!(matches!(serde_json::from_str::<NodeFrame>(hello.to_text().unwrap()).unwrap(), NodeFrame::Hello(_)));
+            let welcome = Welcome { wire: WIRE_VERSION, features: features.clone(), ..Welcome::default() };
+            hub_ws.send(Message::Text(serde_json::to_string(&HubFrame::Welcome(welcome)).unwrap())).await.unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while !node.link.connected() || crate::integrations::hub_asks_permission(&dir) != asks {
+                assert!(std::time::Instant::now() < until, "{features:?}: the welcome's word was not taken");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            stop.send(true).unwrap();
+            let reading = tokio::spawn(async move { while let Some(Ok(_)) = hub_ws.next().await {} });
+            let _ = tokio::time::timeout(Duration::from_secs(10), session).await.expect("the session ends when asked").unwrap();
+            reading.abort();
+        }
+    }
+
+    /// A hub's terminal order can come right behind its welcome, and be
+    /// answered before the session's writer first runs: the answer is sent
+    /// all the same, and nothing the last line left waiting is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_terminals_answer_given_before_the_writer_starts_is_sent() {
+        use pill_proto::terminal::{NodeTerminalFrame, TerminalEventKind, TerminalReply};
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let dir = std::env::temp_dir().join(format!("pill-link-line-up-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _dir = TempDir(dir.clone());
+        let node = node_at(&dir).await;
         let answer = |req: u64| NodeTerminalFrame::Reply { req, reply: TerminalReply::Sessions { sessions: Vec::new() } };
 
         // The last line went down with these waiting on it.

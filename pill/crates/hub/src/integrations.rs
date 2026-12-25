@@ -5140,6 +5140,8 @@ struct Target {
     entry: Entry,
     row: Option<IntegrationProfileRow>,
     node: NodeId,
+    /// Where `row` stood as it was read, for a check of it.
+    at: Option<pill_proto::IntegrationCheckedAt>,
 }
 
 /// A text argument, trimmed, or none.
@@ -5216,6 +5218,7 @@ async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&Thread
         None => None,
     };
     let kept = pair_node(connection.as_ref(), row.as_ref());
+    let at = row.as_ref().map(|row| pill_proto::IntegrationCheckedAt::of(connection.as_ref(), row));
     let node = match (asked, kept) {
         // A profile's secrets and sign-in are on its own machine (its own,
         // or the connection's it inherits): never another's.
@@ -5226,7 +5229,7 @@ async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&Thread
         (None, Some(kept)) => kept,
         (None, None) => return Err(Rejected::invalid(format!("pick the machine {} is set up on first", entry.name()))),
     };
-    Ok(Target { entry, row, node })
+    Ok(Target { entry, row, node, at })
 }
 
 /// The profile's slug on its machine.
@@ -6089,7 +6092,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 Ok(()) => probe(way, actor, &target.node, op).await.map_err(failed)?,
                 Err(reason) => IntegrationResult::Refused { reason },
             };
-            checked(way, &target.entry, target.row.as_ref(), &probed).await;
+            checked(way, &target, &probed).await;
             match probed {
                 IntegrationResult::Probed { found: false, reason, .. } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason.unwrap_or_else(|| format!("{} is not installed on that machine", target.entry.name()))) },
                 IntegrationResult::Probed { ok: true, .. } => {
@@ -6170,7 +6173,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 // where it has not yet; a look of the sheet's own never does.
                 let press = args.get("ask_permission").and_then(Value::as_bool);
                 let probed = asked_first(way, actor, &target, provider, op, probed, press).await.map_err(failed)?;
-                checked(way, &target.entry, target.row.as_ref(), &probed).await;
+                checked(way, &target, &probed).await;
                 let output = match probed {
                     IntegrationResult::Probed { found, ok, reason } => {
                         let mut passed = found && ok;
@@ -6335,13 +6338,13 @@ fn chosen_way(entry: &Entry, provider: Option<&str>) -> Result<(), pill_proto::R
 /// machine's permission denied `permission_revoked` (one macOS has not
 /// asked for, by how the profile stood: [`health::settled`]), a passing
 /// outage (a 5xx, a timeout, a lock held) transient, anything else signed
-/// out. A
-/// machine that refused the check says nothing of the sign-in. Best effort:
+/// out. A machine that refused the check says nothing of the sign-in, and
+/// nothing is kept of a profile moved since `target` was read. Best effort:
 /// the check's answer stands whatever this does.
-async fn checked(way: &WayIn, entry: &Entry, row: Option<&IntegrationProfileRow>, probed: &IntegrationResult) {
-    let Some(row) = row else { return };
-    let found = health::settled(&way.record, row, health::classify(entry, row.provider.as_deref(), probed, false)).await;
-    let Some(checked) = found.command(&row.id) else { return };
+async fn checked(way: &WayIn, target: &Target, probed: &IntegrationResult) {
+    let (Some(row), Some(at)) = (&target.row, &target.at) else { return };
+    let found = health::settled(&way.record, row, health::classify(&target.entry, row.provider.as_deref(), probed, false)).await;
+    let Some(checked) = found.command_at(&row.id, at.clone()) else { return };
     let command = Command::HubIntegrationProfileChecked(checked);
     // A fresh ULID, never the clock alone: two checks in one millisecond
     // are two state changes, never one taken for a replay of the other.
@@ -10782,7 +10785,7 @@ mod tests {
                 // A check that passes signs it in.
                 let entry = catalog().get(integration).expect("shipped").clone();
                 let profile = hub.record.read({ let id = id.clone(); move |store| store.find::<IntegrationProfileRow>(&id) }).await.unwrap().unwrap();
-                super::checked(&hub.way, &entry, Some(&profile), &IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
+                keep_check(&hub.way, &entry, &profile, &IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
                 let after = hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap();
                 assert_eq!(after.auth_state, ProfileAuthState::Ok, "{integration}");
             }
@@ -10830,6 +10833,16 @@ mod tests {
         assert!(said(threads[1].clone()).await.contains("is away"), "on the machine: let through to it");
     }
 
+    /// What a host's check of `profile`, begun where it stands now, found:
+    /// kept as the hub keeps it ([`super::checked`]).
+    async fn keep_check(way: &WayIn, entry: &Entry, profile: &IntegrationProfileRow, probed: &IntegrationResult) {
+        let row = profile.clone();
+        let at = way.record.read(move |store| health::checked_at(store, &row)).await.unwrap();
+        let node = at.node.clone().unwrap_or_else(|| "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap());
+        let target = super::Target { entry: entry.clone(), row: Some(profile.clone()), node, at: Some(at) };
+        super::checked(way, &target, probed).await;
+    }
+
     /// Two checks of one profile in the same millisecond are two state
     /// changes, each kept under an id of its own (a ULID, never the clock
     /// alone): the second is never refused as a replay of the first
@@ -10874,10 +10887,10 @@ mod tests {
         let before = clock.now();
         let profile = row(&hub, id.clone()).await;
         let failed = IntegrationResult::Probed { found: true, ok: false, reason: Some("its test failed: ExpiredToken".into()) };
-        super::checked(&hub.way, &entry, Some(&profile), &failed).await;
+        keep_check(&hub.way, &entry, &profile, &failed).await;
         assert_eq!(row(&hub, id.clone()).await.auth_state, ProfileAuthState::Expired);
         let passed = IntegrationResult::Probed { found: true, ok: true, reason: None };
-        super::checked(&hub.way, &entry, Some(&profile), &passed).await;
+        keep_check(&hub.way, &entry, &profile, &passed).await;
         assert_eq!(clock.now(), before, "the same millisecond throughout");
         let after = row(&hub, id).await;
         assert_eq!((after.auth_state, after.last_tested_at), (ProfileAuthState::Ok, Some(before)), "the second check is kept too: {after:?}");
@@ -10941,7 +10954,7 @@ mod tests {
         async fn passed(hub: &crate::Hub, integration: &str, id: &str) {
             let entry = catalog().get(integration).expect("shipped").clone();
             let profile = row(hub, id).await;
-            super::checked(&hub.way, &entry, Some(&profile), &IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
+            keep_check(&hub.way, &entry, &profile, &IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
             assert_eq!(row(hub, id).await.auth_state, ProfileAuthState::Ok, "{integration}");
         }
         let mut profiles = BTreeMap::new();

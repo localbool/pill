@@ -283,6 +283,13 @@ pub fn welcomed(data: &Path, features: &[String]) {
     local_permission::note_hub(data, features);
 }
 
+/// Whether the hub of the node at `data` was last heard to have macOS asked
+/// by an order of its own ([`welcomed`]).
+#[cfg(test)]
+pub(crate) fn hub_asks_permission(data: &Path) -> bool {
+    local_permission::hub_asks(data)
+}
+
 /// Run an order off the line, and send its answer.
 pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
     let node = node.clone();

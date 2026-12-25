@@ -762,3 +762,113 @@ fn a_connections_machine_moved_makes_the_signed_in_profiles_that_follow_it_not_c
     assert!(bare.reset_unchecked.is_empty());
     assert!(serde_json::to_value(&bare).unwrap().get("reset_unchecked").is_none());
 }
+
+/// Wave 4C: a check's finding is of the place it ran at. A profile moved to
+/// another machine (its own, or its connection's) or way in before the
+/// finding is written stays not checked where it runs now, with no
+/// incident, whatever was found; a profile that did not move, or one moved
+/// back, takes it as before, and one with nothing to compare always does.
+#[test]
+fn a_finding_of_a_place_a_profile_has_left_is_not_kept() {
+    let mut w = World::new();
+    let (mac, studio) = (machine(&mut w, "Mac", 1), machine(&mut w, "Studio", 2));
+    let connection = uber_on(&mut w, &mac);
+    let home = uber_profile(&mut w, "Home", None);
+    checked(&mut w, &home, ProfileAuthState::Ok, None, false);
+    let at = |w: &World| {
+        let connection = w.store.find::<IntegrationConnectionRow>(connection.as_str()).unwrap().unwrap();
+        IntegrationCheckedAt::of(Some(&connection), &profile(w, &home))
+    };
+    let found = |state: ProfileAuthState, at: &IntegrationCheckedAt| {
+        let reason = (state != ProfileAuthState::Ok).then(|| "not allowed".to_owned());
+        Command::HubIntegrationProfileChecked(IntegrationProfileChecked { checked_at: Some(at.clone()), ..IntegrationProfileChecked::found(home.clone(), state, reason) })
+    };
+    let default_node = |node: &NodeId| {
+        Command::IntegrationUpdate(IntegrationUpdate {
+            label: None,
+            connection: connection.clone(),
+            default_node: Some(node.clone()),
+            way: None,
+            vault: None,
+            enabled: None,
+            proxy_allowed: None,
+            clear: Vec::new(),
+            reset_unchecked: vec![home.clone()],
+        })
+    };
+    let moves = [
+        moved(&home, Some(&studio), None, Vec::new(), true),
+        moved(&home, None, Some("key"), Vec::new(), true),
+        moved(&home, None, None, vec![IntegrationProfileField::Node, IntegrationProfileField::Provider], true),
+        default_node(&studio),
+    ];
+    for (n, away) in moves.into_iter().enumerate() {
+        let before = at(&w);
+        w.ok(w.member(), away);
+        assert_ne!(at(&w), before, "move {n}");
+        for state in [ProfileAuthState::PermissionRevoked, ProfileAuthState::Ok] {
+            let kept = w.hub(found(state, &before)).unwrap();
+            assert!(matches!(kept.output, Output::Skipped { .. }), "move {n}, {state:?}: {:?}", kept.output);
+            let row = profile(&w, &home);
+            assert_eq!((row.auth_state, row.auth_reason, row.health_incident_epoch), (ProfileAuthState::Unchecked, None, 0), "move {n}, {state:?}");
+        }
+        // A check of where it stands now is kept.
+        let now = at(&w);
+        w.hub(found(ProfileAuthState::Ok, &now)).unwrap();
+        assert_eq!(profile(&w, &home).auth_state, ProfileAuthState::Ok, "move {n}");
+        w.pass(1_000);
+    }
+    // Away and back again: what was found there is of where it runs.
+    let before = at(&w);
+    w.ok(w.member(), default_node(&mac));
+    w.ok(w.member(), default_node(&studio));
+    w.hub(found(ProfileAuthState::Ok, &before)).unwrap();
+    assert_eq!(profile(&w, &home).auth_state, ProfileAuthState::Ok);
+    // Renamed, it has not moved: a lost permission is an incident as ever.
+    w.ok(w.member(), command("integration.profile_update", json!({ "profile": home, "name": "House" })));
+    w.pass(1_000);
+    w.hub(found(ProfileAuthState::PermissionRevoked, &before)).unwrap();
+    let row = profile(&w, &home);
+    assert_eq!((row.auth_state, row.health_incident_epoch), (ProfileAuthState::PermissionRevoked, 1));
+    // Left out, nothing is compared, and nothing is written of it.
+    let bare = IntegrationProfileChecked::found(home.clone(), ProfileAuthState::Ok, None);
+    assert!(serde_json::to_value(&bare).unwrap().get("checked_at").is_none());
+    w.pass(1_000);
+    w.hub(Command::HubIntegrationProfileChecked(bare)).unwrap();
+    assert_eq!(profile(&w, &home).auth_state, ProfileAuthState::Ok);
+}
+
+/// Wave 4C: a thread asking for a profile not checked yet is told what
+/// moves it on: a test, or, where its check found macOS has not asked for
+/// the permission, the member's own press, which no test makes.
+#[test]
+fn an_unchecked_profile_macos_has_not_asked_for_is_never_sent_to_a_test() {
+    let mut w = World::new();
+    let project = w.project("Atlas");
+    let thread = w.thread(Some(&project), "Book a ride");
+    let home = uber(&mut w);
+    let mac = machine(&mut w, "Mac", 1);
+    w.ok(w.member(), moved(&home, Some(&mac), None, Vec::new(), true));
+    let asks = |w: &mut World| {
+        let ask = Command::HubIntegrationRequestAccess(IntegrationRequestAccess {
+            integration_id: "uber".into(),
+            profile: Some(home.clone()),
+            all_profiles: false,
+            thread: thread.clone(),
+            requested_tier: CapabilityTier::Standard,
+            reason: "To book the ride".into(),
+            blocking: false,
+        });
+        match w.hub(ask).unwrap_err() {
+            Rejected::Invalid { reason } => reason,
+            other => panic!("{other:?}"),
+        }
+    };
+    let said = asks(&mut w);
+    assert!(said.contains("run Test connection") && said.contains("integration_profile_test"), "{said}");
+    let not_asked = format!("Pill Node {} access to your calendars yet", integrations_exec::LOCAL_PERMISSION_NOT_ASKED);
+    checked(&mut w, &home, ProfileAuthState::Unchecked, Some(&not_asked), false);
+    let said = asks(&mut w);
+    assert!(said.contains("Allow access") && said.contains("a test never has macOS ask"), "{said}");
+    assert!(!said.contains("run Test connection") && !said.contains("integration_profile_test"), "{said}");
+}

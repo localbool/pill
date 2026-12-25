@@ -53,6 +53,8 @@ pub const KEY_TOKEN_TYPE: &str = "ApiKey";
 pub struct KeyTarget {
     pub entry: Entry,
     pub row: IntegrationProfileRow,
+    /// Where `row` stood as it was read, for a test of its key.
+    pub at: pill_proto::IntegrationCheckedAt,
     pub key: RemoteMcpApiKey,
 }
 
@@ -105,9 +107,13 @@ pub async fn key_target(way: &WayIn, args: &Value) -> Result<Option<KeyTarget>, 
     }
     let Some(named) = crate::integrations::opt_text(args, "profile_id")? else { return Err(Rejected::invalid("name the `profile_id`")) };
     let key = entry.id.clone();
-    let row = way
+    let (row, at) = way
         .record
-        .read(move |store| Ok(store.all::<IntegrationProfileRow>()?.into_iter().find(|p| p.integration_id == key && (p.id.as_str() == named || p.slug == named))))
+        .read(move |store| {
+            let Some(row) = store.all::<IntegrationProfileRow>()?.into_iter().find(|p| p.integration_id == key && (p.id.as_str() == named || p.slug == named)) else { return Ok(None) };
+            let at = crate::integrations::health::checked_at(store, &row)?;
+            Ok(Some((row, at)))
+        })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })?
         .ok_or_else(|| Rejected::invalid(format!("{} has no profile {:?}", entry.name(), crate::integrations::opt_text(args, "profile_id").ok().flatten().unwrap_or_default())))?;
@@ -116,7 +122,7 @@ pub async fn key_target(way: &WayIn, args: &Value) -> Result<Option<KeyTarget>, 
         return Ok(None);
     }
     let key = entry.manifest.remote_mcp_api_key(row.provider.as_deref()).map_err(Rejected::invalid)?;
-    Ok(Some(KeyTarget { entry, row, key }))
+    Ok(Some(KeyTarget { entry, row, at, key }))
 }
 
 fn store(way: &WayIn) -> RemoteMcpTokenStore {
@@ -278,7 +284,7 @@ async fn test(way: &WayIn, target: &KeyTarget) -> Output {
         Tested::NotKept(why) => Some(Found::Broken { state: ProfileAuthState::Expired, transient: false, reason: why.clone() }),
         Tested::Unproven(why) | Tested::Unreachable(why) => Some(Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason: why.clone() }),
     };
-    if let Some(checked) = found.as_ref().and_then(|found| found.command(&target.row.id)) {
+    if let Some(checked) = found.as_ref().and_then(|found| found.command_at(&target.row.id, target.at.clone())) {
         let id = crate::integrations::health::command_id("integration-tested", target.row.id.as_str());
         if let Err(why) = way.record.hub(id, pill_proto::Command::HubIntegrationProfileChecked(checked)).await {
             eprintln!("pill-hub: profile {}'s check could not be kept: {why:?}", target.row.id);
