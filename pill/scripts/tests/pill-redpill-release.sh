@@ -251,6 +251,7 @@ case "$1" in
       exit 0
     fi
     echo "leg-start linux-$step mode=$mode $(date +%s)" >>"$CALLS"
+    echo "leg-sccache linux-$step ${PILL_HOME_BUILDER_SCCACHE-unset}" >>"$CALLS"
     if [ "$step" != linux ]; then
       [ "${FAKE_APP_RC:-0}" = 0 ] || exit "$FAKE_APP_RC"
       rm -rf "$box"; mkdir -p "$box/a/assets"
@@ -1198,6 +1199,7 @@ bargs=(--version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --allow-dirty 
 : >"$log"
 exits "a build, by default" 0 run "${bargs[@]}"
 says "  ... Linux fast" "$log" "leg-start linux-all mode=fast"
+says "  ... sccache as the Home Sandbox has it" "$log" "leg-sccache linux-all unset"
 says "  ... build-release.sh with the mode, the web app built and the libkrun cache" "$log" 'PILL_RELEASE_MODE="$mode" bash scripts/build-release.sh --app-dist client/app/dist ${cache[@]+"${cache[@]}"} "$ver" linux "$out/build"'
 says "  ... the cache a fast build's alone" "$log" '[ "$mode" != fast ] || cache=(--libkrun-cache "$HOME/.cache/pill-libkrun")'
 says "  ... this arch's static musl target, added where it is missing" "$log" '    rustup target add "$musl"'
@@ -1212,6 +1214,7 @@ says "  ... saved warm" "$log" "home-rust save hsb-test1"
 exits "--reproducible: Linux one codegen unit" 0 run "${bargs[@]}" --reproducible
 says "  ... reproducible" "$log" "leg-start linux-all mode=reproducible"
 says_not "  ... never fast" "$log" "mode=fast"
+says "  ... with no sccache" "$log" "leg-sccache linux-all 0"
 
 # ----------------------------------------------------------- --builder
 autorun() { # [VAR=value...] -- args: run with the home stand-in's settings
@@ -2227,6 +2230,13 @@ says_not "  ... no custom one, which it refuses" "$tmp/pj.out" "release:telegram
 says_not "  ... never to skip them" "$tmp/pj.out" "--skip-vm-image"
 says_not "  ... no builder asked" "$log" "home-rust"
 says_not "  ... nothing signed" "$log" "pill-release sign"
+# A reproducible release compiles everything itself; a fast one may take what
+# sccache has.
+says_not "  ... a fast build may use sccache" "$tmp/pj.out" "PILL_RELEASE_CLEAN"
+exits "--print-job --reproducible" 0 run "${pj[@]}" --reproducible
+job_cmds_of "$tmp/out" >"$tmp/pjr.cmds"
+holds "  ... three jobs" test "$(grep -c . "$tmp/pjr.cmds")" = 3
+holds "  ... each one clean, said before boat-rust-env.sh is sourced" test "$(grep -cF 'cd pill && bash scripts/boat-rust-tools.sh >&2 && export PILL_RELEASE_CLEAN=1 && . scripts/boat-rust-env.sh && bash -c ' "$tmp/pjr.cmds")" = 3
 exits "--print-job --dry-run: the same jobs" 0 run "${pj[@]}" --dry-run
 holds "  ... as before" test "$(job_cmds_of "$tmp/out")" = "$(cat "$tmp/pj.cmds")"
 exits "--print-job with --dist" 2 run --version 0.1.1-redpill.2 --changelog "$feed" --print-job --dist "$dist"

@@ -1182,9 +1182,12 @@ job_recipe() {
   local full="${commit:-<sha>}" vars job ship recipe_optout=0 a triple images=""
   [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" != 1 ] || recipe_optout=1
   vars="version=$version sha=$sha app_version=$app_version epoch=$epoch allow_missing=0 linux_mode=$linux_mode"
-  # A job's command, from the values and the step it is given.
+  # A job's command, from the values and the step it is given. A reproducible
+  # build compiles everything itself: nothing out of a shared sccache bucket.
+  local clean=""
+  [ "$linux_mode" = fast ] || clean="export PILL_RELEASE_CLEAN=1 && "
   job_cmd() { # values step
-    printf '%s' "cd pill && bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && bash -c '. scripts/pill-redpill-release && $vars $1 box_out=\$(cd .. && pwd)/.pill-redpill-out && build_script $2' > ../.pill-redpill-job.sh && bash ../.pill-redpill-job.sh"
+    printf '%s' "cd pill && bash scripts/boat-rust-tools.sh >&2 && $clean. scripts/boat-rust-env.sh && bash -c '. scripts/pill-redpill-release && $vars $1 box_out=\$(cd .. && pwd)/.pill-redpill-out && build_script $2' > ../.pill-redpill-job.sh && bash ../.pill-redpill-job.sh"
   }
   job="$(job_cmd "vm_need= vm_keys= rebuild_vm=0 ag_optout=$recipe_optout ag_secret= tg_id= tg_hash=" all)"
   if [ "${skip_vm:-0}" = 1 ]; then
@@ -1391,6 +1394,9 @@ macos_reproducible=0
 [ "$reproducible" = 0 ] && [ "$all_arches" = 0 ] || macos_reproducible=1
 linux_mode=fast
 [ "$reproducible" = 0 ] || linux_mode=reproducible
+# A reproducible build compiles everything itself: no sccache on the Home
+# Sandbox either (home-rust turns it on unless told).
+[ "$reproducible" = 0 ] || export PILL_HOME_BUILDER_SCCACHE=0
 [ "$skip_cua_check" = 0 ] || [ "$sync_cua" = 0 ] || die "--skip-cua-check or --sync-cua, not both"
 [ "$skip_vm" = 0 ] || [ "$rebuild_vm" = 0 ] || die "--skip-vm-image or --rebuild-vm-image, not both"
 [ "$allow_stale_vm" = 0 ] || [ "$skip_vm" = 1 ] || die "--allow-stale-vm-image is --skip-vm-image's alone"
