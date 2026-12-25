@@ -1762,6 +1762,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/crates/node/tests/fixtures/usage_frame.json", ["pill/crates/hub"]],
   ["pill/crates/proto/src/wire.rs", ["pill/crates/release"]],
   ["pill/crates/record/tests/common/", ["pill/crates/hub"]],
+  // pill-proto's oauth_page test holds the desktop shell's copy of the page to its own.
+  ["pill/desktop/src/oauth_capture.rs", ["pill/crates/proto"]],
 ]);
 
 /** The merge train's test of COMPILED_IN_ELSEWHERE against the tree, and the name pattern that runs it alone. */
@@ -1834,6 +1836,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/google-analytics/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs"]],
   ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/microsoft-365/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
   ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs"]],
   ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/quickbooks/pill-plugin.json", ["pill/crates/hub/tests/oauth_broker_cli.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
