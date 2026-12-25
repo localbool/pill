@@ -93,6 +93,7 @@ bash -c 'setsid sleep 0.2 &'
 sleep 1
 echo "zombies $(cat /proc/[0-9]*/stat 2>/dev/null | grep -c ') Z ')"
 echo "skills $(cat "$SKILLS/there") $( (echo x > "$SKILLS/new") 2>/dev/null && echo written || echo refused)"
+echo "options $(for at in "$SKILLS" "$PWD"; do awk -v at="$at" '$5 == at {split($6, options, ","); print options[1]}' /proc/self/mountinfo; done | tr '\n' ' ')"
 echo "namespace $(unshare -Ur id -u 2>&1)"
 echo "kernel $(python3 -c "$KERNEL" 2>&1 | tr '\n' ' ')"
 echo "kernel-in-namespace $(unshare -Urn python3 -c "$KERNEL" 2>&1 | tr '\n' ' ')"
@@ -232,12 +233,13 @@ async fn a_real_vms_root_is_its_own_and_a_users_sandbox_holds_in_it() {
         assert_eq!(line("mounted"), "/proc /sys /dev /dev/pts /tmp", "{said}");
         assert_eq!(line("zombies"), "0", "{said}");
         assert_eq!(line("skills"), "read refused", "{said}");
+        assert_eq!(line("options"), "ro rw", "the guest is told its skills are read only, and its folder is not: {said}");
         assert_eq!(line("namespace"), "0", "a user makes a namespace and is root in it: {said}");
         for asked in ["kernel", "kernel-in-namespace"] {
             assert_eq!(line(asked), "bpf EPERM netfilter EPROTONOSUPPORT io_uring ENOSYS cipher EAFNOSUPPORT kcm EAFNOSUPPORT", "{asked}: {said}");
         }
         assert_eq!(line("home"), "writable", "{said}");
-        assert_eq!(ask(SANDBOX_COMMAND).await, "inside written\noutside refused\nskills refused\nskills mounted to write\nskills refused\n");
+        assert_eq!(ask(SANDBOX_COMMAND).await, "inside written\noutside refused\nskills refused\nskills not mounted to write\nskills refused\n");
         if codex.is_some() {
             let said = ask(CODEX_COMMAND).await;
             for line in ["inside written", "outside refused", "exit 0"] {

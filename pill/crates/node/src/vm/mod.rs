@@ -880,6 +880,15 @@ fn skills_share(folder: &Path, data: &Path, key: &str, tag: String) -> Option<Sh
     Some(Share { tag, path, read_only: true })
 }
 
+/// The kernel argument that has the guest mount the read-only `shares` so
+/// (`vm/image/init`): the machine refuses their writes either way, but
+/// virtio-fs does not tell the guest. Empty when none is; an image from
+/// before it ignores it.
+fn read_only_arg(shares: &[Share]) -> String {
+    let tags: Vec<&str> = shares.iter().filter(|s| s.read_only).map(|s| s.tag.as_str()).collect();
+    if tags.is_empty() { String::new() } else { format!(" pill.shares.ro={}", tags.join(",")) }
+}
+
 fn hex(text: &str) -> String {
     text.bytes().map(|b| format!("{b:02x}")).collect()
 }
@@ -1906,6 +1915,7 @@ impl VmManager {
         }
         let network = net.as_ref().map(|program| NetSpec { program: program.clone(), mac: driver::mac_for(&meta.id), lan: network.lan, tailnet: network.tailnet, log: vm.dir.join("net.log") });
         let mut cmdline = format!("{} pill.vm={} pill.shares={}", image.manifest.cmdline, meta.id, mounts.join(",")).trim().to_owned();
+        cmdline.push_str(&read_only_arg(&shares));
         if network.is_some() {
             cmdline.push_str(" pill.net=1");
         }
@@ -3083,6 +3093,75 @@ mod share_tests {
         link(&elsewhere, &w.data.join("threads"));
         assert_eq!(share("thr_a"), None);
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "something was made behind a link");
+    }
+
+    /// The guest is told which of its shares are read only, beside what it
+    /// was always told of each; and nothing more when none is.
+    #[test]
+    fn a_vms_command_line_names_its_read_only_shares() {
+        let w = World::new();
+        install_an_image(&w.data, &[]);
+        let manager = manager(&w);
+        let args = |folder: &Path| {
+            let spec = manager.spec(&vm_of(&w, folder, None)).unwrap();
+            let mounts: Vec<String> = spec.shares.iter().map(|s| format!("{}:{}", s.tag, hex(&paths::host_to_guest_path(&s.path).unwrap()))).collect();
+            let given: Vec<String> = spec.cmdline.split_whitespace().filter(|arg| arg.starts_with("pill.shares")).map(str::to_owned).collect();
+            assert_eq!(given[0], format!("pill.shares={}", mounts.join(",")), "as every image reads it");
+            (spec.shares.iter().map(|s| (s.tag.clone(), s.read_only)).collect::<Vec<_>>(), given[1..].to_vec())
+        };
+        // A shared folder: the VM is given the thread's skills beside it.
+        let (shares, read_only) = args(&w.project);
+        assert_eq!(shares, [("work0".to_owned(), false), ("work1".to_owned(), false), ("work2".to_owned(), true)]);
+        assert_eq!(read_only, ["pill.shares.ro=work2"]);
+        // The thread's own folder: nothing read only.
+        let (shares, read_only) = args(&w.data.join("threads").join("thr_a"));
+        assert_eq!(shares, [("work0".to_owned(), false), ("work1".to_owned(), false)]);
+        assert!(read_only.is_empty(), "{read_only:?}");
+        // More than one, in order.
+        let share = |tag: &str, read_only| Share { tag: tag.into(), path: w.project.clone(), read_only };
+        assert_eq!(read_only_arg(&[share("work0", false), share("work1", true), share(layer::TAG, true)]), " pill.shares.ro=work1,harness");
+    }
+
+    /// The image's own `init`, its part that mounts the shares, run by
+    /// `/bin/sh` on a command line, with `mount` and `mkdir` only written down.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_guests_init_mounts_the_read_only_shares_read_only_and_no_other() {
+        let init = include_str!("../../vm/image/init");
+        let part = &init[init.find("\nunhex() {").expect("init's shares")..init.find("\n# The network,").expect("what follows them")];
+        assert_eq!(part.matches("/mnt/root/proc/cmdline").count(), 2);
+        let w = World::new();
+        let cmdline = w.at.join("cmdline");
+        let script = format!("set -u\nmkdir() {{ :; }}\nmount() {{ (IFS=' '; echo \"$*\"); }}\n{}", part.replace("/mnt/root/proc/cmdline", "\"$CMDLINE\""));
+        let mounts = |args: &str| {
+            std::fs::write(&cmdline, format!("console=hvc0 root=/dev/vda ro {args} pill.net=1\n")).unwrap();
+            let out = std::process::Command::new("/bin/sh").args(["-c", &script]).env("CMDLINE", &cmdline).output().unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{args}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let shares = format!("pill.shares=work:{},work0:{},harness:{}", hex("/a b"), hex("/c"), hex("/opt/h"));
+        let (rw, ro) = ("-t virtiofs", "-t virtiofs -o ro");
+        let want = |work: &str, work0: &str, harness: &str| vec![format!("{work} work /mnt/root/a b"), format!("{work0} work0 /mnt/root/c"), format!("{harness} harness /mnt/root/opt/h")];
+        for (args, wanted) in [
+            // None named: as before there was such an argument.
+            (shares.clone(), want(rw, rw, rw)),
+            (format!("{shares} pill.shares.ro="), want(rw, rw, rw)),
+            (format!("{shares} pill.shares.ro=harness"), want(rw, rw, ro)),
+            (format!("{shares} pill.shares.ro=work0,harness"), want(rw, ro, ro)),
+            // Wherever it is, and however many there are.
+            (format!("pill.shares.ro=harness {shares}"), want(rw, rw, ro)),
+            (format!("pill.shares.ro=harness {shares} pill.shares.ro=work"), want(ro, rw, ro)),
+            // A whole tag alone, not one that starts or ends another.
+            (format!("{shares} pill.shares.ro=work"), want(ro, rw, rw)),
+            (format!("{shares} pill.shares.ro=work0"), want(rw, ro, rw)),
+            (format!("{shares} pill.shares.ro=ork,arness,work00"), want(rw, rw, rw)),
+            // One share at two places: at both.
+            (format!("pill.shares=work:{},work:{} pill.shares.ro=work", hex("/a"), hex("/b")), vec![format!("{ro} work /mnt/root/a"), format!("{ro} work /mnt/root/b")]),
+            // Read-only shares named, and none given.
+            ("pill.shares.ro=work".to_owned(), vec![]),
+        ] {
+            assert_eq!(mounts(&args), wanted, "{args}");
+        }
     }
 
     /// A thread that runs in an Isolated VM is kept so by itself: not by the

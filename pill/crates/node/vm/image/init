@@ -2,7 +2,9 @@
 # PID 1 of a node's Isolated VM (pill/docs/microvm.md). The root filesystem
 # (vda) is read only and shared by every VM; the VM's own overlay (vdb) takes
 # every write. The machine's folders come in over virtio-fs as
-# pill.shares=<tag>:<path in hex>,... and are mounted at the same paths.
+# pill.shares=<tag>:<path in hex>,... and are mounted at the same paths; the
+# tags in pill.shares.ro=<tag>,... (optional, anywhere, more than once) are
+# mounted read only: virtio-fs does not tell the guest the machine's side is.
 # With pill.net=1 the VM has a network device (eth0), configured by DHCP
 # from the machine's network process; without it, loopback only.
 # Last, the overlay becomes the root itself (pivot_root, not a chroot), and the
@@ -26,6 +28,13 @@ for d in proc sys dev; do mkdir -p /mnt/root/$d && mount --move /$d /mnt/root/$d
 mkdir -p /mnt/root/tmp && mount -t tmpfs tmpfs /mnt/root/tmp
 
 unhex() { printf '%s' "$1" | sed 's/../\\x&/g' | xargs -0 printf '%b'; }
+# Every read-only tag first, each between commas so that only a whole one matches.
+ro_shares=,
+for arg in $(cat /mnt/root/proc/cmdline); do
+    case "$arg" in
+        pill.shares.ro=*) ro_shares="$ro_shares${arg#pill.shares.ro=}," ;;
+    esac
+done
 for arg in $(cat /mnt/root/proc/cmdline); do
     case "$arg" in
         pill.shares=*)
@@ -34,7 +43,10 @@ for arg in $(cat /mnt/root/proc/cmdline); do
                 tag=${share%%:*}
                 path=$(unhex "${share#*:}")
                 mkdir -p "/mnt/root$path"
-                mount -t virtiofs "$tag" "/mnt/root$path" || echo "pill: share $tag did not mount" >&2
+                case "$ro_shares" in
+                    *",$tag,"*) mount -t virtiofs -o ro "$tag" "/mnt/root$path" || echo "pill: share $tag did not mount" >&2 ;;
+                    *) mount -t virtiofs "$tag" "/mnt/root$path" || echo "pill: share $tag did not mount" >&2 ;;
+                esac
             done
             unset IFS
             ;;

@@ -48,7 +48,7 @@ use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, P
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
-use super::{BOOT_ID, MOST, OUT, STOPPING, Unavailable, confine, control, fail, ffi, kernel_format, log, mac, no, number, read_frame, reach, text, valid_tag};
+use super::{BOOT_ID, MOST, OUT, STOPPING, Unavailable, confine, control, fail, ffi, kernel_format, log, mac, no, number, read_frame, reach, text, valid_tag, with_ro_shares_cmdline};
 
 /// The longest path an AF_UNIX socket takes on Windows (Winsock's sun_path
 /// is 108 bytes with its NUL).
@@ -566,7 +566,6 @@ fn configure(params: &Value) -> Result<(ffi::KrunVmm, String), String> {
     let rootfs = path("rootfs")?;
     let overlay = path("overlay")?;
     lock_overlay(&CString::new(overlay.as_str()).map_err(|_| "the overlay's path has a NUL in it")?)?;
-    let cmdline = appended_cmdline(params["cmdline"].as_str().unwrap_or_default());
     let exec_socket = text(params, "exec_socket")?.to_owned();
     socket_path_fits("the exec socket", &exec_socket)?;
     let port = number(params, "guest_port")?;
@@ -586,6 +585,8 @@ fn configure(params: &Value) -> Result<(ffi::KrunVmm, String), String> {
         }
         shares.push((tag.to_owned(), dir.to_owned(), share["read_only"].as_bool().unwrap_or(false)));
     }
+    let ro_tags: Vec<&str> = shares.iter().filter(|(_, _, read_only)| *read_only).map(|(tag, _, _)| tag.as_str()).collect();
+    let cmdline = with_ro_shares_cmdline(&appended_cmdline(params["cmdline"].as_str().unwrap_or_default()), &ro_tags);
     // pill-krunfw (libkrunfw.dll) reads the kernel from here when libkrun
     // asks it, in `krun_payload_load_krunfw`.
     // SAFETY: one thread runs yet; nothing reads the environment meanwhile.

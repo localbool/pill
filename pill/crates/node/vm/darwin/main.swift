@@ -183,6 +183,26 @@ struct StatePaths {
 
 let mib: UInt64 = 1 << 20
 
+/// `commandLine` with every tag of `tags` in its `pill.shares.ro=`, by which the
+/// image's `init` mounts those shares read only: the framework refuses the
+/// guest's writes to them, but virtio-fs does not tell the guest. Tags it names
+/// already stay, first and once each, in one argument. Unchanged with no
+/// read-only share, or without the `pill.shares=` that has `init` mount any (not
+/// Pill's image). The same rule as pill-vm-krun's.
+func withReadOnlyShares(_ commandLine: String, _ tags: [String]) -> String {
+    let argument = "pill.shares.ro="
+    let words = commandLine.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard !tags.isEmpty, words.contains(where: { $0.hasPrefix("pill.shares=") }) else { return commandLine }
+    let named = words.filter { $0.hasPrefix(argument) }
+    var merged: [String] = []
+    for tag in named.flatMap({ $0.dropFirst(argument.count).split(separator: ",").map(String.init) }) + tags where !merged.contains(tag) {
+        merged.append(tag)
+    }
+    let whole = argument + merged.joined(separator: ",")
+    if named == [whole] { return commandLine }
+    return (words.filter { !$0.hasPrefix(argument) } + [whole]).joined(separator: " ")
+}
+
 // MARK: - Network
 
 /// The Seatbelt profile pill-vm-net runs in: its program, the system's
@@ -499,10 +519,8 @@ final class Server {
         if let initrd = optionalString(params, "initrd") {
             bootLoader.initialRamdiskURL = try existingFile(initrd, "initrd")
         }
-        bootLoader.commandLine = (params["cmdline"] as? String) ?? ""
 
         let config = VZVirtualMachineConfiguration()
-        config.bootLoader = bootLoader
 
         // The platform's machine identifier must match the saved one to restore.
         let platform = VZGenericPlatformConfiguration()
@@ -531,6 +549,7 @@ final class Server {
                                  VZVirtioBlockDeviceConfiguration(attachment: overlayDisk)]
 
         var shares: [VZDirectorySharingDeviceConfiguration] = []
+        var readOnlyTags: [String] = []
         for (index, item) in ((params["shares"] as? [Any]) ?? []).enumerated() {
             guard let share = item as? [String: Any] else { throw HelperError("share \(index) is not an object") }
             let tag = try string(share, "tag")
@@ -544,13 +563,19 @@ final class Server {
             } catch {
                 throw HelperError("share tag \"\(tag)\" is not valid: \(describe(error))")
             }
+            let readOnly = (share["read_only"] as? Bool) ?? false
+            // The framework's tags may hold what would end one on the command line.
+            if readOnly, !tag.contains(where: { $0.isWhitespace || $0 == "," }) { readOnlyTags.append(tag) }
             let device = VZVirtioFileSystemDeviceConfiguration(tag: tag)
             let directory = VZSharedDirectory(url: URL(fileURLWithPath: path, isDirectory: true),
-                                              readOnly: (share["read_only"] as? Bool) ?? false)
+                                              readOnly: readOnly)
             device.share = VZSingleDirectoryShare(directory: directory)
             shares.append(device)
         }
         config.directorySharingDevices = shares
+
+        bootLoader.commandLine = withReadOnlyShares((params["cmdline"] as? String) ?? "", readOnlyTags)
+        config.bootLoader = bootLoader
 
         config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]

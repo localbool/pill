@@ -271,6 +271,32 @@ fn valid_tag(tag: &str) -> bool {
     !tag.is_empty() && tag.len() <= 36 && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// `cmdline` with every tag of `ro_tags` in its `pill.shares.ro=`, by which
+/// the image's `init` mounts those shares read only: libkrun refuses the
+/// guest's writes to them, but virtio-fs does not tell the guest. Tags it
+/// names already stay, first and once each, in one argument. Unchanged with
+/// no read-only share, or without the `pill.shares=` that has `init` mount any
+/// (not Pill's image).
+pub(crate) fn with_ro_shares_cmdline(cmdline: &str, ro_tags: &[&str]) -> String {
+    const RO: &str = "pill.shares.ro=";
+    if ro_tags.is_empty() || !cmdline.split_whitespace().any(|word| word.starts_with("pill.shares=")) {
+        return cmdline.to_owned();
+    }
+    let (named, mut words): (Vec<&str>, Vec<&str>) = cmdline.split_whitespace().partition(|word| word.starts_with(RO));
+    let mut tags: Vec<&str> = Vec::new();
+    for tag in named.iter().flat_map(|word| word[RO.len()..].split(',')).chain(ro_tags.iter().copied()) {
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    let arg = format!("{RO}{}", tags.join(","));
+    if named == [arg.as_str()] {
+        return cmdline.to_owned();
+    }
+    words.push(&arg);
+    words.join(" ")
+}
+
 /// Parses "aa:bb:cc:dd:ee:ff".
 fn mac(text: &str) -> Result<[u8; 6], String> {
     let parts: Vec<u8> = text.split(':').filter_map(|p| (p.len() == 2).then(|| u8::from_str_radix(p, 16).ok()).flatten()).collect();
@@ -444,7 +470,6 @@ fn configure(params: &Value) -> Result<(u32, String), String> {
     let rootfs = file(params, "rootfs")?;
     let overlay = file(params, "overlay")?;
     lock_overlay(&overlay)?;
-    let cmdline = c(params["cmdline"].as_str().unwrap_or_default())?;
     let format = kernel_format(params)?;
     let exec_socket = text(params, "exec_socket")?.to_owned();
     let port = number(params, "guest_port")?;
@@ -464,6 +489,7 @@ fn configure(params: &Value) -> Result<(u32, String), String> {
         // overlay (vdb) read-write: the image's init expects them so.
         check("the root disk", ffi::krun_add_disk(ctx, c"root".as_ptr(), rootfs.as_ptr(), true))?;
         check("the overlay disk", ffi::krun_add_disk(ctx, c"overlay".as_ptr(), overlay.as_ptr(), false))?;
+        let mut ro_tags = Vec::new();
         for (n, share) in params["shares"].as_array().map(Vec::as_slice).unwrap_or_default().iter().enumerate() {
             let tag = share["tag"].as_str().unwrap_or_default();
             if !valid_tag(tag) {
@@ -474,9 +500,13 @@ fn configure(params: &Value) -> Result<(u32, String), String> {
                 return Err(format!("shared folder not found: {path}"));
             }
             let read_only = share["read_only"].as_bool().unwrap_or(false);
+            if read_only {
+                ro_tags.push(tag);
+            }
             // No DAX window (0): the guest's page cache stays the guest's.
             check(&format!("share {tag}"), ffi::krun_add_virtiofs3(ctx, c(tag)?.as_ptr(), c(path)?.as_ptr(), 0, read_only))?;
         }
+        let cmdline = c(&with_ro_shares_cmdline(params["cmdline"].as_str().unwrap_or_default(), &ro_tags))?;
         // The network device, through pill-vm-net; none without `network`.
         if let Some(net) = params.get("network").filter(|n| n.is_object()) {
             if ffi::krun_has_feature(ffi::KRUN_FEATURE_NET) != 1 {
@@ -1041,6 +1071,28 @@ mod tests {
     }
 
     #[test]
+    fn read_only_shares_are_named_once_on_pills_own_cmdline() {
+        let pill = "console=hvc0 ro pill.vm=vm-1 pill.shares=work0:2f61,work1:2f62";
+        // Nothing to name, or no shares `init` would mount: as it was given.
+        for (cmdline, tags) in [(pill, &[][..]), ("console=hvc0  ro ", &["work0"][..]), ("", &["work0"][..]), ("pill.shares.ro=a xpill.shares=b", &["work0"][..])] {
+            assert_eq!(with_ro_shares_cmdline(cmdline, tags), cmdline);
+        }
+        // A caller that names none (an older pill-node, or not pill-node).
+        assert_eq!(with_ro_shares_cmdline(pill, &["work1"]), format!("{pill} pill.shares.ro=work1"));
+        assert_eq!(with_ro_shares_cmdline(pill, &["work1", "work0", "work1"]), format!("{pill} pill.shares.ro=work1,work0"));
+        // One that names them all already: unchanged, wherever it is.
+        for whole in [format!("{pill} pill.shares.ro=work0,work1 pill.net=1"), format!("pill.shares.ro=work1,work0  {pill}")] {
+            assert_eq!(with_ro_shares_cmdline(&whole, &["work0", "work1"]), whole);
+        }
+        // Some, more than once, or emptily: one argument, its own first.
+        assert_eq!(with_ro_shares_cmdline(&format!("{pill} pill.shares.ro=work1 pill.net=1"), &["work0", "work1"]), format!("{pill} pill.net=1 pill.shares.ro=work1,work0"));
+        assert_eq!(with_ro_shares_cmdline(&format!("pill.shares.ro=work1 {pill} pill.shares.ro=,work1,,x"), &["work0"]), format!("{pill} pill.shares.ro=work1,x,work0"));
+        assert_eq!(with_ro_shares_cmdline(&format!("{pill} pill.shares.ro="), &["work0"]), format!("{pill} pill.shares.ro=work0"));
+        // A tag that only starts one named is not that one.
+        assert_eq!(with_ro_shares_cmdline(&format!("{pill} pill.shares.ro=work10"), &["work1"]), format!("{pill} pill.shares.ro=work10,work1"));
+    }
+
+    #[test]
     fn a_kernel_format_is_named_or_follows_the_machine() {
         assert_eq!(kernel_format(&json!({ "kernel_format": "elf" })), Ok(ffi::KRUN_KERNEL_FORMAT_ELF));
         assert_eq!(kernel_format(&json!({ "kernel_format": "raw" })), Ok(ffi::KRUN_KERNEL_FORMAT_RAW));
@@ -1211,6 +1263,8 @@ mod tests {
         let pill = "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/init quiet panic=-1 lockdown=confidentiality";
         assert_eq!(windows::appended_cmdline(pill), "root=/dev/vda ro rootfstype=ext4 init=/init quiet panic=-1 lockdown=confidentiality");
         assert_eq!(windows::appended_cmdline(""), "");
+        let shared = windows::appended_cmdline("console=hvc0 ro pill.shares=work0:2f61 pill.net=1");
+        assert_eq!(with_ro_shares_cmdline(&shared, &["work0"]), "ro pill.shares=work0:2f61 pill.net=1 pill.shares.ro=work0");
     }
 
     #[cfg(windows)]
