@@ -71,6 +71,8 @@ class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> U
     private var page = 0
     /** Run once a return is taken, before it is answered (the tests have the page leave there). */
     @Volatile internal var onTaken: () -> Unit = {}
+    /** How a connection is taken: `ServerSocket.accept` (a test holds its thread there). */
+    @Volatile internal var acceptOne: (ServerSocket) -> Socket = { it.accept() }
 
     /**
      * Listens for one sign-in's return, once bound: the browser is opened only when it can be taken. A newer start ends
@@ -168,7 +170,7 @@ class OauthCapture(private val clock: () -> Long, private val tell: (Event) -> U
             if (!capture.slots.tryAcquire(TICK_MS, TimeUnit.MILLISECONDS)) continue
             val socket = try {
                 capture.server.soTimeout = TICK_MS.toInt()
-                capture.server.accept()
+                acceptOne(capture.server)
             } catch (_: SocketTimeoutException) {
                 capture.slots.release()
                 continue

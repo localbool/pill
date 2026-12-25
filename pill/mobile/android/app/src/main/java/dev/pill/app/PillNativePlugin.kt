@@ -1172,8 +1172,6 @@ class PillNativePlugin : Plugin() {
      * `state`. Main thread only.
      */
     private class SignIn(val id: String? = null, val call: PluginCall? = null, val state: String? = null) {
-        /** Its page is in a Custom Tab over this activity, not in a browser of its own. */
-        var inTab = false
         var browser: SignInBrowser? = null
         var latch: SignInTabLatch? = null
         var onOver: () -> Unit = {}
@@ -1270,7 +1268,7 @@ class PillNativePlugin : Plugin() {
         }
         if (tabs == null) return open(null)
         // Kept first: with no service to bind, `open` runs at once.
-        val browser = SignInBrowser(context)
+        val browser = SignInBrowser(context.applicationContext)
         made.browser = browser
         browser.session(tabs, open)
     }
@@ -1292,7 +1290,6 @@ class PillNativePlugin : Plugin() {
             return "no browser to open"
         }
         signIn?.let { signInClosed(it) }
-        made.inTab = tabs != null
         made.latch = latch
         made.browser?.latch = latch
         signIn = made
@@ -1306,8 +1303,8 @@ class PillNativePlugin : Plugin() {
     }
 
     /** Main thread. Pill over the sign-in's tab again, which is closed by it: what it shows next would lead nowhere. */
-    private fun signInBringsForward(over: SignIn) {
-        if (!over.inTab || inFront) return
+    private fun signInBringsForward(over: SignIn, caught: Boolean) {
+        if (over.latch?.comesForward(caught) != true) return
         val back = Intent(context, activity.javaClass).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         runCatching { activity.startActivity(back) }
     }
@@ -1317,7 +1314,7 @@ class PillNativePlugin : Plugin() {
         signIn?.takeIf { it.id == event.id }?.let {
             signIn = null
             it.over()
-            signInBringsForward(it)
+            signInBringsForward(it, caught = event.kind == OauthCapture.Kind.CAUGHT)
         }
         val data = JSObject().put("id", event.id).put("kind", event.kind.word)
         event.query?.let { data.put("query", it) }
@@ -1338,7 +1335,7 @@ class PillNativePlugin : Plugin() {
         signIn = null
         over.over()
         over.call?.let { signInFailed(it, "the sign-in timed out") }
-        signInBringsForward(over)
+        signInBringsForward(over, caught = false)
     }
 
     /** Main thread. The person closed its tab, or another sign-in took its place. */

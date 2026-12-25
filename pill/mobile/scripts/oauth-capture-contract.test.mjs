@@ -169,9 +169,17 @@ test("the browser keeps Pill alive behind a sign-in's tab, through a service tha
   match(service, /android:exported="true"/, "the browser is another app");
   // All any app gets by binding it is Pill running: no messenger, no call it answers.
   const code = swiftCode(kotlinTab);
-  match(code, /private val nothing = Binder\(\)\s*override fun onBind\(intent: Intent\?\): IBinder = nothing\s*companion/);
-  noMatch(code, /onStartCommand|Messenger|onTransact|startForeground/);
-  for (const told of ["onMinimized", "onUnminimized"]) match(code, new RegExp(`override fun ${told}\\(`));
+  // Started rather than bound, it stops at once and is never started again.
+  match(
+    code,
+    /private val nothing = Binder\(\)\s*override fun onBind\(intent: Intent\?\): IBinder = nothing\s*override fun onStartCommand\(intent: Intent\?, flags: Int, startId: Int\): Int \{\s*stopSelf\(startId\)\s*return START_NOT_STICKY\s*\}\s*companion/,
+  );
+  assert.equal(code.match(/onStartCommand/g).length, 1);
+  noMatch(code, /START_STICKY|START_REDELIVER_INTENT|Messenger|onTransact|startForeground/);
+  for (const told of ["onNavigationEvent", "onMinimized", "onUnminimized"]) match(code, new RegExp(`override fun ${told}\\(`));
+  // The browser may keep the callback for as long as Pill runs: it holds no activity, and no sign-in once closed.
+  match(code, /class SignInBrowser\(context: Context\)[^{]*\{\s*private val context: Context = context\.applicationContext/);
+  match(body(kotlinTab, "close"), /latch = null/);
 });
 
 test("the bridge stays the main frame's alone, and nothing here is logged", () => {

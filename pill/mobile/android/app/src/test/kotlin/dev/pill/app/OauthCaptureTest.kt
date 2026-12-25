@@ -1,5 +1,6 @@
 package dev.pill.app
 
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -303,15 +304,38 @@ class OauthCaptureTest {
         }
     }
 
-    /** On the main thread, as a page reloads: it never waits for the port. */
+    /** On the main thread, as a page reloads: it never waits for the port, however long the accept thread takes to let it go. */
     @Test
     fun aPageLeavesAtOnce() {
-        val port = listening(ask()).port
-        val taken = System.nanoTime()
-        capture.pageLeft()
-        assertFalse(capture.isOpen("anything"))
-        val tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - taken)
-        assertTrue("$tookMs ms", tookMs < 200)
+        val accepting = CountDownLatch(1)
+        val woken = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        capture.acceptOne = { server ->
+            accepting.countDown()
+            try {
+                server.accept()
+            } catch (e: IOException) {
+                if (server.isClosed) {
+                    woken.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+                throw e
+            }
+        }
+        val (id, port) = listening(ask())
+        assertTrue(capture.isOpen(id))
+        // Closed before it gets there, the thread would end with nothing to hold it.
+        assertTrue(accepting.await(5, TimeUnit.SECONDS))
+        try {
+            val from = System.nanoTime()
+            capture.pageLeft()
+            val tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - from)
+            assertFalse("no return is taken from here on", capture.isOpen(id))
+            assertTrue("$tookMs ms", tookMs < 200)
+            assertTrue("the accept thread was held all along", woken.await(5, TimeUnit.SECONDS) && release.count == 1L)
+        } finally {
+            release.countDown()
+        }
         assertEquals(port, listening(ask(port = port)).port)
     }
 

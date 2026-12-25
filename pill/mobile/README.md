@@ -298,7 +298,8 @@ the query to the hub, which alone exchanges the code.
 - **Android**: a `ServerSocket` on `127.0.0.1` and a Custom Tab (`SignInTab.kt`). The tab has the browser keep Pill alive
   behind it by binding `SignInKeepAliveService`, which does nothing; with a browser that does not, what reached a frozen
   Pill's port is read once it is back. The return is answered with the same page as everywhere, and Pill brings itself
-  forward over the tab, however the sign-in ended. A minimized tab is not a closed one.
+  forward over the tab, however the sign-in ended, but only a return caught brings it over anything else. A minimized tab is
+  not a closed one.
 - `pill://oauth-callback` and `pill://oauth-done` (kept, not sent today) stay native, never handed to the page (`OauthLink`).
 - `scripts/oauth-capture-contract.test.mjs` keeps the methods, the bind, the checks and the page in step.
 

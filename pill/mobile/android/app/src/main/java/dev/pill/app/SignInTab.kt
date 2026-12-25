@@ -35,6 +35,8 @@ internal class SignInTabLatch(
     /** The activity made way for the tab, or already had when it was opened. */
     private var left = !inFront
     private var minimized = false
+    /** The browser says the tab is on screen. Never said without a session, so taken as not. */
+    private var isShown = false
     private var isOver = false
 
     private val check = Runnable {
@@ -64,8 +66,24 @@ internal class SignInTabLatch(
     /** Back to its full size, over the activity, which is paused by it (or it closes, and the activity stays in front). */
     fun unminimized() {
         minimized = false
+        isShown = true
         look()
     }
+
+    fun shown() {
+        isShown = true
+    }
+
+    /** Another app or the Home Screen is in front of it, or it is gone. */
+    fun hidden() {
+        isShown = false
+    }
+
+    /**
+     * Whether Pill comes forward as the sign-in ends: over its own tab, never over an app the person has since gone to. For
+     * a return just caught, that is where they are; anything else can end it long after they left.
+     */
+    fun comesForward(caught: Boolean): Boolean = inTab && !inFront && (caught || (isShown && !minimized))
 
     /** The sign-in ended: nothing here counts any more. */
     fun over() {
@@ -82,12 +100,17 @@ internal class SignInTabLatch(
 /**
  * Bound by the browser while a sign-in's tab is open, which keeps Pill, listening behind it, as alive as the browser
  * itself ([KEEP_ALIVE]). It does nothing and answers nothing: exported because the browser is another app, and all any app
- * gets by binding it is Pill running.
+ * gets by binding it is Pill running. Started instead, which only another app would do, it stops at once.
  */
 class SignInKeepAliveService : Service() {
     private val nothing = Binder()
 
     override fun onBind(intent: Intent?): IBinder = nothing
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        stopSelf(startId)
+        return START_NOT_STICKY
+    }
 
     companion object {
         /** The extra Chrome and the browsers made from it read; others leave it. Only a tab with a session has it heard. */
@@ -99,11 +122,23 @@ class SignInKeepAliveService : Service() {
     }
 }
 
-/** The browser's Custom Tabs service, bound while one sign-in's tab is out, for the session it is opened with. Main thread only. */
-internal class SignInBrowser(private val context: Context) : CustomTabsServiceConnection() {
-    /** Told as the tab is minimized and brought back. */
+/**
+ * The browser's Custom Tabs service, bound while one sign-in's tab is out, for the session it is opened with. The browser
+ * may keep the session's callback, and this with it, for as long as Pill runs: it holds the app alone, never the activity,
+ * and once closed nothing of the sign-in. Main thread only.
+ */
+internal class SignInBrowser(context: Context) : CustomTabsServiceConnection() {
+    private val context: Context = context.applicationContext
+    /** Told as the tab is shown, hidden, minimized and brought back; let go of by [close]. */
     var latch: SignInTabLatch? = null
     private val callback = object : CustomTabsCallback() {
+        override fun onNavigationEvent(navigationEvent: Int, extras: Bundle?) {
+            when (navigationEvent) {
+                TAB_SHOWN -> latch?.shown()
+                TAB_HIDDEN -> latch?.hidden()
+            }
+        }
+
         override fun onMinimized(extras: Bundle) {
             latch?.minimized()
         }
@@ -132,6 +167,7 @@ internal class SignInBrowser(private val context: Context) : CustomTabsServiceCo
     /** Lets the browser's service go. Its own hold on Pill ends with the tab. */
     fun close() {
         waiting = null
+        latch = null
         if (!isOpen) return
         isOpen = false
         runCatching { context.unbindService(this) }
