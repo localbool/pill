@@ -1217,6 +1217,42 @@ async fn a_stop_while_a_put_back_carry_on_waits_for_room_never_drops_words_the_r
     their_words_queued_once_node_is_back(&hub, &mut client, node, &worker, &worker_id, &node_id, &key, &refuse).await;
 }
 
+/// As above, with the thread put to rest on purpose before the record takes
+/// the words: a thread at rest is asked for no turn as its node comes back,
+/// but the words a stop kept are queued on their own all the same. Brought
+/// back from the archive, it is at rest every time; stopped while it waited
+/// for room, it is so when the runner had asked for a turn for its head
+/// again before it read the stop, and gave that place up (the test above,
+/// one run in ten).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn words_the_record_refused_are_queued_as_the_node_is_back_for_a_thread_at_rest() {
+    let scratch = Scratch::new("transient-rest-stop-refused");
+    let refuse = scratch.dir.join("refuse-requeue");
+    let refuse_env = refuse.display().to_string();
+    let env = [("PILL_HUB_RETRY_LEAST_MS", "30000"), ("PILL_HUB_NODE_AWAY_MS", "800"), ("PILL_HUB_GATHER_MS", "50"), ("PILL_HUB_TEST_REFUSE_REQUEUE", refuse_env.as_str())];
+    let (hub, mut client, node, worker, worker_id, node_id, key) = a_thread_with(&scratch, &env).await;
+    let mut node = handed_a_carry_on_with_a_members_words(&hub, &mut client, node, &worker, &worker_id, &node_id, &key).await;
+    let _busy_id = room_taken(&mut client, &mut node, &node_id).await;
+    shown(&mut node, &worker_id, 7, failed(INVALID)).await;
+    let head = wait("the carry-on, put back, waiting for room", QUICK, || {
+        let row = client.thread(&worker).0;
+        put_back_with_their_words(&row).filter(|_| row["state"] == "queued")
+    });
+
+    std::fs::write(&refuse, b"").unwrap();
+    client.done("thread.interrupt", json!({ "thread": worker }));
+    ended_before_it_started(&mut client, &worker);
+    no_turn_for(&mut node, &worker_id).await;
+    still_put_back(&mut client, &worker, &head);
+
+    client.done("thread.archive", json!({ "thread": worker }));
+    client.done("thread.unarchive", json!({ "thread": worker }));
+    no_turn_for(&mut node, &worker_id).await;
+    still_put_back(&mut client, &worker, &head);
+
+    their_words_queued_once_node_is_back(&hub, &mut client, node, &worker, &worker_id, &node_id, &key, &refuse).await;
+}
+
 /// B69 FU3 at R1: as above, with room, the run again waiting its moment
 /// (the member's steer started its count again: the first fault after it
 /// runs again at once, the second waits).

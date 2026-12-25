@@ -47,6 +47,16 @@ slow-timeout = { period = "60s", terminate-after = 40 }
 threads-required = 4
 priority = 100
 
+# The two upgrade tests (pill-hub's tests/upgrade.rs) build a second hub, one
+# schema step on, inside their own time: 5 s once it is there, about 3.5
+# minutes to build on an xlarge sandbox (16 CPUs), but past the 10-minute stop
+# on two large ones (8 CPUs, two cargo jobs), where both were cut before the
+# build ended (job_01MAN0T7H09V8FWJS973QGJ5BS, job_01MAP1QVDN62H8AQEPZ97F4NW1).
+# They get 30 minutes, in every profile, as above.
+[[profile.default.overrides]]
+filter = "binary_id(pill-hub::upgrade)"
+slow-timeout = { period = "60s", terminate-after = 30 }
+
 # A long migration's tick cadence (pill-record's tests/migrate_progress.rs)
 # is timed by the wall clock: in a full pill-record run it took 65 s against
 # 1 s alone and failed (job_01MABM74BHZ71NXM1ZMFBVJESV). One retry, in

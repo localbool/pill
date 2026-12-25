@@ -4022,6 +4022,13 @@ impl Runner {
                     if Box::pin(self.want_as_read(&row.id, seen)).await && !crate::rewinds::holds(&row.id) {
                         return Some(row.rev);
                     }
+                } else if !row.queued.is_empty() && !crate::rewinds::holds(&row.id) {
+                    // At rest, no turn is asked for; but words a stop kept
+                    // that the record would not queue (its place in the
+                    // queue given up as it was stopped, or brought back
+                    // from the archive) are queued on their own now, held
+                    // still, as they are for one not at rest.
+                    Box::pin(self.kept_hold(&row.id, &row)).await;
                 }
             }
             // Waiting in the queue after a turn its node began, now over:
