@@ -21,7 +21,7 @@ import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@ui-sdk/s
 import { useModel } from "../model";
 import { discussBrief, go, phone } from "../route";
 import { send, useRows } from "../sync";
-import { Ic, ProjectIcon, str } from "../ui";
+import { Ic, ProjectIcon, iso, str } from "../ui";
 import { newProject } from "../settings/briefs";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
 import { CAPSULES, capsuleIcon, capsuleOf } from "../craft/capsules";
@@ -267,7 +267,7 @@ function RoleLine(props: { role: (typeof ROLES)[number]; start: () => PickValue;
         <b class="np-role-n" id={lid}>
           {props.role.name}
         </b>
-        <p class="np-role-h">{props.role.help}</p>
+        <p class="np-role-h">{iso(props.role.help)}</p>
         <div class="np-role-c">
           <ModelPicker
             rows={props.data.baseRows}

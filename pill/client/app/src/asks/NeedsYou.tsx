@@ -495,7 +495,9 @@ function NoticeRow(props: { notice: Row; project: string; showProject: boolean; 
                 <Ic i={a().icon} class="ic s akno-att-i" />
                 <span class="akno-att-n">{a().name}</span>
                 <Show when={a().meta}>
-                  <span class="akno-att-s">{a().meta}</span>
+                  <span class="akno-att-s">
+                    <bdi>{a().meta}</bdi>
+                  </span>
                 </Show>
                 <Ic i="i-chev" class="ic s akno-att-c" />
               </span>

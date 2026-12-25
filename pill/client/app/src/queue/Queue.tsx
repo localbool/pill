@@ -16,7 +16,7 @@ import { backLabel } from "../shell/backLabel";
 import { Switch } from "@ui-sdk/solid/switch";
 import { useRows } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
-import { Ic, Pg, cap, now, ran, str } from "../ui";
+import { Ic, Pg, cap, iso, now, ran, str } from "../ui";
 import { everywhere, setEverywhere } from "./scope";
 import { groupRunning, queueOrder, waitsFor as waitsForOf, waitsKey } from "./waits";
 import { runningSandboxOf } from "../thread/execLocation";
@@ -68,7 +68,7 @@ function Entry(props: { e: Row; thread: Row | undefined; outcome: string; projec
       <button type="button" class="qeb" aria-expanded={open() ? "true" : "false"} aria-controls={props.id} onClick={() => setOpen(!open())}>
         <span class="qn">
           <Ic i="i-chev" class="ic s cv" />
-          <span class="one">{str(props.thread?.title) || "A job"}</span>
+          <span class="one">{iso(str(props.thread?.title) || "A job")}</span>
         </span>
         <span class="qw one">
           <Show
@@ -76,19 +76,19 @@ function Entry(props: { e: Row; thread: Row | undefined; outcome: string; projec
             fallback={
               <>
                 <span class="sr">, in </span>
-                {props.project}
+                {iso(props.project)}
               </>
             }
           >
             <Show when={props.outcome} fallback={<span class="q">No outcome</span>}>
               <span class="sr">, for </span>
-              {props.outcome}
+              {iso(props.outcome)}
             </Show>
           </Show>
         </span>
         <span class="qa num">
           <span class="sr">, queued for </span>
-          {ran(queued())}
+          <bdi>{ran(queued())}</bdi>
         </span>
       </button>
       <Show when={thread()}>{(id) => <CopyIdButton id={id()} kind="thread" class="ib cpr" small label={str(props.thread?.title) ? `Copy ID for ${str(props.thread?.title)}` : undefined} />}</Show>
@@ -98,11 +98,11 @@ function Entry(props: { e: Row; thread: Row | undefined; outcome: string; projec
             <dl class="lv qdo">
               <Show when={props.project !== undefined}>
                 <dt class="qnf">Project</dt>
-                <dd class="qnf">{props.project}</dd>
+                <dd class="qnf">{iso(props.project)}</dd>
               </Show>
               <Show when={props.outcome}>
                 <dt>Outcome</dt>
-                <dd>{props.outcome}</dd>
+                <dd>{iso(props.outcome)}</dd>
               </Show>
             </dl>
           </Show>
@@ -247,12 +247,14 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                     <>
                       <span class="qhn">
                         <Ic i="i-chev" class="ic s cv" />
-                        <b class="one">{g().name}</b>
+                        <b class="one">{iso(g().name)}</b>
                       </span>
                       <Show when={g().kind}>
                         <span class="qf q one">{g().kind}</span>
                       </Show>
-                      <span class="ct num">{g().sandbox ? `${g().threads.length.toLocaleString("en-US")} running` : `${g().used} of ${g().slots} slots`}</span>
+                      <span class="ct num">
+                        <bdi>{g().sandbox ? `${g().threads.length.toLocaleString("en-US")} running` : `${g().used} of ${g().slots} slots`}</bdi>
+                      </span>
                     </>
                   }
                 >
@@ -266,7 +268,7 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                       <li class="qe rn cpw">
                         <span class="qn">
                           <button type="button" class="qo one" onClick={() => openThread(str(t.id), str(t.project) || null)}>
-                            {str(t.title)}
+                            {iso(str(t.title))}
                           </button>
                         </span>
                         <Show
@@ -274,19 +276,19 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                           fallback={
                             <span class="qr q one">
                               <span class="sr">, in </span>
-                              {projectName(t.project)}
+                              {iso(projectName(t.project))}
                             </span>
                           }
                         >
                           <span class="qr one">
                             <Pg harness={str(t.harness)} />
-                            {(project() && cap(str(roleOf().get(str(t.role))?.name))) || str(t.model) || "Agent"}
+                            {iso((project() && cap(str(roleOf().get(str(t.role))?.name))) || str(t.model) || "Agent")}
                           </span>
                         </Show>
                         <span class="qa num">
                           <Show when={t.running_since}>
                             <span class="sr">, for </span>
-                            {ran(now() - Number(t.running_since))}
+                            <bdi>{ran(now() - Number(t.running_since))}</bdi>
                           </Show>
                         </span>
                         <CopyIdButton id={str(t.id)} kind="thread" class="ib cpr" small label={str(t.title) ? `Copy ID for ${str(t.title)}` : undefined} />
@@ -315,12 +317,14 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                       <>
                         <span class="qhn">
                           <Ic i="i-chev" class="ic s cv" />
-                          <b class="one">{w()[0]}</b>
+                          <b class="one">{iso(w()[0])}</b>
                         </span>
                         <Show when={w()[1]}>
-                          <span class={w()[2] ? "qf ms one" : "qf q one"}>{w()[1]}</span>
+                          <span class={w()[2] ? "qf ms one" : "qf q one"}>{iso(w()[1])}</span>
                         </Show>
-                        <span class="ct num">{g().length.toLocaleString("en-US")} queued</span>
+                        <span class="ct num">
+                          <bdi>{g().length.toLocaleString("en-US")} queued</bdi>
+                        </span>
                       </>
                     }
                   >

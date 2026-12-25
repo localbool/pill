@@ -67,6 +67,7 @@ import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
 import { LinkCard } from "./LinkCard";
 import { noticeLinks } from "./noticeAttachments";
+import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
 import "./ask-view.css";
 
@@ -81,6 +82,9 @@ export { noticeTitle };
 export function noticeBody(text: string): string {
   return noticeSheetParts(text).body;
 }
+
+/** A finger reads this screen: a phone, or a primary coarse pointer at any width (an iPad). No tooltip to ask there. */
+export const finger = (): boolean => phone() || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches);
 
 /**
  * Notices' pins as the Inbox's list reads them: every row that asks in the same turn is one read
@@ -252,6 +256,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
   };
   /** Its links (`notice_post` `links`), drawn as link cards: only `https://` and `http://` (`noticeLinks`). */
   const links = createMemo(() => noticeLinks(notice()));
+  const at = () => Number(notice()?.at ?? 0) || null;
   /** No longer active (dismissed, withdrawn or superseded): read only, opened from Inbox History or an old link. */
   const past = () => isPastNotice(notice());
   /** Bumped when a file's head moves here (a save): the pins are read again in the background (`#16423`). */
@@ -773,7 +778,12 @@ export function NoticeView(props: { id: string }): JSX.Element {
                     </span>
                   </Show>
                   <span class="q num akv-fact">
-                    <bdi>{ago(Number(n().at ?? 0) || null)}</bdi>
+                    <bdi>
+                      {/* As the sheet says it (`NoticeDetailSheet`): under a finger the moment itself, which has no tooltip to ask. */}
+                      <time datetime={isoTime(at())} title={fullTime(at()) || undefined}>
+                        {(finger() ? dayClock : ago)(at())}
+                      </time>
+                    </bdi>
                   </span>
                 </div>
               </header>

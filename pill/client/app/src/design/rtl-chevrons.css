@@ -46,10 +46,12 @@ svg:has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href=
   transform-origin: 50% 50%;
 }
 
-/* A kit fold's CSS-drawn mark (sidebar-pages/kit.css): closed it points the words' way, open it points down. */
+/* A kit fold's CSS-drawn mark (sidebar-pages/kit.css), and the price editor's (r5b-accounts-usage.css): closed it points the words' way, open it points down. */
+.r5p-more > summary:is([dir=rtl],[dir=rtl] *)::before,
 .u-fold > summary:is([dir=rtl],[dir=rtl] *)::before {
   transform: rotate(135deg);
 }
+.r5p-more[open] > summary:is([dir=rtl],[dir=rtl] *)::before,
 .u-fold[open] > summary:is([dir=rtl],[dir=rtl] *)::before {
   transform: rotate(45deg);
 }

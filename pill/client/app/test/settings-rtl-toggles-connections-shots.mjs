@@ -34,11 +34,14 @@ export const VIEWS = {
   tablet: { name: "tablet", width: 834, height: 1194, finger: true },
   phone: { name: "phone", width: 390, height: 844, finger: true },
 };
-/** Where the price editor's foot is looked at: those, and the two columns too narrow for its three buttons in a row. */
+/** Where the price editor's foot is looked at: those, the three columns too narrow for its three buttons in a row (or with
+ *  no room to spare for a wider system font: `folded`), and the narrowest common phone that keeps them on one. */
 export const FOOT_VIEWS = {
   ...VIEWS,
   small: { name: "small-phone", width: 320, height: 568, finger: true },
   tight: { name: "tight", width: 612, height: 900, finger: false },
+  folded: { name: "folded-phone", width: 336, height: 748, finger: true },
+  slim: { name: "slim-phone", width: 360, height: 780, finger: true },
 };
 export const MODES = [
   { name: "dark", mode: "ink" },

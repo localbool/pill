@@ -299,6 +299,9 @@
      face's 4px margin, its 4px padding and half the 20px line (18), a mouse's and a finger's alike. The row stays compact. */
   .bd .akno:has(>.ar :is(.akno-pv,.akno-att))>.akno-x{margin-top:calc(18px - var(--u-tap) / 2)}
   .bd .akno-w>:is(.akno-t,.akno-pv){display:block;white-space:nowrap;text-overflow:ellipsis}
+  /* Right to left a preview's own box cuts it, in its own direction, so its first words stay. One line alone: two are
+     clamped by the row. */
+  .bd .akno-w>.akno-pv>bdi:is([dir=rtl],[dir=rtl] *){display:block;overflow:hidden;text-overflow:ellipsis;text-align:-webkit-match-parent;text-align:match-parent}
 }
 /* Its twin beside a sidebar, where Inbox's list is no query container (WebKit restyled it whole on every frame of
    a drag: itm_01MABD430GWDPC81YJH8SYYW1D): the same step, read from the list's tokens (shell/viewport.ts watchPane).
@@ -308,6 +311,7 @@
 .bd .akno>.akno-x:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){margin-top:calc(4px + var(--u-row) / 2 - var(--u-tap) / 2)}
 .bd .akno:has(>.ar :is(.akno-pv,.akno-att))>.akno-x:where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){margin-top:calc(18px - var(--u-tap) / 2)}
 .bd .akno-w>:is(.akno-t,.akno-pv):where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){display:block;white-space:nowrap;text-overflow:ellipsis}
+.bd .akno-w>.akno-pv>bdi:is([dir=rtl],[dir=rtl] *):where(.app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="ge900"] *){display:block;overflow:hidden;text-overflow:ellipsis;text-align:-webkit-match-parent;text-align:match-parent}
 /* A finger's 44 floor on a wide row, after the wide rules so it outweighs them by order (no hover anywhere, a fine
    pointer: `--u-tap` still a mouse's 32). One line: Dismiss on the row's middle, as the tick is (the row centres its
    cells), so the floor's 44 grows a 40 row to 44, never 48, and stands on the line. A preview or a file: on the title
@@ -424,6 +428,8 @@
 .bd .akq>.akq-h{position:relative;isolation:isolate;display:flex;align-items:baseline;gap:8px;margin:0;color:var(--u-text);font:var(--u-t-title);text-wrap:balance}
 .bd .akq>.akq-h>.n{flex:none;color:var(--u-text-2)}
 .bd .akq>.akq-h>.akv-q{min-width:0;overflow-wrap:anywhere}
+/* Right to left it reads its own way, on the page's start edge: "Move the backups?" keeps its mark at its end. */
+.bd .akq>.akq-h>.akv-q:is([dir=rtl],[dir=rtl] *){unicode-bidi:plaintext;text-align:right}
 .bd .akq>.akq-h:focus{outline:0}
 .bd .akq>.akq-h:focus-visible{outline:2px solid var(--u-text);outline-offset:4px;border-radius:6px}
 .bd .akq>.akq-h::before{content:"";position:absolute;inset:-6px 0 -6px -8px;z-index:-1;border-radius:6px;background:var(--step);opacity:0;pointer-events:none;transition:opacity .6s cubic-bezier(.16,1,.3,1)}

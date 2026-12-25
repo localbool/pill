@@ -23,6 +23,10 @@
 .bd .akv .akv-t{display:block}
 .bd .akv .akv-t:not([data-whole]){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv .akv-t[data-whole]{white-space:normal;overflow-wrap:anywhere;text-wrap:balance}
+/* Right to left the words' own box is what cuts them, in their own direction: cut by the title, an English line lost its
+   first words and kept its last. It stands on the page's start edge, whichever way it reads. */
+.bd .akv .akv-t>bdi:is([dir=rtl],[dir=rtl] *){display:block;text-align:-webkit-match-parent;text-align:match-parent}
+.bd .akv .akv-t:not([data-whole])>bdi:is([dir=rtl],[dir=rtl] *){overflow:hidden;text-overflow:ellipsis}
 .bd .akv-acts{display:flex;flex:none;align-items:center;gap:8px}
 /* The origin's links reach past their words for a finger (below): the head's own controls (its actions, Show
    changes) stand over that reach, so a tap on one is always its own. */

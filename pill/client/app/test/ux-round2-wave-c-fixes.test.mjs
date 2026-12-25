@@ -116,7 +116,8 @@ test("a phone's Inbox rows read the app's one short clock, and a notice's sheet 
   // The row says how long ago ("1w"); the sheet it opens says when ("15 Dec, 14:03"), never the row's words again.
   assert.match(source("asks/NoticeDetailSheet.tsx"), /<bdi>\{\(finger\(\) \? dayClock : ago\)\(at\(\)\)\}<\/bdi>/);
   // An iPad too (#56711): a primary coarse pointer at any width, as no finger has the tooltip a mouse asks.
-  assert.match(code(source("asks/NoticeDetailSheet.tsx")), /const finger = \(\): boolean => phone\(\) \|\| \(typeof matchMedia === "function" && matchMedia\("\(pointer: coarse\)"\)\.matches\);/);
+  assert.match(source("asks/NoticeDetailSheet.tsx"), /import \{ finger, [^}]*\} from "\.\/NoticeView";/);
+  assert.match(code(source("asks/NoticeView.tsx")), /export const finger = \(\): boolean => phone\(\) \|\| \(typeof matchMedia === "function" && matchMedia\("\(pointer: coarse\)"\)\.matches\);/);
   assert.doesNotMatch(source("asks/NoticeDetailSheet.tsx"), /shortAgo/);
   // The Inbox's history too, and no second short clock beside it: the widgets' vectors hold this one.
   assert.equal(from("asks/InboxHistory.tsx"), "../shell/threadOrder");

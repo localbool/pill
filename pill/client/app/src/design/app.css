@@ -647,7 +647,7 @@ html[data-u-kb] .bd .hp.upop.pksh{padding-bottom:16px}
 .scr[data-mode=paper] .dlw{background:rgba(20,21,18,.28);backdrop-filter:blur(2px)}
 .dlw .db,.dlw .db>section{display:grid;gap:16px;align-content:start;min-width:0}
 .s10h .qh:focus:not(:focus-visible),.s10h .qeb:focus:not(:focus-visible){outline:0}
-.s10h .qhd>span:first-child{padding-left:18px}
+.s10h .qhd>span:first-child{padding-inline-start:18px}
 .db .jl{display:grid;gap:8px}
 .db .jl .chip{border-inline-width:0;margin-inline:0;padding-inline:12px 8px}
 .phn .db .jl .chip{border-inline-width:6px;margin-inline:-6px}

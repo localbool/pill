@@ -81,7 +81,9 @@ export function ProjectSetupEditor(props: { ask: string; part: Row; id: string; 
           <b class="aki-role-n" id={fid(`${t.key}-n`)}>
             {t.name}
           </b>
-          <p class="aki-role-h">{str(value()?.why) || t.help}</p>
+          <p class="aki-role-h">
+            <bdi>{str(value()?.why) || t.help}</bdi>
+          </p>
           <div class="aki-ctl">
             <ModelField label="Model" hideLabel value={model()} data={data} clear="Default model" disabled={props.disabled} allowSpeed={false} onChange={(m) => set({ model: m })} />
             {/* The workhorse's limit left out reads back as its usual (3): it has no "No limit" to offer, so 1 is its floor. */}

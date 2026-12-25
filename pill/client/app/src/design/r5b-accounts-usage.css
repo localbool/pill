@@ -48,7 +48,6 @@
 .r5p-cur{flex:none;color:var(--text-2)}
 .r5p-f input[type=number]{-moz-appearance:textfield}
 .r5p-f input[type=number]::-webkit-inner-spin-button,.r5p-f input[type=number]::-webkit-outer-spin-button{margin:0;-webkit-appearance:none}
-.r5p-f input[type=date],.r5p-f input[type=time]{color-scheme:light dark}
 .r5p-f input::placeholder{color:var(--text-2)}
 
 .r5p-opts{display:flex;flex-wrap:wrap;align-items:end;gap:12px 24px}
@@ -59,7 +58,7 @@
 .r5p-more{display:grid;gap:12px;min-width:0;padding-top:4px}
 .r5p-more>summary{display:flex;align-items:center;gap:8px;min-height:32px;color:var(--text);font:var(--t-ui);list-style:none;cursor:pointer}
 .r5p-more>summary::-webkit-details-marker{display:none}
-.r5p-more>summary::before{content:"";flex:none;width:6px;height:6px;margin:0 4px 0 2px;border-right:1.5px solid var(--text-2);border-bottom:1.5px solid var(--text-2);transform:rotate(-45deg);transition:transform .18s cubic-bezier(.16,1,.3,1)}
+.r5p-more>summary::before{content:"";flex:none;width:6px;height:6px;margin-block:0;margin-inline:2px 4px;border-right:1.5px solid var(--text-2);border-bottom:1.5px solid var(--text-2);transform:rotate(-45deg);transition:transform .18s cubic-bezier(.16,1,.3,1)}
 .r5p-more[open]>summary::before{transform:rotate(45deg)}
 .r5p-more>summary:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
 .r5p-more>summary>.q{color:var(--text-2)}
@@ -212,12 +211,17 @@
 @container sdb (max-width:359.98px){
   .stf>.set.stfa.r5p-acts>.btn{min-width:56px}
 }
-/* Too narrow for three (a 320px phone, a desktop window just over 600px): Reset on its own row first, still compact (its
-   auto margin keeps the grid from stretching it). */
+/* Too narrow for three (a desktop window just over 600px, a phone): Reset on its own row first, still compact (its auto
+   margin keeps the grid from stretching it). A phone does so up to 352px wide, so a wider system font never wraps Save. */
 @container sdb (max-width:303.98px){
   .stf>.set.stfa.r5p-acts:has(>.r5p-reset){display:grid;grid-template-columns:minmax(0,1fr) auto}
   .stf>.set.stfa.r5p-acts>.btn:not(.r5p-reset){justify-self:end}
   .stf>.set.stfa.r5p-acts>.r5p-reset{grid-column:1/-1}
+}
+@container sdb (max-width:319.98px){
+  :is(.phn,.phw) .stf>.set.stfa.r5p-acts:has(>.r5p-reset){display:grid;grid-template-columns:minmax(0,1fr) auto}
+  :is(.phn,.phw) .stf>.set.stfa.r5p-acts>.btn:not(.r5p-reset){justify-self:end}
+  :is(.phn,.phw) .stf>.set.stfa.r5p-acts>.r5p-reset{grid-column:1/-1}
 }
 
 @media (prefers-reduced-motion:reduce){.r5p-more>summary::before{transition:none}}

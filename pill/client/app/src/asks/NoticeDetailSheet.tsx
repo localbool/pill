@@ -20,7 +20,7 @@ import { Btn } from "../kit/Button";
 import { Sheet } from "../kit/Sheet";
 import { ago } from "../kit/say";
 import { Ic, ProjectIcon, cap, str } from "../ui";
-import { pinsOfNotice, samePins } from "./NoticeView";
+import { finger, pinsOfNotice, samePins } from "./NoticeView";
 import { pinsComing } from "./askPin";
 import { LinkCard } from "./LinkCard";
 import { noticeLinks } from "./noticeAttachments";
@@ -30,9 +30,6 @@ import { dayClock, fullTime, isoTime } from "../times";
 import { isPastNotice } from "./noticeRow";
 import type { DeliverablePinRecord } from "../deliverables/types";
 import "./notice-sheet.css";
-
-/** A finger reads this screen: a phone, or a primary coarse pointer at any width (an iPad). No tooltip to ask there. */
-const finger = (): boolean => phone() || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches);
 
 /** The 16px mark a meta line starts with: its project's icon, or Home's (or the icon it is given). */
 export function Mark(props: { project: string | null | undefined; icon?: string }): JSX.Element {
@@ -144,7 +141,7 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
       wide={!phone()}
       title={
         // A title line with a link is drawn as its markdown, so the link opens from the head (`noticeSheetParts`).
-        <Show when={parts().titleMd} fallback={parts().title || "Notice"}>
+        <Show when={parts().titleMd} fallback={<bdi>{parts().title || "Notice"}</bdi>}>
           {(md) => <Words text={md()} plain={parts().title} id={`mbi-nt-${str(n()?.id)}`} class="mbi-tw" />}
         </Show>
       }

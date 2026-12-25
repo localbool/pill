@@ -313,6 +313,8 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  /* It fills the line: its words stand by its mark whichever way the page reads. */
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

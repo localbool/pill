@@ -160,7 +160,7 @@ describe("every surface reads every file and the links (source)", () => {
       assert.match(src, /const pins = useNoticePins\(id, \(\) => noticePinsKey\(n\(\)\)\);/);
       // The files as read, undefined while they are: no line until they are known (never a link, then a file).
       assert.match(src, /noticeAttachLine\(\{ files: pins\(\), links: noticeLinks\(n\(\)\),/);
-      assert.match(src, new RegExp(`<span class="${cls}-s">\\{a\\(\\)\\.meta\\}</span>`));
+      assert.match(src, new RegExp(`<span class="${cls}-s">\\s*<bdi>\\{a\\(\\)\\.meta\\}</bdi>\\s*</span>`));
       assert.match(src, /props\.onRead\(id\(\)\)/);
     }
     assert.ok(!phone.includes("·") && !phone.includes("\\u00b7"), "the phone's row joins with commas, never a mid-dot");

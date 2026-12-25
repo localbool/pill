@@ -323,7 +323,9 @@ function PriceEditor(props: {
                     <li aria-current={d().own?.from === p().from ? "true" : undefined}>
                       <span class="num r5p-dd">{p().from}</span>
                       <span class="q num r5p-dr">
-                        {rateWords(p().usdIn)} in, {rateWords(p().usdOut)} out
+                        <bdi>
+                          {rateWords(p().usdIn)} in, {rateWords(p().usdOut)} out
+                        </bdi>
                       </span>
                       <Show when={d().own?.from !== p().from}>
                         <Btn kind="quiet" class="r5p-open" aria-label={`Open the price from ${p().from}`} disabled={props.busy} onClick={() => props.onOpenAt(p().from)}>
@@ -683,8 +685,10 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                     </span>
                     <span class="u-row-e r5p-sum num">
                       <span class="u-set-v num">
-                        {rowSummary(r())}
-                        <Show when={r().own}>{` from ${r().own!.from}`}</Show>
+                        <bdi>
+                          {rowSummary(r())}
+                          <Show when={r().own}>{` from ${r().own!.from}`}</Show>
+                        </bdi>
                       </span>
                     </span>
                   </button>

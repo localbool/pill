@@ -289,7 +289,7 @@ test("Notice Focus, its toast, its brief and its comment read the notice as its 
   assert.doesNotMatch(h1, /noticeTitle\(/, "the head never reads the raw first line");
   // M4: until the renderer is here, a linked head stands as its plain words, never its raw markdown (the sheet's too).
   const sheet = code(read("asks/NoticeDetailSheet.tsx"));
-  assert.match(sheet, /<Show when=\{parts\(\)\.titleMd\} fallback=\{parts\(\)\.title \|\| "Notice"\}>\s*\{\(md\) => <Words text=\{md\(\)\} plain=\{parts\(\)\.title\} /);
+  assert.match(sheet, /<Show when=\{parts\(\)\.titleMd\} fallback=\{<bdi>\{parts\(\)\.title \|\| "Notice"\}<\/bdi>\}>\s*\{\(md\) => <Words text=\{md\(\)\} plain=\{parts\(\)\.title\} /);
   const words = code(read("md/Words.tsx"));
   assert.match(words, /plain\?: string;/);
   assert.equal((words.match(/textContent = props\.plain \?\? props\.text;/g) ?? []).length, 2, "both plain paints stand as `plain`");

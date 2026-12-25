@@ -295,11 +295,11 @@
 :where(.s10h) .qh,.qh:where(.s10h),:where(.s10h) .qhd,.qhd:where(.s10h),:where(.s10h) .qeb,.qeb:where(.s10h),:where(.s10h) .qe.rn,.qe.rn:where(.s10h){display:grid;grid-template-columns:var(--qc);align-items:center;min-height:var(--tap)}
 :where(.s10h) .qh,.qh:where(.s10h),:where(.s10h) .qeb,.qeb:where(.s10h){width:100%;padding:0;border:0;background:none;text-align:start}
 
-:where(.s10h) .qhn,.qhn:where(.s10h),:where(.s10h) .qn,.qn:where(.s10h){display:flex;align-items:center;gap:2px;min-width:0;padding-right:12px}
+:where(.s10h) .qhn,.qhn:where(.s10h),:where(.s10h) .qn,.qn:where(.s10h){display:flex;align-items:center;gap:2px;min-width:0;padding-inline-end:12px}
 :where(.s10h) b:is(.qhn :where(b)){font:var(--t-name)}
 .scr :where(.s10h) :is(.qhn,.qn)>.ic,.scr :is(.qhn,.qn):where(.s10h)>.ic,.scr :is(.qhn,.qn)>.ic:where(.s10h){color:var(--text-2)}
 :where(.s10h) .cv:is([aria-expanded=true]>:is(.qhn,.qn)>:where(.cv)),[aria-expanded=true]>:is(.qhn,.qn)>.cv:where(.s10h){transform:rotate(90deg)}
-:where(.s10h) .qf,.qf:where(.s10h),:where(.s10h) .qw,.qw:where(.s10h),:where(.s10h) .qr,.qr:where(.s10h){min-width:0;padding-right:12px}
+:where(.s10h) .qf,.qf:where(.s10h),:where(.s10h) .qw,.qw:where(.s10h),:where(.s10h) .qr,.qr:where(.s10h){min-width:0;padding-inline-end:12px}
 :where(.s10h) .qh>:is(.ct,.pe),.qh:where(.s10h)>:is(.ct,.pe),.qh>:is(.ct,.pe):where(.s10h),:where(.s10h) .qa,.qa:where(.s10h),:where(.s10h) .qhd>:last-child,.qhd:where(.s10h)>:last-child,.qhd>:last-child:where(.s10h){grid-column:3;justify-self:end;text-align:end;white-space:nowrap}
 :where(.s10h) :is(.ct,.pe):is(.qrn .qh>:where(.ct,.pe)),.qrn .qh>:is(.ct,.pe):where(.s10h){grid-column:2/-1}
 
@@ -323,13 +323,13 @@
 @container q (max-width:519px){
   :where(.s10h) .qgs>.qg,.qgs:where(.s10h)>.qg,.qgs>.qg:where(.s10h){--qc:minmax(0,1fr) auto}
   :where(.s10h) .qh:has(.qf),.qh:has(.qf):where(.s10h){grid-template-rows:20px 20px;align-content:center;min-height:52px}
-  :where(.s10h) .qhn,.qhn:where(.s10h){padding-right:8px}
-  :where(.s10h) .qf,.qf:where(.s10h){grid-column:1;grid-row:2;padding-right:8px}
+  :where(.s10h) .qhn,.qhn:where(.s10h){padding-inline-end:8px}
+  :where(.s10h) .qf,.qf:where(.s10h){grid-column:1;grid-row:2;padding-inline-end:8px}
   :where(.s10h) :is(.ct,.pe):is(.qgs .qh>:where(.ct,.pe)),.qgs .qh>:is(.ct,.pe):where(.s10h){grid-column:2;grid-row:1}
   :where(.s10h) .qhd,.qhd:where(.s10h),:where(.s10h) .qr>.pg,.qr:where(.s10h)>.pg,.qr>.pg:where(.s10h){display:none}
   :where(.s10h) .qeb,.qeb:where(.s10h),:where(.s10h) .qe.rn,.qe.rn:where(.s10h){grid-template-rows:20px 20px;align-content:center;min-height:52px}
-  :where(.s10h) .qn,.qn:where(.s10h){padding-right:8px}
-  :where(.s10h) .qw,.qw:where(.s10h),:where(.s10h) .qr,.qr:where(.s10h){grid-column:1;grid-row:2;padding-right:8px}
+  :where(.s10h) .qn,.qn:where(.s10h){padding-inline-end:8px}
+  :where(.s10h) .qw,.qw:where(.s10h),:where(.s10h) .qr,.qr:where(.s10h){grid-column:1;grid-row:2;padding-inline-end:8px}
   :where(.s10h) :is(.qw,.qr):is(.qgs :where(.qw,.qr)),.qgs :is(.qw,.qr):where(.s10h){color:var(--text-2)}
   :where(.s10h) .qa:is(.qgs :where(.qa)),.qgs .qa:where(.s10h){grid-column:2;grid-row:1}
   :where(.s10h) .qo,.qo:where(.s10h){height:20px}
@@ -340,22 +340,22 @@
 
 .phn :where(.s10h) .qgs>.qg,.phn .qgs:where(.s10h)>.qg,.phn .qgs>.qg:where(.s10h){--qc:minmax(0,1fr) auto}
 .phn :where(.s10h) .qh:has(.qf),.phn .qh:has(.qf):where(.s10h){grid-template-rows:20px 20px;align-content:center;min-height:52px}
-.phn :where(.s10h) .qhn,.phn .qhn:where(.s10h){padding-right:8px}
-.phn :where(.s10h) .qf,.phn .qf:where(.s10h){grid-column:1;grid-row:2;padding-right:8px}
+.phn :where(.s10h) .qhn,.phn .qhn:where(.s10h){padding-inline-end:8px}
+.phn :where(.s10h) .qf,.phn .qf:where(.s10h){grid-column:1;grid-row:2;padding-inline-end:8px}
 .phn :where(.s10h) :is(.ct,.pe):is(.qgs .qh>:where(.ct,.pe)),.phn .qgs .qh>:is(.ct,.pe):where(.s10h){grid-column:2;grid-row:1}
 .phn :where(.s10h) .qhd,.phn .qhd:where(.s10h),.phn :where(.s10h) .qr>.pg,.phn .qr:where(.s10h)>.pg,.phn .qr>.pg:where(.s10h){display:none}
 .phn :where(.s10h) .qeb,.phn .qeb:where(.s10h),.phn :where(.s10h) .qe.rn,.phn .qe.rn:where(.s10h){grid-template-rows:20px 20px;align-content:center;min-height:52px}
-.phn :where(.s10h) .qn,.phn .qn:where(.s10h){padding-right:8px}
-.phn :where(.s10h) .qw,.phn .qw:where(.s10h),.phn :where(.s10h) .qr,.phn .qr:where(.s10h){grid-column:1;grid-row:2;padding-right:8px}
+.phn :where(.s10h) .qn,.phn .qn:where(.s10h){padding-inline-end:8px}
+.phn :where(.s10h) .qw,.phn .qw:where(.s10h),.phn :where(.s10h) .qr,.phn .qr:where(.s10h){grid-column:1;grid-row:2;padding-inline-end:8px}
 .phn :where(.s10h) :is(.qw,.qr):is(.qgs :where(.qw,.qr)),.phn .qgs :is(.qw,.qr):where(.s10h){color:var(--text-2)}
 .phn :where(.s10h) .qa:is(.qgs :where(.qa)),.phn .qgs .qa:where(.s10h){grid-column:2;grid-row:1}
 .phn :where(.s10h) .qo,.phn .qo:where(.s10h){height:20px}
 .phn :where(.s10h) .lv.qdo,.phn .lv.qdo:where(.s10h){grid-template-columns:max-content minmax(0,1fr);column-gap:16px}
 .phn :where(.s10h) .qdo>dd,.phn .qdo:where(.s10h)>dd{grid-column:auto}
 .phn :where(.s10h) .qo::after,.phn .qo:where(.s10h)::after{content:"";position:absolute;inset:0}
-/* A second line starts under its name, never under the fold's mark (14px and the 2px gap). */
-@container q (max-width:519px){.scr :where(.s10h) .qgs .qh:has(.qhn>.cv)>.qf,.scr .qgs:where(.s10h) .qh:has(.qhn>.cv)>.qf,.scr .qgs :where(.s10h) .qh:has(.qhn>.cv)>.qf,.scr .qgs .qh:has(.qhn>.cv):where(.s10h)>.qf,.scr .qgs .qh:has(.qhn>.cv)>.qf:where(.s10h),.scr :where(.s10h) .qgs .qeb:has(.qn>.cv)>.qw,.scr .qgs:where(.s10h) .qeb:has(.qn>.cv)>.qw,.scr .qgs :where(.s10h) .qeb:has(.qn>.cv)>.qw,.scr .qgs .qeb:has(.qn>.cv):where(.s10h)>.qw,.scr .qgs .qeb:has(.qn>.cv)>.qw:where(.s10h),.scr :where(.s10h) .qgs .qeb:has(.qn>.cv)>.qr,.scr .qgs:where(.s10h) .qeb:has(.qn>.cv)>.qr,.scr .qgs :where(.s10h) .qeb:has(.qn>.cv)>.qr,.scr .qgs .qeb:has(.qn>.cv):where(.s10h)>.qr,.scr .qgs .qeb:has(.qn>.cv)>.qr:where(.s10h){padding-inline-start:16px}}
-.scr.phn :where(.s10h) .qgs .qh:has(.qhn>.cv)>.qf,.scr.phn .qgs:where(.s10h) .qh:has(.qhn>.cv)>.qf,.scr.phn .qgs :where(.s10h) .qh:has(.qhn>.cv)>.qf,.scr.phn .qgs .qh:has(.qhn>.cv):where(.s10h)>.qf,.scr.phn .qgs .qh:has(.qhn>.cv)>.qf:where(.s10h),.scr.phn :where(.s10h) .qgs .qeb:has(.qn>.cv)>.qw,.scr.phn .qgs:where(.s10h) .qeb:has(.qn>.cv)>.qw,.scr.phn .qgs :where(.s10h) .qeb:has(.qn>.cv)>.qw,.scr.phn .qgs .qeb:has(.qn>.cv):where(.s10h)>.qw,.scr.phn .qgs .qeb:has(.qn>.cv)>.qw:where(.s10h),.scr.phn :where(.s10h) .qgs .qeb:has(.qn>.cv)>.qr,.scr.phn .qgs:where(.s10h) .qeb:has(.qn>.cv)>.qr,.scr.phn .qgs :where(.s10h) .qeb:has(.qn>.cv)>.qr,.scr.phn .qgs .qeb:has(.qn>.cv):where(.s10h)>.qr,.scr.phn .qgs .qeb:has(.qn>.cv)>.qr:where(.s10h){padding-inline-start:16px}
+/* A second line starts under its name, never under the fold's mark (16px and the 2px gap). */
+@container q (max-width:519px){.scr :where(.s10h) .qgs .qh:has(.qhn>.cv)>.qf,.scr .qgs:where(.s10h) .qh:has(.qhn>.cv)>.qf,.scr .qgs :where(.s10h) .qh:has(.qhn>.cv)>.qf,.scr .qgs .qh:has(.qhn>.cv):where(.s10h)>.qf,.scr .qgs .qh:has(.qhn>.cv)>.qf:where(.s10h),.scr :where(.s10h) .qgs .qeb:has(.qn>.cv)>.qw,.scr .qgs:where(.s10h) .qeb:has(.qn>.cv)>.qw,.scr .qgs :where(.s10h) .qeb:has(.qn>.cv)>.qw,.scr .qgs .qeb:has(.qn>.cv):where(.s10h)>.qw,.scr .qgs .qeb:has(.qn>.cv)>.qw:where(.s10h),.scr :where(.s10h) .qgs .qeb:has(.qn>.cv)>.qr,.scr .qgs:where(.s10h) .qeb:has(.qn>.cv)>.qr,.scr .qgs :where(.s10h) .qeb:has(.qn>.cv)>.qr,.scr .qgs .qeb:has(.qn>.cv):where(.s10h)>.qr,.scr .qgs .qeb:has(.qn>.cv)>.qr:where(.s10h){padding-inline-start:18px}}
+.scr.phn :where(.s10h) .qgs .qh:has(.qhn>.cv)>.qf,.scr.phn .qgs:where(.s10h) .qh:has(.qhn>.cv)>.qf,.scr.phn .qgs :where(.s10h) .qh:has(.qhn>.cv)>.qf,.scr.phn .qgs .qh:has(.qhn>.cv):where(.s10h)>.qf,.scr.phn .qgs .qh:has(.qhn>.cv)>.qf:where(.s10h),.scr.phn :where(.s10h) .qgs .qeb:has(.qn>.cv)>.qw,.scr.phn .qgs:where(.s10h) .qeb:has(.qn>.cv)>.qw,.scr.phn .qgs :where(.s10h) .qeb:has(.qn>.cv)>.qw,.scr.phn .qgs .qeb:has(.qn>.cv):where(.s10h)>.qw,.scr.phn .qgs .qeb:has(.qn>.cv)>.qw:where(.s10h),.scr.phn :where(.s10h) .qgs .qeb:has(.qn>.cv)>.qr,.scr.phn .qgs:where(.s10h) .qeb:has(.qn>.cv)>.qr,.scr.phn .qgs :where(.s10h) .qeb:has(.qn>.cv)>.qr,.scr.phn .qgs .qeb:has(.qn>.cv):where(.s10h)>.qr,.scr.phn .qgs .qeb:has(.qn>.cv)>.qr:where(.s10h){padding-inline-start:18px}
 
 .phn>.main:where(.s10h),:where(.s10h) .fg>.main,.fg:where(.s10h)>.main,.fg>.main:where(.s10h){padding:0 12px 12px}
 :where(.s10h) .fg>.mh,.fg:where(.s10h)>.mh,.fg>.mh:where(.s10h){padding-left:16px}
@@ -595,13 +595,13 @@
 .phn :where(.s10h) .me:has(>div>.chip:first-child),.phn .me:has(>div>.chip:first-child):where(.s10h){padding-inline:20px}
 .phn :where(.s10h) .sec:has(.mc>.chip:first-child,.jlj .cr>.sel:first-child),.phn .sec:has(.mc>.chip:first-child,.jlj .cr>.sel:first-child):where(.s10h){padding-left:20px}
 
-:where(.s10h) div.qh>.qhn,div.qh:where(.s10h)>.qhn,div.qh>.qhn:where(.s10h){padding-left:18px}
+:where(.s10h) div.qh>.qhn,div.qh:where(.s10h)>.qhn,div.qh>.qhn:where(.s10h){padding-inline-start:18px}
 
 /* An open queue entry (its Run next and Take out buttons): held to the queue's own pane, never a `:has()` on the app's
    frame, re-run on every change in the app (css-has-perf.test.mjs). */
 .scr:not(.phn) :where(.s10h) .main.s10h:has(.qda>.btn) .sec,.scr:not(.phn) .main.s10h:has(.qda>.btn):where(.s10h) .sec,.scr:not(.phn) .main.s10h:has(.qda>.btn) :where(.s10h) .sec,.scr:not(.phn) .main.s10h:has(.qda>.btn) .sec:where(.s10h){--pad:24px}
 
-.scr:not(.phn) :where(.s10h) .main.s10h:has(.qda>.btn) .qw,.scr:not(.phn) .main.s10h:has(.qda>.btn):where(.s10h) .qw,.scr:not(.phn) .main.s10h:has(.qda>.btn) :where(.s10h) .qw,.scr:not(.phn) .main.s10h:has(.qda>.btn) .qw:where(.s10h){padding-right:4px}
+.scr:not(.phn) :where(.s10h) .main.s10h:has(.qda>.btn) .qw,.scr:not(.phn) .main.s10h:has(.qda>.btn):where(.s10h) .qw,.scr:not(.phn) .main.s10h:has(.qda>.btn) :where(.s10h) .qw,.scr:not(.phn) .main.s10h:has(.qda>.btn) .qw:where(.s10h){padding-inline-end:4px}
 :where(.s10h) .comp:not(.phn *):has(.pkc),.comp:not(.phn *):has(.pkc):where(.s10h){padding-inline:12px}
 
 :where(.s10h) .pal,.pal:where(.s10h){display:flex;flex-direction:column;min-width:0;border-radius:12px;background:var(--panel);--ctl:var(--control);--sub:var(--panel)}

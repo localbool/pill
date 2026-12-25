@@ -69,10 +69,11 @@ test("a field's label starts at the start, may be a screen reader's alone, and i
 test("the price editor's Reset to default says its margin by the end, never the right, and outranks the sheet's own", () => {
   const rules = [...flat("design/r5b-accounts-usage.css").matchAll(/([^{}]*\.r5p-reset)\{([^}]*)\}/g)].map((m) => [m[1].trim(), m[2]]);
   const sel = ".stf>.set.stfa.r5p-acts>.r5p-reset";
-  assert.deepEqual(rules, [[sel, "margin-inline-end:auto"], [sel, "grid-column:1/-1"]]);
+  assert.deepEqual(rules, [[sel, "margin-inline-end:auto"], [sel, "grid-column:1/-1"], [`:is(.phn,.phw) ${sel}`, "grid-column:1/-1"]]);
   const css = flat("design/r5b-accounts-usage.css");
   assert.match(css, /@container sdb \(max-width:359\.98px\)\{ \.stf>\.set\.stfa\.r5p-acts>\.btn\{min-width:56px\} \}/, "narrow, the three still in a row");
   assert.match(css, /@container sdb \(max-width:303\.98px\)\{ \.stf>\.set\.stfa\.r5p-acts:has\(>\.r5p-reset\)\{display:grid;grid-template-columns:minmax\(0,1fr\) auto\} \.stf>\.set\.stfa\.r5p-acts>\.btn:not\(\.r5p-reset\)\{justify-self:end\} \.stf>\.set\.stfa\.r5p-acts>\.r5p-reset\{grid-column:1\/-1\} \}/, "too narrow for three, Reset on a row of its own first");
+  assert.match(css, /@container sdb \(max-width:319\.98px\)\{ :is\(\.phn,\.phw\) \.stf>\.set\.stfa\.r5p-acts:has\(>\.r5p-reset\)\{display:grid;grid-template-columns:minmax\(0,1fr\) auto\} :is\(\.phn,\.phw\) \.stf>\.set\.stfa\.r5p-acts>\.btn:not\(\.r5p-reset\)\{justify-self:end\} :is\(\.phn,\.phw\) \.stf>\.set\.stfa\.r5p-acts>\.r5p-reset\{grid-column:1\/-1\} \}/, "too narrow for three, Reset on a row of its own first");
   assert.doesNotMatch(css.slice(css.indexOf(".r5p-acts{")), /\.r5p-(?:acts|reset)[^{}]*\{[^}]*\border:/, "drawn in the Tab key's order at every width");
   assert.match(flat("design/app.css"), /\.stf>\.set\.stfa>\.btn\{[^}]*margin:0/, "what it outranks");
 });
@@ -255,8 +256,8 @@ for (const v of Object.values(FOOT_VIEWS)) {
       const { order, above, width } = await holds(app, at, "the foot", FOOT);
       console.log(`     ${at}: ${J({ order, above, width })}`);
       assert.deepEqual(order.map(([n]) => n), ["Reset to default", "Cancel", "Save"], at);
-      // On Save's line wherever the three fit; on a 320px phone, and a window just over the phone's 600, over it.
-      assert.equal(above, v.name === "small-phone" || v.name === "tight", `${at}: Reset ${above ? "over Save" : "on Save's line"} in ${width}px`);
+      // On Save's line wherever the three fit with room to spare; on a phone under 352px, and a window just over the phone's 600, over it.
+      assert.equal(above, ["small-phone", "folded-phone", "tight"].includes(v.name), `${at}: Reset ${above ? "over Save" : "on Save's line"} in ${width}px`);
       if (way === "ltr") ltr = order;
       order.forEach(([n, from, to], i) => assert.ok(Math.abs(from - ltr[i][1]) <= 1 && Math.abs(to - ltr[i][2]) <= 1, `${at}: ${n} at ${from}..${to}, left to right ${ltr[i][1]}..${ltr[i][2]}`));
       // Without its margin the sheet's own rule keeps it beside Cancel, as it was; on a row of its own, as wide as the foot.

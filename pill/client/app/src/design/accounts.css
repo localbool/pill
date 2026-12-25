@@ -149,6 +149,10 @@ a.btn.acx-go,a.btn.acx-go:is(:link, :visited, :hover, :focus, :focus-visible, :a
   color: var(--u-text-2);
   font: var(--u-t-ui);
 }
+/* On a right-to-left page it reads its own way, its full stop at its own end, on the page's start edge (as structured-content.css says of a
+   wiki page's words). Never a <bdi>: in this flex line it would be a box of its own, as the span is
+   that holds a note's words and its command (`NodeSignIn`), so that says it too. */
+:is(.u-set-lead,.u-set-none,.u-set-lead>span,.u-set-none>span):is([dir=rtl],[dir=rtl] *){unicode-bidi:plaintext;text-align:right}
 .u-set-fail {
   margin: 0;
   color: var(--u-fault);
@@ -780,6 +784,9 @@ html[data-u-at="phone"] .acx .acx-banked :is(.btn, .lk, .tgl) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Right to left the words' own box is what cuts them, in their own direction (as an ask's title, ask-view.css): cut by the
+   row, a custom price lost its figures and kept its date. */
+.u-set-prices .r5p-sum > .u-set-v > bdi:is([dir=rtl],[dir=rtl] *){display:block;overflow:hidden;text-overflow:ellipsis;text-align:-webkit-match-parent;text-align:match-parent}
 .u-set-prices .stf.r5p-ed {
   max-width: 640px;
   gap: 16px;

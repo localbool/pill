@@ -22,6 +22,8 @@
 @media (any-hover:hover){.bd .cpw:hover>.cpr{opacity:1;pointer-events:auto}}
 /* A queued entry opens below its line: its copy stays on the line. */
 .bd .s10h .qe:not(.rn).cpw>.cpr{top:calc(var(--tap) / 2)}
+/* The queue's rows keep their end room by the words' direction, so their copy stands there too. */
+.bd .s10h .qe>.cpr{right:auto;inset-inline-end:4px}
 
 /* An outcome's rows can run to several lines: their copy sits on the first line, never in the middle of a tall row, and
    in room the row leaves for it, so it never covers a count or a row's last words. A project's outcomes place their own
@@ -53,10 +55,11 @@
   .bd .app:not(.phn) .cpw>.cpr{right:0;width:44px;height:44px;background:none;opacity:1;pointer-events:auto}
   .bd .cpw>:is(.ar,.qeb),.bd .s10h .qgs .qe>.qeb,.bd .s10h .qgs .qe.rn{min-height:44px}
   .bd .cpw>.row.row{height:auto;min-height:44px}
-  .bd .app:not(.phn) .cpw>.ar,.bd .app:not(.phn) .s10h .qgs .qe>.qeb,.bd .app:not(.phn) .s10h .qgs .qe.rn,.bd .app:not(.phn) .s10h .qgs :is(.qh,.qhd){padding-right:44px}
+  .bd .app:not(.phn) .s10h .qe>.cpr{right:auto;inset-inline-end:0}
+  .bd .app:not(.phn) .s10h .qgs .qe>.qeb,.bd .app:not(.phn) .s10h .qgs .qe.rn,.bd .app:not(.phn) .s10h .qgs :is(.qh,.qhd){padding-inline-end:44px}
   .bd .s10e .al>.cpw>.cpr{top:0}
   /* The rule above for an outcome's task rows too. */
-  .bd .app:not(.phn) .s10e .al>.cpw>.ar.ot{padding-right:44px}
+  .bd .app:not(.phn) .cpw>.ar,.bd .app:not(.phn) .s10e .al>.cpw>.ar.ot{padding-right:44px}
   .bd .s10h .qe:not(.rn).cpw>.cpr{top:22px}
   /* A queue on a phone or in a narrow pane: its rows are two lines, 52px, as the queue draws them (the 44px floor is
      for one-line rows), and in a narrow pane a queued row's copy sits in the middle of that. */

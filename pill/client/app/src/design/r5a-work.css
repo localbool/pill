@@ -52,12 +52,12 @@
 
 /* Queue: a place's or a wait's tasks sit indented under its heading (Running, then Mac, then its tasks). The first
    column gives up the indent, so the columns after it still line up with the heading's. */
-.s10h .qes{position:relative;padding-left:28px;--qc:calc(min(45cqi,340px) - 28px) minmax(0,1fr) 88px}
-.s10h .qrn .qhd>span:first-child{padding-left:0}
+.s10h .qes{position:relative;padding-inline-start:28px;--qc:calc(min(45cqi,340px) - 28px) minmax(0,1fr) 88px}
+.s10h .qrn .qhd>span:first-child{padding-inline-start:0}
 @container q (max-width:519px){
-  .s10h .qgs .qes{padding-left:24px;--qc:minmax(0,1fr) auto}
+  .s10h .qgs .qes{padding-inline-start:24px;--qc:minmax(0,1fr) auto}
 }
-.phn .s10h .qgs .qes,.s10h.phn .qgs .qes{padding-left:24px;--qc:minmax(0,1fr) auto}
+.phn .s10h .qgs .qes,.s10h.phn .qgs .qes{padding-inline-start:24px;--qc:minmax(0,1fr) auto}
 
 /* Queue as a flat Unified UX ledger (Wave G): Running and Queued are open sections on the ground, never filled
    rounded cards. Each has one h2 (desktop and phone alike) in the second colour over the one hairline, its count
@@ -65,7 +65,7 @@
    (.mh's h1 is flush there, screens.css), and on a phone under the Back glyph of the header pulled out over it.
    Divided by hairlines only, with the kit's section spacing between the two (.main's 12px gap and 16px: 28px, as
    .u-sec). Held to .q-sec, so no other .s10h screen's .sec changes. */
-.s10h .q-sec{min-width:0;padding:0;border:0;border-radius:0;background:none}
+.s10h .q-sec{min-width:0;padding:0;border:0;border-radius:0;background:none;text-align:start}
 .s10h .q-sec+.q-sec{margin-top:16px}
 .s10h .q-sec>.q-sh{display:flex;align-items:center;gap:6px;min-height:32px;margin:0 0 2px;padding:0;border-bottom:1px solid var(--u-rule,var(--line));font:var(--u-t-head,var(--t-name));color:var(--u-text-2,var(--text-2));white-space:nowrap}
 .s10h .q-sec>.q-sh>.ct{margin:0;font:var(--u-t-small,var(--t-time));font-variant-numeric:tabular-nums;color:var(--u-text-2,var(--text-2))}

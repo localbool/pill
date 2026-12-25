@@ -507,7 +507,7 @@ describe("an ask's pin and Notice Focus", () => {
     assert.match(needs, /const pin = \(\) => pins\(\)\?\.\[0\] \?\? null;/);
     assert.match(needs, /const open = \(\) => \(inboxWide\(\) && !phone\(\) \? go\(\{ project: place\(\)\.project, screen: \{ kind: "needs", notice: id\(\) \} \}, switchesBeside\(place\(\)\.project\) \? \{ replace: true \} : undefined\) : hasPins\(\) \? go\(\{ project: pid\(\) \|\| null, screen: \{ kind: "needs", notice: id\(\) \} \}\) : props\.onRead\(id\(\)\)\);/);
     assert.match(needs, /cardWord: pin\(\) \? noticePinModel\(\{ pin: pin\(\)! \}\)\.cardWord : ""/);
-    assert.match(needs, /<span class="akno-att-s">\{a\(\)\.meta\}<\/span>/);
+    assert.match(needs, /<span class="akno-att-s">\s*<bdi>\{a\(\)\.meta\}<\/bdi>\s*<\/span>/);
     assert.doesNotMatch(needs, /<NoticeCard/);
     // Neither way out in More on Notice Focus's own screen, whose head has both; both once Expanded or compared (11.5).
     assert.match(code(read("deliverables/DeliverableSurface.tsx")), /const inNoticeHead = \(\) => context\(\) === "notice" && \(props\.placement === "panel" \|\| props\.placement === "inline"\)/);
