@@ -60,8 +60,12 @@ jobs:
     timeout-minutes: 60
     # Stable releases alone: a Redpill build (always `-redpill.N`, signed by
     # its own key, published to R2 by `pill-release publish`) is never
-    # mirrored from GitHub, nor verified against the stable root here.
-    if: ${{ !contains(github.event.release.tag_name || inputs.tag, '-redpill.') }}
+    # mirrored from GitHub, nor verified against the stable root here. A mobile
+    # app's release (`mobile-vX.Y.Z`) has no manifest to mirror: its `release`
+    # event is skipped, not failed. A run by hand still refuses such a tag.
+    if: >-
+      ${{ !contains(github.event.release.tag_name || inputs.tag, '-redpill.') &&
+        !(github.event_name == 'release' && startsWith(github.event.release.tag_name, 'mobile-v')) }}
     # The R2 keys live in this environment's secrets, with its own reviewers,
     # and it is restricted to v*.*.* tags (see the header).
     environment: releases

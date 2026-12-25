@@ -16,6 +16,7 @@ mobile/
   test-vectors/push-e2e-vectors.json   pill.push.v1 vectors every implementation must match byte for byte
   ios/                                 Swift: app, PillNative plugin, notification service + share extensions
   android/                             Kotlin: app, PillNative plugin, FCM service (play flavor), quick-approve receiver
+  fdroid/                              our own F-Droid repository: its landing page, and what publish-fdroid-repo.sh calls
 ```
 
 The web side of the bridge is `pill/client/app/src/platform/` (`getPlatform()`), which falls back to browser APIs
@@ -34,7 +35,9 @@ npm run sync                # checks ../client/app/dist, then `cap sync` (copies
 npm run test:vectors        # vectors on disk match the generator
 npm test                    # static checks, every scripts/*.test.mjs: sync, iOS shell and keyboard, store hardening
                             # (after npm ci; CI runs it and test:vectors on any pill/mobile change)
-cd android && ./gradlew testPlayReleaseUnitTest testFossReleaseUnitTest   # JVM tests of both flavors
+cd android
+./gradlew testPlayReleaseUnitTest                                         # JVM tests of the play flavor
+./gradlew testFossReleaseUnitTest                                         # and of foss, on its own: never with a play task
 ```
 
 Android for Google Play: `scripts/build-android.sh --bundle` (or `PILL_ANDROID_FORMAT=aab`) builds `build/android/Pill.aab`

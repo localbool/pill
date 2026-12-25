@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; font-src data:; style-src 'unsafe-inline'; script-src 'sha256-__SCRIPT_SHA256__'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F4F4F1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121311" media="(prefers-color-scheme: dark)">
+<title>Pill on F-Droid</title>
+<meta name="description" content="Official F-Droid repository for Pill, the FOSS Android build with no Google services or push notifications">
+<link rel="icon" type="image/png" href="icon.png">
+<!-- Instrument Sans and JetBrains Mono: SIL Open Font License 1.1, https://openfontlicense.org -->
+<style>
+@font-face { font-family: "Instrument Sans"; src: url(data:font/woff2;base64,__FONT_SANS__) format("woff2"); font-weight: 400 700; }
+@font-face { font-family: "JetBrains Mono"; src: url(data:font/woff2;base64,__FONT_MONO__) format("woff2"); font-weight: 400 700; }
+:root {
+  color-scheme: light dark;
+  --ground: #F4F4F1; --panel: #EAEAE5; --control: #DDDDD6; --control-over: #D2D2CA;
+  --text: #121311; --muted: #5B5D56;
+  --signal: #FF4019; --signal-over: #FF5A36; --on-signal: #121311;
+  --sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #121311; --panel: #1C1D1A; --control: #2B2C28; --control-over: #383A35;
+    --text: #F4F4F1; --muted: #A3A59D;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--ground); color: var(--text); font: 400 16px/1.5 var(--sans); -webkit-text-size-adjust: 100%; }
+.page { max-width: 1040px; min-height: 100vh; min-height: 100dvh; margin: 0 auto; padding: 40px 32px 32px; display: flex; flex-direction: column; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+.lockup { display: inline-block; margin-left: -4px; border-radius: 8px; }
+.lockup svg { display: block; width: auto; height: 44px; }
+.lockup .on-dark { display: none; }
+@media (prefers-color-scheme: dark) { .lockup .on-light { display: none; } .lockup .on-dark { display: block; } }
+main { margin: clamp(0px, calc((100vh - 800px) / 2), 72px) 0 auto; padding: 48px 0; }
+.top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 48px; align-items: center; }
+h1 { margin-left: -0.04em; font-size: 56px; line-height: 1.05; font-weight: 600; letter-spacing: -0.025em; word-spacing: 0.05em; }
+.lead { margin-top: 16px; max-width: 24em; font-size: 18px; color: var(--muted); }
+.lead span { display: inline-block; }
+.actions { position: relative; display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 52px; padding: 0 24px; border-radius: 999px; background: var(--control); font-weight: 600; text-decoration: none; white-space: nowrap; transition: background-color 120ms; }
+.button small { font: 400 13px var(--mono); color: var(--muted); }
+.button.first { background: var(--signal); color: var(--on-signal); }
+.note { position: absolute; top: calc(100% + 8px); left: 0; font-size: 14px; line-height: 20px; color: var(--muted); }
+.qr { padding: 16px 16px 12px; border-radius: 24px; background: var(--panel); text-align: center; }
+.qr img { display: block; width: 196px; height: 196px; border-radius: 12px; }
+.qr figcaption { margin-top: 10px; font-size: 14px; line-height: 20px; font-weight: 500; }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 56px; }
+.panel { padding: 24px; border-radius: 16px; background: var(--panel); }
+h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
+dl { display: grid; gap: 12px; margin-top: 8px; }
+dl div { position: relative; }
+dl .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+dt { font-size: 14px; line-height: 32px; color: var(--muted); }
+dd { margin-top: 2px; font: 400 13px/22px var(--mono); font-variant-ligatures: none; }
+.hash { display: block; max-width: 39.5ch; }
+.copy { position: absolute; top: 0; right: 0; min-width: 84px; height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--control); color: inherit; font: 500 13px var(--sans); cursor: pointer; transition: background-color 120ms; }
+.copy::after { content: ""; position: absolute; inset: -6px; border-radius: inherit; }
+.button:active, .copy:active { background: var(--control-over); }
+.button.first:active { background: var(--signal-over); }
+@media (hover: hover) {
+  .button:hover, .copy:hover { background: var(--control-over); }
+  .button.first:hover { background: var(--signal-over); }
+  footer a:hover { color: var(--text); }
+}
+.copy.done { background: var(--text); color: var(--ground); }
+.said { position: absolute; top: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+footer { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 14px; color: var(--muted); }
+footer a { padding: 4px 0; text-decoration: none; }
+@media (max-width: 820px) {
+  .page { padding: 24px 20px; }
+  .lockup { margin-left: -3px; }
+  .lockup svg { height: 36px; }
+  main { margin: 0; padding: 40px 0; }
+  .top { grid-template-columns: minmax(0, 1fr); }
+  h1 { font-size: 42px; }
+  .lead { font-size: 17px; }
+  .actions { flex-direction: column; max-width: 440px; margin-top: 28px; }
+  .qr { justify-self: start; }
+  .facts { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 40px; }
+  .panel { padding: 20px 16px; }
+  footer { margin-top: auto; }
+  footer a { padding: 12px 0; }
+}
+@media (max-width: 820px) and (pointer: coarse) { .qr { display: none; } }
+@media (max-width: 380px) { .lead { font-size: 16px; } dd { font-size: 12px; } }
+@media (max-width: 340px) { .hash { max-width: 19.5ch; } .button { padding: 0 16px; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <a class="lockup" href="https://pill.dev/" aria-label="pill.dev"><span class="on-light">__LOCKUP_ON_LIGHT__</span><span class="on-dark">__LOCKUP_ON_DARK__</span></a>
+  </header>
+  <main>
+    <div class="top">
+      <div>
+        <h1>Pill on F-Droid</h1>
+        <p class="lead"><span>Official FOSS build for Android.</span> <span>No Google services, no push notifications.</span></p>
+        <div class="actions">
+          <a class="button first" href="__ADD_URL__">Add to F-Droid</a>
+          <a class="button" href="repo/__LATEST_APK__">Download APK <small>__VERSION_NAME__ · __APK_SIZE__</small></a>
+          <p class="note" role="alert" hidden>F-Droid didn’t open. <a href="https://f-droid.org/">Get F-Droid</a></p>
+        </div>
+      </div>
+      <figure class="qr"><img src="repo-qr.svg" width="196" height="196" alt="QR code that adds this repository to F-Droid"><figcaption>Scan to add</figcaption></figure>
+    </div>
+    <div class="facts">
+      <section class="panel">
+        <h2>Repository</h2>
+        <dl>
+          <div><dt>URL</dt><dd><span>__REPO_URL__</span><button class="copy" type="button" data-copy="__REPO_URL__" aria-label="Copy repository URL">Copy</button></dd></div>
+          <div><dt>Fingerprint (SHA-256)</dt><dd><span class="hash">__REPO_FINGERPRINT_GROUPED__</span><button class="copy" type="button" data-copy="__REPO_FINGERPRINT__" aria-label="Copy repository fingerprint">Copy</button></dd></div>
+        </dl>
+      </section>
+      <section class="panel">
+        <h2>APK</h2>
+        <dl>
+          <div class="pair"><div><dt>Version</dt><dd>__VERSION_NAME__ (__VERSION_CODE__)</dd></div><div><dt>Package</dt><dd>dev.pill.app</dd></div></div>
+          <div><dt>SHA-256</dt><dd><span class="hash">__APK_SHA256_GROUPED__</span><button class="copy" type="button" data-copy="__APK_SHA256__" aria-label="Copy APK SHA-256">Copy</button></dd></div>
+        </dl>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <a href="https://github.com/pill-tech/pill">GitHub</a>
+    <a href="https://pill.dev/privacy/">Privacy</a>
+    <a href="https://github.com/pill-tech/pill/blob/main/LICENSE">MIT License</a>
+  </footer>
+</div>
+<span class="said" role="status"></span>
+<script>
+const said = document.querySelector(".said"), note = document.querySelector(".note");
+for (const button of document.querySelectorAll(".copy")) {
+  let timer;
+  button.addEventListener("click", async () => {
+    let word = "Copied";
+    try { await navigator.clipboard.writeText(button.dataset.copy); }
+    catch { word = "Selected"; getSelection().selectAllChildren(button.previousElementSibling); }
+    button.textContent = said.textContent = word;
+    button.classList.add("done");
+    clearTimeout(timer);
+    timer = setTimeout(() => { button.textContent = "Copy"; said.textContent = ""; button.classList.remove("done"); }, 1500);
+  });
+}
+// A browser says nothing when no app takes the link, so the page does.
+document.querySelector(".first").addEventListener("click", () => {
+  note.hidden = true;
+  const timer = setTimeout(() => { note.hidden = false; }, 1500);
+  addEventListener("blur", () => clearTimeout(timer), { once: true });
+});
+</script>
+</body>
+</html>

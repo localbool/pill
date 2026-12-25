@@ -36,7 +36,8 @@
 # refused unless the ref is that tag. Rollback to an older stable release:
 # the same with `-f rollback=true`, or the Pages dashboard (Deployments,
 # Rollback). A published prerelease, a Redpill build (`-redpill.N`) among
-# them, skips both jobs cleanly, as mirror.yml skips it.
+# them, or a mobile app's release (`mobile-vX.Y.Z`) skips both jobs cleanly,
+# as mirror.yml skips it.
 
 name: deploy-app-pages
 
@@ -74,11 +75,13 @@ jobs:
     runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     # A Redpill build (`-redpill.N`, published to R2 alone) or any other
-    # prerelease never replaces app.pill.link: its `release` event is
-    # skipped, not failed. A run by hand still refuses a non-vX.Y.Z tag.
+    # prerelease never replaces app.pill.link, nor does a mobile app's release
+    # (`mobile-vX.Y.Z`): its `release` event is skipped, not failed. A run by
+    # hand still refuses a non-vX.Y.Z tag.
     if: >-
       ${{ github.event_name != 'release' || (
         !contains(github.event.release.tag_name, '-redpill.') &&
+        !startsWith(github.event.release.tag_name, 'mobile-v') &&
         !github.event.release.prerelease ) }}
     outputs:
       tag: ${{ steps.tag.outputs.tag }}

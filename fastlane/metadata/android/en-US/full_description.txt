@@ -13,7 +13,7 @@ You need a hub of your own. Install pill-hub on Linux or macOS, then pair this a
 
 Private by design:
 
-* No in-app telemetry, analytics, ads, or account required.
+* No in-app telemetry, analytics, ads, or account required
 * Your work stays on your hub, on hardware you choose
 * What you send through the relay is end-to-end encrypted. The hosted relay counts connections, never what is in them; leave it off, or run your own, and it counts nothing
 

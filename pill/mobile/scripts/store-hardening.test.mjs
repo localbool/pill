@@ -15,6 +15,9 @@
 //   - Android's play and foss flavors: Firebase in play alone, no dependency list or Git commit in a build, the version a
 //     release tag stands for, `build-android.sh` run against stand-ins for npm and Gradle, `check-foss-apk.sh` run on
 //     made-up archives, and F-Droid's texts and draft recipe.
+//   - Pill's own F-Droid repository: `publish-fdroid-repo.sh` run against stand-ins for the Android SDK, the JDK, Docker,
+//     fdroidserver and the AWS CLI (`fdroidRepo`), and against the real JDK for the index's signatures, what it refuses, the order it uploads in, and the landing page; and that a mobile
+//     app's GitHub release starts neither the hub's mirror nor the web app's deploy.
 //   - Store builds: `build-ios-ipa.sh` is run for real against stand-ins for Xcode's tools (`iosBuild`), and what it
 //     passes them is checked: the ad hoc default, App Store export and upload, versions, the API key, manual signing,
 //     and that a build without the App Group on all four bundles is never uploaded or kept. Android's version
@@ -25,7 +28,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { swiftCode } from "./swift-source.mjs";
@@ -1000,6 +1004,17 @@ function withSigningBlock(zip, ids) {
   return out;
 }
 
+/** A zip with two entries of one name, as bytes. */
+function twice(name, first, second) {
+  const zip = spawnSync("python3", ["-I", "-W", "ignore", "-c", `import io, sys, zipfile
+out = io.BytesIO()
+with zipfile.ZipFile(out, "w") as z:
+    for text in sys.argv[2:]: z.writestr(sys.argv[1], text)
+sys.stdout.buffer.write(out.getvalue())`, name, first, second]);
+  assert.equal(zip.status, 0, String(zip.stderr));
+  return zip.stdout;
+}
+
 test("the foss check refuses Google classes and build metadata, in an APK and a bundle", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pill-foss-check-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1012,6 +1027,7 @@ test("the foss check refuses Google classes and build metadata, in an APK and a 
   const dex = "Lcom/google/crypto/tink/subtle/X25519; Lcom/google/zxing/Reader; com.google.android.gms";
   const good = realZip({ "classes.dex": dex, "classes2.dex": dex });
   assert.deepEqual([check(good).status, /not signed/.test(check(good).output)], [0, true]);
+  assert.equal(check(withSigningBlock(good, [0xf05368c0])).status, 0, "v3");
   const signed = check(withSigningBlock(good, [0x7109871a]));
   assert.equal(signed.status, 0, signed.output);
   assert.match(signed.output, /signing block: 0x7109871a/);
@@ -1027,6 +1043,9 @@ test("the foss check refuses Google classes and build metadata, in an APK and a 
     ["a bundle's list", realZip({ "base/dex/classes.dex": dex, "BUNDLE-METADATA/com.android.tools.build.libraries/dependencies.pb": "" }), /build metadata: .*dependencies\.pb/],
     ["the Git commit", realZip({ "classes.dex": dex, "META-INF/version-control-info.textproto": "" }), /build metadata: .*version-control-info/],
     ["no dex", realZip({ "a.txt": "" }), /no classes\.dex to check/],
+    ["a v1 signature alone", withSigningBlock(good, [0x42726577]), /no v2 or v3 signature/],
+    // One name twice: the first is what an old Android runs, the last what most tools read.
+    ["a second classes.dex", twice("classes.dex", "Lcom/google/firebase/FirebaseApp;", dex), /more than one classes\.dex[\s\S]*classes\.dex names 1 Google classes/],
   ]) {
     const r = check(bytes);
     assert.equal(r.status, 1, `${what}\n${r.output}`);
@@ -1251,4 +1270,476 @@ test("the draft F-Droid recipe builds the foss flavor, at the version its tag st
   // The version reaches Gradle as the properties the build file reads.
   assert.match(recipe, /pillVersionName=\$\$VERSION\$\$/);
   assert.match(recipe, /pillVersionCode=\$\$VERCODE\$\$/);
+});
+
+const workflow = (name) => read(`../../.github/workflows/${name}`);
+
+/** Whether a workflow's first job runs for an event: its `if`, read as GitHub does (`contains` and `startsWith` ignore case). */
+function jobRuns(name, event, tag, prerelease = false) {
+  const condition = /^ {4}if: >-\n((?: {6}.*\n)+)/m.exec(workflow(name))[1].trim();
+  const expression = /^\$\{\{([\s\S]+)\}\}$/.exec(condition)[1];
+  const release = event === "release" ? { tag_name: tag, prerelease } : undefined;
+  // A property of nothing is null to GitHub, an error to JavaScript.
+  const js = expression.replaceAll("github.event.release.", "github.event.release?.").replaceAll(/([^=!])==([^=])/g, "$1===$2");
+  const text = (v) => String(v ?? "").toLowerCase();
+  return Boolean(new Function("github", "inputs", "contains", "startsWith", `return (${js});`)(
+    { event_name: event, event: { release } },
+    { tag: event === "workflow_dispatch" ? tag : undefined },
+    (a, b) => text(a).includes(text(b)),
+    (a, b) => text(a).startsWith(text(b)),
+  ));
+}
+
+test("a mobile app's release starts neither the mirror nor the web app's deploy, and a run by hand still refuses its tag", () => {
+  for (const name of ["mirror.yml", "deploy-app-pages.yml"]) {
+    for (const [event, tag, runs] of [
+      ["release", "v1.2.0", true],
+      ["release", "v1.2.0-redpill.3", false],
+      ["release", "mobile-v1.0.1", false],
+      ["release", "mobile-v1.0.1-beta.1", false],
+      ["release", "vmobile-v1", true], // its tag check then fails it, out loud
+      ["workflow_dispatch", "v1.2.0", true],
+      ["workflow_dispatch", "mobile-v1.0.1", true],
+    ]) assert.equal(jobRuns(name, event, tag), runs, `${name}: ${event} ${tag}`);
+    const line = /^ {10}(\[\[ "\$tag" =~ .+)$/m.exec(workflow(name))[1];
+    const taken = (tag) => spawnSync("bash", ["-c", `tag="$1"; ${line}`, "bash", tag]).status === 0;
+    assert.ok(taken("v1.2.0"), name);
+    for (const tag of ["mobile-v1.0.1", "vmobile-v1", "1.2.0", "v1.2", "main"]) assert.ok(!taken(tag), `${name}: ${tag}`);
+  }
+  assert.equal(jobRuns("deploy-app-pages.yml", "release", "v1.2.0", true), false, "a prerelease is still skipped");
+  assert.equal(jobRuns("mirror.yml", "workflow_dispatch", "v1.2.0-redpill.3"), false, "a Redpill build is still never mirrored, by hand either");
+});
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const APK_KEY = "a1".repeat(32);
+const REPO_PASS = "repo-store-secret";
+
+/** A foss APK as the stand-ins below read it: signed (a signing block, and the certificate `key`), of one version. */
+function fossApk({ key = APK_KEY, code = 10001900, name = "1.0.1", id = "dev.pill.app", dex = dexDump(), signed = true, files = {}, more = "" } = {}) {
+  const zip = realZip({ "classes.dex": dex, "lib/arm64-v8a/libpill.so": "0x4000", key, badging: `package: name='${id}' versionCode='${code}' versionName='${name}' platformBuildVersionName='17'\n${more}`, ...files });
+  return signed ? withSigningBlock(zip, [0x7109871a]) : zip;
+}
+
+/** A repository's key made by the real keytool, as bytes. `dates` are its -startdate and -validity. */
+function repoKey(name, dates = ["-validity", "10000"]) {
+  const dir = mkdtempSync(join(tmpdir(), "pill-fdroid-key-"));
+  try {
+    const r = spawnSync("keytool", ["-genkeypair", "-keystore", "k.p12", "-storetype", "PKCS12", "-alias", "pill-fdroid-repo", "-keyalg", "RSA", "-keysize", "2048", "-dname", `CN=${name}`, "-storepass", REPO_PASS, ...dates], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return readFileSync(join(dir, "k.p12"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Runs `publish-fdroid-repo.sh` with stand-ins for every tool that reads a real APK, signs, or uploads. A keystore is its own
+ *  certificate here, unless `key` is a real one (`repoKey`): then the JDK's own tools sign and verify. `docker` runs what the
+ *  script mounts as fdroidserver, with only the variables it is passed; that writes the index a real one would of what it
+ *  was given, but for what `breaks` names. `aws` keeps a bucket in a folder and logs each call. `args` and `env` are added to a
+ *  good dry run's; null drops one. The script is run from a copy that expects the stand-in's SHA-256, beside the real rest. */
+function fdroidRepo(t, { key, apk = fossApk(), args = {}, env = {}, breaks = "", root = mkdtempSync(join(tmpdir(), "pill-fdroid-repo-")), files = {}, flags = [] } = {}) {
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ["bin", "tmp", "bucket", "sdk/build-tools/1.0.0"]) mkdirSync(join(root, dir), { recursive: true });
+  for (const dir of ["tree/pill/mobile/scripts", "tree/fastlane", "tree/pill/client", "src/fdroidserver-2.4.6"]) mkdirSync(join(root, dir), { recursive: true });
+  const tool = (rel, body, by = "bash") => writeFileSync(join(root, rel), `#!/usr/bin/env ${by}\n${body}\n`, { mode: 0o755 });
+  const entry = 'entry() { python3 -I -c "import sys, zipfile; sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]).decode())" "$@"; }';
+  tool("bin/llvm-readelf", 'echo "  LOAD 0x0 0x0 0x0 0x0 0x0 R E $(cat "$2")"');
+  tool("bin/zipalign", "exit 0");
+  tool("sdk/build-tools/1.0.0/dexdump", 'cat "$1"');
+  tool("sdk/build-tools/1.0.0/aapt2", `${entry}\nentry "$3" badging`);
+  tool("sdk/build-tools/1.0.0/apksigner", `${entry}\n[[ "$1 $2 $3" == "verify --min-sdk-version 26" ]] || exit 99
+key="$(entry "\${@: -1}" key)"
+[[ "$key" != tampered ]] || { echo "DOES NOT VERIFY"; exit 1; }
+for k in $key; do echo "Signer #1 certificate SHA-256 digest: $k"; echo "Signer #1 public key SHA-256 digest: ${"0".repeat(64)}"; done
+echo "Source Stamp Signer certificate SHA-256 digest: ${"f".repeat(64)}"`);
+  if (!key) tool("bin/keytool", `${entry}
+if [[ "$1" == -exportcert ]]; then
+  [[ "$*" == *"-storepass:env PILL_FDROID_REPO_KEYSTORE_PASS"* && "$PILL_FDROID_REPO_KEYSTORE_PASS" == ${REPO_PASS} ]] || { echo "password was incorrect"; exit 1; }
+  while [[ "$1" != -keystore ]]; do shift; done; store="$2"; while [[ "$1" != -file ]]; do shift; done; cp "$store" "$2"
+else
+  while [[ "$1" != -jarfile ]]; do shift; done
+  python3 -I -c "import hashlib, sys, zipfile; h = hashlib.sha256(zipfile.ZipFile(sys.argv[1]).read('META-INF/KEY')).hexdigest().upper(); print('\\t SHA1: 00\\n\\t SHA256: ' + ':'.join(h[i:i + 2] for i in range(0, 64, 2)))" "$2"
+fi`);
+  if (!key) tool("bin/jarsigner", `${entry}\n[[ "$*" == *" -verify -strict "* ]] || exit 99
+status="$(entry "\${@: -1}" META-INF/STATUS)"\n[[ "$status" != 4 ]] || echo "Reason: PKIX path building failed"\nexit "$status"`);
+  const fdroid = `import hashlib, json, os, re, subprocess, sys, time, zipfile
+assert sys.argv[1:] == ["update", "--pretty"]
+config = dict(line.split(": ", 1) for line in open("config.yml").read().splitlines())
+config = {k: json.loads(v) for k, v in config.items()}
+assert os.stat("config.yml").st_mode & 0o77 == 0
+assert "AWS_SECRET_ACCESS_KEY" not in os.environ
+keystore = os.environ.get("KEYSTORE", config["keystore"])
+def jar(name, held, breaks):
+    """A jar of the index, signed as the stand-ins or the JDK read it, with its "breaks" done to it."""
+    path = f"repo/{name}.jar"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(f"{name}.json", held)
+        if breaks == "and more": z.writestr("more.json", "{}")
+        if "REAL" not in os.environ:
+            z.writestr("META-INF/KEY", b"another key" if breaks == "another signer" else open(keystore, "rb").read())
+            z.writestr("META-INF/STATUS", {"not signed": "0", "a bad signature": "1"}.get(breaks, "4"))
+    if "REAL" in os.environ and breaks != "not signed":
+        hash = "SHA1" if name == "index-v1" else "SHA256"
+        subprocess.run(["jarsigner", "-keystore", "/".join([os.environ["HOME"], "other.p12"]) if breaks == "another signer" else keystore, "-storepass:env", "PILL_FDROID_REPO_KEYSTORE_PASS", "-digestalg", hash, "-sigalg", hash + "withRSA", path, config["repo_keyalias"]], check=True, stdout=subprocess.DEVNULL)
+for k in ("keystorepass", "keypass"): assert os.environ[config[k]["env"]]
+breaks = os.environ.get("BREAKS", "")
+sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write(text)
+versions = {}
+for f in sorted(f for f in os.listdir("repo") if f.endswith(".apk")):
+    z = zipfile.ZipFile("repo/" + f)
+    m = re.search(r"versionCode='(\\d+)' versionName='([^']*)'", z.read("badging").decode())
+    versions[sha("repo/" + f)] = {"file": {"name": "/" + f, "sha256": sha("repo/" + f)}, "manifest": {"versionCode": int(m[1]), "versionName": m[2], "signer": {"sha256": [z.read("key").decode()]}}}
+if breaks == "drops an APK": versions.pop(min(versions))
+write("repo/icons/" + config["repo_icon"], open(config["repo_icon"], "rb").read().hex())
+write("repo/icons-640/dev.pill.app.10001900.png", "icon")
+write("repo/dev.pill.app/en-US/featureGraphic.png", "art")
+if breaks == "a screenshot": write("repo/dev.pill.app/en-US/phoneScreenshots/1.png", "art")
+write("repo/dev.pill.app/en-US/featureGraphic_" + "x" * 43 + "=.png", "art")
+yml = open("metadata/dev.pill.app.yml").read()
+metadata = {k[0].lower() + k[1:]: json.loads(v) if v[0] == '"' else v for k, v in re.findall(r"^(\\w+): (.+)$", yml, re.M)}
+metadata["categories"] = re.findall(r"^  - (?!versionName)(.+)$", yml, re.M)
+write("repo/dev.pill.app/en-US/icon_" + "x" * 43 + "=.png", open("metadata/dev.pill.app/en-US/images/icon.png", "rb").read().hex())
+if breaks != "no icon": metadata["icon"] = {"en-US": {"name": "/dev.pill.app/en-US/icon_" + "x" * 43 + "=.png", "sha256": sha("repo/dev.pill.app/en-US/icon_" + "x" * 43 + "=.png")}}
+if breaks == "no author's email": del metadata["authorEmail"]
+stamp = 1 if breaks == "an old clock" else int(time.time() * 1000)
+index = {"repo": {"address": config["repo_url"], "timestamp": stamp, "icon": {"en-US": {"name": "/icons/" + config["repo_icon"], "sha256": sha("repo/icons/" + config["repo_icon"])}}}, "packages": {"dev.pill.app": {"metadata": metadata, "versions": versions}}}
+write("repo/index-v2.json", json.dumps(index))
+v1 = json.dumps({"password": os.environ["PILL_FDROID_REPO_KEYSTORE_PASS"]} if breaks == "a leaked password" else {"apps": []})
+write("repo/index-v1.json", v1)
+jar("index-v1", "{}" if breaks == "index-v1.jar: another index" else v1, breaks.removeprefix("index-v1.jar: "))
+for f in ("status/update.json", "status/running.json", "index.html", "index.css", "index.png", "index.xml", "index.jar", "altstore-index.json"): write("repo/" + f, "x")
+if breaks == "an unknown file": write("repo/notes.md", "x")
+write("repo/entry.json", json.dumps({"index": {"name": "/index-v2.json", "sha256": "0" * 64 if breaks == "another index" else sha("repo/index-v2.json"), "size": os.stat("repo/index-v2.json").st_size + (breaks == "another size")}}))
+jar("entry", open("repo/entry.json").read(), breaks.removeprefix("entry.jar: "))`;
+  tool("bin/fdroid", fdroid, "python3");
+  writeFileSync(join(root, "src/fdroidserver-2.4.6/fdroid"), fdroid);
+  const packed = spawnSync("tar", ["-czf", "fdroidserver.tar.gz", "-C", "src", "fdroidserver-2.4.6"], { cwd: root, encoding: "utf8" });
+  assert.equal(packed.status, 0, packed.stderr);
+  tool("bin/curl", `[[ "$*" == "--proto =https --tlsv1.2 "*" https://files.pythonhosted.org/"* ]] || exit 99
+while [[ "$1" != -o ]]; do shift; done
+if [[ "$BREAKS" == "another fdroidserver" ]]; then echo wrong >"$2"; else cp "$HOME/fdroidserver.tar.gz" "$2"; fi`);
+  tool("bin/docker", `import os, subprocess, sys
+args, mounts, env, flags = sys.argv[1:], {}, {}, []
+open(os.environ["HOME"] + "/docker.log", "a").write(" ".join(args) + "\\n")
+assert args.pop(0) == "run"
+while args[0].startswith("-"):
+    flag = args.pop(0)
+    if flag == "--rm": continue
+    value = args.pop(0)
+    if flag == "--mount":
+        parts = dict(p.split("=", 1) for p in value.split(",") if "=" in p)
+        mounts[parts["dst"]] = parts["src"]
+    elif flag == "-e":
+        name, given, text = value.partition("=")
+        env[name] = text if given else os.environ[name]
+    else: flags.append(flag + " " + value)
+for f in ("--network none", "--cap-drop ALL", "--security-opt no-new-privileges", "-w /build"): assert f in flags, f
+image, python, program, *rest = args
+assert "@sha256:" in image and python == "python3"
+home = os.environ["HOME"]
+env.update(PATH=os.environ["PATH"], HOME=home, KEYSTORE=mounts["/repo.keystore"], **{k: os.environ[k] for k in ("BREAKS", "REAL") if k in os.environ})
+sys.exit(subprocess.run([python, program.replace("/fdroidserver", mounts["/fdroidserver"], 1), *rest], cwd=mounts["/build"], env=env).returncode)`, "python3");
+  tool("bin/aws", `[[ "$1 $2" == "s3 cp" && -n "$AWS_ACCESS_KEY_ID" && "$AWS_DEFAULT_REGION $AWS_REQUEST_CHECKSUM_CALCULATION $AWS_RESPONSE_CHECKSUM_VALIDATION" == "auto when_required when_required" ]] || exit 99
+[[ "$*" == *"--endpoint-url https://r2.example.com --only-show-errors"* ]] || exit 98
+from="$3" to="$4" cache="" type=""; shift 4
+while [[ $# -gt 0 ]]; do case "$1" in --cache-control) cache="$2"; shift ;; --content-type) type="$2"; shift ;; esac; shift; done
+bucket="$HOME/bucket"
+if [[ "$from" == s3://* ]]; then
+  echo "get \${from#s3://fdroid-pill-dev/}" >>"$HOME/aws.log"
+  [[ "$BREAKS" != "a refused read" ]] || { echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2; exit 1; }
+  file="$bucket/\${from#s3://fdroid-pill-dev/}"
+  [[ -f "$file" ]] || { echo "An error occurred (404) when calling the HeadObject operation: Key \\"x\\" does not exist" >&2; exit 1; }
+  cp "$file" "$to"
+else
+  key="\${to#s3://fdroid-pill-dev/}"
+  printf 'put %s\\t%s\\t%s\\n' "$key" "$cache" "$type" >>"$HOME/aws.log"
+  [[ "$BREAKS" != "a failed upload" || "$key" != repo/index-v2.json ]] || exit 1
+  mkdir -p "$(dirname "$bucket/$key")"
+  cp "$from" "$bucket/$key"
+  [[ "$BREAKS" != "a corrupted upload" || "$key" != repo/entry.jar ]] || echo x >>"$bucket/$key"
+fi`);
+  writeFileSync(join(root, "Pill-foss.apk"), apk);
+  writeFileSync(join(root, "repo.p12"), key ?? "the repository's certificate");
+  // The checkout as the script finds it from where it is: links to the real one, but for the hash it expects.
+  const link = (from, to) => { rmSync(join(root, "tree", to), { recursive: true, force: true }); symlinkSync(from, join(root, "tree", to)); };
+  link(join(MOBILE, "../../fastlane"), "fastlane");
+  link(join(MOBILE, "../client"), "pill/client");
+  for (const name of ["fdroid", "docs", "scripts/check-foss-apk.sh", "scripts/check-elf-alignment.sh", "scripts/check-release-dex.sh"]) link(join(MOBILE, name), `pill/mobile/${name}`);
+  const pinned = /^FDROIDSERVER_SHA256=[0-9a-f]{64}$/m;
+  assert.match(read("scripts/publish-fdroid-repo.sh"), pinned);
+  const script = join(root, "tree/pill/mobile/scripts/publish-fdroid-repo.sh");
+  writeFileSync(script, read("scripts/publish-fdroid-repo.sh").replace(pinned, `FDROIDSERVER_SHA256=${sha256(readFileSync(join(root, "fdroidserver.tar.gz")))}`));
+  for (const [rel, bytes] of Object.entries(files)) {
+    mkdirSync(join(root, rel, ".."), { recursive: true });
+    writeFileSync(join(root, rel), bytes);
+  }
+  rmSync(join(root, "aws.log"), { force: true });
+  const given = { "--apk": "Pill-foss.apk", "--repo-keystore": "repo.p12", "--out": "site", ...args };
+  const vars = { PILL_FDROID_REPO_KEYSTORE_PASS: REPO_PASS, ...env };
+  const r = spawnSync("bash", [script, ...flags, ...Object.entries(given).filter(([, v]) => v !== null).flat()], {
+    cwd: root,
+    encoding: "utf8",
+    env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, TMPDIR: join(root, "tmp"), ANDROID_HOME: join(root, "sdk"), BREAKS: breaks, ...(key ? { REAL: "1" } : {}), ...Object.fromEntries(Object.entries(vars).filter(([, v]) => v !== null)) },
+  });
+  assert.deepEqual(readdirSync(join(root, "tmp")), [], "nothing is left behind");
+  const log = existsSync(join(root, "aws.log")) ? readFileSync(join(root, "aws.log"), "utf8").trim().split("\n") : [];
+  const out = join(root, given["--out"] ?? "site");
+  return { status: r.status, output: r.stdout + r.stderr, root, out, log, puts: log.filter((l) => l.startsWith("put ")).map((l) => l.slice(4).split("\t")) };
+}
+
+const R2 = { R2_ENDPOINT: "https://r2.example.com", AWS_ACCESS_KEY_ID: "id", AWS_SECRET_ACCESS_KEY: "r2-secret-value", PILL_FDROID_APK_SIGNING_SHA256: APK_KEY };
+const noJdk = ["keytool", "jarsigner"].some((tool) => spawnSync(tool, ["-help"]).error) ? "no JDK on this machine" : false;
+const noPublisher = noUnzip || (process.features.typescript ? false : "this Node does not read TypeScript");
+
+test("the F-Droid repository is built whole by a dry run, which uploads nothing", { skip: noPublisher }, (t) => {
+  const apk = fossApk();
+  const b = fdroidRepo(t, { apk });
+  assert.equal(b.status, 0, b.output);
+  assert.deepEqual(b.log, []);
+  assert.match(b.output, /nothing says that this is the right key/);
+  assert.match(b.output, /Dry run: nothing uploaded/);
+  assert.deepEqual(readdirSync(b.out).sort(), ["icon.png", "index.html", "repo", "repo-qr.svg", "robots.txt"]);
+  // Neither fdroid's own pages nor its record of the run (status/).
+  assert.deepEqual(readdirSync(join(b.out, "repo")).sort(), ["dev.pill.app", "dev.pill.app_10001900.apk", "entry.jar", "entry.json", "icons", "icons-640", "index-v1.jar", "index-v1.json", "index-v2.json"]);
+  assert.deepEqual(readFileSync(join(b.out, "repo/dev.pill.app_10001900.apk")), apk);
+  for (const e of readdirSync(b.out, { recursive: true, withFileTypes: true })) {
+    if (e.isFile()) assert.ok(!readFileSync(join(e.parentPath, e.name)).includes(REPO_PASS), e.name);
+  }
+  const metadata = JSON.parse(readFileSync(join(b.out, "repo/index-v2.json"), "utf8")).packages["dev.pill.app"].metadata;
+  assert.match(metadata.icon["en-US"].name, /^\/dev\.pill\.app\/en-US\/icon_/, "the app is listed with its icon");
+  delete metadata.icon;
+  assert.deepEqual(metadata, {
+    // What Pill Legal approved for the listing (F-04, F-05).
+    authorName: "Pill Technologies OÜ",
+    authorEmail: "support@pill.dev",
+    license: "MIT",
+    webSite: "https://pill.dev",
+    sourceCode: "https://github.com/pill-tech/pill",
+    issueTracker: "https://github.com/pill-tech/pill/issues",
+    changelog: "https://github.com/pill-tech/pill/releases",
+    categories: ["Development", "Remote Access"],
+    autoName: "Pill",
+    allowedAPKSigningKeys: APK_KEY,
+    currentVersion: "1.0.1",
+    currentVersionCode: "10001900",
+  });
+  // The key may be written as keytool and Play write it. A dry run may take the fdroid on PATH, with the same result.
+  const expected = fdroidRepo(t, { flags: ["--local-fdroid"], args: { "--expected-apk-sha256": APK_KEY.toUpperCase().match(/../g).join(":") } });
+  assert.equal(expected.status, 0, expected.output);
+  assert.doesNotMatch(expected.output, /nothing says/);
+  assert.ok(!existsSync(join(expected.root, "docker.log")), "no container then");
+  assert.deepEqual(readdirSync(join(expected.out, "repo")).sort(), readdirSync(join(b.out, "repo")).sort());
+});
+
+test("the F-Droid repository takes no APK that is unsigned, of another key or app, or unfit for F-Droid", { skip: noPublisher }, (t) => {
+  const google = "Lcom/google/firebase/FirebaseApp;";
+  for (const [what, options, why] of [
+    ["unsigned", { apk: fossApk({ signed: false }) }, /the APK is not signed/],
+    ["changed after it was signed", { apk: fossApk({ key: "tampered" }) }, /signature does not verify[\s\S]*DOES NOT VERIFY/],
+    ["the wrong key", { apk: fossApk({ key: "b2".repeat(32) }), env: { PILL_FDROID_APK_SIGNING_SHA256: APK_KEY } }, /signed with the wrong key/],
+    ["the wrong key, by the option", { args: { "--expected-apk-sha256": "b2".repeat(32) } }, /signed with the wrong key/],
+    ["two signers", { apk: fossApk({ key: `${APK_KEY} ${"b2".repeat(32)}` }) }, /2 signing certificates, not one/],
+    ["Google's classes", { apk: fossApk({ dex: dexDump() + google }) }, /names 1 Google classes[\s\S]*not fit for F-Droid/],
+    ["the dependency list", { apk: withSigningBlock(fossApk({ signed: false }), [0x7109871a, 0x504b4453]) }, /DependencyInfoBlock/],
+    ["a v1 signature alone", { apk: withSigningBlock(fossApk({ signed: false }), [0x42726577]) }, /no v2 or v3 signature/],
+    ["another app", { apk: fossApk({ id: "dev.pill.other" }) }, /it is dev\.pill\.other, not dev\.pill\.app/],
+    ["a debuggable build", { apk: fossApk({ more: "application-debuggable\n" }) }, /debuggable/],
+    ["a version name that is markup", { apk: fossApk({ name: "<b>1" }) }, /version name/],
+    ["4 KB pages", { apk: fossApk({ files: { "lib/arm64-v8a/libpill.so": "0x1000" } }) }, /not 16 KB aligned/],
+    ["a class R8 dropped", { apk: fossApk({ dex: dexDump("Landroidx/work/impl/WorkDatabase_Impl;") }) }, /lacks classes the app needs/],
+    ["no zip", { apk: "no zip" }, /not a zip archive/],
+    ["no password", { env: { PILL_FDROID_REPO_KEYSTORE_PASS: null } }, /PILL_FDROID_REPO_KEYSTORE_PASS is not set/],
+    ["a wrong password", { env: { PILL_FDROID_REPO_KEYSTORE_PASS: "nope-nope" } }, /keytool cannot read pill-fdroid-repo/],
+    ["one key for both", { apk: fossApk({ key: sha256("the repository's certificate") }) }, /they must be two keys/],
+    ["a folder in use", { files: { "site/keep.txt": "mine" } }, /is not empty/],
+    ["a URL that is no repository", { args: { "--repo-url": "http://fdroid.pill.dev/repo" } }, /--repo-url must be https/],
+    ["a URL that climbs", { args: { "--repo-url": "https://fdroid.pill.dev/a/../repo" } }, /--repo-url must be https/],
+    ["no APK", { args: { "--apk": null } }, /--apk, --repo-keystore and --out are needed/],
+  ]) {
+    const b = fdroidRepo(t, options);
+    assert.equal(b.status, 1, `${what}\n${b.output}`);
+    assert.match(b.output, why, what);
+    assert.doesNotMatch(b.output, /Traceback|nope-nope/, what);
+    assert.ok(!existsSync(join(b.out, "repo")), `${what}: no site is made`);
+  }
+  // Made-up APKs can go without the two checks that need a real build, but never to be published.
+  const bare = { apk: fossApk({ dex: "Ldev/pill/app/Main;", files: { "lib/arm64-v8a/libpill.so": "0x1000" } }), flags: ["--skip-elf-check", "--skip-dex-check"] };
+  assert.equal(fdroidRepo(t, bare).status, 0);
+  assert.match(fdroidRepo(t, { ...bare, env: R2, flags: [...bare.flags, "--publish"] }).output, /--publish takes no --skip/);
+});
+
+test("the F-Droid repository is refused when the index is not the one asked for, or not signed as it must be", { skip: noPublisher }, (t) => {
+  for (const [breaks, why] of [
+    ["drops an APK", /the index has 0 versions, not the 1 given/],
+    ["no author's email", /the index has authorEmail None, not 'support@pill\.dev'/],
+    ["no icon", /the index has no icon for the app/],
+    ["another index", /entry\.jar does not name this index-v2\.json/],
+    ["another size", /entry\.jar does not name this index-v2\.json/],
+    ["entry.jar: and more", /entry\.jar holds entry\.json, more\.json, not entry\.json alone/],
+    ["entry.jar: another signer", /entry\.jar is not signed with pill-fdroid-repo/],
+    ["entry.jar: not signed", /entry\.jar's signature does not verify \(jarsigner: 0\)/],
+    ["entry.jar: a bad signature", /entry\.jar's signature does not verify \(jarsigner: 1\)/],
+    ["index-v1.jar: another index", /index-v1\.jar and index-v1\.json differ/],
+    ["a leaked password", /index-v1\.json holds the value of PILL_FDROID_REPO_KEYSTORE_PASS/],
+    ["an unknown file", /no rule for repo\/notes\.md/],
+  ]) {
+    const b = fdroidRepo(t, { breaks, env: R2, flags: ["--publish"] });
+    assert.equal(b.status, 1, `${breaks}\n${b.output}`);
+    assert.match(b.output, why, breaks);
+    assert.doesNotMatch(b.output, /Traceback/, breaks);
+    assert.ok(!b.output.includes(REPO_PASS), breaks);
+    assert.deepEqual(b.log, [], `${breaks}: nothing reaches the bucket`);
+  }
+});
+
+test("both signed jars of the index are read by the JDK itself: their signature, their signer and its dates", { skip: noPublisher || noJdk }, (t) => {
+  const key = repoKey("repo");
+  const other = { "other.p12": repoKey("other") };
+  const good = fdroidRepo(t, { key, env: R2, flags: ["--publish"] });
+  assert.equal(good.status, 0, good.output);
+  for (const [what, options, why] of [
+    ["index-v1.jar: not signed", { key }, /index-v1\.jar's signature does not verify \(jarsigner: 0\)/],
+    ["index-v1.jar: another signer", { key, files: other }, /index-v1\.jar is not signed with pill-fdroid-repo/],
+    ["index-v1.jar: another index", { key }, /index-v1\.jar and index-v1\.json differ/],
+    ["entry.jar: not signed", { key }, /entry\.jar's signature does not verify \(jarsigner: 0\)/],
+    ["entry.jar: another signer", { key, files: other }, /entry\.jar is not signed with pill-fdroid-repo/],
+    // Java answers 4 for these two as well, with the same words about the path beside them.
+    ["an expired certificate", { key: repoKey("old", ["-startdate", "-400d", "-validity", "30"]) }, /entry\.jar is signed with a certificate that has expired/],
+    ["a certificate of tomorrow", { key: repoKey("new", ["-startdate", "+30d", "-validity", "400"]) }, /entry\.jar is signed with a certificate that .*is not valid yet/],
+  ]) {
+    const b = fdroidRepo(t, { ...options, breaks: what, env: R2, flags: ["--publish"] });
+    assert.equal(b.status, 1, `${what}\n${b.output}`);
+    assert.match(b.output, why, what);
+    assert.deepEqual(b.log, [], `${what}: nothing reaches the bucket`);
+  }
+});
+
+test("the F-Droid repository is uploaded with entry.jar last, then read back, then the landing page", { skip: noPublisher }, (t) => {
+  for (const missing of ["R2_ENDPOINT", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "PILL_FDROID_APK_SIGNING_SHA256"]) {
+    const b = fdroidRepo(t, { env: { ...R2, [missing]: null }, flags: ["--publish"] });
+    assert.equal(b.status, 1);
+    assert.match(b.output, missing.startsWith("PILL") ? /--publish needs --expected-apk-sha256/ : new RegExp(`--publish needs .*${missing}`));
+    assert.deepEqual(b.log, []);
+  }
+  const local = fdroidRepo(t, { env: R2, flags: ["--publish", "--local-fdroid"] });
+  assert.equal(local.status, 1);
+  assert.match(local.output, /--publish takes no --local-fdroid/);
+  // A screenshot too, which fdroidserver writes again under the name it had.
+  const b = fdroidRepo(t, { env: R2, flags: ["--publish"], breaks: "a screenshot" });
+  assert.equal(b.status, 0, b.output);
+  const at = (path) => {
+    const i = b.log.findIndex((l) => l.startsWith(`put ${path}\t`));
+    assert.notEqual(i, -1, path);
+    return i;
+  };
+  const entry = at("repo/entry.jar");
+  const repoPuts = b.log.map((l, i) => [l, i]).filter(([l]) => l.startsWith("put repo/")).map(([, i]) => i);
+  assert.equal(Math.max(...repoPuts), entry, "entry.jar is the last of the repository");
+  assert.deepEqual(b.log.slice(entry + 1, entry + 3), ["get repo/entry.jar", "get repo/index-v2.json"], "read back at once");
+  const landing = ["icon.png", "index.html", "repo-qr.svg", "robots.txt"];
+  assert.deepEqual(b.log.slice(entry + 3).map((l) => l.slice(4).split("\t")[0]), landing);
+  const index = ["repo/index-v2.json", "repo/index-v1.json", "repo/index-v1.jar", "repo/entry.json"];
+  const assets = ["repo/dev.pill.app_10001900.apk", "repo/icons-640/dev.pill.app.10001900.png", "repo/dev.pill.app/en-US/featureGraphic.png"];
+  assert.equal(Math.max(...index.map(at)), at("repo/entry.json"), "entry.json comes after the index it names");
+  assert.ok(Math.max(...assets.map(at)) < Math.min(...index.map(at)), "what the index names is there before it");
+  // Forever is for a name no other bytes will have.
+  for (const [path, cache, type] of b.puts) {
+    const forever = /\.apk$|\.10001900\.png$|_x{43}=\.png$|\/icon-[0-9a-f]{16}\.png$/.test(path);
+    assert.equal(cache, path === "repo/entry.jar" ? "no-cache" : forever ? "public, max-age=31536000, immutable" : "public, max-age=300", path);
+    assert.equal(type, { apk: "application/vnd.android.package-archive", png: "image/png", json: "application/json", jar: "application/java-archive", html: "text/html; charset=utf-8", svg: "image/svg+xml", txt: "text/plain; charset=utf-8" }[path.split(".").at(-1)], path);
+  }
+  const files = readdirSync(b.out, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(b.out.length + 1));
+  assert.deepEqual(b.puts.map(([path]) => path).sort(), files.sort(), "every file, once");
+  for (const [breaks, why, last] of [
+    ["a refused read", /could not read repo\/entry\.jar from fdroid-pill-dev; nothing uploaded/, "get repo/entry.jar"],
+    ["a failed upload", /repo\/index-v2\.json was not uploaded/, "put repo/index-v2.json"],
+    ["a corrupted upload", /repo\/entry\.jar in fdroid-pill-dev is not what was uploaded/, "get repo/entry.jar"],
+  ]) {
+    const broken = fdroidRepo(t, { breaks, env: R2, flags: ["--publish"] });
+    assert.equal(broken.status, 1, breaks);
+    assert.match(broken.output, why);
+    assert.equal(broken.log.at(-1).split("\t")[0], last, `${breaks}: it stops there`);
+  }
+});
+
+test("the live F-Droid repository keeps its key and its versions, and only moves forward", { skip: noPublisher }, (t) => {
+  const first = fdroidRepo(t, { env: R2, flags: ["--publish"] });
+  assert.equal(first.status, 0, first.output);
+  const next = fossApk({ code: 10002900, name: "1.0.2" });
+  const again = (options) => fdroidRepo(t, { root: first.root, apk: next, env: R2, flags: ["--publish"], ...options });
+  for (const [what, options, why] of [
+    ["the old version forgotten", { args: { "--out": "a" } }, /versions this one lacks[^\n]*\(10001900\)/],
+    ["another repository key", { args: { "--out": "b", "--existing-repo": "site/repo", "--repo-keystore": "other.p12" }, files: { "other.p12": "another certificate" } }, /the live repository is signed with another key/],
+    ["another address", { args: { "--out": "e", "--existing-repo": "site/repo", "--repo-url": "https://typo.example/repo" } }, /the live repository is https:\/\/fdroid\.pill\.dev\/repo, not https:\/\/typo\.example\/repo/],
+    ["an index no newer", { args: { "--out": "c", "--existing-repo": "site/repo" }, breaks: "an old clock" }, /the live index is not older/],
+  ]) {
+    const b = again(options);
+    assert.equal(b.status, 1, `${what}\n${b.output}`);
+    assert.match(b.output, why, what);
+    assert.deepEqual(b.puts, [], what);
+  }
+  const b = again({ args: { "--out": "d", "--existing-repo": "site/repo" } });
+  assert.equal(b.status, 0, b.output);
+  assert.deepEqual(readdirSync(join(b.out, "repo")).filter((f) => f.endsWith(".apk")).sort(), ["dev.pill.app_10001900.apk", "dev.pill.app_10002900.apk"]);
+  assert.match(readFileSync(join(b.out, "index.html"), "utf8"), /href="repo\/dev\.pill\.app_10002900\.apk"/);
+  // A bucket with an index and no entry.jar is not an empty one.
+  rmSync(join(first.root, "bucket/repo/entry.jar"));
+  const half = again({ args: { "--out": "f", "--existing-repo": "d/repo" } });
+  assert.equal(half.status, 1, half.output);
+  assert.match(half.output, /has an index-v2\.json and no entry\.jar; nothing uploaded/);
+  assert.deepEqual(half.puts, []);
+  // What is kept is checked as the new one is, and a version is one file for good.
+  for (const [what, old, why] of [
+    ["the same version, another file", fossApk({ code: 10002900, files: { "a.txt": "" } }), /version code 10002900 is already in the repository, as another file/],
+    ["a later version", fossApk({ code: 10003900 }), /version code 10002900 is below 10003900/],
+    ["another signer", fossApk({ key: "b2".repeat(32) }), /signed with another key/],
+    ["not signed", fossApk({ signed: false }), /an APK of --existing-repo is not signed/],
+  ]) {
+    const r = fdroidRepo(t, { apk: next, files: { "old/any.apk": old }, args: { "--existing-repo": "old" } });
+    assert.equal(r.status, 1, `${what}\n${r.output}`);
+    assert.match(r.output, why, what);
+  }
+});
+
+test("fdroidserver runs in a pinned container with no network, and only the release it expects", { skip: noPublisher }, (t) => {
+  const script = read("scripts/publish-fdroid-repo.sh");
+  assert.match(script, /^IMAGE="registry\.gitlab\.com\/fdroid\/fdroidserver:buildserver-trixie@sha256:[0-9a-f]{64}"$/m);
+  assert.match(script, /docker run --rm --platform linux\/amd64 --network none /);
+  assert.match(script, /--cap-drop ALL --security-opt no-new-privileges /);
+  // A password is passed by the variable's name, never its value, which a process list would show.
+  assert.match(script, /-e PILL_FDROID_REPO_KEYSTORE_PASS -e PILL_FDROID_REPO_KEY_PASS /);
+  const b = fdroidRepo(t, { breaks: "another fdroidserver" });
+  assert.equal(b.status, 1);
+  assert.match(b.output, /fdroidserver 2\.4\.6 is not the file expected \(SHA-256\)/);
+  assert.ok(!existsSync(join(b.root, "docker.log")), "nothing of it is run");
+});
+
+test("the F-Droid landing page names this build, loads nothing from elsewhere, and keeps to Pill's look", { skip: noPublisher }, async (t) => {
+  const apk = fossApk();
+  const b = fdroidRepo(t, { apk });
+  assert.equal(b.status, 0, b.output);
+  const page = readFileSync(join(b.out, "index.html"), "utf8");
+  const key = sha256("the repository's certificate").toUpperCase();
+  assert.ok(page.includes(`href="fdroidrepos://fdroid.pill.dev/repo?fingerprint=${key}">Add to F-Droid</a>`));
+  assert.match(page, /href="repo\/dev\.pill\.app_10001900\.apk">Download APK <small>1\.0\.1 · \d+\.\d MiB</);
+  for (const text of [key, key.match(/.{4}/g).join(" "), sha256(apk), sha256(apk).match(/.{4}/g).join(" "), "1.0.1 (10001900)", "https://fdroid.pill.dev/repo", "No Google services, no push notifications."]) assert.ok(page.includes(text), text);
+  assert.doesNotMatch(page, /__[A-Z]/, "every placeholder is filled in");
+  // The code is the web client's own, of the same address as the button's.
+  const { qrSvg } = await import("../../client/app/src/qr.ts");
+  assert.equal(readFileSync(join(b.out, "repo-qr.svg"), "utf8"), `${qrSvg(`https://fdroid.pill.dev/repo?fingerprint=${key}`, { label: "Add https://fdroid.pill.dev/repo to F-Droid" })}\n`);
+  // Nothing is fetched: what is not a link is in the page or beside it.
+  assert.match(page, /http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; font-src data:;/);
+  const script = /<script>([\s\S]*?)<\/script>/.exec(page)[1];
+  assert.ok(page.includes(` script-src 'sha256-${createHash("sha256").update(script).digest("base64")}';`), "the policy runs the page's one script alone");
+  assert.doesNotMatch(page, /<script[^>]+src=|<link[^>]+stylesheet|@import|<iframe|fetch\(|sendBeacon|XMLHttpRequest/);
+  for (const [, url] of page.matchAll(/(?:src|srcset)="([^"]*)"|url\(([^)]{0,40})/g)) if (url) assert.doesNotMatch(url, /^(https?:)?\/\//, url);
+  assert.deepEqual([...page.matchAll(/ href="(https:[^"]+)"/g)].map((m) => m[1]).sort(), ["https://f-droid.org/", "https://github.com/pill-tech/pill", "https://github.com/pill-tech/pill/blob/main/LICENSE", "https://pill.dev/", "https://pill.dev/privacy/"]);
+  const css = read("fdroid/index.html.tmpl").split("<style>")[1].split("</style>")[0];
+  assert.match(css, /prefers-color-scheme: dark/);
+  for (const colour of ["#121311", "#F4F4F1", "#FF4019"]) assert.ok(css.includes(colour), colour);
+  assert.equal(css.match(/var\(--signal\)/g).length, 1, "one use of Signal");
+  assert.doesNotMatch(css, /box-shadow|border:\s*[1-9]/, "tones, not boxes");
 });

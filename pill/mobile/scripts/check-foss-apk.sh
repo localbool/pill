@@ -7,13 +7,15 @@
 # Fails on: a dex that names any class under com.google.firebase, com.google.mlkit, or com.google.android's gms, play or
 # datatransport (a mention is enough, not only a class it defines); the firebase-*.properties and play-services-*.properties
 # those libraries leave in an APK; the dependency list (0x504b4453 in the APK's signing block, dependencies.pb in a
-# bundle); the Git commit (version-control-info); a signing block that cannot be read. An unsigned APK has no signing
-# block, so only a signed one proves the dependency list is off, and the report says which.
+# bundle); the Git commit (version-control-info); a signing block that cannot be read, or that holds no signature of
+# scheme v2 or v3 (the older v1 does not cover the whole file). An unsigned APK has no signing block, so only a signed one
+# proves the dependency list is off, and the report says which.
 set -euo pipefail
 FILE="${1:?usage: check-foss-apk.sh <file.apk|file.aab>}"
 [[ -f "$FILE" ]] || { echo "check-foss-apk: no such file: $FILE" >&2; exit 2; }
 python3 -I - "$FILE" <<'PY'
 import re, struct, sys, zipfile
+from collections import Counter
 
 path = sys.argv[1]
 BANNED = re.compile(rb"L(com/google/(?:firebase|mlkit|android/gms|android/play|android/datatransport)/[\w/$]+);")
@@ -24,12 +26,17 @@ except zipfile.BadZipFile:
     print(f"check-foss-apk: not a zip archive: {path}", file=sys.stderr)
     sys.exit(2)
 with archive:
-    names = archive.namelist()
-    dexes = [n for n in names if re.search(r"(^|/)classes\d*\.dex$", n)]
+    # Entries, not names: a zip can hold one name twice, and reading by name gives the last alone.
+    entries = archive.infolist()
+    names = [e.filename for e in entries]
+    dexes = [e for e in entries if re.search(r"(^|/)classes\d*\.dex$", e.filename)]
     if not dexes:
         problems.append("no classes.dex to check")
-    for name in dexes:
-        found = sorted({m.decode() for m in BANNED.findall(archive.read(name))})
+    for name in sorted(n for n, times in Counter(names).items() if times > 1):
+        problems.append(f"more than one {name}")
+    for dex in dexes:
+        name = dex.filename
+        found = sorted({m.decode() for m in BANNED.findall(archive.read(dex))})
         if found:
             problems.append(f"{name} names {len(found)} Google classes: {', '.join(found[:5])}{' ...' if len(found) > 5 else ''}")
     for name in names:
@@ -72,6 +79,8 @@ except ValueError as e:
     problems.append(f"the signing block cannot be read: {e}")
 if blocks and 0x504B4453 in blocks:
     problems.append("the dependency list (DependencyInfoBlock, 0x504b4453) is in the signing block")
+if blocks is not None and not {0x7109871A, 0xF05368C0} & set(blocks):
+    problems.append("the signing block holds no v2 or v3 signature (0x7109871a, 0xf05368c0)")
 if problems:
     print(f"check-foss-apk: {path}", *problems, sep="\n  ", file=sys.stderr)
     sys.exit(1)

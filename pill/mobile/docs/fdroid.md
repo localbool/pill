@@ -1,7 +1,7 @@
 # Pill on F-Droid and other stores without Google services
 
 `scripts/build-android.sh --flavor foss` builds the app these stores take. It comes in two phases: a repository of our own
-first, then F-Droid's main one (`dev.pill.app.yml` here is the draft of its recipe). Nothing has been submitted.
+first, then F-Droid's main one (`dev.pill.app.yml` here is the draft of its recipe). Nothing has been published or submitted.
 
 ## What the foss flavor is
 
@@ -37,6 +37,90 @@ still to come from Pill Marketing, with no other company's logo in them (gate `V
 | `images/featureGraphic.png` | 1024 x 500 |
 | `images/phoneScreenshots/1.png`, `2.png`, ... | as taken |
 | `images/sevenInchScreenshots/`, `images/tenInchScreenshots/` | as taken |
+
+## Phase 1: our own repository
+
+`https://fdroid.pill.dev/repo`, static files in the Cloudflare R2 bucket `fdroid-pill-dev` (Western Europe) behind that domain. Not
+Cloudflare Pages: it takes no file over 25 MiB, and the APK is about 70. Neither the bucket nor the domain exists yet.
+
+### Three keys
+
+| Key | Signs | If it is lost or changed |
+|---|---|---|
+| `pill-foss-release` | `Pill-foss.apk`, here and in every store that takes the foss build | installed apps take no update |
+| `pill-fdroid-repo` | the repository's index alone | everyone who added the repository has to add it again |
+| `pill-upload` | uploads to Google Play, which signs what it delivers itself | Google replaces it |
+
+The first two are RSA 4096 and are kept in the Keychain, never in this repository or its CI. The script stops if they are one key.
+
+### Build it, then publish it
+
+```sh
+read -rs PILL_FDROID_REPO_KEYSTORE_PASS && export PILL_FDROID_REPO_KEYSTORE_PASS   # typed, so not in the shell's history
+scripts/publish-fdroid-repo.sh --apk build/android/Pill-foss.apk --repo-keystore /path/pill-fdroid-repo.p12 \
+  --expected-apk-sha256 <the foss certificate> --existing-repo /tmp/live/repo --out /tmp/site
+```
+
+`PILL_FDROID_REPO_KEY_PASS` is read the same way when the key's own password differs.
+
+That is a dry run: it builds the whole site in `--out`, checks it and uploads nothing. `python3 -m http.server -d /tmp/site` shows
+it. The same with `--publish`, a new `--out`, and `R2_ENDPOINT`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` set uploads it. The script's
+header lists every option.
+
+- **The APK.** Refused unless it is signed, by one key, with a v2 or v3 signature that verifies; is `dev.pill.app` and not
+  debuggable; and passes `check-foss-apk.sh`, `check-elf-alignment.sh` and `check-release-dex.sh`. `--publish` also needs `--expected-apk-sha256`, which
+  keeps a debug or test key out as long as the right one is given.
+- **The versions already there.** `--existing-repo` is a copy of the live `repo/`: its APKs and its `index-v2.json`, which holds the day
+  each was added. Each is checked again, but for its native libraries and dex. `--publish` reads the live index first and stops if a
+  version in it would go missing or become another file, if the new index is not newer, or if the repository's address or key is not
+  the one people have added.
+- **A bucket with an `index-v2.json` and no `entry.jar`** also stops it. If the very first upload was cut short, delete
+  `repo/index-v2.json` and publish again. If the repository was live before, put its `entry.jar` back.
+- **The index.** fdroidserver 2.4.6 makes it, in F-Droid's `buildserver-trixie` image, both pinned by SHA-256. The image holds what
+  fdroidserver needs, not fdroidserver itself, so the release is fetched from PyPI. The container is given the key and no network.
+  `--local-fdroid` runs the `fdroid` on this machine instead, for a dry run alone. The app's fields come from `dev.pill.app.yml` and
+  its texts from `fastlane/`.
+- **The check.** Every APK is in the index with its SHA-256, version and signer; every file the index names is there; `entry.jar` names
+  this index; and it and `index-v1.jar`, which older clients read, each hold the file beside them and are signed with this key.
+  `jarsigner -verify -strict` answers 4 for that, not 0: no authority vouches for the key. It answers 0 for a jar that is not signed,
+  and 4 again for a certificate that has expired or is not valid yet, which the script refuses by its words.
+
+### The order of the upload
+
+1. APKs, icons and pictures.
+2. `index-v2.json`, `index-v1.json` and `index-v1.jar`, then `entry.json`.
+3. `entry.jar`, which clients read first. It is then read back and compared, and so is `index-v2.json`.
+4. The landing page: `index.html`, `repo-qr.svg`, `icon.png`, `robots.txt`.
+
+A file whose name no other bytes will ever have is cached for a year (`immutable`): an APK, its icons, and pictures named by their
+own hash. `entry.jar` is asked for again each time (`no-cache`): Cloudflare caches a `.jar` by itself but not a `.json`, and an old
+one beside a new index does not match it. Everything else is cached for five minutes. `diff/` is among the latter, as fdroidserver
+writes `diff/<older index>.json` again for each new index. The script makes no diffs: with one app the whole index is a few kilobytes.
+
+### Before the first publish
+
+1. Register the SHA-256 of `pill-foss-release` with Google (gate `F-04`), and put it in `pill.link/.well-known/assetlinks.json`.
+2. Make the bucket and connect the domain. R2 serves no `index.html` for a folder, so the domain needs two rules in Cloudflare:
+
+   | Rule | When the path is | Then |
+   |---|---|---|
+   | Transform Rule, rewrite | exactly `/` | `/index.html` |
+   | Redirect Rule, 302, without the query | exactly `/repo` or `/repo/` | `https://fdroid.pill.dev/` |
+
+   The second is for a phone's own camera, which opens the QR code's address in the browser, and for anyone who pastes the
+   repository's address there. It has to be a redirect: with a rewrite, the page's links would point into `/repo/repo/`. F-Droid
+   asks only for files below `/repo/`, which neither rule touches.
+3. Check that all three paths reach the page and that the repository's files still answer, once something is published. The
+   first three lines must each end in `200 https://fdroid.pill.dev/`, the last in `200` and its own address:
+
+   ```sh
+   for path in / /repo /repo/ /repo/entry.jar; do
+     curl -sL -o /dev/null -w '%{http_code} %{url_effective}\n' "https://fdroid.pill.dev$path"
+   done
+   ```
+
+   Then scan the code twice, with the camera and with F-Droid, and tap **Add to F-Droid** on a phone that has it.
+4. Pill Marketing has to confirm the landing page (`../fdroid/index.html.tmpl`), and the owner to approve it.
 
 ## F-Droid's build machine
 
@@ -106,9 +190,8 @@ F-Droid's own image. Our two modules are known not to come out the same on diffe
 1. Decide on each module above.
 2. Register the foss signing key with Google (gate `F-04`), and put its SHA-256 in `AllowedAPKSigningKeys` and in
    `pill.link/.well-known/assetlinks.json`, or pairing links will not open this build of the app by themselves.
-3. Leave `mobile-v*` tags out of `.github/workflows/mirror.yml` and `deploy-app-pages.yml`: both start on every published
-   release, take only `vX.Y.Z` tags, and would fail.
-4. Make a `mobile-v` release tag, with `Pill-foss.apk` attached to its GitHub release, and fill in the recipe's commit.
+3. Make a `mobile-v` release tag, with `Pill-foss.apk` attached to its GitHub release, and fill in the recipe's commit.
    Publish that release as **not the latest** (`gh release create --latest=false`): the Linux downloads in `README.md` go to
-   `releases/latest`.
-5. Run the recipe with `fdroid build` on F-Droid's image. It has only been read so far, never run.
+   `releases/latest`. `.github/workflows/mirror.yml` and `deploy-app-pages.yml` start on every published release and skip a
+   `mobile-v` one; run by hand, they still refuse its tag.
+4. Run the recipe with `fdroid build` on F-Droid's image. It has only been read so far, never run.
