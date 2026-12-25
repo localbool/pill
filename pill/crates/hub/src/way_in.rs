@@ -102,6 +102,9 @@ pub struct WayIn {
     /// Secret leases lent by a member's yes, and vaults unlocked (NI-P3):
     /// in memory alone, never the record's, material sealed.
     pub(crate) secret_leases: crate::secret_leases::SecretLeaseRegistry,
+    /// What approved asks have paid for and signed in with, counted: in
+    /// memory alone, never the record's.
+    pub(crate) approved_uses: crate::vault::ApprovedUses,
     /// The metered media renders the hub tracks (NI-W7): kept in
     /// `<data>/media_renders.sqlite`, never the record's.
     pub(crate) media_renders: Arc<crate::integrations::media_render::MediaRenderRegistry>,

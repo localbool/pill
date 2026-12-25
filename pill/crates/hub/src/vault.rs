@@ -724,60 +724,86 @@ struct SpendCheckout {
     first: i64,
     count: u32,
     /// The one tab every fill of it goes to, once one was let through to a
-    /// machine ([`spend_pinned`]).
+    /// machine ([`ApprovedUses::spend_pinned`]).
     place: Option<Place>,
 }
 
 /// Each approved spend's checkout, by its ask and part.
 type SpendFills = std::collections::HashMap<(String, String), SpendCheckout>;
 
-/// The fills each approved spend part has allowed. In the hub's memory alone
-/// (a restart forgets them, so a spend's own 30-minute lapse still bounds
-/// it).
-fn spend_fills() -> &'static std::sync::Mutex<SpendFills> {
-    static FILLS: std::sync::OnceLock<std::sync::Mutex<SpendFills>> = std::sync::OnceLock::new();
-    FILLS.get_or_init(Default::default)
+/// The uses each approved ask naming a login has allowed: when the first
+/// was, and how many (as a spend's fills).
+type LoginUses = std::collections::HashMap<String, (i64, u32)>;
+
+/// What approved asks have been used for on this hub: one hub's own
+/// ([`WayIn::approved_uses`]), let go by its clock alone, never by another
+/// hub's in the same process. In the hub's memory alone (a restart forgets
+/// them, so an approval's own 30-minute lapse still bounds it).
+#[derive(Default)]
+pub(crate) struct ApprovedUses {
+    /// The fills each approved spend part has allowed.
+    spends: std::sync::Mutex<SpendFills>,
+    /// The uses each approved ask naming a login has allowed.
+    logins: std::sync::Mutex<LoginUses>,
 }
 
-/// Counts one fill against an approved spend part: refused past its own
-/// checkout window or fill count, whatever the ask's other parts have left,
-/// and in another tab than the one it is pinned to. It pins none itself: the
-/// machine may yet turn out to fill nothing. One that names no `place` is
-/// refused further on: it is not counted, and begins nothing.
-fn spend_fill_counted(ask: &AskId, part: &str, place: Option<&Place>, now: i64) -> Result<(), String> {
-    let mut fills = spend_fills().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    // A spend's fills are never wanted past its own lapse.
-    fills.retain(|_, checkout| now.saturating_sub(checkout.first) <= SPEND_FILL_WINDOW_MS);
-    let key = (ask.to_string(), part.to_owned());
-    let Some(checkout) = fills.get_mut(&key) else {
-        if place.is_some() {
-            fills.insert(key, SpendCheckout { first: now, count: 1, place: None });
+impl ApprovedUses {
+    /// Counts one fill against an approved spend part: refused past its own
+    /// checkout window or fill count, whatever the ask's other parts have
+    /// left, and in another tab than the one it is pinned to. It pins none
+    /// itself: the machine may yet turn out to fill nothing. One that names
+    /// no `place` is refused further on: it is not counted, and begins
+    /// nothing.
+    fn spend_fill_counted(&self, ask: &AskId, part: &str, place: Option<&Place>, now: i64) -> Result<(), String> {
+        let mut fills = self.spends.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A spend's fills are never wanted past its own lapse.
+        fills.retain(|_, checkout| now.saturating_sub(checkout.first) <= SPEND_FILL_WINDOW_MS);
+        let key = (ask.to_string(), part.to_owned());
+        let Some(checkout) = fills.get_mut(&key) else {
+            if place.is_some() {
+                fills.insert(key, SpendCheckout { first: now, count: 1, place: None });
+            }
+            return Ok(());
+        };
+        if now.saturating_sub(checkout.first) > SPEND_CHECKOUT_MS || checkout.count >= SPEND_FILLS_MOST {
+            return Err(spend_filled_already());
         }
-        return Ok(());
-    };
-    if now.saturating_sub(checkout.first) > SPEND_CHECKOUT_MS || checkout.count >= SPEND_FILLS_MOST {
-        return Err(spend_filled_already());
+        let Some(place) = place else { return Ok(()) };
+        if checkout.place.as_ref().is_some_and(|pinned| pinned != place) {
+            return Err(SPEND_ELSEWHERE.into());
+        }
+        checkout.count += 1;
+        Ok(())
     }
-    let Some(place) = place else { return Ok(()) };
-    if checkout.place.as_ref().is_some_and(|pinned| pinned != place) {
-        return Err(SPEND_ELSEWHERE.into());
-    }
-    checkout.count += 1;
-    Ok(())
-}
 
-/// Pins an approved spend part, counted already ([`spend_fill_counted`]), to
-/// the tab it is about to fill, so one yes pays for one checkout whichever
-/// threads fill it: refused where another tab was first, in one step, so of
-/// two at once one has it. Called last, when all else a fill needs is there.
-fn spend_pinned(ask: &AskId, part: &str, place: &Place) -> Result<(), String> {
-    let mut fills = spend_fills().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Let go since it was counted: past its lapse.
-    let checkout = fills.get_mut(&(ask.to_string(), part.to_owned())).ok_or_else(spend_filled_already)?;
-    if checkout.place.get_or_insert_with(|| place.clone()) != place {
-        return Err(SPEND_ELSEWHERE.into());
+    /// Pins an approved spend part, counted already
+    /// ([`ApprovedUses::spend_fill_counted`]), to the tab it is about to
+    /// fill, so one yes pays for one checkout whichever threads fill it:
+    /// refused where another tab was first, in one step, so of two at once
+    /// one has it. Called last, when all else a fill needs is there.
+    fn spend_pinned(&self, ask: &AskId, part: &str, place: &Place) -> Result<(), String> {
+        let mut fills = self.spends.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Let go since it was counted: past its lapse.
+        let checkout = fills.get_mut(&(ask.to_string(), part.to_owned())).ok_or_else(spend_filled_already)?;
+        if checkout.place.get_or_insert_with(|| place.clone()) != place {
+            return Err(SPEND_ELSEWHERE.into());
+        }
+        Ok(())
     }
-    Ok(())
+
+    /// Counts one use of a login on an approved ask: refused past its window
+    /// ([`SPEND_CHECKOUT_MS`] from the first) or its count
+    /// ([`SPEND_FILLS_MOST`]).
+    fn login_use_counted(&self, ask: &AskId, now: i64) -> Result<(), String> {
+        let mut uses = self.logins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        uses.retain(|_, (first, _)| now.saturating_sub(*first) <= SPEND_FILL_WINDOW_MS);
+        let (first, count) = uses.entry(ask.to_string()).or_insert((now, 0));
+        if now.saturating_sub(*first) > SPEND_CHECKOUT_MS || *count >= SPEND_FILLS_MOST {
+            return Err(format!("this ask's login was used already: within {} minutes of the first use, at most {} times; raise a new ask", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST));
+        }
+        *count += 1;
+        Ok(())
+    }
 }
 
 /// Why a spend's fill in another tab than its first is refused.
@@ -967,26 +993,6 @@ pub(crate) fn login_approval(part: &pill_proto::Part, login: &str, now: i64) -> 
         return None;
     }
     answer.by.clone()
-}
-
-/// The uses each approved ask naming a login has allowed: when the first
-/// was, and how many (as a spend's fills).
-fn login_uses() -> &'static std::sync::Mutex<std::collections::HashMap<String, (i64, u32)>> {
-    static USES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (i64, u32)>>> = std::sync::OnceLock::new();
-    USES.get_or_init(Default::default)
-}
-
-/// Counts one use of a login on an approved ask: refused past its window
-/// ([`SPEND_CHECKOUT_MS`] from the first) or its count ([`SPEND_FILLS_MOST`]).
-fn login_use_counted(ask: &AskId, now: i64) -> Result<(), String> {
-    let mut uses = login_uses().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    uses.retain(|_, (first, _)| now.saturating_sub(*first) <= SPEND_FILL_WINDOW_MS);
-    let (first, count) = uses.entry(ask.to_string()).or_insert((now, 0));
-    if now.saturating_sub(*first) > SPEND_CHECKOUT_MS || *count >= SPEND_FILLS_MOST {
-        return Err(format!("this ask's login was used already: within {} minutes of the first use, at most {} times; raise a new ask", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST));
-    }
-    *count += 1;
-    Ok(())
 }
 
 /// Whether a synced item is gone upstream, so used no more (fail closed):
@@ -1496,7 +1502,7 @@ impl WayIn {
             return Err(refused());
         }
         let part = spend_part_for(&approved, fill)?;
-        spend_fill_counted(ask, part, place, now).map_err(Rejected::not_allowed)?;
+        self.approved_uses.spend_fill_counted(ask, part, place, now).map_err(Rejected::not_allowed)?;
         Ok(Some(part.to_owned()))
     }
 
@@ -1640,7 +1646,7 @@ impl WayIn {
                 },
                 None => {
                     if let (Some(ask), Some(part)) = (&fill.ask, &spent) {
-                        let pinned = place.as_ref().ok_or_else(|| SPEND_ELSEWHERE.to_owned()).and_then(|place| spend_pinned(ask, part, place));
+                        let pinned = place.as_ref().ok_or_else(|| SPEND_ELSEWHERE.to_owned()).and_then(|place| self.approved_uses.spend_pinned(ask, part, place));
                         if let Err(why) = pinned {
                             return Err(if hidden { not_kept() } else { Rejected::not_allowed(why) });
                         }
@@ -1724,7 +1730,7 @@ impl WayIn {
             let Some(by) = login_approval(part, name, now) else { continue };
             let owner = self.record.read_fast(move |store| store.find::<Member>(by.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
             if owner.is_some_and(|row| !row.revoked && row.role == MemberRole::Owner) {
-                return login_use_counted(ask, now).map_err(Rejected::not_allowed);
+                return self.approved_uses.login_use_counted(ask, now).map_err(Rejected::not_allowed);
             }
         }
         Err(refused())
@@ -2457,18 +2463,84 @@ mod tests {
     #[test]
     fn a_spend_is_pinned_by_the_first_fill_let_through() {
         const NOW: i64 = 1_900_000_000_000;
+        let uses = ApprovedUses::default();
         let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
         let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
-        assert!(spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("filled already"), "never counted");
+        assert!(uses.spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("filled already"), "never counted");
         for target in ["T1", "T2", "T3"] {
-            spend_fill_counted(&ask, "pay", Some(&tab(target)), NOW).expect("none pinned yet");
+            uses.spend_fill_counted(&ask, "pay", Some(&tab(target)), NOW).expect("none pinned yet");
         }
-        spend_pinned(&ask, "pay", &tab("T2")).expect("the first let through");
-        assert!(spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("the one tab"));
-        spend_pinned(&ask, "pay", &tab("T2")).expect("its next field");
-        assert!(spend_fill_counted(&ask, "pay", Some(&tab("T1")), NOW).unwrap_err().contains("the one tab"));
+        uses.spend_pinned(&ask, "pay", &tab("T2")).expect("the first let through");
+        assert!(uses.spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("the one tab"));
+        uses.spend_pinned(&ask, "pay", &tab("T2")).expect("its next field");
+        assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab("T1")), NOW).unwrap_err().contains("the one tab"));
         // Three counted before, and none for the refused.
-        assert_eq!((0..10).filter(|_| spend_fill_counted(&ask, "pay", Some(&tab("T2")), NOW).is_ok()).count(), 7);
+        assert_eq!((0..10).filter(|_| uses.spend_fill_counted(&ask, "pay", Some(&tab("T2")), NOW).is_ok()).count(), 7);
+    }
+
+    /// One hub's approvals: ten uses, within five minutes of the first,
+    /// each window's last millisecond in it; forgotten once thirty have
+    /// passed.
+    #[test]
+    fn an_approvals_uses_end_with_their_count_and_their_window() {
+        const NOW: i64 = 1_900_000_000_000;
+        let asks = ["ask_01JD0000000000000000000071", "ask_01JD0000000000000000000072"].map(|id| AskId::parse(id).unwrap());
+        let tab = Place { node: "nod_a".into(), target: "T1".into() };
+        type Count<'a> = &'a dyn Fn(&ApprovedUses, &AskId, i64) -> Result<(), String>;
+        let spend: Count = &|uses, ask, now| uses.spend_fill_counted(ask, "pay", Some(&tab), now);
+        let login: Count = &|uses, ask, now| uses.login_use_counted(ask, now);
+        for count in [spend, login] {
+            let uses = ApprovedUses::default();
+            assert_eq!((0..12).filter(|_| count(&uses, &asks[0], NOW).is_ok()).count(), 10);
+            // Another ask has its own.
+            count(&uses, &asks[1], NOW).expect("its first");
+            count(&uses, &asks[1], NOW + SPEND_CHECKOUT_MS).expect("in its window");
+            assert!(count(&uses, &asks[1], NOW + SPEND_CHECKOUT_MS + 1).unwrap_err().contains("already"));
+            for ask in &asks {
+                assert!(count(&uses, ask, NOW + SPEND_FILL_WINDOW_MS).unwrap_err().contains("already"), "still kept");
+            }
+            count(&uses, &asks[0], NOW + SPEND_FILL_WINDOW_MS + 1).expect("forgotten, and begun again");
+        }
+        // What is past its lapse is let go, not only passed over.
+        let uses = ApprovedUses::default();
+        for ask in &asks {
+            spend(&uses, ask, NOW).unwrap();
+            login(&uses, ask, NOW).unwrap();
+        }
+        let third = AskId::parse("ask_01JD0000000000000000000073").unwrap();
+        spend(&uses, &third, NOW + SPEND_FILL_WINDOW_MS + 1).unwrap();
+        login(&uses, &third, NOW + SPEND_FILL_WINDOW_MS + 1).unwrap();
+        assert_eq!((uses.spends.lock().unwrap().len(), uses.logins.lock().unwrap().len()), (1, 1));
+    }
+
+    /// Two hubs in one process, their clocks apart: neither lets go of, nor
+    /// counts, what the other's approvals were used for, though the asks
+    /// have one id.
+    #[test]
+    fn one_hubs_clock_never_forgets_anothers_uses() {
+        const NOW: i64 = 1_900_000_000_000;
+        const LATER: i64 = NOW + 2 * SPEND_FILL_WINDOW_MS;
+        let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
+        let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
+        let (early, late) = (ApprovedUses::default(), ApprovedUses::default());
+        for _ in 0..SPEND_FILLS_MOST {
+            early.spend_fill_counted(&ask, "pay", Some(&tab("T1")), NOW).unwrap();
+            early.login_use_counted(&ask, NOW).unwrap();
+        }
+        early.spend_pinned(&ask, "pay", &tab("T1")).unwrap();
+        // The other's are all there still, and its tab is its own.
+        for _ in 0..SPEND_FILLS_MOST {
+            late.spend_fill_counted(&ask, "pay", Some(&tab("T2")), LATER).unwrap();
+            late.login_use_counted(&ask, LATER).unwrap();
+        }
+        late.spend_pinned(&ask, "pay", &tab("T2")).unwrap();
+        // Each is as used up as it was, and pinned where it was.
+        for (uses, now, mine, other) in [(&early, NOW, "T1", "T2"), (&late, LATER, "T2", "T1")] {
+            assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab(mine)), now).unwrap_err().contains("filled already"));
+            assert!(uses.login_use_counted(&ask, now).unwrap_err().contains("used already"));
+            uses.spend_pinned(&ask, "pay", &tab(mine)).unwrap();
+            assert!(uses.spend_pinned(&ask, "pay", &tab(other)).unwrap_err().contains("the one tab"));
+        }
     }
 
     /// A part no longer asked is never a fill's, though it holds a yes: not

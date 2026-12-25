@@ -1835,3 +1835,73 @@ async fn an_answered_spend_is_not_its_projects_once_its_asker_left() {
     allowed(&mut asker, &ask, json!({}));
     h.hub.stop().await;
 }
+
+/// Two hubs in one process, the second's clock an hour on: past the lapse
+/// of all the first one's approvals were used for.
+async fn hubs_an_hour_apart(name: &str) -> (Hubbed, Hubbed) {
+    let (still, ahead) = (start_hub(&format!("{name}-still")).await, start_hub(&format!("{name}-ahead")).await);
+    ahead.clock.advance(60 * 60_000);
+    (still, ahead)
+}
+
+/// A spend filled ten times stays used up, whatever another hub's clock
+/// lets go of; and that hub's own spends have all their fills.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_hubs_clock_never_gives_a_spend_back_its_fills() {
+    async fn approved(h: &Hubbed) -> (Client, String) {
+        let mut worker = worker_of(h).await;
+        let ask = raise_bills(&mut worker, vec![bill("hosting", "TRAVEL_CARD", 25000, "EUR")]);
+        answer(h, &ask, "hosting", "yes").await;
+        (worker, ask)
+    }
+    let (still, ahead) = hubs_an_hour_apart("vault-fills").await;
+    let (mut worker, ask) = approved(&still).await;
+    let (mut other, other_ask) = approved(&ahead).await;
+    for _ in 0..10 {
+        allowed(&mut worker, &ask, json!({}));
+    }
+    assert!(refused(&mut worker, &ask, json!({})).contains("filled already"));
+    for _ in 0..10 {
+        allowed(&mut other, &other_ask, json!({}));
+        assert!(refused(&mut worker, &ask, json!({})).contains("filled already"));
+    }
+    assert!(refused(&mut other, &other_ask, json!({})).contains("filled already"));
+    still.hub.stop().await;
+    ahead.hub.stop().await;
+}
+
+/// So does a login used ten times on one yes: its code is given no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_hubs_clock_never_gives_a_login_back_its_uses() {
+    /// A login with a TOTP key of its own, whose code is a use of it.
+    async fn approved(h: &Hubbed) -> (Client, String) {
+        let login = json!({ "username": "me", "password": "hunter2-correct", "urls": ["https://example.com"], "totp_uri": format!("otpauth://totp/Example:me?secret={SEED}&issuer=Example") });
+        h.send("secret.save", json!({ "name": "SITE_LOGIN", "kind": "password", "value": login.to_string() })).await.expect("kept");
+        let mut worker = worker_of(h).await;
+        let ask = raise_parts(&mut worker, vec![json!({ "id": "go", "kind": "approve", "action": "Use `SITE_LOGIN`.", "does": "Signs in once.", "where": "example.com", "undo": "Sign out." })], false);
+        answer(h, &ask, "go", "yes").await;
+        (worker, ask)
+    }
+    fn code(worker: &mut Client, ask: &str) -> Result<Value, Value> {
+        worker.cmd("secret.totp_code", json!({ "name": "SITE_LOGIN", "ask": ask }))
+    }
+    #[track_caller]
+    fn used_up(worker: &mut Client, ask: &str) {
+        let said = code(worker, ask).expect_err("used up").to_string();
+        assert!(said.contains("used already"), "{said}");
+    }
+    let (still, ahead) = hubs_an_hour_apart("vault-uses").await;
+    let (mut worker, ask) = approved(&still).await;
+    let (mut other, other_ask) = approved(&ahead).await;
+    for _ in 0..10 {
+        code(&mut worker, &ask).expect("a code");
+    }
+    used_up(&mut worker, &ask);
+    for _ in 0..10 {
+        code(&mut other, &other_ask).expect("a code");
+        used_up(&mut worker, &ask);
+    }
+    used_up(&mut other, &other_ask);
+    still.hub.stop().await;
+    ahead.hub.stop().await;
+}
