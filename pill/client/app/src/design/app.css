@@ -149,7 +149,7 @@ html .bd .app.r27:not(.phn)>.th>.msgs>.ag>:is(p,.tnote),html .bd .app.r27:not(.p
 .bd .app.r27>.th{--_cmp-x:300px}
 .bd .app.r27>.th:has(>.desk[data-desk=new]){--_cmp-desk:72px}
 html[data-u-kb] .bd .app.r27>.th:has(>.desk[data-desk=new]){--_cmp-desk:20px}
-.bd .app.r27>.th:has(>.cmp>:is(.qs,.acs,.mns)){--_cmp-more:48px}
+.bd .app.r27>.th:has(>.cmp>:is(.qs,.acs,.mns,.brc)){--_cmp-more:48px}
 .bd .app.r27>.th .comp .rte{max-height:min(240px,max(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--u-safe-b,0px))))}
 /* And structurally bounded where those fall short (a short window with the keys up, two queued messages and a wrapped
    row of chips, waves/active #26622 P2-4): the turns give up their room first (their flex basis is 0, so they never
@@ -157,9 +157,16 @@ html[data-u-kb] .bd .app.r27>.th:has(>.desk[data-desk=new]){--_cmp-desk:20px}
    strip, the attached chips, the tags) give up height, each kept to a row and scrolling in itself. The box (the words
    at their cap, the model row, its corners) never does: it stays whole inside the thread, above the keys. */
 .bd .app.r27>.th>.cmp{display:flex;flex-direction:column;max-height:100%}
-.bd .app.r27>.th>.cmp:has(>:is(.qs,.acs,.mns)){flex:0 1 auto;min-height:0}
+.bd .app.r27>.th>.cmp:has(>:is(.qs,.acs,.mns,.brc)){flex:0 1 auto;min-height:0}
 .bd .app.r27>.th>.cmp>*{flex:none}
 .bd .app.r27>.th>.cmp>:is(.qs,.acs,.mns){flex:0 1 auto;min-height:32px;overflow-y:auto;overscroll-behavior:contain}
+/* A brief over the box gives up height the same way, down to its own folded line (a 36px row in 4px either side, 44px
+   on a phone): unfolded, that line stays and what is under it scrolls (r5a-core.css), so the message and Start are
+   never pushed out of the thread. It is clipped only while unfolded: as it folds, its line glides down from above the
+   folded card (kit/motion.ts `playFold`). `clip`, not `hidden`: a focus inside can never scroll the line out of it. */
+.bd .app.r27>.th>.cmp>.brc{box-sizing:border-box;display:flex;flex-direction:column;flex:0 1 auto;min-height:44px}
+.bd .app.r27>.th>.cmp>.brc:has(.brt[aria-expanded=true]){overflow:clip}
+.bd .app.r27.phn>.th>.cmp>.brc{min-height:52px}
 /* A strip that scrolls clips what stands past its box, whether it scrolls or not: the phone's 44px Remove on a 32px tag
    (mentions.css `.phn .mns .mnc .mnx`, 6px over its top and bottom, flush with its end) and a chip's focus ring. The chips'
    strips keep that room inside their own box (padding), given back by margins: laid out where they were, the whole
@@ -494,7 +501,7 @@ html[data-u-kb] .bd .app.r27.phn>.main:has(.u-phone-foot){padding-bottom:0}
 /* With strips over its box it gives up height inside the thread when it must, the strips alone (above; waves/active
    #26622 P2-4): the class twice, over the phone's own foot rule. With none, it never shrinks (a Terminal beside it in a
    short window gives up its own room instead). */
-.bd .app.r27.phn>.th>.cmp.cmp:has(>:is(.qs,.acs,.mns)){flex:0 1 auto;min-height:0}
+.bd .app.r27.phn>.th>.cmp.cmp:has(>:is(.qs,.acs,.mns,.brc)){flex:0 1 auto;min-height:0}
 .bd .app.r27.phn>.th>.cmp>.comp{margin:0}
 .bd .app.r27.phn .th .comp textarea{padding-left:8px}
 

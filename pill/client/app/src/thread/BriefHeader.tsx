@@ -1,9 +1,9 @@
 // A template thread's brief, at the head of the composer: what it is (its kind and subject) on one line, folded,
 // so the field below stays the member's own for anything to add. Opened, it shows what goes with Start: the facts,
 // the instruction as it will be sent (read only: anything to change or add goes in the composer before Start), and
-// whether a longer spec travels with it. The instruction is as tall as its text, up to a share of the page, then
-// scrolls inside. Used by every prefilled template (Add a
-// custom plugin with agent, a role's refinement, a status fix).
+// whether a longer spec travels with it. The instruction is as tall as its text; what the thread has no room for
+// scrolls as one, under that line, so the composer and Start stay on the screen. Used by every prefilled template
+// (Add a custom plugin with agent, a role's refinement, a status fix).
 
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
