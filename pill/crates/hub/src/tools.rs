@@ -5284,8 +5284,9 @@ fn not_one_of(name: &str, among: &[ToolSpec], caller: &AssistantCaller) -> Strin
         None => format!("`{name}` is not one of this thread's tools"),
     };
     // A job's state read by another name: `job_output` alone, never a
-    // nearest by letters (`hub_status`, or `job_start` that runs one).
-    let near: Vec<&ToolSpec> = if META_TOOLS.contains(&name) || name == WAIT_ON_BACKGROUND || job_status_alias(name, among) {
+    // nearest by letters (`hub_status`, or `job_start` that runs one). A
+    // notice the Hive posts: none, as a board post is no notice.
+    let near: Vec<&ToolSpec> = if META_TOOLS.contains(&name) || name == WAIT_ON_BACKGROUND || job_status_alias(name, among) || hive_notice_hint(name, among, caller).is_some() {
         Vec::new()
     } else {
         let named = nearest(name, among);
@@ -5354,6 +5355,26 @@ fn job_status_alias(name: &str, among: &[ToolSpec]) -> bool {
     !has(&name) && JOB_STATUS_NAMES.contains(&name.as_str()) && has("job_output")
 }
 
+/// For a project's worker reaching for one of its Hive's Inbox notice
+/// tools, however written (`notice.post`): whose they are and what to do
+/// instead. None for a caller that holds it, and for any other: a contact
+/// is told nothing of a Hive, and a Hive, Home or the owner's assistant is
+/// never told it is not one that posts them.
+fn hive_notice_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) -> Option<&'static str> {
+    if !matches!(caller, AssistantCaller::Worker { .. }) {
+        return None;
+    }
+    let name = name.trim().to_lowercase().replace(['.', '-'], "_");
+    if among.iter().any(|spec| spec.name == name) {
+        return None;
+    }
+    match name.as_str() {
+        "notice_post" => Some("only the project's Hive posts Inbox notices: hand finished work or deliverables back to your Hive"),
+        "notice_withdraw" => Some("only the project's Hive withdraws Inbox notices: ask your Hive to withdraw a stale notice"),
+        _ => None,
+    }
+}
+
 /// For a name a model reaches for to look rows up (`item_get`,
 /// `items_list`, `record_read`, `project_get_check_in_ledger`, `job_status`), the tool
 /// that reads them and how, said before the nearest names (which, read by
@@ -5366,7 +5387,8 @@ fn job_status_alias(name: &str, among: &[ToolSpec]) -> bool {
 /// in its wiki, else the one that reads them; a thread outside every
 /// project (Home, the owner's assistant), whose `wiki_write` reaches no
 /// project's wiki, to hand it to that project's Hive, with the tools it
-/// holds to; a contact's conversation nothing.
+/// holds to; a contact's conversation nothing. A worker reaching for its
+/// Hive's notices is told whose they are ([`hive_notice_hint`]).
 fn lookup_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) -> Option<String> {
     let has = |tool: &str| among.iter().any(|spec| spec.name == tool);
     let name = name.trim().to_lowercase().replace(['.', '-'], "_");
@@ -5390,6 +5412,9 @@ fn lookup_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) -> Opti
             }
             AssistantCaller::Contact(_) => None,
         };
+    }
+    if let Some(said) = hive_notice_hint(&name, among, caller) {
+        return Some(said.to_owned());
     }
     if job_status_alias(&name, among) {
         return Some("read a job's state and output with `job_output` (by its job id)".to_owned());
@@ -13402,6 +13427,45 @@ mod tests {
             assert_eq!(not_one_of(name, &hive, &AssistantCaller::Hive), format!("`{name}` is not one of this thread's tools"));
         }
         assert!(not_one_of("queue_run_nxt", &hive, &AssistantCaller::Hive).contains("nearest of yours"));
+    }
+
+    /// A worker reaching for its Hive's Inbox notice tools is told whose
+    /// they are, with no tool offered in their place (a board post is no
+    /// notice); no other caller is told so, and who holds them is as it was.
+    #[test]
+    fn a_worker_reaching_for_a_notice_is_told_the_hive_posts_them() {
+        let post = "only the project's Hive posts Inbox notices: hand finished work or deliverables back to your Hive";
+        let withdraw = "only the project's Hive withdraws Inbox notices: ask your Hive to withdraw a stale notice";
+        for name in ["notice_post", "notice_withdraw"] {
+            assert!(HIVE_TOOLS.contains(&name) && !WORKER_TOOLS.contains(&name), "{name}");
+        }
+        for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }] {
+            let held = held_to(every(), &caller);
+            assert!(held.iter().any(|tool| tool.name == "board_post"));
+            for (asked, hint) in [("notice_post", post), ("notice.post", post), ("notice-post", post), ("NOTICE_POST", post), (" notice_post ", post), ("notice_withdraw", withdraw), ("Notice.Withdraw", withdraw)] {
+                assert!(!allowed(asked, &caller), "{asked}: {caller:?}");
+                assert_eq!(not_one_of(asked, &held, &caller), format!("`{asked}` is not one of this thread's tools: {hint}"), "{caller:?}");
+            }
+            // Only those names.
+            for asked in ["notice_dismiss", "notice", "notice_posts"] {
+                assert_eq!(lookup_hint(asked, &held, &caller), None, "{asked}");
+            }
+            // Held, it is no one else's.
+            let holding: Vec<ToolSpec> = every().into_iter().filter(|tool| tool.name == "notice_post").collect();
+            assert_eq!(holding.len(), 1);
+            assert_eq!(lookup_hint("notice.post", &holding, &caller), None);
+        }
+        let contact = AssistantCaller::Contact((pill_proto::Capabilities { auto_reply: true, public_lookups: true, memory: pill_proto::MemoryMode::ReadStore, run_tools: true, a2a_enabled: true, wiki: None, hive_mind: None, private_from_contacts: false }).into());
+        for caller in [contact, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+            let held = held_to(every(), &caller);
+            let without: Vec<ToolSpec> = held.iter().filter(|tool| !tool.name.starts_with("notice_")).cloned().collect();
+            for asked in ["notice_post", "notice.post", "notice_withdraw", "NOTICE-WITHDRAW"] {
+                assert_eq!(lookup_hint(asked, &held, &caller), None, "{asked}: {caller:?}");
+                assert_eq!(lookup_hint(asked, &without, &caller), None, "{asked}: {caller:?}");
+                let said = not_one_of(asked, &without, &caller);
+                assert!(!said.contains("only the project's Hive") && !said.contains("your Hive"), "{caller:?}: {said}");
+            }
+        }
     }
 
     /// A name reaching to look rows up (`item_get`, `items_open`,

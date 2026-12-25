@@ -395,8 +395,8 @@ pub struct WikiPage {
     /// asked of the member.
     #[serde(default)]
     pub pinned: bool,
-    /// Repository-relative path prefixes: a change under one flags the page
-    /// for review.
+    /// Repository-relative paths, folders or globs (`*`, `**`, `?`,
+    /// `{a,b}`): a change to or under one flags the page for review.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watch_paths: Vec<String>,
     /// The threads its content came from.
@@ -453,16 +453,21 @@ impl WikiPage {
         WikiFreshness::Fresh
     }
 
-    /// Whether any path it watches holds or is held by one of `touched`:
-    /// one is the other or a folder of it.
+    /// Those of `touched` that a path it watches holds or is held by: one
+    /// is the other or a folder of it, or the watched one is a glob that
+    /// matches it. In a glob, `*` and `?` stay within a folder, `**`
+    /// crosses them (`docs/**` is all under `docs`, `src/**/*.rs` every
+    /// Rust file there), and `{a,b}` is either; `[id]` and `{id}` are
+    /// folders so named, as web routes are.
     pub fn watches_any<'a>(&self, touched: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let watched: Vec<WatchPattern> = self.watch_paths.iter().flat_map(|watched| WatchPattern::read(watched)).collect();
         let mut hit = Vec::new();
         for path in touched {
             let path = norm_path(path);
             if path.is_empty() {
                 continue;
             }
-            if self.watch_paths.iter().any(|watched| paths_overlap(&norm_path(watched), &path)) && !hit.contains(&path) {
+            if watched.iter().any(|watched| watched.matches(&path)) && !hit.contains(&path) {
                 hit.push(path);
             }
         }
@@ -484,6 +489,257 @@ fn paths_overlap(a: &str, b: &str) -> bool {
     }
     let under = |inner: &str, outer: &str| inner == outer || inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/'));
     under(a, b) || under(b, a)
+}
+
+/// The most patterns the braces of one watched path are read as: a group
+/// that would make more is left as written.
+const WATCH_BRACES_MOST: usize = 64;
+
+/// How many brace groups deep alternatives are read: a deeper group is left
+/// as written.
+const WATCH_BRACES_DEEP: usize = 4;
+
+/// One watched path, read once for every path it is matched against.
+struct WatchPattern {
+    /// As written, normalized, its braces expanded.
+    path: String,
+    /// With a wildcard: the text before the first (without the `/` that
+    /// may lead into it), which a match starts with, and what follows it.
+    glob: Option<(String, Vec<GlobPiece>)>,
+}
+
+impl WatchPattern {
+    /// The patterns `watched` stands for: one, or one for each choice of
+    /// its braces. None for an empty path.
+    fn read(watched: &str) -> Vec<WatchPattern> {
+        expand_braces(&norm_path(watched)).iter().map(|path| norm_path(path)).filter(|path| !path.is_empty()).map(WatchPattern::of).collect()
+    }
+
+    fn of(path: String) -> WatchPattern {
+        let glob = path.find(['*', '?']).map(|wild| {
+            let head = path[..wild].trim_end_matches('/');
+            let rest: Vec<char> = path[head.len()..].chars().collect();
+            (head.to_owned(), glob_pieces(&rest, head.is_empty()))
+        });
+        WatchPattern { path, glob }
+    }
+
+    /// Whether it watches `touched`, a normalized path. A folder a glob is
+    /// below (`docs` for `docs/*.md`) overlaps it as written.
+    fn matches(&self, touched: &str) -> bool {
+        if paths_overlap(&self.path, touched) {
+            return true;
+        }
+        let Some((head, pieces)) = &self.glob else { return false };
+        touched.strip_prefix(head.as_str()).is_some_and(|rest| glob_matches(pieces, &rest.chars().collect::<Vec<char>>()))
+    }
+}
+
+/// A piece of a glob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlobPiece {
+    /// This character. `[` and `]` are only themselves: a web route's
+    /// folder (`[locale]`) is no character class.
+    Char(char),
+    /// `?`: one character, never `/`.
+    One,
+    /// `*`: any run of characters within a folder.
+    Run,
+    /// `**` in a name, or alone: any run of characters, `/` too.
+    Any,
+    /// `**/` where a folder's name starts: no folder or any run of them.
+    Folders,
+    /// `/**/`: one `/`, with any run of folders after it.
+    Between,
+    /// `/**` at the end: the folder itself, or anything under it.
+    Under,
+}
+
+/// `pattern` in pieces; `starts`: it is a path's start.
+fn glob_pieces(pattern: &[char], starts: bool) -> Vec<GlobPiece> {
+    let mut pieces: Vec<GlobPiece> = Vec::new();
+    let mut at = 0;
+    loop {
+        let name_starts = pieces.last().map_or(starts, |last| matches!(last, GlobPiece::Folders | GlobPiece::Between));
+        let left = &pattern[at..];
+        let (piece, taken) = match left {
+            [] => return pieces,
+            ['/', '*', '*'] => (GlobPiece::Under, 3),
+            ['/', '*', '*', '/', ..] => (GlobPiece::Between, 4),
+            ['*', '*', '/', ..] if name_starts => (GlobPiece::Folders, 3),
+            ['*', '*', ..] => (GlobPiece::Any, left.iter().take_while(|c| **c == '*').count()),
+            ['*', ..] => (GlobPiece::Run, 1),
+            ['?', ..] => (GlobPiece::One, 1),
+            [c, ..] => (GlobPiece::Char(*c), 1),
+        };
+        pieces.push(piece);
+        at += taken;
+    }
+}
+
+/// Whether `pieces` match the whole of `touched`: a pass over it for each
+/// piece, never a retry, so no pattern costs more than their product.
+fn glob_matches(pieces: &[GlobPiece], touched: &[char]) -> bool {
+    let end = touched.len();
+    // Where in `touched` the pieces so far may end.
+    let mut reached = vec![false; end + 1];
+    reached[0] = true;
+    for piece in pieces {
+        let mut next = vec![false; end + 1];
+        match piece {
+            GlobPiece::Char(wanted) => {
+                for (at, c) in touched.iter().enumerate() {
+                    next[at + 1] = reached[at] && c == wanted;
+                }
+            }
+            GlobPiece::One => {
+                for (at, c) in touched.iter().enumerate() {
+                    next[at + 1] = reached[at] && *c != '/';
+                }
+            }
+            GlobPiece::Run | GlobPiece::Any => {
+                next[0] = reached[0];
+                for (at, c) in touched.iter().enumerate() {
+                    next[at + 1] = reached[at + 1] || (next[at] && (*piece == GlobPiece::Any || *c != '/'));
+                }
+            }
+            GlobPiece::Folders => {
+                next[0] = reached[0];
+                let mut begun = false;
+                for (at, c) in touched.iter().enumerate() {
+                    begun |= reached[at];
+                    next[at + 1] = reached[at + 1] || (begun && *c == '/');
+                }
+            }
+            GlobPiece::Between => {
+                let mut begun = false;
+                for (at, c) in touched.iter().enumerate() {
+                    begun |= reached[at] && *c == '/';
+                    next[at + 1] = begun && *c == '/';
+                }
+            }
+            GlobPiece::Under => next[end] = reached[end] || touched.iter().enumerate().any(|(at, c)| reached[at] && *c == '/'),
+        }
+        if !next.contains(&true) {
+            return false;
+        }
+        reached = next;
+    }
+    reached[end]
+}
+
+/// A character of a watched path, or the edge of an alternative in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BracePiece {
+    Char(char),
+    Open,
+    Comma,
+    Close,
+}
+
+/// `pattern` with the braces that hold alternatives told apart: closed,
+/// with a `,` of their own, and at most [`WATCH_BRACES_DEEP`] deep. Any
+/// other (`{id}`, one never closed) is only characters.
+fn brace_pieces(pattern: &str) -> Vec<BracePiece> {
+    let chars: Vec<char> = pattern.chars().collect();
+    // For each `{` that is closed: whether it has a `,` of its own.
+    let mut closed: Vec<Option<bool>> = vec![None; chars.len()];
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    for (at, c) in chars.iter().enumerate() {
+        match c {
+            '{' => open.push((at, false)),
+            ',' => {
+                if let Some((_, comma)) = open.last_mut() {
+                    *comma = true;
+                }
+            }
+            '}' => {
+                if let Some((from, comma)) = open.pop() {
+                    closed[from] = Some(comma);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The closed groups around a character, and whether each is read.
+    let mut around: Vec<bool> = Vec::new();
+    let mut deep = 0;
+    let mut pieces = Vec::with_capacity(chars.len());
+    for (at, c) in chars.iter().enumerate() {
+        pieces.push(match c {
+            '{' if closed[at].is_some() => {
+                let read = closed[at] == Some(true) && deep < WATCH_BRACES_DEEP;
+                around.push(read);
+                deep += usize::from(read);
+                if read { BracePiece::Open } else { BracePiece::Char('{') }
+            }
+            ',' if around.last() == Some(&true) => BracePiece::Comma,
+            '}' if around.pop() == Some(true) => {
+                deep -= 1;
+                BracePiece::Close
+            }
+            c => BracePiece::Char(*c),
+        });
+    }
+    pieces
+}
+
+/// Every path `pattern`'s `{a,b}` groups stand for, at most
+/// [`WATCH_BRACES_MOST`]: a group there is no room for is left as written.
+fn expand_braces(pattern: &str) -> Vec<String> {
+    if !pattern.contains('{') {
+        return vec![pattern.to_owned()];
+    }
+    let mut done: Vec<String> = Vec::new();
+    let mut left = vec![brace_pieces(pattern)];
+    while let Some(pieces) = left.pop() {
+        let room = WATCH_BRACES_MOST - done.len() - left.len();
+        match first_alternatives(&pieces) {
+            Some((from, ends)) if ends.len() <= room => {
+                let after = ends[ends.len() - 1] + 1;
+                let mut start = from + 1;
+                for end in ends {
+                    left.push([&pieces[..from], &pieces[start..end], &pieces[after..]].concat());
+                    start = end + 1;
+                }
+            }
+            _ => done.push(
+                pieces
+                    .iter()
+                    .map(|piece| match piece {
+                        BracePiece::Char(c) => *c,
+                        BracePiece::Open => '{',
+                        BracePiece::Comma => ',',
+                        BracePiece::Close => '}',
+                    })
+                    .collect(),
+            ),
+        }
+    }
+    done
+}
+
+/// The first group of alternatives in `pieces`: where it opens, and where
+/// each of its alternatives ends (the last where it closes).
+fn first_alternatives(pieces: &[BracePiece]) -> Option<(usize, Vec<usize>)> {
+    let from = pieces.iter().position(|piece| *piece == BracePiece::Open)?;
+    let mut ends = Vec::new();
+    let mut deep = 0;
+    for (at, piece) in pieces.iter().enumerate().skip(from) {
+        match piece {
+            BracePiece::Open => deep += 1,
+            BracePiece::Comma if deep == 1 => ends.push(at),
+            BracePiece::Close => {
+                deep -= 1;
+                if deep == 0 {
+                    ends.push(at);
+                    return Some((from, ends));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One version of a page, kept whole: what it said, why it changed and
@@ -3293,6 +3549,105 @@ mod tests {
         assert_eq!(p.watches_any(["crates"]), ["crates"]);
         assert_eq!(p.watches_any(["docs/record.md", "/docs/record.md"]), ["docs/record.md"]);
         assert!(p.watches_any(["crates/hubby/x.rs", "docs/record.md.bak", ""]).is_empty());
+    }
+
+    /// `watched`, alone on a page, flags each of `hits` and none of `misses`.
+    #[track_caller]
+    fn watching(watched: &str, hits: &[&str], misses: &[&str]) {
+        let mut p = page("a", 0);
+        p.watch_paths = vec![watched.into()];
+        for touched in hits {
+            assert_eq!(p.watches_any([*touched]), [norm_path(touched)], "`{watched}` watches `{touched}`");
+        }
+        for touched in misses {
+            assert!(p.watches_any([*touched]).is_empty(), "`{watched}` does not watch `{touched}`");
+        }
+    }
+
+    #[test]
+    fn a_folder_glob_watches_all_under_the_folder_and_no_sibling() {
+        let hits = ["graphics/github-social/README.md", "graphics/github-social/a/b/c.png", "graphics/github-social", "graphics"];
+        let misses = ["graphics/github-social-v2/README.md", "other/graphics/github-social/README.md", "graphics/other.md", "graph", ""];
+        watching("graphics/github-social/**", &hits, &misses);
+        // However either is written.
+        for watched in ["./graphics/github-social/**/", "/graphics/github-social/**", " graphics/github-social/** "] {
+            watching(watched, &hits, &misses);
+            watching(watched, &["/graphics/github-social/README.md", "./graphics/github-social/a/", "graphics/"], &["/graphics/github-social-v2/"]);
+        }
+        // Each touched path is told once, in order, whatever watched it.
+        let mut p = page("a", 0);
+        p.watch_paths = vec!["docs/*.md".into(), "docs/**".into(), "src".into()];
+        assert_eq!(p.watches_any(["src/a.rs", "docs/a.md", "x", "/docs/a.md"]), ["src/a.rs", "docs/a.md"]);
+        p.watch_paths = vec!["".into(), "/".into(), "./".into()];
+        assert!(p.watches_any(["docs/a.md"]).is_empty(), "an empty path watches nothing");
+    }
+
+    #[test]
+    fn two_stars_cross_folders_and_one_star_or_a_question_mark_does_not() {
+        watching("src/**/*.rs", &["src/lib.rs", "src/a/lib.rs", "src/a/b/lib.rs", "src"], &["src2/lib.rs", "src/lib.ts", "srclib.rs", "a/src/lib.rs"]);
+        watching("src/**/**/x.rs", &["src/x.rs", "src/a/x.rs", "src/a/b/c/x.rs"], &["src/ax.rs", "src/a/bx.rs"]);
+        watching("**/README.md", &["README.md", "a/README.md", "a/b/README.md"], &["xREADME.md", "a/xREADME.md", "README.md.bak"]);
+        watching("**/**/x.rs", &["x.rs", "a/b/x.rs"], &["ax.rs"]);
+        watching("**/src/**", &["src/a.rs", "a/src/b/c.rs", "src", "a/src"], &["srcs/a.rs", "a/mysrc/b.rs"]);
+        watching("**", &["a", "a/b/c.rs"], &[""]);
+        watching("crates/hub/src/integrations**", &["crates/hub/src/integrations.rs", "crates/hub/src/integrations/github.rs", "crates/hub"], &["crates/hub/src/integration.rs"]);
+        watching("src/*.rs", &["src/lib.rs", "src/.rs", "src"], &["src/sub/lib.rs", "src/sub/a.rs", "src/lib.rs.bak", "src/sub"]);
+        watching("crates/hub/src/*.rs", &["crates/hub", "crates"], &["crates/hub/src/sub/a.rs", "crates/hu"]);
+        watching("crates/*/src/lib.rs", &["crates/hub/src/lib.rs"], &["crates/hub/x/src/lib.rs", "crates/src/lib.rs"]);
+        watching("*.md", &["README.md"], &["docs/README.md"]);
+        watching("docs/v?.md", &["docs/v1.md", "docs/vé.md"], &["docs/v10.md", "docs/v.md", "docs/v/.md", "docs/V1.md"]);
+    }
+
+    #[test]
+    fn braces_are_alternatives_only_with_a_comma_and_a_close() {
+        watching("crates/{proto,hub}/src/*.rs", &["crates/proto/src/wiki.rs", "crates/hub/src/tools.rs", "crates/hub"], &["crates/record/src/lib.rs", "crates/hub/src/a/b.rs"]);
+        watching("crates/{proto,hub}/", &["crates/proto/src/wiki.rs", "crates/hub", "crates"], &["crates/hubby/a.rs", "crates/record"]);
+        watching("src/foo{,.test}.ts", &["src/foo.ts", "src/foo.test.ts"], &["src/foo.spec.ts"]);
+        watching("{a,b{c,d}}/x", &["a/x", "bc/x", "bd/x"], &["b/x", "c/x"]);
+        watching("{,docs}/a.md", &["a.md", "docs/a.md"], &["b/a.md"]);
+        // A web route's folder is its own name.
+        watching("routes/{id}/index.ts", &["routes/{id}/index.ts", "routes/{id}"], &["routes/id/index.ts", "routes/users/index.ts"]);
+        watching("routes/{id}/**", &["routes/{id}/index.ts", "routes/{id}/a/b.ts"], &["routes/id/index.ts"]);
+        watching("routes/{id}/{a,b}.ts", &["routes/{id}/a.ts", "routes/{id}/b.ts"], &["routes/id/a.ts"]);
+        // Never closed, or never opened: as written.
+        watching("{a,b", &["{a,b", "{a,b/c"], &["a", "b", "a,b"]);
+        watching("a,b}", &["a,b}"], &["a", "b"]);
+        watching("{x/{a,b}", &["{x/a", "{x/b"], &["x/a"]);
+    }
+
+    #[test]
+    fn brackets_in_a_watched_path_are_a_routes_folder() {
+        watching("web/src/app/[locale]/**", &["web/src/app/[locale]/page.tsx", "web/src/app/[locale]"], &["web/src/app/e/page.tsx", "web/src/app/l/page.tsx"]);
+        watching("web/src/app/[locale]/*.tsx", &["web/src/app/[locale]/page.tsx"], &["web/src/app/e/page.tsx"]);
+        watching("web/src/app/[locale]/page.tsx", &["web/src/app/[locale]/page.tsx"], &["web/src/app/e/page.tsx"]);
+        watching("app/**/[...slug]/*.tsx", &["app/[...slug]/page.tsx", "app/docs/[...slug]/page.tsx"], &["app/docs/s/page.tsx"]);
+    }
+
+    #[test]
+    fn a_watched_path_made_to_cost_much_is_bounded() {
+        // Two to the tenth: at most 64 are read, the rest left as written.
+        let many = "{a,b}".repeat(10);
+        assert_eq!(expand_braces(&many).len(), WATCH_BRACES_MOST);
+        watching(&many, &[], &["c"]);
+        let six = "{a,b}".repeat(6);
+        assert_eq!(expand_braces(&six).len(), 64);
+        watching(&six, &["aaaaaa", "bababa"], &["aaaaa"]);
+        // One group of too many is as written.
+        let wide = format!("{{{}}}", vec!["a"; WATCH_BRACES_MOST + 1].join(","));
+        assert_eq!(expand_braces(&wide), [wide.clone()]);
+        // Four deep is read, the fifth as written.
+        assert_eq!(expand_braces("{a,{b,{c,{d,e}}}}").len(), 5);
+        let mut deep = expand_braces("{a,{b,{c,{d,{e,f}}}}}");
+        deep.sort();
+        assert_eq!(deep, ["a", "b", "c", "d", "{e,f}"]);
+        let nested = format!("{}a{}", "{a,".repeat(2_000), "}".repeat(2_000));
+        assert!(expand_braces(&nested).len() <= WATCH_BRACES_MOST);
+        assert_eq!(expand_braces(&"{".repeat(5_000)).len(), 1);
+        // Stars that a matcher that goes back over them never finishes.
+        let long = "a".repeat(2_000);
+        watching(&format!("{}b", "*".repeat(500)), &[&format!("{long}b")], &[&long]);
+        watching(&format!("{}b", "*a".repeat(100)), &[&format!("{long}b")], &[&long]);
+        watching(&format!("{}b", "**/".repeat(100)), &["a/b"], &[&"a/".repeat(500)]);
     }
 
     #[test]

@@ -7181,3 +7181,42 @@ mod linked_deliverable_tests {
         assert!(read_change(&store, event).unwrap().is_none(), "a link changes no bytes");
     }
 }
+
+#[cfg(test)]
+mod watch_glob_tests {
+    use super::*;
+    use pill_proto::command::{ProjectCreate, ThreadCreate};
+    use pill_proto::{Output, WikiWrite};
+    use pill_record::RecordStore;
+
+    /// A write under a folder a page watches by a glob is checked for that
+    /// page, and one in a folder whose name only starts so for none.
+    #[test]
+    fn a_write_a_watched_glob_matches_is_checked_for_its_page() {
+        let now: Millis = 1_800_000_000_000;
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = store.init("A workspace", "The owner", now).unwrap();
+        let mut n = 0;
+        let mut apply = |store: &mut SqliteStore, command: Command| {
+            n += 1;
+            store.apply(&Envelope::new(format!("c{n}"), Actor::Member { member: member.clone() }, command), now).unwrap()
+        };
+        let created = |applied: &pill_proto::Applied| match &applied.output {
+            Output::Created { row } => row.id.clone(),
+            other => panic!("{other:?}"),
+        };
+        let project = created(&apply(&mut store, Command::ProjectCreate(ProjectCreate { id: None, name: "Brand".into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None })));
+        let project = ProjectId::parse(&project).unwrap();
+        for (slug, watched) in [("social", "graphics/github-social/**"), ("notes", "docs/*.md")] {
+            let page = serde_json::from_value::<WikiWrite>(serde_json::json!({ "project": project, "slug": slug, "title": slug, "summary": "As drawn", "body": "As built.", "watch_paths": [watched] })).unwrap();
+            apply(&mut store, Command::WikiWrite(page));
+        }
+        let thread = serde_json::from_value::<ThreadCreate>(serde_json::json!({ "project": project, "title": "Cards" })).unwrap();
+        let thread = ThreadId::parse(&created(&apply(&mut store, Command::ThreadCreate(thread)))).unwrap();
+        let wrote = |path: &str| Written::File { acted_by: Some(thread.clone()), context: Some(thread.clone()), path: path.into() };
+
+        let checks = plan_checks(&store, &[wrote("graphics/github-social/README.md"), wrote("graphics/github-social-v2/README.md"), wrote("docs/old/a.md")]).unwrap();
+        assert_eq!(checks, [WatchCheck { project, thread: Some(thread.clone()), paths: vec!["graphics/github-social/README.md".into()], pages: vec!["social".into()], committed: false }]);
+        assert!(plan_checks(&store, &[wrote("graphics/github-social-v2/README.md"), wrote("docs/old/a.md")]).unwrap().is_empty());
+    }
+}

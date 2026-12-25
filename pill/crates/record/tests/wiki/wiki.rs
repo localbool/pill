@@ -1568,6 +1568,34 @@ fn a_new_page_naming_over_32_sources_counts_each_dropped_once() {
     assert_eq!(page(&w, &p, "repeats").source_threads, threads[..10].to_vec());
 }
 
+/// A page watching a folder by a glob is flagged by a file under it, as one
+/// naming the folder is, and never by a folder whose name only starts so.
+#[test]
+fn a_page_watching_a_glob_is_flagged_by_what_it_matches() {
+    let mut w = World::new();
+    let p = w.project("Engineering");
+    let me = w.member();
+    w.ok(me.clone(), Command::WikiWrite(WikiWrite { watch_paths: Some(vec!["graphics/github-social/**".into()]), ..write(&p, "social", "The social cards", "Drawn by hand.", None) }));
+    w.ok(me, Command::WikiWrite(WikiWrite { watch_paths: Some(vec!["crates/{proto,hub}/src/*.rs".into()]), ..write(&p, "crates", "The crates", "Two.", None) }));
+    let agent = w.thread(Some(&p), "Agent");
+    let check = |w: &mut World, paths: &[&str], commit: &str| w.ok(World::agent(&agent), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: None, paths: paths.iter().map(|path| path.to_string()).collect(), commit: Some(commit.into()) }));
+
+    let missed = check(&mut w, &["graphics/github-social-v2/README.md", "crates/hub/src/sub/a.rs"], "abc1230");
+    assert!(matches!(missed.output, Output::Skipped { .. }), "{:?}", missed.output);
+    assert!(!page(&w, &p, "social").needs_review && !page(&w, &p, "crates").needs_review);
+
+    let touched = check(&mut w, &["graphics/github-social/README.md", "graphics/github-social-v2/README.md"], "abc1231");
+    assert_eq!(events_of(&touched.events, EventKind::WikiNeedsReview).len(), 1);
+    let social = page(&w, &p, "social");
+    assert!(social.needs_review);
+    assert_eq!(social.review_paths, vec!["graphics/github-social/README.md".to_owned()]);
+    assert_eq!(social.source_commits, vec!["abc1231".to_owned()]);
+    assert!(!page(&w, &p, "crates").needs_review, "no other page");
+
+    check(&mut w, &["crates/hub/src/tools.rs"], "abc1232");
+    assert_eq!(page(&w, &p, "crates").review_paths, vec!["crates/hub/src/tools.rs".to_owned()]);
+}
+
 /// A page watches at most 32 paths, each counted once: 32 and their
 /// repeats are taken, and the 33rd distinct path is refused where it
 /// stands, so a long list is never walked whole.
