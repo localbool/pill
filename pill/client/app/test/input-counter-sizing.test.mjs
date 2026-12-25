@@ -104,7 +104,7 @@ test("LCount and At once draw what the box holds, aria-hidden, right after it", 
   assert.match(kit, /placeholder=\{empty\(\)\} \/>\s*\{\/\*[^*]*\*\/\}\s*<span class="nst-v" aria-hidden="true" data-empty=\{shown\(\) === null \? "" : undefined\}>\s*\{atRest\(\)\}\s*<\/span>\s*<NumberInputIncrement/);
   const places = read("settings/Places.tsx");
   assert.match(places, /import \{ countText \} from "\.\.\/kit\/AtOnceStepper";/);
-  assert.match(places, /<span class="nst-v" aria-hidden="true">\s*\{shown\(\) === null \? "" : countText\(shown\(\)!\)\}\s*<\/span>\s*<NumberInputIncrement class="nst-b" aria-label=\{`More threads at once on/);
+  assert.match(places, /<span class="nst-v" aria-hidden="true">\s*\{shown\(\) === null \? "" : countText\(shown\(\)!\)\}\s*<\/span>\s*<NumberInputIncrement class="nst-b" onPointerDown=\{\(e: PointerEvent\) => press\.pressed\(e\)\} aria-label=\{`More threads at once on/);
 });
 
 test("At once in a ledger row (.nst): the count's own proportions, mouse and finger", () => {

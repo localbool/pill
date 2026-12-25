@@ -179,6 +179,4 @@ html[data-u-at="phone"] .nsto > .us-acts > :is(.u-btn:only-of-type, .why) {
 .nsto .sel option {
   unicode-bidi: plaintext;
 }
-.nsto .sel:is([dir=rtl],[dir=rtl] *) > select {
-  text-align: right;
-}
+.nsto .sel:is([dir=rtl],[dir=rtl] *) > select {text-align:right;unicode-bidi:plaintext}

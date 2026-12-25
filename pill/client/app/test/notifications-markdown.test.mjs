@@ -264,7 +264,7 @@ test("every surface that says a notification or names a row reads it in plain wo
   assert.match(code(read("thread/Thread.tsx")), /title=\{threadTitle\(row\(\)\?\.title\)\}[\s\S]{0,240}<span class="th-title-tx">\{threadTitle\(row\(\)\?\.title\)\}<\/span>/);
   assert.match(code(read("shell/Sidebar.tsx")), /const name = \(\) => threadTitle\(props\.row\.title\);/);
   assert.match(code(read("App.tsx")), /<span class="ht-name one">\{threadTitle\(row\(\)\.title\)\}<\/span>/);
-  assert.match(code(read("glance/Glance.tsx")), /<span class="gl-t">\{threadTitle\(props\.thread\.title\)\}<\/span>/);
+  assert.match(code(read("glance/Glance.tsx")), /<span class="gl-t" dir="auto">\{threadTitle\(props\.thread\.title\)\}<\/span>/);
 
   const settle = code(read("shell/settleToast.ts"));
   assert.match(settle, /const items = all\.map\(said\);/);
