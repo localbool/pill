@@ -47,7 +47,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
   from the addresses in the manifest, and each file is checked against it. Set
   `PILL_RELEASE_URL` to use your own mirror for manifest and What's New checks (release files still
-  use the URLs in the signed manifest), or `PILL_HUB_RELEASE_CHECK_MS` to set how often the hub
+  use the URLs in the signed manifest; with a `file://` mirror, those that are `file://` too are read
+  only from inside its folder), or `PILL_HUB_RELEASE_CHECK_MS` to set how often the hub
   checks on any track (`0` turns the automatic checks off; a check you or an agent asks for still
   runs). Both settings apply to the hub only: the desktop app's check has no off switch or
   mirror setting yet. When enabled, `releases.pill.dev` counts each update check, download and

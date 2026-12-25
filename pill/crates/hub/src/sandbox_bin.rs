@@ -2515,7 +2515,7 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         pill_release::keys::test::seed_trust(&data).unwrap();
         let mirror = dir.join("mirror");
-        let files = dir.join("files");
+        let files = mirror.join("files");
         std::fs::create_dir_all(&files).unwrap();
         let (x86, arm) = (elf(62), elf(183));
         let version = "0.2.0-redpill.4";
@@ -2577,7 +2577,8 @@ mod tests {
         let data = dir.join("hub");
         std::fs::create_dir_all(&data).unwrap();
         pill_release::keys::test::seed_trust(&data).unwrap();
-        let (mirror, files) = (dir.join("mirror"), dir.join("files"));
+        let mirror = dir.join("mirror");
+        let files = mirror.join("files");
         std::fs::create_dir_all(&files).unwrap();
         let x86 = elf(62);
         let (own, newer) = ("0.2.0-redpill.4", "0.2.0-redpill.7");
