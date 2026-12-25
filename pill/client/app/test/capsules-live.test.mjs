@@ -58,6 +58,8 @@ async function opened(t, { less = false, also = "", width = 1440, height = 900 }
   return app;
 }
 const page = (ask) => `document.querySelector(${J(`.main.akv[data-ask="${ask}"]`)})`;
+/** The keyboard up as iOS has it: the visual viewport `h` tall, said with its resize, the window and the page as they were. */
+const keyboardUp = (h) => `(Object.defineProperty(visualViewport, "height", { configurable: true, get: () => ${h} }), Object.defineProperty(visualViewport, "offsetTop", { configurable: true, get: () => 0 }), visualViewport.dispatchEvent(new Event("resize")), true)`;
 const AT_REST = `!document.querySelector(".cft-flight") && !document.querySelector("[data-away]")`;
 
 test("a proposed project said yes to is on show, on the rail and in its setup discussion", { timeout: 300_000 }, async (t) => {
@@ -154,9 +156,15 @@ test("on a phone, its keyboard up, the capsule stands whole over the name typed 
     await app.run(`__pillNewProject.open()`);
     await app.until(`!!document.querySelector(".np-sh .cft-ring")`, 20_000);
     await sleep(1_500);
-    // Where Safari leaves the sheet as the name takes the focus: scrolled to the name. Then what the keyboard leaves.
-    await app.run(`(() => { document.querySelector(".np-sh .u-sheet-b").scrollTop = 120; const r = document.documentElement; r.setAttribute("data-u-kb", ""); r.style.setProperty("--app-h", "443px"); r.style.setProperty("--kb", "401px"); return true; })()`);
+    // The name takes the focus, the sheet left where Safari leaves it then: scrolled to the name.
+    const left = await app.run(`(() => { const name = document.querySelector(".np-sh .np-name"), body = document.querySelector(".np-sh .u-sheet-b"); name.focus(); body.scrollTop = 120; return { named: document.activeElement === name, top: body.scrollTop }; })()`);
+    assert.ok(left.named && left.top > 0, `the name has the focus, the sheet scrolled to it: ${J(left)}`);
+    // The keys, as iOS brings them. What they leave is the app's own to read (shell/viewport.ts), never written here: it
+    // takes a keyboard it cannot see off the root the next time it measures.
+    await app.run(keyboardUp(443));
+    await app.until(`(() => { const r = document.documentElement; return r.hasAttribute("data-u-kb") && r.style.getPropertyValue("--app-h") === "443px" && r.style.getPropertyValue("--kb") === "401px"; })()`, 10_000);
     await app.until(`document.querySelector(".np-sh .cft-ring").getBoundingClientRect().height < 170 && document.querySelector(".np-sh .u-sheet-b").scrollTop === 0`, 10_000);
+    // Read on its way up as well as at rest: the keys' slide moves the sheet whole, and these are places within it.
     const at = await app.run(`(() => { const R = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.top, r.bottom]; }; return { body: R(".np-sh .u-sheet-b"), ring: R(".np-sh .cft-ring"), name: R(".np-name"), create: R(".np-create"), agent: R(".np-agent") }; })()`);
     assert.ok(at.ring[0] >= at.body[0] - 16, `its own head room alone is above: ${J(at)}`);
     assert.ok(at.ring[1] <= at.name[0] + 1 && at.name[1] <= at.body[1] + 1, `the name whole under it: ${J(at)}`);
