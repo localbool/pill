@@ -494,3 +494,341 @@ fn a_turn_run_at_a_fallback_place_moves_the_thread_there() {
     w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(b.clone()), harness: None, model: None, after: None, place: Some(pb.clone()), message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
     assert_eq!(thread_row(&w, &thread).place.as_ref(), Some(&pa));
 }
+
+fn wants(thread: &ThreadId) -> Command {
+    Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })
+}
+
+fn room_for(w: &mut World, place: &PlaceId, at_once: u32) {
+    w.ok(w.member(), Command::PlaceUpdate(PlaceUpdate { place: place.clone(), name: None, kind: None, at_once: Some(at_once), when_full: None, state: None, keeps_idle: None, updates: None, clear_keeps_idle: false, region: None }));
+}
+
+/// Two machines with room for one turn each, both running one, and two more
+/// threads waiting: the first two threads, the waiting two, and the places.
+fn two_full_machines(w: &mut World) -> ([ThreadId; 2], [ThreadId; 2], [PlaceId; 2]) {
+    let a = pair(w, "Laptop", "7a");
+    let b = pair(w, "Desktop", "7b");
+    let (pa, pb) = (places_of(w, &a)[0].id.clone(), places_of(w, &b)[0].id.clone());
+    room_for(w, &pa, 1);
+    room_for(w, &pb, 1);
+    let launch = w.project("Spring launch");
+    offer(w, &launch, &[&pa, &pb], &[]);
+    let threads: Vec<ThreadId> = (0..4).map(|n| w.thread(Some(&launch), &format!("Task {n}"))).collect();
+    for thread in &threads {
+        w.hub(wants(thread)).unwrap();
+        w.pass(1);
+    }
+    let at = |n: usize| thread_row(w, &threads[n]);
+    assert_eq!((at(0).place, at(1).place), (Some(pa.clone()), Some(pb.clone())));
+    assert_eq!((at(2).state, at(3).state), (ThreadState::Queued, ThreadState::Queued));
+    let [one, two, three, four] = <[ThreadId; 4]>::try_from(threads).unwrap();
+    ([one, two], [three, four], [pa, pb])
+}
+
+/// Every machine full, what waits starts at whichever has room first: never
+/// kept to the first of them, which may be the one whose machine is away.
+#[test]
+fn a_turn_waiting_for_full_machines_starts_at_the_first_with_room() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, last], [pa, pb]) = two_full_machines(&mut w);
+
+    // The laptop's turn goes on. The desktop's ends: the next one runs there.
+    w.hub(Command::HubTurnEnded(OnThread { thread: on_desktop })).unwrap();
+    let row = thread_row(&w, &next);
+    assert_eq!((row.state, row.place), (ThreadState::Running, Some(pb)));
+    assert_eq!(thread_row(&w, &last).state, ThreadState::Queued, "no more than it has room for");
+
+    w.hub(Command::HubTurnEnded(OnThread { thread: on_laptop })).unwrap();
+    let row = thread_row(&w, &last);
+    assert_eq!((row.state, row.place), (ThreadState::Running, Some(pa)));
+}
+
+/// One that was moved to wait for a place waits for that one alone, and one
+/// waiting for a place that keeps its work waits for it too.
+#[test]
+fn a_turn_moved_to_wait_for_a_place_waits_for_that_one() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, last], [pa, pb]) = two_full_machines(&mut w);
+    let who = Runner::Thread { thread: next.clone() };
+    w.ok(w.member(), Command::QueueMove(QueueMove { who, to: Capacity::Place { place: pa.clone() } }));
+
+    // Room on the desktop: the one behind it takes that.
+    w.hub(Command::HubTurnEnded(OnThread { thread: on_desktop })).unwrap();
+    assert_eq!(thread_row(&w, &next).state, ThreadState::Queued);
+    assert_eq!(thread_row(&w, &last).place, Some(pb));
+
+    w.hub(Command::HubTurnEnded(OnThread { thread: on_laptop })).unwrap();
+    let row = thread_row(&w, &next);
+    assert_eq!((row.state, row.place), (ThreadState::Running, Some(pa)));
+}
+
+#[test]
+fn a_turn_waiting_for_a_place_that_keeps_its_work_waits_for_that_one() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, _], [pa, pb]) = two_full_machines(&mut w);
+    w.ok(w.member(), Command::PlaceUpdate(PlaceUpdate { place: pa.clone(), name: None, kind: None, at_once: None, when_full: Some(WhenFull::Queue), state: None, keeps_idle: None, updates: None, clear_keeps_idle: false, region: None }));
+
+    w.hub(Command::HubTurnEnded(OnThread { thread: on_desktop })).unwrap();
+    assert_eq!(thread_row(&w, &next).state, ThreadState::Queued, "not at {pb}");
+
+    w.hub(Command::HubTurnEnded(OnThread { thread: on_laptop })).unwrap();
+    let row = thread_row(&w, &next);
+    assert_eq!((row.state, row.place), (ThreadState::Running, Some(pa)));
+}
+
+/// Machines it may run at but for their room are told apart from none.
+#[test]
+fn the_places_a_thread_may_fall_back_to_say_which_are_full() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], _, [_, pb]) = two_full_machines(&mut w);
+    let row = thread_row(&w, &on_laptop);
+    let desktop = thread_row(&w, &on_desktop).place.and_then(|place| place_row(&w, &place)).and_then(|place| place.node).unwrap();
+    let there = vec![(pb, desktop)];
+    let found = w.store.fallbacks(&row).unwrap();
+    assert_eq!((found.room, found.full), (vec![], there));
+}
+
+fn stranded(w: &World, thread: &ThreadId, places: &[&PlaceId]) -> Command {
+    let row = thread_row(w, thread);
+    Command::HubTurnStranded(TurnStranded { thread: thread.clone(), turn: row.turn.unwrap(), place: row.place.unwrap(), places: places.iter().map(|place| (*place).clone()).collect() })
+}
+
+fn entry(w: &World, thread: &ThreadId) -> Option<QueueEntry> {
+    w.store.find::<QueueEntry>(&Runner::Thread { thread: thread.clone() }.key()).unwrap()
+}
+
+fn ends(w: &mut World, thread: &ThreadId) {
+    w.pass(1);
+    w.hub(Command::HubTurnEnded(OnThread { thread: thread.clone() })).unwrap();
+}
+
+/// The laptop is away and the desktop never short of work, more coming all
+/// the while: what is let in at the laptop runs on the desktop in the order
+/// it came, never passed by what came after it.
+#[test]
+fn a_turn_let_in_at_a_machine_away_is_never_passed_by_newer_work() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, last], [pa, pb]) = two_full_machines(&mut w);
+    let launch = thread_row(&w, &next).project;
+    let mut came = vec![on_laptop.clone(), next, last];
+    let (mut at_laptop, mut at_desktop) = (on_laptop, on_desktop);
+    for round in 0..20 {
+        w.hub(stranded(&w, &at_laptop, &[&pb])).unwrap();
+        assert_eq!(thread_row(&w, &at_laptop).state, ThreadState::Running, "it is let in still");
+        let newer = w.thread(launch.as_ref(), &format!("Newer {round}"));
+        w.hub(wants(&newer)).unwrap();
+        came.push(newer);
+
+        ends(&mut w, &at_desktop);
+        let first = came.remove(0);
+        assert_eq!(at_laptop, first, "round {round}");
+        let row = thread_row(&w, &first);
+        assert_eq!((row.state, row.place), (ThreadState::Running, Some(pb.clone())), "round {round}: the oldest runs next");
+        assert_eq!(entry(&w, &first), None);
+        // The room it left at the laptop goes to the next in line.
+        assert_eq!(thread_row(&w, &came[0]).place, Some(pa.clone()), "round {round}");
+        (at_laptop, at_desktop) = (came[0].clone(), first);
+    }
+}
+
+/// A person's turn, or one said to run next, let in at a machine that is
+/// away is as urgent as it was: older work a person does not wait on never
+/// goes first.
+#[test]
+fn an_urgent_turn_let_in_at_a_machine_away_stays_urgent() {
+    for run_next in [false, true] {
+        let mut w = World::new();
+        let ([on_laptop, on_desktop], [older, oldest_but_one], [pa, pb]) = two_full_machines(&mut w);
+        let launch = thread_row(&w, &older).project;
+        let urgent = w.thread(launch.as_ref(), "Urgent");
+        w.hub(Command::HubTurnWanted(TurnWanted { thread: urgent.clone(), person_waiting: !run_next, move_up_only_if_queued: false })).unwrap();
+        if run_next {
+            w.ok(w.member(), Command::QueueRunNext(OnQueued { who: Runner::Thread { thread: urgent.clone() } }));
+        }
+        let before = entry(&w, &urgent).unwrap();
+        ends(&mut w, &on_laptop);
+        assert_eq!(thread_row(&w, &urgent).place, Some(pa), "the most urgent is let in first");
+        w.pass(1);
+        w.hub(stranded(&w, &urgent, &[&pb])).unwrap();
+        let again = entry(&w, &urgent).unwrap();
+        assert_eq!((again.entered_at, again.person_waiting, again.run_next), (before.entered_at, before.person_waiting, before.run_next), "as it stood");
+        assert!(again.why.as_deref().is_some_and(|why| why.contains("its machine is away") && why.contains("Desktop")), "{:?}", again.why);
+
+        ends(&mut w, &on_desktop);
+        assert_eq!(thread_row(&w, &urgent).place, Some(pb), "run next {run_next}");
+        assert!([older, oldest_but_one].iter().all(|thread| thread_row(&w, thread).place != thread_row(&w, &urgent).place));
+    }
+}
+
+/// Room that came before the hub said a turn found none is taken at once,
+/// and what the hub says of a turn moved or over since changes nothing.
+#[test]
+fn a_turn_said_to_be_stranded_takes_room_that_came_meanwhile() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], _, [_, pb]) = two_full_machines(&mut w);
+    let late = stranded(&w, &on_laptop, &[&pb]);
+    room_for(&mut w, &pb, 4);
+    assert_eq!(w.hub(late.clone()).unwrap().output, Output::Done);
+    assert_eq!((thread_row(&w, &on_laptop).place, entry(&w, &on_laptop)), (Some(pb.clone()), None));
+    assert!(matches!(w.hub(late.clone()).unwrap().output, Output::Skipped { .. }), "at another place now");
+    ends(&mut w, &on_laptop);
+    assert!(matches!(w.hub(late).unwrap().output, Output::Skipped { .. }), "over");
+    assert_eq!(thread_row(&w, &on_desktop).place, Some(pb));
+}
+
+/// A place never runs more than it may because two turns found its last
+/// room: the one told of second is refused, nothing of it written.
+#[test]
+fn a_turn_is_never_moved_to_a_place_that_filled_up_meanwhile() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], _, [pa, pb]) = two_full_machines(&mut w);
+    let desktop = place_row(&w, &pb).unwrap().node;
+    let turn = thread_row(&w, &on_laptop).turn.unwrap();
+    let start = Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn, node: desktop, harness: None, model: None, after: None, place: Some(pb.clone()), message: None, sandbox_provider: None, sandbox_workspace: None });
+    let refused = w.hub(start.clone()).unwrap_err();
+    assert!(matches!(&refused, Rejected::Full { capacity: Capacity::Place { place }, .. } if *place == pb), "{refused:?}");
+    let row = thread_row(&w, &on_laptop);
+    assert_eq!((row.state, row.place, row.node), (ThreadState::Running, Some(pa), None));
+
+    // With room there, it moves.
+    room_for(&mut w, &pb, 4);
+    w.hub(start).unwrap();
+    assert_eq!(thread_row(&w, &on_laptop).place, Some(pb));
+    assert_eq!(thread_row(&w, &on_desktop).state, ThreadState::Running);
+}
+
+fn say(w: &mut World, thread: &ThreadId, text: &str) {
+    w.ok(w.member(), Command::ThreadSend(serde_json::from_value(serde_json::json!({ "thread": thread, "text": text })).unwrap()));
+}
+
+/// Taken out of the queue, a turn let in at a machine that is away ends, and
+/// what it was to take stays queued and rests, as for a turn still waiting
+/// to be let in. The room it held goes to the next, and it is moved to wait
+/// for no one place.
+#[test]
+fn a_stranded_turn_taken_out_of_the_queue_keeps_its_message() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, last], [pa, pb]) = two_full_machines(&mut w);
+    say(&mut w, &on_laptop, "Water the plants");
+    say(&mut w, &last, "Feed the cat");
+    w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
+    let who = |thread: &ThreadId| Runner::Thread { thread: thread.clone() };
+    let refused = w.refused(w.member(), Command::QueueMove(QueueMove { who: who(&on_laptop), to: Capacity::Place { place: pa.clone() } })).to_string();
+    assert!(refused.contains("queue_cancel") && !refused.contains("pin"), "{refused}");
+
+    w.pass(1);
+    let turn = thread_row(&w, &on_laptop).turn;
+    let cancelled = w.ok(w.member(), Command::QueueCancel(OnQueued { who: who(&on_laptop) }));
+    assert!(events_of(&cancelled.events, EventKind::ThreadInterruptAsked).is_empty(), "its message is not stopped with it");
+    let over = events_of(&cancelled.events, EventKind::TurnEnded);
+    assert_eq!((over.len(), &over[0].detail["how"], &over[0].detail["turn"]), (1, &serde_json::json!("interrupted"), &serde_json::json!(turn)));
+    assert_eq!(entry(&w, &on_laptop), None);
+    // As one still waiting to be let in is left.
+    w.ok(w.member(), Command::QueueCancel(OnQueued { who: who(&last) }));
+    for (thread, text) in [(&on_laptop, "Water the plants"), (&last, "Feed the cat")] {
+        let row = thread_row(&w, thread);
+        assert_eq!((row.state, row.turn, row.wait_cancelled_at.is_some()), (ThreadState::Asleep, None, true), "{text}");
+        assert_eq!(row.queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), [text]);
+    }
+    assert_eq!(thread_row(&w, &next).place.as_ref(), Some(&pa), "the room it held is the next one's");
+
+    // Room at the desktop is nothing to it while it rests. Asked for again,
+    // it is as any thread whose last turn is over: kept to the place that
+    // turn was let in at, it runs there once there is room.
+    ends(&mut w, &on_desktop);
+    assert_eq!(thread_row(&w, &on_laptop).state, ThreadState::Asleep);
+    w.hub(wants(&on_laptop)).unwrap();
+    let again = entry(&w, &on_laptop).unwrap();
+    assert_eq!((again.waits_for, again.stranded.is_empty()), (Capacity::Place { place: pa.clone() }, true));
+    ends(&mut w, &next);
+    let row = thread_row(&w, &on_laptop);
+    assert_eq!((row.state, row.place), (ThreadState::Running, Some(pa)));
+}
+
+/// A stranded turn's place in the queue goes with the turn, whatever ends
+/// it, and its next turn waits as any does.
+#[test]
+fn a_stranded_turns_wait_goes_with_its_turn() {
+    let mut w = World::new();
+    let ([on_laptop, _], _, [_, pb]) = two_full_machines(&mut w);
+    w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
+    ends(&mut w, &on_laptop);
+    assert_eq!(entry(&w, &on_laptop), None);
+    w.hub(wants(&on_laptop)).unwrap();
+    assert_eq!(thread_row(&w, &on_laptop).state, ThreadState::Queued);
+    assert!(entry(&w, &on_laptop).unwrap().stranded.is_empty());
+}
+
+/// Said to be stranded again with nothing changed, nothing is written.
+#[test]
+fn a_turn_said_to_be_stranded_again_changes_nothing() {
+    let mut w = World::new();
+    let ([on_laptop, _], _, [_, pb]) = two_full_machines(&mut w);
+    w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
+    let before = entry(&w, &on_laptop);
+    w.pass(1);
+    let again = w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
+    assert_eq!((again.output, again.events.len()), (Output::Done, 0));
+    assert_eq!(entry(&w, &on_laptop), before);
+}
+
+/// Its machine is back just as the queue gave it room elsewhere, and its
+/// room there went to the next: it is never put back over it.
+#[test]
+fn a_turn_given_room_elsewhere_never_goes_back_over_its_machines_room() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, _], [pa, pb]) = two_full_machines(&mut w);
+    w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
+    ends(&mut w, &on_desktop);
+    assert_eq!((thread_row(&w, &on_laptop).place, thread_row(&w, &next).place), (Some(pb.clone()), Some(pa.clone())));
+
+    let laptop = place_row(&w, &pa).unwrap().node;
+    let turn = thread_row(&w, &on_laptop).turn.unwrap();
+    let back = |message: Option<&str>| Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn: turn.clone(), node: laptop.clone(), harness: None, model: None, after: None, place: None, message: message.map(str::to_owned), sandbox_provider: None, sandbox_workspace: None });
+    let refused = w.hub(back(Some("m-1"))).unwrap_err();
+    assert!(matches!(&refused, Rejected::Full { capacity: Capacity::Place { place }, .. } if *place == pa), "{refused:?}");
+    let row = thread_row(&w, &on_laptop);
+    assert_eq!((row.state, row.place, row.node), (ThreadState::Running, Some(pb), None), "it keeps the room it was given");
+
+    // With room there, it may.
+    room_for(&mut w, &pa, 3);
+    w.hub(back(Some("m-1"))).unwrap();
+    let row = thread_row(&w, &on_laptop);
+    assert_eq!((row.place, row.node), (Some(pa), laptop));
+}
+
+/// A turn its machine began by itself, let in elsewhere, runs there already:
+/// told of with no message, where it runs is written whatever room is left.
+#[test]
+fn a_turn_its_machine_began_is_never_refused_for_that_machines_room() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, _], [pa, pb]) = two_full_machines(&mut w);
+    w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
+    ends(&mut w, &on_desktop);
+    assert_eq!((thread_row(&w, &on_laptop).place, thread_row(&w, &next).place), (Some(pb), Some(pa.clone())));
+
+    let laptop = place_row(&w, &pa).unwrap().node;
+    let turn = thread_row(&w, &on_laptop).turn.unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: on_laptop.clone(), turn, node: laptop.clone(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    let row = thread_row(&w, &on_laptop);
+    assert_eq!((row.state, row.place, row.node), (ThreadState::Running, Some(pa), laptop));
+}
+
+/// A place switched off, or whose machine is paused, keeps no work waiting
+/// for it alone, though its work waits for it when it is full.
+#[test]
+fn a_turn_never_waits_only_for_a_place_that_takes_no_work() {
+    for paused in [false, true] {
+        let mut w = World::new();
+        let ([_, on_desktop], [next, _], [pa, pb]) = two_full_machines(&mut w);
+        let off = (!paused).then_some(PlaceState::Off);
+        w.ok(w.member(), Command::PlaceUpdate(PlaceUpdate { place: pa.clone(), name: None, kind: None, at_once: None, when_full: Some(WhenFull::Queue), state: off, keeps_idle: None, updates: None, clear_keeps_idle: false, region: None }));
+        if paused {
+            let laptop = place_row(&w, &pa).unwrap().node.unwrap();
+            w.ok(w.member(), Command::NodePause(OnNode { node: laptop }));
+        }
+        ends(&mut w, &on_desktop);
+        let row = thread_row(&w, &next);
+        assert_eq!((row.state, row.place), (ThreadState::Running, Some(pb)), "paused {paused}");
+    }
+}

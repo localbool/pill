@@ -303,6 +303,9 @@ pub enum Msg {
     WordDue { node: NodeId, connection: u64 },
     /// A turn has waited since `since` for a node to run it.
     NoNodeCheck { thread: ThreadId, since: Millis },
+    /// A turn that found no room was moved in the record since it was
+    /// prepared: it is placed again, as the record has it now.
+    PlaceAgain { thread: ThreadId },
     Applied { node: NodeId, applied: wire::Applied },
     State { node: NodeId, frame: StateFrame },
     Quiet { node: NodeId, frame: QuietFrame },
@@ -489,6 +492,7 @@ impl Msg {
             Msg::AwayCheck { .. } => "msg:away_check",
             Msg::WordDue { .. } => "msg:word_due",
             Msg::NoNodeCheck { .. } => "msg:no_node_check",
+            Msg::PlaceAgain { .. } => "msg:place_again",
             Msg::Applied { .. } => "msg:applied",
             Msg::State { .. } => "msg:state",
             Msg::Quiet { .. } => "msg:quiet",
@@ -557,7 +561,7 @@ impl Msg {
             Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::AwayCheck { node, .. } => Some(format!("node {node}")),
             Msg::ReconcileStep { generation } | Msg::StaleSweepStep { generation } => Some(format!("generation {generation}")),
             Msg::State { frame, .. } => Some(format!("thread {}", frame.thread)),
-            Msg::Mark { thread, .. } | Msg::Asked { thread, .. } | Msg::Compacted { thread, .. } | Msg::GhostCheck { thread, .. } | Msg::StopCheck { thread, .. } | Msg::RefusedTurnCheck { thread, .. } | Msg::NoNodeCheck { thread, .. } => Some(format!("thread {thread}")),
+            Msg::Mark { thread, .. } | Msg::Asked { thread, .. } | Msg::Compacted { thread, .. } | Msg::GhostCheck { thread, .. } | Msg::StopCheck { thread, .. } | Msg::RefusedTurnCheck { thread, .. } | Msg::NoNodeCheck { thread, .. } | Msg::PlaceAgain { thread } => Some(format!("thread {thread}")),
             _ => None,
         }
     }
@@ -728,6 +732,11 @@ pub(crate) struct Runner {
     /// Why such a turn waits, when its target says: its node is offline,
     /// its Isolated VM is off... Said if it fails for waiting too long.
     pub wait_why: HashMap<ThreadId, WaitWhy>,
+    /// Those of `waiting` whose machine is away while the others they may
+    /// run at are up but full: in the record's queue for their room
+    /// (`hub.turn_stranded`), placed once it gives them some
+    /// ([`limits::room_given`]), never failed for want of a node.
+    pub waits_for_room: std::collections::HashSet<ThreadId>,
     /// Why its node could not make a thread, until it does: a turn sent
     /// right behind the making that fails for want of the thread fails with
     /// this instead ([`Runner::turn_failure`]).
@@ -995,8 +1004,12 @@ pub(crate) struct Runner {
     /// Threads put to rest with messages still queued on purpose (taken out
     /// of the queue, brought back from the archive): the stale sweep never
     /// asks for their turn ([`Runner::sweep_idle_thread`]). Until something
-    /// new is queued for them, or a turn of theirs starts.
-    pub sweep_rested: std::collections::HashSet<ThreadId>,
+    /// new is queued for them, or a turn of theirs starts. True for one
+    /// whose turn, let in already, was taken out as it waited for room at
+    /// another machine: that turn ends with its wait, and asks for no other
+    /// ([`Runner::after_turn`]). False for any other, such as a running
+    /// turn's wait for a resource, which goes on without it.
+    pub sweep_rested: HashMap<ThreadId, bool>,
     /// The head message the stale sweep last asked a turn for, by thread:
     /// each head is asked for once, so one that cannot be let in (waiting
     /// for a resource, say) is not asked again every sweep.
@@ -1990,6 +2003,7 @@ impl Runner {
                         self.away.insert(node.clone(), at);
                         let wait = Duration::from_millis(self.config.node_away_ms);
                         self.later(wait, Msg::AwayCheck { node, since: at });
+                        Box::pin(self.look_again_for_room()).await;
                     }
                 }
                 Msg::NodeStopping { node } => {
@@ -2014,6 +2028,7 @@ impl Runner {
                 Msg::AwayCheck { node, since } => Box::pin(self.on_away(node, since)).await,
                 Msg::WordDue { node, connection } => self.on_word_due(&node, connection),
                 Msg::NoNodeCheck { thread, since } => Box::pin(self.on_no_node(thread, since)).await,
+                Msg::PlaceAgain { thread } => Box::pin(self.place_again(vec![thread])).await,
                 Msg::Applied { node: _, applied } => Box::pin(self.on_applied(applied)).await,
                 Msg::State { node, frame } => {
                     let known = self.transcripts.view(&frame.thread);
@@ -2717,7 +2732,22 @@ impl Runner {
         // or a reach), or its queued message was edited in place: what was
         // refused for it, or waits for somewhere to run, is tried again now
         // (itm_01M9XBNJKDJERC7D0XDQNBXXND).
-        let placed_again = self.lift_placements(&events).await;
+        let mut placed_again = self.lift_placements(&events).await;
+        // Given room at another machine while its own is away: a turn is
+        // placed again too, there. So is every waiting turn as where one may
+        // run changes (a machine resumed, a place switched on): one that
+        // waits for room, to wait for those it may run at now, and one that
+        // found none to wait for, which may have one again. A machine paused
+        // or turned off gives none of those anywhere to run: only a turn
+        // that waits for room looks again, which may be that machine's.
+        placed_again.extend(events.iter().filter_map(room_given));
+        placed_again.extend(match placements_changed(&events) {
+            PlacementsChanged::Not => Vec::new(),
+            PlacementsChanged::Fewer => self.room_waiters(),
+            PlacementsChanged::Other => self.waiters(),
+        });
+        let mut seen = std::collections::HashSet::new();
+        placed_again.retain(|thread| seen.insert(thread.clone()));
         // A node's skills or MCP servers changed, or which place is the
         // hub's machine: each node whose tools changed is sent its settings
         // again. One that is away is sent them when it is welcomed.
@@ -2837,7 +2867,7 @@ impl Runner {
 
         self.let_in = events
             .iter()
-            .filter(|event| matches!(event.kind, EventKind::QueueCancelled | EventKind::QueueAdmitted) && event.row.kind == RowKind::QueueEntry)
+            .filter(|event| matches!(event.kind, EventKind::QueueCancelled | EventKind::QueueAdmitted) && event.row.kind == RowKind::QueueEntry && event.detail["stranded"] != true)
             .filter_map(|event| event.row.id.strip_prefix("thread:").and_then(|id| ThreadId::parse(id).ok()).map(|thread| (thread, event.cause.clone())))
             .collect();
 
@@ -2946,6 +2976,11 @@ impl Runner {
                     // is over with it (never another message's).
                     if self.handoff_retried.get(&thread).is_some_and(|retried| retried == message) {
                         self.handoff_retried.remove(&thread);
+                    }
+                    // Its turn waits for somewhere to run: with nothing left
+                    // for it to take, it ends now ([`Runner::dispatch_due`]).
+                    if self.waiting.contains_key(&thread) && !placed_again.contains(&thread) {
+                        placed_again.push(thread.clone());
                     }
                     // A stale-work wake waiting for it waits no more.
                     self.stale_work.message_cancelled(&thread, message, event.at);
@@ -3138,7 +3173,7 @@ impl Runner {
                         // record for a reason of its own: what it leaves
                         // queued rests until something new comes.
                         if event.detail.get("why").is_none() {
-                            self.sweep_rested.insert(thread.clone());
+                            self.sweep_rested.insert(thread.clone(), event.detail["stranded"] == true);
                         }
                         if self.resume_after.contains_key(&thread) && !self.thread(&thread).await.is_some_and(|row| row.state == ThreadState::Running) {
                             self.clear_resume_wait(&thread);
@@ -3200,7 +3235,7 @@ impl Runner {
                     self.unrefuse(&thread);
                     // Brought back at rest: what it held queued from before
                     // waits for something new, never the stale sweep.
-                    self.sweep_rested.insert(thread);
+                    self.sweep_rested.insert(thread, false);
                 }
                 // In the queue for room: at rest no more.
                 (EventKind::ThreadQueued, Some(thread)) => {

@@ -6343,6 +6343,8 @@ fn entries(waiting: &[Waiting]) -> Vec<QueueEntry> {
             resuming: false,
             why: None,
             held: None,
+            moved: false,
+            stranded: Vec::new(),
             rev: Revision(1),
             created_rev: Revision(1),
         })

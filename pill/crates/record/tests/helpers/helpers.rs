@@ -1062,6 +1062,8 @@ proptest! {
                 resuming: *resuming,
                 why: None,
                 held: None,
+                moved: false,
+                stranded: Vec::new(),
                 rev: Revision::ZERO,
                 created_rev: Revision::ZERO,
             })

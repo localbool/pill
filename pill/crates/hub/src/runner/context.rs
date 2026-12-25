@@ -68,6 +68,9 @@ pub(super) struct Ready {
     /// (`fallback_places`). With its machine away it runs at one of these
     /// or waits.
     pub(super) fallback_places: Vec<(PlaceId, NodeId)>,
+    /// The same, but that run as many turns as they may now: with none of
+    /// `fallback_places` to run at, it waits for room at one of these.
+    pub(super) full_places: Vec<(PlaceId, NodeId)>,
     /// Nodes no thread is sent to: those of places that are switched off
     /// or take no thread, such as the node on the hub's machine switched
     /// off.
@@ -3262,7 +3265,7 @@ pub(super) fn ready(store: &SqliteStore, thread: &ThreadId, given: Option<Runs>,
     };
     let place_node = at.as_ref().and_then(|place| place.node.clone());
     let place_flexible = at.as_ref().is_some_and(|place| place.auto_node && row.pinned_place.as_ref() != Some(&place.id));
-    let fallback_places = if place_flexible { store.fallback_places(&row)? } else { Vec::new() };
+    let pill_record::Fallbacks { room: fallback_places, full: full_places } = if place_flexible { store.fallbacks(&row)? } else { Default::default() };
     let place = at.map(|place| place.name);
     let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
     let ask_before = ask_before_of(workspace.as_ref(), role.as_ref());
@@ -3290,7 +3293,7 @@ pub(super) fn ready(store: &SqliteStore, thread: &ThreadId, given: Option<Runs>,
     let queued_helpers = store.queued_helpers(thread).unwrap_or_default();
     let context = ContextPolicy::of(role.as_ref());
     let no_ai_attribution = !no_ai_attribution_repos(project.as_ref()).is_empty();
-    Ok(Some(Ready { row, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools, on_assistant, queued_helpers, context, no_ai_attribution }))
+    Ok(Some(Ready { row, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools, on_assistant, queued_helpers, context, no_ai_attribution }))
 }
 
 /// The repositories `project` links with `no_ai_attribution` set: those

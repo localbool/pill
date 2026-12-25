@@ -5317,6 +5317,8 @@ pub(crate) fn resource_take(ctx: &mut Ctx, a: &ResourceTake) -> R<Output> {
         resuming: false,
         why: Some(why),
         held,
+        moved: false,
+        stranded: Vec::new(),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -5466,6 +5468,9 @@ pub(crate) fn queue_move(ctx: &mut Ctx, a: &QueueMove) -> R<Output> {
     if let (Runner::Job { job }, false) = (&entry.who, matches!(a.to, Capacity::Resource { .. })) {
         return invalid(format!("job {job} waits in the queue only for a resource: move it to another resource, or take it out with `queue_cancel`"));
     }
+    if !entry.stranded.is_empty() {
+        return conflict("its turn was let in already, and starts at the first machine it may run on that has room, so it waits for no one of them: `queue_cancel` takes it out of the queue, its message kept");
+    }
     capacity_exists(ctx, &a.to)?;
     // Only onto a resource that reaches who waits, whoever moves it.
     if let Capacity::Resource { resource } = &a.to {
@@ -5473,6 +5478,7 @@ pub(crate) fn queue_move(ctx: &mut Ctx, a: &QueueMove) -> R<Output> {
     }
     let from = entry.waits_for.clone();
     entry.waits_for = a.to.clone();
+    entry.moved = true;
     ctx.put(&mut entry)?;
     ctx.emit(
         EventKind::QueueMoved,
@@ -5513,6 +5519,28 @@ pub(crate) fn queue_cancel(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
         };
     };
     let key = a.who.key();
+    // A turn let in already is running, though on no machine yet: it ends
+    // here, and what it was to take stays queued and rests, as below. Never
+    // stopped (`thread.interrupt`), which would take its message with it.
+    if let (false, Runner::Thread { thread }) = (entry.stranded.is_empty(), &a.who) {
+        let mut row: Thread = ctx.need(thread.as_str())?;
+        // Over already, or not its turn: only its place here is left.
+        if row.state != ThreadState::Running || row.turn != entry.turn {
+            strand_over(ctx, thread)?;
+            return Ok(Output::Done);
+        }
+        ctx.remove(RowKind::QueueEntry, &key)?;
+        // Said before the turn's end, with no `why` (someone took it out):
+        // the hub knows by then that it is to ask for no other.
+        ctx.emit(EventKind::QueueCancelled, RowRef::new(RowKind::QueueEntry, key), turn_routine_detail(row.turn_routine.as_ref(), json!({ "who": a.who, "stranded": true })));
+        end_turn(ctx, &mut row, HowEnded::Interrupted, Some("its place in the queue was cancelled".into()))?;
+        let mut row: Thread = ctx.need(thread.as_str())?;
+        row.wait_cancelled_at = Some(ctx.now);
+        row.state = ThreadState::Asleep;
+        ctx.put(&mut row)?;
+        helper_cancelled(ctx, &row, CancelNotice::Silent)?;
+        return Ok(Output::Done);
+    }
     ctx.remove(RowKind::QueueEntry, &key)?;
     let mut cancelled_helper = None;
     // A routine's turn that waited, cancelled, is still that run's.
@@ -6401,16 +6429,16 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
     let who = Runner::Thread {
         thread: row.id.clone(),
     };
+    // Its last turn's place in the queue, let in and never begun, is no
+    // wait of this one's.
+    strand_over(ctx, &row.id)?;
     if let Some(mut entry) = ctx.get::<QueueEntry>(&who.key())? {
         if matches!(entry.waits_for, Capacity::Resource { .. }) {
             return conflict("it is waiting for a resource; a turn can start once it has it");
         }
         // Its node runs the turn it waits with already: where room is all
         // that keeps it waiting, it is let in, as the queue would let it in.
-        let only = match &entry.waits_for {
-            Capacity::Place { place } => Some(place.clone()),
-            _ => None,
-        };
+        let only = hub::queue_keeps_to(ctx, &entry)?;
         // It takes no message of its queue: what waits there waits on, for
         // the turn after it. Kept out, it waits on as it was.
         if let Some(begun) = begun {
@@ -6626,6 +6654,8 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
         resuming,
         why: Some(why.clone()),
         held,
+        moved: false,
+        stranded: Vec::new(),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -8078,8 +8108,82 @@ pub(crate) fn show_lasting_worker(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
     Ok(())
 }
 
+/// Lets go of a running turn's place in the queue ([`QueueEntry::stranded`]),
+/// if it has one: a node took the turn, or it is over.
+pub(crate) fn strand_over(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
+    let who = Runner::Thread { thread: thread.clone() };
+    if ctx.get::<QueueEntry>(&who.key())?.is_some_and(|entry| !entry.stranded.is_empty()) {
+        ctx.remove(RowKind::QueueEntry, &who.key())?;
+        ctx.emit(EventKind::QueueCancelled, RowRef::new(RowKind::QueueEntry, who.key()), json!({ "why": "it waits for no other machine now", "stranded": true }));
+    }
+    Ok(())
+}
+
+/// `hub.turn_stranded`: the running turn was let in at a machine that is
+/// away, and every other it may run at is full. It takes its place in the
+/// queue again as it stood there when it was let in, so room at any of them
+/// goes to whoever is first, it or a turn waiting: the queue is weighed at
+/// once, for room that came since the hub looked. Its thread runs on
+/// meanwhile, holding what it was let in with.
+pub(crate) fn turn_stranded(ctx: &mut Ctx, a: &TurnStranded) -> R<Output> {
+    let row = match running_turn(ctx, &a.thread, &a.turn)? {
+        Ok(row) => row,
+        Err(skipped) => return Ok(skipped),
+    };
+    let skipped = |reason: &str| Ok(Output::Skipped { reason: reason.into() });
+    if row.place.as_ref() != Some(&a.place) {
+        return skipped("it is at another place now");
+    }
+    let Some(first) = a.places.first() else { return invalid("name where the turn may run") };
+    let who = Runner::Thread { thread: row.id.clone() };
+    let waits_for = Capacity::Place { place: first.clone() };
+    let entry = match ctx.get::<QueueEntry>(&who.key())? {
+        Some(entry) if entry.stranded.is_empty() => return conflict("it waits in the queue for something else"),
+        Some(entry) if entry.stranded == a.places => None,
+        Some(entry) => Some((false, QueueEntry { waits_for: waits_for.clone(), stranded: a.places.clone(), ..entry })),
+        None => {
+            let (project, outcome_rank, priority) = standing_of(ctx, &who)?;
+            let hub::Stood { entered_at, person_waiting, run_next, resuming } = match hub::stood_as_let_in(ctx, &who.key(), &a.turn)? {
+                Some(stood) => stood,
+                None => hub::Stood { entered_at: row.running_since.unwrap_or(ctx.now), person_waiting: person_waits(&row), run_next: None, resuming: false },
+            };
+            let entry = QueueEntry {
+                who: who.clone(),
+                waits_for: waits_for.clone(),
+                project,
+                outcome_rank,
+                priority,
+                entered_at,
+                person_waiting,
+                run_next,
+                lease: None,
+                turn: Some(a.turn.clone()),
+                resuming,
+                why: Some(hub::why_stranded(ctx, &waits_for)?),
+                held: None,
+                moved: false,
+                stranded: a.places.clone(),
+                rev: Revision::ZERO,
+                created_rev: Revision::ZERO,
+            };
+            Some((true, entry))
+        }
+    };
+    // Said again with nothing changed, the queue has nothing new to weigh:
+    // whatever room came since weighed it.
+    if let Some((new, mut entry)) = entry {
+        ctx.put(&mut entry)?;
+        if new {
+            ctx.emit(EventKind::QueueEntered, ctx::row_ref(&entry), json!({ "who": who, "waits_for": waits_for, "turn": a.turn, "stranded": true }));
+        }
+        ctx.room = true;
+    }
+    Ok(Output::Done)
+}
+
 /// Ends the turn a thread runs now, and says how.
 fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<String>) -> R<()> {
+    strand_over(ctx, &row.id)?;
     // A routine's own turn (it took a message the routine sent): how it
     // ends is its run's. Kept on the row for a put-back of its message
     // ([`steer_folded`]) until the next turn is wanted.
@@ -8686,6 +8790,21 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
             if elsewhere {
                 let there = super::targets::place_on(ctx, node)?;
                 if row.place != there {
+                    // Never over its room, for a turn no target sends there
+                    // and that lives nowhere yet: its machine was away, the
+                    // queue gave it room elsewhere, and the hub found its
+                    // machine back before it heard so. Its room here may be
+                    // another's by now; it has the one it was given. Only a
+                    // turn still to be sent, which names its message: one
+                    // its node began by itself runs there already (told with
+                    // none), and is let in over that room, as [`turn_begun`]
+                    // lets one in.
+                    if let Some(at) = &there {
+                        if a.message.is_some() && lived_on.is_none() && !hub::room_for(ctx, &row, at)? && super::targets::placed_target(ctx, &row)?.is_none() {
+                            let capacity = Capacity::Place { place: at.clone() };
+                            return no(Rejected::Full { reason: hub::no_room(ctx, &capacity)?, capacity });
+                        }
+                    }
                     row.place = there;
                     // The place it left has room again.
                     ctx.room = true;
@@ -8751,6 +8870,12 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
         let pinned_elsewhere = row.pinned_place.as_ref().is_some_and(|p| p != place);
         let takes = at.is_some_and(|p| p.kind.takes_threads() && p.state != PlaceState::Off);
         if !pinned_elsewhere && takes && row.place.as_ref() != Some(place) {
+            // Its room may have gone since the hub looked: never over it. It
+            // waits for some in the queue instead (`hub.turn_stranded`).
+            if !hub::room_for(ctx, &row, place)? {
+                let capacity = Capacity::Place { place: place.clone() };
+                return no(Rejected::Full { reason: hub::no_room(ctx, &capacity)?, capacity });
+            }
             row.place = Some(place.clone());
             // The place it left has room again.
             ctx.room = true;
@@ -8809,6 +8934,7 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // Its harness session's clock starts at its first turn: a thread from
     // before rotation was kept, too (`pill_proto::rotation`).
     row.rotation.session_started_at.get_or_insert(ctx.now);
+    strand_over(ctx, &row.id)?;
     ctx.put(&mut row)?;
     ctx.emit(
         EventKind::TurnRunning,

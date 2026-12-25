@@ -3033,9 +3033,15 @@ impl SqliteStore {
     /// The places, with their nodes, a thread may run at while the machine
     /// its own place names is away: only for a place the hub made for a
     /// machine, and only among places its project, its role and its reach
-    /// allow (`fallback.rs`).
+    /// allow (`fallback.rs`). Those with room now.
     pub fn fallback_places(&self, thread: &Thread) -> Result<Vec<(PlaceId, NodeId)>, StoreError> {
-        Ok(crate::fallback::fallback_places(&self.conn, thread)?)
+        Ok(self.fallbacks(thread)?.room)
+    }
+
+    /// [`SqliteStore::fallback_places`], and beside them those it could run
+    /// at but for their room.
+    pub fn fallbacks(&self, thread: &Thread) -> Result<crate::Fallbacks, StoreError> {
+        Ok(crate::fallback::fallbacks(&self.conn, thread)?)
     }
 
     /// Where-it-runs targets from Places, safest first.

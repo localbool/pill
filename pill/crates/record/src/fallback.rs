@@ -13,19 +13,29 @@ use crate::ctx::{self, R};
 use crate::registry::Look;
 
 /// The places, with their nodes, a thread may run at instead of its own,
-/// in id order, each with room. None for a thread kept where it is:
-/// pinned, run for a contact other than the owner, sent to a target of its
-/// own, or at a place a member made.
-pub(crate) fn fallback_places(conn: &Connection, thread: &Thread) -> R<Vec<(PlaceId, NodeId)>> {
+/// each list in id order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fallbacks {
+    /// Those with room now.
+    pub room: Vec<(PlaceId, NodeId)>,
+    /// Those that run as many as they may: one takes it once a turn there
+    /// ends.
+    pub full: Vec<(PlaceId, NodeId)>,
+}
+
+/// Where a thread may run instead of at its own place. Nowhere for a thread
+/// kept where it is: pinned, run for a contact other than the owner, sent to
+/// a target of its own, or at a place a member made.
+pub(crate) fn fallbacks(conn: &Connection, thread: &Thread) -> R<Fallbacks> {
     if thread.pinned_place.is_some() || thread.runs_at.is_some() {
-        return Ok(Vec::new());
+        return Ok(Fallbacks::default());
     }
     if thread.assistant.as_ref().is_some_and(|session| session.contact_tier != Tier::Owner) {
-        return Ok(Vec::new());
+        return Ok(Fallbacks::default());
     }
-    let Some(at) = &thread.place else { return Ok(Vec::new()) };
+    let Some(at) = &thread.place else { return Ok(Fallbacks::default()) };
     if !ctx::get::<Place>(conn, at.as_str())?.is_some_and(|p| p.auto_node) {
-        return Ok(Vec::new());
+        return Ok(Fallbacks::default());
     }
     let reaching = reaching_of(thread, &Look(conn))?;
     let role = match &thread.role {
@@ -57,8 +67,9 @@ pub(crate) fn fallback_places(conn: &Connection, thread: &Thread) -> R<Vec<(Plac
     }
     // A top-level assistant main thread takes a place whatever its room, as
     // it would have started there (`hub::start_among`).
-    let exempt = crate::hub::is_assistant_main_thread(thread, crate::hub::owners_assistant_in(conn)?.as_ref());
-    let mut out = Vec::new();
+    // A thread in a project is never one, and reads nothing more for it.
+    let exempt = thread.project.is_none() && crate::hub::is_assistant_main_thread(thread, crate::hub::owners_assistant_in(conn)?.as_ref());
+    let mut out = Fallbacks::default();
     for place in covering {
         if &place.id == at || place.state == PlaceState::Off {
             continue;
@@ -67,8 +78,13 @@ pub(crate) fn fallback_places(conn: &Connection, thread: &Thread) -> R<Vec<(Plac
         let usable = ctx::get::<Node>(conn, node.as_str())?.is_some_and(|n| !n.revoked && n.sandbox.is_none() && n.state.takes_work());
         // Full, it takes no more than it would have: counted as
         // `hub::start_among` counts it, assistant main threads taking none.
-        if usable && (exempt || crate::hub::running_on_place_in(conn, &place.id)? < place.at_once as i64) {
-            out.push((place.id, node));
+        if !usable {
+            continue;
+        }
+        if exempt || crate::hub::running_on_place_in(conn, &place.id)? < place.at_once as i64 {
+            out.room.push((place.id, node));
+        } else {
+            out.full.push((place.id, node));
         }
     }
     Ok(out)

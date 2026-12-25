@@ -6601,6 +6601,18 @@ pub struct LeaseWaitSet {
     pub wait: Option<LeaseWait>,
 }
 
+/// That a thread's running turn was let in at `place`, whose machine is
+/// away, while every other place it may run at is full.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnStranded {
+    pub thread: ThreadId,
+    pub turn: TurnId,
+    /// Where the record had it as the hub looked.
+    pub place: PlaceId,
+    /// Where it may run once there is room, each on a connected machine.
+    pub places: Vec<PlaceId>,
+}
+
 /// A machine joined with a token: the hub checked the token's digest and
 /// the record pairs it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -7216,6 +7228,7 @@ impl Command {
                 | Command::HubTurnWanted(_)
                 | Command::HubTurnBegun(_)
                 | Command::HubTurnStarted(_)
+                | Command::HubTurnStranded(_)
                 | Command::HubHelperWanted(_)
                 | Command::HubLocalNode(_)
                 | Command::HubMoved(_)
@@ -8431,6 +8444,7 @@ commands! {
     "hub.turn_begun" => HubTurnBegun(TurnBegun), Hub, None, "A thread's node began a turn by itself, which the record did not start. It starts as `hub.turn_wanted` would; where room is all it lacks (its role or its place at `at_once`), it is let in over that room and counted, so what waits behind it waits until the count is under the limit again. A paused hub, project, place or node, a model that is not up, work out of reach or an ask that blocks it still keep it out, as for any turn.";
     "hub.helper_wanted" => HubHelperWanted(HelperWanted), Hub, None, "A harness wants to start a helper from a thread. The helper's row is made under its parent and its first run starts, if its role may do no more than its parent's and its role and place have room; otherwise it is refused with the reason and no row is left. A later task for a helper that is there is asked for the same way: it starts, or waits in the queue until there is room. In a harness that runs nothing without a model, a helper naming none gets its parent's (in that harness) or the workspace default where it runs there, or is refused naming the models it runs.";
     "hub.turn_started" => HubTurnStarted(TurnStart), Hub, None, "Where a turn the queue let in runs: its node, its harness and its model, which the thread's row takes, and for a turn in a cloud sandbox of its own the sandbox's provider (kept only where the thread's target, or a contact's pin, allows it). Skipped for a turn that is not the thread's turn now.";
+    "hub.turn_stranded" => HubTurnStranded(TurnStranded), Hub, None, "A running turn was let in at a place whose machine is away, and every other place it may run at, each on a connected machine, is full. It waits in the queue again, in the order it had there, and the first of those places with room takes it. Skipped for a turn that is not the thread's running one, or one at another place by now.";
     "hub.turn_ended" => HubTurnEnd(TurnEnd), Hub, None, "A turn ended, and how: completed, interrupted or failed, with the reason. Room appears for the first in the queue. An end for a turn that is not the thread's turn now changes nothing, so a late report never ends a newer turn.";
     "hub.turn_cut" => HubTurnCut(TurnCut), Hub, None, "A turn was cut short by a crash where it ran. It ends as interrupted with the reason, the asks raised in that turn that block the thread and its harness's own requests are withdrawn with that reason (a non-blocking ask of pill's stays open), and a turn is wanted again for whom the cut one was, which the queue admits like any other; a thread waiting in the queue for a resource wants it only once that wait is over, still for the member when the cut turn was his, in the turn that takes its carry-on.";
     "hub.progress" => HubProgress(TurnProgress), Hub, None, "What a running turn last did: its last line, the time and number of its last piece, and its context in use. At most once a second for a thread.";

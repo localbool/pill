@@ -467,6 +467,313 @@ async fn a_message_no_node_ran_is_told_once_however_often_it_is_tried() {
     assert!(!hub.log_text().contains("a notice could not be posted"), "{}", hub.log_text());
 }
 
+/// Two machines on a fresh hub: a laptop, paired first so new work goes to
+/// its place first, that never connected, with room for three turns, and a
+/// desktop that is up, with room for one. The laptop's and the desktop's id
+/// and key.
+fn a_machine_away_and_one_up(hub: &HubProcess, client: &mut Client) -> [(String, String); 2] {
+    client.harness("a-harness");
+    let machines = [hub.pair("My laptop"), hub.pair("My desktop")];
+    let places = client.get("rows", json!({ "kind": "place" }));
+    for ((node, _), at_once) in machines.iter().zip([3, 1]) {
+        let place = places.as_array().unwrap().iter().find(|place| place["row"]["node"] == node.as_str()).expect("its place");
+        client.done("place.update", json!({ "place": place["row"]["id"], "at_once": at_once }));
+    }
+    machines
+}
+
+/// A thread told `text`.
+fn told(client: &mut Client, text: &str) -> String {
+    let thread = client.created("thread.create", json!({ "title": text, "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": text }));
+    thread
+}
+
+/// The node begins the next turn it is sent. Whose it is.
+async fn begins(node: &mut StandIn) -> pill_proto::ThreadId {
+    let turn = a_turn(node).await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&turn.thread, 1, started()))).await;
+    turn.thread
+}
+
+async fn completes(node: &mut StandIn, thread: &pill_proto::ThreadId) {
+    node.send(&NodeFrame::Entry(mark_piece(thread, 2, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+}
+
+/// Once the thread's turn, let in at a machine that is away, waits in the
+/// queue for room at another.
+fn waits_for_room(client: &mut Client, thread: &str) {
+    wait("its turn to wait for room", QUICK, || {
+        let queue = client.get("queue", json!({}));
+        queue.as_array().unwrap().iter().any(|entry| entry["who"]["thread"] == thread && entry["stranded"].is_array()).then_some(())
+    });
+}
+
+/// One machine away and the other always full, more work coming all the
+/// while: turns let in at the machine that is away wait for the other's
+/// room, however long past the wait for a node, and so does what is queued
+/// behind them. None fails, each runs in the order it came, never passed by
+/// what came later, and never two in the room of one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turns_past_a_full_machine_run_in_order_while_another_is_away() {
+    let scratch = Scratch::new("room-elsewhere");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "1000")]);
+    let mut client = hub.client();
+    let [_, (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+
+    let mut came = vec![told(&mut client, "Task 0")];
+    let mut running = begins(&mut node).await;
+    came.extend((1..6).map(|n| told(&mut client, &format!("Task {n}"))));
+    let mut ran = vec![running.to_string()];
+    for thread in &came[1..4] {
+        waits_for_room(&mut client, thread);
+    }
+    // Past the wait for a node, twice over: the rest still wait.
+    no_turn(&mut node, Duration::from_millis(2_500)).await;
+    while ran.len() < came.len() {
+        if came.len() < 12 {
+            came.push(told(&mut client, &format!("Task {}", came.len())));
+        }
+        completes(&mut node, &running).await;
+        running = begins(&mut node).await;
+        ran.push(running.to_string());
+        no_turn(&mut node, Duration::from_millis(300)).await;
+    }
+    completes(&mut node, &running).await;
+    assert_eq!(ran, came, "each ran once, in the order it came");
+    for thread in &came {
+        let row = row_once(&mut node, &mut client, thread, "its turn's end", |row| row["state"] != "running" && row["state"] != "queued").await;
+        assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    }
+    assert_eq!(client.get("queue", json!({})), json!([]));
+}
+
+/// A turn waits for room at the one machine that is up, and that machine
+/// goes for good: it waits for a node from then, once as long as any turn
+/// does, and fails once, said once, its message still queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_waiting_for_room_fails_once_when_that_machine_goes_too() {
+    const NO_NODE: Duration = Duration::from_secs(6);
+    let scratch = Scratch::new("room-elsewhere-gone");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "6000")]);
+    let mut client = hub.client();
+    let [_, (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    told(&mut client, "Holds the desktop");
+    begins(&mut node).await;
+    let waits = told(&mut client, "Waits for it");
+    waits_for_room(&mut client, &waits);
+
+    let gone = Instant::now();
+    node.close().await;
+    let row = wait("its turn to fail", 3 * NO_NODE, || {
+        let (row, _) = client.thread(&waits);
+        (row["last_turn"]["how"] == "failed" && row["state"] != "running").then_some(row)
+    });
+    let after = gone.elapsed();
+    assert!(after > NO_NODE * 3 / 4 && after < NO_NODE * 5 / 3, "one wait for a node, from when the last went: {after:?}");
+    assert_eq!(row["queued"][0]["text"], "Waits for it", "{row}");
+    std::thread::sleep(Duration::from_millis(500));
+    let notices = client.get("rows", json!({ "kind": "notice" }));
+    let texts: Vec<&str> = notices.as_array().unwrap().iter().filter_map(|n| n["row"]["text"].as_str()).filter(|t| t.contains("could not start")).collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    let queue = client.get("queue", json!({}));
+    assert!(queue.as_array().unwrap().iter().all(|entry| entry["who"]["thread"] != waits.as_str()), "{queue}");
+}
+
+/// The machine a turn was let in at is back, but paused: the turn goes on
+/// waiting for the other's room, and is never sent to the paused one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_waiting_for_room_is_never_sent_to_its_machine_back_paused() {
+    let scratch = Scratch::new("room-elsewhere-paused");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "1000")]);
+    let mut client = hub.client();
+    let [(laptop, laptop_key), (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    told(&mut client, "Holds the desktop");
+    let running = begins(&mut node).await;
+    let waits = told(&mut client, "Waits for it");
+    waits_for_room(&mut client, &waits);
+
+    client.done("node.pause", json!({ "node": laptop }));
+    let (mut paused, _) = StandIn::welcomed(&hub.address(), &laptop, &laptop_key).await;
+    no_turn(&mut paused, Duration::from_millis(2_500)).await;
+    waits_for_room(&mut client, &waits);
+    completes(&mut node, &running).await;
+    assert_eq!(begins(&mut node).await.as_str(), waits);
+    no_turn(&mut paused, Duration::from_millis(300)).await;
+}
+
+/// The message of a turn waiting for room, taken back: the turn ends at
+/// once, with nothing to run, and never takes the room that comes, which is
+/// the next thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_waiting_for_room_ends_as_its_message_is_cancelled() {
+    let scratch = Scratch::new("room-elsewhere-cancelled");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "600000")]);
+    let mut client = hub.client();
+    let [_, (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    told(&mut client, "Holds the desktop");
+    let running = begins(&mut node).await;
+    let [taken_back, next] = ["Taken back", "Next"].map(|text| told(&mut client, text));
+    waits_for_room(&mut client, &taken_back);
+    waits_for_room(&mut client, &next);
+
+    let message = client.thread(&taken_back).0["queued"][0]["id"].clone();
+    client.done("thread.queued_cancel", json!({ "thread": taken_back, "message": message }));
+    let row = row_once(&mut node, &mut client, &taken_back, "its turn to end", |row| row["state"] != "running" && row["state"] != "queued").await;
+    assert_eq!((&row["last_turn"]["how"], &row["queued"]), (&json!("completed"), &json!([])), "{row}");
+    completes(&mut node, &running).await;
+    let running = begins(&mut node).await;
+    assert_eq!(running.as_str(), next, "the room is the next one's");
+    completes(&mut node, &running).await;
+    no_turn(&mut node, Duration::from_millis(500)).await;
+    assert_eq!(client.get("queue", json!({})), json!([]));
+}
+
+/// Taken out of the queue while it waits for room, a turn ends and its
+/// message stays, at rest: it runs neither as room comes nor by itself, but
+/// once something new is said, before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_waiting_for_room_taken_out_of_the_queue_keeps_its_message_at_rest() {
+    let scratch = Scratch::new("room-elsewhere-taken-out");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "1000")]);
+    let mut client = hub.client();
+    let [_, (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    told(&mut client, "Holds the desktop");
+    let running = begins(&mut node).await;
+    let waits = told(&mut client, "Waits for it");
+    waits_for_room(&mut client, &waits);
+
+    client.done("queue.cancel", json!({ "who": { "kind": "thread", "thread": waits } }));
+    completes(&mut node, &running).await;
+    // Room, and past the wait for a node: it rests.
+    no_turn(&mut node, Duration::from_millis(2_500)).await;
+    let (row, _) = client.thread(&waits);
+    assert_eq!((&row["state"], &row["queued"][0]["text"], &row["last_turn"]["how"]), (&json!("asleep"), &json!("Waits for it"), &json!("interrupted")), "{row}");
+
+    client.done("thread.send", json!({ "thread": waits, "text": "Go on" }));
+    let turn = a_turn(&mut node).await;
+    assert_eq!((turn.thread.as_str(), turn.message.text.as_str()), (waits.as_str(), "Waits for it"));
+}
+
+/// Stopped while it waits for room, a turn ends and its message goes with
+/// it: it never runs, not as the room comes, which is the next thread's, nor
+/// after. (No machine ever had its thread, so none holds what it said.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_waiting_for_room_is_stopped_with_its_message() {
+    let scratch = Scratch::new("room-elsewhere-stopped");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "1000")]);
+    let mut client = hub.client();
+    let [_, (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    told(&mut client, "Holds the desktop");
+    let running = begins(&mut node).await;
+    let [stopped, next] = ["Stopped", "Next"].map(|text| told(&mut client, text));
+    waits_for_room(&mut client, &stopped);
+    waits_for_room(&mut client, &next);
+
+    client.done("thread.interrupt", json!({ "thread": stopped }));
+    let row = row_once(&mut node, &mut client, &stopped, "its turn to end", |row| row["state"] != "running" && row["state"] != "queued").await;
+    assert_eq!((&row["last_turn"]["how"], &row["queued"]), (&json!("interrupted"), &json!([])), "{row}");
+    completes(&mut node, &running).await;
+    let running = begins(&mut node).await;
+    assert_eq!(running.as_str(), next, "the room is the next one's");
+    completes(&mut node, &running).await;
+    no_turn(&mut node, Duration::from_millis(1_500)).await;
+    assert_eq!(client.get("queue", json!({})), json!([]));
+}
+
+/// A machine that was paused as a turn found every other full is resumed:
+/// the turn runs there at once, though nothing ended where it waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_waiting_for_room_runs_on_a_machine_resumed_meanwhile() {
+    let scratch = Scratch::new("room-elsewhere-resumed");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "600000")]);
+    let mut client = hub.client();
+    let [_, (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+    let (spare, spare_key) = hub.pair("My spare");
+    client.done("node.pause", json!({ "node": spare }));
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    let (mut resumed, _) = StandIn::welcomed(&hub.address(), &spare, &spare_key).await;
+    told(&mut client, "Holds the desktop");
+    begins(&mut node).await;
+    let waits = told(&mut client, "Waits for it");
+    waits_for_room(&mut client, &waits);
+    no_turn(&mut resumed, Duration::from_millis(300)).await;
+
+    client.done("node.resume", json!({ "node": spare }));
+    assert_eq!(begins(&mut resumed).await.as_str(), waits);
+    no_turn(&mut node, Duration::from_millis(300)).await;
+}
+
+/// The one machine a turn waits for room at is paused: it waits for a node
+/// from then, once, and fails once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_waiting_for_room_fails_once_when_that_machine_is_paused() {
+    const NO_NODE: Duration = Duration::from_secs(6);
+    let scratch = Scratch::new("room-elsewhere-then-paused");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "6000")]);
+    let mut client = hub.client();
+    let [_, (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    told(&mut client, "Holds the desktop");
+    begins(&mut node).await;
+    let waits = told(&mut client, "Waits for it");
+    waits_for_room(&mut client, &waits);
+
+    let paused = Instant::now();
+    client.done("node.pause", json!({ "node": id }));
+    let row = wait("its turn to fail", 3 * NO_NODE, || {
+        let (row, _) = client.thread(&waits);
+        (row["last_turn"]["how"] == "failed" && row["state"] != "running").then_some(row)
+    });
+    let after = paused.elapsed();
+    assert!(after > NO_NODE * 3 / 4 && after < NO_NODE * 5 / 3, "one wait for a node, from the pause: {after:?}");
+    assert_eq!(row["queued"][0]["text"], "Waits for it", "{row}");
+}
+
+/// The one machine a turn may wait for room at is paused, as it waits or
+/// before it came, and resumed soon after, full all the while: the turn
+/// waits for its room again, however long past the wait for a node, and
+/// runs once there is some.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_waits_for_room_again_at_a_machine_paused_and_resumed() {
+    for paused_first in [false, true] {
+        let scratch = Scratch::new("room-elsewhere-paused-resumed");
+        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_NO_NODE_MS", "3000")]);
+        let mut client = hub.client();
+        let [_, (id, key)] = a_machine_away_and_one_up(&hub, &mut client);
+        let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+        told(&mut client, "Holds the desktop");
+        let running = begins(&mut node).await;
+        if paused_first {
+            client.done("node.pause", json!({ "node": id }));
+        }
+        let waits = told(&mut client, "Waits for it");
+        if !paused_first {
+            waits_for_room(&mut client, &waits);
+            client.done("node.pause", json!({ "node": id }));
+        }
+        // Long enough for its wait for a node to have begun, and no longer.
+        no_turn(&mut node, Duration::from_millis(700)).await;
+        let (row, _) = client.thread(&waits);
+        assert_eq!(row["state"], "running", "paused first {paused_first}: {row}");
+
+        client.done("node.resume", json!({ "node": id }));
+        no_turn(&mut node, Duration::from_millis(7_000)).await;
+        let (row, _) = client.thread(&waits);
+        assert_eq!((&row["state"], &row["last_turn"]), (&json!("running"), &serde_json::Value::Null), "paused first {paused_first}: {row}");
+        waits_for_room(&mut client, &waits);
+        completes(&mut node, &running).await;
+        assert_eq!(begins(&mut node).await.as_str(), waits, "paused first {paused_first}");
+    }
+}
+
 /// A thread made on an API provider that a member then switched off: its
 /// next turn is refused with why, never sent to the node, its message still
 /// queued. Switching the provider on again (as the refusal says to) starts

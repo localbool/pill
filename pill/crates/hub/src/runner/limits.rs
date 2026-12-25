@@ -151,8 +151,10 @@ pub(super) enum PlacementLift {
     Contact(String),
     /// Every lasting placement refusal, and every message refused as its
     /// cloud sandbox could not be started (`sandbox_start_refused`): a node
-    /// paired, joined, revoked or its Isolated VM set, or a place, a sandbox
-    /// provider or a reach changed.
+    /// paired, joined, revoked, paused, resumed or its Isolated VM set, or a
+    /// place, a sandbox provider or a reach changed. And every turn that
+    /// waits for somewhere to run ([`Runner::waiters`]): which it may run at
+    /// may be others now.
     Placements,
 }
 
@@ -174,7 +176,7 @@ pub(super) fn placement_lift(event: &Event) -> Option<PlacementLift> {
         // Only a change of the role's target says `target`.
         (EventKind::RoleUpdated, RowKind::Role) if event.detail.get("target").is_some() => Some(PlacementLift::Role(event.row.id.clone())),
         (EventKind::AssistantContactChanged, _) => event.detail["contact"].as_str().map(|contact| PlacementLift::Contact(contact.to_owned())),
-        (EventKind::NodePaired | EventKind::NodeJoined | EventKind::NodeRevoked | EventKind::NodeVmSet, RowKind::Node)
+        (EventKind::NodePaired | EventKind::NodeJoined | EventKind::NodeRevoked | EventKind::NodeStateSet | EventKind::NodeVmSet, RowKind::Node)
         | (EventKind::PlaceAdded | EventKind::PlaceUpdated | EventKind::PlaceRemoved, RowKind::Place)
         | (
             EventKind::ReachSet
@@ -189,6 +191,38 @@ pub(super) fn placement_lift(event: &Event) -> Option<PlacementLift> {
         ) => Some(PlacementLift::Placements),
         _ => None,
     }
+}
+
+/// What a batch of events does to where threads may run
+/// ([`PlacementLift::Placements`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlacementsChanged {
+    Not,
+    /// Machines were paused or turned off, and nothing else: a turn that
+    /// waits for a machine has none it had not before.
+    Fewer,
+    Other,
+}
+
+pub(super) fn placements_changed(events: &[Event]) -> PlacementsChanged {
+    let away = |event: &Event| event.kind == EventKind::NodeStateSet && serde_json::from_value::<pill_proto::NodeState>(event.detail["state"].clone()).is_ok_and(|state| !state.takes_work());
+    let mut changed = PlacementsChanged::Not;
+    for event in events.iter().filter(|event| placement_lift(event) == Some(PlacementLift::Placements)) {
+        if !away(event) {
+            return PlacementsChanged::Other;
+        }
+        changed = PlacementsChanged::Fewer;
+    }
+    changed
+}
+
+/// The thread whose turn `event` says was given room at another machine
+/// while its own is away ([`Runner::waits_for_room`]).
+pub(super) fn room_given(event: &Event) -> Option<ThreadId> {
+    if event.kind != EventKind::QueueAdmitted || event.detail["stranded"] != true {
+        return None;
+    }
+    event.row.id.strip_prefix("thread:").and_then(|id| ThreadId::parse(id).ok())
 }
 
 /// Whether `lift` lets go of `thread`'s refusal, or of its turn waiting
@@ -2905,6 +2939,30 @@ impl Runner {
             self.want(&thread).await;
         }
         placed_again
+    }
+
+    /// The turns waiting for room at another machine while theirs is away
+    /// ([`Runner::waits_for_room`]), in the order of their ids.
+    pub(super) fn room_waiters(&self) -> Vec<ThreadId> {
+        let mut threads: Vec<ThreadId> = self.waits_for_room.iter().cloned().collect();
+        threads.sort();
+        threads
+    }
+
+    /// The threads whose turn waits for somewhere to run, for room or for
+    /// want of any machine, in the order of their ids.
+    pub(super) fn waiters(&self) -> Vec<ThreadId> {
+        let mut threads: Vec<ThreadId> = self.waiting.keys().cloned().collect();
+        threads.sort();
+        threads
+    }
+
+    /// A machine went away: each turn waiting for room at another looks
+    /// again at which are up. With one left it waits on for that; with none
+    /// it waits for a node from now, as any turn does, and fails once that
+    /// wait is over ([`Runner::on_no_node`]).
+    pub(super) async fn look_again_for_room(&mut self) {
+        self.place_again(self.room_waiters()).await;
     }
 
     /// Places again each turn [`Runner::lift_placements`] let go of that

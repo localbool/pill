@@ -8,6 +8,10 @@ use std::collections::BTreeSet;
 /// before it fails ([`Msg::NoNodeCheck`]).
 const SANDBOX_TRIES_WAITED: usize = 4;
 
+/// Why a turn waits whose machine is away while every other it may run at
+/// is full.
+const ROOM_ELSEWHERE: &str = "its machine is away, and every other it may run on is full";
+
 /// How long a turn's start waits for a shared reader to take its optional
 /// context read: its project's pulse and relevance, the owner's
 /// cross-project pulse. With every shared reader held by long reads, the
@@ -2148,6 +2152,7 @@ impl Runner {
     /// the next turn.
     pub(super) async fn after_turn(&mut self, thread: &ThreadId) {
         self.waiting.remove(thread);
+        self.waits_for_room.remove(thread);
         self.sandbox_said.remove(thread);
         self.lease_wait_said.remove(thread);
         // A standalone compaction (of no turn) goes on, holding its node.
@@ -2159,6 +2164,14 @@ impl Runner {
         self.handed.remove(thread);
         self.compacting.remove(thread);
         self.compacting_let_go.remove(thread);
+        // Taken out of the queue while it waited for room, let in already
+        // (`queue.cancel`): what it leaves queued rests until something new
+        // comes, as for one still waiting to be let in. Never for a wait for
+        // a resource, cancelled as its turn went on: what is queued behind
+        // that turn runs.
+        if self.sweep_rested.get(thread) == Some(&true) {
+            return;
+        }
         self.want(thread).await;
     }
 
@@ -2415,8 +2428,10 @@ impl Runner {
             // Started with nothing to say to it. When the hub is looking
             // again, the message has been handed over and the node is about
             // to show the turn. When the record has only now started it,
-            // there is nothing to run.
-            let gone = prepared.is_some_and(|key| key.turn == row.turn) && !sent_for_turn(&view.sent, row.turn.as_ref());
+            // there is nothing to run. Nor is there for one that waits for
+            // somewhere to run, its message cancelled meanwhile: nothing of
+            // it is on a node, and it would hold its room for good.
+            let gone = (prepared.is_some_and(|key| key.turn == row.turn) || self.waiting.contains_key(thread)) && !sent_for_turn(&view.sent, row.turn.as_ref());
             if (fresh || gone) && !view.turn_open {
                 self.end_turn(thread, format!("turn-ended:{thread}:empty:{}", self.record.revision()), HowEnded::Completed, None).await;
             }
@@ -3024,8 +3039,7 @@ impl Runner {
         }
         // It waits for no lease, node or read any more.
         self.lease_held.remove(thread);
-        self.waiting.remove(thread);
-        self.wait_why.remove(thread);
+        self.no_longer_waits(thread);
         self.transcripts.view(thread).map(|view| view.sent).unwrap_or_default()
     }
 
@@ -3073,7 +3087,7 @@ impl Runner {
     async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, gives_back: bool) -> Option<GivenBack> {
         let Due { row, mut view, message, handed } = due;
         // Its row is the one read last, never the one it was prepared from.
-        let Ready { row: _, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
+        let Ready { row: _, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
         // Noted on an Agent-Managed server its row no longer names and that
         // refuses its work (it moved before the hub let go of one here, or
         // as it stopped): it lives on no machine, so it is placed afresh,
@@ -3096,6 +3110,10 @@ impl Runner {
         let mut why = None;
         // The place it runs at instead of its own, when its machine is away.
         let mut moved_to: Option<PlaceId> = None;
+        // Its machine is away and the others it may run at are up, but full.
+        let mut for_room = false;
+        // Those others, by place: where it waits for room, should it.
+        let others_up = self.places_up(fallback_places.iter().chain(&full_places), &withheld, &machines);
         // It runs in a cloud sandbox of its own, over that sandbox's link:
         // never a node, so no row names one.
         let mut in_sandbox = false;
@@ -3224,7 +3242,11 @@ impl Runner {
                         Some(node)
                     }
                     None => {
-                        why = self.unreached_why(&view, place.as_deref(), place_node.as_ref(), place_flexible, &fallback_places, &withheld, &machines);
+                        for_room = view.node.is_none() && !others_up.is_empty();
+                        why = match for_room {
+                            true => Some(ROOM_ELSEWHERE.into()),
+                            false => self.unreached_why(&view, place.as_deref(), place_node.as_ref(), place_flexible, &fallback_places, &withheld, &machines),
+                        };
                         None
                     }
                 },
@@ -3339,7 +3361,11 @@ impl Runner {
                 Some(why) => self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: false }),
                 None => self.wait_why.remove(thread),
             };
-            if !self.waiting.contains_key(thread) {
+            let for_room = for_room && self.wait_for_room(thread, &row, others_up).await;
+            // It waited for room at machines that are gone now: its wait for
+            // a node is from now, not from when it first found them full.
+            let left = !for_room && self.waits_for_room.remove(thread);
+            if left || !self.waiting.contains_key(thread) {
                 let since = self.clock.now();
                 self.waiting.insert(thread.clone(), since);
                 // A sandbox being made or woken has longer than a node: as
@@ -3353,8 +3379,7 @@ impl Runner {
             }
             return None;
         };
-        self.waiting.remove(thread);
-        self.wait_why.remove(thread);
+        self.no_longer_waits(thread);
         // Where this turn runs, and whether that is anywhere but where its
         // last turn was taken (Thread Mobility): another machine, a cloud
         // sandbox from a machine or back, another sandbox. Read from what
@@ -3599,6 +3624,33 @@ impl Runner {
             let member_priority = matches!(row.turn_by, Some(Actor::Member { .. })) || person_waits_on(&message, &row.queued);
             let id = format!("turn-started:{thread}:{turn}:{at}");
             let started = if member_priority { self.record.hub_priority(id, start).await } else { self.record.hub(id, start).await };
+            // Its turn is over (taken out of the queue as it was placed,
+            // say): nothing of it is sent. Its end is on its way here.
+            if matches!(&started, Ok(applied) if !applied.replayed && matches!(applied.output, Output::Skipped { .. })) {
+                self.busy.remove(thread);
+                return None;
+            }
+            // Where it was placed is full: nothing of it was written. Its
+            // machine is away, and the room it found elsewhere went to
+            // another turn since it was read: it waits for room, as if it
+            // had found none. Or its machine is back just as the record gave
+            // it room elsewhere: it is placed there, as the record has it.
+            if let Err(Rejected::Full { .. }) = &started {
+                self.busy.remove(thread);
+                match moved_to {
+                    Some(_) => {
+                        self.wait_why.insert(thread.clone(), WaitWhy { why: ROOM_ELSEWHERE.into(), start_failed: false });
+                        self.wait_for_room(thread, &row, others_up).await;
+                    }
+                    None => self.later(PREP_LOOK_AGAIN, Msg::PlaceAgain { thread: thread.clone() }),
+                }
+                if !self.waiting.contains_key(thread) {
+                    let since = self.clock.now();
+                    self.waiting.insert(thread.clone(), since);
+                    self.later(Duration::from_millis(self.config.no_node_ms), Msg::NoNodeCheck { thread: thread.clone(), since });
+                }
+                return None;
+            }
             if let Err(Rejected::Invalid { reason }) = started {
                 if let Some(why) = placement_refusal(&reason) {
                     self.refuse_placing(thread, &message.id, why).await;
@@ -5203,12 +5255,59 @@ impl Runner {
         refuses
     }
 
+    /// Nothing of `thread` waits for somewhere to run any more: its turn
+    /// has a node, or is over.
+    pub(super) fn no_longer_waits(&mut self, thread: &ThreadId) {
+        self.waiting.remove(thread);
+        self.wait_why.remove(thread);
+        self.waits_for_room.remove(thread);
+    }
+
+    /// Those of `places` whose machine could run a turn now, but for their
+    /// room: connected, not withheld nor revoked, and reaching its work, as
+    /// [`Runner::node_for`] takes one.
+    fn places_up<'a>(&self, places: impl Iterator<Item = &'a (PlaceId, NodeId)>, withheld: &[NodeId], machines: &MachineReach) -> Vec<PlaceId> {
+        let paired = self.keys.nodes();
+        let mut up: Vec<PlaceId> = places
+            .filter(|(_, node)| self.outbox.connected(node) && !withheld.contains(node) && machines.reaches(node) && paired.iter().any(|known| &known.id == node && !known.revoked))
+            .map(|(place, _)| place.clone())
+            .collect();
+        up.sort();
+        up
+    }
+
+    /// `thread`'s turn, its machine away, waits for room at `places` in the
+    /// record's queue (`hub.turn_stranded`), in the order it had there, so
+    /// nothing behind it takes that room first. The record weighs it at once,
+    /// and says when it has some ([`limits::room_given`]). False where the
+    /// record does not take it so: it waits for a node, as any turn does.
+    async fn wait_for_room(&mut self, thread: &ThreadId, row: &Thread, places: Vec<PlaceId>) -> bool {
+        let (Some(turn), Some(place)) = (row.turn.clone(), row.place.clone()) else { return false };
+        let id = format!("turn-stranded:{thread}:{turn}:{}:{}", self.clock.now(), self.chunked.preps.generation);
+        let told = self.record.hub(id, Command::HubTurnStranded(pill_proto::command::TurnStranded { thread: thread.clone(), turn, place, places })).await;
+        match told.map(|applied| applied.output) {
+            Ok(Output::Done) => {
+                self.waits_for_room.insert(thread.clone());
+                true
+            }
+            // Moved in the record since it was read: looked at again as it
+            // is now.
+            Ok(_) => {
+                self.later(PREP_LOOK_AGAIN, Msg::PlaceAgain { thread: thread.clone() });
+                false
+            }
+            Err(why) => {
+                eprintln!("pill-hub: thread {thread}'s turn could not wait in the queue for room: {why}");
+                false
+            }
+        }
+    }
+
     /// A turn placed where the record refuses it (`hub::placement_gate`):
     /// nothing waits for it any more, and it ends failed with why, its
     /// message still queued, refused until something changes.
     pub(super) async fn refuse_placing(&mut self, thread: &ThreadId, message: &str, why: &str) {
-        self.waiting.remove(thread);
-        self.wait_why.remove(thread);
+        self.no_longer_waits(thread);
         self.sandbox_said.remove(thread);
         self.lease_wait_said.remove(thread);
         self.openings.remove(message);
@@ -6845,6 +6944,16 @@ impl Runner {
             self.later(PREP_LOOK_AGAIN, Msg::NoNodeCheck { thread, since });
             return;
         }
+        // Machines are there to run it, only full: it waits for their room
+        // in the record's queue, never failed for want of a node. Looked at
+        // again now and then all the same, for a machine that takes no work
+        // any more without having gone away.
+        if self.waits_for_room.contains(&thread) && self.thread(&thread).await.is_some_and(|row| row.state == ThreadState::Running) {
+            self.later(Duration::from_millis(self.config.no_node_ms), Msg::NoNodeCheck { thread: thread.clone(), since });
+            self.dispatch(&thread, None, false).await;
+            return;
+        }
+        self.waits_for_room.remove(&thread);
         self.waiting.remove(&thread);
         self.sandbox_said.remove(&thread);
         let (said, start_failed) = self.wait_why.remove(&thread).map_or((None, false), |waited| (Some(waited.why), waited.start_failed));

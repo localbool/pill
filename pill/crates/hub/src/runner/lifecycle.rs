@@ -2820,7 +2820,7 @@ impl Runner {
     pub(super) async fn sweep_idle_thread(&mut self, row: Thread) {
         let now = self.clock.now();
         let holds = IdleHolds {
-            rested: self.sweep_rested.contains(&row.id),
+            rested: self.sweep_rested.contains_key(&row.id),
             want_held: self.want_held.contains_key(&row.id),
             blocked: self.blocked.values().any(|threads| threads.contains(&row.id)),
             again: self.again.get(&row.id),
@@ -4160,7 +4160,7 @@ impl Runner {
                 if recalled && Box::pin(self.fence_recalled(&row, &view)).await {
                     return None;
                 }
-                if (recalled || !row.queued.is_empty()) && !self.sweep_rested.contains(&row.id) && !self.project_shut(&row).await {
+                if (recalled || !row.queued.is_empty()) && !self.sweep_rested.contains_key(&row.id) && !self.project_shut(&row).await {
                     // Asked for only as it was read (N1), save a pickup held
                     // again just now, which a second look would not find.
                     let seen = (!recalled).then_some(row.rev);

@@ -59,6 +59,7 @@ pub use derive::{
     is_hive, order_queue, pill_router_antigravity_view, pill_router_views, status_of, Behind, Covered, GateDecision, HiveThread, HolderKind,
     ItemFacts, Need,
 };
+pub use fallback::Fallbacks;
 pub use feed::{RECALLS_HELD, RUNS_HELD};
 pub use reduce::account::SIGN_IN_CALLED_OFF;
 pub use reduce::job::{in_use_refusal as kept_sandbox_in_use_refusal, kept_across_refusal, KeptTimeLeft, JOBS_HELD, JOBS_RETAINED};

@@ -9147,6 +9147,17 @@ pub struct QueueEntry {
     /// waits only for room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<QueueHold>,
+    /// Someone moved it to wait for just this (`queue.move`): a place it
+    /// waits for keeps it, even one whose work goes to the next when full.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+    /// For a turn let in already whose machine is away, with every other it
+    /// may run at full (`hub.turn_stranded`): those places, each on a
+    /// machine that is up. Its thread is running, not queued: the entry
+    /// keeps its order in the queue, and the first of them with room takes
+    /// it. Empty for anything else that waits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stranded: Vec<PlaceId>,
     pub rev: Revision,
     pub created_rev: Revision,
 }

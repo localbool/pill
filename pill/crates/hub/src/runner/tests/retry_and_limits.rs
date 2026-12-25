@@ -1823,6 +1823,7 @@ fn only_a_change_of_where_a_thread_may_run_lifts_a_lasting_placement_refusal() {
         (EventKind::NodeRevoked, RowKind::Node),
         (EventKind::NodePaired, RowKind::Node),
         (EventKind::NodeVmSet, RowKind::Node),
+        (EventKind::NodeStateSet, RowKind::Node),
         (EventKind::PlaceUpdated, RowKind::Place),
         (EventKind::PlaceRemoved, RowKind::Place),
         (EventKind::SandboxProviderAdded, RowKind::Workspace),
@@ -1832,6 +1833,16 @@ fn only_a_change_of_where_a_thread_may_run_lifts_a_lasting_placement_refusal() {
     ] {
         assert_eq!(placement_lift(&event(kind, row, "a-row")), Some(PlacementLift::Placements), "{kind:?}");
     }
+    // A machine paused or turned off gives a turn that waits for a machine
+    // nowhere to run: only one that waits for its room looks again.
+    let machine = |state: serde_json::Value| Event { detail: serde_json::json!({ "state": state, "running": [] }), ..event(EventKind::NodeStateSet, RowKind::Node, "a-row") };
+    for (state, changed) in [("paused", PlacementsChanged::Fewer), ("off", PlacementsChanged::Fewer), ("running", PlacementsChanged::Other)] {
+        assert_eq!(placements_changed(&[machine(state.into())]), changed, "{state}");
+    }
+    assert_eq!(placements_changed(&[machine(serde_json::Value::Null)]), PlacementsChanged::Other, "not said: looked at again");
+    assert_eq!(placements_changed(&[machine("paused".into()), machine("running".into())]), PlacementsChanged::Other);
+    assert_eq!(placements_changed(&[machine("paused".into()), on_thread(EventKind::ThreadMoved)]), PlacementsChanged::Fewer);
+    assert_eq!(placements_changed(&[on_thread(EventKind::ThreadMoved)]), PlacementsChanged::Not);
     // What a thread runs on, never where: the retry loop's triggers.
     for (kind, row) in [
         (EventKind::ModelUpdated, RowKind::Model),

@@ -152,6 +152,7 @@ impl NamesPlaces for QueueEntry {
         if let Capacity::Place { place } = &mut self.waits_for {
             f(place);
         }
+        self.stranded.iter_mut().for_each(f);
     }
     /// Refused for (`blocked`): work queued for it waits for it.
     fn let_go(&mut self, _: &PlaceId) -> bool {
@@ -383,7 +384,7 @@ pub(crate) fn blocked(ctx: &Ctx, id: &PlaceId) -> R<Vec<String>> {
     let mut roles: Vec<String> = ctx.list::<Role>("1", &[])?.into_iter().filter(|r| r.may_use.places.contains(id)).map(|r| format!("the role `{}`", r.name)).collect();
     roles.sort();
     out.extend(roles);
-    let queued = ctx.list::<QueueEntry>("1", &[])?.into_iter().filter(|e| matches!(&e.waits_for, Capacity::Place { place } if place == id)).count();
+    let queued = ctx.list::<QueueEntry>("1", &[])?.into_iter().filter(|e| e.stranded.contains(id) || matches!(&e.waits_for, Capacity::Place { place } if place == id)).count();
     if queued > 0 {
         out.push(format!("{queued} queued threads waiting for room there"));
     }

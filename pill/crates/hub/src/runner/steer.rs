@@ -1096,8 +1096,7 @@ impl Runner {
         let Some(message) = self.waiting_take(row).or(again) else { return false };
         self.unsend_other(thread, Some(turn), &message);
         self.lease_held.remove(thread);
-        self.waiting.remove(thread);
-        self.wait_why.remove(thread);
+        self.no_longer_waits(thread);
         let carry_on = message.starts_with(AGAIN);
         Box::pin(self.settle_stopped_start(thread, Some(row), Some(turn.as_str()), &message, carry_on, true)).await;
         true
@@ -1214,8 +1213,7 @@ impl Runner {
         self.in_flight.remove(thread);
         // Nothing waits for its lease, or for room, any more.
         self.lease_held.remove(thread);
-        self.waiting.remove(thread);
-        self.wait_why.remove(thread);
+        self.no_longer_waits(thread);
         self.sandbox_said.remove(thread);
         if !(self.retrying.get(thread).is_some_and(|r| r.held) || self.signin_held.contains_key(thread)) {
             self.limit_watch.release_held(thread);

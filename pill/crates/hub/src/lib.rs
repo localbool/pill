@@ -1260,6 +1260,7 @@ impl Hub {
             turn_input: HashMap::new(),
             waiting: HashMap::new(),
             wait_why: HashMap::new(),
+            waits_for_room: Default::default(),
             unmade: HashMap::new(),
             sandbox_said: HashMap::new(),
             lease_wait_said: HashMap::new(),

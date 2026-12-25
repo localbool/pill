@@ -1256,6 +1256,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubTurnWanted(_)
         | Command::HubTurnBegun(_)
         | Command::HubTurnStarted(_)
+        | Command::HubTurnStranded(_)
         | Command::HubTurnEnd(_)
         | Command::HubTurnCut(_)
         | Command::HubProgress(_)
@@ -3540,13 +3541,18 @@ fn queued_room_seen(ctx: &Ctx, viewer: &Viewer, row: &Thread, who: &Runner) -> R
 }
 
 /// Whether `entry` waits for room the viewer does not see
-/// ([`Viewer::capacity_seen`]).
+/// ([`Viewer::capacity_seen`]): what it waits for, or any place a turn let
+/// in already may be given ([`QueueEntry::stranded`]).
 fn room_kept_from(ctx: &Ctx, viewer: &Viewer, entry: &QueueEntry) -> R<bool> {
-    match viewer.capacity_seen(ctx, &entry.waits_for) {
-        Ok(()) => Ok(false),
-        Err(Stop::No(_)) => Ok(true),
-        Err(other) => Err(other),
+    let stranded = entry.stranded.iter().map(|place| Capacity::Place { place: place.clone() });
+    for capacity in std::iter::once(entry.waits_for.clone()).chain(stranded) {
+        match viewer.capacity_seen(ctx, &capacity) {
+            Ok(()) => {}
+            Err(Stop::No(_)) => return Ok(true),
+            Err(other) => return Err(other),
+        }
     }
+    Ok(false)
 }
 
 /// Whether a thread `row`, calling `queue.run_next`, `.move` or `.cancel`,

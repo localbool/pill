@@ -4656,6 +4656,15 @@ pub(crate) fn running_on_place_in(conn: &rusqlite::Connection, place: &PlaceId) 
     Ok(running - exempt)
 }
 
+/// Whether a place has room for `thread` now: fewer running than its
+/// `at_once`, or a top-level assistant main thread, which takes none of it
+/// ([`running_on_place`]).
+pub(crate) fn room_for(ctx: &Ctx, thread: &Thread, place: &PlaceId) -> R<bool> {
+    let Some(row) = ctx.get::<Place>(place.as_str())? else { return Ok(false) };
+    let exempt = thread.project.is_none() && is_assistant_main_thread(thread, owners_assistant(ctx)?.as_ref());
+    Ok(exempt || running_on_place(ctx, place)? < row.at_once as i64)
+}
+
 /// The owner's assistant thread, as the workspace names it now.
 fn owners_assistant(ctx: &Ctx) -> R<Option<ThreadId>> {
     owners_assistant_in(ctx.conn)
@@ -6127,6 +6136,100 @@ pub(crate) fn take_resource(
 /// Why what an archived project owned was let go of.
 pub(crate) const PROJECT_ARCHIVED: &str = "its project was archived";
 
+/// The one place a waiting thread's entry keeps it to, if any: the place it
+/// waits for, where someone moved it there or that place's work waits for it
+/// when it is full (`WhenFull::Queue`). A full place whose work goes to the
+/// next one keeps nothing: the entry names only the first of several that
+/// had no room, and the thread starts at whichever has room first. Nor does
+/// one that takes no work now (off, or its machine paused, off or revoked),
+/// whatever it does when full. What else keeps a thread to a place (a pin,
+/// where it last ran) is its row's, which [`try_start`] reads itself.
+pub(crate) fn queue_keeps_to(ctx: &Ctx, entry: &QueueEntry) -> R<Option<PlaceId>> {
+    let Capacity::Place { place } = &entry.waits_for else { return Ok(None) };
+    if entry.moved {
+        return Ok(Some(place.clone()));
+    }
+    let Some(row) = ctx.get::<Place>(place.as_str())? else { return Ok(Some(place.clone())) };
+    let works = row.state != PlaceState::Off
+        && match &row.node {
+            Some(node) => ctx.get::<Node>(node.as_str())?.is_some_and(|n| !n.revoked && n.state.takes_work()),
+            None => true,
+        };
+    Ok((works && row.when_full != WhenFull::Next).then(|| place.clone()))
+}
+
+/// What a queue entry's order in the queue goes by ([`QueueEntry`]'s own
+/// fields), kept on its `queue.admitted`, so a turn that has to wait again
+/// ([`stood_as_let_in`]) waits where it was.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Stood {
+    pub entered_at: Millis,
+    pub person_waiting: bool,
+    pub run_next: Option<Millis>,
+    pub resuming: bool,
+}
+
+fn stood(entry: &QueueEntry) -> Stood {
+    Stood { entered_at: entry.entered_at, person_waiting: entry.person_waiting, run_next: entry.run_next, resuming: entry.resuming }
+}
+
+/// How `turn` of the thread whose queue entry was `key` stood in the queue
+/// as it was let in. None for a turn that started without waiting, or let
+/// in by an older hub.
+pub(crate) fn stood_as_let_in(ctx: &Ctx, key: &str, turn: &TurnId) -> R<Option<Stood>> {
+    let detail: Option<String> = ctx
+        .conn
+        .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1")?
+        .query_row(rusqlite::params![RowKind::QueueEntry.as_str(), key, EventKind::QueueAdmitted.as_str()], |r| r.get(0))
+        .optional()?;
+    let Some(detail) = detail.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()) else { return Ok(None) };
+    if detail["turn"] != turn.as_str() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(detail["stood"].clone()).ok())
+}
+
+/// Why a turn waits that was let in at a machine that is away: what is full.
+pub(crate) fn why_stranded(ctx: &Ctx, waits_for: &Capacity) -> R<String> {
+    Ok(format!("its machine is away, and {}", no_room(ctx, waits_for)?))
+}
+
+/// A turn let in already whose machine is away ([`QueueEntry::stranded`]),
+/// weighed in its order: moved to the least busy of the places it may run at
+/// that has room, which it takes here and now, so nothing behind it does. The
+/// place it leaves has room again. One whose turn is over waits no more.
+/// Its project or the hub paused since does not hold it: it was let in, and
+/// runs on as any running turn does.
+fn admit_stranded(ctx: &mut Ctx, entry: &QueueEntry, mut row: Thread) -> R<()> {
+    let key = entry.who.key();
+    if row.state != ThreadState::Running || row.turn != entry.turn {
+        return crate::reduce::run::strand_over(ctx, &row.id);
+    }
+    let mut least: Option<(i64, PlaceId)> = None;
+    for (place, _) in crate::fallback::fallbacks(ctx.conn, &row)?.room {
+        if entry.stranded.contains(&place) {
+            let found = (running_on_place(ctx, &place)?, place);
+            if least.as_ref().is_none_or(|least| found < *least) {
+                least = Some(found);
+            }
+        }
+    }
+    let Some((_, place)) = least else {
+        let why = why_stranded(ctx, &entry.waits_for)?;
+        return weighed(ctx, &key, why, None);
+    };
+    row.place = Some(place.clone());
+    ctx.put(&mut row)?;
+    ctx.room = true;
+    ctx.remove(RowKind::QueueEntry, &key)?;
+    ctx.emit(
+        EventKind::QueueAdmitted,
+        RowRef::new(RowKind::QueueEntry, key),
+        crate::reduce::run::turn_started_detail(&row, json!({ "who": entry.who, "to": Capacity::Place { place }, "turn": entry.turn, "stood": stood(entry), "stranded": true })),
+    );
+    Ok(())
+}
+
 /// Room has appeared: admit from the queue, first in order first, as long
 /// as there is room. A paused or stopped project admits nothing that is not
 /// kept. An archived one admits nothing at all: what still waits for it (a
@@ -6220,13 +6323,17 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                     weighed(ctx, &key, why, None)?;
                 }
             }
-            (Runner::Thread { thread }, waits_for) => {
+            (Runner::Thread { thread }, _) => {
                 let Some(mut row) = ctx.get::<Thread>(thread.as_str())? else {
                     ctx.remove(RowKind::QueueEntry, &key)?;
                     continue;
                 };
                 if project_archived(ctx, &row)? {
                     crate::reduce::run::end_waits(ctx, &mut row, PROJECT_ARCHIVED)?;
+                    continue;
+                }
+                if !entry.stranded.is_empty() {
+                    admit_stranded(ctx, &entry, row)?;
                     continue;
                 }
                 if row.state != ThreadState::Queued {
@@ -6271,10 +6378,7 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                 if blocked_by(ctx, &row.id)?.is_some() {
                     continue;
                 }
-                let only = match waits_for {
-                    Capacity::Place { place } => Some(place),
-                    _ => None,
-                };
+                let only = queue_keeps_to(ctx, &entry)?;
                 // Who the turn is for and whose run it is, from what heads
                 // its queue now (a row an older record kept may not say).
                 let carried = crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)?;
@@ -6294,7 +6398,7 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                         }
                     }
                 };
-                let start = try_start(ctx, retargeted.as_ref().map_or(&row, |(moved, _)| moved), only)?;
+                let start = try_start(ctx, retargeted.as_ref().map_or(&row, |(moved, _)| moved), only.as_ref())?;
                 if let Some((why, held)) = why_waits(ctx, &start)? {
                     weighed(ctx, &key, why, held)?;
                 }
@@ -6312,7 +6416,7 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                     ctx.emit(
                         EventKind::QueueAdmitted,
                         RowRef::new(RowKind::QueueEntry, key),
-                        crate::reduce::run::turn_started_detail(&row, json!({ "who": entry.who, "to": entry.waits_for })),
+                        crate::reduce::run::turn_started_detail(&row, json!({ "who": entry.who, "to": entry.waits_for, "turn": row.turn, "stood": stood(&entry) })),
                     );
                     ctx.emit(
                         EventKind::TurnStarted,
@@ -12129,6 +12233,11 @@ fn not_unseen(ctx: &Ctx, project: &ProjectId) -> R<(String, Vec<Sql>)> {
 /// a cut hold whose carry-on was dropped before it ran fails closed now,
 /// with no turn end to say so.
 fn queued_turn_dropped(ctx: &mut Ctx, event: &Event) -> R<()> {
+    // A running turn's place there (`run::strand_over`): its turn goes on,
+    // or its end says so.
+    if event.detail["stranded"] == true {
+        return Ok(());
+    }
     let Some(thread) = event.row.id.strip_prefix("thread:").and_then(|id| ThreadId::parse(id).ok()) else {
         return Ok(());
     };
@@ -16998,6 +17107,8 @@ mod turnless_wait_tests {
             resuming: false,
             why: None,
             held: None,
+            moved: false,
+            stranded: Vec::new(),
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         };
