@@ -63,6 +63,12 @@ use crate::outbox::Outbox;
 /// How long the hub waits for a node's answer to a terminal's ask.
 const ANSWER: Duration = Duration::from_secs(20);
 
+/// How many asks in a row a connected node may leave unanswered and still
+/// be taken to hold an open shell ([`Terminals::may_hold_shell`]): a slow
+/// one is never put to sleep under a shell, one that answers nothing never
+/// keeps its sandbox awake for good.
+pub const SHELLS_UNHEARD_MOST: u32 = 6;
+
 /// The most live events held for a viewer while its subscribe is answered:
 /// past it, it is told it lagged.
 const PENDING_MOST: usize = 4096;
@@ -134,6 +140,9 @@ impl ToLines for crate::clients::Lines {
 #[derive(Clone, Copy, Debug)]
 struct Said {
     pty: bool,
+    /// Asks of whether it holds an open shell left unanswered in a row
+    /// ([`Terminals::open_shell`]).
+    unheard: u32,
 }
 
 /// What an ask waits for: an answer of this kind, for this terminal.
@@ -268,7 +277,7 @@ impl Terminals {
         let pty = features.iter().any(|feature| feature == TERMINAL_PTY_FEATURE);
         let lines = {
             let mut state = locked(&self.state);
-            state.nodes.insert(node.clone(), Said { pty });
+            state.nodes.insert(node.clone(), Said { pty, unheard: 0 });
             Self::lines_of_node(&mut state, node)
         };
         self.say_node_state(node, lines, true);
@@ -320,8 +329,8 @@ impl Terminals {
         let said = locked(&self.state).nodes.get(node).copied();
         match said {
             _ if !self.outbox.connected(node) => Err(TERMINAL_MACHINE_OFFLINE.into()),
-            Some(Said { pty: true }) => Ok(()),
-            Some(Said { pty: false }) => Err(TERMINAL_NODE_TOO_OLD.into()),
+            Some(Said { pty: true, .. }) => Ok(()),
+            Some(Said { pty: false, .. }) => Err(TERMINAL_NODE_TOO_OLD.into()),
             None => Err(TERMINAL_MACHINE_OFFLINE.into()),
         }
     }
@@ -329,6 +338,35 @@ impl Terminals {
     /// Whether a terminal can be opened on `node` now ([`Terminals::ready`]).
     pub(crate) fn offers(&self, node: &NodeId) -> bool {
         self.ready(node).is_ok()
+    }
+
+    /// Whether a shell is open on `node` now, watched or not, as the node
+    /// itself says (the hub keeps no count of its own that an exit or a drop
+    /// it never heard of could leave standing). One whose shell has exited
+    /// is none, though its output is still there to read. A node not
+    /// connected, or of a build with no terminals, has none; `None`: it did
+    /// not answer.
+    pub(crate) async fn open_shell(&self, node: &NodeId) -> Option<bool> {
+        if !self.offers(node) {
+            return Some(false);
+        }
+        let answer = self.ask(node, Expect::List, |req| HubTerminalFrame::List { req }, Duration::from_millis(TERMINAL_LIST_WAIT_MS)).await;
+        let open = match answer {
+            Ok(Answer { reply: TerminalReply::Sessions { sessions }, .. }) => Some(sessions.iter().any(|session| !session.exited)),
+            // It went away as it was asked: nothing is open on it.
+            _ if !self.offers(node) => return Some(false),
+            _ => None,
+        };
+        if let Some(said) = locked(&self.state).nodes.get_mut(node) {
+            said.unheard = if open.is_some() { 0 } else { said.unheard.saturating_add(1) };
+        }
+        open
+    }
+
+    /// Whether `node`, which did not answer [`Terminals::open_shell`], is
+    /// still taken to hold one: for [`SHELLS_UNHEARD_MOST`] asks in a row.
+    pub(crate) fn may_hold_shell(&self, node: &NodeId) -> bool {
+        locked(&self.state).nodes.get(node).is_some_and(|said| said.pty && said.unheard <= SHELLS_UNHEARD_MOST)
     }
 
     /// Sends `node` an order made under a new `req`, and waits for its

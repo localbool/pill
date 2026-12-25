@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::client::{FeedFrame, Wanted};
-use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_PTY_FEATURE};
+use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_MACHINE_OFFLINE, TERMINAL_PTY_FEATURE};
 use pill_proto::wire::{Ack, Applied, Carries, Hello, HubFrame, NodeFrame, StartTurn, TurnOutcome, WIRE_VERSION};
 use pill_proto::{IdGen, Member, MemberId, MemberRole, NodeId, Revision, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
@@ -266,6 +266,8 @@ struct Setup {
     owner: MemberId,
     /// A member who is not the owner.
     bea: MemberId,
+    /// An owner whose access was revoked.
+    cy: MemberId,
     conns: mpsc::UnboundedReceiver<Conn>,
     provider: SandboxProvider,
 }
@@ -288,18 +290,21 @@ async fn setup(name: &str) -> Setup {
     config.sandbox_revoke_ms = 1_000;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     // Written in before the hub opens the record: no command makes one yet.
-    let bea: MemberId = IdGen::new().id(2);
+    let mut ids = IdGen::new();
+    let (bea, cy): (MemberId, MemberId) = (ids.id(2), ids.id(3));
     {
-        let row = Member { id: bea.clone(), name: "Bea".into(), role: MemberRole::Member, revoked: false, whats_new_seen: None, ui_prefs: None, notification_prefs: None, in_app_read_at: None, rev: Revision(1), created_rev: Revision(1) };
         let db = rusqlite::Connection::open(config.record_path()).unwrap();
-        db.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![row.id.as_str(), serde_json::to_string(&row).unwrap()]).unwrap();
+        for (id, name, role, revoked) in [(&bea, "Bea", MemberRole::Member, false), (&cy, "Cy", MemberRole::Owner, true)] {
+            let row = Member { id: id.clone(), name: name.into(), role, revoked, whats_new_seen: None, ui_prefs: None, notification_prefs: None, in_app_read_at: None, rev: Revision(1), created_rev: Revision(1) };
+            db.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, ?3)", rusqlite::params![row.id.as_str(), serde_json::to_string(&row).unwrap(), row.revoked as i64]).unwrap();
+        }
     }
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
     member.harness("a-harness");
     member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": program.display().to_string(), "name": "Mock Cloud" }));
     let provider = hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Mock Cloud").unwrap();
-    Setup { _scratch: scratch, here, hub, clock, member, owner, bea, conns, provider }
+    Setup { _scratch: scratch, here, hub, clock, member, owner, bea, cy, conns, provider }
 }
 
 impl Setup {
@@ -479,7 +484,8 @@ async fn settings_lists_wakes_and_destroys_thread_sandboxes_and_none_is_ever_a_n
 /// awake or asleep, and says whether it takes terminals now; a terminal
 /// asked for by that id opens in that sandbox and no other. A job's sandbox
 /// has none, one whose server is an older build takes none, and a member
-/// who is not the owner is told neither.
+/// who is not the owner, or an owner whose access was revoked, is told
+/// neither. One asked for in a sandbox asleep is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_terminal_opens_in_the_very_sandbox_the_owners_list_names() {
     let mut s = setup("sandbox-ui-terminal").await;
@@ -510,13 +516,16 @@ async fn a_terminal_opens_in_the_very_sandbox_the_owners_list_names() {
         assert_eq!((&opened.session.id, &opened.session.node), (&id, link), "in the sandbox named, and said to be there");
     }
 
-    // Not the owner's to open, so not told to anyone else.
-    let ask = Wanted::Read { name: "sandboxes.list".into(), args: json!({ "provider": s.provider.id, "list": "live" }) };
-    let FeedFrame::ReadGot(got) = rows.ask_on(2, s.bea.clone(), 3, ask).await.expect("any member lists them") else { panic!("not a read") };
-    let theirs = got.answer["items"].as_array().unwrap();
-    assert_eq!(theirs.len(), 4, "{theirs:?}");
-    for item in theirs {
-        assert!(item.get("node_id").is_none() && item["terminal_pty"] == false, "{item}");
+    // Not theirs to open, so not told to anyone else, nor to an owner whose
+    // access was revoked.
+    for (req, who) in [(3, s.bea.clone()), (4, s.cy.clone())] {
+        let ask = Wanted::Read { name: "sandboxes.list".into(), args: json!({ "provider": s.provider.id, "list": "live" }) };
+        let FeedFrame::ReadGot(got) = rows.ask_on(req, who.clone(), req, ask).await.expect("listed") else { panic!("not a read") };
+        let theirs = got.answer["items"].as_array().unwrap();
+        assert_eq!(theirs.len(), 4, "{who}: {theirs:?}");
+        for item in theirs {
+            assert!(item.get("node_id").is_none() && item["terminal_pty"] == false, "{who}: {item}");
+        }
     }
 
     // Asleep: the same link, no terminal until it is woken and back.
@@ -524,6 +533,8 @@ async fn a_terminal_opens_in_the_very_sandbox_the_owners_list_names() {
     docs_conn.closed().await;
     wait_for("the link to be let go", || s.hub.sandbox_links.live(&docs).is_none()).await;
     assert_eq!(s.link_said(&docs_conn.sandbox), (Some(docs_link.clone()), false));
+    let open = Wanted::TerminalOpen { node: docs_link.clone(), cwd: None, cols: 80, rows: 24, shell: None };
+    assert_eq!(rows.ask_on(1, s.owner.clone(), 5, open).await.unwrap_err(), TERMINAL_MACHINE_OFFLINE);
     std::fs::remove_file(s.here.join("no-terminals")).unwrap();
     s.member.done("sandbox.wake", json!({ "provider": s.provider.id, "sandbox": docs_conn.sandbox }));
     let docs_conn = next_conn(&mut s.conns).await;
@@ -537,7 +548,8 @@ async fn a_terminal_opens_in_the_very_sandbox_the_owners_list_names() {
     assert_eq!((item["state"].as_str(), item["node_id"].as_str(), item["terminal_pty"].as_bool()), (Some("running"), Some(site_link.as_str()), Some(false)), "{item}");
 
     // With another provider beside it and none named, every one is asked:
-    // the owner is told the same links, and still no one else is.
+    // the owner is told the same links, and still no one else is, a revoked
+    // owner included.
     use std::os::unix::fs::PermissionsExt;
     let other = s.here.join("other");
     std::fs::create_dir_all(&other).unwrap();
@@ -545,7 +557,7 @@ async fn a_terminal_opens_in_the_very_sandbox_the_owners_list_names() {
     std::fs::write(&plugin, PLUGIN).unwrap();
     std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
     s.member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin.display().to_string(), "name": "Other Cloud" }));
-    for (req, who, owner) in [(4, s.owner.clone(), true), (5, s.bea.clone(), false)] {
+    for (req, who, owner) in [(6, s.owner.clone(), true), (7, s.bea.clone(), false), (8, s.cy.clone(), false)] {
         let ask = Wanted::Read { name: "sandboxes.list".into(), args: json!({ "list": "live" }) };
         let FeedFrame::ReadGot(got) = rows.ask_on(req, who, req, ask).await.expect("any member lists them") else { panic!("not a read") };
         assert_eq!(got.answer["providers"].as_array().map(Vec::len), Some(2), "{}", got.answer);

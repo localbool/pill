@@ -31,7 +31,8 @@
 //!   A thread whose sandbox is made stays at that provider, where its
 //!   files are: woken and reached there, never moved while it has it, and
 //!   only made elsewhere once that one's sandbox is gone. Never the host.
-//! - **Asleep when idle.** A sandbox with no turn and nothing new for
+//! - **Asleep when idle.** A sandbox with no turn, no terminal open in it
+//!   ([`SandboxLinks::link_has_open_shell`]) and nothing new for
 //!   [`crate::config::Config::sandbox_idle_ms`] is let go and stopped (a
 //!   snapshot, nothing billed); the next turn wakes it (`resume`), and one
 //!   whose snapshot is gone is made again, as closed as it was.
@@ -74,7 +75,9 @@ pub struct BindingSnapshot {
     pub thread: ThreadId,
     /// The binding's own link, connected now or not.
     pub link: NodeId,
-    /// A terminal can be opened over that link now
+    /// A terminal can be opened over that link now: the sandbox runs
+    /// (never one going to sleep, its link still up while its commits are
+    /// kept), and its server takes them
     /// ([`crate::terminals::Terminals::offers`]).
     pub terminal_pty: bool,
     pub state: BindingState,
@@ -379,6 +382,21 @@ impl Store {
         self.conn()
             .execute("UPDATE thread_sandboxes SET last_active_at = MAX(last_active_at, ?1) WHERE thread_id = ?2 AND state = 'running'", params![at, thread.as_str()])
             .is_ok_and(|changed| changed > 0)
+    }
+
+    /// [`Store::touch_running`], of the sandbox `link` is. `None`: it is no
+    /// thread's sandbox.
+    pub fn touch_running_link(&self, link: &NodeId, at: Millis) -> Option<bool> {
+        let conn = self.conn();
+        let touched = conn
+            .execute("UPDATE thread_sandboxes SET last_active_at = MAX(last_active_at, ?1) WHERE link_id = ?2 AND state = 'running'", params![at, link.as_str()])
+            .is_ok_and(|changed| changed > 0);
+        if touched {
+            return Some(true);
+        }
+        // Unread: taken as one that does not run.
+        let bound = conn.query_row("SELECT 1 FROM thread_sandboxes WHERE link_id = ?1 LIMIT 1", [link.as_str()], |_| Ok(())).optional();
+        (!matches!(bound, Ok(None))).then_some(false)
     }
 
     /// Puts a running sandbox last used at or before `cutoff` to sleep, in
@@ -1451,7 +1469,7 @@ impl SandboxLinks {
             .all()
             .into_iter()
             .filter(|b| &b.provider == provider && !b.sandbox_id.is_empty() && !matches!(b.state, BindingState::Destroying | BindingState::Expired))
-            .map(|b| BindingSnapshot { terminal_pty: offers(&b.link), link: b.link, sandbox_id: b.sandbox_id, thread: b.thread, state: b.state, last_active_at: b.last_active_at, created_at: b.created_at, isolated: b.isolated })
+            .map(|b| BindingSnapshot { terminal_pty: b.state == BindingState::Running && offers(&b.link), link: b.link, sandbox_id: b.sandbox_id, thread: b.thread, state: b.state, last_active_at: b.last_active_at, created_at: b.created_at, isolated: b.isolated })
             .collect()
     }
 
@@ -2664,6 +2682,35 @@ impl SandboxLinks {
         self.record.read(move |store| store.has_active_local_job_for(&threads)).await.unwrap_or(true)
     }
 
+    /// Whether a member's terminal is open in `b`'s sandbox, a viewer on it
+    /// or not ([`crate::terminals::Terminals::open_shell`]): it is then
+    /// never put to sleep, for idleness or to make room, as its shell would
+    /// be cut. Seen open, its idle time starts again now, so it is counted
+    /// from when its last shell was last seen. One not heard from is taken
+    /// as one, as [`SandboxLinks::link_has_active_local_job`] takes a job,
+    /// but only so many times in a row
+    /// ([`crate::terminals::SHELLS_UNHEARD_MOST`]). A link that is down
+    /// holds none awake.
+    async fn link_has_open_shell(&self, b: &Binding) -> bool {
+        let Some(files) = self.files.get() else { return false };
+        match files.terminals().open_shell(&b.link).await {
+            Some(true) => {
+                self.store.touch_running(&b.thread, self.clock.now());
+                true
+            }
+            Some(false) => false,
+            None => files.terminals().may_hold_shell(&b.link),
+        }
+    }
+
+    /// A terminal is about to be opened on `node`: where that is a thread's
+    /// sandbox, it is used from now, in one step with its being put to sleep
+    /// ([`Store::sleep_if_idle`]), so none is opened in one going to sleep
+    /// nor put to sleep as one opens. False: it is one that does not run.
+    pub fn terminal_opening(&self, node: &NodeId) -> bool {
+        self.store.touch_running_link(node, self.clock.now()).unwrap_or(true)
+    }
+
     /// The link of the sandbox `thread` runs in (its own, or for a helper
     /// over another thread's link, that thread's), connected for a transfer
     /// to or from it: as it is when connected, else reached again or woken
@@ -3127,7 +3174,8 @@ impl SandboxLinks {
     /// Makes room at `provider` for `b`'s sandbox to wake: the running
     /// sandbox there of another thread idle longest (by its link's last
     /// activity, and for at least [`EVICT_IDLE_LEAST`]) and with no turn
-    /// open or handed, nor job running in it, over its link is put to sleep
+    /// open or handed, job running in it, nor terminal open over its link
+    /// ([`SandboxLinks::link_has_open_shell`]) is put to sleep
     /// ([`SandboxLinks::sleep_idle`]). A thread whose lock another holds
     /// (being made ready, woken or used now) is passed over, never waited
     /// for, so two wakes never wait on each other's locks; each is looked
@@ -3167,6 +3215,10 @@ impl SandboxLinks {
             // it since, never asked again within its backoff.
             if let Some(why) = self.stop_backed_off(&o) {
                 backed_off.get_or_insert(why);
+                continue;
+            }
+            // Asked last, of the one about to be put to sleep alone.
+            if self.link_has_open_shell(&o).await {
                 continue;
             }
             let why = "the thread's sandbox is idle and goes to sleep to make room for another thread's";
@@ -4569,7 +4621,8 @@ impl SandboxLinks {
 
     /// Stops every running sandbox none of whose threads (its own, or a
     /// helper over its link) has a turn open or running, or a job queued or
-    /// running in it ([`SandboxLinks::link_has_active_local_job`]), all of
+    /// running in it ([`SandboxLinks::link_has_active_local_job`]), with no
+    /// terminal open in it ([`SandboxLinks::link_has_open_shell`]), all of
     /// them idle (and, with no pressure on its provider, none with a
     /// sandbox job running elsewhere: [`JobGuard`])
     /// for as long as they may be, where its provider can wake it again (a
@@ -4612,6 +4665,11 @@ impl SandboxLinks {
         // its link alike, and no turn of any of them open or handed.
         let quiet = |b: &Binding, now: Millis, idle_ms: i64| now - self.link_last_active(b) >= idle_ms;
         let mut slept = 0;
+        // Those a terminal is open in are in use as of now, each asked at
+        // once: one whose shell ends (or whose link drops) later is idle
+        // from the last sweep that saw it open.
+        let up: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running).collect();
+        futures_util::future::join_all(up.iter().map(|b| self.link_has_open_shell(b))).await;
         let (destroying, mut running): (Vec<Binding>, Vec<Binding>) = self.store.all().into_iter().filter(|b| matches!(b.state, BindingState::Destroying | BindingState::Running)).partition(|b| b.state == BindingState::Destroying);
         for b in destroying {
             // Never one being torn down now (its checkpoint taken under
@@ -4663,6 +4721,11 @@ impl SandboxLinks {
             // Another's wake may have failed to stop it since it was first
             // looked at: never asked again within its backoff.
             if self.stop_backed_off(&b).is_some() {
+                continue;
+            }
+            // A terminal opened since the sweep began, or its node not heard
+            // from: asked last, of the one about to be put to sleep alone.
+            if self.link_has_open_shell(&b).await {
                 continue;
             }
             let done = self.sleep_idle(&b, &provider, now - idle_ms, "the thread's sandbox is idle and goes to sleep", CHECKPOINT_TOTAL_BUDGET).await;
@@ -6543,6 +6606,7 @@ pub(crate) mod tests {
     pub(crate) mod transfers {
         use super::super::*;
         use futures_util::{SinkExt, StreamExt};
+        use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo};
         use pill_proto::wire::{Applied, Carries, Hello, HubFrame, NodeFrame, WIRE_VERSION};
         use pill_proto::{Actor, Envelope, IdGen, MemberId, Workspace, WORKSPACE_KEY};
         use serde_json::json;
@@ -6584,7 +6648,9 @@ esac
         /// plugin, with the thread's own folders in its state), noted in
         /// `ran`, `slow-ms` beside it held first; the first whose command
         /// holds what `drop-on` says is never run (noted in `swallowed`),
-        /// and its connection is dropped with it.
+        /// and its connection is dropped with it. With `shells` beside it as
+        /// it says hello it takes terminals, and lists one for each word
+        /// there then: `open`, or `exited`; `silent`, and it answers no list.
         async fn sandboxd(here: &Path) -> Arc<AtomicU64> {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             std::fs::write(here.join("port"), listener.local_addr().unwrap().port().to_string()).unwrap();
@@ -6597,6 +6663,10 @@ esac
                     tokio::spawn(async move {
                         let Ok(socket) = tokio_tungstenite::accept_async(stream).await else { return };
                         let (mut sink, mut source) = socket.split();
+                        let mut features = vec!["gateway_tunnel".to_owned(), pill_proto::wire::THREAD_BASES_FEATURE.to_owned()];
+                        if here.join("shells").exists() {
+                            features.push(pill_proto::terminal::TERMINAL_PTY_FEATURE.to_owned());
+                        }
                         let hello = NodeFrame::Hello(Hello {
                             microvm: None,
                             computer_use: None,
@@ -6612,7 +6682,7 @@ esac
                             wire: WIRE_VERSION,
                             min_version: None,
                             max_version: None,
-                            features: vec!["gateway_tunnel".to_owned(), pill_proto::wire::THREAD_BASES_FEATURE.to_owned()],
+                            features,
                             node: IdGen::new().id(1),
                             key: "a-sandbox-servers-own-key".into(),
                             engine: "stand-in".into(),
@@ -6647,6 +6717,14 @@ esac
                                 Ok(HubFrame::CreateThread(create)) => Some(create.id),
                                 Ok(HubFrame::Settings(settings)) => Some(settings.id),
                                 Ok(HubFrame::Tools(tools)) => Some(tools.id),
+                                Ok(HubFrame::Terminal(HubTerminalFrame::List { req })) => {
+                                    let shells = std::fs::read_to_string(here.join("shells")).unwrap_or_default();
+                                    if shells.trim() != "silent" {
+                                        let sessions = shells.split_whitespace().enumerate().map(|(n, stands)| shell(n, stands == "exited")).collect();
+                                        let _ = tx.send(NodeFrame::Terminal(NodeTerminalFrame::Reply { req, reply: TerminalReply::Sessions { sessions } }));
+                                    }
+                                    None
+                                }
                                 Ok(HubFrame::RunJob(order)) => {
                                     let drop_on = std::fs::read_to_string(here.join("drop-on")).unwrap_or_default();
                                     if !drop_on.trim().is_empty() && order.command.contains(drop_on.trim()) && !here.join("dropped").exists() {
@@ -6667,6 +6745,25 @@ esac
                 }
             });
             welcomed
+        }
+
+        /// A terminal as the stand-in sandbox server lists it.
+        fn shell(n: usize, exited: bool) -> TerminalSessionInfo {
+            TerminalSessionInfo {
+                id: format!("pty-{n}"),
+                node: IdGen::new().id(1),
+                cwd: "/workspace".into(),
+                shell: "bash".into(),
+                cols: 80,
+                rows: 24,
+                title: None,
+                program: None,
+                busy: false,
+                exited,
+                exit_code: exited.then_some(0),
+                created_at: 1,
+                host_replies: true,
+            }
         }
 
         /// An order run as a sandbox's `pill-node` runs it, said back: started,
@@ -6881,6 +6978,112 @@ esac
             assert_eq!(w.links().reap_now().await, 0, "idle for less than it may be since its pin went");
             assert_eq!(w.reaped().await, 1);
             assert_eq!(w.state(&thread), BindingState::Sleeping);
+        }
+
+        /// A thread with a sandbox whose server takes terminals, holding
+        /// those `shells` says ([`sandboxd`]).
+        async fn made_with_shells(w: &mut World, shells: &str) -> (ThreadId, NodeId) {
+            std::fs::write(w.here.join("shells"), shells).unwrap();
+            w.made("Build").await
+        }
+
+        /// A sandbox a member's terminal is open in is never put to sleep
+        /// under it, by the reaper or a wake making room, though no client
+        /// watches it. Its shell exited, or closed, the sandbox is idle from
+        /// when it was last seen open, then sleeps as any does.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_with_an_open_terminal_sleeps_only_once_its_shells_end() {
+            // One shell exited, its output still there to read; or none left.
+            for (name, ended) in [("shell-exits", "exited exited"), ("shell-closes", "")] {
+                let mut w = World::start(name).await;
+                let (thread, _) = made_with_shells(&mut w, "exited open").await;
+                let other = w.waking_other(&thread);
+                assert_eq!(w.reaped().await, 0, "{name}: a shell is open");
+                w.clock.advance(6_000);
+                assert_eq!(w.links().pause_idle_for(&other, &w.provider).await, Paused::NoneIdle, "{name}: nor put to sleep to make room");
+                assert_eq!(w.reaped().await, 0, "{name}: however long");
+                assert_eq!(w.state(&thread), BindingState::Running);
+                assert!(lines(&w.here.join("stops")).is_empty(), "{name}");
+
+                std::fs::write(w.here.join("shells"), ended).unwrap();
+                w.clock.advance(30_000);
+                assert_eq!(w.links().reap_now().await, 0, "{name}: idle for less than it may be since its shell was last seen");
+                assert_eq!(w.reaped().await, 1, "{name}: idle as any is");
+                assert_eq!(w.state(&thread), BindingState::Sleeping);
+                assert_eq!(lines(&w.here.join("stops")).len(), 1, "{name}");
+            }
+        }
+
+        /// Its shell ended, it is put to sleep to make room again too.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_whose_shell_ended_makes_room_again() {
+            let mut w = World::start("shell-room").await;
+            let (thread, _) = made_with_shells(&mut w, "open").await;
+            let other = w.waking_other(&thread);
+            w.clock.advance(6_000);
+            assert_eq!(w.links().pause_idle_for(&other, &w.provider).await, Paused::NoneIdle);
+            std::fs::write(w.here.join("shells"), "exited").unwrap();
+            w.clock.advance(6_000);
+            assert_eq!(w.links().pause_idle_for(&other, &w.provider).await, Paused::One);
+            assert_eq!(w.state(&thread), BindingState::Sleeping);
+        }
+
+        /// A sandbox whose link drops with a shell open in it is kept awake
+        /// by that shell no longer: idle from when it was last seen, it
+        /// sleeps.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_dropped_link_leaves_no_terminal_keeping_its_sandbox_awake() {
+            let mut w = World::start("shell-dropped").await;
+            let (thread, link) = made_with_shells(&mut w, "open").await;
+            assert_eq!(w.reaped().await, 0, "a shell is open");
+            w.hub.nodes.outbox().drop_node(&link, "dropped");
+            assert_eq!(w.links().reap_now().await, 0, "seen in use just now");
+            assert_eq!(w.reaped().await, 1, "nothing left standing for it");
+            assert_eq!(w.state(&thread), BindingState::Sleeping);
+        }
+
+        /// A node that does not say what it holds is not put to sleep for
+        /// it, as it may hold a shell (for how long:
+        /// `an_open_shell_is_its_nodes_word_and_silence_counts_only_so_long`).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_not_heard_from_about_its_terminals_is_left_awake_for_now() {
+            let mut w = World::start("shell-silent").await;
+            let (thread, _) = made_with_shells(&mut w, "silent").await;
+            assert_eq!(w.reaped().await, 0);
+            assert_eq!(w.state(&thread), BindingState::Running);
+            std::fs::write(w.here.join("shells"), "").unwrap();
+            assert_eq!(w.links().reap_now().await, 1, "heard: it holds none");
+        }
+
+        /// A terminal being opened and an idle sleep never cross: the sleep
+        /// the opening came before passes it by, and one asleep (its link
+        /// still up while its commits are kept) takes none and offers none.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_terminal_never_opens_in_a_sandbox_going_to_sleep() {
+            let mut w = World::start("shell-opening").await;
+            let (thread, link) = made_with_shells(&mut w, "").await;
+            let offered = |w: &World| {
+                let listed = w.links().list_bindings(&w.provider.id);
+                assert_eq!(listed.len(), 1);
+                (listed[0].link.clone(), listed[0].terminal_pty)
+            };
+            assert_eq!(offered(&w), (link.clone(), true));
+            w.clock.advance(61_000);
+            let idle_by = w.clock.now();
+            w.clock.advance(1);
+            assert!(w.links().terminal_opening(&link), "it runs");
+            assert!(!w.links().store.sleep_if_idle(&thread, idle_by), "used since it was found idle");
+            assert_eq!(w.links().reap_now().await, 0);
+
+            for state in [BindingState::Sleeping, BindingState::Waking, BindingState::Creating] {
+                w.links().store.set_state(&thread, state);
+                assert!(w.hub.nodes.outbox().connected(&link), "its link still up");
+                assert_eq!(offered(&w), (link.clone(), false), "{state:?}: the same link, no terminal");
+                assert!(!w.links().terminal_opening(&link), "{state:?}");
+            }
+            w.links().store.set_state(&thread, BindingState::Running);
+            assert_eq!(offered(&w), (link, true));
+            assert!(w.links().terminal_opening(&IdGen::new().id(3)), "a paired machine's: not a sandbox, never refused here");
         }
 
         /// The record told that `thread`'s harness holds work in the

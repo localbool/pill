@@ -909,10 +909,10 @@ async fn member_bindings(record: &Record, member: &pill_proto::MemberId, links: 
     }
     let threads: Vec<ThreadId> = kept.iter().map(|b| b.thread.clone()).collect();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as Millis).unwrap_or(0);
-    let member = member.clone();
+    let member = pill_proto::Actor::Member { member: member.clone() };
     let ((facts, jobs), owner) = record
         .read(move |store| {
-            let owner = store.find::<pill_proto::Member>(member.as_str())?.is_some_and(|m| m.role == pill_proto::MemberRole::Owner && !m.revoked);
+            let owner = crate::integrations::is_owner(store, &member)?;
             Ok((member_facts(store, &threads, &named, leased, now)?, owner))
         })
         .await

@@ -533,6 +533,11 @@ impl Rows for RecordRows {
             // owner's alone.
             Wanted::TerminalOpen { node, cwd, cols, rows, shell } => Box::pin(async move {
                 self.owner_only(&member).await?;
+                // A sandbox asleep, or going to sleep with its link still
+                // up, takes none; one that runs is used from now.
+                if self.places.sandbox_links.get().is_some_and(|links| !links.terminal_opening(&node)) {
+                    return Err(pill_proto::terminal::TERMINAL_MACHINE_OFFLINE.into());
+                }
                 self.files.terminals().open(req, pill_proto::terminal::TerminalOpenReq { node, cwd, cols, rows, shell }).await
             }),
             Wanted::TerminalList { node } => Box::pin(async move {
