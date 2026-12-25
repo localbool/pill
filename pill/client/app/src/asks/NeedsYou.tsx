@@ -2,13 +2,15 @@
 // open ask (`AskView`, at the ask's own address). Two groups, Blocking and Non-blocking, five rows each before "Show
 // all"; no Recommended group and no batch. A row is the ask and who raised it, with the answer its tick would send
 // (`rowAnswer.ts`), or grey words saying why nothing is ready. A row opens the ask; its tick answers it as it prints;
-// a drag across ticks answers every one it crosses, with one Undo, passing over an ask that sends something out or
-// cannot be undone ("One at a time"). A press on a tick counts only when its row had been in its place for 400ms.
+// a drag across ticks answers every one it crosses, the access requests above them included (`inboxSweep.ts`), passing
+// over an ask that sends something out or cannot be undone ("One at a time"). A press on a tick counts only when its row
+// had been in its place for 400ms.
 
 import { inboxBeside, inboxWide } from "../shell/inboxSplit";
 import { shownScreen } from "../shell/shownPlace";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { madeAt } from "../seen";
+import { Portal } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
@@ -32,17 +34,19 @@ import { UNLOCK_ROW } from "./vaultLocked";
 import { askMachineNode } from "../cua/access";
 import { revalidatePages } from "./pageCache";
 import { askPageIds } from "./askReviewNotes";
-import { bulkSafe, makeAnchor, neverSwept, shiftRange, sweepEnd, sweepRange } from "./sweepApprove";
-import type { Anchor } from "./sweepApprove";
+import { askKey, neverSwept, reqKey } from "./sweepApprove";
+import { createInboxSweep, sweepableTick } from "./inboxSweep";
+import type { InboxSweep } from "./inboxSweep";
 import { createReflow } from "../shell/spatialTransition";
 import { keepListScroll } from "../shell/listScroll";
-import { SHOWN, clickStart, forgetRow, groupsOf, isFolded, moved, nearestIn, pressCounts, queueIds, rememberNotices, rememberQueue, rowToFocus, rowsUnmeasured, setFold, showWhole, shownWhole } from "./focusQueue";
+import { SHOWN, forgetRow, groupsOf, isFolded, moved, nearestIn, queueIds, rememberNotices, rememberQueue, rowToFocus, rowsUnmeasured, setFold, showWhole, shownWhole } from "./focusQueue";
 import type { Group } from "./focusQueue";
 import { ProjectTag } from "./Provenance";
 import { fromChannel } from "./AskOrigin";
 import { listedNotice, listedNoticesHeld, noticeLead } from "./rowAnswer";
 import { openAsk, switchesBeside } from "./openAsk";
 import { clearReviewQueue, exitReviewQueue, isQueueActedOn, isReviewQueueActive, isReviewQueueCompleted, registerReviewQueueSource, reviewQueue, startReviewQueue } from "./reviewQueue";
+import { otherAnswer } from "./setupPush";
 import { ReviewQueueComplete } from "./ReviewQueueBar";
 import { AllClear } from "./AllClear";
 import { useAllClear } from "./cleared";
@@ -54,11 +58,11 @@ import { NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailS
 import { noticeAttachLine, noticeLinks } from "./noticeAttachments";
 import { dropNotices, heldNotices, nameNoticesWith, noticeAbout } from "./noticeDismiss";
 import { useNoticeProject } from "./noticeProject";
-import { AccessRequestGroup, inboxRequests } from "../settings/integrations/AccessRequestCard";
+import { AccessRequestGroup, answerRequests, answeringRequests, inboxRequests } from "../settings/integrations/AccessRequestCard";
 import { MobileInbox } from "./MobileInbox";
 import { HistoryLink } from "./HistoryLink";
 import { InboxScopePicker } from "./InboxScopePicker";
-import { integrationRows } from "../settings/integrations/api";
+import { integrationRows, useCatalog } from "../settings/integrations/api";
 import "../design/asks-focus.css";
 import "../design/ask-gist.css";
 import { gistOf, titleOf } from "./gist";
@@ -355,6 +359,7 @@ function AskRowItem(props: {
             type="button"
             class="u-ib ib apr"
             data-hold=""
+            ref={(el: HTMLButtonElement) => sweepableTick(el)}
             aria-label={`${r().label}: ${str(a().title)}`}
             title={r().label}
             disabled={answering().has(id())}
@@ -376,6 +381,7 @@ function GroupList(props: {
   before: number;
   showProject: boolean;
   cursor: string | null;
+  sweep: InboxSweep;
   away?: "snoozed" | "settled";
 }): JSX.Element {
   const k = () => props.group.k;
@@ -384,141 +390,6 @@ function GroupList(props: {
   const fold = () => foldOf(props.group.asks.length, all(), SHOWN, LEAST);
   const shown = () => props.group.asks.slice(0, fold().shown);
   const id = () => `g-${k()}`;
-  const shownIds = () => shown().map((a) => str(a.id));
-  const askOf = (aid: string) => props.group.asks.find((a) => str(a.id) === aid);
-  /** A row its tick answers now: something to send, not already on its way, its thread not settled. */
-  const tickable = (aid: string) => {
-    const a = askOf(aid);
-    if (!a || props.away === "settled" || answering().has(aid)) return false;
-    return answerOf(a).ok;
-  };
-  // A sweep or a Shift+click range never takes a script approval ("One at a time"): its own tick or A answers it alone.
-  const risky = (aid: string) => {
-    const a = askOf(aid);
-    return !a || outsideOrDeleting(a) || neverSwept(a);
-  };
-
-  // A drag from one tick over others: every row crossed is answered on letting go, with one Undo. Over more than one
-  // row, an ask that sends something out or cannot be undone is passed over ("One at a time"); it goes by its own tick.
-  // A drag works over the rows as they stood when it began (`ids`): one arriving, leaving or moving under a still
-  // pointer meanwhile never joins it, and it ends where it was last seen to be, never on what came under it since. Let go
-  // off the list's rows, it answers nothing, as a sweep of the sidebar's ticks settles nothing there.
-  type Sweep = { start: string; current: string; wandered: boolean; ids: readonly string[] };
-  const [sweep, setSweepSig] = createSignal<Sweep | null>(null);
-  let active: Sweep | null = null;
-  const setSweep = (v: Sweep | null) => {
-    active = v;
-    setSweepSig(v);
-  };
-  const range = () => {
-    const sw = sweep();
-    return sw ? sweepRange([...sw.ids], sw.start, sw.current) : [];
-  };
-  const swept = createMemo(() => new Set(bulkSafe(range(), risky).filter(tickable)));
-  const passed = createMemo(() => new Set(range().length > 1 ? range().filter((x) => risky(x) && tickable(x)) : []));
-  let swallow = false;
-  /** The row last ticked, for Shift: its neighbours as they stood, so a range holds after it leaves the list. */
-  let anchor: Anchor | null = null;
-  /** The row under a point (any row, new or not), or null off the rows. */
-  const rowAt = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-ask-id]")?.dataset.askId ?? null;
-  const down = (aid: string, e: PointerEvent) => {
-    swallow = false;
-    // A finger on a tick scrolls the list, or taps that one tick: a sweep is the mouse's and the pen's alone, so a
-    // swipe down the list's edge never answers what it passes.
-    if (e.pointerType === "touch" || e.button !== 0 || !tickable(aid)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    lastAt = [e.clientX, e.clientY];
-    lastUnder = aid;
-    setSweep({ start: aid, current: aid, wandered: false, ids: shownIds() });
-  };
-  const over = (aid: string) => {
-    const sw = active;
-    if (sw && sw.current !== aid && sw.ids.includes(aid)) setSweep({ ...sw, current: aid, wandered: sw.wandered || aid !== sw.start });
-  };
-  // Only the pointer moving extends a drag: a row that comes under a still pointer (one above it left) is never one it
-  // crossed, whatever the browser says of what is under it now.
-  // Where it was last seen (`lastUnder`: on a row, or off the rows) is kept as it moved, so letting go there is judged by
-  // that too: a row that leaves or comes under it meanwhile never turns a sweep into a cancel, or a cancel into a sweep.
-  let lastAt: [number, number] | null = null;
-  let lastUnder: string | null = null;
-  const onMove = (e: PointerEvent) => {
-    if (!active) return;
-    if (lastAt && lastAt[0] === e.clientX && lastAt[1] === e.clientY) return;
-    lastAt = [e.clientX, e.clientY];
-    lastUnder = rowAt(e.clientX, e.clientY);
-    if (lastUnder && active.ids.includes(lastUnder)) over(lastUnder);
-  };
-  const onUp = (e: PointerEvent) => {
-    // The click a release makes comes in this same turn, if it comes: what it should swallow ends after it.
-    if (swallow) setTimeout(() => (swallow = false), 0);
-    const sw = active;
-    if (!sw) return;
-    // Where the highlight was, over the rows as they stood; less any that left the list meanwhile. Off the rows: nothing.
-    const now = shownIds();
-    const still = !!lastAt && lastAt[0] === e.clientX && lastAt[1] === e.clientY;
-    const under = still ? lastUnder : rowAt(e.clientX, e.clientY);
-    const end = sweepEnd(sw, under, now);
-    if (end === null) {
-      setSweep(null);
-      swallow = true;
-      setTimeout(() => (swallow = false), 0);
-      return;
-    }
-    const live = new Set(now);
-    const crossed = bulkSafe(sweepRange([...sw.ids], sw.start, end), risky).filter((x) => live.has(x) && tickable(x));
-    setSweep(null);
-    if (end === sw.start) {
-      // Let go where it began: a press of the tick when it never left it (its click answers); back where it began after
-      // wandering, nothing.
-      if (sw.wandered) {
-        swallow = true;
-        setTimeout(() => (swallow = false), 0);
-      }
-      return;
-    }
-    swallow = true;
-    setTimeout(() => (swallow = false), 0);
-    anchor = makeAnchor(props.group.asks.map((a) => str(a.id)), end);
-    void answerRows(crossed.map((x) => askOf(x)!).filter(Boolean));
-  };
-  const onCancel = () => setSweep(null);
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || !active) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setSweep(null);
-    swallow = true;
-  };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", onUp);
-  window.addEventListener("pointercancel", onCancel);
-  window.addEventListener("keydown", onKey, true);
-  onCleanup(() => {
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", onUp);
-    window.removeEventListener("pointercancel", onCancel);
-    window.removeEventListener("keydown", onKey, true);
-  });
-  const tick = (aid: string, e: MouseEvent) => {
-    e.stopPropagation();
-    if (swallow) {
-      swallow = false;
-      return;
-    }
-    // Only a row that had been in its place for a while takes a press: never one that just moved under the pointer.
-    if (!pressCounts(`row:${aid}`, clickStart(e))) return;
-    // Shift: every row from the last ticked, as a drag would take them.
-    const range = e.shiftKey ? shiftRange(shownIds(), anchor, aid) : [aid];
-    if (e.shiftKey) e.preventDefault();
-    anchor = makeAnchor(props.group.asks.map((a) => str(a.id)), aid);
-    const asks = bulkSafe(range, risky)
-      .filter(tickable)
-      .map((x) => askOf(x)!)
-      .filter(Boolean);
-    if (asks.length) void answerRows(asks);
-  };
-
   return (
     <section class="gp" aria-labelledby={`${id()}-h`} data-group={k()}>
       <h2 id={`${id()}-h`}>
@@ -540,11 +411,11 @@ function GroupList(props: {
                   before={props.before}
                   showProject={props.showProject}
                   cursor={props.cursor === str(a().id)}
-                  swept={swept().has(str(a().id))}
-                  passed={passed().has(str(a().id))}
+                  swept={props.sweep.swept().has(askKey(str(a().id)))}
+                  passed={props.sweep.passed().has(askKey(str(a().id)))}
                   away={props.away}
-                  onTickDown={(e) => down(str(a().id), e)}
-                  onTick={(e) => tick(str(a().id), e)}
+                  onTickDown={(e) => props.sweep.down(askKey(str(a().id)), e)}
+                  onTick={(e) => props.sweep.tick(askKey(str(a().id)), e)}
                 />
               )}
             </For>
@@ -737,6 +608,33 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: numb
   );
 }
 
+/**
+ * What letting a sweep go does, once it holds two rows or more: `Approve 6`, over the list's head and clear of its rows,
+ * as the sidebar's settle count is (`SweepPill`). With a mouse, Escape lets it go (its key beside). It takes no press and
+ * is no live region: the toast says what was done.
+ */
+function SweepCount(props: { sweep: InboxSweep }): JSX.Element {
+  return (
+    <Show when={props.sweep.pill()}>
+      {(p) => (
+        <Portal>
+          <div class="swp-bar swp-inbox" aria-hidden="true" style={{ top: `${p().at.top}px`, left: `${p().at.left}px`, width: `${p().at.width}px` }}>
+            <span class="swp-pill" data-touch={p().touch ? "" : undefined}>
+              <Ic i="i-check" class="u-ic s" />
+              <span>
+                <span class="swp-v">Approve</span> <span class="swp-n num">{p().count}</span>
+              </span>
+              <Show when={!p().touch}>
+                <kbd class="swp-k">Esc</kbd>
+              </Show>
+            </span>
+          </div>
+        </Portal>
+      )}
+    </Show>
+  );
+}
+
 /** The ask or the notice open beside the list, by its id, as the main pane shows it (`shownPlace`): none on the list alone. */
 const openBeside = (): string | null => {
   const s = shownScreen();
@@ -862,6 +760,42 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // Integration access requests (Integrations 8.2): asks of their own rows, listed in this Inbox with the others.
   const integrations = integrationRows();
   const requests = createMemo(() => inboxRequests(integrations.requests(), where));
+  const catalog = useCatalog();
+
+  // The list in view: the desktop's or the phone's, and a crossing of 600px swaps one for the other, so what
+  // watches it (below) follows the element itself (an effect on it, never the ref), letting the old one go.
+  const [listEl, setListEl] = createSignal<HTMLDivElement | null>(null, { ownedWrite: true });
+
+  // ---- One sweep over every row a tick answers (`inboxSweep.ts`), on the desktop's list and the phone's ----
+  const askAt = createMemo(() => new Map([...all(), ...snoozed()].map((a) => [askKey(str(a.id)), a] as const)));
+  const requestAt = createMemo(() => new Map(requests().map((r) => [reqKey(r.id), r] as const)));
+  const sweep = createInboxSweep({
+    list: () => (props.away ? null : listEl()),
+    all: () => [...requestAt().keys(), ...order().map(askKey), ...snoozed().map((a) => askKey(str(a.id)))],
+    // Something to send, not already on its way, nor acted on in a Quick review while it is still listed as waiting for a
+    // moment (one snoozed there is Snoozed's own row, and answers as any).
+    tickable: (key) => {
+      const a = askAt().get(key);
+      if (a) return !answering().has(str(a.id)) && !(isQueueActedOn(str(a.id)) && order().includes(str(a.id))) && answerOf(a).ok;
+      const r = requestAt().get(key);
+      return !!r && !answeringRequests().has(r.id);
+    },
+    // Never taken with others: an ask that sends something out or cannot be undone, or a script approval. Its own tick or
+    // A answers it alone.
+    risky: (key) => {
+      const a = askAt().get(key);
+      return !!a && (outsideOrDeleting(a) || neverSwept(a));
+    },
+    approve: (keys) => {
+      const granted = keys.map((k) => requestAt().get(k)).filter((r) => r !== undefined);
+      const answered = keys.map((k) => askAt().get(k)).filter((a) => a !== undefined);
+      if (granted.length) void answerRequests(granted, { catalog, rows: integrations, projects: m.projects }, answered.length > 0);
+      if (answered.length) void answerRows(answered);
+      // Several taken together never leave the list, though only one of them is an ask (a yes to a proposed project goes
+      // on into its setup: `answerRows`).
+      if (keys.length > 1) otherAnswer();
+    },
+  });
   // A notice newer than the last look is new, as an ask is.
   const noticesBefore = untrack(() => m.seen.seen("needs_you", where));
   // Leaving the Inbox sends nothing early: what is held, its timer and its Undo are the module's, so Undo still brings a
@@ -1060,9 +994,6 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
 
   // Rows that move under the pointer (one answered above them, back with Undo, a group shown whole, a new ask) wait
   // before a press on their tick counts: measured after each change to the list, against where each row stood.
-  // The list in view: the desktop's or the phone's, and a crossing of 600px swaps one for the other, so the watch
-  // follows the element itself (an effect on it, never the ref), letting the old one go.
-  const [listEl, setListEl] = createSignal<HTMLDivElement | null>(null, { ownedWrite: true });
   // Back from what was opened here finds the list where it was scrolled; opened afresh, it is at its top.
   const kept = keepListScroll(`needs ${where ?? ""}`);
   // Out of sight (`away`) its rows stand nowhere: watched afresh once it is back, as a list just drawn.
@@ -1086,9 +1017,9 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       // Where each row stands, and what its tick would send: a row whose answer changed in place (a new
       // recommendation, an update) waits as one that moved does.
       const now = new Map<string, string>();
-      for (const li of list.querySelectorAll<HTMLElement>("li[data-ask-id]")) {
+      for (const li of list.querySelectorAll<HTMLElement>("li:is([data-ask-id], [data-request-id])")) {
         const top = Math.round(li.getBoundingClientRect().top - base);
-        now.set(li.dataset.askId!, `${top}\u0001${li.querySelector(".akr-an")?.textContent ?? ""}\u0001${li.querySelector(":scope > :is(.apr, .mbi-tick)")?.getAttribute("aria-label") ?? ""}`);
+        now.set((li.dataset.askId ?? li.dataset.requestId)!, `${top}\u0001${li.querySelector(".akr-an")?.textContent ?? ""}\u0001${li.querySelector(":scope > :is(.apr, .mbi-tick)")?.getAttribute("aria-label") ?? ""}`);
       }
       if (!first) {
         const shifted = [...now].filter(([aid, y]) => tops.get(aid) !== y).map(([aid]) => `row:${aid}`);
@@ -1139,6 +1070,8 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // The phone draws its own Inbox (`MobileInbox.tsx`): two tabs, Asks and Notices, flat rows. The desktop and the tablet
   // keep this list as it is.
   return (
+    <>
+    <SweepCount sweep={sweep} />
     <Show
       when={!phone()}
       fallback={
@@ -1152,8 +1085,8 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           noticesPage={noticesPage}
           noticeProject={noticeProject}
           answerOf={answerOf}
-          answerRows={answerRows}
           answering={answering()}
+          sweep={sweep}
           before={before}
           noticesBefore={noticesBefore}
           noticesLoaded={noticesReady()}
@@ -1216,19 +1149,19 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
               <Show when={notices().length > 0}>
                 <NoticeGroup where={where} notices={notices()} before={noticesBefore} showProject={!where} projectOf={noticeProject} page={noticesPage} onRead={setReading} />
               </Show>
-              <AccessRequestGroup where={where} showProject={!where} />
+              <AccessRequestGroup where={where} showProject={!where} sweep={sweep} />
               <For each={waits() > 0 ? groups() : []} keyed={(g) => g.k}>
-                {(g) => <GroupList where={where} group={g()} open={g().k === "blocking" || groups().length === 1} before={before} showProject={!where} cursor={cursor()} />}
+                {(g) => <GroupList where={where} group={g()} open={g().k === "blocking" || groups().length === 1} before={before} showProject={!where} cursor={cursor()} sweep={sweep} />}
               </For>
             </div>
           </Show>
           <Show when={snoozed().length > 0 || settled().length > 0}>
             <div class="ng nya">
               <Show when={snoozed().length > 0}>
-                <GroupList where={where} group={{ k: "snoozed", title: "Snoozed", asks: snoozed() }} open={false} before={before} showProject={!where} cursor={cursor()} away="snoozed" />
+                <GroupList where={where} group={{ k: "snoozed", title: "Snoozed", asks: snoozed() }} open={false} before={before} showProject={!where} cursor={cursor()} sweep={sweep} away="snoozed" />
               </Show>
               <Show when={settled().length > 0}>
-                <GroupList where={where} group={{ k: "settled", title: "Settled", asks: settled() }} open={false} before={before} showProject={!where} cursor={cursor()} away="settled" />
+                <GroupList where={where} group={{ k: "settled", title: "Settled", asks: settled() }} open={false} before={before} showProject={!where} cursor={cursor()} sweep={sweep} away="settled" />
               </Show>
             </div>
           </Show>
@@ -1236,5 +1169,6 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
         <NoticeDetailSheet notice={readingRow()} project={readingRow() ? noticeProject(readingRow()!) : ""} showProject={!where} onClose={() => setReading(null)} onDismiss={(id) => (setReading(null), dismissNoticeRow(notices(), id, true))} />
       </div>
     </Show>
+    </>
   );
 }

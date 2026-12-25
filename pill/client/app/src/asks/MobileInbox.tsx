@@ -4,8 +4,9 @@
 // ground, one hairline between them. Every row reads the same three lines on one 13px scale: who and when, the title (two
 // lines at most), then the answer its tick would send or why none (an ask), or the rest of its words (a notice).
 //
-// An ask's row opens the ask; its tick, when it has something to send, answers it as it prints, with Undo. A finger
-// never sweeps across ticks. Snooze is the row's swipe, as it was. A notice's row opens its file in Notice Focus when it
+// An ask's row opens the ask; its tick, when it has something to send, answers it as it prints, with Undo, and an access
+// request's grants it. A finger drawn down the ticks scrolls the list; held on one first, it sweeps every row it is then
+// drawn over (`inboxSweep.ts`). Snooze is the row's swipe, as it was. A notice's row opens its file in Notice Focus when it
 // delivers one (its file is a single line under it, never the file drawn in the list), else a sheet with its words,
 // Dismiss and Open thread (`NoticeDetailSheet`, the desktop's and the tablet's too). Dismiss also stands on the row, by
 // its time. The desktop and the tablet keep `NeedsYou`'s own list: this is drawn only while `phone()`.
@@ -36,7 +37,7 @@ import { CONNECT_ROW, SECRET_ROW, SHARE_ROW } from "./rowAnswer";
 import { UNLOCK_ROW } from "./vaultLocked";
 import type { RowAnswer } from "./rowAnswer";
 import { noticeLead } from "./rowAnswer";
-import { SHOWN, clickStart, isFolded, pressCounts, queueIds, setFold, showWhole, shownWhole } from "./focusQueue";
+import { SHOWN, isFolded, queueIds, setFold, showWhole, shownWhole } from "./focusQueue";
 import { clearReviewQueue, isQueueActedOn, isReviewQueueCompleted, reviewQueue, startReviewQueue } from "./reviewQueue";
 import { ReviewQueueComplete } from "./ReviewQueueBar";
 import { AllClear } from "./AllClear";
@@ -44,9 +45,12 @@ import { wasLast } from "./cleared";
 import { HistoryLink } from "./HistoryLink";
 import type { Group } from "./focusQueue";
 import { openAsk } from "./openAsk";
+import { askKey, reqKey } from "./sweepApprove";
+import { sweepableTick } from "./inboxSweep";
+import type { InboxSweep } from "./inboxSweep";
 import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { dropNotices } from "./noticeDismiss";
-import { answerWord, placeWord, requestTitle } from "../settings/integrations/AccessRequestCard";
+import { answerWord, answeringRequests, placeWord, requestTitle } from "../settings/integrations/AccessRequestCard";
 import { profilesOf, integrationRows, useCatalog } from "../settings/integrations/api";
 import { namedEntry } from "../settings/integrations/catalog";
 import type { AccessRequestRow } from "../settings/integrations/types";
@@ -82,10 +86,10 @@ export interface MobileInboxProps {
   noticeProject: (n: Row) => string;
   /** What a row's tick would send (`NeedsYou.answerOf`). */
   answerOf: (a: Row) => RowAnswer;
-  /** Answers the asks as their rows print them, with one Undo (`answerRows.ts`). */
-  answerRows: (asks: Row[]) => Promise<void>;
   /** The asks whose answer is on its way. */
   answering: ReadonlySet<string>;
+  /** The ticks: a press, a hold and the sweep it begins, shared with the desktop's list. */
+  sweep: InboxSweep;
   /** The last look, for what is new. */
   before: number;
   noticesBefore: number;
@@ -267,7 +271,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
                   </h2>
                   <ul class="mbi-l" data-reflow="">
                     <For each={props.requests} keyed={(r) => r.id}>
-                      {(r) => <RequestRow request={r()} showProject={!props.where} />}
+                      {(r) => <RequestRow request={r()} showProject={!props.where} swept={props.sweep.swept().has(reqKey(r().id))} onTickDown={(e) => props.sweep.down(reqKey(r().id), e)} onTick={(e) => props.sweep.tick(reqKey(r().id), e)} />}
                     </For>
                   </ul>
                 </section>
@@ -386,13 +390,9 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
     const r = ans();
     return r && !r.ok ? r.why : "";
   };
-  const tick = (e: MouseEvent) => {
-    e.stopPropagation();
-    // Only a row that had been in its place for a while takes a press: never one that just moved under the finger.
-    if (!pressCounts(`row:${id()}`, clickStart(e))) return;
-    if (props.answering.has(id())) return;
-    void props.answerRows([a()]);
-  };
+  const key = () => askKey(id());
+  const swept = () => props.sweep.swept().has(key());
+  const passed = () => props.sweep.passed().has(key());
   let fromAction = false;
   // A Settled row dismissed leaves the list: the keyboard goes to the next Settled row's More, else the one before, else
   // the screen's heading, never to the page itself. Restored, it goes there once the row has left Settled, else to the
@@ -438,13 +438,13 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
   return (
     <li
       data-ask-id={id()}
-      class={{ "mbi-r": true, "mbi-ask": true, swr: !!thread(), tk: !!ready(), "akd-st": settled() }}
+      class={{ "mbi-r": true, "mbi-ask": true, swr: !!thread(), tk: !!ready(), "akd-st": settled(), swept: swept(), pass: passed() }}
       ref={(li: HTMLLIElement) => {
         li.addEventListener("pointerdown", (e) => (fromAction = !!(e.target as Element | null)?.closest?.(".mbi-tick, .akd-more")), true);
         // An ask's row never settles its thread: a long swipe left brings a settled thread back, or snoozes an open one
         // by Snooze's first preset; a long swipe right pins it (its leading actions, `SwipeLead`).
         swipeable(li, {
-          off: () => !thread() || fromAction,
+          off: () => !thread() || fromAction || swept(),
           full: () => (settled() ? restore(thread()) : snoozeFirst()),
           fullLead: () => (settled() ? undefined : swipeLeadFull({ thread: thread(), name: threadName(), pinned: pinnedNow(), row: t(), canRead: false })),
         });
@@ -458,7 +458,10 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
           <bdi>{meta()}</bdi>
         </span>
         <span class="mbi-at num" id={`mbi-a-${id()}`}>
-          <bdi>{shortAgo(Number(a().surfaced_at ?? (a().raised as Row | undefined)?.at ?? 0) || null)}</bdi>
+          {/* Passed over by a sweep, it says so in the time's place: the row keeps its height under the finger. */}
+          <Show when={passed()} fallback={<bdi>{shortAgo(Number(a().surfaced_at ?? (a().raised as Row | undefined)?.at ?? 0) || null)}</bdi>}>
+            One at a time
+          </Show>
         </span>
       </div>
       <button type="button" class="ar mbi-face" data-ask={id()} aria-describedby={`mbi-w-${id()} mbi-a-${id()}`} onClick={() => openAsk(id())}>
@@ -540,7 +543,7 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
       </Show>
       <Show when={settled() ? null : ready()}>
         {(r) => (
-          <button type="button" class="u-ib mbi-tick" data-hold="" aria-label={`${r().label}: ${str(a().title)}`} title={r().label} disabled={props.answering.has(id())} onClick={tick}>
+          <button type="button" class="u-ib mbi-tick" data-hold="" ref={(el: HTMLButtonElement) => sweepableTick(el)} aria-label={`${r().label}: ${str(a().title)}`} title={r().label} disabled={props.answering.has(id())} onPointerDown={(e) => props.sweep.down(key(), e)} onClick={(e) => props.sweep.tick(key(), e)}>
             <Ic i="i-check" class="ic s" />
           </button>
         )}
@@ -549,8 +552,8 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
   );
 }
 
-/** One open access request, as an ask's row: whose and when, what it asks, and what it waits on. It opens its page. */
-function RequestRow(props: { request: AccessRequestRow; showProject: boolean }): JSX.Element {
+/** One open access request, as an ask's row: whose and when, what it asks and why, and the grant its tick gives. It opens its page. */
+function RequestRow(props: { request: AccessRequestRow; showProject: boolean; swept: boolean; onTickDown: (e: PointerEvent) => void; onTick: (e: MouseEvent) => void }): JSX.Element {
   const m = useModel();
   const catalog = useCatalog();
   const rows = integrationRows();
@@ -565,8 +568,9 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean }):
   const projName = () => (pid() ? str(m.projects().find((p) => str(p.id) === pid())?.name) || "Project" : "Home");
   const meta = () => metaWords(props.showProject && projName(), cap(str(role()?.name)) || "The agent");
   const quiet = () => str(r().reason).trim().split("\n")[0];
+  const grant = () => answerWord("grant_to_project", place());
   return (
-    <li class="mbi-r mbi-rq" data-request-id={r().id}>
+    <li class={{ "mbi-r": true, "mbi-rq": true, tk: true, swept: props.swept }} data-request-id={r().id}>
       <div class="mbi-m">
         <Mark project={pid() || null} icon="i-plug" />
         <span class="mbi-who" id={`mbi-w-${r().id}`}>
@@ -582,10 +586,19 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean }):
             <bdi>{title()}</bdi>
           </span>
         </span>
-        {/* No tick answers a request from its row, so what it would grant reads as quiet words, never an answer's chip. */}
-        <span class="mbi-3">
-          <span class="mbi-why">{[answerWord("grant_to_project", place()), quiet()].filter(Boolean).join(". ")}</span>
+        <Show when={quiet()}>
+          <span class="mbi-gist">
+            <bdi>{quiet()}</bdi>
+          </span>
+        </Show>
+        <span class="mbi-3 akr-an">
+          <span class="akr-a1">
+            <span class="rt mbi-chip">{grant()}</span>
+          </span>
         </span>
+      </button>
+      <button type="button" class="u-ib mbi-tick" data-hold="" ref={(el: HTMLButtonElement) => sweepableTick(el)} aria-label={`${grant()}: ${title()}`} title={grant()} disabled={answeringRequests().has(r().id)} onPointerDown={(e) => props.onTickDown(e)} onClick={(e) => props.onTick(e)}>
+        <Ic i="i-check" class="ic s" />
       </button>
     </li>
   );

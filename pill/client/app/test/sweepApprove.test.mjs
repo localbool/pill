@@ -153,3 +153,36 @@ test("a drag across ticks let go off the list's rows answers nothing, as the sid
   assert.equal(S.sweepEnd(sw, undefined, sw.ids), null);
   assert.equal(S.sweepEnd(sw, "b1", sw.ids), null, "another group's row");
 });
+
+test("an ask's key and an access request's never meet, and each gives its id back", () => {
+  assert.notEqual(S.askKey("x1"), S.reqKey("x1"));
+  assert.deepEqual([S.keyId(S.askKey("ask_1")), S.keyId(S.reqKey("irq_1"))], ["ask_1", "irq_1"]);
+});
+
+test("the row a sweep has reached: the one under it, or across a group's head the last one crossed", () => {
+  // Two groups with a head of 40 between them.
+  const rows = [
+    { key: "a", top: 100, bottom: 140 },
+    { key: "b", top: 140, bottom: 180 },
+    { key: "c", top: 220, bottom: 260 },
+    { key: "d", top: 260, bottom: 300 },
+  ];
+  assert.equal(S.rowReached(rows, "a", 150), "b");
+  assert.equal(S.rowReached(rows, "a", 140), "b", "an edge is one row's alone");
+  assert.equal(S.rowReached(rows, "a", 200), "b", "down over the head: the row above it");
+  assert.equal(S.rowReached(rows, "d", 200), "c", "up over the head: the row below it");
+  assert.equal(S.rowReached(rows, "a", 900), "d", "past the last row in one move: every row was crossed");
+  assert.equal(S.rowReached(rows, "d", 10), "a", "past the first the same");
+  assert.equal(S.rowReached(rows, "gone", 200), null, "its first row gone and between rows: nowhere new");
+  assert.equal(S.rowReached(rows, "gone", 230), "c");
+  assert.equal(S.rowReached([], "a", 200), null);
+});
+
+test("one range over access requests and asks keeps their order, and passes over the one that goes by itself", () => {
+  const ids = [S.reqKey("1"), S.reqKey("2"), S.askKey("1"), S.askKey("2"), S.askKey("3")];
+  const risky = (k) => k === S.askKey("2");
+  assert.deepEqual(S.bulkSafe(S.sweepRange(ids, S.reqKey("2"), S.askKey("3")), risky), [S.reqKey("2"), S.askKey("1"), S.askKey("3")]);
+  // Shift+click from a request granted since (it left the list) into the asks: from the row that stood after it.
+  const anchor = S.makeAnchor(ids, S.reqKey("2"));
+  assert.deepEqual(S.shiftRange(ids.filter((k) => k !== S.reqKey("2")), anchor, S.askKey("2")), [S.askKey("1"), S.askKey("2")]);
+});

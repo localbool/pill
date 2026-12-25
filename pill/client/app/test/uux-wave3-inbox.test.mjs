@@ -92,9 +92,11 @@ test("N4: the row ticks a script approval on its own; a sweep or a range never t
 
 test("N4: the list's tick and A take a script approval alone; the sweep's guard keeps it out of many", () => {
   const needs = read("asks/NeedsYou.tsx");
-  const tickable = needs.slice(needs.indexOf("const tickable = (aid: string) =>"), needs.indexOf("const risky = (aid: string) =>"));
+  // The Inbox's one sweep (`inboxSweep.ts`) is told which rows a tick answers, and which it never takes with others.
+  const from = needs.indexOf("const sweep = createInboxSweep({");
+  const tickable = needs.slice(needs.indexOf("tickable: (key) =>", from), needs.indexOf("risky: (key) =>", from));
   assert.ok(tickable.length > 0 && !tickable.includes("neverSwept"), "a single row's tick is not held back");
-  assert.match(needs, /return !a \|\| outsideOrDeleting\(a\) \|\| neverSwept\(a\);/, "risky: a sweep or a range skips it");
+  assert.match(needs, /risky: \(key\) => \{\s*const a = askAt\(\)\.get\(key\);\s*return !!a && \(outsideOrDeleting\(a\) \|\| neverSwept\(a\)\);/, "risky: a sweep or a range skips it");
   assert.ok(!/if \(a && neverSwept\(a\)\)/.test(needs), "A no longer opens it to be read");
 });
 

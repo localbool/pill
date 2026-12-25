@@ -533,7 +533,7 @@ test("Focus, Step 4: rows answer in one step, a drag holds to what it lit, touch
       assert.deepEqual([ids[0], ids[2], ids[3]].map((x) => askRow(app.hub, x)?.state), ["open", "open", "open"], "let go off the rows, nothing is answered");
     }
 
-    step("a finger dragged down the ticks scrolls and answers nothing; a tap on one tick answers it");
+    step("a finger dragged down the ticks at once scrolls and answers nothing; a tap on one tick answers it (held first, it sweeps: inbox-unified-sweep.test.mjs)");
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     await sleep(600);
     const [tx, ty1] = await at(ids[0]);

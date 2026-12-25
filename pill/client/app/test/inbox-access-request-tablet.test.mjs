@@ -39,17 +39,18 @@ const WHO = "Hive, in QA 8 · Integration suggest and request cards for the unif
 const TITLE = "QA 8 asks for GitHub CLI";
 const ANSWER = "Grant to Pill";
 const AGO = "2 h ago";
+const REASON = "To open a pull request with the fix and read its checks as they finish, without waiting on a person each time.";
 
 // The classes each row is drawn with, as its component writes them: the injected rows below are these.
 test("the injected rows are the components' own", () => {
   const desk = readFileSync(resolve(here, "../src/settings/integrations/AccessRequestCard.tsx"), "utf8");
-  for (const c of ['<li class="akr um-int-rq"', 'class="ar akr"', 'class="akr-pi"', 'class="l1 akr-t"', 'class="pal-t"', 'class="akr-an"', 'class="akr-a1"', 'class="rt"', 'class="l2"', '<span class="akr-by" dir="auto">', 'class="akr-c"', 'class="akr-who"', 'class="akr-at num"', 'class="u-ib ib apr"', 'class="gp um-int-rqs"', 'class="al akrl"']) {
+  for (const c of ['<li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept }}', 'class="ar akr"', 'class="akr-pi"', 'class="l1 akr-t"', 'class="pal-t"', 'class="akr-an"', 'class="akr-a1"', 'class="rt"', 'class="l2"', '<span class="akr-by" dir="auto">', 'class="akr-c"', 'class="akr-who"', 'class="akr-at num"', 'class="u-ib ib apr"', 'class="gp um-int-rqs"', 'class="al akrl"']) {
     assert.ok(desk.includes(c), `AccessRequestCard.tsx no longer draws ${c}: update this test's row`);
   }
   const prov = readFileSync(resolve(here, "../src/asks/Provenance.tsx"), "utf8");
   assert.match(prov, /class=\{`akp\$\{/, "ProjectTag draws .akp");
   const phone = readFileSync(resolve(here, "../src/asks/MobileInbox.tsx"), "utf8");
-  for (const c of ['<li class="mbi-r mbi-rq"', 'class="mbi-m"', '<Mark project={pid() || null} icon="i-plug" />', 'class="mbi-who"', 'class="mbi-at num"', 'class="ar mbi-face"', 'class="l1 mbi-t"', 'class="mbi-3"', 'class="mbi-why"', 'class="mbi-l"']) {
+  for (const c of ['<li class={{ "mbi-r": true, "mbi-rq": true, tk: true, swept: props.swept }}', 'class="mbi-m"', '<Mark project={pid() || null} icon="i-plug" />', 'class="mbi-who"', 'class="mbi-at num"', 'class="ar mbi-face"', 'class="l1 mbi-t"', 'class="mbi-gist"', 'class="mbi-3 akr-an"', 'class="rt mbi-chip"', 'class="u-ib mbi-tick"', 'class="mbi-l"']) {
     assert.ok(phone.includes(c), `MobileInbox.tsx no longer draws ${c}: update this test's row`);
   }
   // The row's mark is the meta line's shared `Mark` (NoticeDetailSheet.tsx), given an icon: a `.mbi-pi` with its `.ic`.
@@ -60,8 +61,8 @@ test("the injected rows are the components' own", () => {
 });
 
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-const DESK_ROW = `<li class="akr um-int-rq" data-request-id="t-akr-long"><button type="button" class="ar akr"><span class="akr-pi" aria-hidden="true"><svg class="ic s"></svg></span><span class="l1 akr-t"><span class="pal-t">${esc(TITLE)}</span></span><span class="akr-an"><span class="akr-a1"><span class="rt">${esc(ANSWER)}</span></span></span><span class="l2"><span class="akr-by" dir="auto"><span class="akp"><span class="akp-i"></span><span class="akp-n">Pill</span></span><span class="akr-c">, </span><span class="akr-who">${esc(WHO)}</span></span></span><span class="akr-at num">${AGO}</span></button><button type="button" class="u-ib ib apr" aria-label="${esc(ANSWER)}"><svg class="ic s"></svg></button></li>`;
-const PHONE_ROW = `<li class="mbi-r mbi-rq" data-request-id="t-akr-long"><div class="mbi-m"><span class="mbi-pi" aria-hidden="true"><svg class="ic s"></svg></span><span class="mbi-who">${esc(`Pill · ${WHO}`)}</span><span class="mbi-at num">2h</span></div><button type="button" class="ar mbi-face"><span class="l1 mbi-t"><span class="pal-t">${esc(TITLE)}</span></span><span class="mbi-3"><span class="mbi-why">${esc(ANSWER)}</span></span></button></li>`;
+const DESK_ROW = `<li class="akr um-int-rq tk" data-request-id="t-akr-long"><button type="button" class="ar akr"><span class="akr-pi" aria-hidden="true"><svg class="ic s"></svg></span><span class="l1 akr-t"><span class="pal-t">${esc(TITLE)}</span></span><span class="akr-an"><span class="akr-a1"><span class="rt">${esc(ANSWER)}</span></span></span><span class="l2"><span class="akr-by" dir="auto"><span class="akp"><span class="akp-i"></span><span class="akp-n">Pill</span></span><span class="akr-c">, </span><span class="akr-who">${esc(WHO)}</span></span></span><span class="akr-at num">${AGO}</span></button><button type="button" class="u-ib ib apr" aria-label="${esc(ANSWER)}"><svg class="ic s"></svg></button></li>`;
+const PHONE_ROW = `<li class="mbi-r mbi-rq tk" data-request-id="t-akr-long"><div class="mbi-m"><span class="mbi-pi" aria-hidden="true"><svg class="ic s"></svg></span><span class="mbi-who">${esc(`Pill · ${WHO}`)}</span><span class="mbi-at num">2h</span></div><button type="button" class="ar mbi-face"><span class="l1 mbi-t"><span class="pal-t">${esc(TITLE)}</span></span><span class="mbi-gist">${esc(REASON)}</span><span class="mbi-3 akr-an"><span class="akr-a1"><span class="rt mbi-chip">${esc(ANSWER)}</span></span></span></button><button type="button" class="u-ib mbi-tick" aria-label="${esc(ANSWER)}"><svg class="ic s"></svg></button></li>`;
 
 /** Draws the row at the head of the Inbox's list, where `AccessRequestGroup` draws it, once. */
 const INJECT = `(() => {
@@ -94,6 +95,7 @@ const MEASURE = `new Promise((done) => requestAnimationFrame(() => requestAnimat
   const at = phone ? li.querySelector('.mbi-at') : li.querySelector('.akr-at');
   const an = phone ? null : li.querySelector('.akr-an');
   const rt = phone ? null : li.querySelector('.akr-an .rt');
+  const chip = phone ? li.querySelector('.rt.mbi-chip') : null, face = phone ? li.querySelector('.mbi-face') : null, tick = phone ? li.querySelector('.mbi-tick') : null;
   const cs = getComputedStyle(ar), ws = getComputedStyle(whoText);
   const pane = document.querySelector('.main.akn .akn-l');
   return done({
@@ -104,6 +106,7 @@ const MEASURE = `new Promise((done) => requestAnimationFrame(() => requestAnimat
     whoCut: whoText.scrollWidth > whoText.clientWidth + 1, whoEllipsis: ws.textOverflow, whoWrap: ws.whiteSpace,
     atCut: at.scrollWidth > at.clientWidth + 1, atText: at.textContent,
     rtCut: rt ? rt.scrollWidth > rt.clientWidth + 1 : null,
+    chip: R(chip), chipCut: chip ? chip.scrollWidth > chip.clientWidth + 1 : null, face: R(face), tick: R(tick),
     rowOver: ar.scrollWidth - ar.clientWidth,
     pageOver: document.scrollingElement.scrollWidth - window.innerWidth,
   });
@@ -138,7 +141,13 @@ function holds(tag, m) {
   assert.ok(m.who.l >= m.row.l - 0.5, `who asked starts on the row ${why}`);
   assert.ok(m.rowOver <= 1, `the row runs ${m.rowOver}px sideways ${why}`);
   assert.ok(m.pageOver <= 1, `the page runs ${m.pageOver}px past the screen ${why}`);
-  if (m.phone) return;
+  if (m.phone) {
+    // Its answer whole under its words, and its tick a finger's size in a column of its own, never over them or line 1.
+    assert.ok(m.chip && !m.chipCut && m.chip.w >= 60 && m.chip.r <= m.face.r + 0.5, `the answer's chip whole ${why}`);
+    assert.ok(m.tick && m.tick.w >= 44 && m.tick.h >= 44, `the tick is a finger's size ${why}`);
+    assert.ok(m.tick.l >= m.face.r + 7.5 && m.tick.t >= m.at.b - 0.5, `the tick clear of the row's words and its time ${why}`);
+    return;
+  }
   // One line, cut at its end with an ellipsis: never wrapped under the time, never cut twice.
   assert.equal(m.whoWrap, "nowrap", `who asked on one line ${why}`);
   assert.equal(m.whoEllipsis, "ellipsis", `who asked cut with an ellipsis ${why}`);

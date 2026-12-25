@@ -1,6 +1,6 @@
-// Approving many asks at once, as threads are settled in the sidebar: a drag from one ask's tick sweeps over the
-// ones between it and where it is let go; Shift+click on a tick takes every one from the last ticked. The pure part
-// of `NeedsYou.tsx`'s ticks.
+// Approving many of the Inbox's rows at once, as threads are settled in the sidebar: a drag from one row's tick sweeps
+// over the ones between it and where it is let go; Shift+click on a tick takes every one from the last ticked. The pure
+// part of the Inbox's one sweep (`inboxSweep.ts`), over access requests and asks alike.
 
 /** The asks from `start` to `current` (either way round), in list order. Either one not listed: just `current`. */
 export function sweepRange(ids: string[], start: string, current: string): string[] {
@@ -93,6 +93,35 @@ export function mergeAnswers<T extends { ask: string; part: string }>(before: T[
     out.push(a);
   }
   return out;
+}
+
+// ---- One sweep over the Inbox's rows of either kind ----
+
+/** An ask's key in the Inbox's sweep, and an access request's: the two never share one. */
+export const askKey = (id: string): string => `ask:${id}`;
+export const reqKey = (id: string): string => `req:${id}`;
+/** The ask's or the request's own id, from its key. */
+export const keyId = (key: string): string => key.slice(4);
+
+/** Where a drawn row stands, down the page. */
+export interface RowBox {
+  key: string;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * The row a sweep from `start` has reached at `y`, over the rows in the order drawn: the one `y` is on; between two (a
+ * group's head, the room around it, past the last row), the last one crossed on the way there from `start`. So a group's
+ * head never ends a sweep, and a quick drag past several rows loses none.
+ */
+export function rowReached(rows: readonly RowBox[], start: string, y: number): string | null {
+  const on = rows.find((r) => y >= r.top && y < r.bottom);
+  if (on) return on.key;
+  const from = rows.find((r) => r.key === start);
+  if (!from) return null;
+  const crossed = y >= from.bottom ? rows.filter((r) => r.top <= y).at(-1) : rows.find((r) => r.bottom > y);
+  return crossed?.key ?? null;
 }
 
 // ---- A script approval (Wave 3, N4): an ask whose part proposes a routine that runs programs ----

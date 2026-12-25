@@ -221,8 +221,9 @@ test("a notice's Dismiss and a row's buttons paint a 32 circle in their 44, clea
   // the rule that puts Snooze back in its column on a tablet says it again, heavier, so its fill is the same 32.
   assert.ok(declares(settle, ".bd .app li.swr:not([data-sw])>.ra.ra.ra.ra:not(:focus-within) :is(button,[role=button])", { padding: "0" }, NO_HOVER), "the swipe's rule still zeroes it");
   assert.ok(declares(asksFocus, ".bd .app:not(.phn,.phn *) ul.al.akrl>li.akr:not(.akd-st,[data-sw])>.ra.ra.ra :is(button,[role=button])", { width: "var(--u-tap)", height: "var(--u-tap)", padding: PAD }, NO_HOVER));
-  // A swept tick is the same 32 circle (its clip-path), so the ring changes nothing there.
-  assert.ok(declares(asksFocus, ".bd .app ul.al.akrl>li.akr.swept>.apr", { "clip-path": "circle(16px)" }));
+  // A swept tick is the same 32 circle under a finger (its clip-path), so the ring changes nothing there; a mouse's is
+  // 24, 4px inside the band's edge.
+  assert.ok(declares(asksFocus, ".bd .app ul.al.akrl>li.akr.swept>.apr", { "clip-path": "circle(min(16px,var(--u-tap)/2 - 4px))" }));
 });
 
 test("the phone's rows with words grow with them: a wrapped title is 64, never held to the 44 it ran out of", () => {

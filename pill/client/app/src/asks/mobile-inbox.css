@@ -200,6 +200,13 @@
 
 /* ── A row: flat on the ground, one hairline between rows ───────────────────────────────────────────────── */
 
+/* A drag down the ticks is a sweep, never a selection: a row's words are selected where it opens. */
+.bd .main.mbi .mbi-l,
+.bd .main.mbi .mbi-h {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 .bd .mbi .mbi-l {
   margin: 0;
   padding: 0;
@@ -419,6 +426,11 @@
   color: var(--u-text-2);
   touch-action: pan-y;
 }
+/* The tick stands on the answer's line, which is what it sends. */
+.bd .mbi .mbi-r > .mbi-tick {
+  align-self: end;
+  margin-block-end: 2px;
+}
 /* The tick's face: a flat disc, as every icon button's under a finger. */
 .bd .mbi .mbi-r > .mbi-tick::before {
   content: "";
@@ -446,6 +458,53 @@
   .bd .mbi .mbi-r > :is(.mbi-tick, .akd-more):hover {
     color: var(--u-text);
   }
+}
+/* A sweep from a held tick (`inboxSweep.ts`): each row it holds is filled, past its words by half the gutter so they keep
+   their room, its tick a filled disc, as on the desktop. One it passes over keeps the ground, its tick dimmed. */
+.bd .mbi .mbi-r.swept {
+  isolation: isolate;
+}
+.bd .mbi .mbi-r.swept::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(var(--u-gutter) / -2);
+  z-index: -1;
+  border-radius: var(--u-r-panel);
+  background: var(--u-control-g);
+}
+/* No hairline is left against the filled band. Neighbours join in it, round at its two ends, their own hairline kept
+   between them (the fill runs under it). */
+.bd .mbi .mbi-r.swept,
+.bd .mbi .mbi-r.swept + .mbi-r {
+  border-top-color: transparent;
+}
+.bd .mbi .mbi-r.swept:has(+ .mbi-r.swept)::before {
+  inset-block-end: -1px;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+.bd .mbi .mbi-r.swept + .mbi-r.swept {
+  border-top-color: var(--u-rule);
+}
+.bd .mbi .mbi-r.swept + .mbi-r.swept::before {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+/* The answer's chip and the project's letter tile lift off the fill, as on the desktop (asks-focus.css). */
+.bd .mbi .mbi-r.swept :is(.rt.mbi-chip, .pic.ltr) {
+  background: color-mix(in srgb, var(--u-paper) 6%, var(--u-control));
+}
+.bd .mbi .mbi-r.pass .rt.mbi-chip {
+  color: var(--u-text-2);
+}
+.bd .mbi .mbi-r.swept > .mbi-tick {
+  color: var(--u-on-button);
+}
+.bd .mbi .mbi-r.swept > .mbi-tick::before {
+  background: var(--u-button);
+}
+.bd .mbi .mbi-r.pass > .mbi-tick {
+  opacity: 0.4;
 }
 /* A swiped row shows its own actions in the room it leaves: the tick steps aside. */
 .bd .mbi .mbi-r[data-sw] > .mbi-tick {

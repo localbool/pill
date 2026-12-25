@@ -473,7 +473,7 @@ test("settle and snooze by touch: swipe, a long swipe, no Select, Needs you, a r
     await app.until(`${held("Snoozed")} === 0`, 9000);
     assert.ok(Date.now() - gone < 9000);
 
-    await step("Needs you: a thread's asks leave for Snoozed when it is snoozed; a swipe shows Snooze, the ticks are in sight, and a finger taps them (a sweep is a mouse's)");
+    await step("Needs you: a thread's asks leave for Snoozed when it is snoozed; a swipe shows Snooze, the ticks are in sight, and a finger taps them (drawn down them at once, it scrolls)");
     const asks = rows(app.hub, "ask").filter((a) => a.state === "open" && !a.for_hive && !a.held && a.thread);
     const ask = asks.find((a) => state(a.thread)?.project === project) ?? asks[0];
     assert.ok(ask, "the seed has an open ask");
@@ -520,8 +520,8 @@ test("settle and snooze by touch: swipe, a long swipe, no Select, Needs you, a r
       ticks.push(await app.run(`(() => { const b = ${TICK(aid)}; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { w: Math.round(r.width), h: Math.round(r.height), hit: !!hit && b.contains(hit) }; })()`));
     }
     assert.ok(ticks.every((t) => t.w >= 44 && t.h >= 44 && t.hit), `the ticks in sight and a finger's size: ${J(ticks)}`);
-    // A finger down on the first tick and drawn to the second scrolls the list: a sweep is a mouse's or a pen's alone
-    // (NeedsYou.tsx, Asks v2), so a swipe down the list's edge answers nothing it passes.
+    // A finger down on the first tick and drawn to the second at once scrolls the list: it sweeps only from a tick held
+    // first (asks/inboxSweep.ts), so a swipe down the list's edge answers nothing it passes.
     const open = (aid) => rows(app.hub, "ask").find((a) => a.id === aid)?.state === "open";
     await app.run(`${TICK(ids[0])}.scrollIntoView({ block: 'center' })`);
     const t0 = await f.box(TICK(ids[0]));

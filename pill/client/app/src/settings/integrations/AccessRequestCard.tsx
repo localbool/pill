@@ -28,9 +28,12 @@ import { useRow } from "../../sync";
 import { useModel } from "../../model";
 import { ProjectTag } from "../../asks/Provenance";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
+import { sweepableTick } from "../../asks/inboxSweep";
+import type { InboxSweep } from "../../asks/inboxSweep";
+import { reqKey } from "../../asks/sweepApprove";
 import { plainWords } from "../../shell/refusals";
 import { connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, profilesOf, resolveAccessRequest, revokeOnce, sandboxesIntegrations, setAccess, useAccessRequest, useCatalog, useMachines } from "./api";
-import { levelWord, machineIn, namedEntry, offeredLevels, policyFor, profileMachine, settingsPathOf } from "./catalog";
+import { levelWord, machineIn, namedEntry, offeredLevels, placeKey, policyFor, profileMachine, settingsPathOf } from "./catalog";
 import { UNHEARD_HOST, entryLetsIn, hostsOf, othersCannot, othersGate } from "./Detail";
 import type { ShutWhy } from "./Detail";
 import { grantsOf, wholeOf } from "./AccessSheet";
@@ -216,6 +219,8 @@ function useRequest(id: () => string) {
 }
 
 type Request = ReturnType<typeof useRequest>;
+/** What a request's toast says of it. */
+type Told = { [K in "row" | "entry" | "name" | "profile" | "profiles" | "place" | "projectId"]: () => ReturnType<Request[K]> };
 
 /** Said when an answer is refused with no reason a member can read. */
 const SEND_FAILED = "Pill couldn't send your answer. Try again.";
@@ -223,13 +228,19 @@ const SEND_FAILED = "Pill couldn't send your answer. Try again.";
 /** Said when an Undo is refused: the answer stands. */
 const UNDO_FAILED = "Pill couldn't undo that. Try again.";
 
+/** Writes a place's access to an integration as it was (`was`) before a grant. */
+function putBack(r: AccessRequestRow, e: Entry | undefined, was: AccessPolicyRow | undefined, profiles: readonly ProfileRow[]) {
+  const offered = e ? offeredLevels(e) : [];
+  return setAccess({ place: r.place, integration_id: r.integration_id, ...wholeOf(was, offered), profiles: grantsOf(was, offered, profiles) });
+}
+
 /**
  * An answer given in Inbox, said in a toast (the row leaves the list; the page moves on): what was given and where,
  * Manage to its page in Settings, the thread that asked, and Undo where the record can take it back. A grant is taken
  * back by writing the place's access as it was before (`was`); Allow once by revoking its grant. A Deny has no way back:
  * the request stays answered.
  */
-function answeredToast(q: Request, d: AccessDecision, was: AccessPolicyRow | undefined, known: boolean): void {
+function answeredToast(q: Told, d: AccessDecision, was: AccessPolicyRow | undefined, known: boolean): void {
   const r = q.row();
   const e = q.entry();
   if (!r) return;
@@ -246,10 +257,7 @@ function answeredToast(q: Request, d: AccessDecision, was: AccessPolicyRow | und
   }
   const undo =
     d === "grant_to_project"
-      ? async () => {
-          const offered = e ? offeredLevels(e) : [];
-          failed(await setAccess({ place: r.place, integration_id: r.integration_id, ...wholeOf(was, offered), profiles: grantsOf(was, offered, profiles) }));
-        }
+      ? async () => failed(await putBack(r, e, was, profiles))
       : async () => {
           // The grant Allow once made is on the request's row once the answer is in.
           const grant = str(q.row()?.grant);
@@ -494,23 +502,120 @@ export function AccessRequestCard(props: { id: string }): JSX.Element {
 
 // ------------------------------------------------------------------ in Inbox: its row
 
-/** One open request as an Inbox row: its title, the one-press answer its tick gives, who asked, when. */
-function RequestRow(props: { request: AccessRequestRow; showProject: boolean }): JSX.Element {
-  const q = useRequest(() => props.request.id);
-  let was: AccessPolicyRow | undefined;
-  let known = false;
-  const a = useAnswer(
-    () => props.request.id,
-    (d) => answeredToast(q, d, was, known),
+/** The requests being granted from a list: their ticks wait. One granted stays here, as its row is on its way out. */
+const [answeringRequests, setAnsweringRequests] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+export { answeringRequests };
+
+/** What granting from a list reads: the catalog, the integrations' rows and the projects, as the Inbox holds them. */
+export interface GrantContext {
+  catalog: () => readonly Entry[];
+  rows: Pick<ReturnType<typeof integrationRows>, "policies" | "policiesLoaded" | "profiles" | "profilesLoaded">;
+  projects: () => readonly Row[];
+}
+
+/** A request as its toast says it, read now: its row and its reads are gone once it is answered. */
+function toldOf(r: AccessRequestRow, ctx: GrantContext): Told {
+  const entry = namedEntry(ctx.catalog(), r.integration_id);
+  const profiles = profilesOf(ctx.rows.profiles(), r.integration_id);
+  const profile = r.profile && !r.all_profiles ? profiles.find((p) => p.id === r.profile) : undefined;
+  const place = placeWord(r.place, ctx.projects());
+  return { row: () => r, entry: () => entry, name: () => entry?.name ?? "An integration", profile: () => profile, profiles: () => profiles, place: () => place, projectId: () => (r.place?.kind === "project" ? r.place.project : "") };
+}
+
+/** The writes to one place's access to one integration, each after the last: two at once could each undo the other's. */
+const lanes = new Map<string, Promise<unknown>>();
+function inLane<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const mine = (lanes.get(key) ?? Promise.resolve()).then(run);
+  lanes.set(key, mine);
+  const clear = () => void (lanes.get(key) === mine && lanes.delete(key));
+  mine.then(clear, clear);
+  return mine;
+}
+
+/** What was granted, by name: "Resend, GitLab, GitHub"; past three, the first two and how many more. */
+export function grantedNames(names: readonly string[]): string {
+  const each = [...new Set(names)];
+  return each.length <= 3 ? each.join(", ") : `${each.slice(0, 2).join(", ")} +${each.length - 2}`;
+}
+
+/**
+ * Grants each request to its place, as its row's tick says. Requests for one integration in one place go one after the
+ * other, the rest side by side. One granted alone is said as ever (`answeredToast`). Several, or one with another toast
+ * behind it (`withAsks`: asks answered in the same gesture; a refusal), are said in one toast with each by name and level
+ * in its Details: open, they fan the deck, so a finger reaches the toast behind too. Its one Undo writes back what each
+ * place had before. A refusal is said in plain words, before the grants so it never stands over their Undo, and its tick
+ * is live again.
+ */
+export async function answerRequests(requests: readonly AccessRequestRow[], ctx: GrantContext, withAsks = false): Promise<void> {
+  const todo = requests.filter((r) => isOpen(r) && !answeringRequests().has(r.id));
+  if (!todo.length) return;
+  setAnsweringRequests((was) => new Set([...was, ...todo.map((r) => r.id)]));
+  const byLane = new Map<string, Told[]>();
+  for (const r of todo) {
+    const key = `${placeKey(r.place)}/${r.integration_id}`;
+    byLane.set(key, [...(byLane.get(key) ?? []), toldOf(r, ctx)]);
+  }
+  const done = await Promise.all(
+    [...byLane].map(([key, asked]) =>
+      inLane(key, async () => {
+        const first = asked[0]!.row()!;
+        const was = policyFor(ctx.rows.policies(), first.place, first.integration_id);
+        const known = ctx.rows.policiesLoaded() && ctx.rows.profilesLoaded();
+        const granted: Told[] = [];
+        const refused: Array<{ id: string; why: string }> = [];
+        for (const q of asked) {
+          const a = await resolveAccessRequest(q.row()!.id, "grant_to_project");
+          if (a.ok) granted.push(q);
+          else refused.push({ id: q.row()!.id, why: plainWords(a.reason, SEND_FAILED) || SEND_FAILED });
+        }
+        return { key, was, known, granted, refused };
+      }),
+    ),
   );
-  const grant = () => {
-    was = q.policy();
-    known = q.policyKnown();
-    return a.answer("grant_to_project");
-  };
+  const refused = done.flatMap((l) => l.refused);
+  if (refused.length) {
+    const back = new Set(refused.map((x) => x.id));
+    setAnsweringRequests((was) => new Set([...was].filter((id) => !back.has(id))));
+  }
+  const took = done.filter((l) => l.granted.length > 0);
+  // As they stood in the list, not as their answers came.
+  const at = new Map(todo.map((r, i) => [r.id, i]));
+  const granted = took.flatMap((l) => l.granted).sort((a, b) => at.get(a.row()!.id)! - at.get(b.row()!.id)!);
+  if (refused.length) toast({ text: refused.length === 1 ? refused[0]!.why : `${refused.length} access requests not granted`, subtitle: refused.length === 1 ? undefined : refused[0]!.why, tone: "fault" });
+  const one = granted.length === 1 ? granted[0]! : null;
+  if (one && !withAsks && !refused.length) answeredToast(one, "grant_to_project", took[0]!.was, took[0]!.known);
+  else if (granted.length) {
+    // Home's Inbox holds every project's: each row says where, once they are not all in one place.
+    const places = new Set(granted.map((q) => placeKey(q.row()!.place))).size > 1;
+    const undo = async () => {
+      const back = await Promise.all(took.map((l) => inLane(l.key, () => putBack(l.granted[0]!.row()!, l.granted[0]!.entry(), l.was, l.granted[0]!.profiles()))));
+      if (back.some((a) => !a.ok)) toast({ text: UNDO_FAILED, tone: "fault" });
+    };
+    toast({
+      text: one ? `${one.name()} granted to ${one.place()}` : `Granted ${granted.length} access requests`,
+      subtitle: one ? levelWord(one.row()!.requested_tier) || undefined : grantedNames(granted.map((q) => q.name())),
+      details: {
+        items: granted.map((q) => {
+          const r = q.row()!;
+          const thread = str(r.thread);
+          return {
+            label: [q.name(), levelWord(r.requested_tier), places && q.place()].filter(Boolean).join(", "),
+            actions: thread ? [{ label: "Thread", run: () => openThread(thread, q.projectId() || null) }] : [],
+          };
+        }),
+      },
+      // As one grant's: only when what each place had was read (M7).
+      actions: took.every((l) => l.known) ? [{ label: "Undo", undo: true, run: undo }] : [],
+    });
+  }
+}
+
+/** One open request as an Inbox row: its title, the one-press answer its tick gives, who asked, when. */
+function RequestRow(props: { request: AccessRequestRow; showProject: boolean; swept: boolean; onTickDown: (e: PointerEvent) => void; onTick: (e: MouseEvent) => void }): JSX.Element {
+  const q = useRequest(() => props.request.id);
   const from = () => [q.who(), str(q.thread()?.title) ? `in ${str(q.thread()?.title)}` : ""].filter(Boolean).join(", ");
   return (
-    <li class="akr um-int-rq" data-request-id={props.request.id}>
+    <li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept }} data-request-id={props.request.id}>
       <button type="button" class="ar akr" onClick={() => openAsk(props.request.id)}>
         <span class="akr-pi" aria-hidden="true">
           <Show when={props.showProject}>
@@ -546,10 +651,13 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean }):
       <button
         type="button"
         class="u-ib ib apr"
+        data-hold=""
+        ref={(el: HTMLButtonElement) => sweepableTick(el)}
         aria-label={`${answerWord("grant_to_project", q.place())}: ${q.title()}`}
         title={answerWord("grant_to_project", q.place())}
-        disabled={!!a.busy()}
-        onClick={() => void grant().then(() => a.why() && toast({ text: a.why(), tone: "fault" }))}
+        disabled={answeringRequests().has(props.request.id)}
+        onPointerDown={(e) => props.onTickDown(e)}
+        onClick={(e) => props.onTick(e)}
       >
         <Ic i="i-check" class="ic s" />
       </button>
@@ -558,7 +666,7 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean }):
 }
 
 /** Inbox's group of open access requests, in this place's Inbox. Never a "Dismiss" beside the answers. */
-export function AccessRequestGroup(props: { where: string | null; showProject: boolean }): JSX.Element {
+export function AccessRequestGroup(props: { where: string | null; showProject: boolean; sweep: InboxSweep }): JSX.Element {
   const rows = integrationRows();
   const listed = createMemo(() => inboxRequests(rows.requests(), props.where));
   const [folded, setFolded] = createSignal(false);
@@ -578,7 +686,7 @@ export function AccessRequestGroup(props: { where: string | null; showProject: b
           <div id="g-access">
             <ul class="al akrl">
               <For each={listed()} keyed={(r) => r.id}>
-                {(r) => <RequestRow request={r()} showProject={props.showProject} />}
+                {(r) => <RequestRow request={r()} showProject={props.showProject} swept={props.sweep.swept().has(reqKey(r().id))} onTickDown={(e) => props.sweep.down(reqKey(r().id), e)} onTick={(e) => props.sweep.tick(reqKey(r().id), e)} />}
               </For>
             </ul>
           </div>

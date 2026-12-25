@@ -540,7 +540,10 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   assert.ok(!src.includes("In the background"), "never In the background");
   assert.match(src, /const quiet = \(\) => str\(r\(\)\.reason\)\.trim\(\)\.split\("\\n"\)\[0\];/);
   assert.doesNotMatch(read("asks/MobileInbox.tsx"), /"Waiting on you"/, "a request row never says Waiting on you");
-  assert.match(src, /\[answerWord\("grant_to_project", place\(\)\), quiet\(\)\]\.filter\(Boolean\)\.join\("\. "\)/, "an empty word drops out of the line");
+  assert.match(src, /<Show when=\{quiet\(\)\}>\s*<span class="mbi-gist">/, "no reason, no line");
+  // What its tick grants is said on the answer's chip, as an ask's is.
+  assert.match(src, /const grant = \(\) => answerWord\("grant_to_project", place\(\)\);/);
+  assert.match(src, /<span class="rt mbi-chip">\{grant\(\)\}<\/span>/);
   // A tab list, its tabs and its panel.
   assert.match(src, /role="tablist"/);
   assert.match(src, /role="tab"/);
@@ -565,10 +568,12 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   assert.match(src, /<Sheet[\s\S]*class=\{!body\(\) && links\(\)\.length === 0 && !\(comment\.open\(\) && from\.opens\(\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
   assert.match(src, /screen: \{ kind: "needs", notice: id\(\) \}/);
   assert.match(src, /noticePinModel\(\{ pin: pin\(\)! \}\)\.cardWord/, "Delivered, from the notice's own model");
-  // The tick answers through the shared path, behind the 400ms guard; a finger never sweeps.
-  assert.match(src, /pressCounts\(`row:\$\{id\(\)\}`, clickStart\(e\)\)/);
-  assert.match(src, /props\.answerRows\(\[a\(\)\]\)/);
-  assert.ok(!src.includes("onPointerDown") && !src.includes("sweepRange"), "no sweep on the phone");
+  // Every tick, an ask's and an access request's, is the Inbox's one sweep's (`inboxSweep.ts`): the 400ms guard, the hold
+  // and what is answered are the desktop's own, never a second copy here.
+  assert.match(src, /onPointerDown=\{\(e\) => props\.sweep\.down\(key\(\), e\)\} onClick=\{\(e\) => props\.sweep\.tick\(key\(\), e\)\}/);
+  assert.match(src, /onPointerDown=\{\(e\) => props\.onTickDown\(e\)\} onClick=\{\(e\) => props\.onTick\(e\)\}/);
+  assert.ok(!src.includes("sweepRange") && !src.includes("pressCounts") && !src.includes("answerRows"), "no sweep, guard or send of its own");
+  assert.match(read("asks/inboxSweep.ts"), /if \(!pressCounts\(`row:\$\{keyId\(key\)\}`, clickStart\(e\)\)\) return;/);
   // Notices are dismissed with Undo (the shared batch), one or all.
   assert.match(src, /dropNotices\(\[id\], "dismissed", focusBack\)/);
   assert.match(src, /"cleared",/);

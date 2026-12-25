@@ -452,11 +452,12 @@ test("N2: the 640 to 899px row keeps its tracks and stands from its top; the 900
   assert.ok(wa && declList(wa[1]).includes("align-self:center") && declList(wa[1]).includes("margin-top:0"), "900: Snooze and the tick on the row's middle");
   assert.ok(of(rule).includes("display:none"), "900: no hairline");
   // An answer's pill (and a notice's file) on the ground is the ground's control, lifted to the control's own surface on
-  // a picked, swept or hovered row.
+  // a picked or hovered row, and a step past it on a swept row's fill (the project's letter tile with it).
   assert.ok(has(focus, ".bd .akr .akr-a1>.rt", "background:var(--u-control-g)"), "the pill at rest");
   // The hover lift follows the row button's own hover (its step fill), never the row's: a pointer on Snooze, the tick,
   // More or Dismiss paints no fill, so a lifted Paper pill would sink into the ground there.
-  for (const s of [".bd .akr.cur>.ar .rt", ".bd .akr.swept>.ar .rt", ".bd .akr>.ar:hover .rt"]) assert.ok(has(focus, s, "background:var(--u-control)"), s);
+  for (const s of [".bd .akr.cur>.ar .rt", ".bd .akr>.ar:hover .rt"]) assert.ok(has(focus, s, "background:var(--u-control)"), s);
+  assert.ok(has(focus, ".bd .akr.swept>.ar :is(.rt,.pic.ltr)", "background:color-mix(in srgb,var(--u-paper) 6%,var(--u-control))"), "a swept row's pill and tile");
   assert.ok(has(focus, ".bd .akno-w>.akno-att", "background:var(--u-control-g)"), "the file at rest");
   assert.ok(has(focus, ".bd .akno>.ar:hover .akno-att", "background:var(--u-control)"), "the file lifts on the row button's hover");
   for (const s of [".bd .akr:hover>.ar .rt", ".bd .akno:hover>.ar .akno-att", ".bd .akno.cur>.ar .akno-att"]) assert.equal(declsOf(focus, s).length, 0, `${s}: no lift on the row's hover (or a notice's .cur, which it never gets)`);

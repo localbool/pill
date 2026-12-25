@@ -284,12 +284,12 @@ for (const view of VIEWS) {
   }
 }
 
-/** A swept tick: the button's own colour, a 32 circle by its clip-path, the ring changing nothing. */
+/** A swept tick: the button's own colour, a circle by its clip-path 4px inside its target, 32 at most. */
 async function swept(view, tag, tick) {
-  const m = await app.run(`(() => { const b = document.querySelector(${J(tick)}); if (!b) return null; const li = b.closest('li'); li.classList.add('swept'); const cs = getComputedStyle(b); return { clipPath: cs.clipPath, bg: cs.backgroundColor, ...${PAINT}(b, li) }; })()`);
+  const m = await app.run(`(() => { const b = document.querySelector(${J(tick)}); if (!b) return null; const li = b.closest('li'); li.classList.add('swept'); const cs = getComputedStyle(b); return { clipPath: cs.clipPath, disc: Math.min(16, parseFloat(cs.getPropertyValue('--u-tap')) / 2 - 4), bg: cs.backgroundColor, ...${PAINT}(b, li) }; })()`);
   if (!m) return missed.push(`${tag} swept tick: no ask with a tick`);
   notes.push({ shot: tag, what: "swept-tick", ...m });
-  if (!/^circle\(16px( at 50% 50%)?\)$/.test(m.clipPath)) faults.push(`${tag} swept tick: clip-path ${m.clipPath}`);
+  if (Number(/^circle\(([\d.]+)px( at 50% 50%)?\)$/.exec(m.clipPath)?.[1]) !== m.disc) faults.push(`${tag} swept tick: clip-path ${m.clipPath}`);
   const at = await app.run(`(() => { const b = document.querySelector(${J(tick)}); b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height }; })()`);
   await shotOf(`${tag}-swept-tick-zoom`, { x: Math.max(0, at.x - 40), y: Math.max(0, at.y - 16), width: at.w + 80, height: at.h + 32 }, 3);
   await app.run(`document.querySelectorAll('li.swept').forEach((l) => l.classList.remove('swept')), true`);
