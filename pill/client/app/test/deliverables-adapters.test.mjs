@@ -35,6 +35,42 @@ const code = (name) =>
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 
+/** CPU milliseconds (user + system) this process spends in `fn`: unlike the wall clock, no wait for a busy machine's other work. */
+function cpuMs(fn) {
+  const from = process.cpuUsage();
+  fn();
+  const { user, system } = process.cpuUsage(from);
+  return (user + system) / 1000;
+}
+
+/** What one `fn()` costs in CPU ms: the mean over at least `ms` of it, so its share of the collector's work and a coarse clock are read well. */
+function cpuEach(fn, ms) {
+  let spent = 0;
+  let runs = 0;
+  while (spent < ms) {
+    spent += cpuMs(fn);
+    runs++;
+  }
+  return spent / runs;
+}
+
+/**
+ * How many times the CPU `big` takes of `small`'s, `big` being ten times the input: about 10x for linear work, about 100x
+ * for quadratic. The fastest of each, so a pause in either is not read as its work; `small` is warmed first, as one not
+ * compiled yet costs more, and would hide quadratic work. Both are read again (five times at most) only while the growth
+ * is not under `limit`; a runaway `big` (15s of CPU) is read once.
+ */
+function growthOf(small, big, limit) {
+  cpuEach(small, 100);
+  let each = Infinity;
+  let ms = Infinity;
+  for (let i = 0; i < 5 && ms >= limit * each && (i === 0 || ms < 15_000); i++) {
+    each = Math.min(each, cpuEach(small, 20));
+    ms = Math.min(ms, cpuMs(big));
+  }
+  return { growth: ms / each, ms };
+}
+
 // ------------------------------------------------------------------ routing
 
 test("every non-Office kind is routed by extension, case and dots aside", () => {
@@ -908,10 +944,33 @@ test("a page whose scripts are linked, not inside it, is known: its Preview woul
     assert.equal(SAFE.linksScripts(`<script type="module">${js}</script>`), false, js);
   for (const html of ["<script>const src = 1</script>", '<img src="a.png"><script>go()</script>', '<script data-src="x">1</script>', "<p>script src=</p>"]) assert.equal(SAFE.linksScripts(html), false, html);
   for (const html of ['<!-- <script src="a.js"></script> --><p>x</p>', '<script>const t = "<script src=a.js>"</script>', '<script type="module">const from = 1; go("a", from)</script>', '<script>const s = \'import x from "./a.js"\'</script>', "<scripture src=a>"]) assert.equal(SAFE.linksScripts(html), false, html);
-  const began = performance.now();
-  const many = 400_000;
-  for (const html of ["<script ".repeat(many), "<script>".repeat(many), "<!--".repeat(many), '<script "'.repeat(many), `<script type="module">${"import ".repeat(many)}`, `<script type="module">import${" ".repeat(many)}`, ...["\nimport a ", "\nexport { a ", ";import{", "\n ", "import( ", "\nimport a from ", "\nimport a /* ", "\nimport a // ", "\nimport a //\n"].map((s) => `<script type="module">${s.repeat(many)}`), ...["from ", "/* x */ ", "// x\n", "/*", "/"].map((s) => `<script type="module">import a ${s.repeat(many)}`), `<script type=${" ".repeat(many)}>`]) assert.equal(SAFE.linksScripts(html), false, html.slice(0, 40));
-  assert.ok(performance.now() - began < 2_000, "tags never closed are read once, not once each");
+});
+
+test("tags, imports and comments never closed are read once, not once each: ten times the page, about ten times the CPU", () => {
+  const module = (js) => `<script type="module">${js}`;
+  const hostile = [
+    ...["<script ", "<script>", "<!--", '<script "'].map((s) => (n) => s.repeat(n)),
+    (n) => module("import ".repeat(n)),
+    (n) => module(`import${" ".repeat(n)}`),
+    ...["\nimport a ", "\nexport { a ", ";import{", "\n ", "import( ", "\nimport a from ", "\nimport a /* ", "\nimport a // ", "\nimport a //\n"].map((s) => (n) => module(s.repeat(n))),
+    ...["from ", "/* x */ ", "// x\n", "/*", "/"].map((s) => (n) => module(`import a ${s.repeat(n)}`)),
+    (n) => `<script type=${" ".repeat(n)}>`,
+  ];
+  assert.equal(hostile.length, 21);
+  const worst = { growth: 0, ms: 0 };
+  for (const text of hostile) {
+    const what = JSON.stringify(text(2));
+    const [small, big] = [text(40_000), text(400_000)];
+    assert.equal(SAFE.linksScripts(small), false, what);
+    let links;
+    const { growth, ms } = growthOf(() => SAFE.linksScripts(small), () => (links = SAFE.linksScripts(big)), 50);
+    assert.equal(links, false, what);
+    assert.ok(growth < 50, `${what}: ten times the page takes ${growth.toFixed(1)}x the CPU`);
+    assert.ok(ms < 15_000, `${what}: ${ms.toFixed(0)}ms of CPU`);
+    worst.growth = Math.max(worst.growth, growth);
+    worst.ms = Math.max(worst.ms, ms);
+  }
+  console.log(`perf: ${hostile.length} hostile pages, ten times the size at most ${worst.growth.toFixed(1)}x the CPU, the slowest ${worst.ms.toFixed(1)}ms`);
 });
 
 test("a module's imports are read from its code, never from its comments, strings or line endings", () => {

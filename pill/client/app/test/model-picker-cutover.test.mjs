@@ -211,51 +211,98 @@ test("a row's state words: Down, Limited, Sign in again, or none", () => {
 
 // ---- open is instant ---------------------------------------------------------------------------------------------
 
-test("perf: Settings' dozen shut chips and an open over a 150-row catalogue take well under 50ms", () => {
+/** CPU milliseconds (user + system) this process spends in `fn`: unlike the wall clock, no wait for a busy machine's other work. */
+function cpuMs(fn) {
+  const from = process.cpuUsage();
+  fn();
+  const { user, system } = process.cpuUsage(from);
+  return (user + system) / 1000;
+}
+
+/** What one `fn()` costs in CPU ms: the mean over at least `ms` of it, so its share of the collector's work and a coarse clock are read well. */
+function cpuEach(fn, ms) {
+  let spent = 0;
+  let runs = 0;
+  while (spent < ms) {
+    spent += cpuMs(fn);
+    runs++;
+  }
+  return spent / runs;
+}
+
+/**
+ * How many times the CPU `big` takes of `small`'s, `big` being ten times the input: about 10x for linear work, about 100x
+ * for quadratic. The fastest of each, so a pause in either is not read as its work; `small` is warmed first, as one not
+ * compiled yet costs more, and would hide quadratic work. Both are read again (five times at most) only while the growth
+ * is not under `limit`; a runaway `big` (15s of CPU) is read once.
+ */
+function growthOf(small, big, limit) {
+  cpuEach(small, 100);
+  let each = Infinity;
+  let ms = Infinity;
+  for (let i = 0; i < 5 && ms >= limit * each && (i === 0 || ms < 15_000); i++) {
+    each = Math.min(each, cpuEach(small, 20));
+    ms = Math.min(ms, cpuMs(big));
+  }
+  return { growth: ms / each, ms };
+}
+
+/** The least CPU ms of each of `sample()`'s parts over five samples, after five more to warm: a pause in one is not read as the work's. */
+function bestOf5(sample) {
+  for (let i = 0; i < 5; i++) sample();
+  const runs = Array.from({ length: 5 }, sample);
+  return Object.fromEntries(Object.keys(runs[0]).map((k) => [k, Math.min(...runs.map((r) => r[k]))]));
+}
+
+test("perf: Settings' dozen shut chips and an open over a 150-row catalogue cost little CPU, each catalogue built afresh", () => {
   const c = catalogue(25); // 25 models under 6 harnesses: 150 rows
-  createRoot((dispose) => {
-    const cat = R.makeCatalogue({ models: () => c.models, added: () => c.added, accounts: () => c.accounts, authOf: c.authOf, pillRouter: () => null });
-    let t = performance.now();
-    const rows = cat.rows();
-    const index = cat.index();
-    const build = performance.now() - t;
-    assert.equal(rows.length, 150);
+  const favs = Array.from({ length: 30 }, (_, i) => ({ harness: HARNESSES[i % 6], model: `model-0${String(i % 25).padStart(2, "0")}` }));
+  const v = { model: "model-010", harness: "codex", effort: "high" };
+  // A root and a catalogue of its own each time, so its memos are worked out, never read back.
+  const sample = () =>
+    createRoot((dispose) => {
+      const cat = R.makeCatalogue({ models: () => c.models, added: () => c.added, accounts: () => c.accounts, authOf: c.authOf, pillRouter: () => null });
+      let rows;
+      let index;
+      const build = cpuMs(() => ((rows = cat.rows()), (index = cat.index())));
+      assert.equal(cat.builds(), 1, "built in this sample");
+      assert.equal(rows.length, 150);
 
-    // Twelve shut chips: each its face through the lookups.
-    t = performance.now();
-    for (let i = 0; i < 12; i++) pick.chipFaceOf(pick.rowIn(index, { model: `model-0${String(i).padStart(2, "0")}`, harness: HARNESSES[i % 6], effort: "high" }), { model: "x", harness: null, effort: "high" });
-    const chips = performance.now() - t;
+      // Twelve shut chips: each its face through the lookups.
+      const chips = cpuMs(() => {
+        for (let i = 0; i < 12; i++) pick.chipFaceOf(pick.rowIn(index, { model: `model-0${String(i).padStart(2, "0")}`, harness: HARNESSES[i % 6], effort: "high" }), { model: "x", harness: null, effort: "high" });
+      });
 
-    // One open, as ModelPicker and PickPanel do it: the box's size, the strip, the opening view, the list, the tab
-    // stop as every row reads it, and the star of every row.
-    const favs = Array.from({ length: 30 }, (_, i) => ({ harness: HARNESSES[i % 6], model: `model-0${String(i % 25).padStart(2, "0")}` }));
-    t = performance.now();
-    const stars = new Set(favs.map((f) => pick.favKey(f.harness, f.model)));
-    const isFav = (k) => stars.has(k);
-    const v = { model: "model-010", harness: "codex", effort: "high" };
-    pick.mostRows(rows, rows.filter((r) => isFav(pick.favKey(r.harness, r.model))).length, true);
-    pick.anyDock(rows);
-    pick.harnessesOf(rows);
-    const view = pick.openingView(rows, v, isFav);
-    const shown = pick.shownRows(rows, view, "", isFav);
-    const keys = new Set(shown.map((r) => pick.favKey(r.harness, r.model)));
-    const stop = pick.tabStopOf(keys, keys.values().next().value ?? null, null, pick.favKey("codex", "model-010"), true);
-    for (const r of shown) void (stop === pick.favKey(r.harness, r.model), isFav(pick.favKey(r.harness, r.model)));
-    // A search across every harness.
-    pick.shownRows(rows, view, "model-01", isFav);
-    const open = performance.now() - t;
-
-    console.log(`perf: catalogue build ${build.toFixed(2)}ms (150 rows, once per screen), 12 shut chips ${chips.toFixed(3)}ms, open ${open.toFixed(3)}ms`);
-    assert.ok(build < 50, `build ${build}ms`);
-    assert.ok(chips < 5, `chips ${chips}ms`);
-    assert.ok(open < 50, `open ${open}ms`);
-    dispose();
-  });
+      // One open, as ModelPicker and PickPanel do it: the box's size, the strip, the opening view, the list, the tab
+      // stop as every row reads it, and the star of every row.
+      const open = cpuMs(() => {
+        const stars = new Set(favs.map((f) => pick.favKey(f.harness, f.model)));
+        const isFav = (k) => stars.has(k);
+        pick.mostRows(rows, rows.filter((r) => isFav(pick.favKey(r.harness, r.model))).length, true);
+        pick.anyDock(rows);
+        pick.harnessesOf(rows);
+        const view = pick.openingView(rows, v, isFav);
+        const shown = pick.shownRows(rows, view, "", isFav);
+        const keys = new Set(shown.map((r) => pick.favKey(r.harness, r.model)));
+        const stop = pick.tabStopOf(keys, keys.values().next().value ?? null, null, pick.favKey("codex", "model-010"), true);
+        for (const r of shown) void (stop === pick.favKey(r.harness, r.model), isFav(pick.favKey(r.harness, r.model)));
+        // A search across every harness.
+        pick.shownRows(rows, view, "model-01", isFav);
+      });
+      dispose();
+      return { build, chips, open };
+    });
+  const { build, chips, open } = bestOf5(sample);
+  console.log(`perf: catalogue build ${build.toFixed(2)}ms of CPU (150 rows, once per screen), 12 shut chips ${chips.toFixed(3)}ms, open ${open.toFixed(3)}ms`);
+  assert.ok(build < 150, `build ${build}ms of CPU`);
+  assert.ok(chips < 25, `chips ${chips}ms of CPU`);
+  assert.ok(open < 150, `open ${open}ms of CPU`);
 });
 
-test("perf: a mixed workspace (sign-ins with catalogs, an API provider of 300 models, pill-router, accounts off) builds well under 50ms", () => {
-  // 300 models: some named for every harness, some for none (served by family), some off, some only on pill-router.
-  const names = Array.from({ length: 300 }, (_, i) => `mix-${String(i).padStart(3, "0")}`);
+/** A mixed workspace: sign-ins with catalogs, an API provider of every model, pill-router, accounts off. */
+function mixedWorkspace(count) {
+  // `count` models: some named for every harness, some for none (served by family), some off, some only on pill-router.
+  const names = Array.from({ length: count }, (_, i) => `mix-${String(i).padStart(3, "0")}`);
   const models = names.map((n, i) =>
     i % 7 === 0
       ? { name: n, efforts: ["low", "high"], accounts: [], state: { kind: "off" } }
@@ -272,7 +319,7 @@ test("perf: a mixed workspace (sign-ins with catalogs, an API provider of 300 mo
     kind: "sign_in",
     provider: "openai",
     models: servedBy((i) => i % 4 === 0),
-    catalog: { discovery: { ok: true, hidden: [names[8]] }, models: Object.fromEntries(names.slice(0, 120).map((n, i) => [n, i % 11 === 0 ? { refused: true } : {}])) },
+    catalog: { discovery: { ok: true, hidden: [names[8]] }, models: Object.fromEntries(names.slice(0, count * 0.4).map((n, i) => [n, i % 11 === 0 ? { refused: true } : {}])) },
   };
   const off = { name: "Old key", state: "off", kind: "api", models: servedBy((i) => i % 2 === 0) };
   const own = { name: "Laptop", state: "on", serves: { kind: "own_turns" }, models: servedBy(() => true) };
@@ -286,38 +333,63 @@ test("perf: a mixed workspace (sign-ins with catalogs, an API provider of 300 mo
     antigravity: { mode: "pill_router", explicit: true },
     muse: { mode: "api", provider: off, name: off.name, explicit: true },
   };
-  createRoot((dispose) => {
-    const cat = R.makeCatalogue({ models: () => models, added: () => HARNESSES, accounts: () => accounts, authOf: (h) => auths[h] ?? { mode: "none" }, pillRouter: () => pillRouter });
-    const t = performance.now();
-    const rows = cat.rows();
-    const index = cat.index();
-    const build = performance.now() - t;
-    const per = Object.fromEntries(pick.harnessesOf(rows).map((x) => [x.id, rows.filter((r) => r.harness === x.id).length]));
-    console.log(`perf: mixed workspace, 300 models x 6 harnesses: ${rows.length} rows ${JSON.stringify(per)}, built in ${build.toFixed(2)}ms (once per screen)`);
-    assert.ok(rows.length > 0, "a catalogue");
-    assert.ok(!rows.some((r) => r.model === names[7]), "an off model that names no harness is offered nowhere");
-    assert.ok(!rows.some((r) => r.harness === "muse"), "a harness on a provider that is off runs nothing");
-    assert.ok(build < 50, `build ${build}ms`);
-    const t2 = performance.now();
-    for (let i = 0; i < 12; i++) pick.rowIn(index, { model: names[i * 3 + 1], harness: HARNESSES[i % 6], effort: null });
-    assert.ok(performance.now() - t2 < 5);
-    dispose();
+  return { names, models, accounts, pillRouter, auths };
+}
+
+test("perf: a mixed workspace (sign-ins with catalogs, an API provider of 300 models, pill-router, accounts off) costs little CPU to build, and not a hundred times a tenth of it", () => {
+  const whole = mixedWorkspace(300);
+  const { names } = whole;
+  /** A catalogue of `w` worked out from nothing: a root and memos of its own each time. */
+  const built = (w) =>
+    createRoot((dispose) => {
+      const cat = R.makeCatalogue({ models: () => w.models, added: () => HARNESSES, accounts: () => w.accounts, authOf: (h) => w.auths[h] ?? { mode: "none" }, pillRouter: () => w.pillRouter });
+      const out = { rows: cat.rows(), index: cat.index() };
+      assert.equal(cat.builds(), 1, "worked out for this root");
+      dispose();
+      return out;
+    });
+  const { rows } = built(whole);
+  const per = Object.fromEntries(pick.harnessesOf(rows).map((x) => [x.id, rows.filter((r) => r.harness === x.id).length]));
+  assert.ok(rows.length > 0, "a catalogue");
+  assert.ok(!rows.some((r) => r.model === names[7]), "an off model that names no harness is offered nowhere");
+  assert.ok(!rows.some((r) => r.harness === "muse"), "a harness on a provider that is off runs nothing");
+  const { build, lookups } = bestOf5(() => {
+    let index;
+    const build = cpuMs(() => (index = built(whole).index));
+    const lookups = cpuMs(() => {
+      for (let i = 0; i < 12; i++) pick.rowIn(index, { model: names[i * 3 + 1], harness: HARNESSES[i % 6], effort: null });
+    });
+    return { build, lookups };
   });
+  // Against 30 models, not 3,000: `harnessModelOn` and `offOwnSignIn` list a provider's every model for each model, a
+  // few milliseconds here but most of the time at 3,000 (20x to 90x of this).
+  const tenth = mixedWorkspace(30);
+  assert.ok(rows.length > 5 * built(tenth).rows.length, "ten times the models, many times the rows");
+  const { growth } = growthOf(() => built(tenth), () => built(whole), 40);
+  console.log(`perf: mixed workspace, 300 models x 6 harnesses: ${rows.length} rows ${JSON.stringify(per)}, built in ${build.toFixed(2)}ms of CPU (once per screen), 12 lookups ${lookups.toFixed(3)}ms, ${growth.toFixed(1)}x 30 models'`);
+  assert.ok(build < 150, `build ${build}ms of CPU`);
+  assert.ok(lookups < 25, `lookups ${lookups}ms of CPU`);
+  assert.ok(growth < 40, `ten times the models takes ${growth.toFixed(1)}x the CPU`);
 });
 
-test("perf: the open work grows with the rows, not with rows times rows (2,400 rows)", () => {
-  const big = Array.from({ length: 2400 }, (_, i) => ({ harness: HARNESSES[i % 6], model: `m${i % 400}`, efforts: i % 2 ? ["low"] : undefined }));
-  const t = performance.now();
-  pick.anyDock(big.map((r) => ({ ...r, efforts: undefined })));
-  pick.mostRows(big, 0, false);
-  pick.harnessesOf(big);
-  const index = pick.indexRows(big);
-  const keys = new Set(big.map((r) => pick.favKey(r.harness, r.model)));
-  for (const r of big) pick.tabStopOf(keys, null, pick.favKey(r.harness, r.model), null, false);
-  for (let i = 0; i < 400; i++) pick.rowIn(index, { model: `m${i}`, harness: null, effort: null });
-  const ms = performance.now() - t;
-  console.log(`perf: 2,400 rows, every row's tab stop and 400 lookups: ${ms.toFixed(2)}ms`);
-  assert.ok(ms < 100, `${ms}ms`);
+test("perf: the open work grows with the rows, not with rows times rows (2,400 rows against 24,000)", () => {
+  const work = (count) => {
+    const models = count / HARNESSES.length;
+    const big = Array.from({ length: count }, (_, i) => ({ harness: HARNESSES[i % 6], model: `m${i % models}`, efforts: i % 2 ? ["low"] : undefined }));
+    return () => {
+      pick.anyDock(big.map((r) => ({ ...r, efforts: undefined })));
+      pick.mostRows(big, 0, false);
+      pick.harnessesOf(big);
+      const index = pick.indexRows(big);
+      const keys = new Set(big.map((r) => pick.favKey(r.harness, r.model)));
+      for (const r of big) pick.tabStopOf(keys, null, pick.favKey(r.harness, r.model), null, false);
+      for (let i = 0; i < models; i++) pick.rowIn(index, { model: `m${i}`, harness: null, effort: null });
+    };
+  };
+  const { growth, ms } = growthOf(work(2_400), work(24_000), 40);
+  console.log(`perf: every row's tab stop and every model's lookup: 24,000 rows ${ms.toFixed(1)}ms of CPU, ${growth.toFixed(1)}x 2,400 rows'`);
+  assert.ok(growth < 40, `ten times the rows takes ${growth.toFixed(1)}x the CPU`);
+  assert.ok(ms < 1_000, `${ms}ms of CPU`);
 });
 
 // ---- the part itself, as its source has it -----------------------------------------------------------------------

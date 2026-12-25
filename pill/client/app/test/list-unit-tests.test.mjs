@@ -23,6 +23,66 @@ const DBG = "target/debug/" + "pill-hub";
 const RUN = "demo/" + "run.mjs";
 const HEADLESS = "--head" + "less";
 
+/** CPU milliseconds (user + system) this process spends in `fn`: unlike the wall clock, no wait for a busy machine's other work. */
+function cpuMs(fn) {
+  const from = process.cpuUsage();
+  fn();
+  const { user, system } = process.cpuUsage(from);
+  return (user + system) / 1000;
+}
+
+/** What one `fn()` costs in CPU ms: the mean over at least `ms` of it, so its share of the collector's work and a coarse clock are read well. */
+function cpuEach(fn, ms) {
+  let spent = 0;
+  let runs = 0;
+  while (spent < ms) {
+    spent += cpuMs(fn);
+    runs++;
+  }
+  return spent / runs;
+}
+
+/**
+ * Ten times the input costs less than this many times the CPU. A linear walk takes 5x to 40x (V8's old heap, which only
+ * the full size fills, costs more than its young one), a quadratic one about 100x.
+ */
+const GROWTH = 50;
+/** CPU ms only a runaway passes. */
+const RUNAWAY = 15_000;
+
+/**
+ * Each `[size, text(n), want]`: `shellRuns` reads `text` right at its full size and at a tenth of it, and its CPU time
+ * grows with the text, not with its square. Read against itself, so a slow or busy machine moves both sides: the
+ * fastest of each, read again (five times at most) only while the growth reads high, as when the collector paused.
+ */
+function staysLinear(cases) {
+  let worst = 0;
+  let spent = 0;
+  for (const [size, text, want] of cases) {
+    const what = JSON.stringify(text(2)).slice(0, 80);
+    const small = text(size / 10);
+    const big = text(size);
+    assert.deepEqual(shellRuns(small), want, what);
+    cpuEach(() => shellRuns(small), 50); // Warm: a small run not compiled yet costs more, and would hide a quadratic walk.
+    let each = Infinity;
+    let best = Infinity;
+    let growth = Infinity;
+    for (let i = 0; i < 5 && growth >= GROWTH; i++) {
+      each = Math.min(each, cpuEach(() => shellRuns(small), 20));
+      let got;
+      const ms = cpuMs(() => (got = shellRuns(big)));
+      assert.deepEqual(got, want, what);
+      assert.ok(ms < RUNAWAY, `${what}: ${ms.toFixed(0)}ms of CPU`);
+      best = Math.min(best, ms);
+      growth = best / each;
+      spent += ms;
+    }
+    assert.ok(growth < GROWTH, `${what}: ten times the text takes ${growth.toFixed(1)}x the CPU`);
+    worst = Math.max(worst, growth);
+  }
+  console.log(`perf: ${cases.length} hostile texts, ten times the size at most ${worst.toFixed(1)}x the CPU, ${spent.toFixed(0)}ms at full size`);
+}
+
 test("lexer: comments go, literals become placeholders, regex and division are told apart", () => {
   const src = [
     "#!/usr/bin/env node",
@@ -519,12 +579,11 @@ test("R2-N1: env -S's words take its place, ahead of the words after it, as env 
 });
 
 test("R2-N1: hostile env -S input stays linear", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`env ${"-S ".repeat(100_000)}x`), []);
-  assert.deepEqual(shellRuns(`env -S '${"-u x ".repeat(40_000)}-S node' test/x-shots.mjs`), ["test/x-shots.mjs"]);
-  assert.deepEqual(shellRuns(`env -S "${"\\\\_".repeat(100_000)}"`), []);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [100_000, (n) => `env ${"-S ".repeat(n)}x`, []],
+    [40_000, (n) => `env -S '${"-u x ".repeat(n)}-S node' test/x-shots.mjs`, ["test/x-shots.mjs"]],
+    [100_000, (n) => `env -S "${"\\\\_".repeat(n)}"`, []],
+  ]);
 });
 
 test("R2-N2: a heredoc's body is text, never commands", () => {
@@ -576,12 +635,11 @@ test("R2-N2: a heredoc's body is text, never commands", () => {
 });
 
 test("R2-N2: hostile heredoc input stays linear", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`cat ${"<<A ".repeat(50_000)}\n${"x\n".repeat(50_000)}`), []);
-  assert.deepEqual(shellRuns(`cat <<-EOF\n${"\t".repeat(200_000)}x\n${"\t".repeat(200_000)}EOF\npill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`cat <<-EOF\n${`${"\t".repeat(1_000)}pill-hub\n`.repeat(200)}`), []);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [50_000, (n) => `cat ${"<<A ".repeat(n)}\n${"x\n".repeat(n)}`, []],
+    [200_000, (n) => `cat <<-EOF\n${"\t".repeat(n)}x\n${"\t".repeat(n)}EOF\npill-hub`, ["pill-hub"]],
+    [200, (n) => `cat <<-EOF\n${`${"\t".repeat(1_000)}pill-hub\n`.repeat(n)}`, []],
+  ]);
 });
 
 test("R3-N1: a heredoc or here-string a shell reads on stdin is commands", () => {
@@ -661,16 +719,15 @@ test("R3-N2: `$((…))` and a `#` comment queue no heredoc", () => {
 });
 
 test("R3: hostile substitution, arithmetic and comment input stays linear", () => {
-  const started = performance.now();
-  // Unclosed: the substitution runs to the body's end; the line after the delimiter is a command.
-  assert.deepEqual(shellRuns(`cat <<EOF\n${"$(".repeat(100_000)}\nEOF\npill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`cat <<EOF\n${"`".repeat(200_001)}\nEOF`), []);
-  assert.deepEqual(shellRuns(`echo ${"$((".repeat(100_000)}\npill-hub`), []);
-  assert.deepEqual(shellRuns(`${"# x <<EOF\n".repeat(100_000)}pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"bash <<A\n".repeat(50_000)}pill-hub`), []);
-  assert.deepEqual(shellRuns(`cat <<EOF\n${"$(x)".repeat(50_000)}\nEOF\nchromium`), ["chromium"]);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    // Unclosed: the substitution runs to the body's end; the line after the delimiter is a command.
+    [100_000, (n) => `cat <<EOF\n${"$(".repeat(n)}\nEOF\npill-hub`, ["pill-hub"]],
+    [100_000, (n) => `cat <<EOF\n${"`".repeat(2 * n + 1)}\nEOF`, []],
+    [100_000, (n) => `echo ${"$((".repeat(n)}\npill-hub`, []],
+    [100_000, (n) => `${"# x <<EOF\n".repeat(n)}pill-hub`, ["pill-hub"]],
+    [50_000, (n) => `${"bash <<A\n".repeat(n)}pill-hub`, []],
+    [50_000, (n) => `cat <<EOF\n${"$(x)".repeat(n)}\nEOF\nchromium`, ["chromium"]],
+  ]);
 });
 
 test("R4-M1: the outer shell substitutes an unquoted heredoc's $(…) and backticks before a shell reads it as commands", () => {
@@ -748,19 +805,18 @@ test("R4-M4: a ((…)) / for ((…)) arithmetic command queues no heredoc", () =
 });
 
 test("R4: hostile arithmetic input stays linear", () => {
-  const started = performance.now();
-  // Failed tries are never retried inside what they spanned; nested arithmetic is scanned once.
-  assert.deepEqual(shellRuns(`${"(".repeat(50_000)}${")a".repeat(50_000)}\npill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`echo ${"$(".repeat(50_000)}(${")a".repeat(50_000)}\npill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"((".repeat(100_000)}\npill-hub`), []);
-  assert.deepEqual(shellRuns(`echo ${"$((".repeat(50_000)}${"))".repeat(50_000)}\nchromium`), ["chromium"]);
-  assert.deepEqual(shellRuns(`cat <<EOF\n${"$((".repeat(50_000)}${"))".repeat(50_000)}\nEOF\nchromium`), ["chromium"]);
-  assert.deepEqual(shellRuns(`cat <<EOF\n${"$((".repeat(50_000)}${")a".repeat(50_000)}\nEOF\nchromium`), ["chromium"]);
-  // Quotes the arithmetic try counts as parens, but the command substitution it falls back to does not.
-  assert.deepEqual(shellRuns(`cat <<EOF\n${"$(( '((' ) ) ".repeat(20_000)}${")a".repeat(39_999)}\nEOF\nchromium`), ["chromium"]);
-  assert.deepEqual(shellRuns(`echo $((${" $(x)".repeat(50_000)} ))\npill-hub`), ["pill-hub"]);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    // Failed tries are never retried inside what they spanned; nested arithmetic is scanned once.
+    [50_000, (n) => `${"(".repeat(n)}${")a".repeat(n)}\npill-hub`, ["pill-hub"]],
+    [50_000, (n) => `echo ${"$(".repeat(n)}(${")a".repeat(n)}\npill-hub`, ["pill-hub"]],
+    [100_000, (n) => `${"((".repeat(n)}\npill-hub`, []],
+    [50_000, (n) => `echo ${"$((".repeat(n)}${"))".repeat(n)}\nchromium`, ["chromium"]],
+    [50_000, (n) => `cat <<EOF\n${"$((".repeat(n)}${"))".repeat(n)}\nEOF\nchromium`, ["chromium"]],
+    [50_000, (n) => `cat <<EOF\n${"$((".repeat(n)}${")a".repeat(n)}\nEOF\nchromium`, ["chromium"]],
+    // Quotes the arithmetic try counts as parens, but the command substitution it falls back to does not.
+    [20_000, (n) => `cat <<EOF\n${"$(( '((' ) ) ".repeat(n)}${")a".repeat(2 * n - 1)}\nEOF\nchromium`, ["chromium"]],
+    [50_000, (n) => `echo $((${" $(x)".repeat(n)} ))\npill-hub`, ["pill-hub"]],
+  ]);
 });
 
 test("R5-m1: `<((…))` / `>((…))` is a process substitution's subshell, never arithmetic", () => {
@@ -793,10 +849,9 @@ test("R5-m2: `((` glued to a reserved word is its arithmetic command; to any oth
 });
 
 test("R5-m3: 130k+ substitutions inside arithmetic never overflow the call stack", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`echo $((${" $(x)".repeat(200_000)} ))\npill-hub`), ["pill-hub"]);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [200_000, (n) => `echo $((${" $(x)".repeat(n)} ))\npill-hub`, ["pill-hub"]],
+  ]);
 });
 
 test("R5-m4: zsh's -O takes no value; bash's still does", () => {
@@ -859,50 +914,46 @@ test("R5-b: `$(…)` and backticks in double quotes, and bare backticks, run", (
 });
 
 test("R5: hostile quoted, backtick and glued-arithmetic input stays linear", () => {
-  const started = performance.now();
-  // Unclosed in "…": the substitution runs to the end.
-  assert.deepEqual(shellRuns(`echo "${"$(".repeat(100_000)}"\npill-hub`), []);
-  assert.deepEqual(shellRuns(`echo "${"`".repeat(200_001)}"`), []);
-  assert.deepEqual(shellRuns(`echo ${"`".repeat(200_001)}`), []);
-  assert.deepEqual(shellRuns(`echo "${"$((".repeat(50_000)}${"))".repeat(50_000)}"\nchromium`), ["chromium"]);
-  assert.deepEqual(shellRuns(`echo "${"$(( '((' ) ) ".repeat(20_000)}${")a".repeat(39_999)}"\nchromium`), ["chromium"]);
-  assert.deepEqual(shellRuns(`echo "${" $(x)".repeat(100_000)}" ${" `x`".repeat(100_000)}\npill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"for((".repeat(100_000)}\npill-hub`), []);
-  assert.deepEqual(shellRuns(`${"<((".repeat(100_000)}pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"do ".repeat(200_000)}pill-hub`), ["pill-hub"]);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    // Unclosed in "…": the substitution runs to the end.
+    [100_000, (n) => `echo "${"$(".repeat(n)}"\npill-hub`, []],
+    [100_000, (n) => `echo "${"`".repeat(2 * n + 1)}"`, []],
+    [100_000, (n) => `echo ${"`".repeat(2 * n + 1)}`, []],
+    [50_000, (n) => `echo "${"$((".repeat(n)}${"))".repeat(n)}"\nchromium`, ["chromium"]],
+    [20_000, (n) => `echo "${"$(( '((' ) ) ".repeat(n)}${")a".repeat(2 * n - 1)}"\nchromium`, ["chromium"]],
+    [100_000, (n) => `echo "${" $(x)".repeat(n)}" ${" `x`".repeat(n)}\npill-hub`, ["pill-hub"]],
+    [100_000, (n) => `${"for((".repeat(n)}\npill-hub`, []],
+    // 400k, not 100k: a tenth of 100k fits V8's young heap whole, which alone reads as 50x.
+    [400_000, (n) => `${"<((".repeat(n)}pill-hub`, ["pill-hub"]],
+    [200_000, (n) => `${"do ".repeat(n)}pill-hub`, ["pill-hub"]],
+  ]);
 });
 
 test("R6-1: 130k+ distinct hits from a `$(…)`, backticks, a heredoc or a `sh -c` never overflow the call stack", () => {
   const CP = "import { execSync, spawnSync } from 'node:child_process';\n";
   const flags = Array.from({ length: 150_000 }, (_, k) => `${HEADLESS}=${k}`);
   const words = flags.join(" ");
-  const started = performance.now();
+  const from = process.cpuUsage();
   for (const text of [`echo "$(echo ${words})"`, `echo \`echo ${words}\``, `sh -c 'echo ${words}'`, `cat <<E\n$(echo ${words})\nE`, `bash <<E\necho ${words}\nE`]) {
     assert.deepEqual(shellRuns(text), flags, text.slice(0, 20));
   }
   assert.equal(needs(`${CP}execSync('echo \`echo ${words}\`');`).length, 150_000);
   assert.equal(needs(`${CP}spawnSync('sh', ['-c', 'echo \`echo ${words}\`']);`).length, 150_000);
-  const ms = performance.now() - started;
+  const { user, system } = process.cpuUsage(from);
+  const ms = (user + system) / 1000;
   // Linear, read against itself so a busy machine moves both sides (#51214 n3): ten times the hits takes about ten
   // times as long (14x to 23x measured, alone and four at once), where a quadratic walk takes a hundred times or more.
   // Each side the fastest of three, so one pause of the collector is not read as the walk's.
   const fastest = (n) => {
     const text = `echo "$(echo ${flags.slice(0, n).join(" ")})"`;
     let best = Infinity;
-    for (let i = 0; i < 3; i++) {
-      const t = performance.now();
-      shellRuns(text);
-      best = Math.min(best, performance.now() - t);
-    }
+    for (let i = 0; i < 3; i++) best = Math.min(best, cpuMs(() => shellRuns(text)));
     return best;
   };
   const tenfold = fastest(150_000) / fastest(15_000);
   assert.ok(tenfold < 60, `150k hits against 15k: ${tenfold.toFixed(1)}x`);
-  // The wall clock only as a ceiling a runaway would pass: about 2.4s alone, 5.1s with --test-concurrency=4 on a
-  // shared box (job_01MAF0H79WH6KVPYY0G4GZ155N), so 5s was the machine's load, not the walk's.
-  assert.ok(ms < 15_000, `${ms}ms`);
+  // The CPU time only as a ceiling a runaway would pass: about 2.4s.
+  assert.ok(ms < RUNAWAY, `${ms}ms of CPU`);
 });
 
 test("R6-2: a reserved word after a compound command's head, after `time` or `coproc`, hides no command (bash 5.2)", () => {
@@ -979,21 +1030,20 @@ test("R6-3: a `case` pattern's `)` closes no `$(…)`; a heredoc's delimiter wor
 });
 
 test("R6: hostile case, `[[`, compound-head, time and coproc input stays linear", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`echo "$(${"case x in ".repeat(100_000)}y) pill-hub)"`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`echo "$(case x in ${"(".repeat(100_000)}${")".repeat(100_000)} pill-hub)"\nchromium`), ["chromium"]);
-  assert.deepEqual(shellRuns(`echo "$(case x in y) ${";;".repeat(100_000)} esac)"`), []);
-  assert.deepEqual(shellRuns(`[[ ${"a && ".repeat(100_000)}]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"[[ ".repeat(200_000)}pill-hub`), []);
-  assert.deepEqual(shellRuns(`${"[[ a ]]&&".repeat(100_000)}pill-hub`), ["pill-hub"]);
-  // Each `((…))` checks the command's place in O(1), never by rereading its words.
-  assert.deepEqual(shellRuns(`${"do ".repeat(100_000)}x ${"((1))".repeat(100_000)}\npill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"do ((1)) ".repeat(100_000)}pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"time -p ".repeat(100_000)}! pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"coproc ".repeat(200_000)}pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`cat <<${"$(".repeat(100_000)}\nx\npill-hub`), []);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [100_000, (n) => `echo "$(${"case x in ".repeat(n)}y) pill-hub)"`, ["pill-hub"]],
+    [100_000, (n) => `echo "$(case x in ${"(".repeat(n)}${")".repeat(n)} pill-hub)"\nchromium`, ["chromium"]],
+    [100_000, (n) => `echo "$(case x in y) ${";;".repeat(n)} esac)"`, []],
+    [100_000, (n) => `[[ ${"a && ".repeat(n)}]] then pill-hub`, ["pill-hub"]],
+    [200_000, (n) => `${"[[ ".repeat(n)}pill-hub`, []],
+    [100_000, (n) => `${"[[ a ]]&&".repeat(n)}pill-hub`, ["pill-hub"]],
+    // Each `((…))` checks the command's place in O(1), never by rereading its words.
+    [100_000, (n) => `${"do ".repeat(n)}x ${"((1))".repeat(n)}\npill-hub`, ["pill-hub"]],
+    [100_000, (n) => `${"do ((1)) ".repeat(n)}pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `${"time -p ".repeat(n)}! pill-hub`, ["pill-hub"]],
+    [200_000, (n) => `${"coproc ".repeat(n)}pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `cat <<${"$(".repeat(n)}\nx\npill-hub`, []],
+  ]);
 });
 
 test("R7-1: a newline, a regex's `|` and parens, and `( … )` grouping inside `[[ … ]]` hide no command (bash 5.2)", () => {
@@ -1122,28 +1172,26 @@ test("R7 Step 4 m1: a regex glued to its `=~` (`=~(…)`, `=~|…`) is one word 
 });
 
 test("R7: hostile `[[` newline, regex, grouping and `time` input stays linear", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`[[ ${"-n a &&\n".repeat(100_000)}-n a ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a =~ ${"(".repeat(100_000)}${")".repeat(100_000)} ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a =~ ${"(a|b)".repeat(100_000)} ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a =~ (${"(".repeat(100_000)} ]] then pill-hub`), []);
-  assert.deepEqual(shellRuns(`[[ a =~ (${'"$(x)"|`y`|'.repeat(50_000)}) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"( ".repeat(100_000)}-n a${" )".repeat(100_000)} ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"-n $(x) && -e <(y) && ".repeat(50_000)}-n a ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"a =~ ".repeat(100_000)}]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`echo "$(${"time -p -- ".repeat(100_000)}case y in y) pill-hub;; esac)"`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"time -p -- ".repeat(100_000)}[[ -n a ]] then pill-hub`), ["pill-hub"]);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [100_000, (n) => `[[ ${"-n a &&\n".repeat(n)}-n a ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ a =~ ${"(".repeat(n)}${")".repeat(n)} ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ a =~ ${"(a|b)".repeat(n)} ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ a =~ (${"(".repeat(n)} ]] then pill-hub`, []],
+    [50_000, (n) => `[[ a =~ (${'"$(x)"|`y`|'.repeat(n)}) ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"( ".repeat(n)}-n a${" )".repeat(n)} ]] then pill-hub`, ["pill-hub"]],
+    [50_000, (n) => `[[ ${"-n $(x) && -e <(y) && ".repeat(n)}-n a ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"a =~ ".repeat(n)}]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `echo "$(${"time -p -- ".repeat(n)}case y in y) pill-hub;; esac)"`, ["pill-hub"]],
+    [100_000, (n) => `${"time -p -- ".repeat(n)}[[ -n a ]] then pill-hub`, ["pill-hub"]],
+  ]);
 });
 
 test("R7 Step 4: hostile `case` pattern `[[)`, `for [[` and glued `=~` input stays linear", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`case x in ${"[[) :;; ".repeat(100_000)}[[) pill-hub;; esac`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`${"for [[ in a; do :; done; ".repeat(100_000)}pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"a =~(a;b|a) && ".repeat(100_000)}a =~|a ]] then pill-hub`), ["pill-hub"]);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [100_000, (n) => `case x in ${"[[) :;; ".repeat(n)}[[) pill-hub;; esac`, ["pill-hub"]],
+    [100_000, (n) => `${"for [[ in a; do :; done; ".repeat(n)}pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"a =~(a;b|a) && ".repeat(n)}a =~|a ]] then pill-hub`, ["pill-hub"]],
+  ]);
 });
 
 test("R8: an extglob group after `==`, `=` or `!=` in `[[ … ]]` is a piece of its word (bash 5.2)", () => {
@@ -1208,17 +1256,17 @@ test("R8: an extglob group after `==`, `=` or `!=` in `[[ … ]]` is a piece of 
 });
 
 test("R8: hostile extglob input stays linear", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`[[ a == ${"@(".repeat(100_000)}${")".repeat(100_000)} ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a == ${"@(a b|c)".repeat(100_000)} ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a == ${"@".repeat(200_000)}(a b|c) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a == ${"@(".repeat(100_000)} ]] then pill-hub`), []);
-  assert.deepEqual(shellRuns(`[[ ${"a == !(b c|d) && ".repeat(100_000)}a = a ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a == @(${'"$(x)"|`y`|<(z)|'.repeat(50_000)}) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a == @(${"<(".repeat(100_000)} ]] then pill-hub`), []);
-  assert.deepEqual(shellRuns(`[[ ${"a == ".repeat(100_000)}]] then pill-hub`), ["pill-hub"]);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [100_000, (n) => `[[ a == ${"@(".repeat(n)}${")".repeat(n)} ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ a == ${"@(a b|c)".repeat(n)} ]] then pill-hub`, ["pill-hub"]],
+    [200_000, (n) => `[[ a == ${"@".repeat(n)}(a b|c) ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ a == ${"@(".repeat(n)} ]] then pill-hub`, []],
+    [100_000, (n) => `[[ ${"a == !(b c|d) && ".repeat(n)}a = a ]] then pill-hub`, ["pill-hub"]],
+    [50_000, (n) => `[[ a == @(${'"$(x)"|`y`|<(z)|'.repeat(n)}) ]] then pill-hub`, ["pill-hub"]],
+    // 400k as R5's `<((`: its tenth is past V8's young heap too.
+    [400_000, (n) => `[[ a == @(${"<(".repeat(n)} ]] then pill-hub`, []],
+    [100_000, (n) => `[[ ${"a == ".repeat(n)}]] then pill-hub`, ["pill-hub"]],
+  ]);
 });
 
 test("R9: a `( … )` past an operand `=~` and its `&&` / `||` is a group; an extglob prefix ends with its word and at a quote (bash 5.2)", () => {
@@ -1358,17 +1406,16 @@ test("R10 Step 4: a `${…}` in `[[ … ]]` is one piece of its word", () => {
 });
 
 test("R10: hostile operand and operator `=~` input stays linear", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`[[ ${"${x// /} =~ ^(a;b|$) && ".repeat(100_000)}a ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ \${x:-${"a = ".repeat(100_000)}} =~ ^(a;b|$) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"-n =~||(a)||".repeat(100_000)}a ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"(a =~)||".repeat(100_000)}a ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a =~ ${"||(a;b)".repeat(100_000)} ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"! ".repeat(200_000)}a =~ (a;b|a) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"${x:-".repeat(100_000)}a b${"}".repeat(100_000)} =~ (a;b|a) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"${x:-$(".repeat(20_000)}`), []);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [100_000, (n) => `[[ ${"${x// /} =~ ^(a;b|$) && ".repeat(n)}a ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ \${x:-${"a = ".repeat(n)}} =~ ^(a;b|$) ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"-n =~||(a)||".repeat(n)}a ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"(a =~)||".repeat(n)}a ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ a =~ ${"||(a;b)".repeat(n)} ]] then pill-hub`, ["pill-hub"]],
+    [200_000, (n) => `[[ ${"! ".repeat(n)}a =~ (a;b|a) ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"${x:-".repeat(n)}a b${"}".repeat(n)} =~ (a;b|a) ]] then pill-hub`, ["pill-hub"]],
+    [20_000, (n) => `[[ ${"${x:-$(".repeat(n)}`, []],
+  ]);
 });
 
 test("R11: in `[[ … ]]` and `\"…\"`, `$$` is the process id, and opens no `${…}` or `$(…)` (bash 5.2)", () => {
@@ -1417,15 +1464,14 @@ test("R11: in `[[ … ]]` and `\"…\"`, `$$` is the process id, and opens no `$
 });
 
 test("R11: hostile `$` runs stay linear", () => {
-  const started = performance.now();
-  assert.deepEqual(shellRuns(`[[ ${"$".repeat(200_000)}{ =~ ^(a;b|$) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"$".repeat(200_001)}{x:-a b} =~ ^(a;b|$) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"$${ ".repeat(100_000)}=~ ^(a;b|$) ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ a =~ ${"$$(".repeat(100_000)}${")".repeat(100_000)} ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ "${"$$(".repeat(100_000)}" ]] then pill-hub`), ["pill-hub"]);
-  assert.deepEqual(shellRuns(`[[ ${"$$${".repeat(100_000)}`), []);
-  const ms = performance.now() - started;
-  assert.ok(ms < 2000, `${ms}ms`);
+  staysLinear([
+    [200_000, (n) => `[[ ${"$".repeat(n)}{ =~ ^(a;b|$) ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"$".repeat(2 * n + 1)}{x:-a b} =~ ^(a;b|$) ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"$${ ".repeat(n)}=~ ^(a;b|$) ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ a =~ ${"$$(".repeat(n)}${")".repeat(n)} ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ "${"$$(".repeat(n)}" ]] then pill-hub`, ["pill-hub"]],
+    [100_000, (n) => `[[ ${"$$${".repeat(n)}`, []],
+  ]);
 });
 
 /** Write `files` ({ relative path: source }) under a fresh temp folder and run `fn(root)`, then remove it. */
