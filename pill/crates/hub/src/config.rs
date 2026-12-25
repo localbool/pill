@@ -470,12 +470,13 @@ pub struct Config {
     /// The most bytes the derived asset cache keeps
     /// (`PILL_DERIVED_CACHE_BYTES`, [`crate::derived_assets`]).
     pub derived_cache_bytes: u64,
-    /// The optional Vault password is offered whatever
+    /// The optional Vault password is offered whatever the hub's track or
     /// [`Config::features_override`] says (`PILL_HUB_VAULT_PASSWORD=1`,
     /// off by default, read as [`redpill_flag`] reads its own): said to
-    /// screens as `feat:vault_password`, and one may be set. Off, none is
-    /// set; a vault locked already stays locked, and is still unlocked,
-    /// changed and turned off.
+    /// screens as `feat:vault_password`, and one may be set. Off, that is
+    /// the track's and the override's to say; where they do not offer it
+    /// none is set, and a vault locked already stays locked, and is still
+    /// unlocked, changed and turned off.
     pub vault_password_enabled: bool,
 }
 
@@ -1601,15 +1602,25 @@ mod tests {
         assert_eq!(told.unknown, ["no_such_part"]);
     }
 
-    /// VP-1: the Vault password is a part of the table like any other, on no
-    /// track yet; told on there, or by itself, it is offered.
+    /// The Vault password is a part of the table like any other: lived with
+    /// on Redpill, and dark on Stable unless told on there, or by itself.
     #[test]
-    fn the_vault_password_is_offered_only_where_it_is_told_to() {
+    fn the_vault_password_is_offered_on_redpill_and_elsewhere_only_where_it_is_told_to() {
         let mut config = Config::at("/nowhere");
-        for redpill in [false, true] {
-            config.redpill_enabled = redpill;
-            assert!(!config.offers_vault_password(), "dark on every track");
-        }
+        config.app_version = "0.1.1+abc123".into();
+        assert!(!config.offers_vault_password(), "dark on Stable");
+        config.vault_password_enabled = true;
+        assert!(config.offers_vault_password(), "PILL_HUB_VAULT_PASSWORD=1");
+        config.vault_password_enabled = false;
+        config.redpill_enabled = true;
+        assert!(config.offers_vault_password(), "PILL_HUB_REDPILL=1");
+        config.features_override = Some("-vault_password".into());
+        assert!(!config.offers_vault_password(), "left out by name");
+        config.features_override = None;
+        config.redpill_enabled = false;
+        config.app_version = "0.1.1-redpill.46+abc123".into();
+        assert!(config.offers_vault_password(), "a Redpill build");
+        config.app_version = "0.1.1+abc123".into();
         config.features_override = Some("vault_password".into());
         assert!(config.offers_vault_password() && config.resolve_advertised_features().unknown.is_empty(), "the table has it");
         config.features_override = Some("all, -vault_password".into());

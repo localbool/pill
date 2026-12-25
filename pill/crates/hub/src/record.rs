@@ -785,7 +785,7 @@ fn thaws(command: &Command) -> bool {
     matches!(command, Command::HubDemoted(_) | Command::WorkspaceResumeHub(_))
 }
 
-fn frozen_out() -> Rejected {
+pub(crate) fn frozen_out() -> Rejected {
     Rejected::conflict("the hub is being copied for its move: try again in a moment")
 }
 

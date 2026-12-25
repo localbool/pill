@@ -4,7 +4,8 @@
 // - set in Settings, its recovery key told once and kept on the screen until it is said to be saved: Back, a link and the
 //   app's own Back stay on it till then; and another hub takes it off the screen;
 // - locked, the page says nothing of what the vault holds: no entry, no card's end, no policy, no source, in the page or
-//   its title, nor does its line to the hub; and a wrong password says so;
+//   its title, nor does its line to the hub (but for what the workspace's row names); and a wrong password says so;
+// - the line gone while a new recovery key is on its way: said, and only then can the sheet be left;
 // - where the keyboard is shows as a tone on the field and every answer beside it, Dark and Light;
 // - an ask's item unlocked, a purchase approved with its card unlocked, each in one press; one denied;
 // - a link's unlock through a wrong password, an answer lost and too many tries with others, and a link's first setup;
@@ -15,7 +16,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { J, NEXT, PASSWORD, askSpend, askUnlock, cmd, focusFaults, goTo, keySaved, lineText, linkFor, lit, openAsk, openInbox, openVault, partOf, press, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
+import { J, NEXT, PASSWORD, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keySaved, lineText, linkFor, lit, openAsk, openInbox, openVault, partOf, press, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
 
 const text = (app, sel) => app.run(`document.querySelector(${J(sel)})?.innerText ?? ""`);
 const THIRD = "the longest vault password";
@@ -27,6 +28,15 @@ const answered = async (app, ask) => {
   }
   throw new Error("the ask was not answered");
 };
+
+/** The page told it has no line until `UNDROP`, whatever the engine says meanwhile. */
+const DROP = `(() => { const p = __pill.the(); const real = [...p.statusListeners]; window.__realListeners = real; p.statusListeners.clear(); const sticky = (s) => { for (const fn of real) fn({ ...s, line: "offline" }); }; p.statusListeners.add(sticky); sticky(p.status); return true; })()`;
+const UNDROP = `(() => { const p = __pill.the(); p.statusListeners.clear(); for (const fn of window.__realListeners) { p.statusListeners.add(fn); fn(p.status); } return true; })()`;
+/**
+ * The names of what the page sends, in `__sent`; and while `__holding`, the next change of the password goes to the hub
+ * and its answer is kept back, in `__held`, to be let through later. `__came`: how many the hub has answered.
+ */
+const HOLD_CHANGES = `(() => { const p = __pill.the(); const send = p.send; window.__sent = []; window.__held = []; window.__came = 0; p.send = function (name, ...rest) { window.__sent.push(name); const sent = send.call(p, name, ...rest); if (!window.__holding || name !== "vault.password_change") return sent; window.__holding = false; void sent.answer.then((a) => (window.__came += a.ok ? 1 : 0)); return { id: sent.id, answer: new Promise((r) => window.__held.push(() => void sent.answer.then(r))) }; }; return true; })()`;
 
 /** Every string the page keeps on the device: both storages, every IndexedDB store, and the address. */
 const KEPT = `(async () => {
@@ -68,6 +78,7 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
   let key = "";
   try {
     const { thread } = stock(app);
+    const source = connectSource(app);
 
     await t.test("set in Settings: the recovery key is told once, and held until it is said to be saved", async () => {
       await openVault(app);
@@ -119,6 +130,9 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
     await t.test("on: a grant that does nothing says so", async () => {
       await openVault(app, "TRAVEL_CARD");
       await app.until("document.querySelectorAll('[data-vault=access] .vt-paused').length === 2", 20_000);
+      // Unlocked, the manager it syncs from is there to see: what the locked page is held to below.
+      await openVault(app, "sources", source.id);
+      await app.until(`!!document.querySelector("[data-vault=source-head]") && document.querySelector(".us-page, .main").innerText.includes(${J(source.label)})`, 20_000);
     });
 
     await t.test("Lock: the page says nothing of what the vault holds", async () => {
@@ -126,14 +140,16 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await app.until("!!document.querySelector('.vt-lock [data-lock=on]')");
       await app.run(press(".vt-lock", "Lock"));
       await app.until("!!document.querySelector('[data-vault=gate]')");
-      const LEAK = /TRAVEL|Travel card|4242|Visa|SUPPLIER|Supplier portal|GITHUB|GitHub|DEPLOY|Deploy key|accounts@|\b\d+ (card|secret|password)s?\b/i;
-      for (const path of [[], ["TRAVEL_CARD"], ["sources", "vs_none"]]) {
+      const LEAK = /TRAVEL|Travel card|4242|Visa|SUPPLIER|Supplier portal|GITHUB|GitHub|DEPLOY|Deploy key|accounts@|Household|Bitwarden|\b\d+ (card|secret|password)s?\b/i;
+      assert.equal(rows(app.hub, "workspace")[0].vault_sources?.[0]?.label, source.label, "the row names it still");
+      for (const path of [[], ["TRAVEL_CARD"], ["sources", "vs_none"], ["sources", source.id], ["sources"]]) {
         await openVault(app, ...path);
         await app.until("!!document.querySelector('[data-vault=gate]')");
         await sleep(300);
         const shown = await app.run("document.querySelector('.us-page, .main')?.innerText + '\\n' + document.title + '\\n' + [...document.querySelectorAll('.us-page [aria-label], .us-page [title]')].map((e) => (e.getAttribute('aria-label') ?? '') + ' ' + (e.getAttribute('title') ?? '')).join('\\n')");
         assert.doesNotMatch(shown, LEAK, `#/settings/vault/${path.join("/")}`);
-        assert.equal(await app.run("document.querySelectorAll('.vt-root, .vt-col, .vt-table, .vt-lock').length"), 0);
+        assert.equal(await app.run("document.querySelectorAll('.vt-root, .vt-col, .vt-table, .vt-lock, .vt-tab, [data-vault^=source]').length"), 0);
+        assert.ok(!(await app.run("document.documentElement.outerHTML")).includes(source.label), `#/settings/vault/${path.join("/")}: the manager's label is nowhere in the page`);
       }
     });
 
@@ -141,7 +157,7 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await app.watchFrames();
       await app.send("Page.reload", {});
       await app.until("!!document.querySelector('[data-vault=gate]')", 30_000);
-      for (const path of [["DEPLOY_KEY"], ["sources", "vs_none"], []]) {
+      for (const path of [["DEPLOY_KEY"], ["sources", "vs_none"], ["sources", source.id], []]) {
         await openVault(app, ...path);
         await app.until("!!document.querySelector('[data-vault=gate]')");
       }
@@ -153,14 +169,15 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       const line = lineText(app.wsFrames);
       assert.ok(line.includes("Seen on the line"), "the line is heard");
       // Every value, label and user name, and every name the workspace's row does not give for a grant it holds
-      // (`vault_policies`: TRAVEL_CARD's, which the hub syncs to its owner's screens, and the gate never draws).
+      // (`vault_policies`: TRAVEL_CARD's) or a manager it syncs from (`vault_sources`: its label and scope), which the hub
+      // syncs to its owner's screens, and the gate never draws.
       const VALUES = ["4242 4242", "4242424242424242", '"last4":"4242"', '"987"', '"A Member"', "hunter2", "hunter3", "sk-live-", "accounts@example.com", '"a-member"', "vsu_", PASSWORD, key];
       const NAMES = ["Travel card", "Supplier portal", "Deploy key", "SUPPLIER_LOGIN", "GITHUB_LOGIN", "DEPLOY_KEY"];
       assert.deepEqual(VALUES.filter((x) => line.includes(x)), []);
       const told = lineText(app.wsFrames.filter((f) => !f.sent));
       assert.deepEqual(NAMES.filter((x) => told.includes(x)), []);
       const page = await app.run("document.documentElement.outerHTML");
-      assert.deepEqual([...VALUES, ...NAMES, "TRAVEL_CARD"].filter((x) => page.includes(x)), []);
+      assert.deepEqual([...VALUES, ...NAMES, "TRAVEL_CARD", source.label].filter((x) => page.includes(x)), []);
     });
 
     await t.test("where the keyboard is shows as a tone on the field, its Show and every answer, Dark and Light", async () => {
@@ -317,6 +334,65 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await app.send("Page.reload", {});
       await app.until("!!document.querySelector('[data-vault=gate]')", 30_000);
       await unlockSettings(app, NEXT);
+    });
+
+    await t.test("the line gone while a new recovery key is on its way: said, and Cancel leaves; what the hub did all the same opens nothing", async () => {
+      const note = "document.querySelector('.vt-lk [role=alert]:not([hidden])')?.innerText ?? ''";
+      const waiting = "!!document.querySelector('.vt-lk .vpf-pri[aria-busy=true]')";
+      const gate = "!!document.querySelector('[data-vault=gate]')";
+      const unlocks = () => app.run("window.__sent.filter((n) => n === 'vault.settings_unlock').length");
+      /** A change with a new key, made at the hub, its answer kept from the page. */
+      const change = async (from, to, came) => {
+        await app.run(press(".vt-lock", "Change"));
+        await app.until("!!document.querySelector('#vt-lk-rk')");
+        await app.run(type("#vt-lk-pw", from));
+        await app.run(type("#vt-lk-np-new", to));
+        await app.run(type("#vt-lk-np-again", to));
+        await app.run("(document.querySelector('.vt-lk .u-switch').click(), true)");
+        await sleep(100);
+        await app.run("(window.__holding = true)");
+        await app.run(press(".vt-lk", "Change"));
+        await app.until(`${waiting} && window.__came === ${came}`, 30_000);
+      };
+      const staysOnCancel = async (when) => {
+        await app.run(press(".vt-lk", "Cancel"));
+        await sleep(300);
+        assert.equal(await app.run(waiting), true, when);
+        assert.equal(await app.run(note), "", when);
+      };
+      await app.run(HOLD_CHANGES);
+      await change(NEXT, THIRD, 1);
+      await staysOnCancel("with the line up it waits for its key");
+      await app.run(DROP);
+      await app.until(`/Connection dropped while waiting for your recovery key/.test(${note})`, 10_000);
+      assert.equal(await app.run(waiting), true, "nothing is left by itself");
+      await app.run(UNDROP);
+      await app.until(`(${note}) === ""`, 10_000);
+      await staysOnCancel("the line back, it waits again");
+      await app.run(DROP);
+      await app.until(`/Your new password may still be saved[\\s\\S]*press Cancel and make a new key later/.test(${note})`, 10_000);
+      await app.run(press(".vt-lk", "Cancel"));
+      await app.until("!document.querySelector('.vt-lk .vpf-in')", 10_000);
+      await app.run(UNDROP);
+      // The hub changed it, which ended this screen's unlock: the next read says so, and the vault is not held open.
+      await openInbox(app);
+      await openVault(app);
+      await app.until(gate, 20_000);
+      assert.equal(await unlocks(), 0);
+
+      // Unlocked with the password that was saved, and changed again, before the first answer has come.
+      await unlockSettings(app, THIRD);
+      assert.equal(await unlocks(), 1);
+      await change(THIRD, NEXT, 2);
+      await app.run("(window.__held[0](), true)");
+      await sleep(1_500);
+      assert.deepEqual([await app.run(waiting), await app.run(gate), await app.run("document.querySelectorAll('.vpf-key-c').length")], [true, false, 0], "the first one's answer ends nothing of the second's, and shows no key");
+      assert.equal(await unlocks(), 1, "nor is the vault unlocked with a password given up on");
+      await app.run("(window.__held[1](), true)");
+      await app.until("/^PRK1-/.test(document.querySelector('.vt-lk .vpf-key-c')?.textContent ?? '')", 20_000);
+      assert.equal(await unlocks(), 2);
+      await keySaved(app);
+      assert.equal(await app.run(gate), false);
     });
 
     let turned = "";

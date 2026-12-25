@@ -99,6 +99,8 @@ test("an ask is let go of by the member's own command alone, for as long as it i
   assert.deepEqual(B.letGoBy("ask.answer", { ask: "a" }), ["a"]);
   assert.deepEqual(B.letGoBy("ask.answer_many", { answers: [{ ask: "a", part: "1" }, { ask: "a", part: "2" }, { ask: "b" }] }), ["a", "b"]);
   assert.deepEqual(B.letGoBy("ask.withdraw", { ask: "a", note: "" }), ["a"]);
+  assert.deepEqual(B.letGoBy("vault.unlock_for_ask", { ask: "a", part: "1", password: "typed" }), ["a"], "answered with the Vault password");
+  assert.deepEqual(B.letGoBy("vault.settings_unlock", { password: "typed" }), [], "which answers no ask");
   assert.deepEqual(B.letGoBy("thread.snooze", { thread: "t", until: 9 }), ["t"]);
   assert.deepEqual(B.letGoBy("thread.snooze", { thread: "t", until: null }), [], "woken, nothing leaves");
   assert.deepEqual(B.letGoBy("thread.rename", { thread: "t" }), []);
@@ -118,6 +120,10 @@ test("an ask is let go of by the member's own command alone, for as long as it i
   B.sentByHand("ask.withdraw", { ask: "a2" }, Promise.resolve({ ok: false }), now);
   await settled();
   assert.equal(B.byHand(["a2"], at), false, "refused");
+  B.sentByHand("vault.unlock_for_ask", { ask: "v1", part: "1", password: "typed" }, Promise.resolve({ ok: true }), now);
+  B.sentByHand("vault.unlock_for_ask", { ask: "v2", part: "1", password: "not it" }, Promise.resolve({ ok: false }), now);
+  await settled();
+  assert.deepEqual([B.byHand(["v1"], at), B.byHand(["v2"], at)], [true, false], "unlocked on its card, and a wrong password");
   B.sentByHand("ask.answer", { ask: "a3" }, Promise.reject(new Error("the line dropped")), now);
   await settled();
   assert.equal(B.byHand(["a3"], at), false, "never sent");

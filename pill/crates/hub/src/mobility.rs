@@ -959,6 +959,10 @@ pub async fn export(record: &Record, keys: &crate::keys::Keys, debounce: Option<
         }
     };
     record.freeze(true).await;
+    // A change of the Vault password is written to `keys.db` alone, under
+    // this lock, which it takes before it looks at the freeze: one under way
+    // is done before the copy, and any later one is refused.
+    drop(keys.vault_rekey.write().await);
     let resume = || async {
         record.freeze(false).await;
         resume().await;

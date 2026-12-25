@@ -266,9 +266,14 @@ impl Intake {
     /// A Vault password set for the first time (VP-1): the vault locked,
     /// and the recovery key told to the form alone, this once.
     async fn set_up(&self, digest: &str, raw: Zeroizing<String>) -> Result<SecretIntakeKept, String> {
-        // Checked before the link is spent, so a short one leaves it good.
+        // Checked before the link is spent, so a short one, or one typed
+        // while the hub is moving already, leaves it good. It is spent before
+        // the password is hashed, so one sent twice at once is taken once: a
+        // move that starts during the hash still refuses the password, and
+        // the link is used up.
         crate::keys::vault_lock::password_ok(&raw)?;
         self.way.vault_password_offered().map_err(|rejected| said(&rejected))?;
+        self.way.vault_password_settable().map_err(|rejected| said(&rejected))?;
         if self.way.keys.burn_intake_token(digest, self.way.clock.now())?.is_none() {
             return Err(EXPIRED.into());
         }

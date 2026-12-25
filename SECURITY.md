@@ -777,9 +777,9 @@ start, so the key goes to `<data>/master.key`. Or keep the key elsewhere and pas
 
 The master key lets the hub open every secret by itself. A Vault password takes that away for the
 items in your Vault: cards, logins, one-time codes, API keys and custom secrets. It is optional and
-off until you set one. It is still being tested, so a hub offers it only when started with
-`PILL_HUB_VAULT_PASSWORD=1`, or with `vault_password` turned on in `PILL_HUB_FEATURES`. A vault that
-is already locked stays locked, and can still be opened, without either setting.
+off until you set one. It is still being tested, so a hub on the Redpill track offers it, and a Stable
+one only when started with `PILL_HUB_VAULT_PASSWORD=1`, or with `PILL_HUB_FEATURES=vault_password`. A
+vault that is already locked stays locked, and can still be opened, on a hub that does not offer it.
 
 **What is locked.** Every Vault item except what the hub itself must read to run: its own secrets,
 the sign-ins it holds, and any secret that something you set up signs in with (an account, a
@@ -845,7 +845,8 @@ it is done with them, except for these copies:
   ordinary memory in the hub, freed but not wiped.
 - **A job's variable.** The copy handed to a job is ordinary memory, freed but not wiped.
 
-None of these values is ever written to the record, a transcript or a log.
+No password, recovery key, Settings token or unlocked item is ever written to the record, a
+transcript or a log. A form link or one-time code a thread asks for is in that thread's transcript.
 
 **Links.** A thread can make an unlock link (`secrets.pill.link`) for its own ask. Your assistant can
 make one for another thread's ask, and one that sets the password up. What you type is encrypted end
@@ -880,6 +881,9 @@ the vault a new key and seals every item to it, so an old copy and its password 
 since. Changing the password alone keeps the vault's key. Either way, if you think an old copy and its
 password leaked, replace the secrets themselves.
 
+**While the hub moves.** The password cannot be set, changed or turned off while the hub is being
+copied to another machine, nor on the old copy afterwards. A change made then could be left behind.
+
 **You are told.** Inbox gets a notice each time the password is set, changed or turned off, saying
 whether that was in the app or on a link, and when. The hub notes it in `keys.db` in the same write as the
 change itself, and keeps trying, across restarts, until the notice is posted. Only a member can
@@ -899,4 +903,7 @@ it (the hub restarted, or a link's page closed first), make a new one in **Setti
 - What happens to a value after you unlock it. The job, page or site it is given to has it.
 - Names and details. An item's name, kind, label, username and web addresses, and a card's holder,
   brand, last four digits and expiry, are not under the password, so threads can say what they need.
+  Nor are the names of items you set access rules for (`vault_policies`), or the labels and scopes of
+  the password managers you connected (`vault_sources`). **Settings → Vault** shows neither until it
+  is unlocked, but both are still in what the hub sends your signed-in devices.
 - Losing both the password and the recovery key. Nothing can open the items then.

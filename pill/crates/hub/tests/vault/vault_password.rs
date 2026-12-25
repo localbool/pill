@@ -1042,9 +1042,12 @@ async fn a_recovery_key_outlives_the_line_that_asked_for_it() {
         }
         line
     };
-    // Its notice waits on a record that takes nothing, so the command is
-    // still running once the password is set.
-    h.hub.record.freeze(true).await;
+    // Its notice waits behind one long write of the record's, so the command
+    // is still running once the password is set. (Not a frozen record: no
+    // password is set on one.)
+    let (let_go, held) = std::sync::mpsc::channel::<()>();
+    let record = h.hub.record.clone();
+    let writing = tokio::spawn(async move { record.maintain(move |_| Ok(held.recv().is_ok())).await });
     let first = enable().await;
     let set = tokio::time::Instant::now() + SOON;
     while !h.hub.keys.vault_lock_on() {
@@ -1052,9 +1055,18 @@ async fn a_recovery_key_outlives_the_line_that_asked_for_it() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     drop(first);
+    let while_it_runs = enable().await;
+    // Long enough for the hub to have read it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(h.hub.keys.vault_lock_on() && !writing.is_finished(), "the premise: the first still runs");
+    let_go.send(()).unwrap();
+    assert!(writing.await.unwrap().unwrap());
     let mut keys = Vec::new();
-    for _ in 0..2 {
-        let mut line = enable().await;
+    for sent in [Some(while_it_runs), None] {
+        let mut line = match sent {
+            Some(line) => line,
+            None => enable().await,
+        };
         let told = async {
             loop {
                 let Some(Ok(message)) = line.next().await else { panic!("the line closed") };
@@ -1067,10 +1079,46 @@ async fn a_recovery_key_outlives_the_line_that_asked_for_it() {
             }
         };
         keys.push(tokio::time::timeout(SOON, told).await.expect("answered in time"));
-        h.hub.record.freeze(false).await;
     }
     assert_eq!(keys[0], keys[1]);
     h.output("vault.settings_unlock", json!({ "recovery_key": keys[0] })).await;
+    h.hub.stop().await;
+}
+
+/// VP-3a: while the hub is copied for its move the password is neither set,
+/// changed nor turned off, in the app or on a link: `keys.db` may be copied
+/// already, and the change would stay behind. Nothing is tried or spent by
+/// asking, and the same is taken once the record thaws.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moving_hub_takes_no_change_of_the_password() {
+    const MOVING: &str = "being copied for its move";
+    let h = start_hub("vp-frozen").await;
+    let assistant = assistant_thread(&h);
+    let link = h.thread(&assistant).cmd("secret.intake_link", json!({ "mode": "vault_password_setup" })).expect("a link");
+    let token = token_of(link["output"]["url"].as_str().unwrap());
+    h.hub.record.freeze(true).await;
+    assert!(h.refused("vault.password_enable", json!({ "password": PASSWORD })).await.contains(MOVING));
+    let refused = h.answer(submit(&token, PASSWORD)).await;
+    assert!(!refused.ok && refused.error.is_some_and(|error| error.contains(MOVING)));
+    assert!(!h.hub.keys.vault_lock_on());
+    h.hub.record.freeze(false).await;
+    assert!(h.answer(submit(&token, PASSWORD)).await.ok, "the link is as good as it was");
+    assert!(h.hub.keys.vault_lock_on());
+
+    let told = h.told().await;
+    h.hub.record.freeze(true).await;
+    // More wrong ones than are free: none is tried, so none is waited for.
+    for _ in 0..8 {
+        assert!(h.refused("vault.password_change", json!({ "current_password": "a wrong password", "new_password": "a second password" })).await.contains(MOVING));
+        assert!(h.refused("vault.password_disable", json!({ "password": "a wrong password" })).await.contains(MOVING));
+    }
+    assert!(h.refused("vault.password_change", json!({ "current_password": PASSWORD, "new_password": "a second password", "rotate_recovery_key": true })).await.contains(MOVING));
+    assert!(h.refused("vault.password_disable", json!({ "password": PASSWORD })).await.contains(MOVING));
+    h.hub.record.freeze(false).await;
+    assert_eq!(h.told().await, told, "nothing was changed");
+    h.output("vault.password_change", json!({ "current_password": PASSWORD, "new_password": "a second password" })).await;
+    h.output("vault.password_disable", json!({ "password": "a second password" })).await;
+    assert!(!h.hub.keys.vault_lock_on());
     h.hub.stop().await;
 }
 

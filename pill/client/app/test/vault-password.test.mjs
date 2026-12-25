@@ -267,6 +267,46 @@ test("the clock alone ends it: awake again with the timer stood still, it is shu
   assert.equal(V.vaultShut(), true);
 });
 
+test("a wake that tells the page nothing: looked at every 30 seconds while an unlock lasts, and no longer", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000 });
+  await unlock();
+  t.mock.timers.tick(30_000);
+  assert.equal(V.vaultShut(), false, "its time not over");
+  assert.equal(closed, 0);
+  // Asleep past its time, its own timer (a real one here) stood still, and nothing said on waking.
+  t.mock.timers.setTime(Date.now() + V.IDLE_MS);
+  t.mock.timers.tick(30_000);
+  assert.equal(closed, 1, "what was read is let go");
+  assert.deepEqual(g.sent, [["vault.settings_lock", { settings_token: "vsu_a" }]]);
+  t.mock.timers.reset();
+
+  // One at a time, and none once it is locked, the hub is another, or the password is turned off.
+  const made = new Set();
+  const set = globalThis.setInterval;
+  const clear = globalThis.clearInterval;
+  let unrefs = 0;
+  globalThis.setInterval = (fn, ms) => {
+    const one = { fn, ms, unref: () => unrefs++ };
+    made.add(one);
+    return one;
+  };
+  globalThis.clearInterval = (one) => void made.delete(one);
+  try {
+    for (const end of [V.lockVault, HS.hubSwitched]) {
+      await unlock();
+      await unlock("vsu_b");
+      assert.deepEqual([...made].map((one) => one.ms), [30_000]);
+      end();
+      assert.equal(made.size, 0);
+    }
+    assert.equal(unrefs, 4, "none keeps a process alive");
+  } finally {
+    globalThis.setInterval = set;
+    globalThis.clearInterval = clear;
+  }
+  assert.match(code("settings/vaultLock.ts"), /function drop\(\): void \{[^}]*clearInterval\(watch\);/, "nor once the password is off");
+});
+
 test("a read the app makes by itself never starts the fifteen minutes over, by the timer or by the clock", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
   await unlock();
@@ -380,6 +420,107 @@ test("Lock or another hub while it was being set: no unlock is taken; the key is
     assert.equal(V.vaultShut(), true);
     await V.vaultRead();
     assert.deepEqual(g.reads.at(-1), ["secrets.list", {}]);
+  }
+});
+
+test("a change given up on lets the vault go at once, and nothing it brings late is taken", async () => {
+  // A new password with its answer on its way: the old unlock ends with it, and the new password is never sent again.
+  await unlock();
+  let release = held("vault.password_change", { recovery_key: "PRK1-WXYZ" });
+  let stop = new AbortController();
+  let going = V.changeVaultPassword({ password: "correct horse" }, "battery staple", true, stop.signal);
+  await cameBack();
+  stop.abort();
+  g.list = () => ({ vault_locked: true, secrets: [] });
+  assert.equal((await V.vaultRead({ passive: true })).shut, true);
+  assert.equal(V.vaultShut(), true, "the hub's word is taken, with the answer still out");
+  release();
+  await going;
+  assert.deepEqual(g.sent.map(([n]) => n), ["vault.password_change"], "not unlocked with it");
+  assert.equal(V.vaultShut(), true);
+
+  // Nothing read meanwhile: the answer itself says the old unlock is over.
+  g.list = () => ({ secrets: [] });
+  await unlock();
+  release = held("vault.password_change", {});
+  stop = new AbortController();
+  going = V.changeVaultPassword({ password: "correct horse" }, "battery staple", true, stop.signal);
+  await cameBack();
+  stop.abort();
+  assert.equal(V.vaultShut(), false, "it may never have been made: the unlock there is stands");
+  release();
+  await going;
+  assert.equal(V.vaultShut(), true);
+  assert.deepEqual(g.sent.map(([n]) => n), ["vault.password_change"]);
+
+  // Refused, it stands still.
+  await unlock();
+  stop = new AbortController();
+  g.answer = async () => (await cameBack(), { ok: false, reason: "that is not the Vault password" });
+  going = V.changeVaultPassword({ password: "x" }, "battery staple", true, stop.signal);
+  stop.abort();
+  await going;
+  assert.equal(V.vaultShut(), false);
+
+  // Given up on while it was unlocking again: that unlock is given back.
+  let open;
+  const wait = new Promise((r) => (open = r));
+  g.sent.length = 0;
+  g.answer = async (n) => (n === "vault.settings_unlock" ? (await wait, { ok: true, output: { settings_token: "vsu_late" } }) : { ok: true, output: { recovery_key: "PRK1-WXYZ" } });
+  stop = new AbortController();
+  going = V.changeVaultPassword({ password: "correct horse" }, "battery staple", true, stop.signal);
+  await cameBack();
+  stop.abort();
+  open();
+  await going;
+  assert.equal(V.vaultShut(), true);
+  assert.deepEqual(g.sent.at(-1), ["vault.settings_lock", { settings_token: "vsu_late" }]);
+});
+
+test("a first password given up on: its late unlock is given back, and the vault it locked is shut", async () => {
+  VL.vaultLockedBy(() => false);
+  const release = held("vault.password_enable", { recovery_key: "PRK1-ABCD", settings_token: "vsu_set" });
+  const stop = new AbortController();
+  const going = V.setVaultPassword("correct horse", stop.signal);
+  await cameBack();
+  stop.abort();
+  // The hub set it all the same, and the workspace's row says so.
+  VL.vaultLockedBy(() => true);
+  await cameBack();
+  assert.equal(V.vaultShut(), true, "not held open by what was given up on");
+  release();
+  await going;
+  assert.equal(V.vaultShut(), true);
+  assert.deepEqual(g.sent.at(-1), ["vault.settings_lock", { settings_token: "vsu_set" }]);
+  await V.vaultRead();
+  assert.deepEqual(g.reads.at(-1), ["secrets.list", {}]);
+});
+
+test("the next try is never ended by the one given up on, whichever way that one ends", async () => {
+  for (const [ok, first] of [[true, "it was made"], [false, "it was refused"]]) {
+    await unlock();
+    const outs = [];
+    g.answer = (n) => (n === "vault.password_change" ? new Promise((r) => outs.push(r)) : { ok: true, output: { settings_token: "vsu_new" } });
+    const stop = new AbortController();
+    const one = V.changeVaultPassword({ password: "correct horse" }, "battery staple", true, stop.signal);
+    await cameBack();
+    stop.abort();
+    const two = V.changeVaultPassword({ password: "battery staple" }, "a third one", true, new AbortController().signal);
+    await cameBack();
+    closed = 0;
+    outs[0](ok ? { ok: true, output: { recovery_key: "PRK1-LOST" } } : { ok: false, reason: "that is not the Vault password" });
+    await one;
+    // What the hub ended with either is not said over a change still on its way.
+    g.list = () => ({ vault_locked: true, secrets: [] });
+    await V.vaultRead({ passive: true });
+    assert.deepEqual([V.vaultShut(), closed], [false, 0], `${first}: the next one still holds the vault as it was`);
+    assert.ok(!g.sent.some(([n]) => n === "vault.settings_unlock"), first);
+    outs[1]({ ok: true, output: { recovery_key: "PRK1-TOLD" } });
+    assert.equal((await two).recoveryKey, "PRK1-TOLD");
+    assert.deepEqual(g.sent.filter(([n]) => n === "vault.settings_unlock"), [["vault.settings_unlock", { password: "a third one" }]], first);
+    assert.equal(V.vaultShut(), false);
+    V.lockVault();
+    g.list = () => ({ secrets: [] });
   }
 });
 
@@ -540,5 +681,9 @@ test("where a browser cannot cover the letters, a covered field draws none of th
 test("the recovery key's sheet holds the screen till the key is saved, and goes with its hub", () => {
   const sheets = code("settings/VaultLockParts.tsx");
   assert.match(sheets, /onCleanup\(\s*beforeLeave\(\(\) => \{[^}]*return !telling && !untrack\(held\);/);
+  // The line gone while a key is on its way: said, and only then may the sheet be left, its answer no longer waited for.
+  assert.match(sheets, /const keyDue = \(\) => busy\(\) && \(what\(\) === "set" \|\| \(what\(\) === "change" && rotate\(\)\)\);\s*const cut = \(\) => keyDue\(\) && away\(\);/);
+  assert.match(sheets, /if \(busy\(\)\) \{\s*if \(!cut\(\)\) return;\s*session\+\+;\s*going\?\.abort\(\);\s*telling = false;\s*setBusy\(false\);\s*\} else if \(held\(\)\)/);
+  assert.match(sheets, /if \(gone \|\| mine !== session\) return;\s*telling = false;/);
   assert.match(sheets, /onHubSwitch\(\(\) => \{\s*session\+\+;[^}]*reset\(\);\s*props\.onClose\(\);/);
 });

@@ -122,6 +122,23 @@ async fn a_hub_told_by_name_offers_unfinished_parts_and_logs_a_name_it_does_not_
     assert!(warned[0].contains("no_such_part") && !warned[0].contains("inbox_history"), "{}", warned[0]);
 }
 
+/// The Vault password is lived with on Redpill: a Stable hub says it only
+/// where it is told to, by its own setting or by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_vault_password_is_said_on_redpill_and_on_stable_only_when_told() {
+    let (stable, redpill) = (("PILL_APP_VERSION", "0.1.1+abc123"), ("PILL_APP_VERSION", "0.1.1-redpill.46+abc123"));
+    for (name, env, says) in [
+        ("gates-vp-stable", vec![stable], false),
+        ("gates-vp-stable-set", vec![stable, ("PILL_HUB_VAULT_PASSWORD", "1")], true),
+        ("gates-vp-stable-named", vec![stable, ("PILL_HUB_FEATURES", "vault_password")], true),
+        ("gates-vp-redpill", vec![redpill], true),
+        ("gates-vp-redpill-out", vec![redpill, ("PILL_HUB_FEATURES", "-vault_password")], false),
+    ] {
+        let (welcome, _) = welcomed(name, &env, &[]).await;
+        assert_eq!(offered(&welcome).iter().filter(|said| *said == "feat:vault_password").count(), usize::from(says), "{name}: {:?}", welcome.features);
+    }
+}
+
 /// The hub's own name for the setting is read too, and first; blank, it is
 /// as if it were not set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

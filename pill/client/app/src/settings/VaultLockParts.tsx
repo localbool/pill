@@ -26,7 +26,7 @@ import { LPage } from "./DetailParts";
 import { SwitchIn } from "./Form";
 import { SetRow } from "./vaultForm";
 import { allowChannelUnlock, changeVaultPassword, lockVault, setVaultPassword, turnOffVaultPassword, unlockVault, vaultLockOf, vaultLockOn } from "./vaultLock";
-import { NO_LINE, lineUp } from "./vaultParts";
+import { NO_LINE, lineUp, useLineAway } from "./vaultParts";
 
 /** The three sheets, or none. */
 export type LockSheet = "" | "set" | "change" | "off";
@@ -168,6 +168,9 @@ export function VaultLockRows(props: { onSheet: (sheet: LockSheet) => void }): J
 const TITLES: Readonly<Record<Exclude<LockSheet, "">, string>> = { set: "Set a Vault password", change: "Change Vault password", off: "Turn off Vault password" };
 const GO: Readonly<Record<Exclude<LockSheet, "">, readonly [string, string]>> = { set: ["Set password", "Setting"], change: ["Change", "Changing"], off: ["Turn off", "Turning off"] };
 
+/** Said while a recovery key is on its way and the line is gone: the only time the sheet may be left before its answer. */
+const KEY_CUT = "Connection dropped while waiting for your recovery key. Your new password may still be saved. Keep this open until Pill reconnects, or press Cancel and make a new key later.";
+
 /** Setting the password, changing it, turning it off; and the recovery key, where one was made. */
 export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }): JSX.Element {
   let proof: ProofHandle | undefined;
@@ -186,8 +189,11 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
     proof?.wipe();
     next?.wipe();
   };
+  // The change on its way, to give up on.
+  let going: AbortController | undefined;
   onCleanup(() => {
     gone = true;
+    going?.abort();
     wipe();
     setKey("");
   });
@@ -212,10 +218,17 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
     setProofed(false);
     setTyped(false);
   };
+  const away = useLineAway();
   const close = () => {
-    // Its answer may bring a key: the sheet waits for it.
-    if (busy()) return;
-    if (held()) return void setUnsaved(true);
+    // Its answer may bring a key: the sheet waits for it, unless the line is gone and it says so (`KEY_CUT`). Left then,
+    // the change is given up on here: what the hub still answers opens nothing, and a new key is made in Settings.
+    if (busy()) {
+      if (!cut()) return;
+      session++;
+      going?.abort();
+      telling = false;
+      setBusy(false);
+    } else if (held()) return void setUnsaved(true);
     reset();
     props.onClose();
   };
@@ -225,6 +238,7 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
   onCleanup(
     onHubSwitch(() => {
       session++;
+      going?.abort();
       telling = false;
       setBusy(false);
       reset();
@@ -239,6 +253,9 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
     }),
   );
   const what = () => props.sheet || "set";
+  /** A recovery key is on its way: the password being set, or changed with a new key. */
+  const keyDue = () => busy() && (what() === "set" || (what() === "change" && rotate()));
+  const cut = () => keyDue() && away();
   /** The recovery key stands told and not yet said to be saved: nothing on the sheet leaves it. */
   const held = () => !!key() && !saved();
   const ready = () => (what() === "set" || proofed()) && (what() === "off" || typed());
@@ -258,8 +275,9 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
     setProofWhy("");
     setBusy(true);
     const mine = session;
+    const { signal } = (going = new AbortController());
     telling = doing === "set" || (doing === "change" && turning);
-    const did = doing === "set" ? await setVaultPassword(password!) : doing === "change" ? await changeVaultPassword(by!, password!, turning) : await turnOffVaultPassword(by!);
+    const did = doing === "set" ? await setVaultPassword(password!, signal) : doing === "change" ? await changeVaultPassword(by!, password!, turning, signal) : await turnOffVaultPassword(by!);
     if (gone || mine !== session) return;
     telling = false;
     setBusy(false);
@@ -286,7 +304,7 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
       open={!!props.sheet}
       title={key() ? "Recovery key" : TITLES[what()]}
       onClose={close}
-      canDrag={() => !busy() && !held()}
+      canDrag={() => (!busy() || cut()) && !held()}
       canClose={() => !held()}
       class={held() ? "vt-add vt-lk vt-lk-held" : "vt-add vt-lk"}
       initialFocus=".vt-lk .vpf-in"
@@ -295,7 +313,7 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
           when={key()}
           fallback={
             <>
-              <Btn aria-disabled={busy() ? "true" : undefined} onClick={close}>
+              <Btn aria-disabled={busy() && !cut() ? "true" : undefined} onClick={close}>
                 Cancel
               </Btn>
               <Btn kind="pri" class="vpf-pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() || !ready() ? "true" : undefined} onClick={() => void go()}>
@@ -338,9 +356,9 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
                 </SetRow>
               </ul>
             </Show>
-            <p class="u-note fault" role="alert" hidden={!why()}>
+            <p class="u-note fault" role="alert" hidden={!why() && !cut()}>
               <Ic i="i-fault" class="u-ic" />
-              <span>{why()}</span>
+              <span>{cut() ? KEY_CUT : why()}</span>
             </p>
           </form>
         }

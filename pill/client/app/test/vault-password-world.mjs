@@ -55,6 +55,14 @@ export function stock(app) {
   return { project, thread };
 }
 
+/** A password manager connected as a source, never synced: its id and label, as the workspace's row holds them. */
+export function connectSource({ hub }) {
+  cmd(hub, "vault.source_add", { provider: "bitwarden", label: "Household manager", locality: "hub", schedule: { every: "manual" }, credential: "demo-not-a-key" });
+  const source = rows(hub, "workspace")[0]?.vault_sources?.[0];
+  if (!source?.id || source.label !== "Household manager") throw new Error("no password manager on the workspace's row");
+  return { id: source.id, label: source.label };
+}
+
 const CONTEXT = "The monthly bills are due this week. The supplier posts its invoices on its own portal, and the hosting plan renews on the first unless it is paid before then.";
 /** An ask of the thread's: its id. */
 function raise(app, thread, title, parts) {

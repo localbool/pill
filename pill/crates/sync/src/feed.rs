@@ -3416,6 +3416,10 @@ async fn carried_out(inner: &Inner, member: &MemberId, frame: &CommandFrame, gua
             refused(rejected)
         }
         None => match guarded.unwrap_or_else(|| serde_json::from_value(serde_json::json!({ "name": frame.name, "args": frame.args }))) {
+        // A newer app's, on this hub: said so, not taken for one misread.
+        Err(_) if held_a_secret && !pill_proto::command::COMMAND_NAMES.contains(&frame.name.as_str()) => {
+            refused(Rejected::invalid(format!("`{}`: unknown command", frame.name)))
+        }
         // Why may quote what was in them.
         Err(_) if held_a_secret => refused(Rejected::invalid(format!("`{}`: its arguments do not read (why is not shown, as they may hold a secret)", frame.name))),
         Err(why) => refused(Rejected::invalid(format!("`{}`: {why}", frame.name))),

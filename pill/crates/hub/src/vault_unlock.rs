@@ -936,6 +936,7 @@ impl WayIn {
             Command::VaultPasswordChange(change) => {
                 let next = Zeroizing::new(change.new_password.ok_or_else(|| Rejected::invalid("give the new Vault password"))?.into_inner());
                 password_ok(&next).map_err(Rejected::invalid)?;
+                self.vault_password_settable()?;
                 let Opened { lock, key } = self.keys.vault_open(proof_of(change.current_password, change.recovery_key)?, now).await?;
                 let rotate = change.rotate_recovery_key;
                 let (was, key, next, recovery_key) = self
@@ -946,6 +947,7 @@ impl WayIn {
                     .map_err(failed)?;
                 {
                     let _rekeying = self.keys.vault_rekey.write().await;
+                    self.vault_password_settable()?;
                     self.keys.vault_lock_change(&was, &next, &key).map_err(lock_refused)?;
                 }
                 drop(key);
@@ -954,9 +956,11 @@ impl WayIn {
                 Output::VaultPasswordChanged { ok: true, recovery_key }
             }
             Command::VaultPasswordDisable(disable) => {
+                self.vault_password_settable()?;
                 let Opened { lock, key } = self.keys.vault_open(proof_of(disable.password, disable.recovery_key)?, now).await?;
                 let migrated = {
                     let _rekeying = self.keys.vault_rekey.write().await;
+                    self.vault_password_settable()?;
                     self.keys.vault_lock_disable(&lock, &key, now).map_err(lock_refused)?
                 };
                 drop(key);
@@ -1004,15 +1008,20 @@ impl WayIn {
 
     /// Sets the Vault password for the first time: every item locked, the
     /// recovery key told once, and the vault's key for the screen that set
-    /// it (`from`: where). Refused where this hub does not offer one, or one
-    /// is on.
+    /// it (`from`: where). Refused where this hub does not offer one, one is
+    /// on, or the hub is moving.
     pub(crate) async fn vault_password_set(&self, password: Zeroizing<String>, from: TypedIn) -> Result<PasswordSet, Rejected> {
         self.vault_password_offered()?;
         password_ok(&password).map_err(Rejected::invalid)?;
+        self.vault_password_settable()?;
         let now = self.clock.now();
         let (lock, key, recovery_key) = self.keys.on_lock(move || LockRow::make(&password, now)).await.and_then(|made| made).map_err(failed)?;
         let infra = crate::reads::secret_infra_names(&self.record).await.map_err(failed)?;
-        let locked = self.keys.vault_lock_enable(&lock, &infra, from).map_err(lock_refused)?;
+        let locked = {
+            let _rekeying = self.keys.vault_rekey.write().await;
+            self.vault_password_settable()?;
+            self.keys.vault_lock_enable(&lock, &infra, from).map_err(lock_refused)?
+        };
         self.vault_notices_told().await;
         let record_behind = !self.vault_lock_noted().await;
         eprintln!("pill-hub: the owner turned the Vault password on: {} item(s) locked, {} left out (the hub signs in with them, or keeps their name for itself)", locked.migrated, locked.exempt);
@@ -1077,6 +1086,23 @@ impl WayIn {
         }
         if !self.places.config.offers_vault_password() {
             return Err(Rejected::invalid("this hub does not offer a Vault password yet"));
+        }
+        Ok(())
+    }
+
+    /// Refused while the hub is being copied for its move, and once it has
+    /// moved: the password is kept in `keys.db` alone, so a change made after
+    /// that file was copied would stay behind. Looked at before a password
+    /// is tried, and again under [`Keys::vault_rekey`] right before it is
+    /// written, as the hash between them takes its time. The freeze is read
+    /// first: a move demotes the record before it lets the freeze go, so one
+    /// of the two is always seen.
+    pub(crate) fn vault_password_settable(&self) -> Result<(), Rejected> {
+        if self.record.is_frozen() {
+            return Err(crate::record::frozen_out());
+        }
+        if self.record.is_demoted() {
+            return Err(Rejected::not_allowed("the hub moved to another machine: this copy's Vault password is not changed"));
         }
         Ok(())
     }
@@ -1959,6 +1985,69 @@ mod tests {
         hub.record.freeze(false).await;
         hub.way.vault_unlock_tick().await;
         assert!(told(&hub).await.len() == 5 && hub.keys.vault_notices_owed().unwrap().is_empty());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VP-3a: a move that freezes the record while a change's password is
+    /// hashed has it refused, never written after the copy; and the move
+    /// waits for one that got as far as writing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_a_move_overtakes_is_refused_and_one_being_written_is_waited_for() {
+        let dir = scratch("move-overtakes");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let mut config = crate::Config::at(dir.join("hub"));
+        config.vault_password_enabled = true;
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let by = Actor::Member { member: owner };
+        let lock_gen = || hub.keys.vault_lock_row().unwrap().map(|row| row.lock_gen);
+        for (command, args) in [
+            ("vault.password_enable", serde_json::json!({ "password": "a vault password" })),
+            ("vault.password_change", serde_json::json!({ "current_password": "a vault password", "new_password": "another password" })),
+            ("vault.password_disable", serde_json::json!({ "password": "a vault password" })),
+        ] {
+            let was = lock_gen();
+            let writing = hub.keys.vault_rekey.read().await;
+            let (way, member, sent) = (hub.way.clone(), by.clone(), args.clone());
+            let asked = tokio::spawn(async move { way.send(member, None, command, sent, vec![]).await });
+            // Past its first look at the freeze; the lock is what it waits for.
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            assert!(!asked.is_finished(), "the premise: {command}");
+            hub.record.freeze(true).await;
+            drop(writing);
+            let refused = asked.await.unwrap().expect_err(command);
+            assert!(crate::record::is_frozen_out(&refused), "{command}: {refused:?}");
+            assert_eq!(lock_gen(), was, "{command} wrote nothing");
+            hub.record.freeze(false).await;
+            // Each next one is tried on a vault that is locked.
+            if was.is_none() {
+                hub.way.send(by.clone(), None, command, args, vec![]).await.unwrap();
+            }
+        }
+
+        hub.way.send(by.clone(), None, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+        let writing = hub.keys.vault_rekey.write().await;
+        let to = dir.join("snapshot");
+        let moved = {
+            let (record, keys, data, to, by) = (hub.record.clone(), hub.keys.clone(), dir.join("hub"), to.clone(), by.clone());
+            tokio::spawn(async move { crate::mobility::export(&record, &keys, None, &data, &to, &by, std::time::Duration::from_secs(5)).await })
+        };
+        for _ in 0..400 {
+            if hub.record.is_frozen() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(hub.record.is_frozen() && !moved.is_finished() && !hub.record.is_demoted(), "copied once the password is written");
+        drop(writing);
+        moved.await.unwrap().unwrap();
+        // The hub is the other machine's now: its password is not changed here.
+        let refused = hub.way.send(by, None, "vault.password_disable", serde_json::json!({ "password": "a vault password" }), vec![]).await.unwrap_err();
+        assert!(refused.to_string().contains("moved to another machine"), "{refused:?}");
+        assert!(lock_gen().is_some());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

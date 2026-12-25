@@ -93,6 +93,39 @@ async fn a_command_that_does_not_read_is_refused_as_invalid_and_the_line_stays_o
     hub.stop();
 }
 
+/// A command of the vault's whose arguments do not read is never told why,
+/// as that may quote a secret in them; one this hub does not know (a newer
+/// app's) is told that instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unknown_vault_command_is_told_so_and_a_known_one_misread_is_not_quoted() {
+    let hub = Hub::start(quick()).await;
+    let mut client = Client::dial(hub.addr, hello("owner")).await;
+    client.catch_up().await;
+    let typed = "typed-in-the-field";
+    for (at, (name, unknown)) in [
+        ("vault.password_from_the_future", true),
+        ("vault.from_the_future", true),
+        ("secret.from_the_future", true),
+        ("vault.password_enable", false),
+        ("vault.settings_lock", false),
+        ("secret.save", false),
+        ("ask.answer", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        raw(&mut client, &format!(r#"{{"t":"cmd","id":"c-{at}","name":"{name}","args":"{typed}"}}"#)).await;
+        assert!(client.until(Duration::from_secs(5), |c| c.answers.len() > at).await, "no answer to {name} (bye: {:?})", client.bye);
+        let FeedFrame::Refused(refused) = &client.answers[at] else { panic!("{name}: {:?}", client.answers[at]) };
+        let Rejected::Invalid { reason } = &refused.rejected else { panic!("{name}: {:?}", refused.rejected) };
+        assert_eq!(reason == &format!("`{name}`: unknown command"), unknown, "{reason}");
+        assert_eq!(reason.contains("its arguments do not read"), !unknown, "{reason}");
+        assert!(!refused.reason.contains(typed) && !reason.contains(typed), "{name}: {reason}");
+    }
+    still_open(&mut client, 5).await;
+    hub.stop();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_is_on_screen_with_a_bad_id_is_dropped_and_changes_nothing() {
     let hub = Hub::start(quick()).await;

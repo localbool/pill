@@ -48,7 +48,7 @@ export function vaultLockFrom(workspace: () => Row | undefined): void {
     // Turned off: nothing to unlock. What was read stands.
     if (!on) return drop();
     // Turned on from another screen: what was read here before it was goes.
-    if (!held && !untrack(setting)) hold("");
+    if (!held && !changer) hold("");
   });
 }
 
@@ -62,11 +62,16 @@ const [token, setToken] = createSignal("", { ownedWrite: true });
 const [saidShut, setSaidShut] = createSignal(false, { ownedWrite: true });
 // The password being set from this screen: the row may say it is on before the hub's answer brings this screen's unlock.
 const [setting, setSetting] = createSignal(false, { ownedWrite: true });
+// Whose change that is: each attempt lets go of its own alone, so one given up on never ends the next one's.
+let changer: symbol | null = null;
 // The token beside its signal: a new value is read back from a signal only once its update has run.
 let held = "";
 let idle: ReturnType<typeof setTimeout> | undefined;
 // When the unlock ends by the clock: a timer stands still while the computer sleeps or the page is set aside.
 let expiresAt = 0;
+// Looked at beside that timer while an unlock lasts, for a wake that tells the page nothing (`lapseVault`).
+const LAPSE_CHECK_MS = 30_000;
+let watch: ReturnType<typeof setInterval> | undefined;
 // Counted up as an unlock ends (Lock, time, the hub's word, another hub), and as the hub changes. What waits for an answer
 // reads them first: an answer from before is never taken as this one's, nor is anything typed for one hub sent to the next.
 let gen = 0;
@@ -85,9 +90,13 @@ function hold(next: string): void {
   held = next;
   setToken(next);
   clearTimeout(idle);
+  clearInterval(watch);
   if (next) {
     setSaidShut(false);
     arm();
+    watch = setInterval(lapseVault, LAPSE_CHECK_MS);
+    // Where it is a node test's, it keeps no process alive.
+    (watch as { unref?: () => void }).unref?.();
   } else {
     gen++;
     for (const fn of closings) fn();
@@ -104,6 +113,7 @@ function drop(): void {
   held = "";
   setToken("");
   clearTimeout(idle);
+  clearInterval(watch);
 }
 /** It was used: its time starts over, as the hub's does. */
 function used(by: string): void {
@@ -116,13 +126,14 @@ function used(by: string): void {
  * password is being changed from here, which ends it, the change brings its own.
  */
 function ended(by: string): void {
-  if (by !== held || untrack(setting)) return;
+  if (by !== held || changer) return;
   if (held) hold("");
   if (!untrack(vaultLockOn)) setSaidShut(true);
 }
 onHubSwitch(() => {
   hubs++;
   setSaidShut(false);
+  changer = null;
   setSetting(false);
   hold("");
 });
@@ -133,6 +144,7 @@ export function lockVault(): void {
   // One on its way is not to open it after this.
   gen++;
   if (!by) return;
+  changer = null;
   setSetting(false);
   hold("");
   giveBack(by);
@@ -217,69 +229,88 @@ const text = (v: unknown): string => (typeof v === "string" ? v : "");
 /** The hub it was asked of is not this screen's any more: nothing of its answer is taken, and nothing is said of it. */
 const GONE = { ok: false, why: "", wrong: false } as const;
 
-/** Unlocks Settings' Vault on this screen. */
-export async function unlockVault(proof: Proof): Promise<Did> {
+/** Unlocks Settings' Vault on this screen. `stop`: given up on; an unlock that still comes is given back. */
+export async function unlockVault(proof: Proof, stop?: AbortSignal): Promise<Did> {
   const g = gen;
   const h = hubs;
   const did = await ask("vault.settings_unlock", { ...proof }, "Not unlocked", (out) => ({ token: text(out.settings_token) }));
   if (h !== hubs) return GONE;
   if (!did.ok) return did;
-  // Locked while it was on its way: it stays locked, here and at the hub.
-  if (g !== gen) giveBack(did.token);
-  if (g !== gen || !did.token) return { ok: false, why: "Not unlocked", wrong: false };
+  // Locked while it was on its way, or given up on: it stays locked, here and at the hub.
+  const late = g !== gen || !!stop?.aborted;
+  if (late) giveBack(did.token);
+  if (late || !did.token) return { ok: false, why: "Not unlocked", wrong: false };
   hold(did.token);
   return { ok: true };
 }
 
 /**
  * Runs a change of the password itself: a vault open as it starts stays drawn till its answer brings this screen's new
- * unlock. One that is shut stays shut, what the workspace's row says of it with it.
+ * unlock. One that is shut stays shut, what the workspace's row says of it with it. Given up on (`stop`), it holds the
+ * vault open no longer, whenever its answer comes.
  */
-async function changing<T>(run: () => Promise<T>): Promise<T> {
-  const h = hubs;
-  if (!untrack(vaultShut)) setSetting(true);
+async function changing<T>(run: () => Promise<T>, stop?: AbortSignal): Promise<T> {
+  const mine = Symbol();
+  const release = () => {
+    if (changer !== mine) return;
+    changer = null;
+    setSetting(false);
+    // Locked meanwhile, with no unlock of this screen's: what was read before it was goes.
+    if (!held && untrack(vaultLockOn)) hold("");
+  };
+  if (!untrack(vaultShut)) {
+    changer = mine;
+    setSetting(true);
+  }
+  stop?.addEventListener("abort", release, { once: true });
   try {
     return await run();
   } finally {
-    if (h === hubs) setSetting(false);
+    stop?.removeEventListener("abort", release);
+    release();
   }
 }
 
 /**
  * Sets the Vault password; gives the recovery key, which the hub tells this once. This screen stays unlocked; locked
- * while the answer was on its way, it stays locked, and the key is told all the same: nobody else has it.
+ * while the answer was on its way, it stays locked, and the key is told all the same: nobody else has it. Given up on
+ * (`stop`) with the answer on its way, the hub may set it still: its unlock is given back.
  */
-export const setVaultPassword = (password: string): Promise<Did<{ recoveryKey: string }>> =>
+export const setVaultPassword = (password: string, stop?: AbortSignal): Promise<Did<{ recoveryKey: string }>> =>
   changing(async () => {
     const g = gen;
     const h = hubs;
     const did = await ask("vault.password_enable", { password }, "Not set", (out) => ({ recoveryKey: text(out.recovery_key), token: text(out.settings_token) }));
     if (h !== hubs) return GONE;
     if (!did.ok) return did;
-    if (g === gen) hold(did.token);
+    if (g === gen && !stop?.aborted) hold(did.token);
     else giveBack(did.token);
     return { ok: true, recoveryKey: did.recoveryKey };
-  });
+  }, stop);
 
 /**
  * Changes the Vault password; with `rotate`, gives the new recovery key. The hub ends every unlock with it, so this
  * screen's is taken again with the new password at once; where that fails the vault is shut, and is unlocked anew. Locked
  * meanwhile, it is not taken again (a new recovery key is told all the same); and on another hub by then, the new password
- * is not sent there.
+ * is not sent there. Nor is it once the change is given up on (`stop`): the hub may have made it, and this screen's old
+ * unlock ended with it.
  */
-export const changeVaultPassword = (current: Proof, next: string, rotate: boolean): Promise<Did<{ recoveryKey: string }>> =>
+export const changeVaultPassword = (current: Proof, next: string, rotate: boolean, stop?: AbortSignal): Promise<Did<{ recoveryKey: string }>> =>
   changing(async () => {
     const by = "password" in current ? { current_password: current.password } : { recovery_key: current.recovery_key };
     const g = gen;
     const h = hubs;
+    const was = held;
     const did = await ask("vault.password_change", { ...by, new_password: next, rotate_recovery_key: rotate }, "Not changed", (out) => ({ recoveryKey: text(out.recovery_key) }));
     if (h !== hubs) return GONE;
     if (!did.ok || g !== gen) return did;
-    const again = await unlockVault({ password: next });
+    const again = stop?.aborted ? null : await unlockVault({ password: next }, stop);
     if (h !== hubs) return GONE;
-    if (!again.ok) hold("");
+    // Given up on, only what this one ended is let go: never what a later try holds.
+    if (stop?.aborted) ended(was);
+    else if (!again?.ok) hold("");
     return did;
-  });
+  }, stop);
 
 /** Turns the Vault password off: every item is as it was before one was set. */
 export const turnOffVaultPassword = (proof: Proof): Promise<Did> => ask("vault.password_disable", { ...proof }, "Not turned off", () => ({}));
