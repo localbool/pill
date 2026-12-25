@@ -250,7 +250,8 @@ struct Candidate<'a> {
 /// [`BUDGET`], each as [`said_schema`] says it (a Hive's large one slim). Picked by
 /// [`rank`] and, among the core lists, smallest first, so a large schema
 /// never keeps several small everyday ones out; one over [`PER_TOOL_MAX`],
-/// or [`rank`]ed none, stays lazy. Said in the order the server lists them.
+/// [`rank`]ed none, or a Hive's in
+/// [`HIVE_NOTE_LAZY`](pill_proto::command::HIVE_NOTE_LAZY), stays lazy. Said in the order the server lists them.
 /// On the tiered surface (the list holds `tool_find`), `tool_find`'s index
 /// of the thread's other tools is said too, so the model knows what it may
 /// find without reading a schema file. None for any other harness, or when
@@ -260,8 +261,12 @@ pub fn note(harness: &str, server: &str, in_project: bool, tools: &[ToolSpec]) -
         return None;
     }
     let tier = tier(in_project, tools);
+    let stays_lazy = pill_proto::command::note_lazy(tier);
     let mut schemas: Vec<Candidate> = Vec::new();
     for (at, tool) in tools.iter().enumerate() {
+        if stays_lazy.iter().any(|declared| declared.replace('.', "_") == tool.name) {
+            continue;
+        }
         let Some(rank) = rank(&tool.name, tier) else { continue };
         let (input, slim) = said_schema(tool, tier)?;
         if input.len() <= PER_TOOL_MAX {
@@ -602,7 +607,7 @@ mod tests {
     /// measured).
     #[test]
     fn the_live_fixture_is_as_large_as_pi_registers_it() {
-        for (tier, in_project, used) in [(Core::Hive, true, 11_844), (Core::Home, false, 11_378)] {
+        for (tier, in_project, used) in [(Core::Hive, true, 11_946), (Core::Home, false, 11_378)] {
             let tools = live_tiered(tier);
             assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_130, "{tier:?}");
             assert_eq!(pi_used(&tools, &pi_eager_tools(in_project, &tools)), used, "{tier:?}");
@@ -780,18 +785,17 @@ mod tests {
     /// `LAZY_SLIM_OVER`, [`said_schema`]; else the same) and its
     /// description's, escapes counted and quotes not, measured on its catalog
     /// (`hub/tests/tool_budgets.rs`, `lazy_first_reached_fit_the_opening`,
-    /// `LAZY-SIZE` lines, all of Hill-Climb 13A-1 on main at `d23118681`,
-    /// 2026-12-25). `node_pair`, which no tier ranks and no `LAZY-SIZE` line
-    /// says, is as measured at `a0435875d`. `item_file`, `thread_create` and
+    /// `LAZY-SIZE` lines, on main at `daaaaaa83`, 2026-12-25). `node_pair`,
+    /// which no tier ranks and no `LAZY-SIZE` line says, is as measured at `a0435875d`. `item_file`, `thread_create` and
     /// `threads_index` are as their tools show them
     /// (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
     /// `THREADS_INDEX_ADVERTISED`).
     const LIVE_SIZES: &[(&str, usize, usize, usize)] = &[
         ("ask_raise", 3_870, 2_714, 167),
         ("board_list_channels", 259, 259, 245),
-        ("board_post", 1_432, 1_432, 280),
+        ("board_post", 1_483, 1_483, 280),
         ("board_read", 1_729, 1_729, 237),
-        ("board_reply", 877, 877, 262),
+        ("board_reply", 928, 928, 262),
         ("board_search", 323, 323, 246),
         ("board_task_create", 1_192, 1_192, 310),
         ("board_task_move", 399, 399, 250),
@@ -806,13 +810,13 @@ mod tests {
         ("files_read_from_node", 1_167, 1_167, 379),
         ("item_claim", 357, 357, 135),
         ("item_close", 1_262, 1_262, 95),
-        ("item_file", 3_931, 1_926, 122),
+        ("item_file", 3_925, 1_926, 122),
         ("item_hold", 2_003, 2_003, 203),
         ("item_release", 152, 152, 112),
         ("item_renew", 357, 357, 116),
         ("item_stuck", 379, 379, 149),
         ("job_output", 920, 920, 374),
-        ("job_start", 3_803, 1_486, 398),
+        ("job_start", 3_794, 1_436, 398),
         ("node_pair", 121, 121, 85),
         ("outcome_propose", 174, 174, 275),
         ("project_create", 1_712, 1_712, 279),
@@ -925,25 +929,23 @@ mod tests {
         assert_eq!(note("claude-code", "pill", true, &tools), None);
     }
 
-    /// What a Hive's opening said before Hill-Climb 13A-1 (measured on the
-    /// hub's catalog, boat.dev 2026-12-25): a golden set, edited only on
-    /// purpose. The reorder (`HIVE_FIRST_REACHED`) and the slim large
-    /// schemas (`said_schema`) may add to it, never take from it.
+    /// What a Hive's opening says at least: a golden set, edited only on
+    /// purpose. Hill-Climb 17B took the outward edits and
+    /// `board_task_move` out of it, `HIVE_NOTE_LAZY`, and put `job_start` in.
     ///
-    /// The tripwire's headroom, measured (`LAZY-TRACE`, on main at
-    /// `d23118681`): the tiered Hive says 21 tools in 15,510 B of [`BUDGET`]
-    /// (874 B left), `item_file` (slim, 1,926 B) the last taken, so a
-    /// schema there that grows by more than 874 B evicts `item_file` and
-    /// fails here at once. The full Hive says 20 in 16,259 B (125 B left),
-    /// every one it said before among them; the four ranked after
-    /// `wiki_index` are not in its golden set, so growth past 125 B evicts
-    /// one of them first, and `wiki_index` is the first golden tool to trip
-    /// (some 1,167 B of growth). Either way: re-weigh
+    /// The tripwire's headroom: the tiered Hive says 18 tools in 15,075 B
+    /// of [`BUDGET`] (1,309 B left), `job_start` (slim, 1,436 B) the last
+    /// taken, so a schema there that grows by more than 1,309 B evicts
+    /// `job_start` and fails here at once. The full Hive says 20 in 16,361 B
+    /// (23 B left), every one it said before among them; the four ranked
+    /// after `wiki_index` are not in its golden set, so growth past 23 B
+    /// evicts one of them first, and `wiki_index` is the first golden tool to trip
+    /// (some 1,065 B of growth). Either way: re-weigh
     /// [`HIVE_FIRST_REACHED`](pill_proto::command::HIVE_FIRST_REACHED) or
     /// trim the schema on purpose, never just add to a set or a constant.
     const HIVE_TIERED_SAID: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
-        "thread_answer_peer", "item_stuck", "board_task_move", "channel_unsend", "channel_edit", "channel_react", "outcome_propose",
+        "thread_answer_peer", "item_stuck", "outcome_propose", "item_file", "job_start",
     ];
     const HIVE_FULL_SAID: &[&str] = &["thread_register", "thread_create", "thread_send", "consult_model", "threads_index", "record_rows", "wiki_read", "item_claim", "item_close", "wiki_index", "item_renew", "board_read", "board_post"];
 
@@ -952,9 +954,8 @@ mod tests {
     /// the wiki and its items.
     const HIVE_PINNED: &[&str] = &["board_read", "board_post", "board_reply", "thread_send", "thread_ask_peer", "thread_answer_peer", "record_rows", "wiki_read", "item_claim", "item_renew", "item_close"];
 
-    /// A regression guard on a Hive's opening: no tool it was told before is
-    /// evicted (the original 13A-1 spec would have traded `board_reply` and
-    /// six more for `item_file`), the pinned ones are said on both surfaces,
+    /// A regression guard on a Hive's opening: no tool of its golden set is
+    /// evicted, the pinned ones are said on both surfaces,
     /// the budget holds, and each schema said is said as `said_schema` says
     /// it: byte for byte at 2 KB or less, slim over.
     #[test]
@@ -963,11 +964,6 @@ mod tests {
             let said = note("antigravity", "pill", true, &tools).unwrap();
             told(&said, before);
             told(&said, HIVE_PINNED);
-            if surface == "tiered" {
-                // `item_file` (trimmed, said slim) beside all of them: the
-                // detour 13A-1 fixes, with nothing traded for it.
-                told(&said, &["tool_find", "tool_run", "item_file"]);
-            }
             for tool in &tools {
                 let Some(line) = said.lines().find(|line| line.starts_with(&format!("- `{}`: ", tool.name))) else { continue };
                 let served = serde_json::to_string(&crate::tools::input_schema(tool)).unwrap();
@@ -989,6 +985,70 @@ mod tests {
                 assert!(first.iter().position(|name| name == small).unwrap() < at, "`{small}` after `{large}`");
             }
         }
+    }
+
+    /// The names an opening says, in its order.
+    fn names_said(said: &str) -> Vec<&str> {
+        said.lines().filter_map(|line| line.strip_prefix("- `")?.split_once("`: ")).map(|(name, _)| name).collect()
+    }
+
+    /// Hill-Climb 17B, a snapshot: the tiered Hive's opening says exactly
+    /// these, `job_start` and `item_file` among them, and leaves the rest of
+    /// [`BUDGET`] spare. What [`HIVE_NOTE_LAZY`](pill_proto::command::HIVE_NOTE_LAZY)
+    /// names is on neither surface, though every one is offered, however
+    /// much room there is. The full surface's never reached any of them.
+    #[test]
+    fn a_hive_opening_says_job_start_and_leaves_the_outward_edits_and_asks_lazy() {
+        let tools = live_tiered(Core::Hive);
+        let tiered = note("antigravity", "pill", true, &tools).unwrap();
+        assert_eq!(
+            names_said(&tiered),
+            [
+                "tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_file", "item_renew", "item_stuck", "job_start", "outcome_propose", "record_rows", "thread_answer_peer", "thread_ask_peer",
+                "thread_create", "thread_send", "wiki_read",
+            ]
+        );
+        assert_eq!(schemas_said(&tiered), 15_075);
+        let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
+        assert_eq!((names_said(&full).len(), schemas_said(&full)), (20, 16_361), "as before 17B");
+        for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_move", "board_task_create", "channel_send"] {
+            assert!(tools.iter().any(|tool| tool.name == name), "{name} is offered");
+            assert!(pill_proto::command::HIVE_NOTE_LAZY.iter().any(|declared| declared.replace('.', "_") == name), "{name}");
+            for said in [&tiered, &full] {
+                assert!(!said.contains(&format!("- `{name}`: ")), "{name}: {said}");
+            }
+            // With all the room there is, too.
+            let marker = pill_proto::command::HIVE_TIER_MARKER.replace('.', "_");
+            let alone = note("antigravity", "pill", true, &[sized(name, 100), sized(&marker, 100)]).unwrap();
+            assert_eq!(names_said(&alone), [marker.as_str()], "{name}");
+        }
+    }
+
+    /// What stays lazy to a Hive is the Hive's opening's alone: Home's and a
+    /// worker's say what they said before Hill-Climb 17B, in the same bytes
+    /// (each schema as served: `only_a_hive_is_said_slim_schemas`), and Pi's
+    /// Hive is given the same tools bare, in the same order.
+    #[test]
+    fn what_stays_lazy_to_a_hive_changes_no_other_opening_and_not_pis() {
+        const HOME_FULL: &[&str] = &["channel_send", "consult_model", "project_create", "recall_ask", "recall_search", "record_rows", "thread_create", "thread_register", "thread_send", "threads_index"];
+        const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "channel_edit", "channel_react", "channel_send", "channel_sent", "channel_unsend", "discussion_create", "job_start", "project_create", "record_rows", "thread_create", "thread_send"];
+        const WORKER_FULL: &[&str] = &["board_post", "board_read", "board_reply", "item_claim", "item_close", "item_renew", "recall_ask", "record_rows", "thread_create", "thread_register", "thread_send", "wiki_index", "wiki_read", "wiki_search"];
+        const WORKER_TIERED: &[&str] = &["tool_find", "tool_run", "board_post", "board_read", "board_reply", "board_task_move", "item_claim", "item_close", "item_renew", "item_stuck", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"];
+        assert!(pill_proto::command::note_lazy(Core::Home).is_empty() && pill_proto::command::note_lazy(Core::Worker).is_empty());
+        for (tier, surface, tools, names, bytes) in [
+            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 16_262),
+            (Core::Home, "tiered", live_tiered(Core::Home), HOME_TIERED, 16_086),
+            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_329),
+            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_541),
+        ] {
+            let said = note("antigravity", "pill", tier != Core::Home, &tools).unwrap();
+            assert_eq!(names_said(&said), names, "{tier:?} {surface}");
+            assert_eq!(schemas_said(&said), bytes, "{tier:?} {surface}");
+        }
+        assert_eq!(
+            pi_bare_tools(true, &live_tiered(Core::Hive)),
+            ["board_read", "board_post", "board_reply", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "thread_answer_peer"]
+        );
     }
 
     /// Slim is the Hive's alone: Home, the owner's assistant (the same

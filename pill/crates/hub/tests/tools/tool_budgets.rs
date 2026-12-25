@@ -2456,11 +2456,16 @@ fn lazy_tier(in_project: bool, list: &[ToolSpec]) -> Core {
 /// What `node::lazy_tools::note` says of a list: each ranked schema under
 /// the per-tool cap as it is said ([`lazy_said`]: a Hive's large one slim), by
 /// rank, then size, then place in the list, each taken while it fits the
-/// budget and passed over when it does not (the next still tried). The
-/// names said, in that order, and the bytes they take.
+/// budget and passed over when it does not (the next still tried); never
+/// one the tier's opening leaves lazy (`pill_proto::command::note_lazy`).
+/// The names said, in that order, and the bytes they take.
 fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
+    let stays_lazy: Vec<String> = pill_proto::command::note_lazy(tier).iter().map(|name| pill_hub::tools::tool_name(name)).collect();
     let mut ranked: Vec<((u8, usize), usize, usize, &str)> = Vec::new();
     for (at, tool) in list.iter().enumerate() {
+        if stays_lazy.contains(&tool.name) {
+            continue;
+        }
         let Some(rank) = lazy_rank(&tool.name, tier) else { continue };
         let size = lazy_said(tool, tier);
         if size <= LAZY_PER_TOOL_MAX {
@@ -2492,30 +2497,30 @@ const HIVE_FULL: &[&str] = &["thread_register", "thread_create", "thread_send", 
 /// thread outside every project how to start, tell and find a helper and
 /// ask a second opinion, and never a project's items, board or wiki; a
 /// project's Hive its helpers beside the board and items it coordinates
-/// with, `item_file` (trimmed) too where the tiered list leaves room; a
-/// worker its everyday tools, as before.
+/// with, `item_file` (trimmed) and `job_start` too where the tiered list
+/// leaves room, and never what its opening leaves lazy; a worker its everyday tools, as before.
 #[test]
 fn lazy_first_reached_fit_the_opening() {
     type Case = (&'static str, Core, AssistantCaller, ToolSurface, &'static [&'static str]);
     const HOME_FULL: &[&str] = &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send"];
     const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "project_create", "discussion_create"];
-    // Golden (Hill-Climb 13A-1, measured on boat.dev 2026-12-25): every
-    // tool a tiered Hive's opening said before its reorder and slim large
-    // schemas, and `item_file`; `HIVE_FULL` is the full surface's. Edited
-    // only on purpose; never a tool taken out.
-    // Headroom (`LAZY-TRACE`, on main at `d23118681`): tiered, 21 tools in
-    // 15,510 B (874 B left), `item_file` (slim, 1,926 B) the last taken, so
-    // growth past 874 B evicts `item_file` and fails here at once; full, 20
-    // in 16,259 B (125 B left), every one said before among them, but the
-    // four after `wiki_index` are outside `HIVE_FULL`, so growth past 125 B
+    // Golden: what a tiered Hive's opening says (Hill-Climb 17B took the
+    // outward edits and `board_task_move` out, `HIVE_NOTE_LAZY`, and put
+    // `job_start` in); `HIVE_FULL` is the full surface's. Edited only on
+    // purpose.
+    // Headroom (`LAZY-TRACE`): tiered, 18 tools in 15,075 B (1,309 B left),
+    // `job_start` (slim, 1,436 B) the last taken, so growth past 1,309 B
+    // evicts `job_start` and fails here at once; full, 20
+    // in 16,361 B (23 B left), every one said before among them, but the
+    // four after `wiki_index` are outside `HIVE_FULL`, so growth past 23 B
     // evicts one of them unseen, and `HIVE_PREFIX_SPARE` is the first to
-    // fail (past 143 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on
+    // fail (past 41 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on
     // purpose, never bump a constant to pass.
     const HIVE_TIERED: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
-        "thread_answer_peer", "item_stuck", "board_task_move", "channel_unsend", "channel_edit", "channel_react", "outcome_propose",
-        // Trimmed and said slim (1.9 KB), beside every one of them.
-        "item_file",
+        "thread_answer_peer", "item_stuck", "outcome_propose",
+        // Said slim (1.9 KB and 1.4 KB), beside every one of them.
+        "item_file", "job_start",
     ];
     const WORKER_FULL: &[&str] = &["thread_register", "wiki_read", "record_rows", "recall_ask", "board_read", "item_claim", "item_close", "board_post", "board_reply"];
     // Listed its core alone: `thread_register` and `recall_ask` are run
@@ -2556,6 +2561,12 @@ fn lazy_first_reached_fit_the_opening() {
         for name in wanted {
             assert!(said.iter().any(|said| said == name), "{kind} {surface:?}: `{name}` is not said in {used} B: {}", said.join(", "));
         }
+        // What the tier's opening leaves lazy: listed, and never said.
+        for name in pill_proto::command::note_lazy(tier) {
+            let name = pill_hub::tools::tool_name(name);
+            assert!(list.iter().any(|tool| tool.name == name), "{kind} {surface:?}: `{name}` is left lazy and is not listed");
+            assert!(!said.contains(&name), "{kind} {surface:?}: `{name}` is said: {}", said.join(", "));
+        }
         // Outside every project, never a project's items, board or wiki.
         if tier == Core::Home {
             for name in &said {
@@ -2578,8 +2589,8 @@ const HIVE_PREFIX_SPARE: usize = 1_024;
 /// A ratchet on the Hive's first reached tools: whatever else grows or is
 /// demoted, the tools it coordinates by stay in `HIVE_FIRST_REACHED`, each
 /// listed to the Hive under both surfaces and under the per-tool cap (so a
-/// lazy harness may be told it), and `board_post` is said in both of its
-/// openings, ranked ahead of the large `item_file` and `ask_raise`. On the
+/// lazy harness may be told it; `ask_raise` is left lazy, `HIVE_NOTE_LAZY`),
+/// and `board_post` is said in both of its openings, ranked ahead of the large `item_file` and `ask_raise`. On the
 /// full one, [`HIVE_PREFIX_SPARE`] is left after the last of [`HIVE_FULL`].
 #[test]
 fn a_hive_always_reaches_its_board_items_and_asks_first() {

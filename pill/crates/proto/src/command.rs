@@ -7600,9 +7600,12 @@ pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 /// handoffs, tasks and owner asks a Hive coordinates by
 /// (`hub/tests/tool_budgets.rs`, `HIVE_ALWAYS_FIRST_REACHED`).
 ///
+/// Pi's bare tools are ranked by the whole of it; a lazy harness's opening
+/// passes over those in [`HIVE_NOTE_LAZY`].
+///
 /// Held by `node::lazy_tools`'s and `hub/tests/tool_budgets.rs`'s golden
-/// tests: every tool a Hive's opening said before is still said, on both
-/// surfaces, `item.file` too on the tiered one.
+/// tests: the tools a Hive's opening says, on both surfaces, `item.file`
+/// and `job.start` too on the tiered one.
 pub const HIVE_FIRST_REACHED: &[&str] = &[
     "board.read",
     "board.post",
@@ -7641,6 +7644,29 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
     "board.task_create",
     "channel.send",
 ];
+
+/// What a Hive's lazy opening (`node::lazy_tools::note`) never says, however
+/// much room is left: each stays listed and callable, its schema read when
+/// needed. The opening alone: Pi's bare tools ([`HIVE_FIRST_REACHED`]) and
+/// every other tier's opening are as they were.
+///
+/// - the outward edits (`channel.*`), which a Hive did not call in 14 hours
+///   of sessions while it read `job.start`'s schema file 32 times;
+/// - `board.task_move`, not called in 70 hours of them;
+/// - `ask.raise`, whose slim schema (2.7 KB) would take the room
+///   `job.start` is given, and which a Hive reads whole before it asks;
+/// - `board.task_create` and `channel.send`, so the room left stays spare
+///   for the schemas said to grow in.
+pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "board.task_move", "ask.raise", "board.task_create", "channel.send"];
+
+/// What a lazy opening of a thread of this tier never says
+/// ([`HIVE_NOTE_LAZY`]); nothing but for a Hive.
+pub fn note_lazy(tier: Core) -> &'static [&'static str] {
+    match tier {
+        Core::Hive => HIVE_NOTE_LAZY,
+        Core::Worker | Core::Home => &[],
+    }
+}
 
 /// What a thread outside every project (Home, the owner's own assistant)
 /// reaches for first: helpers started, told and found, a second opinion,
