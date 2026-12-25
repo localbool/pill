@@ -31,6 +31,13 @@
 //!   carried into: a projectless helper's drawing behind a wall, an
 //!   owner-tier conversation's media there, a note that is no thread's;
 //!   one made in open work, or carried out by the member, still is.
+//! - `itm_01MAM2AT8RFZFZZZHM20NTTYJ9`: a kept file (`pill-att://`) or a
+//!   wiki's picture (`pill-wiki-asset://`) an ask names is held to the same
+//!   walls as the ask is raised or updated, and one across a wall refused in
+//!   the very words of one never kept; a sealed wiki's picture kept with its
+//!   own thread's ask stays behind the wall. What an ask's words name is
+//!   never what it shows: naming a file there first buys nothing; and one
+//!   brought by its bare id is held as any other.
 //!
 //! Run with `cargo test -p pill-hub --test sealed_file_walls`.
 
@@ -1413,4 +1420,271 @@ async fn an_uploads_bare_name_points_at_attachment_file_only_for_a_caller_that_m
         }
     }
     nothing_asked(&mut w.node, "an upload's bare name").await;
+}
+
+/// An ask names a kept file or a wiki's picture only where its sender reads
+/// it: across a project's or a sealed compartment's wall, or from a
+/// contact's conversation, it is refused in the very words of one the hub
+/// never kept, raised or updated, and nothing is kept for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_names_no_kept_file_or_wiki_picture_across_a_wall() {
+    const CONTEXT: &str = "The landing page needs its hero picked before Friday's launch; each answer ships that one.";
+    let mut w = world("sealed-file-walls-asks").await;
+    let stores = pill_hub::attachments::Stores::under(&w.data);
+    let png = pill_hub::pictures::base64_encode(&a_png());
+    let other = w.member.created("project.create", json!({ "name": "Other" }));
+    let outside = made_thread(&w, "outside-thread", "Outside every project", None, None).await;
+    let helper = made_thread(&w, "sealed-helper", "Client A's helper", None, Some(&w.sealed)).await;
+    let contact = a_contacts_conversation(&w, "Maya", "+15550111").await;
+    let mut wiki = |project: &str, name: &str| -> String {
+        let made = w.member.done("wiki.asset_upload", json!({ "project": project, "data_base64": png, "filename": name }));
+        made["output"]["uri"].as_str().unwrap_or_else(|| panic!("{made}")).to_owned()
+    };
+    let (open_wiki, sealed_wiki, other_wiki) = (wiki(&w.open, "open.png"), wiki(&w.client_a, "client-a.png"), wiki(&other, "other.png"));
+    let att = |meta: &AttachmentMeta| format!("pill-att://{}", meta.id);
+    let open_file = att(&kept(&w.data, b"Open notes.", "open.txt", &[&w.open]));
+    let sealed_file = att(&kept(&w.data, b"Client A's plan.", "plan.txt", &[&w.client_a]));
+    let other_file = att(&kept(&w.data, b"Other notes.", "other.txt", &[&other]));
+    let sealed_made = att(&kept_in(&w.data, "sealed-made.png", Some(&w.sealed)));
+    let (no_file, no_wiki) = (format!("pill-att://{}", never_kept()), format!("pill-wiki-asset://was_{}", "0".repeat(26)));
+
+    let parts = || json!([{ "kind": "choice", "question": "Which?", "options": [{ "id": "a", "label": "A", "consequence": "Ships." }, { "id": "b", "label": "B", "consequence": "Waits." }] }]);
+    let raise = |at: &str| json!({ "title": "Look", "context": CONTEXT, "blocks": [{ "kind": "media", "src": at }], "parts": parts() });
+    let index = stores.uploads.join(".index");
+    let count = || std::fs::read_dir(&index).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".json")).count();
+    // Refused by the hub's own words for one never kept.
+    let refused = |client: &mut Client, who: &str, at: &str| {
+        let never = if at.starts_with("pill-att://") { &no_file } else { &no_wiki };
+        let before = count();
+        let why = client.cmd("ask.raise", raise(at)).expect_err(&format!("{who}: {at}"))["error"].to_string().replace(at, "<at>");
+        assert_eq!(why, client.cmd("ask.raise", raise(never)).expect_err("never kept")["error"].to_string().replace(never.as_str(), "<at>"), "{who}: {at}");
+        assert!(why.contains("this ask may show"), "{who}: {why}");
+        assert_eq!(count(), before, "{who}: nothing kept");
+        why
+    };
+
+    let mut worker = connect_thread(&w.hub, &w.worker, T0);
+    let mut assistant = connect_thread(&w.hub, &w.assistant, T0);
+    let mut home = connect_thread(&w.hub, &outside, T0);
+    let mut behind = connect_thread(&w.hub, &w.sealed, T0);
+    let mut helping = connect_thread(&w.hub, &helper, T0);
+    let mut maya = connect_thread(&w.hub, &contact, T0);
+
+    // A thread of open work: its own project's, nothing else.
+    for at in [&sealed_file, &other_file, &sealed_made, &sealed_wiki, &other_wiki] {
+        refused(&mut worker, "the open project's thread", at);
+    }
+    for at in [&open_file, &open_wiki] {
+        worker.done("ask.raise", raise(at));
+    }
+    // Updated: the same, whatever else its ask shows.
+    let ask = worker.done("ask.raise", raise(&open_file))["output"]["ask"]["id"].as_str().unwrap().to_owned();
+    let update = |at: &str| json!({ "ask": ask, "reason": "Another", "blocks": [{ "kind": "media", "src": open_file }, { "kind": "media", "src": at }] });
+    for (at, never) in [(&sealed_file, &no_file), (&other_file, &no_file), (&sealed_wiki, &no_wiki), (&other_wiki, &no_wiki)] {
+        let before = count();
+        let why = worker.cmd("ask.update", update(at)).expect_err(at)["error"].to_string().replace(at.as_str(), "<at>");
+        assert_eq!(why, worker.cmd("ask.update", update(never)).expect_err("never kept")["error"].to_string().replace(never.as_str(), "<at>"), "{at}");
+        assert_eq!(count(), before);
+    }
+    worker.done("ask.update", update(&open_wiki));
+
+    // The owner's assistant and a thread outside every project: any open
+    // project's file, nothing behind the wall, and no project's wiki (they
+    // read none).
+    for (client, who) in [(&mut assistant, "the owner's assistant"), (&mut home, "a thread outside every project")] {
+        for at in [&sealed_file, &sealed_made, &sealed_wiki, &open_wiki] {
+            refused(client, who, at);
+        }
+        for at in [&open_file, &other_file] {
+            client.done("ask.raise", raise(at));
+        }
+    }
+
+    // Behind the wall: its own compartment's. Its wiki's picture kept with
+    // its ask stays there, its own ask showing it still when updated.
+    for at in [&open_file, &open_wiki, &other_wiki] {
+        refused(&mut behind, "the sealed thread", at);
+    }
+    behind.done("ask.raise", raise(&sealed_file));
+    let raised = behind.done("ask.raise", raise(&sealed_wiki))["output"]["ask"].clone();
+    let own = raised["blocks"][0]["src"].as_str().unwrap().to_owned();
+    let own_id = AttachmentId::parse(own.strip_prefix("pill-att://").unwrap()).unwrap();
+    assert_eq!(pill_hub::attachments::carried_projects(&stores.uploads, &own_id), [w.client_a.clone()]);
+    assert_eq!(pill_hub::attachments::made_in(&stores.uploads, &own_id).as_deref(), Some(w.sealed.as_str()));
+    for (client, who) in [(&mut worker, "the open project's thread"), (&mut assistant, "the owner's assistant"), (&mut home, "a thread outside every project")] {
+        refused_by_id(client, who, own_id.as_str(), "a sealed wiki's picture kept with an ask");
+        refused(client, who, &own);
+    }
+    behind.done("ask.update", json!({ "ask": raised["id"], "reason": "Its plan too", "blocks": [{ "kind": "media", "src": own }, { "kind": "media", "src": sealed_file }] }));
+
+    // A helper outside projects under the sealed thread, wholly behind the
+    // wall: its compartment's files, as a message it sends there carries
+    // them, and what it made itself; nothing from outside, and no wiki
+    // (it is in no project). A contact's conversation: none of them.
+    let own_made = att(&kept_in(&w.data, "helper-made.png", Some(&helper)));
+    for at in [&sealed_file, &sealed_made, &own_made] {
+        helping.done("ask.raise", raise(at));
+    }
+    for at in [&open_file, &other_file, &sealed_wiki, &open_wiki] {
+        refused(&mut helping, "a sealed thread's helper", at);
+    }
+    for (client, who) in [(&mut worker, "the open project's thread"), (&mut assistant, "the owner's assistant"), (&mut home, "a thread outside every project")] {
+        refused(client, who, &own_made);
+    }
+    for at in [&open_file, &sealed_file, &open_wiki, &sealed_wiki] {
+        let before = count();
+        let why = maya.cmd("ask.raise", raise(at)).expect_err("a contact's conversation").to_string();
+        assert!(!why.contains("open.") && !why.contains("Client A"), "{why}");
+        assert_eq!(count(), before);
+    }
+
+    // The member names any, a wiki's picture held to the wiki that keeps it
+    // whatever thread the ask is on; but none a contact's conversation
+    // would not be shown.
+    let mut shown: Vec<String> = Vec::new();
+    let mut on = |thread: &ThreadId, at: &str| {
+        let mut args = raise(at);
+        args["thread"] = json!(thread);
+        w.member.cmd("ask.raise", args)
+    };
+    let raised = on(&w.sealed, &sealed_wiki).expect("the member's")["output"]["ask"].clone();
+    let id = AttachmentId::parse(raised["blocks"][0]["src"].as_str().unwrap().strip_prefix("pill-att://").unwrap()).unwrap();
+    assert_eq!(pill_hub::attachments::carried_projects(&stores.uploads, &id), [w.client_a.clone()]);
+    refused_by_id(&mut worker, "the open project's thread", id.as_str(), "the member's ask behind the wall");
+    on(&w.worker, &other_file).expect("the member shows any of the owner's in a thread of work");
+    // On an open thread's ask, a sealed wiki's and another project's: the
+    // member sees each there; no agent of that thread's side reads either.
+    for (at, wiki_of) in [(&sealed_wiki, &w.client_a), (&other_wiki, &other)] {
+        let raised = on(&w.worker, at).expect("the member's")["output"]["ask"].clone();
+        let id = AttachmentId::parse(raised["blocks"][0]["src"].as_str().unwrap().strip_prefix("pill-att://").unwrap()).unwrap();
+        assert_eq!(pill_hub::attachments::carried_projects(&stores.uploads, &id), std::slice::from_ref(wiki_of), "held to its own wiki's project");
+        refused_by_id(&mut worker, "the open project's thread", id.as_str(), "another wiki's picture the member showed there");
+        shown.push(id.to_string());
+        if at == &sealed_wiki {
+            refused_by_id(&mut assistant, "the owner's assistant", id.as_str(), "a sealed wiki's picture the member showed in an open thread");
+            refused_by_id(&mut home, "a thread outside every project", id.as_str(), "a sealed wiki's picture the member showed in an open thread");
+        }
+    }
+    for at in [&open_file, &sealed_file, &open_wiki, &sealed_wiki] {
+        let before = count();
+        let why = on(&contact, at).expect_err("never shown there")["error"].to_string();
+        assert!(why.contains("this ask may show"), "{why}");
+        assert_eq!(count(), before, "nothing kept for a contact's conversation");
+    }
+    for id in &shown {
+        let picture = w.member.get("read", json!({ "name": "attachment.picture", "args": { "attachment": id, "thread": w.worker } }));
+        assert_eq!(picture["media_type"], "image/png", "the member's own view, in the ask's thread");
+    }
+    nothing_asked(&mut w.node, "what the hub keeps").await;
+}
+
+/// A thread's own ask may go on showing what it shows, but only as a file:
+/// a kept file named first in the ask's words (a title, its context, a
+/// reason, a quote, code, a page, a change, a question, a link), none of
+/// which is checked, is refused when the thread then shows it, in the very
+/// words of one the hub never kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_an_asks_words_name_is_never_what_it_may_show() {
+    const CONTEXT: &str = "The landing page needs its hero picked before Friday's launch; each answer ships that one.";
+    let mut w = world("sealed-file-walls-ask-words").await;
+    let other = w.member.created("project.create", json!({ "name": "Other" }));
+    let sealed_file = kept(&w.data, b"Client A's plan.", "plan.txt", &[&w.client_a]).id.to_string();
+    let other_file = kept(&w.data, b"Other notes.", "other.txt", &[&other]).id.to_string();
+    let sealed_made = kept_in(&w.data, "sealed-made.png", Some(&w.sealed)).id.to_string();
+    let mut worker = connect_thread(&w.hub, &w.worker, T0);
+
+    let choice = |question: &str| json!([{ "kind": "choice", "question": question, "options": [{ "id": "a", "label": "A", "consequence": "Ships." }, { "id": "b", "label": "B", "consequence": "Waits." }] }]);
+    // An ask naming the file in one place of its words, by what it adds.
+    let seeds = |at: &str| -> Vec<(&'static str, Value)> {
+        let block = |block: Value| json!({ "blocks": [block] });
+        vec![
+            ("title", json!({ "title": format!("Look at {at}") })),
+            ("context", json!({ "context": format!("{CONTEXT} See {at}.") })),
+            ("question", json!({ "parts": choice(&format!("Is {at} right?")) })),
+            ("quote", block(json!({ "kind": "quote", "text": at }))),
+            ("code", block(json!({ "kind": "code", "text": at }))),
+            ("diff", block(json!({ "kind": "diff", "path": "a.md", "before": "", "after": at }))),
+            ("page", block(json!({ "kind": "html_view", "html": format!("<p>{at}</p>") }))),
+            ("note", block(json!({ "kind": "link", "url": "https://example.com", "note": at }))),
+            ("link", json!({ "attachments": [{ "kind": "link", "at": at, "title": "The plan" }] })),
+        ]
+    };
+    // What the thread is told, showing the file on an ask that named it so.
+    let mut told = |id: &str| -> Vec<(String, String)> {
+        let at = format!("pill-att://{id}");
+        let mut asks: Vec<(String, String)> = Vec::new();
+        for (place, more) in seeds(&at) {
+            let mut args = json!({ "title": "Look", "context": CONTEXT, "parts": choice("Which?") });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let ask = worker.done("ask.raise", args)["output"]["ask"].clone();
+            assert!(ask.to_string().contains(&at), "{place}: named in its words: {ask}");
+            asks.push((place.to_owned(), ask["id"].as_str().unwrap().to_owned()));
+        }
+        let plain = worker.done("ask.raise", json!({ "title": "Look", "context": CONTEXT, "parts": choice("Which?") }))["output"]["ask"]["id"].as_str().unwrap().to_owned();
+        worker.done("ask.update", json!({ "ask": plain, "reason": format!("Now with {at}"), "title": "Look again" }));
+        asks.push(("reason".into(), plain));
+        let media = json!({ "kind": "media", "src": at });
+        let mut part = choice("And this?");
+        part[0]["id"] = json!("p9");
+        part[0]["options"][0]["blocks"] = json!([media]);
+        let mut said = Vec::new();
+        for (place, ask) in asks {
+            for (how, more) in [("blocks", json!([media])), ("add_parts", part.clone())] {
+                let mut args = json!({ "ask": ask, "reason": "The plan itself" });
+                args[how] = more;
+                let why = worker.cmd("ask.update", args).expect_err(&format!("{place}, {how}: {id}"))["error"].to_string();
+                assert!(why.contains("is not a file this hub keeps that this ask may show"), "{place}, {how}: {why}");
+                said.push((format!("{place}, {how}"), why.replace(id, "<att>")));
+            }
+        }
+        said
+    };
+    let never = told(&never_kept());
+    assert_eq!(never.len(), 20);
+    for id in [&sealed_file, &other_file, &sealed_made] {
+        assert_eq!(told(id), never, "refused as one never kept");
+    }
+    nothing_asked(&mut w.node, "what an ask's words name").await;
+}
+
+/// A picture or a file an ask brings may name a kept file by its id alone,
+/// as the app shows it: held to the walls as `pill-att://` is, and refused
+/// in the words of one never kept, whoever raises it on whichever thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bare_kept_id_an_ask_brings_is_held_to_the_walls() {
+    const CONTEXT: &str = "The landing page needs its hero picked before Friday's launch; each answer ships that one.";
+    let mut w = world("sealed-file-walls-ask-bare").await;
+    let contact = a_contacts_conversation(&w, "Maya", "+15550111").await;
+    let open_file = kept(&w.data, b"Open notes.", "open.txt", &[&w.open]).id.to_string();
+    let sealed_file = kept(&w.data, b"Client A's plan.", "plan.txt", &[&w.client_a]).id.to_string();
+    let sealed_made = kept_in(&w.data, "sealed-made.png", Some(&w.sealed)).id.to_string();
+    let raise = |on: &ThreadId, kind: &str, at: &str| {
+        json!({ "thread": on, "title": "Look", "context": CONTEXT, "attachments": [{ "kind": kind, "at": at }], "parts": [{ "kind": "choice", "question": "Which?", "options": [{ "id": "a", "label": "A", "consequence": "Ships." }, { "id": "b", "label": "B", "consequence": "Waits." }] }] })
+    };
+    let refused = |client: &mut Client, who: &str, on: &ThreadId, id: &str| {
+        for kind in ["picture", "file"] {
+            let why = client.cmd("ask.raise", raise(on, kind, id)).expect_err(&format!("{who}, {kind}: {id}"))["error"].to_string().replace(id, "<att>");
+            let never = never_kept();
+            assert_eq!(why, client.cmd("ask.raise", raise(on, kind, &never)).expect_err("never kept")["error"].to_string().replace(&never, "<att>"), "{who}, {kind}");
+            assert!(why.contains("<att> is not a file this hub keeps that this ask may show"), "{who}, {kind}: {why}");
+        }
+    };
+    let mut worker = connect_thread(&w.hub, &w.worker, T0);
+    let mut behind = connect_thread(&w.hub, &w.sealed, T0);
+    let (own, elsewhere, sealed) = (w.worker.clone(), w.elsewhere.clone(), w.sealed.clone());
+    for id in [&sealed_file, &sealed_made] {
+        refused(&mut worker, "the open project's thread", &own, id);
+        // On another thread of its project, whose paths the hub never reads.
+        refused(&mut worker, "the open project's Hive, on another thread", &elsewhere, id);
+    }
+    refused(&mut behind, "the sealed thread", &sealed, &open_file);
+    // The member's own, on a contact's conversation: never shown there.
+    refused(&mut w.member, "the member, on a contact's conversation", &contact, &open_file);
+    for kind in ["picture", "file"] {
+        worker.done("ask.raise", raise(&own, kind, &open_file));
+        worker.done("ask.raise", raise(&elsewhere, kind, &open_file));
+        behind.done("ask.raise", raise(&sealed, kind, &sealed_file));
+        w.member.done("ask.raise", raise(&own, kind, &sealed_file));
+    }
+    nothing_asked(&mut w.node, "a kept file's bare id").await;
 }

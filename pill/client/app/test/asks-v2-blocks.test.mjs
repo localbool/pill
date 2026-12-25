@@ -64,7 +64,7 @@ test("media and places in words, as pure functions: what may be shown, what it i
   // The app's own tables of endings and types (`files/fileLinks.ts`), as the app reads them.
   globalThis.__blocksLinks = await load("files/fileLinks");
   const M = await load("asks/askMedia", {
-    "../pictures": "const loadPicture = null, detectPictureMediaType = null;",
+    "../pictures": "const awaitPicture = null, detectPictureMediaType = null, loadPicture = null, pictureInMemory = null, picturesOnline = null;",
     "../sync": "const read = null, link = null;",
     "../files/threadFile": "const readKept = null, readWhole = null, readWholeBlob = null, nodeFor = null, KEPT_PROBE = 65536, { extOf, PICTURE, MEDIA, safeMediaType } = globalThis.__blocksLinks;",
     "../md/imageRef": "const SVG = 'image/svg+xml', SVG_MOST = 1, blobUrl = () => '', dropUrl = () => {}, fileUrl = () => '';",
@@ -1169,6 +1169,8 @@ for (const d of [
       const form = keep("002-ink-desk-form-card-filled.png", "image/png", gradientPng(640, 480, [43, 38, 34], [196, 184, 168]));
       const hero = keep("003-hero.png", "image/png", gradientPng(640, 480, [233, 228, 220], [120, 110, 100]));
       const logo = keep("logo.svg", "image/svg+xml", LOGO_SVG);
+      // Kept as the ask is raised (the hub refuses an ask naming one it does not keep), and gone after it.
+      const lost = keep("005-lost.png", "image/png", gradientPng(320, 240, [90, 80, 70], [20, 30, 40]));
       const TITLE = `Check the step 4b shots ${d.width}`;
       cmd(app.hub, "ask.raise", {
         thread: ran,
@@ -1182,7 +1184,7 @@ for (const d of [
               { src: form, title: "Form card, filled", mime: "image/png", media_kind: "image" },
               { src: hero, title: "Hero", mime: "image/png", media_kind: "image" },
               { src: logo, title: "Logo", mime: "image/svg+xml", media_kind: "image" },
-              { src: "pill-att://att_01ARZ3NDEKTSV4RRFFQ69G5FAV", title: "Gone from the hub", mime: "image/png", media_kind: "image" },
+              { src: lost, title: "Gone from the hub", mime: "image/png", media_kind: "image" },
               { src: "/workspace/vc3-shots-4b/vc3-step4b-shots/004-not-there.png", title: "On a sandbox", media_kind: "image" },
             ],
           },
@@ -1191,6 +1193,7 @@ for (const d of [
       });
       const ask = rows(app.hub, "ask").find((a) => a.title === TITLE && a.state === "open");
       assert.ok(ask, "raised");
+      rmSync(resolve(app.hub, "uploads/.index", `${lost.slice("pill-att://".length)}.json`));
       const pane = `document.querySelector(${J(`.main.akv[data-ask="${ask.id}"]`)})`;
       const grid = `${pane}?.querySelector('.rbk-gallery .rbk-grid')`;
       for (const mode of ["ink", "paper"]) {

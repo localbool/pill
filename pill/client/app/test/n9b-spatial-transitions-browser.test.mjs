@@ -240,7 +240,8 @@ test("deliverables: a card grows into the Side Panel, an attachment grows into t
 
     // The Overlay, from an ask's attachment: grows from the link; closed, a silhouette shrinks back and goes.
     const att = uploadKept(app.hub, "Hero.png", "image/png", Buffer.from(PNG, "base64"));
-    cmd(app.hub, "ask.raise", { title: "Check the hero picture", blocking: false, context: "The picture goes on the page.", parts: [{ id: "ok", kind: "approve", action: "Use it", does: "Once.", where: "site", undo: "Swap it." }], attachments: [{ kind: "file", at: `pill-att://${att}`, title: "Hero.png", media_type: "image/png" }] }, s.thread);
+    // By the member, on the thread: the file is his upload, never carried to it.
+    cmd(app.hub, "ask.raise", { thread: s.thread, title: "Check the hero picture", blocking: false, context: "The picture goes on the page.", parts: [{ id: "ok", kind: "approve", action: "Use it", does: "Once.", where: "site", undo: "Swap it." }], attachments: [{ kind: "file", at: `pill-att://${att}`, title: "Hero.png", media_type: "image/png" }] });
     const ask = rows(app.hub, "ask").find((a) => a.title === "Check the hero picture")?.id;
     await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "needs", ask: ${J(ask)} } })`);
     const FILE = `[...document.querySelectorAll('.lge li button.ln')].find((b) => b.textContent.trim() === 'Hero.png')`;

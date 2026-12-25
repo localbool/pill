@@ -8,6 +8,11 @@
 //! the command. A file too large to keep, or one on a machine away, is
 //! left where it is, read from there as before.
 //!
+//! What it names of what the hub keeps already is checked as it is raised or
+//! updated, whoever sends it: a `sha256:` picture or a `pill-att://` file
+//! the hub does not keep refuses it, and a wiki's picture
+//! (`pill-wiki-asset://`) is kept with it as a file is.
+//!
 //! Run with `cargo test -p pill-hub --test ask_media_snapshot`.
 
 mod common;
@@ -826,6 +831,9 @@ async fn what_an_ask_stops_showing_is_let_go_once_nothing_names_it() {
     // A file the member uploaded, shown by an ask then replaced, is never
     // let go so: only files kept for an ask are.
     let uploaded = member.done("attachment.upload", json!({ "data": base64_encode(PIXEL), "name": "brief.png" }))["output"]["id"].as_str().unwrap().to_owned();
+    // Carried into the project, as the message that brought it there does:
+    // its threads may show it.
+    pill_hub::attachments::carry(&data.join("uploads"), &uploaded.parse().unwrap(), &project.parse().unwrap());
     let raising = send_as(&hub, &designer, t0, "ask.raise", json!({ "title": "The brief", "context": CONTEXT, "blocks": [media(format!("pill-att://{uploaded}"))], "parts": choice() }));
     nothing_read(&mut node).await;
     raising.await.unwrap().expect("raised");
@@ -925,6 +933,9 @@ async fn what_names_a_dropped_file_outside_the_record_keeps_it() {
     }).collect();
     let (in_transcript, carried, in_markdown, unnamed, in_registered) = (ids[0].clone(), ids[1].clone(), ids[2].clone(), ids[3].clone(), ids[4].clone());
     let uploaded = member.done("attachment.upload", json!({ "data": base64_encode(PIXEL), "name": "brief.png" }))["output"]["id"].as_str().unwrap().to_owned();
+    // Carried into the project, as the message that brought it there does:
+    // its threads may show it.
+    pill_hub::attachments::carry(&data.join("uploads"), &uploaded.parse().unwrap(), &project.parse().unwrap());
     let updating = send_as(&hub, &designer, t0, "ask.update", json!({ "ask": four.id, "reason": "The brief instead", "blocks": [media(format!("pill-att://{uploaded}"))] }));
     nothing_read(&mut node).await;
     updating.await.unwrap().expect("updated");
@@ -997,4 +1008,390 @@ async fn what_names_a_dropped_file_outside_the_record_keeps_it() {
     clock.advance(pill_hub::attachments::ASK_DROPPED_GRACE);
     assert!(hub.way.sweep_dropped_ask_media().await.is_empty(), "nothing left noted");
     hub.stop().await;
+}
+
+// ------------------------------------- what an ask names of the hub's own
+//
+// `itm_01MAM2AT8RFZFZZZHM20NTTYJ9`: an ask never goes out naming a picture
+// or a file the hub cannot show with it.
+
+/// A hub with one project's thread, and no machine: what an ask names here
+/// is the hub's alone.
+struct Kept {
+    _scratch: Scratch,
+    data: std::path::PathBuf,
+    clock: Arc<ManualClock>,
+    hub: Hub,
+    member: Client,
+    worker: Client,
+    project: String,
+    designer: ThreadId,
+}
+
+impl Kept {
+    async fn hub(name: &str) -> Kept {
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let t0 = 1_900_000_000_000;
+        let clock = Arc::new(ManualClock::at(t0));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        let project = member.created("project.create", json!({ "name": "Brand" }));
+        let designer: ThreadId = member.created("thread.create", json!({ "project": project, "title": "Landing page" })).parse().unwrap();
+        let worker = connect_thread(&hub, &designer, t0);
+        Kept { _scratch: scratch, data, clock, hub, member, worker, project, designer }
+    }
+
+    /// A command as the thread, or as the member.
+    fn by(&mut self, member: bool, name: &str, args: Value) -> Result<Value, Value> {
+        if member { self.member.cmd(name, args) } else { self.worker.cmd(name, args) }
+    }
+
+    /// The refusal of a command, nothing left kept for it.
+    fn refused(&mut self, member: bool, name: &str, args: Value) -> String {
+        let before = kept_ids(&self.data);
+        let refused = self.by(member, name, args.clone()).expect_err(&format!("member {member}: {name} {args}"));
+        assert_eq!(kept_ids(&self.data), before, "nothing left kept: {name} {args}");
+        said(&refused)
+    }
+
+    /// A wiki picture of the project's: its link and its bytes' hash.
+    fn wiki_picture(&mut self, bytes: &[u8], filename: &str) -> (String, String) {
+        let made = self.worker.done("wiki.asset_upload", json!({ "data_base64": base64_encode(bytes), "filename": filename }));
+        let asset = &made["output"];
+        (asset["uri"].as_str().unwrap_or_else(|| panic!("{made}")).to_owned(), format!("sha256:{}", asset["sha256"].as_str().unwrap()))
+    }
+
+    async fn stop(self) {
+        drop((self.member, self.worker));
+        self.hub.stop().await;
+    }
+}
+
+/// Every place an ask raised names a picture `at`, each an ask of its own.
+fn raised_naming(thread: &ThreadId, at: &str) -> Vec<Value> {
+    let ask = |more: Value| {
+        let mut args = json!({ "thread": thread, "title": "Pick the hero", "context": CONTEXT, "parts": choice() });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let media = json!({ "kind": "media", "src": at });
+    let mut in_part = choice();
+    in_part[0]["blocks"] = json!([media]);
+    let mut in_option = choice();
+    in_option[0]["options"][1]["blocks"] = json!([media]);
+    vec![
+        ask(json!({ "blocks": [media] })),
+        ask(json!({ "blocks": [{ "kind": "gallery", "items": [{ "src": at }] }] })),
+        ask(json!({ "blocks": [{ "kind": "compare", "items": [{ "label": "A", "block": { "kind": "link", "url": "https://example.com" } }, { "label": "B", "block": { "kind": "gallery", "items": [{ "src": at }] } }] }] })),
+        ask(json!({ "parts": in_part })),
+        ask(json!({ "parts": in_option })),
+        ask(json!({ "attachments": [{ "kind": "picture", "at": at }] })),
+        ask(json!({ "attachments": [{ "kind": "file", "at": at }] })),
+    ]
+}
+
+/// Every place an update to `ask` names a picture `at`.
+fn updated_naming(ask: &str, at: &str) -> Vec<Value> {
+    let media = json!({ "kind": "media", "src": at });
+    let mut part = choice();
+    part[0]["id"] = json!("p9");
+    part[0]["options"][0]["blocks"] = json!([media]);
+    vec![json!({ "ask": ask, "reason": "Another shot", "blocks": [media] }), json!({ "ask": ask, "reason": "One more thing", "add_parts": part })]
+}
+
+/// The `sha256:` picture an ask names is one `picture.upload` kept: a hash
+/// of a wiki's picture, or of nothing here, refuses the ask wherever it
+/// names it, raised or updated, by a thread or the member, saying what to
+/// name instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_names_a_picture_by_its_hash_only_when_the_hub_keeps_it() {
+    let mut k = Kept::hub("ask-media-hashes").await;
+    let (_, wiki_hash) = k.wiki_picture(SVG, "logo.svg");
+    let open = k.worker.done("ask.raise", json!({ "title": "Open", "context": CONTEXT, "parts": choice() }))["output"]["ask"]["id"].as_str().unwrap().to_owned();
+    for at in [wiki_hash, format!("sha256:{}", "cd".repeat(32))] {
+        for member in [false, true] {
+            for args in raised_naming(&k.designer, &at) {
+                let why = k.refused(member, "ask.raise", args);
+                for wanted in [at.as_str(), "is not a picture this hub keeps", "`picture_upload`", "never the hash of a wiki asset or a deliverable", "`pill-wiki-asset://was_", "`pill-att://att_", "its path in your folder", "`deliverables`"] {
+                    assert!(why.contains(wanted), "{wanted}: {why}");
+                }
+            }
+            for args in updated_naming(&open, &at) {
+                assert!(k.refused(member, "ask.update", args).contains("is not a picture this hub keeps"));
+            }
+        }
+    }
+    // One the hub keeps shows as it always did.
+    let at = k.member.done("picture.upload", json!({ "data": base64_encode(PIXEL) }))["output"]["at"].as_str().expect("where it is kept").to_owned();
+    for member in [false, true] {
+        for args in raised_naming(&k.designer, &at) {
+            k.by(member, "ask.raise", args.clone()).unwrap_or_else(|why| panic!("{args}: {why}"));
+        }
+    }
+    k.worker.done("ask.update", updated_naming(&open, &at).remove(0));
+    let ReviewBlock::Media(shown) = &ask_titled(&k.hub, "Open").await.blocks[0] else { panic!() };
+    assert_eq!(shown.src, at);
+    // A page is never a picture, raised or updated.
+    for path in [at.clone(), format!("pill-wiki-asset://was_{}", "0".repeat(26))] {
+        let page = json!([{ "kind": "html_view", "path": path }]);
+        assert!(k.refused(false, "ask.raise", json!({ "title": "Page", "context": CONTEXT, "blocks": page, "parts": choice() })).contains("in a `media` block"));
+        assert!(k.refused(false, "ask.update", json!({ "ask": open, "reason": "A page", "blocks": page })).contains("in a `media` block"));
+    }
+    k.stop().await;
+}
+
+/// The `pill-att://` file an ask names is one the hub still has here: one
+/// never kept, one kept on another machine, one whose file is gone and one
+/// that is a link now are refused in the same words, to a thread and the
+/// member alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_names_a_kept_file_only_while_the_hub_has_it() {
+    let mut k = Kept::hub("ask-media-attachments").await;
+    let stores = pill_hub::attachments::Stores::under(&k.data);
+    let project = k.project.parse().unwrap();
+    let keep = |name: &str| {
+        let body = format!("%PDF-1.4 {name}");
+        let kept = pill_hub::attachments::keep_upload(&stores, body.as_bytes(), Some(name), Some("application/pdf"), 1).unwrap();
+        pill_hub::attachments::carry(&stores.uploads, &kept.id, &project);
+        kept
+    };
+    let here = keep("here.pdf");
+    let mut away = keep("away.pdf");
+    away.runs_at = Some(pill_proto::RunsAt::Node(IdGen::new().id(9)));
+    pill_hub::attachments::remember(&stores.uploads, &away).unwrap();
+    let gone = keep("gone.pdf");
+    std::fs::remove_file(&gone.path).unwrap();
+    let mut bad = vec![format!("att_{}", "0".repeat(26)), away.id.to_string(), gone.id.to_string()];
+    #[cfg(unix)]
+    {
+        let linked = keep("linked.pdf");
+        std::fs::remove_file(&linked.path).unwrap();
+        std::os::unix::fs::symlink(&here.path, &linked.path).unwrap();
+        bad.push(linked.id.to_string());
+    }
+    // One the project's Hive raises on another of its threads too, whose
+    // paths the hub never reads.
+    let copy: ThreadId = k.member.created("thread.create", json!({ "project": k.project, "title": "Homepage copy" })).parse().unwrap();
+    let open = k.worker.done("ask.raise", json!({ "title": "Open", "context": CONTEXT, "parts": choice() }))["output"]["ask"]["id"].as_str().unwrap().to_owned();
+    // Brought by its id alone, as the app shows it: a picture, and a file.
+    let brought = |thread: &ThreadId, id: &str| -> Vec<Value> { raised_naming(thread, id).into_iter().filter(|args| args["attachments"].is_array()).collect() };
+    let mut words: Vec<String> = Vec::new();
+    for id in &bad {
+        for (member, on) in [(false, &k.designer.clone()), (false, &copy), (true, &k.designer.clone())] {
+            let named = brought(on, id);
+            assert_eq!(named.len(), 2);
+            for args in named {
+                words.push(k.refused(member, "ask.raise", args).replace(id, "pill-att://<att>"));
+            }
+        }
+        for args in raised_naming(&copy, &format!("pill-att://{id}")) {
+            words.push(k.refused(false, "ask.raise", args).replace(id, "<att>"));
+        }
+        let at = format!("pill-att://{id}");
+        for member in [false, true] {
+            for args in raised_naming(&k.designer, &at) {
+                words.push(k.refused(member, "ask.raise", args).replace(id, "<att>"));
+            }
+            for args in updated_naming(&open, &at) {
+                words.push(k.refused(member, "ask.update", args).replace(id, "<att>"));
+            }
+        }
+    }
+    // The hub's own words: a thread's tool adds its input schema under them.
+    let mut words: Vec<&str> = words.iter().map(|said| said.lines().next().unwrap_or_default()).collect();
+    words.sort_unstable();
+    words.dedup();
+    assert_eq!(words.len(), 1, "one refusal for all: {words:?}");
+    assert!(words[0].contains("pill-att://<att> is not a file this hub keeps that this ask may show"), "{}", words[0]);
+    // A page of the hub's is held the same.
+    let page = |id: &str| json!({ "title": "Page", "context": CONTEXT, "blocks": [{ "kind": "html_view", "path": format!("pill-att://{id}") }], "parts": choice() });
+    assert!(k.refused(false, "ask.raise", page(&bad[0])).contains("is not a file this hub keeps"));
+    // Kept here: shown.
+    k.worker.done("ask.raise", page(here.id.as_str()));
+    let at = format!("pill-att://{}", here.id);
+    for member in [false, true] {
+        for args in raised_naming(&k.designer, &at) {
+            k.by(member, "ask.raise", args.clone()).unwrap_or_else(|why| panic!("{args}: {why}"));
+        }
+    }
+    k.worker.done("ask.update", updated_naming(&open, &at).remove(0));
+    for (member, on) in [(false, &k.designer.clone()), (false, &copy), (true, &k.designer.clone())] {
+        for args in brought(on, here.id.as_str()) {
+            let raised = k.by(member, "ask.raise", args.clone()).unwrap_or_else(|why| panic!("{args}: {why}"));
+            assert_eq!(raised["output"]["ask"]["attachments"][0]["at"], here.id.as_str(), "left as it was named");
+        }
+    }
+    // One with a slash after its id is no kept file, brought or shown.
+    for args in raised_naming(&k.designer, &format!("{at}/")) {
+        k.refused(false, "ask.raise", args);
+    }
+
+    // One never carried into the project: the thread may not bring it. The
+    // member puts it on the thread's ask, and the thread's own update may
+    // leave it there, but not take it to another ask, nor bring it back.
+    let owners = pill_hub::attachments::keep_upload(&stores, b"%PDF-1.4 the owner's", Some("owners.pdf"), Some("application/pdf"), 1).unwrap();
+    let theirs = format!("pill-att://{}", owners.id);
+    let show = |on: &[&str]| json!({ "ask": open, "reason": "Another", "blocks": on.iter().map(|at| json!({ "kind": "media", "src": at })).collect::<Vec<_>>() });
+    assert!(k.refused(false, "ask.update", show(&[&theirs])).contains("is not a file this hub keeps"));
+    k.member.done("ask.update", show(&[&theirs]));
+    k.worker.done("ask.update", show(&[&theirs, &at]));
+    for args in raised_naming(&k.designer, &theirs) {
+        assert!(k.refused(false, "ask.raise", args).contains("is not a file this hub keeps"));
+    }
+    k.worker.done("ask.update", show(&[&at]));
+    assert!(k.refused(false, "ask.update", show(&[&theirs])).contains("is not a file this hub keeps"));
+    // Shown on an option of a part of it: there to leave too.
+    k.member.done("ask.update", updated_naming(&open, &theirs).remove(1));
+    k.worker.done("ask.update", show(&[&theirs]));
+    k.stop().await;
+}
+
+/// A wiki's picture an ask names is kept with it as a file it names by its
+/// path is: named as its attachment everywhere, once; still shown once the
+/// wiki's own bytes are gone, the command told again answered as it was;
+/// and let go of once the ask shows it no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wikis_picture_is_kept_with_the_ask_that_names_it() {
+    let mut k = Kept::hub("ask-media-wiki").await;
+    let (logo, _) = k.wiki_picture(SVG, "logo.svg");
+    let (pixel, pixel_hash) = k.wiki_picture(PIXEL, "pixel.png");
+    let uploads = k.data.join("uploads");
+    let before = kept_ids(&k.data);
+    let bare = logo.strip_prefix("pill-wiki-asset://").unwrap().to_owned();
+    let mut parts = choice();
+    parts[0]["options"][0]["blocks"] = json!([{ "kind": "media", "src": logo }]);
+    let args = json!({
+        "title": "Pick the logo",
+        "context": CONTEXT,
+        "blocks": [
+            { "kind": "media", "src": logo, "caption": "The mark" },
+            { "kind": "gallery", "items": [{ "src": logo }, { "src": pixel }, { "src": bare }] },
+            { "kind": "compare", "items": [{ "label": "A", "block": { "kind": "media", "src": logo } }, { "label": "B", "block": { "kind": "media", "src": pixel } }] },
+        ],
+        "attachments": [{ "kind": "picture", "at": logo }, { "kind": "file", "at": pixel, "title": "One pixel" }],
+        "parts": parts,
+    });
+    let sent = |k: &mut Kept, args: &Value| k.worker.ask(json!({ "do": "command", "id": "cmd-ask-wiki", "name": "ask.raise", "args": args }));
+    let first = sent(&mut k, &args);
+    assert_eq!(first["ok"], true, "{first}");
+    let ask = ask_titled(&k.hub, "Pick the logo").await;
+    let row = serde_json::to_string(&ask).unwrap();
+    assert!(!row.contains("was_"), "named by what it is kept as: {row}");
+    let new: Vec<String> = kept_ids(&k.data).into_iter().filter(|id| !before.contains(id)).collect();
+    assert_eq!(new.len(), 2, "each kept once: {new:?}");
+    let ReviewBlock::Media(mark) = &ask.blocks[0] else { panic!() };
+    let logo_id = att_id(&mark.src);
+    assert_eq!((mark.media_kind, mark.mime.as_str(), mark.caption.as_str()), (Some(ReviewMediaKind::Image), "image/svg+xml", "The mark"));
+    let ReviewBlock::Gallery(gallery) = &ask.blocks[1] else { panic!() };
+    let pixel_id = att_id(&gallery.items[1].src);
+    assert_eq!((att_id(&gallery.items[0].src), att_id(&gallery.items[2].src)), (logo_id.clone(), logo_id.clone()));
+    assert_eq!((gallery.items[0].title.as_str(), gallery.items[1].title.as_str()), ("logo.svg", "pixel.png"));
+    assert_eq!((row.matches(&logo_id).count(), row.matches(&pixel_id).count()), (6, 3), "{row}");
+    let pill_proto::ask::Attachment::File { title, media_type, .. } = &ask.attachments[0] else { panic!("{:?}", ask.attachments[0]) };
+    assert_eq!((title.as_str(), media_type.as_deref()), ("logo.svg", Some("image/svg+xml")));
+    for id in [&logo_id, &pixel_id] {
+        assert!(pill_hub::attachments::ask_kept(&uploads, &id.parse().unwrap()), "kept as an ask's own");
+        assert_eq!(pill_hub::attachments::made_in(&uploads, &id.parse().unwrap()).as_deref(), Some(k.designer.as_str()));
+    }
+
+    // The wiki's bytes gone: the ask shows its own; told again, answered as
+    // the first time; another ask naming it is refused, nothing kept.
+    let on_disk = k.data.join("wiki_assets").join(&pixel_hash[7..]);
+    std::fs::remove_file(&on_disk).unwrap();
+    let kept = kept_ids(&k.data);
+    let again = sent(&mut k, &args);
+    assert_eq!((&again["ok"], &again["result"]["output"]), (&json!(true), &first["result"]["output"]), "{again}");
+    assert_eq!(kept_ids(&k.data), kept, "nothing kept again");
+    let designer = k.designer.clone();
+    let file = read(&mut k.member, "attachment.file", json!({ "attachment": pixel_id, "thread": designer })).expect("still shown");
+    assert_eq!(base64_decode(file["bytes_b64"].as_str().unwrap()).unwrap(), PIXEL);
+    let svg = read(&mut k.member, "attachment.file", json!({ "attachment": logo_id, "thread": designer })).expect("the SVG");
+    assert_eq!((svg["media_type"].as_str(), base64_decode(svg["bytes_b64"].as_str().unwrap()).unwrap()), (Some("image/svg+xml"), SVG.to_vec()));
+    let never = format!("pill-wiki-asset://was_{}", "0".repeat(26));
+    let both = |at: &str| json!({ "title": "Both", "context": CONTEXT, "blocks": [{ "kind": "gallery", "items": [{ "src": logo }, { "src": at }] }], "parts": choice() });
+    let said_gone = k.refused(false, "ask.raise", both(&pixel)).replace(&pixel, "<was>");
+    assert_eq!(said_gone, k.refused(false, "ask.raise", both(&never)).replace(&never, "<was>"), "gone or never there: the same words");
+    assert!(said_gone.contains("<was> is not a wiki picture this ask may show"), "{said_gone}");
+    // Changed on the disk since: said the same, and the one kept before it
+    // in the same ask let go (`refused` holds that nothing is left).
+    std::fs::write(&on_disk, [PIXEL, b"changed"].concat()).unwrap();
+    assert_eq!(said_gone, k.refused(false, "ask.raise", both(&pixel)).replace(&pixel, "<was>"), "changed: the same words");
+    std::fs::write(&on_disk, PIXEL).unwrap();
+
+    // Refused by the record itself: nothing left kept.
+    k.refused(false, "ask.raise", json!({ "title": " ", "context": CONTEXT, "blocks": [{ "kind": "media", "src": logo }], "parts": choice() }));
+
+    // Everywhere an ask names one, raised or updated, by a thread or the
+    // member: kept in its wiki's project, noted as made in the ask's thread.
+    for member in [false, true] {
+        for args in raised_naming(&k.designer, &pixel) {
+            let raised = k.by(member, "ask.raise", args.clone()).unwrap_or_else(|why| panic!("{args}: {why}"));
+            let row = raised["output"]["ask"].to_string();
+            let ids = pill_hub::attachments::kept_refs_in(&row);
+            assert_eq!((ids.len(), row.contains("was_")), (1, false), "{row}");
+            assert_eq!(pill_hub::attachments::made_in(&uploads, &ids[0]).as_deref(), Some(designer.as_str()), "member {member}");
+            assert_eq!(pill_hub::attachments::carried_projects(&uploads, &ids[0]), [k.project.clone()], "member {member}");
+        }
+        for args in updated_naming(ask.id.as_str(), &pixel).into_iter().take(if member { 1 } else { 2 }) {
+            k.by(member, "ask.update", args.clone()).unwrap_or_else(|why| panic!("{args}: {why}"));
+        }
+        let row = serde_json::to_string(&ask_titled(&k.hub, "Pick the logo").await).unwrap();
+        assert!(!row.contains("was_"), "{row}");
+    }
+
+    // On no thread: the member's still, held to the wiki that keeps it.
+    let raised = k.member.done("ask.raise", json!({ "title": "On no thread", "blocks": [{ "kind": "media", "src": logo }], "parts": choice() }));
+    let ids = pill_hub::attachments::kept_refs_in(&raised["output"]["ask"].to_string());
+    assert_eq!(pill_hub::attachments::carried_projects(&uploads, &ids[0]), [k.project.clone()]);
+    read(&mut k.member, "attachment.picture", json!({ "attachment": ids[0] })).or_else(|_| read(&mut k.member, "attachment.file", json!({ "attachment": ids[0] }))).expect("the member reads it");
+
+    // Shown no more: let go once its time has passed. The logo is still in
+    // the option of the first ask's choice, and stays.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    k.worker.done("ask.update", json!({ "ask": ask.id, "reason": "Words alone", "blocks": [{ "kind": "quote", "text": "The mark alone." }] }));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let shown = serde_json::to_string(&ask_titled(&k.hub, "Pick the logo").await).unwrap();
+    assert!(shown.contains(&logo_id), "{shown}");
+    let dropped: Vec<String> = kept_ids(&k.data).into_iter().filter(|id| uploads.join(".ask-dropped").join(id).is_file()).collect();
+    assert!(!dropped.is_empty() && !dropped.contains(&logo_id), "{dropped:?}");
+    k.clock.advance(pill_hub::attachments::ASK_DROPPED_GRACE);
+    let mut gone: Vec<String> = k.hub.way.sweep_dropped_ask_media().await.iter().map(ToString::to_string).collect();
+    gone.sort();
+    assert_eq!(gone, dropped, "what the ask stopped showing");
+    assert!(gone.iter().all(|id| !still_kept(&k.data, id)) && still_kept(&k.data, &logo_id));
+    k.stop().await;
+}
+
+/// The wikis' pictures an ask names count with the files it names by their
+/// paths: at most 64 at once, and 128 MiB, refused before a byte is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wiki_pictures_count_with_the_files_an_ask_keeps() {
+    use pill_proto::{Actor, Command, Envelope, Output};
+    let mut k = Kept::hub("ask-media-wiki-most").await;
+    let (logo, _) = k.wiki_picture(SVG, "logo.svg");
+    let mut many: Vec<Value> = (0..64).map(|n| json!({ "kind": "picture", "at": format!("shots/{n}.png") })).collect();
+    many.push(json!({ "kind": "picture", "at": logo }));
+    let why = k.refused(false, "ask.raise", json!({ "title": "Too many", "context": CONTEXT, "attachments": many, "parts": choice() }));
+    assert!(why.contains("at most 64 files") && why.contains("this one names 65"), "{why}");
+    // 17 of 8 MiB, as the record knows them, past 128 MiB.
+    let mut links = Vec::new();
+    for n in 0..17u8 {
+        let bytes = [PIXEL, &[n]].concat();
+        let at = pill_hub::wiki_assets::WikiAssets::at_of(&bytes);
+        std::fs::write(k.data.join("wiki_assets").join(&at[7..]), &bytes).unwrap();
+        let upload: Command = serde_json::from_value(json!({ "name": "wiki.asset_upload", "args": { "filename": format!("{n}.png"), "at": at, "media_type": "image/png", "size": 8 << 20 } })).unwrap();
+        let made = k.hub.record.apply(Envelope::new(format!("large-{n}"), Actor::Thread { thread: k.designer.clone() }, upload)).await.unwrap();
+        let Output::WikiAsset { uri, .. } = made.output else { panic!("{:?}", made.output) };
+        links.push(uri);
+    }
+    let brought = |links: &[String]| json!({ "title": "Too large", "context": CONTEXT, "attachments": links.iter().map(|at| json!({ "kind": "picture", "at": at })).collect::<Vec<_>>(), "parts": choice() });
+    let why = k.refused(false, "ask.raise", brought(&links));
+    assert!(why.contains("at most 128 MiB"), "{why}");
+    k.worker.done("ask.raise", brought(&links[..16]));
+    k.stop().await;
 }

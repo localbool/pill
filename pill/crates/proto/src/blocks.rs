@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use crate::attach::{ChartBlock, TableBlock};
 use crate::ids::PageId;
+use crate::wiki::{wiki_asset_of_uri, WIKI_ASSET_SCHEME};
 
 /// The most blocks on an ask itself, on one part, on one option; on all of
 /// an ask together; and the most bytes they take, written out.
@@ -46,9 +47,10 @@ pub enum ReviewMediaKind {
 }
 
 /// A picture, a clip, a PDF or a recording. `src` is a file in the asking
-/// thread's folder (`shots/hero.png`, or an absolute path), a picture the
-/// hub keeps (`sha256:` and its hash) or an attachment (`pill-att://`);
-/// never a web address.
+/// thread's folder (`shots/hero.png`, or an absolute path), a kept file
+/// (`pill-att://att_…`), a wiki picture (`pill-wiki-asset://was_…`), or the
+/// `sha256:…` that `picture_upload` answered: never a wiki asset's or a
+/// deliverable's hash, and never a web address.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReviewMedia {
     pub src: String,
@@ -77,7 +79,7 @@ pub struct ReviewGallery {
 }
 
 /// A small page drawn in a sandbox: its `html`, or a `path` in the asking
-/// thread's folder (one of the two). A person can note any element of it.
+/// thread's folder or a `pill-att://` page (one of the two). A person can note any element of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReviewHtml {
     /// Its state is kept under it; left out, the ask's.
@@ -315,7 +317,7 @@ impl ReviewBlock {
                 match (h.html.trim().is_empty(), h.path.trim().is_empty()) {
                     (true, true) => return Err("an html_view needs its `html` or a `path` in your folder".into()),
                     (false, false) => return Err("an html_view takes its `html` or a `path`, not both".into()),
-                    (true, false) => local_src("an html_view's `path`", &h.path)?,
+                    (true, false) => page_src("an html_view's `path`", &h.path)?,
                     (false, true) => {}
                 }
                 if let Some(height) = h.height {
@@ -439,7 +441,8 @@ impl ReviewMedia {
         if by_mime.is_some() {
             return by_mime;
         }
-        if self.src.starts_with("sha256:") {
+        // A wiki keeps pictures alone.
+        if self.src.starts_with("sha256:") || wiki_asset_of_uri(&self.src).is_some() {
             return Some(ReviewMediaKind::Image);
         }
         let ending = self.src.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -533,16 +536,41 @@ pub fn web(what: &str, url: &str) -> Result<(), String> {
     }
 }
 
+/// Whether what names a file starts or ends with a byte order mark. The
+/// app's `trim` drops one and Rust's does not, so what it names would be a
+/// path here and a kept file there: refused rather than read two ways.
+pub(crate) fn byte_order_mark_around(at: &str) -> bool {
+    let at = at.trim();
+    at.starts_with('\u{feff}') || at.ends_with('\u{feff}')
+}
+
+/// Where a small page comes from: a file in the asking thread's folder or an
+/// attachment (`pill-att://`). Never a picture the hub keeps (`sha256:`) or
+/// a wiki's (`pill-wiki-asset://`): those are no pages.
+fn page_src(what: &str, path: &str) -> Result<(), String> {
+    let s = path.trim();
+    let picture = ["sha256:", "pill-wiki-asset:"].iter().any(|scheme| s.get(..scheme.len()).is_some_and(|head| head.eq_ignore_ascii_case(scheme)));
+    if picture || wiki_asset_of_uri(s).is_some() {
+        return Err(format!("{what} is a page, a file in your folder or a `pill-att://` attachment: show a picture (`sha256:`, `pill-wiki-asset://`) in a `media` block"));
+    }
+    local_src(what, path)
+}
+
 /// Where media or a page comes from: a file in the asking thread's folder,
-/// a picture the hub keeps (`sha256:` and 64 hex) or an attachment
-/// (`pill-att://`). Never a web address or any other scheme.
+/// a picture the hub keeps (`sha256:` and 64 hex), an attachment
+/// (`pill-att://`) or a wiki's picture (`pill-wiki-asset://`). Never a web
+/// address or any other scheme. Whether the hub keeps what it names, and
+/// for whom, is the hub's to check as the ask is raised.
 fn local_src(what: &str, src: &str) -> Result<(), String> {
     let s = src.trim();
     if s.is_empty() {
-        return Err(format!("{what} names a file in your folder, a `sha256:` picture or a `pill-att://` attachment"));
+        return Err(format!("{what} names a file in your folder, a `pill-att://` attachment, a `pill-wiki-asset://` picture or a `sha256:` picture"));
     }
     if s.contains('\0') {
         return Err(format!("{what} holds a null byte"));
+    }
+    if byte_order_mark_around(s) {
+        return Err(format!("{what} starts or ends with an invisible character (U+FEFF): leave it out"));
     }
     if let Some(hash) = s.strip_prefix("sha256:") {
         return if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -559,6 +587,12 @@ fn local_src(what: &str, src: &str) -> Result<(), String> {
         } else {
             Err(format!("{what} `pill-att://` is followed by the attachment's id"))
         };
+    }
+    if wiki_asset_of_uri(s).is_some() {
+        return Ok(());
+    }
+    if s.get(..WIKI_ASSET_SCHEME.len()).is_some_and(|head| head.eq_ignore_ascii_case(WIKI_ASSET_SCHEME)) {
+        return Err(format!("{what} `{WIKI_ASSET_SCHEME}` is followed by the wiki asset's id, `was_…`"));
     }
     // Any other `scheme:` (a web address, `javascript:`, `data:`, `blob:`,
     // `file:`) is refused: a path never starts with one.
@@ -625,7 +659,7 @@ fn schema_of<T: JsonSchema>() -> Value {
 /// Every kind of review block with its whole schema, for `reply_formats`.
 pub fn ask_blocks_format() -> Value {
     json!({
-        "how": "An ask, a part or a choice's option may carry `blocks`: each one object with its `kind` and the fields of its schema. Media and html_view paths are files in your folder; web addresses only in `link` and `quote.url`. An html_view page loads nothing else, neither the web nor files beside it: put its pictures in it as `data:` addresses.",
+        "how": "An ask, a part or a choice's option may carry `blocks`: each one object with its `kind` and the fields of its schema. A media `src` is a file in your folder, `pill-att://att_…`, `pill-wiki-asset://was_…` (from `wiki_asset_upload` or `wiki_asset_list`), or the `sha256:…` `picture_upload` answered (icons and pictures up to 1 MiB): never a wiki asset's or a deliverable's own hash, which is refused; bring a deliverable in the ask's `deliverables`. An html_view `path` is a file in your folder or `pill-att://att_…`. Web addresses only in `link` and `quote.url`. An html_view page loads nothing else, neither the web nor files beside it: put its pictures in it as `data:` addresses.",
         "kinds": [
             { "kind": "media", "for": "a picture, clip, PDF or recording", "schema": schema_of::<ReviewMedia>() },
             { "kind": "gallery", "for": "pictures or clips together", "schema": schema_of::<ReviewGallery>() },
@@ -660,6 +694,8 @@ mod tests {
             json!({ "kind": "gallery", "items": [{ "src": "a.png" }, { "src": format!("sha256:{}", "a".repeat(64)) }] }),
             json!({ "kind": "html_view", "html": "<h1>Hi</h1>", "height": 400 }),
             json!({ "kind": "html_view", "path": "out/view.html" }),
+            json!({ "kind": "html_view", "path": format!("pill-att://att_{}", "0".repeat(26)) }),
+            json!({ "kind": "media", "src": format!("pill-wiki-asset://was_{}", "0".repeat(26)) }),
             json!({ "kind": "diff", "path": "src/a.rs", "before": "a", "after": "b" }),
             json!({ "kind": "diff", "patch": "@@ -1 +1 @@\n-a\n+b" }),
             json!({ "kind": "compare", "items": [{ "label": "A", "block": { "kind": "media", "src": "a.png" } }, { "label": "B", "block": { "kind": "link", "url": "https://example.com" } }], "layout": "tabs" }),
@@ -695,6 +731,16 @@ mod tests {
             (json!({ "kind": "html_view", "html": "<p>x</p>", "path": "a.html" }), "not both"),
             (json!({ "kind": "html_view", "path": "file:///etc/passwd" }), "never a web address"),
             (json!({ "kind": "html_view", "html": "<p>x</p>", "height": 40 }), "120 to 2400"),
+            // A page is never a picture the hub or a wiki keeps.
+            (json!({ "kind": "html_view", "path": format!("sha256:{}", "a".repeat(64)) }), "in a `media` block"),
+            (json!({ "kind": "html_view", "path": format!(" pill-wiki-asset://was_{} ", "0".repeat(26)) }), "in a `media` block"),
+            (json!({ "kind": "html_view", "path": format!("was_{}", "0".repeat(26)) }), "in a `media` block"),
+            (json!({ "kind": "media", "src": "pill-wiki-asset://was_nope" }), "the wiki asset's id"),
+            (json!({ "kind": "media", "src": "pill-wiki-asset://" }), "the wiki asset's id"),
+            (json!({ "kind": "compare", "items": [
+                { "label": "A", "block": { "kind": "html_view", "path": format!("sha256:{}", "a".repeat(64)) } },
+                { "label": "B", "block": { "kind": "link", "url": "https://a.b" } }
+            ] }), "in a `media` block"),
             (json!({ "kind": "diff" }), "needs `before`"),
             (json!({ "kind": "diff", "patch": "x", "after": "y" }), "not both"),
             (json!({ "kind": "compare", "items": [{ "label": "A", "block": { "kind": "link", "url": "https://a.b" } }] }), "2 to 4"),
@@ -779,6 +825,7 @@ mod tests {
         assert_eq!(m("spec.pdf", "").kind_of(), Some(ReviewMediaKind::Pdf));
         assert_eq!(m("thing", "video/webm").kind_of(), Some(ReviewMediaKind::Video));
         assert_eq!(m(&format!("sha256:{}", "a".repeat(64)), "").kind_of(), Some(ReviewMediaKind::Image));
+        assert_eq!(m(&format!("pill-wiki-asset://was_{}", "0".repeat(26)), "").kind_of(), Some(ReviewMediaKind::Image));
         assert_eq!(m("notes.txt", "").kind_of(), None);
     }
 

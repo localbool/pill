@@ -47,6 +47,10 @@ impl AskState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Attachment {
+    /// A picture: a path where the asking thread runs, a kept file
+    /// (`pill-att://att_…`), a wiki picture (`pill-wiki-asset://was_…`) or
+    /// the `sha256:…` `picture_upload` answered (never a wiki asset's or a
+    /// deliverable's hash).
     Picture {
         at: String,
     },
@@ -69,8 +73,9 @@ pub enum Attachment {
     },
     /// A file to look at with the ask, shown in place: a picture, a PDF, a
     /// recording, a clip or any other file, where the asking thread runs
-    /// (a path, relative to its folder or absolute) or kept by the hub
-    /// (`pill-att://`). Never a web address: that is a link.
+    /// (a path, relative to its folder or absolute), kept by the hub
+    /// (`pill-att://att_…`) or a wiki picture (`pill-wiki-asset://was_…`).
+    /// Never a web address: that is a link.
     File {
         at: String,
         #[serde(default)]
@@ -94,6 +99,20 @@ impl Attachment {
     /// against the record (it is there, and the asker sees it), not here.
     pub fn check(&self) -> Result<(), String> {
         let control = |s: &str| s.chars().any(char::is_control);
+        // Read one way here and in the app; and one that starts as a wiki
+        // picture's link names one.
+        let wiki = |what: &str, at: &str| {
+            use crate::wiki::{wiki_asset_of_uri, WIKI_ASSET_SCHEME};
+            let at = at.trim();
+            if crate::blocks::byte_order_mark_around(at) {
+                return Err(format!("{what} `at` starts or ends with an invisible character (U+FEFF): leave it out"));
+            }
+            let starts = at.get(..WIKI_ASSET_SCHEME.len()).is_some_and(|head| head.eq_ignore_ascii_case(WIKI_ASSET_SCHEME));
+            if starts && wiki_asset_of_uri(at).is_none() {
+                return Err(format!("{what} `at` `{WIKI_ASSET_SCHEME}` is followed by the wiki asset's id, `was_…`"));
+            }
+            Ok(())
+        };
         match self {
             Attachment::Page { .. } => Ok(()),
             // Only that it says where: a link's other words were never
@@ -107,7 +126,7 @@ impl Attachment {
                 if at.chars().count() > ATTACHMENT_AT_MOST || control(at) {
                     return Err(format!("a picture's `at` is a path or a kept picture, at most {ATTACHMENT_AT_MOST} characters"));
                 }
-                Ok(())
+                wiki("a picture's", at)
             }
             Attachment::File { at, title, note, media_type } => {
                 let at = at.trim();
@@ -117,6 +136,7 @@ impl Attachment {
                 if at.chars().count() > ATTACHMENT_AT_MOST || control(at) {
                     return Err(format!("a file's `at` is a path, at most {ATTACHMENT_AT_MOST} characters"));
                 }
+                wiki("a file's", at)?;
                 let lower = at.to_ascii_lowercase();
                 if lower.starts_with("http://") || lower.starts_with("https://") || at.starts_with("//") {
                     return Err("a file is a path where the thread runs; bring a web address as a link (`kind: \"link\"`)".into());

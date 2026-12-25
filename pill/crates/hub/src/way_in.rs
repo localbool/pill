@@ -7074,9 +7074,20 @@ impl WayIn {
     /// same command ([`Command::as_sent`]): one the record took already is
     /// answered as it was, nothing read again.
     ///
-    /// Only for the thread whose ask it is (one raising or updating another
-    /// thread's ask leaves its paths as they are: they name that thread's
-    /// files, which are never read for another), only once the ask's own
+    /// What it names of what the hub keeps already is checked first,
+    /// whoever sends it (a thread, the member), so an ask never goes out
+    /// showing nothing: a `sha256:` picture is one the hub keeps
+    /// ([`crate::pictures`], never a wiki asset's or a deliverable's hash),
+    /// a `pill-att://` file one it still has here that the sender may show
+    /// and the ask's thread may be shown ([`WayIn::ask_attachments_checked`]),
+    /// and a wiki's picture (`pill-wiki-asset://`) one of a wiki the sender
+    /// reads ([`WayIn::ask_wiki_assets`]), which is then kept with the ask
+    /// as a file is. All of it before a byte is kept.
+    ///
+    /// Its paths are read only for the thread whose ask it is (one raising
+    /// or updating another thread's ask leaves its paths as they are: they
+    /// name that thread's files, which are never read for another), only
+    /// once the ask's own
     /// checks hold (its blocks and what it brings, as the record checks
     /// them), and at most [`ASK_FILES_MOST`] files and [`ASK_BYTES_MOST`]
     /// bytes a command. A path named twice is read and kept once.
@@ -7122,15 +7133,20 @@ impl WayIn {
             Command::AskUpdate(update) => update.kept_media.clear(),
             _ => return Ok(Vec::new()),
         }
-        let Actor::Thread { thread } = actor else { return Ok(Vec::new()) };
-        let (Some(files), Some(stores)) = (self.files.get(), self.stores.get()) else { return Ok(Vec::new()) };
-        let wanted = ask_files_wanted(command);
+        // What it names of what the hub keeps already, whoever sends it.
+        let refs = ask_kept_refs(command);
+        // The thread sending it, whose own files it may name by their paths.
+        let reader = match (actor, self.files.get(), self.stores.get()) {
+            (Actor::Thread { thread }, Some(files), Some(_)) => Some((thread, files)),
+            _ => None,
+        };
+        let mut wanted = if reader.is_some() { ask_files_wanted(command) } else { Vec::new() };
         // What it brings by a path the hub never reads (a `file://` address,
         // or a link to a local path): refused below for a thread in a cloud
         // sandbox, where that path goes with it. Looked for first, so an ask
         // naming no such path and no file reads nothing more.
-        let local = local_attachment(command);
-        if wanted.is_empty() && local.is_none() {
+        let mut local = reader.and_then(|_| local_attachment(command));
+        if refs.is_empty() && wanted.is_empty() && local.is_none() {
             return Ok(Vec::new());
         }
         // Told again: the record answers as it did the first time, from what
@@ -7140,21 +7156,46 @@ impl WayIn {
         }
         // Checked as the record checks it, before a byte is read.
         check_ask_files(command).map_err(Rejected::invalid)?;
-        // The ask's own thread's files alone.
+        // The thread whose ask it is.
         let whose = match &*command {
-            Command::AskRaise(raise) => Some(raise.thread.clone().unwrap_or_else(|| thread.clone())),
+            Command::AskRaise(raise) => raise.thread.clone().or_else(|| made_in_of(actor)),
             Command::AskUpdate(update) => {
                 let ask = update.ask.clone();
                 self.record.read(move |store| Ok(store.find::<pill_proto::Ask>(ask.as_str())?.and_then(|a| a.thread))).await.map_err(failed)?
             }
             _ => None,
         };
-        if whose.as_ref() != Some(thread) {
-            return Ok(Vec::new());
+        // The ask's own thread's files alone.
+        let reader = reader.filter(|(thread, _)| whose.as_ref() == Some(*thread));
+        if reader.is_none() {
+            wanted.clear();
+            local = None;
         }
-        if wanted.len() > ASK_FILES_MOST {
-            return Err(Rejected::invalid(format!("an ask keeps at most {ASK_FILES_MOST} files it names by their paths at once; this one names {}: show fewer, or keep some as attachments first", wanted.len())));
+        // What it names of what the hub keeps, before a byte is kept.
+        self.ask_pictures_checked(&refs.pictures).await?;
+        self.ask_attachments_checked(actor, whose.as_ref(), command, &refs.attachments).await?;
+        let assets = self.ask_wiki_assets(actor, whose.as_ref(), &refs.wiki_assets).await?;
+        if wanted.len() + assets.len() > ASK_FILES_MOST {
+            return Err(Rejected::invalid(format!("an ask keeps at most {ASK_FILES_MOST} files it names by their paths, wiki pictures counted, at once; this one names {}: show fewer, or keep some as attachments first", wanted.len() + assets.len())));
         }
+        let (kept_now, kept) = match reader {
+            Some((thread, files)) if !wanted.is_empty() || local.is_some() => self.keep_ask_thread_files(actor, thread, files, wanted, local, &assets).await?,
+            _ => self.keep_ask_wiki_assets(&assets).await?,
+        };
+        match command {
+            Command::AskRaise(raise) => raise.kept_media = kept,
+            Command::AskUpdate(update) => update.kept_media = kept,
+            _ => {}
+        }
+        Ok(kept_now)
+    }
+
+    /// The files an ask's own thread names by their paths, read where it
+    /// runs and kept with the ask, after the wikis' pictures it names
+    /// (`assets`): kept together or not at all
+    /// ([`WayIn::keep_ask_media`]).
+    async fn keep_ask_thread_files(&self, actor: &Actor, thread: &ThreadId, files: &crate::files::Files, wanted: Vec<(AskFile, Option<String>)>, local: Option<LocalAttachment>, assets: &[AskWikiAsset]) -> Result<KeptForAsk, Rejected> {
+        let Some(stores) = self.stores.get() else { return self.keep_ask_wiki_assets(assets).await };
         let sender = self.sender_of(actor).await;
         let own_only = matches!(sender, crate::attachments::Sender::Contact(_));
         // Kept as it sends, in no project for a straddler.
@@ -7191,16 +7232,15 @@ impl WayIn {
             return Err(Rejected::invalid(local.refused()));
         }
         if wanted.is_empty() {
-            return Ok(Vec::new());
+            return self.keep_ask_wiki_assets(assets).await;
         }
         if sandboxed && !link.as_ref().is_some_and(|link| self.outbox.connected(&link.link)) {
             let first = wanted.first().map(|(want, _)| want.path.as_str()).unwrap_or_default();
             return Err(Rejected::invalid(ask_file_unread(first, true, own_only, &crate::files::FileError::Machine(crate::files::SANDBOX_AWAY.into()))));
         }
         let now = self.clock.now();
-        let mut kept_now: Vec<pill_proto::AttachmentId> = Vec::new();
-        let mut kept: Vec<pill_proto::command::KeptAskMedia> = Vec::new();
-        let mut bytes_kept: u64 = 0;
+        let (mut kept_now, mut kept) = self.keep_ask_wiki_assets(assets).await?;
+        let mut bytes_kept: u64 = assets.iter().map(|one| one.asset.size).sum();
         for (want, declared) in wanted {
             // Its sandbox still there before each read: one going since is
             // never read past, on any other machine; what it kept so far is
@@ -7231,7 +7271,7 @@ impl WayIn {
             if bytes_kept > ASK_BYTES_MOST {
                 self.forget_kept(stores, &kept_now).await;
                 return Err(Rejected::invalid(format!(
-                    "an ask keeps at most {} of the files it names by their paths at once; with {} it is past that: show fewer, or smaller ones",
+                    "an ask keeps at most {} of the files it names by their paths, wiki pictures counted, at once; with {} it is past that: show fewer, or smaller ones",
                     crate::attachments::size_words(ASK_BYTES_MOST),
                     want.path
                 )));
@@ -7252,12 +7292,238 @@ impl WayIn {
             self.forget_kept(stores, &kept_now).await;
             return Err(Rejected::Failed { error: format!("{} could not be kept with the ask: the hub could not store it", want.path) });
         }
-        match command {
-            Command::AskRaise(raise) => raise.kept_media = kept,
-            Command::AskUpdate(update) => update.kept_media = kept,
-            _ => {}
+        Ok((kept_now, kept))
+    }
+
+    /// Each `sha256:` picture an ask names is one the hub keeps
+    /// (`picture.upload`): anything else (a wiki asset's or a deliverable's
+    /// hash, one never uploaded) would show nothing, and refuses the ask.
+    async fn ask_pictures_checked(&self, named: &[String]) -> Result<(), Rejected> {
+        if named.is_empty() {
+            return Ok(());
         }
-        Ok(kept_now)
+        let (pictures, asked) = (self.pictures.clone(), named.to_vec());
+        let missing = tokio::task::spawn_blocking(move || asked.into_iter().find(|at| pictures.get(at).is_none())).await.map_err(failed)?;
+        match missing {
+            None => Ok(()),
+            Some(at) => Err(Rejected::invalid(format!(
+                "{} is not a picture this hub keeps: `sha256:` names only what `picture_upload` answered (icons and pictures up to 1 MiB), never the hash of a wiki asset or a deliverable. {ASK_SHOWS_INSTEAD}",
+                echoed(&at)
+            ))),
+        }
+    }
+
+    /// Each kept file an ask names (`pill-att://`, or the bare `att_…` a
+    /// picture or a file it brings may) is one the hub still has here (a
+    /// plain file in its uploads folder, never one kept on another machine)
+    /// that its sender may show: a thread only what it reads by its id
+    /// itself ([`crate::visual_render`]'s `shown_in`: its sender's own, and
+    /// never one across a project's or a sealed compartment's wall), or
+    /// what its own ask shows already; the member and the hub any; anyone
+    /// else (a View, a routine) none, as `attachment.picture` answers them
+    /// none. And one the ask's thread (`whose`) may be shown, as the app
+    /// asks for it there. All refused in the same words, so nothing says a
+    /// file it may not show is there. A hub that keeps no files has none of
+    /// them.
+    async fn ask_attachments_checked(&self, actor: &Actor, whose: Option<&ThreadId>, command: &Command, named: &[String]) -> Result<(), Rejected> {
+        use crate::attachments::Sender;
+        if named.is_empty() {
+            return Ok(());
+        }
+        let refused = |at: &str| Rejected::invalid(format!("{} is not a file this hub keeps that this ask may show. {ASK_SHOWS_INSTEAD}", echoed(at)));
+        let Some(stores) = self.stores.get() else { return Err(refused(&named[0])) };
+        let mut ids: Vec<pill_proto::AttachmentId> = Vec::new();
+        for at in named {
+            match kept_file_named(at) {
+                Some(id) => ids.push(id),
+                None => return Err(refused(at)),
+            }
+        }
+        let sender = match actor {
+            Actor::Member { .. } | Actor::Hub => None,
+            Actor::Thread { .. } => Some(self.sender_of(actor).await),
+            _ => return Err(refused(&named[0])),
+        };
+        // What its own ask shows now it may leave there (the member may have
+        // put a file on it that was never carried to the thread). Only what
+        // it shows as a file: what its words name was never checked. Another's
+        // ask tells it nothing of what that shows.
+        let shown = match (command, actor) {
+            (Command::AskUpdate(update), Actor::Thread { thread }) if whose == Some(thread) => self.ask_shows_as_files(update.ask.clone()).await,
+            _ => Vec::new(),
+        };
+        let within = self.ask_shown_as(actor, whose).await?;
+        let (uploads, asked, held, by) = (stores.uploads.clone(), ids.clone(), shown.clone(), sender.clone());
+        let bad = tokio::task::spawn_blocking(move || {
+            asked.iter().position(|id| {
+                let kept = crate::attachments::recall(&uploads, id).is_some_and(|meta| meta.runs_at.is_none() && crate::visual_render::kept_file(&uploads, &meta.path).is_ok());
+                let sends = held.contains(id) || by.as_ref().is_none_or(|by| crate::attachments::may_send(&uploads, id, by));
+                !(kept && sends && within.as_ref().is_none_or(|within| crate::attachments::may_send(&uploads, id, within)))
+            })
+        })
+        .await
+        .map_err(failed)?;
+        if let Some(at) = bad.and_then(|n| named.get(n)) {
+            return Err(refused(at));
+        }
+        // Past its sender's files, held to the walls it sees past. A
+        // contact's conversation shows its own contact's alone, settled above.
+        if let (Actor::Thread { thread }, Some(sender)) = (actor, sender.filter(|sender| !matches!(sender, Sender::Contact(_)))) {
+            let asked: Vec<pill_proto::AttachmentId> = ids.iter().filter(|id| !shown.contains(id)).cloned().collect();
+            if !asked.is_empty() {
+                let project = crate::deliverables::kept_project(self, thread, &sender, crate::deliverables::KeptTarget::None).await;
+                if let Some(unseen) = crate::deliverables::kept_unseen(self, thread, sender, asked, project).await {
+                    let at = ids.iter().position(|id| *id == unseen).and_then(|n| named.get(n));
+                    return Err(refused(at.map_or("pill-att://", String::as_str)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whose kept files the app shows in an ask's thread (`whose`): any of
+    /// the owner's in a thread of work, a contact's own in their
+    /// conversation, any in the owner's assistant. None to hold it to: an
+    /// ask on no thread, or on one the record does not hold or the sender
+    /// does not see, which the record refuses itself (so nothing here says
+    /// what such a thread is).
+    async fn ask_shown_as(&self, actor: &Actor, whose: Option<&ThreadId>) -> Result<Option<crate::attachments::Sender>, Rejected> {
+        use crate::attachments::Sender;
+        let Some(whose) = whose else { return Ok(None) };
+        if let Actor::Thread { thread } = actor {
+            if thread != whose && crate::deliverables::threads_seen(self, thread, vec![whose.to_string()]).await.is_empty() {
+                return Ok(None);
+            }
+        }
+        let of = whose.clone();
+        let within = self.record.read(move |store| thread_sender(store, &of)).await.map_err(failed)?;
+        Ok(within.map(|sender| if sender.is_work() { Sender::Work(None) } else { sender }))
+    }
+
+    /// The wikis' pictures an ask names, each once, with every way it names
+    /// it, and whom it is kept for ([`WayIn::keep_ask_wiki_assets`]). Each
+    /// is one the record lets its sender read
+    /// ([`pill_record::SqliteStore::wiki_asset`]), asked of the very wiki
+    /// that keeps it, so the wiki matrix decides: a thread its own
+    /// project's alone (none for one that straddles a sealed wall), a
+    /// contact's conversation the contacts' its mode reads, the owner's
+    /// assistant any contact's it reaches, the member and the hub any; a
+    /// View or a routine none. One it may not read, one not there and one
+    /// whose bytes are gone are refused in the same words.
+    async fn ask_wiki_assets(&self, actor: &Actor, whose: Option<&ThreadId>, named: &[String]) -> Result<Vec<AskWikiAsset>, Rejected> {
+        use crate::attachments::Sender;
+        if named.is_empty() {
+            return Ok(Vec::new());
+        }
+        let refused = no_wiki_picture;
+        if self.stores.get().is_none() {
+            return Err(refused(&named[0]));
+        }
+        let (who, asked) = (actor.clone(), named.to_vec());
+        let found = self
+            .record
+            .read(move |store| {
+                let mut found: Vec<(pill_proto::WikiAsset, Vec<String>)> = Vec::new();
+                for at in asked {
+                    let Some(id) = pill_proto::wiki::wiki_asset_of_uri(&at) else { return Ok(Err(at)) };
+                    if let Some((_, names)) = found.iter_mut().find(|(asset, _)| asset.id == id) {
+                        names.push(at);
+                        continue;
+                    }
+                    let Some(row) = store.find::<pill_proto::WikiAsset>(id.as_str())? else { return Ok(Err(at)) };
+                    let args = pill_proto::wiki::WikiAssetReadArgs { project: row.project, contact: row.contact, asset: id.to_string(), ..Default::default() };
+                    match store.wiki_asset(&who, &args) {
+                        Ok(asset) => found.push((asset, vec![at])),
+                        Err(pill_record::StoreError::Refused(_)) => return Ok(Err(at)),
+                        Err(other) => return Err(other),
+                    }
+                }
+                Ok(Ok(found))
+            })
+            .await
+            .map_err(failed)?
+            .map_err(|at| refused(&at))?;
+        let (store, places) = (self.wiki_assets.clone(), found.iter().map(|(asset, _)| asset.at.clone()).collect::<Vec<_>>());
+        let gone = tokio::task::spawn_blocking(move || places.iter().position(|at| !store.has(at))).await.map_err(failed)?;
+        if let Some((_, names)) = gone.and_then(|n| found.get(n)) {
+            return Err(refused(&names[0]));
+        }
+        let bytes: u64 = found.iter().map(|(asset, _)| asset.size).sum();
+        if bytes > ASK_BYTES_MOST {
+            return Err(Rejected::invalid(format!(
+                "an ask keeps at most {} of the wiki pictures and files it names at once; its wiki pictures alone are {}: show fewer, or smaller ones",
+                crate::attachments::size_words(ASK_BYTES_MOST),
+                crate::attachments::size_words(bytes)
+            )));
+        }
+        // A thread's: kept as the file it would keep, which it read. The
+        // member's and the hub's: held to the wiki that keeps it, whatever
+        // thread the ask is on, so naming a project's picture on another's
+        // ask shows it there to the member alone, as a kept file he names
+        // is ([`WayIn::ask_attachments_checked`]), and never carries it to
+        // that thread's project, nor makes it a contact's own.
+        let kept_as = match actor {
+            Actor::Thread { .. } => {
+                let sender = self.sender_of(actor).await;
+                Some(self.keep_sender_of(actor, &sender).await)
+            }
+            _ => None,
+        };
+        let made_in = made_in_of(actor).or_else(|| whose.cloned());
+        // Nor kept where the app would not show it in the ask's thread (a
+        // project's, or another contact's, in a contact's conversation).
+        let within = self.ask_shown_as(actor, whose).await?;
+        let mut assets = Vec::with_capacity(found.len());
+        for (asset, names) in found {
+            let sender = kept_as.clone().unwrap_or_else(|| match &asset.contact {
+                Some(contact) => Sender::Contact(contact.to_string()),
+                None => Sender::Work(asset.project.clone()),
+            });
+            if within.as_ref().is_some_and(|within| *within != Sender::Owner && crate::attachments::owner_tag(within) != crate::attachments::owner_tag(&sender)) {
+                return Err(refused(&names[0]));
+            }
+            assets.push(AskWikiAsset { asset, names, sender, made_in: made_in.clone() });
+        }
+        Ok(assets)
+    }
+
+    /// Keeps the wikis' pictures an ask names with it, as the files it names
+    /// are ([`crate::attachments::keep_ask_bytes`]): so the ask still shows
+    /// each once its wiki lets go of it, and any client shows it as it does
+    /// any other kept file. One not kept: none is, and the ask is refused;
+    /// one whose bytes are not what its wiki kept (changed on the disk, or
+    /// gone since it was looked for) in the words of one not there.
+    async fn keep_ask_wiki_assets(&self, assets: &[AskWikiAsset]) -> Result<KeptForAsk, Rejected> {
+        let (mut kept_now, mut kept) = (Vec::new(), Vec::new());
+        let Some(stores) = self.stores.get() else { return Ok((kept_now, kept)) };
+        let now = self.clock.now();
+        for one in assets {
+            let (store, keep_in, wanted) = (self.wiki_assets.clone(), stores.clone(), one.clone());
+            let stored = tokio::task::spawn_blocking(move || {
+                let AskWikiAsset { asset, sender, made_in, .. } = wanted;
+                let read = store.get(&asset.at)?;
+                Some(crate::attachments::keep_ask_bytes(&keep_in, &read.bytes, Some(&asset.filename), Some(read.media_type), &sender, made_in.as_ref(), now, crate::attachments::UPLOAD_MOST))
+            })
+            .await;
+            let why = match stored {
+                Ok(None) => {
+                    self.forget_kept(stores, &kept_now).await;
+                    return Err(no_wiki_picture(&one.names[0]));
+                }
+                Ok(Some(Ok(meta))) => {
+                    kept_now.push(meta.id.clone());
+                    kept.extend(one.names.iter().map(|name| pill_proto::command::KeptAskMedia { path: name.clone(), page: false, attachment: meta.id.clone(), name: meta.name.clone(), mime: meta.mime.clone() }));
+                    continue;
+                }
+                Ok(Some(Err(why))) => why,
+                Err(why) => why.to_string(),
+            };
+            // In the hub's own words, never its folders.
+            eprintln!("pill-hub: wiki asset {} could not be kept with an ask: {why}", one.asset.id);
+            self.forget_kept(stores, &kept_now).await;
+            return Err(Rejected::Failed { error: format!("{} could not be kept with the ask: the hub could not store it", echoed(&one.names[0])) });
+        }
+        Ok((kept_now, kept))
     }
 
     /// What the ask an `ask.update` changes shows now of the files kept
@@ -7271,8 +7537,21 @@ impl WayIn {
         self.ask_shows(update.ask.clone()).await
     }
 
-    /// What an ask shows of the files the hub keeps, read by its key; none
-    /// when it cannot be read.
+    /// The kept files an ask shows as files: in its blocks, its parts' and
+    /// their options', and among the pictures and files it brings, each of
+    /// which was checked as it was put there
+    /// ([`WayIn::ask_attachments_checked`]). Never one its words name (a
+    /// title, a reason, a quote, code, a link), which anyone may write; so
+    /// this, not [`WayIn::ask_shows`], says what its thread may leave on it.
+    async fn ask_shows_as_files(&self, ask: pill_proto::AskId) -> Vec<pill_proto::AttachmentId> {
+        let named = self.record.read_fast(move |store| Ok(store.find::<pill_proto::Ask>(ask.as_str())?.map(|mut ask| ask.files_mut().kept_refs().attachments))).await;
+        named.ok().flatten().unwrap_or_default().iter().filter_map(|at| kept_file_named(at)).collect()
+    }
+
+    /// What an ask names of the files the hub keeps, anywhere in its row
+    /// (its words too), read by its key; none when it cannot be read. For
+    /// letting files go alone, where naming one too many only keeps it:
+    /// never for what a thread may show ([`WayIn::ask_shows_as_files`]).
     async fn ask_shows(&self, ask: pill_proto::AskId) -> Vec<pill_proto::AttachmentId> {
         let row = self.record.read_fast(move |store| Ok(store.find::<pill_proto::Ask>(ask.as_str())?.map(|a| serde_json::to_string(&a).unwrap_or_default()))).await;
         row.ok().flatten().map(|row| crate::attachments::kept_refs_in(&row)).unwrap_or_default()
@@ -9364,6 +9643,48 @@ const ASK_BYTES_MOST: u64 = 128 << 20;
 struct AskFile {
     path: String,
     page: bool,
+}
+
+/// The files kept for an ask: their ids, to forget should the record not
+/// take it, and what each is named by in it.
+type KeptForAsk = (Vec<pill_proto::AttachmentId>, Vec<pill_proto::command::KeptAskMedia>);
+
+/// A wiki's picture an ask names, to be kept with it
+/// ([`WayIn::ask_wiki_assets`]).
+#[derive(Clone, Debug)]
+struct AskWikiAsset {
+    asset: pill_proto::WikiAsset,
+    /// Every way the ask names it: its link, in any spelling.
+    names: Vec<String>,
+    /// Whose it is kept as, and the thread it is noted as made in.
+    sender: crate::attachments::Sender,
+    made_in: Option<ThreadId>,
+}
+
+/// What an ask shows a picture or a file by, said as one it names is
+/// refused.
+const ASK_SHOWS_INSTEAD: &str = "Show a wiki picture as `pill-wiki-asset://was_…` (its `uri`), a kept file as `pill-att://att_…`, a file by its path in your folder, or bring a deliverable in `deliverables`";
+
+/// A wiki's picture an ask may not show, or that is not there: said alike,
+/// so nothing says which.
+fn no_wiki_picture(at: &str) -> Rejected {
+    Rejected::invalid(format!("{} is not a wiki picture this ask may show: `wiki_asset_list` lists the ones you read. {ASK_SHOWS_INSTEAD}", echoed(at)))
+}
+
+/// The kept file an ask names by `at`: `pill-att://` and its id, or its id
+/// alone, exactly as the hub writes it.
+fn kept_file_named(at: &str) -> Option<pill_proto::AttachmentId> {
+    let id = at.strip_prefix("pill-att://").unwrap_or(at);
+    pill_proto::AttachmentId::parse(id).ok().filter(|parsed| parsed.as_str() == id)
+}
+
+/// What an `ask.raise` or `ask.update` names of what the hub keeps already.
+fn ask_kept_refs(command: &mut Command) -> pill_proto::command::AskKeptRefs {
+    match command {
+        Command::AskRaise(raise) => raise.files_mut().kept_refs(),
+        Command::AskUpdate(update) => update.files_mut().kept_refs(),
+        _ => pill_proto::command::AskKeptRefs::default(),
+    }
 }
 
 /// The files an `ask.raise` or `ask.update` names by their paths, each

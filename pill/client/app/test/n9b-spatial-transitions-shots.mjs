@@ -128,7 +128,8 @@ for (const [device, width, height, kind] of [
     const reflowProject = made(cmd(app.hub, "project.create", { name: "Launch desk" }));
     const reflowThread = made(cmd(app.hub, "thread.create", { project: reflowProject, title: "Launch prep", harness: "claude-code" }));
     const raise = (title, extra = {}) => {
-      cmd(app.hub, "ask.raise", { title, blocking: false, context: "The launch waits on this before the notes go out.", parts: [{ kind: "approve", action: title, does: "Once, on staging.", where: "staging", undo: "Take it back." }], ...extra }, reflowThread);
+      // By the member when it brings the file he uploaded, never carried to the thread.
+      cmd(app.hub, "ask.raise", { thread: reflowThread, title, blocking: false, context: "The launch waits on this before the notes go out.", parts: [{ kind: "approve", action: title, does: "Once, on staging.", where: "staging", undo: "Take it back." }], ...extra }, extra.attachments ? undefined : reflowThread);
       return rows(app.hub, "ask").find((a) => a.title === title)?.id;
     };
     const pictureAsk = raise("Check the hero picture", { attachments: [{ kind: "file", at: `pill-att://${att}`, title: "Hero.png", media_type: "image/png" }] });

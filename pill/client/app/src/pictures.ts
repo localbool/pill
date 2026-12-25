@@ -66,10 +66,12 @@ interface Kept {
   usedAt: number;
 }
 
-const online = (): boolean => {
-  const s = untrack(status);
+/** Whether pictures can be asked of the hub now: tracked, so a surface reads again once they can. */
+export const picturesOnline = (): boolean => {
+  const s = status();
   return !s || s.line === "open";
 };
+const online = (): boolean => untrack(picturesOnline);
 const line = (): number => untrack(link);
 
 /** Read, or just sent: kept for the session and given to every surface waiting for it, one whose own read gave nothing among them. */
@@ -78,8 +80,14 @@ function learned(at: string, src: string): void {
   for (const give of [...(awaiting.get(at) ?? [])]) give(src);
 }
 
-/** Has `give` called with the picture at `at` when it is read; the answer stops that. */
-function awaitPicture(at: string, give: (src: string) => void): () => void {
+/** The picture at `at`, when it is in memory: drawn at once, nothing read. */
+export const pictureInMemory = (at: string): string | null => loaded.get(at) ?? null;
+
+/**
+ * Has `give` called with the picture at `at` when it is read, whoever asked and however late (past `HUB_WITHIN` too);
+ * the answer stops that.
+ */
+export function awaitPicture(at: string, give: (src: string) => void): () => void {
   const all = awaiting.get(at) ?? new Set();
   awaiting.set(at, all.add(give));
   return () => {
@@ -402,6 +410,7 @@ function forgetAll(): void {
   epoch += 1;
   loaded.clear();
   looking.clear();
+  awaiting.clear();
   pendingWarm.clear();
   missingOnLine.clear();
   hubUnsupported = false;

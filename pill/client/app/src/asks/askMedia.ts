@@ -8,7 +8,7 @@
 // this client, and one scrolled away before its turn is never read.
 
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js";
-import { loadPicture, detectPictureMediaType } from "../pictures";
+import { awaitPicture, detectPictureMediaType, loadPicture, pictureInMemory, picturesOnline } from "../pictures";
 import { link, read } from "../sync";
 import { readKept, readWhole, readWholeBlob, nodeFor, extOf, PICTURE, MEDIA, safeMediaType, KEPT_PROBE } from "../files/threadFile";
 import { SVG, SVG_MOST, blobUrl, dropUrl, fileUrl, pictureType } from "../md/imageRef";
@@ -219,6 +219,8 @@ interface Shared {
    */
   kind: MediaKind | null;
   mime: string | null;
+  /** Kept by the shared picture cache (`pictures.ts`): never kept here too once no view shows it. */
+  cached: boolean;
   wait: Promise<string>;
   /** How soon it is wanted: the sooner of the views that asked for it. */
   priority: MediaPriority;
@@ -296,7 +298,7 @@ function drop(e: Shared): void {
 
 /** Keeps what no view shows now, newest last; the oldest go while more than the bound is kept. */
 function keep(e: Shared): void {
-  if (e.bytes > KEEP_MOST || shared.get(e.key) !== e) return drop(e);
+  if (e.cached || e.bytes > KEEP_MOST || shared.get(e.key) !== e) return drop(e);
   kept.set(e.key, e);
   keptBytes += e.bytes;
   while (keptBytes > KEEP_MOST || kept.size > KEEP_COUNT) drop(kept.values().next().value!);
@@ -322,8 +324,11 @@ export function flushAskMedia(): void {
  * Takes a share of what `key` names: kept, it is shown again; else read with `load` when no view holds it yet, in its
  * turn (`pump`), as soon as `priority` says. One already waiting its turn is wanted sooner if this view wants it soon.
  */
-/** What a read gives: its address, its size, and what it was read as (`kind` `pdf` with no address: told, not read). */
-type Got = { url: string | null; bytes: number; kind?: MediaKind | null; mime?: string | null };
+/**
+ * What a read gives: its address, its size, and what it was read as (`kind` `pdf` with no address: told, not read).
+ * `cached`: an address the shared picture cache holds.
+ */
+type Got = { url: string | null; bytes: number; kind?: MediaKind | null; mime?: string | null; cached?: boolean };
 
 function take(key: string, load: () => Promise<Got | null>, priority: MediaPriority = "high"): Shared {
   let e = shared.get(key);
@@ -334,7 +339,7 @@ function take(key: string, load: () => Promise<Got | null>, priority: MediaPrior
   if (e) {
     if (priority === "high") promote(e);
   } else {
-    const entry: Shared = { key, refs: 0, url: null, bytes: 0, kind: null, mime: null, wait: Promise.resolve(""), priority, start: null };
+    const entry: Shared = { key, refs: 0, url: null, bytes: 0, kind: null, mime: null, cached: false, wait: Promise.resolve(""), priority, start: null };
     // A read let go before its turn (`cancel`) never settles: no view waits for it any more.
     entry.wait = new Promise<string>((resolve, reject) => {
       entry.start = () => {
@@ -360,6 +365,7 @@ function take(key: string, load: () => Promise<Got | null>, priority: MediaPrior
               entry.bytes = got.bytes;
               entry.kind = got.kind ?? null;
               entry.mime = got.mime ?? null;
+              entry.cached = got.cached ?? false;
               if (got.url?.startsWith("blob:")) held += 1;
               // Every view let it go while it was read: kept, as anything no view shows.
               if (entry.refs === 0) keep(entry);
@@ -408,6 +414,10 @@ function give(e: Shared): void {
  * reads again what could not be read, at once, without waiting for the line to open again. `kind` and `mime`: what it
  * was read as, once read; a kept file a block says nothing of (`pill-att://` alone) is told by its bytes, a PDF by its
  * first piece and never read further (`kind` `pdf`, `url` null). Null before then, and for what is not read so.
+ *
+ * A picture the hub keeps by its hash is read the same way, through the shared picture cache: drawn from the device
+ * with no line; not there and no line, Source offline until the line opens; and one whose read was given up on is
+ * drawn as soon as it comes after all, whoever asked.
  */
 export function useAskMedia(
   thread: Accessor<string | null>,
@@ -433,14 +443,24 @@ export function useAskMedia(
   let got = false;
   let tried: number | null = null;
   let triedAgain = 0;
+  let triedUp = true;
+  // A picture the hub keeps by its hash whose read came to nothing: said again as the line goes.
+  let failed = false;
+  // Stops waiting for a picture the hub keeps by its hash (`awaitPicture`).
+  let stopWaiting: (() => void) | null = null;
   const letGo = () => {
     if (owned) {
       give(owned);
       owned = null;
     }
   };
+  const unwait = () => {
+    stopWaiting?.();
+    stopWaiting = null;
+  };
   onCleanup(() => {
     asked += 1;
+    unwait();
     letGo();
   });
   const hold = (): (() => void) => {
@@ -465,15 +485,28 @@ export function useAskMedia(
     },
   );
   createEffect(
-    () => [thread(), src(), kind(), most(), type(), link(), again()] as const,
-    ([t, s, k, m, said, line, n]) => {
+    // `up`: for a picture the hub keeps by its hash alone, which is asked for only while the status says the line is
+    // open; that may be said a moment after `link` counts it.
+    () => [thread(), src(), kind(), most(), type(), link(), again(), HASH.test((src() ?? "").trim()) ? picturesOnline() : true] as const,
+    ([t, s, k, m, said, line, n, up]) => {
       const key = JSON.stringify([t, s, k, m ?? null, said ?? null]);
-      if (key === shown && (got || (line === tried && n === triedAgain))) return;
+      if (key === shown && (got || (line === tried && n === triedAgain && (triedUp || !up)))) {
+        // The line went while it was read, which fails the read a moment before the status says so: not the picture's
+        // fault, and read again once the line is back.
+        if (!got && !up) {
+          triedUp = false;
+          if (failed) setWhy(mediaErrorText(new Error("not connected"), k));
+        }
+        return;
+      }
       tried = line;
       triedAgain = n;
+      triedUp = up;
       shown = key;
       got = false;
+      failed = false;
       const mine = ++asked;
+      unwait();
       letGo();
       setUrl(null);
       setResolvedKind(null);
@@ -485,9 +518,40 @@ export function useAskMedia(
       const fail = (e: unknown) => mine === asked && setWhy(mediaErrorText(e, k));
       if (HASH.test(at)) {
         // Kept by the shared picture cache, which holds its address.
-        loadPicture(at)
-          .then((u) => (mine === asked ? (u ? ((got = true), setUrl(u)) : setWhy(unavailable(k))) : undefined))
-          .catch(fail);
+        const show = (u: string) => {
+          if (mine !== asked || got) return;
+          got = true;
+          unwait();
+          setWhy("");
+          setUrl(u);
+        };
+        const now = pictureInMemory(at);
+        if (now) return show(now);
+        // Read by another surface, or after its own read was given up on: drawn all the same. A read of it still
+        // waiting its turn here is then not needed.
+        stopWaiting = awaitPicture(at, (u) => {
+          if (mine !== asked || got) return;
+          show(u);
+          letGo();
+        });
+        const share = take(
+          JSON.stringify(["picture", at]),
+          () =>
+            loadPicture(at).then((u): Got | null => {
+              if (u) return { url: u, bytes: u.length, cached: true };
+              // Not on the device, and no line to ask the hub on: not its fault, and read again once there is one.
+              if (!untrack(picturesOnline)) throw new Error("not connected");
+              return null;
+            }),
+          untrack(priority),
+        );
+        owned = share;
+        share.wait.then(show).catch((e: unknown) => {
+          if (mine !== asked || got) return;
+          letGo();
+          failed = true;
+          fail(untrack(picturesOnline) ? e : new Error("not connected"));
+        });
         return;
       }
       const att = ATT.exec(at);

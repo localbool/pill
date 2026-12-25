@@ -168,6 +168,9 @@ const STUBS = {
     export const detectPictureMediaType = () => null;
     export const forgetPictures = () => {};
     export const loadPicture = () => Promise.resolve(null);
+    export const awaitPicture = () => () => {};
+    export const pictureInMemory = () => null;
+    export const picturesOnline = () => true;
     export const prepareIconUpload = () => Promise.reject(new Error("no uploads in the lab"));
     export const seedPicture = () => {};`,
 };

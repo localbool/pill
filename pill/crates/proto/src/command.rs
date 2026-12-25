@@ -1684,14 +1684,15 @@ pub struct AskRaise {
     pub retention_sources: Vec<crate::integrations::RetentionSource>,
 }
 
-/// A file an ask names by a path where its thread runs, as the hub kept it
-/// with the ask when it was raised or updated: so the ask still shows it
-/// once it is gone from there. The command keeps the path its caller sent
-/// (a command told again is the same command, [`Command::as_sent`]); the
-/// record names it by the attachment it is kept as.
+/// A file an ask names by a path where its thread runs, or a wiki's picture
+/// it names (`pill-wiki-asset://`), as the hub kept it with the ask when it
+/// was raised or updated: so the ask still shows it once it is gone from
+/// there. The command keeps what its caller sent (a command told again is
+/// the same command, [`Command::as_sent`]); the record names it by the
+/// attachment it is kept as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KeptAskMedia {
-    /// The path as the ask names it, trimmed.
+    /// The path, or the wiki picture's link, as the ask names it, trimmed.
     pub path: String,
     /// Named as a small page's (`html_view`) `path`, read as text; else a
     /// piece of media or a file the ask brings.
@@ -1715,13 +1716,64 @@ pub struct AskFilesMut<'a> {
     pub attachments: Vec<&'a mut Attachment>,
 }
 
+/// What an ask names of what the hub keeps, as it names each (trimmed),
+/// each once, in order ([`AskFilesMut::kept_refs`]): for the hub to check
+/// that it keeps them, and that whoever sends the ask may show them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AskKeptRefs {
+    /// `sha256:` pictures (`picture.upload`).
+    pub pictures: Vec<String>,
+    /// Kept files: `pill-att://`, or the bare `att_…` a picture or a file
+    /// the ask brings may name one by ([`bare_kept_file`]).
+    pub attachments: Vec<String>,
+    /// Wikis' pictures, `pill-wiki-asset://was_…`.
+    pub wiki_assets: Vec<String>,
+}
+
+impl AskKeptRefs {
+    pub fn is_empty(&self) -> bool {
+        self.pictures.is_empty() && self.attachments.is_empty() && self.wiki_assets.is_empty()
+    }
+
+    fn add(&mut self, at: &str) {
+        let at = at.trim();
+        let starts = |scheme: &str| at.get(..scheme.len()).is_some_and(|head| head.eq_ignore_ascii_case(scheme));
+        let named = if starts("sha256:") {
+            &mut self.pictures
+        } else if starts("pill-att:") {
+            &mut self.attachments
+        } else if crate::wiki::wiki_asset_of_uri(at).is_some() {
+            &mut self.wiki_assets
+        } else {
+            return;
+        };
+        if !named.iter().any(|known| known == at) {
+            named.push(at.to_owned());
+        }
+    }
+
+    /// As [`AskKeptRefs::add`], for a picture or a file the ask brings,
+    /// which may name a kept file by its id alone.
+    fn add_brought(&mut self, at: &str) {
+        if !bare_kept_file(at) {
+            return self.add(at);
+        }
+        let at = at.trim();
+        if !self.attachments.iter().any(|known| known == at) {
+            self.attachments.push(at.to_owned());
+        }
+    }
+}
+
 impl<'a> AskFilesMut<'a> {
-    fn of(blocks: impl IntoIterator<Item = &'a mut crate::blocks::ReviewBlock>, parts: impl IntoIterator<Item = &'a mut NewPart>, attachments: impl IntoIterator<Item = &'a mut Attachment>) -> AskFilesMut<'a> {
+    /// `parts`: each part's blocks, and its kind (a choice's options hold
+    /// blocks too).
+    fn of(blocks: impl IntoIterator<Item = &'a mut crate::blocks::ReviewBlock>, parts: impl IntoIterator<Item = (&'a mut Vec<crate::blocks::ReviewBlock>, &'a mut crate::ask::PartSpec)>, attachments: impl IntoIterator<Item = &'a mut Attachment>) -> AskFilesMut<'a> {
         let mut found = AskFilesMut { media: Vec::new(), pages: Vec::new(), attachments: attachments.into_iter().collect() };
         let mut all: Vec<&'a mut crate::blocks::ReviewBlock> = blocks.into_iter().collect();
-        for part in parts {
-            all.extend(part.blocks.iter_mut());
-            if let crate::ask::PartSpec::Choice { options, .. } = &mut part.spec {
+        for (blocks, spec) in parts {
+            all.extend(blocks.iter_mut());
+            if let crate::ask::PartSpec::Choice { options, .. } = spec {
                 for option in options {
                     all.extend(option.blocks.iter_mut());
                 }
@@ -1767,16 +1819,30 @@ impl<'a> AskFilesMut<'a> {
         }
         for attachment in &self.attachments {
             match &**attachment {
-                Attachment::Picture { at } if names_thread_file(at) => named.push((at.trim().to_owned(), false, None)),
-                Attachment::File { at, media_type, .. } if names_thread_file(at) => named.push((at.trim().to_owned(), false, media_type.as_deref().and_then(said))),
+                Attachment::Picture { at } if brings_thread_file(at) => named.push((at.trim().to_owned(), false, None)),
+                Attachment::File { at, media_type, .. } if brings_thread_file(at) => named.push((at.trim().to_owned(), false, media_type.as_deref().and_then(said))),
                 _ => {}
             }
         }
         named
     }
 
-    /// Each path that was kept ([`KeptAskMedia`]), named as the attachment it
-    /// is kept as. A piece of media: its kind told while its name still says
+    /// What it names of what the hub keeps already, wherever an ask names a
+    /// file ([`AskKeptRefs`]).
+    pub fn kept_refs(&self) -> AskKeptRefs {
+        let mut refs = AskKeptRefs::default();
+        self.media.iter().for_each(|media| refs.add(&media.src));
+        self.pages.iter().for_each(|page| refs.add(&page.path));
+        for attachment in &self.attachments {
+            if let Attachment::Picture { at } | Attachment::File { at, .. } = &**attachment {
+                refs.add_brought(at);
+            }
+        }
+        refs
+    }
+
+    /// Each path or wiki picture that was kept ([`KeptAskMedia`]), named as
+    /// the attachment it is kept as. A piece of media: its kind told while its name still says
     /// it, its type filled from its bytes where it said none, and, with no
     /// title and no caption, its file's name as its title (so two untitled
     /// screenshots are never called the same). A picture it brings becomes
@@ -1790,7 +1856,7 @@ impl<'a> AskFilesMut<'a> {
         let at_of = |k: &KeptAskMedia| format!("pill-att://{}", k.attachment);
         let line = |name: &str| name.chars().filter(|c| !c.is_control()).take(crate::ask::BRIEF_LINE_MOST).collect::<String>();
         for media in self.media {
-            if !names_thread_file(&media.src) {
+            if !kept_anew(&media.src) {
                 continue;
             }
             let Some(k) = find(&media.src, false) else { continue };
@@ -1816,7 +1882,7 @@ impl<'a> AskFilesMut<'a> {
         for attachment in self.attachments {
             // A picture it brings: the file it is kept as, by its name.
             let picture = match &*attachment {
-                Attachment::Picture { at } if names_thread_file(at) => find(at, false),
+                Attachment::Picture { at } if brought_anew(at) => find(at, false),
                 _ => None,
             };
             if let Some(k) = picture {
@@ -1824,7 +1890,7 @@ impl<'a> AskFilesMut<'a> {
                 continue;
             }
             match attachment {
-                Attachment::File { at, title, media_type, .. } if names_thread_file(at) => {
+                Attachment::File { at, title, media_type, .. } if brought_anew(at) => {
                     let Some(k) = find(at, false) else { continue };
                     if media_type.is_none() {
                         *media_type = typed(&k.mime);
@@ -1840,13 +1906,41 @@ impl<'a> AskFilesMut<'a> {
     }
 }
 
+/// Whether what an ask's `src` or `at` names is kept anew with the ask, as
+/// an attachment of its own: a file where its thread runs, or a wiki's
+/// picture (which its wiki may let go of, and no ask reads by its link).
+fn kept_anew(at: &str) -> bool {
+    names_thread_file(at) || crate::wiki::wiki_asset_of_uri(at).is_some()
+}
+
+/// Whether the `at` of a picture or a file an ask brings is a kept file's
+/// id alone (`att_…`, exactly as the hub writes it): the app shows it as
+/// the kept file it is (`imageRef`), so it is checked as one, never read
+/// as a path. A block's `src` or `path` written so is a path, to the app
+/// too.
+fn bare_kept_file(at: &str) -> bool {
+    let at = at.trim();
+    AttachmentId::parse(at).is_ok_and(|id| id.as_str() == at)
+}
+
+/// [`names_thread_file`], for a picture or a file an ask brings.
+fn brings_thread_file(at: &str) -> bool {
+    !bare_kept_file(at) && names_thread_file(at)
+}
+
+/// [`kept_anew`], for a picture or a file an ask brings.
+fn brought_anew(at: &str) -> bool {
+    !bare_kept_file(at) && kept_anew(at)
+}
+
 /// Whether an ask's `src` or `at` names a file where its thread runs: not a
-/// picture or a file the hub keeps (`sha256:`, `pill-att://`), and no web
+/// picture or a file the hub keeps (`sha256:`, `pill-att://`, a wiki's
+/// `pill-wiki-asset://was_…` or its bare `was_…`), and no web
 /// address or other `scheme:` (`file://` included: shown as a card that
 /// opens it where it is, never kept), which the ask's own checks refuse.
 pub fn names_thread_file(at: &str) -> bool {
     let at = at.trim();
-    if at.is_empty() || at.starts_with("sha256:") || at.starts_with("pill-att://") || at.starts_with("//") {
+    if at.is_empty() || at.starts_with("sha256:") || at.starts_with("pill-att://") || at.starts_with("//") || crate::wiki::wiki_asset_of_uri(at).is_some() {
         return false;
     }
     !matches!(at.split_once(':'), Some((head, _)) if head.len() > 1 && head.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
@@ -1855,7 +1949,7 @@ pub fn names_thread_file(at: &str) -> bool {
 impl AskRaise {
     /// Every place it names a file ([`AskFilesMut`]).
     pub fn files_mut(&mut self) -> AskFilesMut<'_> {
-        AskFilesMut::of(self.blocks.iter_mut(), self.parts.iter_mut(), self.attachments.iter_mut())
+        AskFilesMut::of(self.blocks.iter_mut(), self.parts.iter_mut().map(|part| (&mut part.blocks, &mut part.spec)), self.attachments.iter_mut())
     }
 
     /// As the record takes it: each path the hub kept named as the
@@ -1871,11 +1965,20 @@ impl AskRaise {
     }
 }
 
+impl crate::ask::Ask {
+    /// Every place it shows a file, as the record holds it
+    /// ([`AskFilesMut`]): never its words (a title, a reason, a quote, a
+    /// link), whatever they name.
+    pub fn files_mut(&mut self) -> AskFilesMut<'_> {
+        AskFilesMut::of(self.blocks.iter_mut(), self.parts.iter_mut().map(|part| (&mut part.blocks, &mut part.spec)), self.attachments.iter_mut())
+    }
+}
+
 impl AskUpdate {
     /// Every place it names a file ([`AskFilesMut`]): its blocks, and the
     /// parts it adds or rewrites.
     pub fn files_mut(&mut self) -> AskFilesMut<'_> {
-        AskFilesMut::of(self.blocks.iter_mut().flatten(), self.add_parts.iter_mut().chain(self.replace_parts.iter_mut()), std::iter::empty())
+        AskFilesMut::of(self.blocks.iter_mut().flatten(), self.add_parts.iter_mut().chain(self.replace_parts.iter_mut()).map(|part| (&mut part.blocks, &mut part.spec)), std::iter::empty())
     }
 
     /// As the record takes it, as [`AskRaise::with_kept_media`].
@@ -7992,7 +8095,7 @@ commands! {
     "wiki.review_schedule_set" => WikiReviewScheduleSet(WikiReviewScheduleSet), Anyone, None, "Set how often a project's Hive Review runs by itself (every project starts `off`); `skip_when_inactive` (default on) skips an inactive project.";
     "wiki.check_watch_paths" => WikiCheckWatchPaths(WikiCheckWatchPaths), Anyone, None, "Say which paths a change touched, with its commit: every wiki page of the project that watches one of them is marked for review.";
     "wiki.move" => WikiMove(WikiMove), Anyone, None, "Move a wiki page to a new slug, or with `recursive` a whole folder, in one step: history and freshness kept, links in live pages rewritten. Regroups a flat or mixed root into subwikis as disciplines join. Refused for a project's `rules`, onto any page's slug (archived too) and into its own folder. A thread's move of a pinned page, or one rewriting a pinned page's links, asks the member first.\n\nMove a wiki page to a new slug, or with `recursive` a whole folder (archived pages too), in one step: ids, history, sources and freshness kept, a revision saying it moved, and links to it in live pages rewritten (never inside code). Refused for a project's `rules`, onto any page's slug (archived too) and into its own folder. A thread's move of a pinned page, or one rewriting a pinned page's links, asks the member first.";
-    "wiki.asset_upload" => WikiAssetUpload(WikiAssetUpload), Anyone, None, "Upload a picture to your wiki (your project's, or with `contact` a contact's) from a `path` on your machine, `data_base64` with a `filename`, or a kept `attachment` id: PNG, JPEG, GIF, WebP, AVIF (8 MiB) or SVG named `.svg` (2 MiB), known by its bytes. The same bytes give the same asset. Answers its `uri` and `markdown` for `wiki_write`, to show a spec's diagrams, mockups, logos or palettes.";
+    "wiki.asset_upload" => WikiAssetUpload(WikiAssetUpload), Anyone, None, "Upload a picture to your wiki (your project's, or with `contact` a contact's) from a `path` on your machine, `data_base64` with a `filename`, or a kept `attachment` id: PNG, JPEG, GIF, WebP, AVIF (8 MiB) or SVG named `.svg` (2 MiB), known by its bytes. The same bytes give the same asset. Answers its `uri` (an ask's `src` takes it, never its hash) and `markdown` for `wiki_write`, to show a spec's diagrams, mockups, logos or palettes.";
     "wiki.split" => WikiSplit(WikiSplit), Anyone, None, "Split an oversized wiki page into subpages, one per section copied word for word, then make it their overview at `overview_slug` (left out: archive it). All or none.\n\nSplit one oversized wiki page into focused subpages in one step: each part a section of it (named as `wiki_read`'s `section` names one) copied word for word to its own new slug, its headings raised so the section's own heading is the new page's first; then the page moved to `overview_slug` (its id and history kept; links to it rewritten) and rewritten as their overview, or archived when `overview_slug` is left out, naming the live pages still linking to it. All of it or none, checked first: refused for a project's `rules`, a pinned page, a page an open ask is about, a stale `expected_version`, a section the page lacks, or a slug that is taken.";
     "outward.record" => OutwardRecord(crate::outward::OutwardRecord), Anyone, None, "Record an outward action with its correlation ids, or update one by `id`: a charge, email, booking, ticket, order or deploy a reply may follow.";
     "decision.record" => DecisionRecord(crate::decision::DecisionRecord), Anyone, None, "Record a settled project decision (a choice or constraint) apart from rules; `supersedes` replaces an active one with a new decision. To withdraw, reverse or cancel a decision, use `decision_retract`.";
@@ -10754,6 +10857,133 @@ mod kept_ask_media {
         // Nothing kept: the command as it is.
         let plain: AskRaise = serde_json::from_value(json!({ "title": "Plain", "parts": [] })).unwrap();
         assert!(matches!(plain.with_kept_media(), std::borrow::Cow::Borrowed(_)));
+    }
+
+    /// What an ask names of what the hub keeps is found wherever it names a
+    /// file, each once; a wiki's picture kept with it is named as its
+    /// attachment in every one of those places, and the command as sent is
+    /// its caller's still.
+    #[test]
+    fn what_the_hub_keeps_is_found_everywhere_and_a_wikis_picture_named_as_kept() {
+        let hash = format!("sha256:{}", "ab".repeat(32));
+        let other = format!("sha256:{}", "cd".repeat(32));
+        let att = "pill-att://att_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let was = "pill-wiki-asset://was_01ARZ3NDEKTSV4RRFFQ69G5FA1";
+        let bare = "was_01ARZ3NDEKTSV4RRFFQ69G5FA2";
+        let mut raise: AskRaise = serde_json::from_value(json!({
+            "title": "Pick",
+            "blocks": [
+                { "kind": "media", "src": format!(" {was} ") },
+                { "kind": "gallery", "items": [{ "src": hash }, { "src": was, "title": "Mine", "alt": "A chart" }, { "src": "shots/a.png" }] },
+                { "kind": "compare", "items": [
+                    { "label": "A", "block": { "kind": "gallery", "items": [{ "src": was }, { "src": bare }] } },
+                    { "label": "B", "block": { "kind": "html_view", "path": att } },
+                ] },
+            ],
+            "parts": [{ "kind": "choice", "question": "Which?", "blocks": [{ "kind": "media", "src": was }], "options": [
+                { "id": "a", "label": "A", "consequence": "Ships.", "blocks": [{ "kind": "media", "src": was }, { "kind": "media", "src": other }] },
+            ] }],
+            "attachments": [{ "kind": "picture", "at": was }, { "kind": "file", "at": was, "note": "The chart" }, { "kind": "picture", "at": hash }, { "kind": "file", "at": att }, { "kind": "link", "at": "https://example.com" }],
+        }))
+        .unwrap();
+        let refs = raise.files_mut().kept_refs();
+        assert_eq!(refs, AskKeptRefs { pictures: vec![hash.clone(), other], attachments: vec![att.into()], wiki_assets: vec![was.into(), bare.into()] });
+        let paths: Vec<String> = raise.files_mut().named().into_iter().map(|(p, ..)| p).collect();
+        assert_eq!(paths, ["shots/a.png"], "a wiki's picture is no file where the thread runs");
+        for block in &raise.blocks {
+            block.check().unwrap();
+        }
+        raise.attachments.iter().for_each(|a| a.check().unwrap());
+        let original = raise.clone();
+        raise.kept_media = vec![
+            kept(was, false, "att_01ARZ3NDEKTSV4RRFFQ69G5FA3", "chart.svg", "image/svg+xml"),
+            kept(bare, false, "att_01ARZ3NDEKTSV4RRFFQ69G5FA4", "two.png", "image/png"),
+        ];
+        assert_eq!(*Command::AskRaise(raise.clone()).as_sent(), Command::AskRaise(original));
+        let named = raise.with_kept_media().into_owned();
+        let row = serde_json::to_string(&named).unwrap();
+        assert!(!row.contains("was_"), "{row}");
+        assert_eq!(row.matches("att_01ARZ3NDEKTSV4RRFFQ69G5FA3").count(), 7, "{row}");
+        let ReviewBlock::Media(first) = &named.blocks[0] else { panic!() };
+        assert_eq!((first.media_kind, first.mime.as_str(), first.title.as_str()), (Some(ReviewMediaKind::Image), "image/svg+xml", "chart.svg"));
+        let ReviewBlock::Gallery(gallery) = &named.blocks[1] else { panic!() };
+        assert_eq!((gallery.items[0].src.as_str(), gallery.items[1].title.as_str(), gallery.items[1].alt.as_str()), (hash.as_str(), "Mine", "A chart"));
+        let Attachment::File { title, media_type, .. } = &named.attachments[0] else { panic!("{:?}", named.attachments[0]) };
+        assert_eq!((title.as_str(), media_type.as_deref()), ("chart.svg", Some("image/svg+xml")));
+        let Attachment::File { note, .. } = &named.attachments[1] else { panic!() };
+        assert_eq!(note, "The chart");
+        // One that only starts as a wiki's picture is refused.
+        for wrong in [json!({ "kind": "picture", "at": "pill-wiki-asset://nope" }), json!({ "kind": "file", "at": "Pill-Wiki-Asset://" })] {
+            let wrong: Attachment = serde_json::from_value(wrong).unwrap();
+            assert!(wrong.check().unwrap_err().contains("the wiki asset's id"), "{wrong:?}");
+        }
+    }
+
+    /// A picture or a file an ask brings may name a kept file by its id
+    /// alone, as the app shows it: found as one, never a path, and never
+    /// renamed by a file of that name a block shows. A block's is a path.
+    /// Anything but the id exactly as the hub writes it is a path too; one
+    /// the app would trim into an id is refused.
+    #[test]
+    fn a_bare_kept_id_an_ask_brings_is_a_kept_file_and_a_blocks_is_a_path() {
+        let id = "att_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let padded = format!(" {id} ");
+        let mut raise: AskRaise = serde_json::from_value(json!({
+            "title": "Pick",
+            "blocks": [{ "kind": "media", "src": id }],
+            "parts": [],
+            "attachments": [{ "kind": "picture", "at": id }, { "kind": "file", "at": padded }, { "kind": "file", "at": id.to_lowercase() }, { "kind": "file", "at": "att_notes.txt" }, { "kind": "link", "at": id }],
+        }))
+        .unwrap();
+        assert_eq!(raise.files_mut().kept_refs(), AskKeptRefs { attachments: vec![id.into()], ..Default::default() });
+        let paths: Vec<String> = raise.files_mut().named().into_iter().map(|(p, ..)| p).collect();
+        assert_eq!(paths, [id.to_owned(), id.to_lowercase(), "att_notes.txt".into()], "the block's alone, and what is no id");
+        raise.kept_media = vec![kept(id, false, "att_01ARZ3NDEKTSV4RRFFQ69G5FA1", "shot.png", "image/png")];
+        let named = raise.with_kept_media().into_owned();
+        let ReviewBlock::Media(shot) = &named.blocks[0] else { panic!() };
+        assert_eq!(shot.src, "pill-att://att_01ARZ3NDEKTSV4RRFFQ69G5FA1");
+        assert_eq!(named.attachments, raise.attachments, "what it brings is left as it named it");
+        for at in [format!("\u{feff}{id}"), format!("{id}\u{feff}"), format!(" \u{feff}pill-att://{id}")] {
+            for kind in ["picture", "file"] {
+                let brought: Attachment = serde_json::from_value(json!({ "kind": kind, "at": at })).unwrap();
+                assert!(brought.check().unwrap_err().contains("U+FEFF"), "{at:?}");
+            }
+            let block: ReviewBlock = serde_json::from_value(json!({ "kind": "media", "src": at })).unwrap();
+            assert!(block.check().unwrap_err().contains("U+FEFF"), "{at:?}");
+        }
+    }
+
+    /// What an ask in the record shows as files is found in every place it
+    /// shows one, and in none of its words.
+    #[test]
+    fn an_asks_files_are_never_what_its_words_name() {
+        let att = |n: u8| format!("pill-att://att_01ARZ3NDEKTSV4RRFFQ69G5FA{n}");
+        let words = "pill-att://att_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let mut ask: crate::ask::Ask = serde_json::from_value(json!({
+            "id": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "title": words,
+            "state": "open",
+            "raised": { "at": 1, "by": { "kind": "hub" } },
+            "brief": { "context": words },
+            "context": words,
+            "blocks": [
+                { "kind": "media", "src": att(1), "title": words, "caption": words, "alt": words },
+                { "kind": "gallery", "caption": words, "items": [{ "src": att(2) }] },
+                { "kind": "compare", "items": [{ "label": words, "block": { "kind": "html_view", "path": att(3) } }, { "label": "B", "block": { "kind": "html_view", "html": words } }] },
+                { "kind": "quote", "text": words },
+                { "kind": "code", "text": words, "path": words },
+                { "kind": "diff", "path": words, "before": words, "after": words },
+                { "kind": "link", "url": "https://example.com", "title": words, "note": words },
+            ],
+            "parts": [{ "id": "p1", "spec": { "kind": "choice", "question": words, "options": [{ "id": "a", "label": words, "consequence": words, "blocks": [{ "kind": "media", "src": att(4) }] }] }, "blocks": [{ "kind": "media", "src": att(5) }] }],
+            "attachments": [{ "kind": "picture", "at": att(6) }, { "kind": "file", "at": att(7), "title": words, "note": words }, { "kind": "link", "at": words, "title": words, "note": words }],
+            "rev": 1,
+            "created_rev": 1,
+        }))
+        .unwrap();
+        let mut found = ask.files_mut().kept_refs().attachments;
+        found.sort_unstable();
+        assert_eq!(found, (1..=7).map(att).collect::<Vec<_>>());
     }
 
     /// An update's blocks and the parts it adds or rewrites are named as

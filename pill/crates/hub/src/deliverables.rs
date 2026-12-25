@@ -811,7 +811,7 @@ fn walls_to_check(uploads: &std::path::Path, id: &pill_proto::AttachmentId, send
 /// thread the member moves out of a sealed compartment opens what it made
 /// there to those who now see it, and one moved in closes what it made
 /// before to those outside. A removed thread's work stays where it was.
-async fn threads_seen(way: &WayIn, thread: &pill_proto::ThreadId, made: Vec<String>) -> std::collections::HashSet<String> {
+pub(crate) async fn threads_seen(way: &WayIn, thread: &pill_proto::ThreadId, made: Vec<String>) -> std::collections::HashSet<String> {
     let id = thread.clone();
     way.record
         .read(move |store| {

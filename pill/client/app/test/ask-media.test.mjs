@@ -13,7 +13,7 @@ const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "so
 const solid = await import(SOLID);
 const stubs = {
   "solid-js": `import { createEffect, createSignal, onCleanup, untrack } from ${JSON.stringify(SOLID)};`,
-  "../pictures": "const { loadPicture, detectPictureMediaType } = globalThis.__askMedia;",
+  "../pictures": "const { awaitPicture, detectPictureMediaType, loadPicture, pictureInMemory, picturesOnline } = globalThis.__askMedia;",
   "../sync": "const { link, read } = globalThis.__askMedia;",
   "../files/threadFile": "const { readKept, readWhole, readWholeBlob, nodeFor, extOf, PICTURE, MEDIA, safeMediaType, KEPT_PROBE } = globalThis.__askMedia;",
   "../md/imageRef": "const { SVG, SVG_MOST, blobUrl, dropUrl, fileUrl, pictureType } = globalThis.__askMedia;",
@@ -41,6 +41,8 @@ async function until(check, what, ms = 5000) {
 /** A client whose line is down until `reconnect()`: every read fails until then. */
 async function client() {
   const [link, setLink] = solid.createSignal(0, { ownedWrite: true });
+  // What the status says of the line, tracked as the app's is (`picturesOnline`).
+  const [online, setOnline] = solid.createSignal(false, { ownedWrite: true });
   let up = false;
   const calls = { picture: 0, file: 0, made: 0, dropped: 0, mimes: [], keptReads: [], reads: [], probes: [], fileMimes: [] };
   // What the hub answers a read (`attachment.picture`) with, when a test says: else it fails, as on a line that is down.
@@ -72,6 +74,9 @@ async function client() {
       return up ? "data:image/png;base64,AA" : null;
     },
     detectPictureMediaType: () => null,
+    awaitPicture: () => () => {},
+    pictureInMemory: () => null,
+    picturesOnline: online,
     readWhole: async (_thread, path, most) => {
       calls.file++;
       calls.most = most;
@@ -119,6 +124,7 @@ async function client() {
   const mod = await load("asks/askMedia", stubs);
   const reconnect = () => {
     up = true;
+    setOnline(true);
     setLink((n) => n + 1);
   };
   // The line is back, and nobody has said so yet (its `link()` count is as it was).
@@ -139,8 +145,8 @@ async function client() {
 test("a kept picture missed while the line was down is read again once it opens", async () => {
   const c = await client();
   const shown = c.mount(`sha256:${"ab".repeat(32)}`);
-  // Nothing from the cache: said in the row's two words, never a sentence.
-  await until(() => shown.media.why() === "Preview unavailable", "refused while down");
+  // Nothing from the cache, and no line to ask on: said so in a row's two words, never as if the picture were gone.
+  await until(() => shown.media.why() === "Source offline", "not read while down");
   assert.equal(shown.media.url(), null);
   assert.equal(c.calls.picture, 1);
   c.reconnect();

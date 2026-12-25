@@ -62,6 +62,9 @@ const STUBS = {
     export const usePicture = () => () => null;
     export const isPictureSrc = () => false;
     export const loadPicture = () => Promise.resolve(null);
+    export const awaitPicture = () => () => {};
+    export const pictureInMemory = () => null;
+    export const picturesOnline = () => true;
     export const warmPicture = () => {};
     export const seedPicture = () => {};
     export const picturesIdle = () => Promise.resolve();

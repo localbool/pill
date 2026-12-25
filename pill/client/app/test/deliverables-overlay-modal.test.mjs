@@ -61,18 +61,20 @@ function world(app, name) {
   return { project, thread };
 }
 
+/** An ask on `thread`, by the thread; by the member when it brings a file he uploaded, never carried to the thread. */
 function raise(app, thread, title, extra = {}) {
   cmd(
     app.hub,
     "ask.raise",
     {
+      thread,
       title,
       blocking: false,
       context: "The launch needs a day before Friday.",
       parts: [{ id: "day", kind: "choice", question: "Which day do we ship?", options: [{ id: "fri", label: "Friday", consequence: "Before the weekend." }, { id: "mon", label: "Monday", consequence: "A quieter start." }], recommended: "fri" }],
       ...extra,
     },
-    thread,
+    extra.attachments ? undefined : thread,
   );
   const id = rows(app.hub, "ask").find((a) => a.title === title)?.id;
   assert.ok(id, `${title} raised`);
