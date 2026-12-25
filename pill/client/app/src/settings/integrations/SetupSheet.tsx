@@ -30,7 +30,7 @@ import { asSentence } from "../../shell/refusals";
 import { Ic, str } from "../../ui";
 import { FaultNote, IntegrationIcon, Scopes, scopesFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
-import { failureCopy } from "./failureCopy";
+import { copyAs, failureCopy } from "./failureCopy";
 import type { FailureCopy } from "./failureCopy";
 import { closeSetup, openIntegrations, setupRequest } from "./launch";
 import type { SetupRequest } from "./launch";
@@ -270,7 +270,9 @@ export interface Setup {
    * frames, logs, JSON and terminal sign-in hints left out, else `fallback`.
    */
   toolWords: (reason: string, fallback: string) => string;
-  /** What a failure said in full, by the line `words` or `toolWords` gave for it: empty where it said no more. */
+  /** `said`, the line already chosen for a refusal, with what the hub said in full kept for its Details. Gives `said`. */
+  saidAs: (reason: string, said: string) => string;
+  /** What a failure said in full, by the line `words`, `toolWords` or `saidAs` gave for it: empty where it said no more. */
   detailsOf: (line: string) => string;
   /** Closes the sheet, then opens an entry's page (a link out of the sheet). */
   goTo: (id: string) => void;
@@ -844,6 +846,8 @@ function Frame(props: FrameProps): JSX.Element {
   const words = (reason: string, fallback: string) => keepRaw(failureCopy(reason, fallback, "hub"));
   // A tool's own install or check failure (npm's reason, a probe's `Error: …`): its sentence kept where it is safe.
   const toolWords = (reason: string, fallback: string) => keepRaw(failureCopy(reason, fallback, "tool"));
+  // A refusal whose line is chosen already (`remoteFinishWords`): said as it is, never read for a plainer one.
+  const saidAs = (reason: string, said: string) => keepRaw(copyAs(reason, said));
   /** What the failure on show said in full, where it said more than its line. */
   const faultDetails = () => raws.get(fault()) ?? "";
 
@@ -1328,6 +1332,7 @@ function Frame(props: FrameProps): JSX.Element {
       takeBack,
       fall,
       words,
+      saidAs,
       toolWords,
       detailsOf: (line: string) => raws.get(line) ?? "",
       goTo,

@@ -1446,7 +1446,7 @@ test("#24889 N2: the companion the gone copy names is Detail's own (signsInWith 
 test("#31489: a tool's install and check failures say the tool's own reason (toolFailureWords), the hub's stay plainWords", async () => {
   const { toolFailureWords } = await load("shell/refusals");
   // Wave 2C: each goes through `failureCopy`, whose one line is `toolFailureWords`' (a tool's) or `plainWords`' (the hub's).
-  assert.match(SHEET, /import \{ failureCopy \} from "\.\/failureCopy";/);
+  assert.match(SHEET, /import \{ copyAs, failureCopy \} from "\.\/failureCopy";/);
   assert.match(SHEET, /const toolWords = \(reason: string, fallback: string\) => keepRaw\(failureCopy\(reason, fallback, "tool"\)\);/);
   assert.match(SHEET, /const words = \(reason: string, fallback: string\) => keepRaw\(failureCopy\(reason, fallback, "hub"\)\);/);
   assert.match(SHEET, /return a\.ok \? "" : toolWords\(a\.reason, `\$\{e\.name\} could not be added to \$\{hostName\(\)\}\.`\);/, "the install says npm's reason");

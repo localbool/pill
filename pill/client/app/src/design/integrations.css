@@ -1964,6 +1964,7 @@ html[data-u-at="phone"] :is(.um-int-setup, .um-int-add, .um-int-top) :is(input, 
 }
 .um-int-fault-b > span {
   color: var(--u-text);
+  text-wrap: pretty;
 }
 .um-int-why {
   min-width: 0;

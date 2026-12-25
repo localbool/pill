@@ -28,7 +28,7 @@ import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound,
 import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
-import { remoteStartWords } from "./remoteWords";
+import { NOT_APPROVED, couldNotFinish, remoteFinishWords, remoteStartWords } from "./remoteWords";
 import { Inputs, Wait, WayLine, an, asksAnything, clock, noun, openOut, secsLeft, useWay, waitsOn } from "./SetupFields";
 import type { InputsHandle } from "./SetupFields";
 import { ExtensionPairSetup } from "./ExtensionPairSetup";
@@ -979,7 +979,9 @@ export const toolAnnotationsReadOnly = (way: RawWay | undefined): boolean =>
  * A sign-in that could not start, failed, ran out or was stopped says so at once, then takes back the connection and
  * profile it made (`x.takeBack`), so no new profile is left reading as Connected behind it; a profile signed in again
  * is kept, and a new try waits for the take-back first. Why it could not start is said plainly (`remoteStartWords`):
- * the vendor's server down or not reached, its refusal to register Pill, never only "could not start".
+ * the vendor's server down or not reached, its refusal to register Pill, never only "could not start". So is why it
+ * could not finish once the vendor sent the member back (`remoteFinishWords`): "The sign-in was not approved" is
+ * said only of one they turned down there.
  *
  * `cli`: a program on a machine the hub signs in itself (`oauth_pkce` with a `token_env`: Email's Google and Microsoft
  * ways, Zoho Cliq; Google Analytics and Search Console). The same sign-in, with the program added to the machine first
@@ -991,7 +993,6 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const cli = !!p.cli;
   // A program's own sign-in names the way chosen (Google, Outlook); a hosted server, its vendor.
   const who = cli ? x.who : x.vendor;
-  const closedIt = "You closed the page before approving.";
   const out = "The sign-in ran out.";
   const lost = "Pill could not reach the hub. Try again.";
   const [started, setStarted] = createSignal<RemoteMcpOauthStarted | null>(null, { ownedWrite: true });
@@ -1078,7 +1079,11 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       if (!x.live(gen) || end.state === "cancelled") return;
       if (end.state === "expired" || end.state === "failed") {
         if (end.state === "expired") x.to("expired");
-        else x.to("failed", end.away ? lost : x.words(end.reason, closedIt));
+        else {
+          const said = end.away ? lost : remoteFinishWords(end.reason, who);
+          // Their own no needs no Details: the hub's words only say it again.
+          x.to("failed", end.away || said === NOT_APPROVED ? said : x.saidAs(end.reason, said));
+        }
         return takeBack();
       }
       // Signed in, by the address pasted or the vendor's own way back: nothing is left to paste while it is finished,
@@ -1189,7 +1194,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     </Show>
   );
   x.use({
-    fail: () => closedIt,
+    fail: () => couldNotFinish(who),
     expired: () => out,
     cancel: drop,
     act: () => {

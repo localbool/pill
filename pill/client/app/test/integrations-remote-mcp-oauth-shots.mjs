@@ -23,6 +23,11 @@
 //   c-paste-refused    an address the hub refused, in its own words (remote_mcp_oauth.rs `pasted_return`)
 //   d-expired          the sign-in ran out
 //   d-error            the hub refused the start
+//   f-too-long         approved in Linear, then its server's answer longer than Pill reads: never that it was not approved
+//   f-too-long-details the same, its Details open: what the hub said in full
+//   f-check            approved, then Linear's server refused the new sign-in
+//   f-down             approved, then Linear's server answered 503
+//   f-turned-down      the member's own no in Linear: "The sign-in was not approved.", with no Details
 //   e-lower-confirm    a hosted profile's level lowered from its page: asked first
 //   e-signed-out       once lowered: Signed out, "Level lowered, sign in again", "Sign in again" (the row stood in: a seed
 //                      holds no sign-in to let go, see the stub)
@@ -340,6 +345,35 @@ function seed(app) {
   return idOf(p);
 }
 
+/** A sign-in the vendor sent back, then ended by the hub (`remote_mcp_oauth.rs` `trade`), in the hub's own words. */
+const NOT_APPROVED = "The sign-in was not approved.";
+const FINISHES = [
+  ["f-too-long", "linear did not take the new sign-in: https://mcp.linear.app/mcp answered with more than 8388608 bytes", "Signed in, but Linear sent more than Pill can read."],
+  ["f-check", "linear did not take the new sign-in: it refused the token", "Signed in, but Linear's check did not pass. Try again."],
+  ["f-down", "linear did not take the new sign-in: https://mcp.linear.app/mcp answered 503", "Linear's server is not answering right now. Try again later."],
+  ["f-turned-down", "the authorization server refused the sign-in: access_denied", NOT_APPROVED],
+];
+/** The failure's line on one row, at every width: no last word left alone under it. */
+const ONE_ROW = `(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.u-sheet .um-int-fault-b > span')); const rows = new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size; return rows === 1 ? [] : ['the line takes ' + rows + ' rows']; })()`;
+async function finishes(app, tag) {
+  await setStub(app, "pending");
+  await openSheet(app, "linear");
+  let press = /^Continue to /;
+  for (const [name, reason, says] of FINISHES) {
+    await setStub(app, { reason });
+    if (!(await click(app, ".u-sheet", press))) missed.push(`${name}-${tag}: no ${press}`);
+    press = /^Try again$/;
+    await toFoot(app);
+    const never = ["https://", "answered", ...(says === NOT_APPROVED ? ["Details"] : [NOT_APPROVED])];
+    await shot(app, name, tag, { ready: `${text(".u-sheet")}.includes(${J(says)})`, must: [says, "Try again"], never, ...(name === "f-too-long" ? { check: ONE_ROW } : {}) });
+    if (name !== "f-too-long") continue;
+    const opened = await app.run(`(() => { const d = document.querySelector('.u-sheet .um-int-fault details'); d?.querySelector('summary').click(); return !!d; })()`);
+    if (!opened) missed.push(`${name}-details-${tag}: no Details`);
+    await shot(app, `${name}-details`, tag, { must: [says, "answered with more than 8388608 bytes"] });
+  }
+  await closeSheets(app);
+}
+
 async function walk(app, tag, mode) {
   // The field takes the caret as it comes, but on a phone.
   const caret = !tag.startsWith("phone");
@@ -430,6 +464,9 @@ async function walk(app, tag, mode) {
   await toFoot(app);
   await shot(app, "d-error", tag, { ready: `${text(".u-sheet")}.includes(${J(unreached)})`, must: [unreached, "Try again"] });
   await closeSheets(app);
+
+  // f: approved in Linear, then not finished by the hub; and the member's own no there.
+  await finishes(app, tag);
 
   // e: a hosted profile's level lowered from its page: asked first, then signed out by the hub.
   await setStub(app, "pending");

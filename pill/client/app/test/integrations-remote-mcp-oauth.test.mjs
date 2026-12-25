@@ -411,6 +411,118 @@ test("why a hosted sign-in could not start is said plainly: the vendor down, not
 });
 
 const { asSentence, plainWords } = await load("shell/refusals");
+
+/** The hub's own reasons for a finish that failed after the member approved (`remote_mcp_oauth.rs` `trade`), as they reach the sheet. */
+const AFTER = {
+  tooLong: "linear did not take the new sign-in: https://mcp.linear.app/mcp answered with more than 8388608 bytes",
+  refused: "linear did not take the new sign-in: it refused the token",
+  status: "linear did not take the new sign-in: https://mcp.linear.app/mcp answered 403",
+  down: "linear did not take the new sign-in: https://mcp.linear.app/mcp answered 503",
+  exchange: "https://mcp.linear.app/token refused the code: invalid_grant: the code has expired",
+  audience: "the access token is for another audience than https://mcp.linear.app/mcp: refused",
+};
+/** A program's own (`integrations/oauth_pkce.rs`, `integrations/oauth_broker.rs`): each as the hub says it. */
+const PROGRAM = {
+  region: "your account is in Zoho's IN data center (zoho.in), not the one this profile names: pick that data center, then sign in again",
+  down: "the sign-in server answered the code with 503",
+  downNoJson: "the sign-in server answered the code with 502 and no JSON",
+  downTraced: "the sign-in server answered the code (intuit_tid 1-ab) with 500",
+  broker: "the sign-in broker could not be reached for the code: https://signin.example.com/token did not answer within 20 s",
+  unreached: "the sign-in server could not be reached for the code: https://accounts.zoho.com/oauth/v2/token could not be reached",
+  refused: "the sign-in server refused the code: invalid_code",
+  vendorError: "the sign-in server refused the sign-in: server_error",
+  noToken: "the sign-in server answered the code with 200 and no JSON",
+  tooLong: "the sign-in server's answer to the code is too long",
+  twice: "that address names a parameter twice",
+  declined: "you did not approve the sign-in",
+  // What the member must do first is said: trying again alone would end the same way.
+  noRefresh: "the sign-in server gave no refresh token, so Pill could not keep you signed in: sign in again and approve offline access",
+  pastReading: "the sign-in server granted more than reading: a Read-only sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
+  pastAsked: "the sign-in server granted more than was asked for: that sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
+};
+const NOT_APPROVED = "The sign-in was not approved.";
+
+const PROGRAM_SAYS = {
+  region: "Your account is in another data center. Set Data center to zoho.in, then try again.",
+  down: "Zoho Cliq's server is not answering right now. Try again later.",
+  downNoJson: "Zoho Cliq's server is not answering right now. Try again later.",
+  downTraced: "Zoho Cliq's server is not answering right now. Try again later.",
+  broker: "Your hub could not reach Pill's sign-in service. Try again later.",
+  unreached: "Your hub could not reach Zoho Cliq's server. Check the hub's internet connection, then try again.",
+  refused: "Zoho Cliq's sign-in could not finish. Try again.",
+  vendorError: "Zoho Cliq's sign-in could not finish. Try again.",
+  noToken: "Zoho Cliq's sign-in could not finish. Try again.",
+  tooLong: "Zoho Cliq's sign-in could not finish. Try again.",
+  twice: "Zoho Cliq's sign-in could not finish. Try again.",
+  declined: NOT_APPROVED,
+  noRefresh: "The sign-in server gave no refresh token, so Pill could not keep you signed in: sign in again and approve offline access",
+  pastReading: "The sign-in server granted more than reading: a Read-only sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
+  pastAsked: "The sign-in server granted more than was asked for: that sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
+};
+
+test("why a hosted sign-in could not finish is said plainly: only the member's own no at the vendor is not approved", () => {
+  const who = "Linear";
+  assert.equal(words.NOT_APPROVED, NOT_APPROVED);
+  const said = (reason) => words.remoteFinishWords(reason, who);
+  const check = "Signed in, but Linear's check did not pass. Try again.";
+  const reach = "Your hub could not reach Linear's server. Check the hub's internet connection, then try again.";
+  const unfinished = "Linear's sign-in could not finish. Try again.";
+  // The member said no at the vendor, before any code: `code_from_redirect`'s words, and a program's sign-in server's.
+  for (const code of ["access_denied", "user_denied", "user_cancelled_login", "cancelled"]) assert.equal(said(`the authorization server refused the sign-in: ${code}`), NOT_APPROVED, code);
+  // Any other error the vendor sent back is not the member's doing.
+  for (const code of ["server_error", "invalid_scope", "temporarily_unavailable"]) assert.equal(said(`the authorization server refused the sign-in: ${code}`), unfinished, code);
+  // Approved, then its server's check: too long an answer, a refused token, any other answer.
+  const long = "Signed in, but Linear sent more than Pill can read.";
+  assert.equal(said(AFTER.tooLong), long);
+  assert.equal(said("linear did not take the new sign-in: https://mcp.linear.app/mcp broke off its answer, or it was longer than 262144 bytes"), long, "as an older hub says it");
+  // The token's own answer too long: no sign-in was had yet, so none is claimed.
+  for (const r of ["https://mcp.linear.app/token answered with more than 262144 bytes", "https://mcp.linear.app/token broke off its answer, or it was longer than 262144 bytes"]) assert.doesNotMatch(said(r), /^Signed in/, r);
+  for (const r of [AFTER.refused, AFTER.status, "linear did not take the new sign-in: it did not list its tools", "linear did not take the new sign-in: https://mcp.linear.app/mcp answered with neither JSON nor an event stream"]) assert.equal(said(r), check, r);
+  // Its server down or not reached, at the check or as the code was traded: said as it is for a start.
+  for (const r of [AFTER.down, "https://mcp.linear.app/token answered 502"]) assert.equal(said(r), "Linear's server is not answering right now. Try again later.", r);
+  for (const why of ["https://mcp.linear.app/mcp could not be reached", "https://mcp.linear.app/mcp did not answer within 20 s", "https://mcp.linear.app/mcp did not finish its answer in time", "https://mcp.linear.app/mcp broke off its answer", "mcp.linear.app does not resolve", "TLS to https://mcp.linear.app failed", "TLS to https://mcp.linear.app did not finish within 10 s"])
+    for (const r of [why, `linear did not take the new sign-in: ${why}`]) assert.equal(said(r), reach, r);
+  // The code not traded, or a token meant for another server.
+  for (const r of [AFTER.exchange, AFTER.audience, "", "boom_code: `x`"]) assert.equal(said(r), unfinished, r);
+  // A plain sentence of the hub's is said as it is.
+  assert.equal(said("that profile was removed while it signed in"), "That profile was removed while it signed in");
+  for (const r of Object.values(AFTER)) assert.doesNotMatch(said(r), /https?:|\/|_|\d|not approved/, r);
+  // A start whose TLS failed is a server not reached too.
+  assert.equal(words.remoteStartWords("TLS to https://mcp.linear.app failed", { who, ownClient: false }, "x"), "Your hub could not reach Linear's server. Check the hub's internet connection and the server address, then try again.");
+});
+
+test("why a program's own sign-in could not finish is said plainly, from the hub's own sentences for one", () => {
+  const said = (reason) => words.remoteFinishWords(reason, "Zoho Cliq");
+  for (const [k, want] of Object.entries(PROGRAM_SAYS)) assert.equal(said(PROGRAM[k]), want, k);
+  assert.deepEqual(Object.keys(PROGRAM_SAYS), Object.keys(PROGRAM), "every one of them");
+  // Each data center by its own domain, exactly.
+  for (const domain of ["zoho.com", "zoho.com.au", "zohocloud.ca"]) assert.equal(said(PROGRAM.region.replace("zoho.in", domain)), `Your account is in another data center. Set Data center to ${domain}, then try again.`);
+});
+
+test("the words of a finish that failed are the hub's own (`remote_mcp.rs`, `remote_mcp_oauth.rs`, `oauth_pkce.rs`, `oauth_broker.rs`)", () => {
+  const hubSource = (file) => readFileSync(resolve(SRC, "../../../crates/hub/src", file), "utf8");
+  assert.ok(hubSource("remote_mcp.rs").includes('pub const TOO_LONG: &str = " answered with more than ";'));
+  assert.ok(hubSource("remote_mcp.rs").includes('format!("the authorization server refused the sign-in: {code}")'));
+  assert.ok(hubSource("remote_mcp_oauth.rs").includes("did not take the new sign-in: {why}"));
+  const pkce = hubSource("integrations/oauth_pkce.rs");
+  for (const line of [
+    "data center ({domain}), not the one this profile names: pick that data center, then sign in again",
+    '"in" => "zoho.in"',
+    'format!("the sign-in server answered the {what} with {status}")',
+    'format!("the sign-in server answered the {what} with {status} and no JSON")',
+    `format!("the sign-in server's answer to the {what} is too long")`,
+    'format!("the sign-in server refused the {what}: {code}")',
+    'format!("the sign-in server refused the sign-in: {code}")',
+    'format!("the sign-in server could not be reached for the {what}: {why}")',
+    '"that address names a parameter twice"',
+    '"you did not approve the sign-in"',
+    ...[PROGRAM.noRefresh, PROGRAM.pastReading, PROGRAM.pastAsked].map((said) => `"${said}"`),
+  ])
+    assert.ok(pkce.includes(line), line);
+  const broker = hubSource("integrations/oauth_broker.rs");
+  for (const line of ['format!("the sign-in broker could not be reached for the {what}: {why}")', 'format!("{what} (intuit_tid {trace})")']) assert.ok(broker.includes(line), line);
+});
+
 const { inFlight } = await load("settings/integrations/inFlight");
 const { madeRows } = await load("settings/integrations/madeRows");
 
@@ -536,6 +648,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
   let why = "";
   let parts = {};
   const finished = [];
+  const kept = [];
   const x = {
     vendor: "Zoho Cliq",
     who: "Zoho Cliq",
@@ -561,6 +674,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     Can: () => null,
     // The frame's `words` (`failureCopy`) says a hub's plain sentence through `plainWords`: a capital, no full stop.
     words: (r, f) => plainWords(r, "") || f,
+    saidAs: (r, said) => (kept.push([r, said]), said),
     use: (p) => (parts = p),
     install: async () => {
       await rpc("install", () => {});
@@ -616,6 +730,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     sent,
     hubCalls,
     finished,
+    kept,
     stage: () => stage,
     why: () => why,
   };
@@ -688,6 +803,33 @@ test("a sign-in that ran out, failed or was stopped takes back what it made; one
   await waitFor(() => done.finished.length > 0, { label: "the sign-in finished" });
   assert.deepEqual(done.rows, { connections: ["con_1"], profiles: ["ipr_2"] });
   assert.deepEqual(done.finished, [{ lead: "Connected to ", profile: "ipr_2", connection: "con_1" }]);
+});
+
+test("a sign-in that failed after the member approved says what stopped it, never that they did not", async () => {
+  const run = async (end, more = {}) => {
+    const sheet = await remoteSheet({ start: started(), end, ...more });
+    sheet.act().on();
+    await waitFor(() => sheet.stage() === "failed" && bare(sheet.rows), { label: "failed, and taken back" });
+    assert.equal(sheet.act().label, "Try again");
+    assert.deepEqual(sheet.finished, []);
+    return sheet;
+  };
+  const wants = {
+    tooLong: "Signed in, but Zoho Cliq sent more than Pill can read.",
+    refused: "Signed in, but Zoho Cliq's check did not pass. Try again.",
+    status: "Signed in, but Zoho Cliq's check did not pass. Try again.",
+    down: "Zoho Cliq's server is not answering right now. Try again later.",
+    exchange: "Zoho Cliq's sign-in could not finish. Try again.",
+    audience: "Zoho Cliq's sign-in could not finish. Try again.",
+  };
+  // Each kind with the hub's own sentences for it: a hosted server's, then a program's.
+  for (const [cli, reasons, says] of [[false, { ...AFTER, declined: "the authorization server refused the sign-in: access_denied" }, { ...wants, declined: NOT_APPROVED }], [true, PROGRAM, PROGRAM_SAYS]])
+    for (const [k, want] of Object.entries(says)) {
+      const sheet = await run({ state: "failed", reason: reasons[k] }, { cli });
+      assert.equal(sheet.why(), want, k);
+      assert.deepEqual(sheet.kept, want === NOT_APPROVED ? [] : [[reasons[k], want]], "what the hub said in full kept for Details, but for their own no");
+    }
+  assert.equal((await run({ state: "failed", reason: "", away: true })).why(), "Pill could not reach the hub. Try again.");
 });
 
 test("Stop, then Continue at once: the new try waits for the take-back and builds fresh rows, never on one about to go (Review 1 P2-1a)", async () => {

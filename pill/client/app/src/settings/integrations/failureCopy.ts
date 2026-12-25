@@ -333,7 +333,11 @@ export function failureCopy(reason: unknown, fallback: string, from: "hub" | "to
     summary = say(line);
     if (summary) break;
   }
-  summary = unled(summary) || fallback;
+  return copyAs(reason, unled(summary) || fallback);
+}
+
+/** A failure said as `summary`, words chosen for it already: `details` is what was said in full, as `failureCopy` keeps it. */
+export function copyAs(reason: unknown, summary: string): FailureCopy {
   const details = cleanDetails(reason);
   return { summary, details: details && !saysNoMore(details, summary) ? details : "" };
 }
