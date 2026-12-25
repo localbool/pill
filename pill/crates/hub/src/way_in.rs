@@ -40,7 +40,7 @@ use pill_gateway::hub::Secret;
 use pill_gateway::trial::{Trial, Trier};
 use pill_proto::ask::ASSISTANT_THROUGH;
 use pill_proto::command::AccountAdd;
-use pill_proto::{Account, AccountKind, Actor, Applied, Caller, Command, Envelope, IdGen, Rejected, RowKind, RowRef, SignIn, SignInState, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{Account, AccountKind, Actor, Applied, Caller, Command, Envelope, IdGen, Rejected, Revision, RowKind, RowRef, SignIn, SignInState, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
@@ -266,8 +266,17 @@ pub struct WayIn {
 }
 
 /// What a finished sign-in the hub holds hands on: the account, what to
-/// keep, and its plan.
-type Handed = (String, crate::signed_in::Held, Option<String>);
+/// keep, its plan, and, of one the hub runs, which sign-in it is.
+type Handed = (String, crate::signed_in::Held, Option<String>, Option<UnderWay>);
+
+/// A hub-run sign-in being finished, until the record has it.
+struct UnderWay {
+    /// It is with its provider: its code is traded once.
+    _trading: crate::oauth_capture::Trading,
+    /// Its row as it was started: the record takes the finish of that one
+    /// alone, never of one started since.
+    rev: Revision,
+}
 
 /// What `apply` settled before `apply_now` (`apply_first`): an answer
 /// (the hub's own, or a command applied its own way), or the envelope as the
@@ -343,6 +352,23 @@ struct AfterYes {
 /// what is done with its answer: none where the yes was finished before.
 type ToFinish = Option<(Envelope, Box<AfterYes>)>;
 
+/// Whether the record refused what `held` hands in as its sign-in's row has
+/// moved on, by `current`, the rows as they are.
+fn superseded(held: Option<&Handed>, current: &[pill_proto::Current]) -> bool {
+    let Some((account, _, _, Some(under_way))) = held else { return false };
+    current.iter().any(|now| now.row.kind == RowKind::SignIn && now.row.id == *account && now.rev != under_way.rev)
+}
+
+/// The hub's own word of the sign-in `flow` runs, taken only while its row is
+/// the one the flow was started for.
+fn of_flow(id: String, command: Command, account: &str, flow: &crate::oauth::Flow) -> Envelope {
+    let envelope = Envelope::new(id, Actor::Hub, command);
+    match flow.sign_in_rev {
+        Some(rev) => envelope.expecting(RowRef::new(RowKind::SignIn, account.to_owned()), rev),
+        None => envelope,
+    }
+}
+
 /// What a thread is told of a yes to its setting that was not done: why,
 /// unless that is the member's alone to hear (`refusal_told_member_alone`).
 fn told_thread(alone: bool, detail: String, restart: bool) -> String {
@@ -359,6 +385,8 @@ const HANDED_IN: &str = "kept by the hub";
 /// A sign-in finished again while its provider has what was handed in, as the
 /// record says it too.
 const WITH_ITS_PROVIDER: &str = "what was handed in is already with the provider";
+/// A sign-in finished after its row moved on ([`UnderWay`]).
+const SUPERSEDED: &str = "this sign-in was called off, or started again since";
 /// What the hub hands in for a device-code sign-in the person approved:
 /// never a secret.
 pub(crate) const DEVICE_APPROVED: &str = "approved at the provider";
@@ -3291,6 +3319,12 @@ impl WayIn {
         // What a member pasted to finish a sign-in the hub holds is kept
         // here; the record is told only that it was handed in.
         let held = self.take_sign_in(&mut envelope).await?;
+        // Trading its code, and making it ready, may take minutes: called off
+        // or started again by the time the record is told, it changes nothing
+        // of the sign-in that waits now.
+        if let Some((account, _, _, Some(under_way))) = &held {
+            envelope.expect.push(Expect { row: RowRef::new(RowKind::SignIn, account.clone()), rev: under_way.rev });
+        }
         // A page's content is kept here; the record is given where.
         self.keep_page(&mut envelope.command)?;
         // So is a reader's text.
@@ -3665,12 +3699,15 @@ impl WayIn {
         // The token, once, in the first answer alone.
         let applied = match applied {
             Ok(done) if !done.replayed => Ok(self.places.after(&command, minted, done).await),
+            Err(Rejected::Expect { current }) if superseded(held.as_ref(), &current) => Err(Rejected::conflict(SUPERSEDED)),
             other => other,
         };
         // Told again (its answer was lost, or keeping it failed after the
         // record took it), it is kept now: `hold_sign_in` acts only while
         // the sign-in is still with the hub, so it is never kept twice.
-        if let (Some((account, held, plan)), Ok(_)) = (held, &applied) {
+        // With its provider no more (`_under_way`) only once the record says it
+        // is handed in: until then the same code pasted again is refused.
+        if let (Some((account, held, plan, _under_way)), Ok(_)) = (held, &applied) {
             self.hold_sign_in(&id, &account, held, plan).await?;
         }
         if let (Some(removed), Ok(done)) = (removing, &applied) {
@@ -3862,7 +3899,7 @@ impl WayIn {
             Some(descriptor) => self.ready(&account, descriptor, held, false).await.map_err(Rejected::invalid)?,
             None => (held, None),
         };
-        Ok(Some((account.name, held, plan)))
+        Ok(Some((account.name, held, plan, None)))
     }
 
     /// Finishes a hub-run sign-in with the return one of the member's
@@ -3871,23 +3908,21 @@ impl WayIn {
     /// provider already, or a hub that cannot reach the provider at all,
     /// uses nothing up. None where none was caught for the sign-in under way.
     async fn finish_caught(&self, account: &str) -> Result<Option<Handed>, Rejected> {
-        let Some(_trading) = self.oauth_capture.trade(account) else { return Err(Rejected::conflict(WITH_ITS_PROVIDER)) };
+        let flow = self.flow(account);
+        let trading = match &flow {
+            Some(flow) => Some(self.trade(account, flow)?),
+            None => None,
+        };
         let name = account.to_owned();
         let rows = self.record.read(move |store| Ok((store.find::<Account>(&name)?, store.find::<SignIn>(&name)?))).await;
         let Ok((Some(account), Some(sign_in))) = rows else { return Ok(None) };
         if account.kind != AccountKind::SignIn || account.serves.own_turns() {
             return Ok(None);
         }
-        // As the record would refuse it, once the code was spent.
-        match sign_in.state {
-            SignInState::Waiting if self.clock.now() < sign_in.lapses_at => {}
-            SignInState::Waiting => return Err(Rejected::conflict("the sign-in has lapsed; start it again")),
-            SignInState::Checking => return Err(Rejected::conflict(WITH_ITS_PROVIDER)),
-            SignInState::Done => return Err(Rejected::conflict("the sign-in is already done")),
-            SignInState::Failed | SignInState::Lapsed => return Err(Rejected::conflict("the sign-in has ended; start it again")),
-        }
+        self.still_waits(&sign_in)?;
         let Some(descriptor) = crate::providers::registry().find(&account.provider).filter(|d| crate::oauth::runs(d)) else { return Ok(None) };
-        let Some(flow) = self.flow(&account.name) else { return Ok(None) };
+        let (Some(flow), Some(trading)) = (flow, trading) else { return Ok(None) };
+        let under_way = UnderWay { _trading: trading, rev: flow.sign_in_rev.unwrap_or(sign_in.rev) };
         self.may_sign_in_over(&account).await.map_err(Rejected::invalid)?;
         descriptor.may_serve(&account.format, &account.address).map_err(Rejected::invalid)?;
         crate::oauth::may_exchange(&descriptor).map_err(Rejected::invalid)?;
@@ -3897,17 +3932,43 @@ impl WayIn {
             crate::oauth_capture::Taken::Spent => return Err(Rejected::conflict("this sign-in's return was used already; start the sign-in again")),
             crate::oauth_capture::Taken::None => return Ok(None),
         };
-        self.finish_oauth(&account, &descriptor, &flow, &format!("{}?{query}", flow.redirect_uri)).await.map(Some).map_err(Rejected::invalid)
+        let (held, plan) = self.finish_oauth(&account, &descriptor, &flow, &format!("{}?{query}", flow.redirect_uri)).await.map_err(Rejected::invalid)?;
+        Ok(Some((account.name, held, plan, Some(under_way))))
+    }
+
+    /// Takes `flow` to its provider, unless it is there already.
+    fn trade(&self, account: &str, flow: &crate::oauth::Flow) -> Result<crate::oauth_capture::Trading, Rejected> {
+        self.oauth_capture.trade(account, &flow.state).ok_or_else(|| Rejected::conflict(WITH_ITS_PROVIDER))
+    }
+
+    /// Refuses a sign-in that waits for nothing any more, as the record would
+    /// once its code was spent.
+    fn still_waits(&self, sign_in: &SignIn) -> Result<(), Rejected> {
+        match sign_in.state {
+            SignInState::Waiting if self.clock.now() < sign_in.lapses_at => Ok(()),
+            SignInState::Waiting => Err(Rejected::conflict("the sign-in has lapsed; start it again")),
+            SignInState::Checking => Err(Rejected::conflict(WITH_ITS_PROVIDER)),
+            SignInState::Done => Err(Rejected::conflict("the sign-in is already done")),
+            SignInState::Failed | SignInState::Lapsed => Err(Rejected::conflict("the sign-in has ended; start it again")),
+        }
     }
 
     /// Finishes a hub-run sign-in with what was handed in, pasted or by a
-    /// helper: refused while it is with its provider already, and the return
-    /// a machine caught of it is then used for nothing.
+    /// helper: refused while it is with its provider already, or once it
+    /// waits no longer (the same code pasted twice), and the return a machine
+    /// caught of it is then used for nothing.
     async fn finish_handed(&self, account: &Account, descriptor: &crate::providers::Descriptor, flow: &crate::oauth::Flow, landed: &str) -> Result<Handed, Rejected> {
-        let Some(_trading) = self.oauth_capture.trade(&account.name) else { return Err(Rejected::conflict(WITH_ITS_PROVIDER)) };
-        let handed = self.finish_oauth(account, descriptor, flow, landed).await.map_err(Rejected::invalid)?;
+        let trading = self.trade(&account.name, flow)?;
+        // Read once it is this one's to trade: the one before it may have
+        // finished as this waited.
+        let name = account.name.clone();
+        let sign_in = self.record.read(move |store| store.find::<SignIn>(&name)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        let sign_in = sign_in.ok_or_else(|| Rejected::conflict("no sign-in was started for this account"))?;
+        self.still_waits(&sign_in)?;
+        let under_way = UnderWay { _trading: trading, rev: flow.sign_in_rev.unwrap_or(sign_in.rev) };
+        let (held, plan) = self.finish_oauth(account, descriptor, flow, landed).await.map_err(Rejected::invalid)?;
         self.oauth_capture.spend(&account.name, &flow.state);
-        Ok(handed)
+        Ok((account.name.clone(), held, plan, Some(under_way)))
     }
 
     /// The hub-run sign-in under way for an account, if one is and has not
@@ -3926,8 +3987,9 @@ impl WayIn {
         serde_json::from_str::<crate::oauth::Flow>(&value).is_ok_and(|flow| flow.account == account && flow.device_code.as_deref() == Some(device_code))
     }
 
-    /// Finishes a hub-run sign-in from the address the browser landed on.
-    async fn finish_oauth(&self, account: &Account, descriptor: &crate::providers::Descriptor, flow: &crate::oauth::Flow, landed: &str) -> Result<Handed, String> {
+    /// Finishes a hub-run sign-in from the address the browser landed on:
+    /// what to keep, and its plan.
+    async fn finish_oauth(&self, account: &Account, descriptor: &crate::providers::Descriptor, flow: &crate::oauth::Flow, landed: &str) -> Result<(crate::signed_in::Held, Option<String>), String> {
         if flow.provider != descriptor.id {
             return Err("this sign-in was started for another provider: start it again".into());
         }
@@ -3937,8 +3999,7 @@ impl WayIn {
         let code = crate::oauth::code_of_for(landed, flow, descriptor)?;
         let client = self.google.client().await?;
         let held = crate::oauth::exchange(client, descriptor, flow, &code, self.clock.now()).await?;
-        let (held, plan) = self.ready(account, descriptor, held, true).await?;
-        Ok((account.name.clone(), held, plan))
+        self.ready(account, descriptor, held, true).await
     }
 
     /// A Google sign-in made ready to hold: renewed where it holds no
@@ -4074,7 +4135,7 @@ impl WayIn {
         // A sign-in with a code where the member asked for one (or it is the
         // only one the provider offers); else one in the browser.
         let device = crate::oauth::offers_device(&descriptor) && (sign_in.shape == pill_proto::SignInShape::DeviceCode || !crate::oauth::offers_browser(&descriptor));
-        let (flow, link, code) = if device {
+        let (mut flow, link, code) = if device {
             let started = match self.google.client().await {
                 Ok(client) => crate::oauth::device_start(client, &descriptor).await,
                 Err(why) => Err(why),
@@ -4106,6 +4167,7 @@ impl WayIn {
                 }
             }
         };
+        flow.sign_in_rev = Some(sign_in.rev);
         let kept = serde_json::to_string(&flow).unwrap_or_default();
         if let Err(err) = self.keys.put_secret(&crate::oauth::kept_under(&row.name), &kept, self.clock.now()) {
             eprintln!("pill-hub: the sign-in of `{}` could not be kept: {err}", row.name);
@@ -4201,14 +4263,19 @@ impl WayIn {
         let (held, plan) = match ready {
             Ok(ready) => ready,
             Err(why) => {
+                // Called off or started again as it was made ready: the new
+                // sign-in is not this one's to fail.
+                if !flow.device_code.as_deref().is_some_and(|code| self.polls_still(account, code)) {
+                    return;
+                }
                 let _ = self.keys.drop_secret(&crate::oauth::kept_under(account));
                 let result = pill_proto::command::SignInResult { account: account.to_owned(), credential: None, plan: None, failed: Some(why) };
-                let _ = self.record.hub(id, Command::HubSignInResult(result)).await;
+                let _ = self.record.apply(of_flow(id, Command::HubSignInResult(result), account, flow)).await;
                 return;
             }
         };
         let finish = pill_proto::command::AccountFinishSignIn { account: account.to_owned(), caught: Some(DEVICE_APPROVED.to_owned()), ..Default::default() };
-        if let Err(err) = self.record.hub(format!("{id}:handed-in"), Command::AccountFinishSignIn(finish)).await {
+        if let Err(err) = self.record.apply(of_flow(format!("{id}:handed-in"), Command::AccountFinishSignIn(finish), account, flow)).await {
             eprintln!("pill-hub: the sign-in of `{account}` was approved and not handed in: {err}");
             return;
         }
@@ -4460,9 +4527,7 @@ impl WayIn {
             .await
             .map_err(|err| Rejected::Failed { error: err.to_string() })?;
         // The record took it, so it is with the hub now.
-        if !sign_in.is_some_and(|s| s.state == SignInState::Checking) {
-            return Ok(());
-        }
+        let Some(sign_in) = sign_in.filter(|s| s.state == SignInState::Checking) else { return Ok(()) };
         let Some(row) = row else { return Ok(()) };
         // One at a time: the person's other account is looked for again
         // and this one kept with nothing in between, so of two sign-ins of
@@ -4481,8 +4546,16 @@ impl WayIn {
             .map(str::trim)
             .filter(|theirs| !theirs.is_empty() && !crate::signed_in::provider_matches(theirs, &row.provider))
             .map(|theirs| format!("this sign-in is {}: sign in again", crate::signed_in::foreign_sign_in(theirs, &row.provider)));
+        let may = self.may_sign_in_over(&row).await;
+        // Started again as this waited its turn: what is kept, waited for and
+        // caught now is that one's. The last thing waited for before any of it
+        // is changed.
+        let (name, rev) = (account.to_owned(), sign_in.rev);
+        if self.record.read(move |store| store.find::<SignIn>(&name)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?.is_none_or(|now| now.rev != rev) {
+            return Ok(());
+        }
         // Looked at again: the record may have changed since it was taken.
-        let (credential, failed) = match (foreign, other, self.may_sign_in_over(&row).await) {
+        let (credential, failed) = match (foreign, other, may) {
             (Some(foreign), _, _) => (Self::held_under(&row), Some(foreign)),
             (None, Some(other), _) => (Self::held_under(&row), Some(format!("this account's person is already signed in as `{other}`"))),
             (None, None, Ok(credential)) => match self.keys.put_secret(&credential, &held.to_secret(), self.clock.now()) {
@@ -12245,6 +12318,12 @@ mod senders {
             let finish = pill_proto::command::AccountFinishSignIn { account: account.to_owned(), pasted: Some(HANDED_IN.to_owned()), ..Default::default() };
             hub.record.apply(Envelope::new(format!("hold-finish-{n}"), member.clone(), Command::AccountFinishSignIn(finish))).await.expect("handed in");
             assert_eq!(rows(account).await.1.state, SignInState::Checking, "the premise");
+            // The same code pasted again before its flow goes: refused as the
+            // record has it, never taken to the provider twice.
+            let started: crate::oauth::Flow = serde_json::from_str(&hub.keys.secret(&flow).expect("its flow, still kept").0).unwrap();
+            let again = json!({ "account": account, "pasted": format!("the-code#{}", started.state) });
+            let again = hub.way.apply(Envelope::new(format!("hold-again-{n}"), member.clone(), command("account.finish_sign_in", again))).await;
+            assert!(matches!(&again, Err(Rejected::Conflict { reason }) if reason == WITH_ITS_PROVIDER), "{again:?}");
             hub.keys.put_secret(&flow, "{}", 1_900_000_000_000).unwrap();
 
             hub.way.hold_sign_in(&format!("hold-{n}"), account, held_of(provider), Some("max".into())).await.expect("told");
@@ -12264,6 +12343,57 @@ mod senders {
                 assert!(!said.contains("held-access-secret") && !said.contains("held-refresh-secret"), "{said}");
             }
         }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sign-in approved with a code after it was started again (its token
+    /// was being made ready) changes nothing of the one that waits now, which
+    /// is then finished and kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stale_finish_leaves_the_sign_in_started_since_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("pill-way-in-stale-finish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = 1_900_000_000_000;
+        let clock = Arc::new(crate::ManualClock::at(now));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let member = Actor::Member { member: owner };
+        let command = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}")) };
+        let account = "Claude Max";
+        let add = json!({ "name": account, "kind": "sign_in", "provider": "claude", "format": "", "address": "", "credential": "", "models": { "claude-x": "" } });
+        hub.way.apply(Envelope::new("stale-add".to_owned(), member.clone(), command("account.add", add))).await.expect("a sign-in account");
+        let descriptor = crate::providers::registry().find("claude").unwrap();
+        let row = || {
+            let record = hub.record.clone();
+            async move { record.read(move |store| store.find::<SignIn>(account)).await.unwrap().unwrap() }
+        };
+        let kept = || hub.keys.secret(&crate::oauth::kept_under(account)).map(|(value, _)| serde_json::from_str::<crate::oauth::Flow>(&value).unwrap().state);
+        // Started twice, each with a code of its own to approve.
+        let mut flows = Vec::new();
+        for n in ["first", "second"] {
+            hub.record.apply(Envelope::new(format!("stale-{n}"), member.clone(), command("account.sign_in", json!({ "account": account, "shape": "device_code" })))).await.expect("started");
+            let started: crate::oauth::DeviceStarted = crate::oauth::DeviceStarted { device_code: format!("code-{n}"), user_code: n.to_uppercase(), verification_uri: "https://claude.example/device".into(), verification_uri_complete: None, interval_s: 5, expires_in_s: 600 };
+            let mut flow = crate::oauth::device_flow(&descriptor, account, &started, now + 600_000).unwrap();
+            flow.sign_in_rev = Some(row().await.rev);
+            hub.keys.put_secret(&crate::oauth::kept_under(account), &serde_json::to_string(&flow).unwrap(), now).unwrap();
+            flows.push(flow);
+        }
+        assert_ne!(flows[0].sign_in_rev, flows[1].sign_in_rev);
+        let held = |token: &str| {
+            let mut held = crate::signed_in::Held::token(token.into());
+            held.provider = Some("anthropic".into());
+            held
+        };
+        hub.way.finish_device(account, &descriptor, &flows[0], held("the-first-ones-token-0123456789")).await;
+        assert_eq!((row().await.state, row().await.rev), (SignInState::Waiting, flows[1].sign_in_rev.unwrap()), "the second still waits, untouched");
+        assert_eq!(kept().as_deref(), Some(flows[1].state.as_str()), "and its flow is kept");
+        assert!(hub.keys.secret("account:Claude Max").is_none(), "nothing of the first is");
+        hub.way.finish_device(account, &descriptor, &flows[1], held("the-second-ones-token-0123456789")).await;
+        assert_eq!((row().await.state, kept()), (SignInState::Done, None));
+        assert!(hub.keys.secret("account:Claude Max").expect("kept").0.contains("the-second-ones-token"));
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

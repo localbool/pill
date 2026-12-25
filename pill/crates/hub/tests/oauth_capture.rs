@@ -13,20 +13,25 @@
 //!   that connects again is given it again, and the owner's own poll
 //!   finishes. One called off calls its listeners off; one that comes back
 //!   to the hub, or to the caller's own port, is sent to no machine.
+//! - An account's finish is the hub's own once sent: a page loaded again while
+//!   its code is with the provider leaves it signed in all the same, and the
+//!   page's resend is told so. Nothing the same page sends after it waits for
+//!   it: called off, started again and finished, the new sign-in is made, and
+//!   the one before it then changes nothing.
 //! - What costs a caught return nothing: a finish while an address pasted is
 //!   with the provider, one after the sign-in lapsed, and one the hub has no
 //!   HTTPS client for yet.
 //! - In a workspace of two members, one's sign-in reaches their own machines
 //!   and devices alone, as it starts and as a machine connects; a machine
-//!   that goes away is told of at once, and a page loaded again hears how it
-//!   stands. A member who may not send an integration's commands changes
-//!   nothing of its sign-in.
+//!   that goes away is told of at once, as is one that comes back catching
+//!   no more, and a page loaded again hears how it stands. A member who may
+//!   not send an integration's commands changes nothing of its sign-in.
 //! - On a hub that does not offer the feature nothing is sent at all.
 //!
 //! One test trades an account's code: the hub's descriptors are the
-//! process's, so this binary points Claude's at one stand-in once. A
-//! program's own sign-in (`oauth_pkce`) is
-//! caught in `oauth_pkce_cli`.
+//! process's, so this binary points Claude's at one stand-in once, and its
+//! tests take turns ([`alone`]). A program's own sign-in
+//! (`oauth_pkce`) is caught in `oauth_pkce_cli`.
 //!
 //! Run with `cargo test -p pill-hub --test oauth_capture`.
 
@@ -52,6 +57,19 @@ const OLD: &str = "nod_01JD0000000000000000000003";
 const MCP: &str = "https://mcp.betterstack.com";
 const ISSUER: &str = "https://auth.betterstack.example";
 const PASTE: &str = "http://127.0.0.1:51180/";
+
+/// Taken by each test before it starts a hub, and held to its end. What a hub
+/// knows of providers is the process's: one that starts puts its own
+/// descriptors in the place of another's, and the hosts its operator named
+/// (`PILL_HUB_TOKEN_HOSTS`) are read once, by whichever starts first. Not
+/// named by then, the stand-in is refused, and Claude's own descriptor stands.
+async fn alone() -> tokio::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let alone = ONE_AT_A_TIME.lock().await;
+    // As `oauth_flows`: the stand-in is on this machine.
+    std::env::set_var("PILL_HUB_TOKEN_HOSTS", "127.0.0.1");
+    alone
+}
 
 /// The other member of a workspace of two, no owner of it.
 const BEA: &str = "mem_01JD00000000000000000000BE";
@@ -185,6 +203,22 @@ impl Device {
         device
     }
 
+    async fn send(&mut self, id: &str, name: &str, args: Value) {
+        use futures_util::SinkExt;
+        let command: ClientFrame = serde_json::from_value(json!({ "t": "cmd", "id": id, "name": name, "args": args })).unwrap();
+        self.0.send(tokio_tungstenite::tungstenite::Message::Binary(pill_sync::codec::encode(&command, pill_sync::codec::Packing::default()).to_vec())).await.expect("it is sent");
+    }
+
+    /// How the command `id` went: why, where it was refused.
+    async fn answer(&mut self, id: &str) -> Result<(), String> {
+        self.until("a command's answer", |frame| match frame {
+            FeedFrame::Done(done) if done.id == id => Some(Ok(())),
+            FeedFrame::Refused(refused) if refused.id == id => Some(Err(refused.reason.clone())),
+            _ => None,
+        })
+        .await
+    }
+
     async fn until<T>(&mut self, what: &str, mut wanted: impl FnMut(&FeedFrame) -> Option<T>) -> T {
         use futures_util::StreamExt;
         use tokio_tungstenite::tungstenite::Message;
@@ -267,8 +301,7 @@ fn caught(id: &str, query: &str) -> NodeFrame {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sign_ins_return_is_caught_on_the_members_machines_and_finished_by_the_member() {
-    // As `oauth_flows`: the stand-in is on this machine.
-    std::env::set_var("PILL_HUB_TOKEN_HOSTS", "127.0.0.1");
+    let _alone = alone().await;
     let (url, bodies, let_go) = token_endpoint().await;
     let scratch = Scratch::new("oauth-capture");
     let data = scratch.dir.join("hub");
@@ -376,6 +409,77 @@ async fn a_sign_ins_return_is_caught_on_the_members_machines_and_finished_by_the
     assert!(member.cmd("account.finish_sign_in", json!({ "account": "Claude Max" })).is_err());
     assert_eq!(bodies.lock().unwrap().len(), 2, "its code was traded once");
 
+    let signed_in = || {
+        let record = hub.record.clone();
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let row = record.read(|store| store.find::<SignIn>("Claude Max")).await.unwrap().unwrap();
+                if row.state == SignInState::Done {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "signed in in time: {row:?}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    // The page that sent a finish is loaded again while its code is with the
+    // provider, and sends it again: the return is spent by then.
+    member.done("account.sign_in", json!({ "account": "Claude Max" }));
+    let order = ordered(&mut laptop).await;
+    laptop.send(&caught(&order.id, &format!("code=held-by-a-page&state={}", order.state))).await;
+    called_off(&mut laptop, &order.id).await;
+    let feed = hub.clients.as_ref().unwrap().address();
+    phone.send("page-finish", "account.finish_sign_in", json!({ "account": "Claude Max" })).await;
+    eventually("the page's is with the provider", || bodies.lock().unwrap().len() == 3).await;
+    drop(phone);
+    let mut phone = Device::dial(feed, "a-token-for-a-phone").await;
+    phone.send("page-finish", "account.finish_sign_in", json!({ "account": "Claude Max" })).await;
+    let_go.notify_one();
+    assert_eq!(phone.answer("page-finish").await, Ok(()));
+    signed_in().await;
+    assert_eq!(bodies.lock().unwrap().len(), 3, "each code was traded once");
+
+    // All on one line: a finish is with the provider, and the sign-in is
+    // called off, started again and finished before it ends, with another
+    // command between them.
+    member.done("account.sign_in", json!({ "account": "Claude Max" }));
+    let order = ordered(&mut laptop).await;
+    let landed = format!("http://localhost:54545/callback?code=held-and-called-off&state={}", order.state);
+    phone.send("slow-finish", "account.finish_sign_in", json!({ "account": "Claude Max", "pasted": landed })).await;
+    eventually("the first is with the provider", || bodies.lock().unwrap().len() == 4).await;
+    for (id, name, args) in [
+        ("called-off", "account.cancel_sign_in", json!({ "account": "Claude Max" })),
+        ("again", "account.sign_in", json!({ "account": "Claude Max" })),
+        ("between", "account.add", json!({ "name": "Codex", "kind": "sign_in", "provider": "codex", "format": "", "address": "", "models": { "gpt-x": "" } })),
+    ] {
+        phone.send(id, name, args).await;
+        assert_eq!(phone.answer(id).await, Ok(()), "{name}, while the finish is with the provider");
+    }
+    called_off(&mut laptop, &order.id).await;
+    let order = ordered(&mut laptop).await;
+    laptop.send(&caught(&order.id, &format!("code=started-again&state={}", order.state))).await;
+    called_off(&mut laptop, &order.id).await;
+    phone.send("new-finish", "account.finish_sign_in", json!({ "account": "Claude Max" })).await;
+    assert_eq!(phone.answer("new-finish").await, Ok(()), "nor does the new one's finish wait for it");
+    signed_in().await;
+
+    // The first ends as another is waited for: refused, and that one's row,
+    // flow and listeners are as they were. It is finished after.
+    member.done("account.sign_in", json!({ "account": "Claude Max" }));
+    let order = ordered(&mut laptop).await;
+    let_go.notify_one();
+    let refused = phone.answer("slow-finish").await.unwrap_err();
+    assert!(refused.contains("called off, or started again"), "{refused}");
+    let row = hub.record.read(|store| store.find::<SignIn>("Claude Max")).await.unwrap().unwrap();
+    assert_eq!(row.state, SignInState::Waiting, "the one that waits goes on: {row:?}");
+    laptop.send(&caught(&order.id, &format!("code=still-good&state={}", order.state))).await;
+    called_off(&mut laptop, &order.id).await;
+    member.done("account.finish_sign_in", json!({ "account": "Claude Max" }));
+    signed_in().await;
+    let traded = bodies.lock().unwrap().len();
+    assert_eq!(traded, 6);
+
     // One the provider turned down is told so, not asked for a paste.
     member.done("account.sign_in", json!({ "account": "Claude Max" }));
     let order = ordered(&mut laptop).await;
@@ -470,7 +574,7 @@ async fn a_sign_ins_return_is_caught_on_the_members_machines_and_finished_by_the
     clock.advance(lapses_at - pill_hub::Clock::now(clock.as_ref()) + 1);
     let refused = member.cmd("account.finish_sign_in", json!({ "account": "Claude Max" })).unwrap_err().to_string();
     assert!(refused.contains("start it again"), "{refused}");
-    assert_eq!(bodies.lock().unwrap().len(), 2, "none of it reached the provider");
+    assert_eq!(bodies.lock().unwrap().len(), traded, "none of it reached the provider");
     hub.stop().await;
 
     // ------------------------------------------ a hub that does not offer it
@@ -508,6 +612,7 @@ fn add_bea(record: &std::path::Path, owner: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sign_in_is_caught_on_its_own_members_machines_and_told_to_their_devices_alone() {
+    let _alone = alone().await;
     let scratch = Scratch::new("oauth-capture-two");
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -562,6 +667,15 @@ async fn a_sign_in_is_caught_on_its_own_members_machines_and_told_to_their_devic
     let mut laptop = on_line(&hub, LAPTOP, &catches).await;
     let again = ordered(&mut laptop).await;
     assert_eq!((&again.id, &again.state), (&order.id, &order.state));
+    assert_eq!(phone.told().await.state, "starting");
+    // Another line of its takes this one's place, of a version that catches
+    // no more: nothing listens, whatever the one before said.
+    laptop.send(&says(&order.id, "listening")).await;
+    assert_eq!(phone.told().await.state, "listening");
+    let _older = on_line(&hub, LAPTOP, &["durable_steer"]).await;
+    assert_eq!(phone.told().await.state, "none");
+    let mut laptop = on_line(&hub, LAPTOP, &catches).await;
+    assert_eq!(ordered(&mut laptop).await.id, order.id);
     assert_eq!(phone.told().await.state, "starting");
     laptop.send(&caught(&order.id, &format!("code=c&state={}", order.state))).await;
     assert_eq!(phone.told().await.state, "caught", "the return it gives once it is back is taken");

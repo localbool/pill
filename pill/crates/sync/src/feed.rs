@@ -279,7 +279,7 @@ struct Answers {
     order: VecDeque<AnswerKey>,
     /// Those to be wiped, the first due first, in the order of `order`.
     brief: VecDeque<(Instant, AnswerKey)>,
-    /// The commands told once that run now ([`answer_once`]).
+    /// The commands carried out once that run now ([`answer_once`]).
     running: HashMap<AnswerKey, Running>,
     /// The feed stops: nothing told once is kept any more.
     stopped: bool,
@@ -288,6 +288,8 @@ struct Answers {
 /// A command that runs, for a repeat of its id to wait on.
 struct Running {
     hash: u64,
+    /// It is a sign-in's finish ([`FINISHES_AT_ONCE`]).
+    finishes: bool,
     /// Its answer, once there is one. Let go of with none, it failed.
     finished: watch::Receiver<Option<Bytes>>,
 }
@@ -2492,15 +2494,16 @@ async fn handle(
                 drop(queued);
             });
         }
-        ClientFrame::Cmd(command) if UNRECORDED_SETUP.contains(&command.name.as_str()) => {
+        ClientFrame::Cmd(command) if in_its_own_task(&command.name) => {
             // An integration's setup step (an install may take a quarter of
-            // an hour) is answered in a task of its own, at most
+            // an hour), or a sign-in's finish (minutes, where its provider is
+            // slow), is answered in a task of its own, at most
             // [`SETUP_AT_ONCE`] at a time: none is held up behind another,
             // nor holds up this client's other commands. Too many waiting
             // already: refused at once.
             let (inner, conn) = (inner.clone(), conn.clone());
             let Ok(queued) = commands.setup_queued.clone().try_acquire_owned() else {
-                let rejected = Rejected::Failed { error: format!("{SETUP_QUEUED_MOST} setup steps wait on this connection already: try again when some are answered") };
+                let rejected = Rejected::Failed { error: format!("{SETUP_QUEUED_MOST} steps wait on this connection already: try again when some are answered") };
                 let busy = FeedFrame::Refused(Refused { id: command.id.clone(), reason: rejected.to_string(), rejected });
                 let bytes = inner.frame(&busy);
                 tasks.spawn(async move {
@@ -3089,7 +3092,8 @@ fn picture_frame(req: u64, at: String, picture: crate::needs::PictureData) -> By
 struct Lanes {
     ordered: mpsc::Sender<Waiting>,
     held: mpsc::Sender<Waiting>,
-    /// An integration's setup steps going at once ([`SETUP_AT_ONCE`]).
+    /// The steps answered in a task of their own ([`in_its_own_task`]) going
+    /// at once ([`SETUP_AT_ONCE`]).
     setup: Arc<Semaphore>,
     /// Those going or waiting their turn ([`SETUP_QUEUED_MOST`]).
     setup_queued: Arc<Semaphore>,
@@ -3162,6 +3166,16 @@ fn held_aside(name: &str) -> bool {
 /// hub's own (`send_unrecorded`), as the held-aside ones are.
 fn held_lane(name: &str) -> bool {
     held_aside(name) || name == MCP_SERVER_TEST || name == CONSULT_PAUSE
+}
+
+/// Whether a command waits on neither lane, but is answered in a task of its
+/// own: an owner's setup step ([`UNRECORDED_SETUP`]), and a sign-in's finish.
+/// That one may be minutes with its provider, while the member calls it off,
+/// starts it again and finishes the new one: on either lane those would wait
+/// for the one they are to replace. A client sends it only once the sign-in's
+/// start has answered.
+fn in_its_own_task(name: &str) -> bool {
+    UNRECORDED_SETUP.contains(&name) || name == FINISH_SIGN_IN
 }
 
 /// `mcp_server.test` ([`held_lane`]).
@@ -3261,15 +3275,34 @@ fn repeated(inner: &Inner, answers: &mut Answers, key: &AnswerKey, hash: u64) ->
     Some(first.bytes.clone().unwrap_or_else(|| inner.frame(&refusal(&key.1, Rejected::conflict(ANSWER_GONE)))))
 }
 
-/// What is told of a command whose run ended with no answer.
-const NOT_FINISHED: &str = "the hub could not finish this, and it may have been done: see how the Vault stands now";
+/// The command that takes a sign-in's one-time code to its provider.
+const FINISH_SIGN_IN: &str = "account.finish_sign_in";
 
-/// Answers a command whose answer may hold what is told once
-/// ([`told_once_command`]). It runs in a task of its own, which keeps its
-/// answer: a line that ends meanwhile never loses it (the password is set by
-/// then, and nothing else says its recovery key). A repeat of its id sent
-/// while it runs, on whichever line, waits for that same answer: it is never
-/// applied twice.
+/// How many sign-ins of one member may be finished at once, on every line of
+/// theirs together: each goes on without its line, so lines dropped and dialled
+/// again would pile them up without end. One more is refused at once, its code
+/// not used.
+pub const FINISHES_AT_ONCE: usize = 8;
+
+/// Whether a command is carried out once however its line fares
+/// ([`answer_once`]): one whose answer is told once, and a sign-in's finish,
+/// whose code is spent by the time a page loaded again asks for its answer.
+fn runs_apart(name: &str) -> bool {
+    told_once_command(name) || name == FINISH_SIGN_IN
+}
+
+/// What is told of a command whose run ended with no answer.
+fn not_finished(name: &str) -> String {
+    let what = if name == FINISH_SIGN_IN { "sign-in" } else { "Vault" };
+    format!("the hub could not finish this, and it may have been done: see how the {what} stands now")
+}
+
+/// Answers a command that is carried out once ([`runs_apart`]). It runs in a
+/// task of its own, which keeps its answer: a line that ends meanwhile never
+/// loses it (the password is set by then, and nothing else says its recovery
+/// key). A repeat of its id sent while it runs, on whichever line, waits for
+/// that same answer: it is never applied twice. An answer told once is kept
+/// for a short while, any other as every command's is.
 async fn answer_once(inner: &Arc<Inner>, key: AnswerKey, hash: u64, frame: CommandFrame, guarded: Option<Result<Command, serde_json::Error>>, raw: Option<Vec<u8>>) -> Bytes {
     let (tell, mut finished) = {
         let mut answers = locked(&inner.answers);
@@ -3285,24 +3318,32 @@ async fn answer_once(inner: &Arc<Inner>, key: AnswerKey, hash: u64, frame: Comma
                 (None, running.finished.clone())
             }
             None => {
+                let finishes = frame.name == FINISH_SIGN_IN;
+                if finishes && answers.running.iter().filter(|((member, _), running)| *member == key.0 && running.finishes).count() >= FINISHES_AT_ONCE {
+                    // Not kept: sent again under its id once one is done, it is carried out.
+                    let error = format!("{FINISHES_AT_ONCE} sign-ins are being finished already: try again when one is done");
+                    return inner.frame(&refusal(&key.1, Rejected::Failed { error }));
+                }
                 let (tell, finished) = watch::channel(None);
-                answers.running.insert(key.clone(), Running { hash, finished: finished.clone() });
+                answers.running.insert(key.clone(), Running { hash, finishes, finished: finished.clone() });
                 (Some(tell), finished)
             }
         }
     };
     // Outside the lock, which the note takes as it goes (at once, on a
     // runtime that is stopping).
+    let name = frame.name.clone();
     if let Some(tell) = tell {
         let note = RunningNote { inner: inner.clone(), key: key.clone() };
         tokio::spawn(async move {
             let (inner, key) = (&note.inner, &note.key);
             let (answer, _) = carried_out(inner, &key.0, &frame, guarded, raw).await;
-            let bytes = encode_wiped(&answer);
+            let told_once = told_once_command(&frame.name);
+            let bytes = if told_once { encode_wiped(&answer) } else { inner.frame(&answer) };
             drop(answer);
             {
                 let mut answers = locked(&inner.answers);
-                let until = Some(Instant::now() + inner.config.told_once_kept);
+                let until = told_once.then(|| Instant::now() + inner.config.told_once_kept);
                 answers.keep(key.clone(), Answered { hash, bytes: Some(bytes.clone()), until }, inner.config.answers_kept);
             }
             // Its answer is kept first, so a repeat always finds one or the
@@ -3312,7 +3353,7 @@ async fn answer_once(inner: &Arc<Inner>, key: AnswerKey, hash: u64, frame: Comma
         });
     }
     let told = finished.wait_for(Option::is_some).await.ok().and_then(|bytes| bytes.clone());
-    told.unwrap_or_else(|| inner.frame(&refusal(&key.1, Rejected::Failed { error: NOT_FINISHED.into() })))
+    told.unwrap_or_else(|| inner.frame(&refusal(&key.1, Rejected::Failed { error: not_finished(&name) })))
 }
 
 async fn answer(inner: &Arc<Inner>, member: &MemberId, mut frame: CommandFrame) -> Bytes {
@@ -3329,7 +3370,7 @@ async fn answer(inner: &Arc<Inner>, member: &MemberId, mut frame: CommandFrame) 
     if let (Some(raw), true) = (&mut raw, guarded.is_some()) {
         wipe_bytes(raw);
     }
-    if told_once_command(&frame.name) {
+    if runs_apart(&frame.name) {
         return answer_once(inner, key, hash, frame, guarded, raw).await;
     }
     // The same id again gets the first answer, whatever has changed since.
@@ -3718,6 +3759,18 @@ mod held_aside_tests {
             assert!(!held_lane(name), "{name}");
         }
     }
+
+    /// A sign-in's finish is on neither lane: it holds up nothing the device
+    /// sends after it, the finish of one started again and `consult.pause`
+    /// among them. What it is started and called off with stays ordered.
+    #[test]
+    fn a_sign_ins_finish_is_answered_in_a_task_of_its_own_as_a_command() {
+        assert!(in_its_own_task("account.finish_sign_in") && !held_lane("account.finish_sign_in"));
+        assert!(serde_json::from_value::<Command>(serde_json::json!({ "name": FINISH_SIGN_IN, "args": { "account": "Claude Max" } })).is_ok(), "applied as a record command");
+        for name in ["account.sign_in", "account.cancel_sign_in", "thread.send", "consult.pause", "account.finish_sign_in.x"] {
+            assert!(!in_its_own_task(name), "{name}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3978,11 +4031,16 @@ mod picture_tests {
 
         /// The command sent on a line of its own.
         fn sent(feed: &Feed, args: serde_json::Value) -> tokio::task::JoinHandle<Bytes> {
-            let inner = feed.inner.clone();
-            tokio::spawn(async move {
-                let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
-                answer(&inner, &member, CommandFrame { id: "c1".into(), name: "vault.password_change".into(), args, expect: Vec::new(), raw: None }).await
-            })
+            Self::sent_as(feed, "vault.password_change", args)
+        }
+
+        fn sent_as(feed: &Feed, name: &'static str, args: serde_json::Value) -> tokio::task::JoinHandle<Bytes> {
+            Self::sent_by(feed, "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV", "c1", name, args)
+        }
+
+        fn sent_by(feed: &Feed, member: &str, id: &str, name: &'static str, args: serde_json::Value) -> tokio::task::JoinHandle<Bytes> {
+            let (inner, member, id) = (feed.inner.clone(), MemberId::parse(member).unwrap(), id.to_owned());
+            tokio::spawn(async move { answer(&inner, &member, CommandFrame { id, name: name.into(), args, expect: Vec::new(), raw: None }).await })
         }
 
         async fn begun(&self) {
@@ -4027,6 +4085,62 @@ mod picture_tests {
         feed.stop();
     }
 
+    /// A sign-in's code is good once: the page that sent it is loaded again
+    /// while it is with its provider, and the finish goes on, once, its answer
+    /// there for the resend and kept as any command's is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_ins_finish_outlives_its_line_and_its_resend_is_told_how_it_went() {
+        let (feed, commands) = SetsSlowly::feed().await;
+        let sent = || SetsSlowly::sent_as(&feed, FINISH_SIGN_IN, serde_json::json!({ "account": "Claude Max" }));
+        let first = sent();
+        commands.begun().await;
+        first.abort();
+        assert!(first.await.is_err_and(|err| err.is_cancelled()), "its line ended");
+        let again = sent();
+        repeats(&feed, 1).await;
+        assert!(!again.is_finished(), "it waits");
+        commands.go.add_permits(5);
+        let told = again.await.unwrap();
+        assert!(matches!(decode::<FeedFrame>(&told, 1 << 20).unwrap(), FeedFrame::Done(done) if done.id == "c1"));
+        assert_eq!(sent().await.unwrap(), told, "and to one that asks later");
+        assert_eq!(commands.applied.load(Ordering::SeqCst), 1, "applied once");
+        {
+            let answers = locked(&feed.inner.answers);
+            assert!(answers.running.is_empty() && answers.brief.is_empty(), "nothing told once: not wiped early");
+        }
+        feed.stop();
+    }
+
+    /// Finishes go on without their lines: however many lines are dropped and
+    /// dialled again, no more than so many of a member's go at once. One more
+    /// is refused, and taken under the same id once there is room.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_members_finishes_are_bounded_however_many_lines_they_drop() {
+        const ME: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const OTHER: &str = "mem_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let (feed, commands) = SetsSlowly::feed().await;
+        let sent = |member: &str, id: &str| SetsSlowly::sent_by(&feed, member, id, FINISH_SIGN_IN, serde_json::json!({ "account": "Claude Max" }));
+        for n in 0..FINISHES_AT_ONCE {
+            let line = sent(ME, &format!("f{n}"));
+            commands.begun().await;
+            line.abort();
+            assert!(line.await.is_err_and(|err| err.is_cancelled()), "its line ended");
+        }
+        let refused = decode::<FeedFrame>(&sent(ME, "more").await.unwrap(), 1 << 20).unwrap();
+        assert!(matches!(&refused, FeedFrame::Refused(Refused { rejected: Rejected::Failed { error }, .. }) if error.contains("being finished already")), "{refused:?}");
+        assert_eq!(commands.applied.load(Ordering::SeqCst), FINISHES_AT_ONCE as u64, "never taken to the hub");
+        let theirs = sent(OTHER, "f0");
+        commands.begun().await;
+        commands.go.add_permits(FINISHES_AT_ONCE + 2);
+        theirs.await.unwrap();
+        for n in 0..FINISHES_AT_ONCE {
+            sent(ME, &format!("f{n}")).await.unwrap();
+        }
+        assert!(matches!(decode::<FeedFrame>(&sent(ME, "more").await.unwrap(), 1 << 20).unwrap(), FeedFrame::Done(_)), "there is room again");
+        assert_eq!(commands.applied.load(Ordering::SeqCst), FINISHES_AT_ONCE as u64 + 2);
+        feed.stop();
+    }
+
     /// P2-1: a run that fails answers those who wait with a refusal, and is
     /// noted as running no more. One that ends after the feed stopped is told
     /// to who waits, and not kept.
@@ -4040,7 +4154,7 @@ mod picture_tests {
         sets.go.add_permits(1);
         for told in [one.await.unwrap(), two.await.unwrap()] {
             let told = decode::<FeedFrame>(&told, 1 << 20).unwrap();
-            assert!(matches!(&told, FeedFrame::Refused(Refused { rejected: Rejected::Failed { error }, .. }) if error == NOT_FINISHED), "{told:?}");
+            assert!(matches!(&told, FeedFrame::Refused(Refused { rejected: Rejected::Failed { error }, .. }) if error.contains("see how the Vault stands now")), "{told:?}");
         }
         let left = || {
             let answers = locked(&feed.inner.answers);

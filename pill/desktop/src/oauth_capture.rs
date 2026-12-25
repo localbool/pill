@@ -21,7 +21,8 @@
 //! A capture lasts no longer than the page that asked for it: when the main
 //! window loads a page or is gone (`page_left`), all of them end and no return
 //! is taken any more, so the browser is never told "Sign-in received" with
-//! nobody left to hear, and still shows the address to copy.
+//! nobody left to hear, and still shows the address to copy. Each says
+//! `cancelled` as it ends: a page still there after all hears it at once.
 //!
 //! Captures open at once, their time, each one's connections, the head and
 //! the query are capped. Nothing here is ever logged: not a state, not a
@@ -31,12 +32,14 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use tauri::ipc::{InvokeError, InvokeResolver};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, Runtime, Url, WebviewWindow, WindowEvent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -72,6 +75,8 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 /// A refusal's whole time, and the bytes read and dropped after it.
 const REFUSE_TIMEOUT: Duration = Duration::from_millis(200);
 const REFUSE_DRAIN: usize = 64 * 1024;
+/// Why a capture ended, or never began, with its page.
+const PAGE_GONE: &str = "the page is gone";
 /// Ports the OS picks, tried until one is free on `[::1]` too.
 const EPHEMERAL_TRIES: usize = 8;
 /// Failed accepts in a row, `ACCEPT_PAUSE` apart, before a listener counts as failing.
@@ -157,11 +162,37 @@ pub struct Event {
 /// From the hub's page in the main window: listens for one sign-in's return.
 /// Answered once the ports are bound, so the page knows before it opens the
 /// browser whether to ask for a pasted address instead.
+///
+/// Not an `async fn`: Tauri first runs one's body on a task of its own, by
+/// when the page that asked may be gone and the next one counted. This runs as
+/// the call comes in, on the thread the page loads are told on, so whose page
+/// asked is known; the rest is awaited (`Later`).
 #[tauri::command]
-pub async fn oauth_capture_start(window: WebviewWindow, app: AppHandle, req: StartRequest) -> Result<Started, String> {
-    checked_caller(&window, &app)?;
-    let captures = app.state::<Captures>().inner().clone();
-    Ok(captures.start(req).await)
+pub fn oauth_capture_start(window: WebviewWindow, app: AppHandle, req: StartRequest) -> Later<Started> {
+    let start = app.state::<Captures>().start(req);
+    Later(Box::pin(async move {
+        checked_caller(&window, &app)?;
+        Ok(start.await)
+    }))
+}
+
+/// What a command that is no `async fn` answers later. The macro asks what a
+/// command returned how to answer with it (`blocking_kind`, then `block`),
+/// and has no way of its own for a future there.
+pub struct Later<T>(Pin<Box<dyn Future<Output = Result<T, String>> + Send>>);
+
+pub struct AnswerLater;
+
+impl<T> Later<T> {
+    pub fn blocking_kind(&self) -> AnswerLater {
+        AnswerLater
+    }
+}
+
+impl AnswerLater {
+    pub fn block<R: Runtime, T: Serialize + Send + 'static>(self, later: Later<T>, resolver: InvokeResolver<R>) {
+        resolver.respond_async(async move { later.0.await.map_err(InvokeError::from) });
+    }
 }
 
 /// From the hub's page in the main window: stops a capture. Its ports are
@@ -389,16 +420,24 @@ impl Captures {
         now == page && (self.0.has_main)()
     }
 
-    pub async fn start(&self, req: StartRequest) -> Started {
-        match check(req) {
-            Ok(ask) => self.listen(ask).await,
-            Err(detail) => Started::error(detail),
+    /// Listens for the page there is as this is called, not the one there may
+    /// be once it is awaited.
+    pub fn start(&self, req: StartRequest) -> impl Future<Output = Started> + Send + 'static {
+        let (captures, page) = (self.clone(), self.lock().page);
+        async move {
+            match check(req) {
+                Ok(ask) => captures.listen(ask, page).await,
+                Err(detail) => Started::error(detail),
+            }
         }
     }
 
-    async fn listen(&self, ask: Ask) -> Started {
-        let page = self.lock().page;
+    async fn listen(&self, ask: Ask, page: u64) -> Started {
         let _one = self.0.starting.lock().await;
+        // Nor does it take a port over from the next page's.
+        if self.lock().page != page {
+            return Started::error(PAGE_GONE);
+        }
         // A fixed port one of our own captures holds goes to the newer sign-in.
         if ask.port != 0 {
             let held: Vec<String> = self.lock().open.iter().filter(|(_, w)| w.port == ask.port).map(|(id, _)| id.clone()).collect();
@@ -426,7 +465,7 @@ impl Captures {
         // Held until it is in: a return or a timeout finds it there.
         let mut registry = self.lock();
         if registry.page != page {
-            return Started::error("the page is gone");
+            return Started::error(PAGE_GONE);
         }
         let listeners = listeners.into_iter().map(|listener| tokio::spawn(accept_loop(self.clone(), listener, expected.clone(), shared.clone()))).collect();
         let ttl = {
@@ -459,26 +498,34 @@ impl Captures {
         tokio::spawn(async move { captures.end(&id, kind, detail).await });
     }
 
-    /// The page that asked is gone: every capture stops here and now, a return
-    /// already taken is not answered as one, and nobody is told (no page knows
-    /// these ids). The ports are free once the future is done.
+    /// The page that asked is gone: every capture stops here and now, and a
+    /// return already taken is not answered as one. Each is said to be
+    /// cancelled once its ports are free: a page that is gone does not hear
+    /// it and the next one does not know the id, but one still there (a web
+    /// view that said a load began, and it did not) need not wait its time
+    /// out. All is done once the future is.
     pub fn page_left(&self) -> impl Future<Output = ()> + Send + 'static {
-        let taken: Vec<Taken> = {
-            let mut registry = self.lock();
-            registry.page += 1;
-            let ids: Vec<String> = registry.open.keys().cloned().collect();
-            ids.iter().filter_map(|id| self.take_from(&mut registry, id)).collect()
-        };
+        let (captures, taken) = (self.clone(), self.take_all());
         async move {
             for one in taken {
+                let id = one.id.clone();
                 one.close().await;
+                (captures.0.tell)(Event { id, kind: Kind::Cancelled, query: None, detail: Some(PAGE_GONE.to_owned()) });
             }
         }
     }
 
+    /// Every capture taken to be ended, and the page counted as gone.
+    fn take_all(&self) -> Vec<Taken> {
+        let mut registry = self.lock();
+        registry.page += 1;
+        let ids: Vec<String> = registry.open.keys().cloned().collect();
+        ids.iter().filter_map(|id| self.take_from(&mut registry, id)).collect()
+    }
+
     /// Pill quits: every listener stops, and nobody is told.
     pub fn shutdown(&self) {
-        drop(self.page_left());
+        drop(self.take_all());
     }
 }
 
@@ -807,7 +854,7 @@ fn response(status: u16, content_type: &str, extra: &str, body: &str) -> String 
     let body = if body.is_empty() { reason } else { body };
     format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\n\
-         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\
+         Content-Security-Policy: default-src 'none'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\
          Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n{extra}Connection: close\r\n\r\n{body}",
         body.len()
     )
@@ -823,6 +870,10 @@ const PAGE_STYLE: &str = ":root{color-scheme:light dark;--ground:#f4f4f1;--text:
     svg{display:block;width:88px;height:auto;margin:0 auto 32px}\
     h1{margin:0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em}\
     p{margin:6px 0 0;color:var(--text-2)}";
+
+/// `PAGE_STYLE`'s SHA-256, in base64: the one style the policy lets the page
+/// have. `pill-proto`'s tests hold it to the style (`oauth_page`).
+const PAGE_STYLE_SHA256: &str = "+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc=";
 
 /// The brand's wordmark, as drawn in `client/app/src/usage/pill-dev-wordmark-on-*.svg`
 /// (the two differ in the text's colour alone, taken from the page here).
@@ -1133,7 +1184,7 @@ mod tests {
             let (captures, mut events) = captures();
             let fixed = fixed_port().await;
             let ask = Ask { ttl: Duration::from_millis(80), ..check(req("127.0.0.1", fixed.port)).ok().unwrap() };
-            let started = captures.listen(ask).await;
+            let started = captures.listen(ask, 0).await;
             let event = events.recv().await.unwrap();
             assert_eq!((Some(event.id), event.kind, event.query), (started.id, Kind::Timeout, None));
             assert!(is_closed(V4, started.port.unwrap()).await);
@@ -1278,10 +1329,10 @@ mod tests {
     fn a_page_that_left_takes_its_captures_with_it() {
         run(async {
             let (captures, mut events) = captures();
-            let mut ports = Vec::new();
+            let (mut ports, mut ids) = (Vec::new(), Vec::new());
             for _ in 0..MAX_CAPTURES {
                 let fixed = fixed_port().await;
-                listening(&captures, req("localhost", fixed.port)).await;
+                ids.push(listening(&captures, req("localhost", fixed.port)).await.0);
                 ports.push(fixed);
             }
             // One connected before, its request sent after.
@@ -1295,7 +1346,15 @@ mod tests {
             let mut all = Vec::new();
             early.read_to_end(&mut all).await.unwrap();
             assert_eq!(status(&String::from_utf8(all).unwrap()), 400);
-            assert!(events.try_recv().is_err(), "no page knows them");
+            // A page still there after all is told of each, once, and why.
+            let mut told = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                assert_eq!((event.kind, event.query, event.detail.as_deref()), (Kind::Cancelled, None, Some("the page is gone")));
+                told.push(event.id);
+            }
+            told.sort();
+            ids.sort();
+            assert_eq!(told, ids);
             // None counts against the next page's, on the same port or another.
             listening(&captures, req("localhost", ports[0].port)).await;
             assert_eq!(status(&get(V4, ports[0].port, &good()).await), 200);
@@ -1337,6 +1396,28 @@ mod tests {
             assert_eq!(started.status, Status::Error);
             assert!(is_closed(V4, port).await && captures.lock().open.is_empty());
         });
+    }
+
+    /// Asked for just before the page is loaded again, and run just after:
+    /// it is the old page's, and takes nothing from the new one's.
+    #[test]
+    fn a_start_asked_for_before_a_reload_is_not_the_next_pages() {
+        run(async {
+            let (captures, mut events) = captures();
+            let fixed = fixed_port().await;
+            let late = captures.start(req("localhost", fixed.port));
+            captures.page_left().await;
+            let (id, port) = listening(&captures, req("localhost", fixed.port)).await;
+            let late = late.await;
+            assert_eq!((late.status, late.id, late.detail.as_deref()), (Status::Error, None, Some("the page is gone")));
+            assert!(events.try_recv().is_err(), "the new page's goes on");
+            assert_eq!(status(&get(V4, port, &good()).await), 200);
+            assert_eq!(events.recv().await.unwrap().id, id);
+        });
+        // The command reads it as the call comes in: Tauri runs an `async fn`
+        // on a task of its own, some time later.
+        let code = include_str!("oauth_capture.rs");
+        assert!(code[..code.find("#[cfg(test)]").unwrap()].contains("pub fn oauth_capture_start("));
     }
 
     #[test]
@@ -1531,11 +1612,12 @@ mod tests {
             "Referrer-Policy: no-referrer",
             "X-Content-Type-Options: nosniff",
             "Connection: close",
-            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            &format!("Content-Security-Policy: default-src 'none'; style-src 'sha256-{PAGE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         ] {
             assert!(head.split("\r\n").any(|line| line == header), "{header}");
         }
         assert!(head.contains(&format!("Content-Length: {}", body.len())));
+        assert!(body.contains(&format!("<style>{PAGE_STYLE}</style>")) && !body.contains("style="), "no style but the one pinned");
         for loads in ["http", "src=", "href", "url(", "<script", "@import", STATE] {
             assert!(!body.contains(loads), "{loads}");
         }

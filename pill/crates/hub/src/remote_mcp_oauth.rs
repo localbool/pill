@@ -67,6 +67,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use pill_plugin::integration::{check_remote_mcp_redirect_uri, whole_placeholder, AuthFlow, RuntimeMode, SecretKind, TokenEndpointAuthMethod};
+use pill_proto::oauth_page::Returned;
 use pill_proto::integrations_exec::{REMOTE_MCP_OAUTH_CANCEL_COMMAND, REMOTE_MCP_OAUTH_FINISH_COMMAND, REMOTE_MCP_OAUTH_POLL_COMMAND, REMOTE_MCP_OAUTH_START_COMMAND};
 use pill_proto::{Actor, Applied, CapabilityTier, Command, IntegrationConnectionRow, IntegrationProfileRow, MemberId, Output, ProfileAuthState, Rejected};
 use pill_record::SqliteStore;
@@ -642,62 +643,23 @@ pub fn state_of(query: &str) -> Option<String> {
 /// there is no opener to tell.
 const CALLBACK_SCRIPT: &str = "(function(){try{var c=new BroadcastChannel(\"pill-remote-mcp-oauth\");c.postMessage({type:\"callback\"});c.close()}catch(e){}setTimeout(function(){try{window.close()}catch(e){}},600)})();";
 
-/// How a browser's return reads, for its page: received (a code), cancelled
-/// (`error=access_denied`: the member said no) or failed (any other `error`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Returned {
-    Received,
-    Cancelled,
-    Failed,
-}
-
-impl Returned {
-    /// What a return's query says: its `error`, where it names one.
-    pub fn of(query: &str) -> Returned {
-        let error = query.split('&').find_map(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (percent_decode(key) == "error").then(|| percent_decode(value))
-        });
-        match error.as_deref() {
-            None => Returned::Received,
-            Some("access_denied") => Returned::Cancelled,
-            Some(_) => Returned::Failed,
-        }
-    }
-}
-
-/// The page the callback answers a browser's return with: no code, no state
-/// and nothing it was sent, said back; "Sign-in cancelled" where the member
-/// said no (`access_denied`), "Sign-in failed" for any other error the vendor
-/// sent back, else "Sign-in received".
+/// The page the callback answers a browser's return with, as every part of
+/// Pill does ([`pill_proto::oauth_page`]): no code, no state and nothing it
+/// was sent, said back.
 pub fn callback_page(returned: Returned) -> String {
-    let said = match returned {
-        Returned::Received => "Sign-in received",
-        Returned::Cancelled => "Sign-in cancelled",
-        Returned::Failed => "Sign-in failed",
-    };
-    format!(
-        concat!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
-            "<meta name=\"color-scheme\" content=\"dark light\"><title>{said}</title>",
-            "<style>html{{color-scheme:dark light}}body{{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:Canvas;color:CanvasText}}",
-            "main{{text-align:center;padding:24px}}h1{{font-size:17px;font-weight:600;margin:0 0 6px}}p{{margin:0;opacity:.72}}</style></head>",
-            "<body><main><h1>{said}</h1><p>Return to Pill.</p></main><script>{script}</script></body></html>"
-        ),
-        said = said,
-        script = CALLBACK_SCRIPT
-    )
+    returned.page(Some(CALLBACK_SCRIPT))
 }
 
 /// The callback page's CSP: nothing but its own style and its one script,
-/// pinned by `sha256-`; never framed, no base, no form.
+/// each pinned by `sha256-`; never framed, no base, no form.
 pub fn callback_csp() -> &'static str {
     static CSP: OnceLock<String> = OnceLock::new();
     CSP.get_or_init(|| {
         use base64::Engine as _;
         use sha2::Digest as _;
-        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(CALLBACK_SCRIPT.as_bytes()));
-        format!("default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        let hash = |text: &str| base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes()));
+        let (script, style) = (hash(CALLBACK_SCRIPT), hash(pill_proto::oauth_page::PAGE_STYLE));
+        format!("default-src 'none'; script-src 'sha256-{script}'; style-src 'sha256-{style}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     })
 }
 
@@ -2570,12 +2532,18 @@ pub(crate) mod tests {
         assert_eq!(status, 200);
         assert!(!body.contains("secret-code-123") && !body.contains("state-a-0123456789"));
         assert!(body.contains("Sign-in received") && body.contains("BroadcastChannel") && !body.contains("opener"));
-        // Its one script is the one its CSP pins.
+        // Its one script and its style are the ones its CSP pins.
         use base64::Engine as _;
         use sha2::Digest as _;
-        let script = body.split("<script>").nth(1).and_then(|rest| rest.split("</script>").next()).unwrap();
-        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(script.as_bytes()));
-        assert!(callback_csp().contains(&format!("script-src 'sha256-{hash}'")), "{}", callback_csp());
+        let pinned = |tag: &str| {
+            let text = body.split(&format!("<{tag}>")).nth(1).and_then(|rest| rest.split(&format!("</{tag}>")).next()).unwrap();
+            format!("{tag}-src 'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes())))
+        };
+        assert!(callback_csp().contains(&pinned("script")) && callback_csp().contains(&pinned("style")) && !callback_csp().contains("unsafe"), "{}", callback_csp());
+        assert_eq!(
+            callback_headers().map(|(name, value)| if name == "content-security-policy" { (name, "") } else { (name, value) }),
+            [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("content-security-policy", ""), ("x-content-type-options", "nosniff")]
+        );
         // The vendor sent the member back with an error: said so.
         registry.add("rmo_b", flow(OWNER, "state-b-0123456789")).unwrap();
         let (status, body) = callback_answer(Some(&registry), "/oauth/remote-mcp/callback?error=access_denied&state=state-b-0123456789");
@@ -2586,8 +2554,19 @@ pub(crate) mod tests {
         let (status, body) = callback_answer(Some(&registry), "/oauth/remote-mcp/callback?error=server_error&error_description=boom&state=state-c-0123456789");
         assert_eq!(status, 200);
         assert!(body.contains("Sign-in failed") && !body.contains("server_error") && !body.contains("boom"), "{body}");
-        assert_eq!(Returned::of("code=x&state=s"), Returned::Received);
-        assert_eq!(Returned::of("error=access%5Fdenied&state=s"), Returned::Cancelled);
+        // The look and the words every part of Pill leaves a browser on, the
+        // script beside them.
+        for (returned, title, line) in [
+            (Returned::Received, "Sign-in received", "You can close this tab and return to Pill."),
+            (Returned::Cancelled, "Sign-in cancelled", "You can close this tab and return to Pill."),
+            (Returned::Failed, "Sign-in failed", "You can close this tab and try again in Pill."),
+        ] {
+            let page = callback_page(returned);
+            assert!(page.contains(&format!("<title>{title}</title>")) && page.contains(&format!("{}<h1>{title}</h1><p>{line}</p>", pill_proto::oauth_page::WORDMARK)), "{page}");
+            for loads in ["http", "src=", "href", "url(", "@import"] {
+                assert!(!page.contains(loads), "{loads}");
+            }
+        }
         for asked in ["/oauth/remote-mcp/callback?code=x&state=state-a-0123456789", "/oauth/remote-mcp/callback?code=x&state=nope", "/oauth/remote-mcp/callback", "/oauth/remote-mcp/callback?state=<script>"] {
             let (status, body) = callback_answer(Some(&registry), asked);
             assert_eq!(status, 400, "{asked}");

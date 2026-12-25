@@ -695,6 +695,7 @@ mod flow_tests {
                 lapses_at,
                 device_code: None,
                 interval_s: None,
+                sign_in_rev: None,
             })
             .unwrap()
         };

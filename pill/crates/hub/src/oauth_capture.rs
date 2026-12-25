@@ -31,14 +31,16 @@
 //!    or `account.finish_sign_in` with nothing pasted. Nothing here trades a
 //!    code, keeps a token or changes a profile, nor takes a sign-in's lock.
 //!    An account's code is with its provider once at a time
-//!    ([`Captures::trade`]), pasted or caught.
+//!    ([`Captures::trade`]), pasted or caught, and its finish runs to its
+//!    end whatever becomes of the line that sent it
+//!    (the feed's `answer_once`).
 //!
 //! Kept in memory alone, bounded, never in the record or a log.
 //!
 //! [`RemoteMcpOauthRegistry::stage_callback`]: crate::remote_mcp_oauth::RemoteMcpOauthRegistry::stage_callback
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pill_proto::client::{FeedFrame, OauthCaptureSaid, OAUTH_CAPTURE_CAUGHT, OAUTH_CAPTURE_NONE, OAUTH_CAPTURE_STARTING, OAUTH_CAPTURE_UNAVAILABLE};
@@ -65,6 +67,14 @@ pub(crate) enum Target {
     Flow(String),
 }
 
+/// An order given to a machine.
+struct Given {
+    /// When it was last given it, by [`Waiting::stamp`].
+    at: u64,
+    /// What it last said of it.
+    said: Option<String>,
+}
+
 /// One return waited for.
 struct Capture {
     target: Target,
@@ -72,8 +82,8 @@ struct Capture {
     members: Vec<MemberId>,
     order: OauthCaptureOrder,
     lapses_at: Instant,
-    /// The machines given the order, and what each last said of it.
-    nodes: BTreeMap<NodeId, Option<String>>,
+    /// The machines given the order.
+    nodes: BTreeMap<NodeId, Given>,
     /// Its machines were looked for: none before then is not none there.
     asked: bool,
     /// It took its one return.
@@ -91,7 +101,7 @@ struct Capture {
 impl Capture {
     /// How it stands over every machine asked.
     fn stands(&self) -> &'static str {
-        let mut said = self.nodes.values().map(Option::as_deref);
+        let mut said = self.nodes.values().map(|given| given.said.as_deref());
         if self.caught {
             OAUTH_CAPTURE_CAUGHT
         } else if self.nodes.is_empty() {
@@ -161,26 +171,52 @@ pub(crate) enum Taken {
     None,
 }
 
-/// The returns waited for, by order id: in memory alone.
+/// The returns waited for, by order id.
+#[derive(Default)]
+struct Waiting {
+    captures: HashMap<String, Capture>,
+    /// Counts the times orders were given out: what was given before a look
+    /// at a machine is told from what was given it since.
+    stamp: u64,
+}
+
+impl std::ops::Deref for Waiting {
+    type Target = HashMap<String, Capture>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.captures
+    }
+}
+
+impl std::ops::DerefMut for Waiting {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.captures
+    }
+}
+
+/// The sign-ins with their provider now: each its account's name and the
+/// `state` it was started with.
+type InTrade = Arc<Mutex<HashSet<(String, String)>>>;
+
+/// The returns waited for: in memory alone.
 #[derive(Default)]
 pub struct Captures {
-    waiting: Mutex<HashMap<String, Capture>>,
+    waiting: Mutex<Waiting>,
     /// Held as devices are told how one stands, so what they hear last is
     /// how it stands last. Taken before `waiting`, never while it is held.
     telling: Mutex<()>,
-    /// The accounts whose sign-in is with its provider now.
-    trading: Mutex<HashSet<String>>,
+    trading: InTrade,
 }
 
 /// An account's sign-in with its provider, until this is dropped.
-pub(crate) struct Trading<'a> {
-    captures: &'a Captures,
-    account: String,
+pub(crate) struct Trading {
+    trading: InTrade,
+    of: (String, String),
 }
 
-impl Drop for Trading<'_> {
+impl Drop for Trading {
     fn drop(&mut self) {
-        self.captures.trading.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.account);
+        self.trading.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.of);
     }
 }
 
@@ -193,7 +229,7 @@ impl std::fmt::Debug for Captures {
 impl Captures {
     /// Those still in time, the others let go: each machine closes its own
     /// listener when its order's time is up.
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Capture>> {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         waiting.retain(|_, capture| now < capture.lapses_at);
@@ -229,13 +265,15 @@ impl Captures {
     /// longer.
     fn ask(&self, id: &str, nodes: &[NodeId]) -> Option<Vec<NodeId>> {
         let mut waiting = self.lock();
+        waiting.stamp += 1;
+        let at = waiting.stamp;
         let capture = waiting.get_mut(id)?;
         capture.asked = true;
         if capture.caught {
             return Some(Vec::new());
         }
         let new: Vec<NodeId> = nodes.iter().filter(|node| !capture.nodes.contains_key(node)).cloned().collect();
-        capture.nodes.extend(new.iter().map(|node| (node.clone(), None)));
+        capture.nodes.extend(new.iter().map(|node| (node.clone(), Given { at, said: None })));
         Some(new)
     }
 
@@ -248,25 +286,44 @@ impl Captures {
 
     /// The orders `node`, a machine of `owners`' that connected (again), is
     /// to listen for: every one of theirs not caught yet, for the time it
-    /// has left. One it listens for already it is only asked how it stands;
-    /// one whose return it caught, that never got here, it gives again.
+    /// has left. One it listens for already it is only asked how it stands,
+    /// what it said on the line before this one being no word of it now; one
+    /// whose return it caught, that never got here, it gives again.
     fn again(&self, node: &NodeId, owners: &[MemberId]) -> Vec<OauthCaptureOrder> {
         let mut waiting = self.lock();
+        waiting.stamp += 1;
+        let at = waiting.stamp;
         let now = Instant::now();
         waiting
             .values_mut()
             .filter(|capture| !capture.caught && !capture.spent && capture.is_of(owners) && capture.lapses_at.saturating_duration_since(now) >= WORTH)
             .map(|capture| {
-                capture.nodes.entry(node.clone()).or_insert(None);
+                capture.nodes.insert(node.clone(), Given { at, said: None });
                 OauthCaptureOrder { ttl_ms: capture.lapses_at.saturating_duration_since(now).as_millis() as u64, ..capture.order.clone() }
             })
             .collect()
     }
 
-    /// `node` went away: it listens for none of them. The orders it was
-    /// given, to say how they stand without it.
-    fn gone(&self, node: &NodeId) -> Vec<String> {
-        self.lock().iter_mut().filter(|(_, capture)| !capture.caught).filter_map(|(id, capture)| capture.nodes.remove(node).map(|_| id.clone())).collect()
+    /// The last time orders were given out, for [`Self::gone`].
+    fn stamp(&self) -> u64 {
+        self.lock().stamp
+    }
+
+    /// `node` listens for none of the orders it was given by `until`
+    /// ([`Self::stamp`]), read before it was seen to be away or to catch no
+    /// more: one it was given since, connected again meanwhile, it does
+    /// listen for. Those orders, to say how they stand without it.
+    fn gone(&self, node: &NodeId, until: u64) -> Vec<String> {
+        let mut waiting = self.lock();
+        let given = |capture: &Capture| !capture.caught && capture.nodes.get(node).is_some_and(|given| given.at <= until);
+        waiting
+            .iter_mut()
+            .filter(|(_, capture)| given(capture))
+            .map(|(id, capture)| {
+                capture.nodes.remove(node);
+                id.clone()
+            })
+            .collect()
     }
 
     /// Keeps how `node`'s listener stands. False for an order nobody waits
@@ -277,7 +334,7 @@ impl Captures {
         let mut waiting = self.lock();
         let Some(capture) = waiting.get_mut(&said.id) else { return false };
         if let Some(last) = capture.nodes.get_mut(node) {
-            *last = Some(said.state.clone());
+            last.said = Some(said.state.clone());
         }
         true
     }
@@ -302,12 +359,15 @@ impl Captures {
         Some(Caught { target: capture.target.clone(), query: query.to_owned(), others: capture.called_off() })
     }
 
-    /// `account`'s sign-in goes to its provider, pasted or caught, until
-    /// what this gives is dropped. None while it is there already: a code
-    /// traded twice may end the sign-in the first trade made.
-    pub(crate) fn trade(&self, account: &str) -> Option<Trading<'_>> {
-        let new = self.trading.lock().unwrap_or_else(PoisonError::into_inner).insert(account.to_owned());
-        new.then(|| Trading { captures: self, account: account.to_owned() })
+    /// `account`'s sign-in started with `state` goes to its provider, pasted
+    /// or caught, until what this gives is dropped. None while it is there
+    /// already: a code traded twice may end the sign-in the first trade
+    /// made. One started again since has another `state`, and never waits for
+    /// the one before it.
+    pub(crate) fn trade(&self, account: &str, state: &str) -> Option<Trading> {
+        let of = (account.to_owned(), state.to_owned());
+        let new = self.trading.lock().unwrap_or_else(PoisonError::into_inner).insert(of.clone());
+        new.then(|| Trading { trading: self.trading.clone(), of })
     }
 
     /// Whether a return of `account`'s sign-in was caught, or its sign-in
@@ -506,9 +566,25 @@ async fn own_machines(way: &WayIn, members: Vec<MemberId>) -> Vec<NodeId> {
 /// their going may have been heard before it was noted that they had one.
 fn still_there(way: &WayIn, nodes: &[NodeId]) {
     for node in nodes {
-        if !way.files().is_some_and(|files| files.catches_oauth(node)) {
-            node_gone(way, node);
-        }
+        still_catches(way, node);
+    }
+}
+
+/// Whether `node` is connected and catches. One that does not listens for
+/// nothing it was given before this looked: what it is given as it connects
+/// again meanwhile stays its.
+fn still_catches(way: &WayIn, node: &NodeId) -> bool {
+    let until = way.oauth_capture.stamp();
+    let catches = way.files().is_some_and(|files| files.catches_oauth(node));
+    if !catches {
+        let_go(way, node, until);
+    }
+    catches
+}
+
+fn let_go(way: &WayIn, node: &NodeId, until: u64) {
+    for id in way.oauth_capture.gone(node, until) {
+        tell(way, &id);
     }
 }
 
@@ -521,9 +597,11 @@ pub(crate) fn end(way: &WayIn, target: &Target) {
 }
 
 /// `node` connected: it is given each return of its own member's still
-/// waited for, where it is one that catches.
+/// waited for, where it is one that catches. Where it no longer is (another
+/// version of it took the place of a line that never ended), it listens for
+/// none it was given before.
 pub(crate) async fn node_back(way: &WayIn, node: &NodeId) {
-    if way.oauth_capture.is_empty() || !way.files().is_some_and(|files| files.catches_oauth(node)) {
+    if way.oauth_capture.is_empty() || !still_catches(way, node) {
         return;
     }
     let of = node.clone();
@@ -545,9 +623,9 @@ pub(crate) async fn node_back(way: &WayIn, node: &NodeId) {
 /// did the member's devices are told at once, so the address is pasted
 /// rather than waited for. Given its orders again as it connects.
 pub(crate) fn node_gone(way: &WayIn, node: &NodeId) {
-    for id in way.oauth_capture.gone(node) {
-        tell(way, &id);
-    }
+    // Called before a newer line of its is put: nothing it has was given
+    // since.
+    let_go(way, node, u64::MAX);
 }
 
 /// What `node` says of a return: how its listener stands, or the return.
@@ -726,11 +804,11 @@ mod tests {
             captures.hear(node, &said("1", OAUTH_CAPTURE_LISTENING));
         }
         assert_eq!(told(&captures, "1").as_deref(), Some(OAUTH_CAPTURE_LISTENING));
-        assert_eq!(captures.gone(&nodes[0]), ["1"]);
+        assert_eq!(captures.gone(&nodes[0], u64::MAX), ["1"]);
         assert_eq!(told(&captures, "1"), None, "the other still does");
-        assert_eq!(captures.gone(&nodes[1]), ["1"]);
+        assert_eq!(captures.gone(&nodes[1], u64::MAX), ["1"]);
         assert_eq!(told(&captures, "1").as_deref(), Some(OAUTH_CAPTURE_NONE));
-        assert!(captures.gone(&nodes[1]).is_empty());
+        assert!(captures.gone(&nodes[1], u64::MAX).is_empty());
         // What it said before its line dropped, read as it is back: neither
         // taken nor its listener called off.
         assert!(captures.hear(&nodes[1], &said("1", OAUTH_CAPTURE_LISTENING)));
@@ -740,8 +818,46 @@ mod tests {
         assert_eq!(told(&captures, "1").as_deref(), Some(OAUTH_CAPTURE_STARTING));
         assert!(captures.catch(&nodes[1], "1", &query(STATE)).is_some(), "the return it gives again is taken");
         assert_eq!(told(&captures, "1").as_deref(), Some(OAUTH_CAPTURE_CAUGHT));
-        assert!(captures.gone(&nodes[1]).is_empty(), "one caught stays caught");
+        assert!(captures.gone(&nodes[1], u64::MAX).is_empty(), "one caught stays caught");
         assert_eq!(told(&captures, "1"), None);
+    }
+
+    /// Seen away, and connected again before that was acted on: what it was
+    /// given since stays its, and what it was given before goes.
+    #[test]
+    fn a_machine_given_an_order_since_it_was_seen_away_keeps_it() {
+        let captures = Captures::default();
+        let (nodes, who) = (nodes(2), members(1));
+        opened(&captures, account("a"), &who, order("1"), &nodes);
+        opened(&captures, account("b"), &[], order("2"), &nodes);
+        let seen_away = captures.stamp();
+        assert_eq!(captures.again(&nodes[0], &who).len(), 1, "back: its own member's alone");
+        captures.hear(&nodes[0], &said("1", OAUTH_CAPTURE_LISTENING));
+        assert_eq!(captures.gone(&nodes[0], seen_away), ["2"]);
+        assert_eq!(told(&captures, "1").as_deref(), Some(OAUTH_CAPTURE_LISTENING), "still listens");
+        assert!(captures.catch(&nodes[0], "1", &query(STATE)).is_some());
+        // A new one, given it for the first time since, too.
+        let seen_away = captures.stamp();
+        opened(&captures, account("c"), &who, order("3"), &nodes);
+        assert_eq!(captures.gone(&nodes[1], seen_away), ["2"], "not the one caught either");
+        assert_eq!(captures.gone(&nodes[1], captures.stamp()), ["3"]);
+    }
+
+    /// A new line of a machine's in the place of one never seen to end: what
+    /// was said on the old one is not taken for how the new one stands.
+    #[test]
+    fn a_machine_on_a_new_line_has_yet_to_say_how_it_stands() {
+        let captures = Captures::default();
+        let (nodes, who) = (nodes(1), members(1));
+        opened(&captures, account("a"), &who, order("1"), &nodes);
+        for said_before in [OAUTH_CAPTURE_LISTENING, OAUTH_CAPTURE_PORT_IN_USE] {
+            captures.hear(&nodes[0], &said("1", said_before));
+            assert_eq!(told(&captures, "1").as_deref(), Some(said_before));
+            assert_eq!(captures.again(&nodes[0], &who).len(), 1);
+            assert_eq!(told(&captures, "1").as_deref(), Some(OAUTH_CAPTURE_STARTING), "after {said_before}");
+        }
+        captures.hear(&nodes[0], &said("1", OAUTH_CAPTURE_LISTENING));
+        assert_eq!(told(&captures, "1").as_deref(), Some(OAUTH_CAPTURE_LISTENING));
     }
 
     /// A page loaded again hears how its member's account sign-ins stand,
@@ -799,10 +915,14 @@ mod tests {
     fn a_sign_in_is_traded_once_whichever_way_its_return_came() {
         let captures = Captures::default();
         let (nodes, who) = (nodes(1), members(1));
-        let trading = captures.trade("a").expect("the first");
-        assert!(captures.trade("a").is_none() && captures.trade("b").is_some());
+        let trading = captures.trade("a", STATE).expect("the first");
+        assert!(captures.trade("a", STATE).is_none() && captures.trade("b", STATE).is_some());
+        let since = captures.trade("a", "started-again").expect("one started again waits for none before it");
+        assert!(captures.trade("a", "started-again").is_none());
         drop(trading);
-        assert!(captures.trade("a").is_some(), "let go as it ends");
+        assert!(captures.trade("a", STATE).is_some(), "let go as it ends");
+        assert!(captures.trade("a", "started-again").is_none(), "and no other with it");
+        drop(since);
 
         opened(&captures, account("a"), &who, order("1"), &nodes);
         captures.catch(&nodes[0], "1", &query(STATE)).unwrap();

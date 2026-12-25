@@ -87,6 +87,11 @@ pub struct Flow {
     /// How long the hub waits between polls of a device-code sign-in, in s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_s: Option<u64>,
+    /// The revision of the sign-in's row this flow was started for: any
+    /// change of it since (called off, started again, lapsed) makes this
+    /// flow another sign-in's. None in one kept by an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_rev: Option<pill_proto::Revision>,
 }
 
 impl std::fmt::Debug for Flow {
@@ -175,6 +180,7 @@ pub fn start_on(descriptor: &Descriptor, account: &str, lapses_at: Millis, port:
         lapses_at,
         device_code: None,
         interval_s: None,
+        sign_in_rev: None,
     };
     let url = authorize_url(descriptor, &flow);
     Ok((flow, url))
@@ -756,6 +762,7 @@ pub fn device_flow(descriptor: &Descriptor, account: &str, started: &DeviceStart
         lapses_at,
         device_code: Some(started.device_code.clone()),
         interval_s: Some(started.interval_s),
+        sign_in_rev: None,
     })
 }
 

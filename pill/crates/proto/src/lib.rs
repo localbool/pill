@@ -50,6 +50,8 @@
 //! - [`link_tokens`]: the keys Pill's own links carry (a sandbox's preview,
 //!   a file's download), cut from what quotes them.
 //! - [`wire`]: the frames between a node and a hub.
+//! - [`oauth_page`]: the page a browser is left on once a sign-in's return
+//!   came back, whichever part of Pill answered it.
 //! - [`link_queue`]: the node's queues for its line to the hub (jobs'
 //!   output, routines' frames, bulk frames), driven with a clock handed in.
 //! - [`integrations_exec`]: an integration run on the machine that keeps
@@ -96,6 +98,7 @@ pub mod link_tokens;
 pub mod media_render;
 pub mod mention;
 pub mod node_files;
+pub mod oauth_page;
 pub mod outward;
 pub mod decision;
 pub mod session_format;

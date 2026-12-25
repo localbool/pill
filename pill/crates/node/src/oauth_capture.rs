@@ -34,8 +34,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use pill_proto::oauth_page::{PAGE_STYLE, Returned};
 use pill_proto::wire::{
-    oauth_percent_decode, oauth_state_of, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_CLOSED, OAUTH_CAPTURE_ERROR, OAUTH_CAPTURE_LISTENING,
+    oauth_state_of, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_CLOSED, OAUTH_CAPTURE_ERROR, OAUTH_CAPTURE_LISTENING,
     OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS,
 };
 use subtle::ConstantTimeEq;
@@ -596,7 +597,7 @@ async fn answer(mut stream: TcpStream, shared: &Shared) {
         Ok(Err(Unsaid::Gone)) | Err(_) => return,
     };
     let reply = match &judged {
-        Judged::Return(_, query) => reply(200, "text/html; charset=utf-8", &page(query)),
+        Judged::Return(_, query) => reply(200, "text/html; charset=utf-8", &Returned::of(query).page(None)),
         Judged::Refused(status) => reply(*status, "text/plain; charset=utf-8", "This is not the sign-in Pill is waiting for. Go back to Pill."),
     };
     let _ = timeout(ANSWER_WITHIN, async {
@@ -643,32 +644,15 @@ fn reply(status: u16, kind: &str, body: &str) -> String {
     )
 }
 
-const STYLE: &str = "html{color-scheme:dark light}body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:Canvas;color:CanvasText}main{text-align:center;padding:24px}h1{font-size:17px;font-weight:600;margin:0 0 6px}p{margin:0;opacity:.72}";
-
 /// The page's policy: its own style, pinned by its hash, and nothing else.
 fn csp() -> &'static str {
     static CSP: OnceLock<String> = OnceLock::new();
     CSP.get_or_init(|| {
         use base64::Engine as _;
         use sha2::Digest as _;
-        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(STYLE.as_bytes()));
+        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(PAGE_STYLE.as_bytes()));
         format!("default-src 'none'; style-src 'sha256-{hash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     })
-}
-
-/// The page a return is shown, as the hub's own callback words it: nothing
-/// it was sent said back, and nothing loaded.
-fn page(query: &str) -> String {
-    let error = query.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (oauth_percent_decode(key) == "error").then(|| oauth_percent_decode(value))
-    });
-    let said = match error.as_deref() {
-        None => "Sign-in received",
-        Some("access_denied") => "Sign-in cancelled",
-        Some(_) => "Sign-in failed",
-    };
-    format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{said}</title><style>{STYLE}</style></head><body><main><h1>{said}</h1><p>Return to Pill.</p></main></body></html>")
 }
 
 #[cfg(test)]
@@ -1094,16 +1078,37 @@ mod tests {
         assert_eq!(world.state().await.state, OAUTH_CAPTURE_ERROR);
     }
 
-    #[test]
-    fn the_page_loads_nothing_and_runs_nothing() {
-        for (query, said) in [("code=c&state=s", "Sign-in received"), ("error=access_denied", "Sign-in cancelled"), ("err%6Fr=%3Cscript%3E", "Sign-in failed")] {
-            let page = page(query);
-            assert!(page.contains(&format!("<h1>{said}</h1>")), "{page}");
-            for never in ["<script", "src=", "href=", "http:", "https:", "url(", "@import"] {
-                assert!(!page.contains(never), "{never}");
+    /// The page every part of Pill leaves a browser on (`oauth_page`), as this
+    /// answers it: its headers, its wordmark, and nothing it was sent.
+    #[tokio::test]
+    async fn the_page_a_return_is_shown_is_pills_own_and_says_back_nothing() {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        for (sent, title, line) in [
+            ("code=the-code", "Sign-in received", "You can close this tab and return to Pill."),
+            ("error=access_denied&error_description=they-said-no", "Sign-in cancelled", "You can close this tab and return to Pill."),
+            ("err%6Fr=%3Cscript%3E&error_description=it-broke", "Sign-in failed", "You can close this tab and try again in Pill."),
+        ] {
+            let mut world = World::new();
+            world.start(order(0));
+            let port = world.listening().await;
+            let answer = get(port, &format!("/callback?{sent}&state={STATE}")).await;
+            let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+            for header in ["content-type: text/html; charset=utf-8", "cache-control: no-store", "referrer-policy: no-referrer", "x-content-type-options: nosniff", "connection: close", &format!("content-length: {}", body.len())] {
+                assert!(head.lines().any(|line| line == header), "{header}: {head}");
             }
+            // The style it has is the one its policy pins, and nothing else runs or loads.
+            let style = body.split_once("<style>").and_then(|(_, rest)| rest.split_once("</style>")).expect("its style").0;
+            let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(style.as_bytes()));
+            let policy = format!("content-security-policy: default-src 'none'; style-src 'sha256-{hash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+            assert!(head.lines().any(|line| line == policy), "{head}");
+            assert!(body.contains(&format!("<title>{title}</title>")) && body.contains(&format!("{}<h1>{title}</h1><p>{line}</p>", pill_proto::oauth_page::WORDMARK)), "{body}");
+            for never in ["<script", "src=", "href", "http", "url(", "@import", "the-code", "access_denied", "they-said-no", "it-broke", STATE] {
+                assert!(!body.contains(never), "{never}");
+            }
+            world.caught().await;
         }
-        assert!(csp().starts_with("default-src 'none'; style-src 'sha256-") && !csp().contains("unsafe"), "{}", csp());
         assert!(reply(200, "text/html", "é").contains("content-length: 2\r\n"));
     }
 }
