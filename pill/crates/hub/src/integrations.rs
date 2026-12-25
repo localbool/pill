@@ -672,10 +672,8 @@ pub fn catalog_id(manifest_id: &str, folder: &str) -> String {
 /// (`client/app/src/settings/integrations/catalog.ts`), held 1:1 by
 /// `the_hidden_built_ins_are_the_clients`.
 pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[
-    "confluence",
     "flyctl",
     "heroku",
-    "jira",
     "microsoft-sentinel",
     "netlify",
     "planetscale",
@@ -1155,7 +1153,7 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         env_defaults.insert(name.clone(), value.clone());
     }
     // The caller's level's own switches (`runtime.tier_runtime`: wacli's
-    // `WACLI_READONLY`, Confluence's `CONFLUENCE_READ_ONLY`), on an agent's
+    // `WACLI_READONLY`, zizmor's `ZIZMOR_OFFLINE`), on an agent's
     // run alone, at its level or, unknown, the lowest offered: never on the
     // host's own setup steps, which are no level's.
     let pins = if setup { TierPins::default() } else { manifest.runtime.tier_pins(tier.map(plugin_tier)) };
@@ -1524,9 +1522,9 @@ enum SiteAt {
 
 /// A way in proved by its site, not its program ([`site_probe`]): the
 /// service's own read of who the secret signs in as. The site's check
-/// takes the place of `auth.test_args` where a way gives both (Jira's `me`
-/// prints its config whatever the token; Resend's `whoami` never leaves
-/// the machine; Figma's, Zotero's and vdirsyncer's prove only the install).
+/// takes the place of `auth.test_args` where a way gives both (Resend's
+/// `whoami` never leaves the machine; Figma's, Zotero's and vdirsyncer's
+/// prove only the install).
 struct SiteProbe {
     /// The catalog id.
     id: &'static str,
@@ -1544,18 +1542,15 @@ struct SiteProbe {
     /// Refusals that prove the secret all the same: status, and the words
     /// the body holds.
     also_ok: &'static [(u16, &'static str)],
-    /// Words a 2xx's body must hold: a site that answers a wrong secret as
-    /// anonymous never passes it.
-    ok_body: Option<&'static str>,
 }
 
 impl SiteProbe {
     const fn basic(id: &'static str, provider: Option<&'static str>, key: &'static str, path: &'static str, user: &'static str, secret: &'static str) -> Self {
-        Self { id, provider, at: SiteAt::Value { key, path }, user: Some(user), secret, header: None, method: HttpProbeMethod::Get, also_ok: &[], ok_body: None }
+        Self { id, provider, at: SiteAt::Value { key, path }, user: Some(user), secret, header: None, method: HttpProbeMethod::Get, also_ok: &[] }
     }
 
     const fn keyed(id: &'static str, url: &'static str, secret: &'static str, header: &'static str, bearer: bool) -> Self {
-        Self { id, provider: None, at: SiteAt::Fixed(url), user: None, secret, header: Some((header, bearer)), method: HttpProbeMethod::Get, also_ok: &[], ok_body: None }
+        Self { id, provider: None, at: SiteAt::Fixed(url), user: None, secret, header: Some((header, bearer)), method: HttpProbeMethod::Get, also_ok: &[] }
     }
 
     /// A CalDAV server's own check: `PROPFIND` of its root, Basic auth.
@@ -1566,13 +1561,6 @@ impl SiteProbe {
 
 const SITE_CHECKS: &[SiteProbe] = &[
     SiteProbe::basic("wp-cli", Some("site"), "site", "/wp-json/wp/v2/users/me", "username", "app_password"),
-    // Jira's `/myself` answers a wrong token with 401 on every product
-    // (`board list` is Jira Software's alone, and 400s on a site without
-    // it). Confluence's `user/current` answers it as anonymous (200,
-    // `{"type":"anonymous"}`) on a site open to anonymous access: only an
-    // answer naming an `accountId` passes.
-    SiteProbe::basic("jira", None, "site", "/rest/api/3/myself", "email", "api_token"),
-    SiteProbe { ok_body: Some("accountId"), ..SiteProbe::basic("confluence", None, "site", "/wiki/rest/api/user/current", "email", "api_token") },
     // Every read refuses a sending access key with 401 `restricted_api_key`,
     // which only a real key gets: a key that is none, or was revoked, gets
     // another refusal.
@@ -1593,9 +1581,9 @@ const SITE_CHECKS: &[SiteProbe] = &[
 /// The ways in [`SITE_CHECKS`] proves that are one of several, as
 /// `(id, provider)`: what the health check's interval reads
 /// (`health::interval`, a site's check being a server's). The ways of an
-/// integration of one way (Jira, Confluence, Resend) are left out of it
-/// until it reads [`SITE_CHECKS`] itself; Figma's and Zotero's are servers
-/// already. Kept to [`SITE_CHECKS`] by a test.
+/// integration of one way (Resend) are left out of it until it reads
+/// [`SITE_CHECKS`] itself; Figma's and Zotero's are servers already. Kept
+/// to [`SITE_CHECKS`] by a test.
 const SITE_PROBES: &[(&str, &str)] = &[("wp-cli", "site"), ("vdirsyncer", "icloud"), ("vdirsyncer", "fastmail"), ("vdirsyncer", "nextcloud"), ("vdirsyncer", "custom")];
 
 /// The site's own check of a profile's sign-in ([`SITE_CHECKS`]), where its
@@ -1645,7 +1633,7 @@ fn site_probe_for(entry: &Entry, row: Option<&IntegrationProfileRow>, provider: 
         header: probe.header.map(|(name, bearer)| HttpProbeHeader { name: name.to_owned(), bearer }),
         method: probe.method,
         also_ok: probe.also_ok.iter().map(|(status, words)| HttpProbeAlsoOk { status: *status, body_contains: (*words).to_owned() }).collect(),
-        ok_body_contains: probe.ok_body.map(str::to_owned),
+        ok_body_contains: None,
     };
     http_probe_check(&http)?;
     Ok(Some(http))
@@ -7631,7 +7619,7 @@ mod tests {
         assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[json!({ "name": "no id" })]), None);
         // One held back is never shown, though the agent named it; alone, no
         // card, and never another in its place.
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["jira", "notion", "dev.pill.netlify"] }), &ranked), Some(open(&["notion"], &[], "t")));
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["planetscale", "notion", "dev.pill.netlify"] }), &ranked), Some(open(&["notion"], &[], "t")));
         assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "heroku" }), &ranked), None);
     }
 
@@ -7769,9 +7757,8 @@ mod tests {
     #[test]
     fn a_plan_pins_its_levels_switch_and_keeps_the_profiles_flag() {
         let catalog = bundled();
-        for (id, name, value) in [("wacli", "WACLI_READONLY", "1"), ("confluence", "CONFLUENCE_READ_ONLY", "true")] {
+        for (id, name, value, argv) in [("wacli", "WACLI_READONLY", "1", v(&["--json", "messages", "list"])), ("zizmor", "ZIZMOR_OFFLINE", "true", v(&["--format=json", "."]))] {
             let entry = catalog.get(id).unwrap_or_else(|| panic!("{id}"));
-            let argv = v(&["--json", "messages", "list"]);
             let read = plan_run_for_tier(entry, "work", CapabilityTier::ReadOnly, &argv).unwrap();
             assert_eq!(read.env_defaults.get(name).map(String::as_str), Some(value), "{id}");
             assert_eq!(plan_run(entry, "work", &argv).unwrap().env_defaults.get(name).map(String::as_str), Some(value), "{id}: unknown is the lowest");
@@ -9465,14 +9452,24 @@ mod tests {
     #[test]
     fn a_seeded_profile_never_becomes_another_accounts() {
         let catalog = bundled();
+        // One way in and a file written with its values: no built-in is both
+        // today, so Argo CD's sign-in is lent a login, a project and a file.
+        let mut raw = catalog.get("argocd").unwrap().raw.clone();
+        raw["auth"]["fields"].as_array_mut().unwrap().extend([
+            json!({ "name": "email", "label": "Email", "type": "email" }),
+            json!({ "name": "project", "label": "Default project key", "required": false }),
+        ]);
+        raw["profiles"]["seed_files"] = json!([{ "path": "config/argocd/config", "mode": "template", "overwrite": true, "content": "server: \"{{field.server}}\"\nlogin: \"{{field.email}}\"\nproject: \"{{field.project}}\"\n" }]);
+        let seeded = Entry { id: "argocd".into(), manifest: IntegrationManifest::from_value(raw.clone()).unwrap(), raw, package_dir: None };
         let check = |id: &str, had: (Option<&str>, &[(&str, &str)]), to: (Option<&str>, &[(&str, &str)])| {
             let fields = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>();
-            seeded_profile_update_ok(catalog.get(id).unwrap(), &with_values(14, id, had.0, had.1), to.0, &fields(to.1))
+            let entry = if id == "argocd" { &seeded } else { catalog.get(id).unwrap() };
+            seeded_profile_update_ok(entry, &with_values(14, id, had.0, had.1), to.0, &fields(to.1))
         };
         let custom: &[(&str, &str)] = &[("caldav_url", "https://dav.example.com/c/"), ("username", "jane")];
         let both: &[(&str, &str)] = &[("caldav_url", "https://dav.example.com/c/"), ("carddav_url", "https://dav.example.com/a/"), ("username", "jane")];
         let mail: &[(&str, &str)] = &[("email", "me@icloud.com")];
-        let jira: &[(&str, &str)] = &[("site", "acme.atlassian.net"), ("email", "jane@example.org"), ("project", "OPS")];
+        let argocd: &[(&str, &str)] = &[("server", "argocd.example.com"), ("email", "jane@example.org"), ("project", "OPS")];
         for (id, had, to) in [
             // The same again: a password replaced, the slash the sheet drops.
             ("vdirsyncer", (Some("icloud"), mail), (Some("icloud"), mail)),
@@ -9484,7 +9481,7 @@ mod tests {
             ("vdirsyncer", (Some("custom"), custom), (Some("custom"), both)),
             ("vdirsyncer", (Some("custom"), &[("caldav_url", "https://dav.example.com/c/"), ("carddav_url", " "), ("username", "jane")]), (Some("custom"), both)),
             // Optional text says nothing of whose account it is.
-            ("jira", (None, jira), (None, &[("site", "acme.atlassian.net"), ("email", "jane@example.org"), ("board", "7")])),
+            ("argocd", (None, argocd), (None, &[("server", "argocd.example.com"), ("email", "jane@example.org"), ("project", "DEV")])),
             // No seeded files: its server may move.
             ("splunk", (None, &[("endpoint", "https://a.splunkcloud.com/x")]), (None, &[("endpoint", "https://b.splunkcloud.com/x")])),
         ] {
@@ -9502,7 +9499,7 @@ mod tests {
             // asked for or not.
             ("vdirsyncer", (Some("custom"), both), (Some("custom"), custom)),
             ("vdirsyncer", (Some("google"), &[("client_id", "1-a.apps.googleusercontent.com")]), (Some("google"), &[("client_id", "2-b.apps.googleusercontent.com")])),
-            ("jira", (None, jira), (None, &[("site", "other.atlassian.net"), ("email", "jane@example.org"), ("project", "OPS")])),
+            ("argocd", (None, argocd), (None, &[("server", "other.example.com"), ("email", "jane@example.org"), ("project", "OPS")])),
         ] {
             assert!(check(id, had, to).unwrap_err().starts_with("Add a new profile to connect a different account"), "{id} {had:?} -> {to:?}");
         }
@@ -9518,9 +9515,9 @@ mod tests {
 
     /// Wave 2E: the ways in whose program cannot prove a sign-in are proved
     /// by the service's own read of who the secret signs in as, in place of
-    /// their test: Jira's and Confluence's site (Basic auth, the profile's
-    /// email and token), Resend's, Figma's and Zotero's API (the key in a
-    /// header; a Resend sending access key's `restricted_api_key` refusal
+    /// their test: WordPress's site (Basic auth, the profile's username and
+    /// application password), Resend's, Figma's and Zotero's API (the key in
+    /// a header; a Resend sending access key's `restricted_api_key` refusal
     /// proves it), and vdirsyncer's CalDAV server (`PROPFIND`).
     #[test]
     fn a_site_proves_the_ways_their_program_cannot() {
@@ -9532,34 +9529,22 @@ mod tests {
             (http.unwrap_or_else(|| panic!("{id}: the site's own check")), run, cleanup_args)
         };
 
-        // Atlassian: `/myself` and `/user/current` refuse a wrong token on
-        // every product, a site without Jira Software included.
-        let jira = with_values(1, "jira", None, &[("site", "acme.atlassian.net"), ("email", "me@example.com")]);
-        let (http, run, cleanup) = planned("jira", Some(&jira));
-        assert_eq!(http, HttpProbe { url: "https://acme.atlassian.net/rest/api/3/myself".into(), user: "me@example.com".into(), password_env: "JIRA_API_TOKEN".into(), ..HttpProbe::default() });
+        // Basic auth at the profile's own site, a port of its own kept.
+        let site = with_values(1, "wp-cli", Some("site"), &[("site", "https://blog.example.com:8443"), ("username", "octo")]);
+        let (http, run, cleanup) = planned("wp-cli", Some(&site));
+        assert_eq!(http, HttpProbe { url: "https://blog.example.com:8443/wp-json/wp/v2/users/me".into(), user: "octo".into(), password_env: "WP_APPLICATION_PASSWORD".into(), ..HttpProbe::default() });
         assert!(run.argv.is_empty() && cleanup.is_empty(), "its program's test is not run: {:?}", run.argv);
-        let confluence = with_values(2, "confluence", None, &[("site", "acme.atlassian.net:8443"), ("email", "me@example.com")]);
-        let (http, ..) = planned("confluence", Some(&confluence));
-        assert_eq!((http.url.as_str(), http.user.as_str(), http.password_env.as_str(), http.header.is_none()), ("https://acme.atlassian.net:8443/wiki/rest/api/user/current", "me@example.com", "CONFLUENCE_API_TOKEN", true));
-        // A site open to anonymous access answers a wrong token as anonymous:
-        // only an answer naming the account passes.
-        assert_eq!(http.ok_body_contains.as_deref(), Some("accountId"));
-        let entry = catalog.get("confluence").unwrap();
-        let found = |status: u16, body: &str| health::classify(entry, None, &said_as_probed(&http, status, body), false);
+        let entry = catalog.get("wp-cli").unwrap();
+        let no_user = with_values(2, "wp-cli", Some("site"), &[("site", "https://blog.example.com")]);
+        assert!(plan_probe(entry, Some(&no_user), 10_000).unwrap_err().contains("gives no username"));
+        // A site open to anonymous access answers a wrong secret as
+        // anonymous: held to words its answer must have, only one naming
+        // the account passes. No built-in's site needs it today.
+        let named = HttpProbe { ok_body_contains: Some("accountId".into()), ..http };
+        assert!(http_probe_check(&named).is_ok());
+        let found = |status: u16, body: &str| health::classify(entry, Some("site"), &said_as_probed(&named, status, body), false);
         assert_eq!(found(200, r#"{"type":"known","accountId":"5b10ac8d82e05b22cc7d4ef5"}"#), health::Found::Ok);
         assert!(matches!(found(200, r#"{"type":"anonymous","displayName":"Anonymous"}"#), health::Found::Broken { state: ProfileAuthState::Expired, .. }));
-        let (jira_http, ..) = planned("jira", Some(&jira));
-        assert_eq!(jira_http.ok_body_contains, None, "Jira's `/myself` is never anonymous");
-        for id in ["jira", "confluence"] {
-            let entry = catalog.get(id).unwrap();
-            assert!(plan_probe(entry, None, 10_000).unwrap_err().contains("name the profile"), "{id}: a site's check needs its profile");
-            let no_email = with_values(3, id, None, &[("site", "acme.atlassian.net")]);
-            assert!(plan_probe(entry, Some(&no_email), 10_000).unwrap_err().contains("gives no email"), "{id}");
-            for bad in ["127.0.0.1", "10.0.0.5", "jira.local", "http://acme.atlassian.net"] {
-                let site = with_values(3, id, None, &[("site", bad), ("email", "me@example.com")]);
-                assert!(plan_probe(entry, Some(&site), 10_000).is_err(), "{id}: {bad}");
-            }
-        }
 
         // A key in a header, at the service's own address: no profile value
         // is needed to say where.
@@ -9657,6 +9642,44 @@ mod tests {
             let entry = catalog.get(probe.id).unwrap_or_else(|| panic!("{} is bundled", probe.id));
             let way = entry.manifest.way(probe.provider).unwrap_or_else(|why| panic!("{}: {why}", probe.id));
             assert!(way.secrets.iter().any(|secret| secret.name == probe.secret), "{}: {}", probe.id, probe.secret);
+        }
+    }
+
+    /// Jira and Confluence sign in at Atlassian's one hosted server, each
+    /// asking for its own scopes alone: nothing to type, a client the hub
+    /// registers, no address pinned (the hub's own callback, else a loopback
+    /// one). Read-only never asks to write, and is refused a wider grant;
+    /// neither has a site's check or an install left from its CLI.
+    #[test]
+    fn jira_and_confluence_sign_in_to_atlassian_with_their_own_scopes() {
+        use crate::remote_mcp::{GrantedScope, ToolPolicy};
+        use pill_plugin::integration::{ReadOnlyEnforcement, RemoteMcpClientRegistration};
+        let catalog = bundled();
+        let none = BTreeMap::new();
+        for id in ["jira", "confluence"] {
+            let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
+            assert_eq!(entry.remote_mcp_url(None, &none).unwrap(), "https://mcp.atlassian.com/v2/mcp", "{id}");
+            assert_eq!(entry.offered_tiers(), vec![CapabilityTier::ReadOnly, CapabilityTier::Standard], "{id}");
+            let reads = vec!["read:me".to_owned(), "offline_access".to_owned(), format!("read:{id}:agent-interface"), format!("search:{id}:agent-interface")];
+            let writes: Vec<String> = reads.iter().cloned().chain([format!("write:{id}:agent-interface")]).collect();
+            assert_eq!(entry.remote_mcp_scopes(None, CapabilityTier::ReadOnly).unwrap(), reads, "{id}");
+            assert_eq!(entry.remote_mcp_scopes(None, CapabilityTier::Standard).unwrap(), writes, "{id}");
+            assert!(entry.remote_mcp_scopes(None, CapabilityTier::Admin).is_err(), "{id}: no Admin level");
+
+            let auth = remote_mcp_auth(entry, None).unwrap();
+            assert_eq!(auth, RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::OauthScopes, read_only_scopes: reads.clone(), require_granted_scope: false, api_key: None }, "{id}");
+            let client = entry.manifest.resolve_remote_mcp_oauth_client(None, &none, &none, 51180).unwrap();
+            assert_eq!((client.registration, client.client_id, client.client_secret), (RemoteMcpClientRegistration::Dcr, None, None), "{id}");
+            assert!(entry.manifest.way(None).unwrap().remote_mcp_oauth.unwrap().redirect_uri.is_none(), "{id}: no address pinned");
+
+            let verified = |asked: &[String], granted: &GrantedScope| ToolPolicy::new(CapabilityTier::ReadOnly, auth.enforcement, asked, granted, &auth.read_only_scopes).read_only_scopes_verified();
+            assert!(verified(&reads, &GrantedScope::Said(reads.join(" "))), "{id}");
+            assert!(!verified(&reads, &GrantedScope::Said(writes.join(" "))), "{id}: granted more than was asked");
+            assert!(!verified(&writes, &GrantedScope::Unsaid), "{id}: a Standard sign-in never counts as Read-only");
+
+            assert!(matches!(plan_install(entry).unwrap().step, InstallStep::Remote), "{id}: nothing to install");
+            assert_eq!(site_probe(entry, None), Ok(None), "{id}: no site's check");
+            assert!(entry.manifest.triggers.is_empty(), "{id}: a hosted server takes no triggers");
         }
     }
 
@@ -10862,12 +10885,12 @@ mod tests {
         }
     }
 
-    /// The built-ins held back: exactly ten, sorted, each one carried
+    /// The built-ins held back: exactly eight, sorted, each one carried
     /// (so one connected before still runs), told by its catalog id or its
     /// manifest's in any case, and never one whose name only begins alike.
     #[test]
-    fn the_hidden_built_ins_are_ten_shipped_ones_known_by_either_id() {
-        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 10);
+    fn the_hidden_built_ins_are_eight_shipped_ones_known_by_either_id() {
+        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 8);
         assert!(HIDDEN_BUILT_IN_INTEGRATIONS.windows(2).all(|w| w[0] < w[1]), "sorted, each once: {HIDDEN_BUILT_IN_INTEGRATIONS:?}");
         let embedded = Catalog::load_embedded();
         for id in HIDDEN_BUILT_IN_INTEGRATIONS {
@@ -10877,7 +10900,7 @@ mod tests {
                 assert!(is_hidden_built_in(&said), "{said:?}");
             }
         }
-        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "github", "com.example.jira", "dev.pill.", ""] {
+        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "jira", "dev.pill.jira", "confluence", "dev.pill.confluence", "github", "com.example.netlify", "dev.pill.", ""] {
             assert!(!is_hidden_built_in(id), "{id:?}");
         }
         // A review hub offers the ones it names, and no other.
@@ -11014,8 +11037,8 @@ mod tests {
 
     /// A smoke profile's dummy for a text field: the first of a few
     /// dummies its manifest's own check takes, if any; `pill-smoke` when
-    /// none fits (`#26963` Review 2 Minor A: Jira's project key took `1`
-    /// and failed, so its plan fell back to an empty profile).
+    /// none fits (`#26963` Review 2 Minor A: an upper-case key took `1` and
+    /// failed, so its plan fell back to an empty profile).
     fn smoke_text(manifest: &IntegrationManifest, field: &str) -> String {
         ["pill-smoke", "SMOKE", "1"]
             .into_iter()
@@ -11026,12 +11049,17 @@ mod tests {
 
     #[test]
     fn a_smoke_profiles_text_dummy_is_one_its_pattern_takes() {
-        let catalog = bundled();
-        let jira = &catalog.get("jira").unwrap().manifest;
-        assert_eq!(smoke_text(jira, "project"), "SMOKE", "Jira's project key: `1` fails `[A-Z][A-Z0-9_]{{1,99}}`");
-        assert_eq!(smoke_text(jira, "board"), "1", "Jira's board ID: digits alone");
-        let fields: BTreeMap<String, String> = ["project", "board"].into_iter().map(|name| (name.to_owned(), smoke_text(jira, name))).collect();
-        assert_eq!(jira.check_given_fields(None, &fields), Ok(()));
+        // Argo CD's own sign-in, asking for an upper-case key and digits.
+        let mut raw = bundled().get("argocd").unwrap().raw.clone();
+        raw["auth"]["fields"].as_array_mut().unwrap().extend([
+            json!({ "name": "project", "label": "Default project key", "required": false, "pattern": "[A-Z][A-Z0-9_]{1,99}" }),
+            json!({ "name": "board", "label": "Default board ID", "required": false, "pattern": "[1-9][0-9]{0,17}" }),
+        ]);
+        let manifest = IntegrationManifest::from_value(raw).unwrap();
+        assert_eq!(smoke_text(&manifest, "project"), "SMOKE", "`1` fails `[A-Z][A-Z0-9_]{{1,99}}`");
+        assert_eq!(smoke_text(&manifest, "board"), "1", "digits alone");
+        let fields: BTreeMap<String, String> = ["project", "board"].into_iter().map(|name| (name.to_owned(), smoke_text(&manifest, name))).collect();
+        assert_eq!(manifest.check_given_fields(None, &fields), Ok(()));
     }
 
     /// `#17089` P2-2's smoke plan: for each built-in opted in for other
@@ -11064,8 +11092,8 @@ mod tests {
                         FieldType::Url => field.default.clone().unwrap_or_else(|| "https://pill-smoke.atlassian.net".into()),
                         FieldType::Email => "smoke@example.com".into(),
                         FieldType::Select => field.options.first().map(|o| o.value.clone()).unwrap_or_default(),
-                        // The first dummy its own pattern takes (Jira's
-                        // project key, `[A-Z][A-Z0-9_]{1,99}`, takes `SMOKE`).
+                        // The first dummy its own pattern takes (an
+                        // upper-case key, `[A-Z][A-Z0-9_]{1,99}`: `SMOKE`).
                         FieldType::Text => field.default.clone().unwrap_or_else(|| smoke_text(manifest, &field.name)),
                     };
                     fields.insert(field.name.clone(), value);

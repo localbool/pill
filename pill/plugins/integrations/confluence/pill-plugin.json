@@ -2,98 +2,133 @@
   "spec": 1,
   "id": "dev.pill.confluence",
   "name": "Confluence",
-  "aliases": ["Atlassian"],
-  "version": "0.2.0",
+  "aliases": [
+    "Atlassian"
+  ],
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Team pages, spaces and comments",
-  "about": "Searches your spaces for an answer, then writes it up as a new or updated page.",
-  "tags": ["confluence", "atlassian", "wiki", "docs", "pages", "knowledge", "spaces", "documentation"],
-  "setup_url": "https://id.atlassian.com/manage-profile/security/api-tokens",
-  "setup_note": "Enter your Atlassian site and the email you sign in with, then paste an API token.",
+  "about": "Searches your spaces, writes and updates pages, comments on them and sets who can see them.",
+  "tags": [
+    "confluence",
+    "atlassian",
+    "wiki",
+    "docs",
+    "pages",
+    "knowledge",
+    "spaces",
+    "documentation"
+  ],
+  "setup_url": "https://support.atlassian.com/security-and-access-policies/docs/control-atlassian-mcp-server-settings/",
+  "setup_note": "Confluence Cloud only. An Atlassian organization admin may need to allow this hub first.",
+  "setup_steps": [
+    {
+      "text": "Sign in to Atlassian in the browser."
+    },
+    {
+      "text": "Choose the sites to share, then approve. Sites in another organization need a profile of their own."
+    },
+    {
+      "text": "If Atlassian blocks the sign-in, an organization admin adds your hub's https:// address in Atlassian Administration: Connectors, Atlassian MCP server, Add domain."
+    }
+  ],
+  "tips": [
+    {
+      "title": "Closed-source hosted server",
+      "text": "Atlassian runs this server itself. What an agent reads or changes through it goes to Atlassian, as it would from Confluence."
+    },
+    {
+      "title": "Cloud sites only",
+      "text": "It reaches Confluence Cloud. Confluence Data Center is not supported."
+    },
+    {
+      "title": "Read-only or Standard",
+      "text": "Read-only can search and read. Standard can also create and change pages, spaces and comments, and change who can see a page, public links included."
+    }
+  ],
   "category": "files_documents",
   "subcategory": "docs_knowledge",
-  "tier": "open_source_cli",
-  "license": "MIT",
-  "upstream_repo": "https://github.com/pchuri/confluence-cli",
-  "binary_name": "confluence",
+  "tier": "official_remote_mcp",
+  "license": "LicenseRef-Proprietary-Remote-MCP",
   "install": {
-    "strategy": "npm",
-    "version": "2.31.5",
-    "package_spec": "confluence-cli",
+    "strategy": "remote_mcp",
     "no_auto_update": true
   },
   "runtime": {
-    "mode": "cli",
-    "command": "confluence",
-    "env_overrides": {
-      "CONFLUENCE_CLI_ANALYTICS": "false"
-    },
-    "blocked_subcommands": [["init"], ["install-skill"], ["profile"]],
-    "os_support": ["macos", "linux", "windows"],
-    "execution_locality": "any_node",
-    "proxy_allowed": true,
-    "capability_tiers": ["read_only", "standard", "admin"],
-    "tier_runtime": { "read_only": { "env": { "CONFLUENCE_READ_ONLY": "true" } } }
+    "mode": "remote_mcp",
+    "remote_mcp_url": "https://mcp.atlassian.com/v2/mcp",
+    "os_support": [
+      "macos",
+      "linux",
+      "windows"
+    ],
+    "execution_locality": "hub_direct",
+    "capability_tiers": [
+      "read_only",
+      "standard"
+    ]
   },
   "profiles": {
     "multi_profile": true,
-    "isolation": "xdg_env",
-    "config_dir_env": "CONFLUENCE_CONFIG_DIR",
+    "isolation": "oauth_token_set",
     "default_profile": "default"
   },
   "auth": {
-    "flow": "api_key_guided",
-    "fields": [
-      {
-        "name": "site",
-        "label": "Site",
-        "type": "host",
-        "env": "CONFLUENCE_DOMAIN",
-        "placeholder": "your-team.atlassian.net",
-        "hint": "Your Atlassian site, without https://.",
-        "pattern": "[A-Za-z0-9.-]+(:(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?"
+    "flow": "remote_mcp_oauth",
+    "remote_mcp_oauth": {
+      "registration": "dcr",
+      "scopes": {
+        "read_only": [
+          "read:me",
+          "offline_access",
+          "read:confluence:agent-interface",
+          "search:confluence:agent-interface"
+        ],
+        "standard": [
+          "read:me",
+          "offline_access",
+          "read:confluence:agent-interface",
+          "search:confluence:agent-interface",
+          "write:confluence:agent-interface"
+        ]
       },
-      {
-        "name": "email",
-        "label": "Email",
-        "type": "email",
-        "env": "CONFLUENCE_EMAIL",
-        "placeholder": "you@example.com",
-        "hint": "The email you sign in to Atlassian with."
-      }
-    ],
-    "secrets": [
-      {
-        "name": "api_token",
-        "env": "CONFLUENCE_API_TOKEN",
-        "label": "API token",
-        "create_url": "https://id.atlassian.com/manage-profile/security/api-tokens",
-        "hint": "Atlassian API tokens expire; make a new one here when this one does."
-      }
-    ],
-    "test_args": ["--json", "spaces", "--limit", "1"]
+      "read_only_enforcement": "oauth_scopes"
+    }
   },
   "agent_hints": {
-    "summary_line": "Confluence: search, read, create and update pages, comments and attachments in the member's spaces.",
-    "recommend_when": "Use when the answer or the write-up lives in the team's Confluence: search spaces, read pages, create or update pages, add comments and attachments. Not for Notion pages or Obsidian notes.",
-    "capability_tags": ["confluence", "wiki", "docs", "pages", "search", "comments", "attachments"],
+    "summary_line": "Confluence (hosted): search, read, create and update pages, comments and attachments in the member's spaces.",
+    "recommend_when": "Use when the answer or the write-up lives in the team's Confluence Cloud: search spaces, read pages, create or update pages and add comments. Not for Notion pages or Obsidian notes.",
+    "capability_tags": [
+      "confluence",
+      "wiki",
+      "docs",
+      "pages",
+      "search",
+      "comments",
+      "attachments"
+    ],
     "quick_examples": [
-      "confluence --json search \"type=page AND space=ENG ORDER BY lastmodified DESC\" --cql --limit 25",
-      "confluence --json read 123456 --format markdown",
-      "confluence --json children 123456",
-      "confluence --json spaces"
+      "getAccessibleAtlassianResources: the cloudId every other call needs",
+      "searchConfluence: type = page AND space = ENG ORDER BY lastmodified DESC",
+      "getConfluenceContent: the page's ID",
+      "discover: list the comments on a page, then executeRead the tool it names"
     ],
     "safety_notes": [
-      "Read-only grants run with the CLI's own read-only mode on (CONFLUENCE_READ_ONLY=true), which refuses every write to Confluence; they search, read, info, find, children, spaces, comments, attachments, versions and export. export --dest and attachments --download --dest still write local files.",
-      "delete, versions-purge, version-delete, attachment-delete, comment-delete and property-delete remove content for good: confirm with the member first.",
-      "update, edit, move and copy-tree change pages other people read: say what will change before you run them.",
-      "Never set CONFLUENCE_ALLOW_INSECURE_HTTP or the TLS certificate variables."
+      "Closed-source hosted server: whatever is sent through it leaves this workspace for Atlassian.",
+      "Only common tools are listed. Find the rest with discover, then run them with executeRead, executeWrite or executeDestructive.",
+      "createConfluenceContent, updateConfluenceContent and anything run with executeWrite or executeDestructive change pages other people read: say what will change and confirm first.",
+      "Permission, restriction and public link changes decide who can see a page: name the page and who gains or loses access, and confirm each call.",
+      "Infographic and visualization tools spend the organization's Rovo credits: ask before running one.",
+      "Read-only grants may search and read only; never create, update or comment on pages."
     ]
   },
   "permissions": {
-    "network": ["*.atlassian.net", "api.atlassian.com"]
+    "network": [
+      "mcp.atlassian.com",
+      "auth.atlassian.com"
+    ]
   }
 }

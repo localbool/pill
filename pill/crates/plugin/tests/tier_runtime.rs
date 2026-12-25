@@ -1,7 +1,7 @@
 //! Per-level runtime pins (`runtime.tier_runtime`) and the caller
 //! isolation-flag guard (`itm_01M9QGEQP5P0TT8NQ9RTFZW91Q`, `#10230` P2-1 and
-//! P2-6): a level's own switch (wacli's `WACLI_READONLY=1`, Confluence's
-//! `CONFLUENCE_READ_ONLY=true`) is pinned by pill on an agent's run, and no
+//! P2-6): a level's own switch (wacli's `WACLI_READONLY=1`, zizmor's
+//! `ZIZMOR_OFFLINE=true`) is pinned by pill on an agent's run, and no
 //! caller passes a flag pill passes itself: the profile's own
 //! (`config_dir_flag`, `profile_flag`) or a level's.
 
@@ -302,9 +302,9 @@ async fn an_agents_run_holds_its_levels_switch_and_the_owners_setup_never_does()
 /// The catalog's own: each loads, checks as a built-in, and pins its tool's
 /// read-only switch at read-only alone.
 #[test]
-fn wacli_and_confluence_pin_their_own_read_only_switches() {
+fn wacli_and_zizmor_pin_their_own_read_only_switches() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
-    for (folder, name, value) in [("wacli", "WACLI_READONLY", "1"), ("confluence", "CONFLUENCE_READ_ONLY", "true")] {
+    for (folder, name, value) in [("wacli", "WACLI_READONLY", "1"), ("zizmor", "ZIZMOR_OFFLINE", "true")] {
         let package = dir.join(folder);
         let text = std::fs::read_to_string(package.join("pill-plugin.json")).unwrap();
         let manifest = IntegrationManifest::from_json(&text).unwrap();

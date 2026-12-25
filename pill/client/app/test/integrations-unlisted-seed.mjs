@@ -1,9 +1,9 @@
-// A real demo hub with a connection made before its built-in was held back (Jira), a shipped one (GitHub) and a
-// retired one (Docusign), and routines Jira's and GitHub's own triggers set off; then, where asked, a plugin of the
+// A real demo hub with a connection made before its built-in was held back (Netlify), a shipped one (GitHub) and a
+// retired one (Docusign), and routines GitHub's own triggers set off (none held back has a trigger); then, where asked, a plugin of the
 // owner's own with a routine of its own (`seedPlugin`): for integrations-unlisted-row-e2e.test.mjs and
 // integrations-unlisted-row-shots.mjs.
 //
-// The hub refuses a held-back built-in a new connection, so this one is told to offer Jira
+// The hub refuses a held-back built-in a new connection, so this one is told to offer Netlify
 // (`PILL_HUB_REVIEW_INTEGRATIONS`, for a review hub kept apart). The app holds it back all the same, as it does for a
 // member who connected it before.
 
@@ -18,8 +18,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const HUB = resolve(here, "../../../target/release/pill-hub");
 const J = JSON.stringify;
 
-/** The demo's hub offers Jira: set before `openApp`, whose demo reads it. */
-export const offerJira = () => (process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_REVIEW_INTEGRATIONS: "jira" }));
+/** The demo's hub offers Netlify: set before `openApp`, whose demo reads it. */
+export const offerNetlify = () => (process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_REVIEW_INTEGRATIONS: "netlify" }));
 
 export const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 
@@ -35,7 +35,7 @@ export const cmd = (hub, name, args) => {
 };
 
 /** The routines each trigger sets off, by the integration. */
-export const WOKEN = { jira: ["Triage new issues"], github: ["Review pull requests", "Sort new issues"] };
+export const WOKEN = { github: ["Review pull requests", "Sort new issues"] };
 
 /** A routine set off by one of an integration's triggers, on; its id. */
 export function triggerRoutine(hub, project, name, integration_id, profile_id, trigger_id) {
@@ -48,7 +48,7 @@ export function triggerRoutine(hub, project, name, integration_id, profile_id, t
 export function seedUnlisted(hub) {
   const node = rows(hub, "node").find((n) => n.name === "Studio server" && !n.revoked);
   const project = rows(hub, "project").find((p) => !p.archived);
-  for (const [id, name, slug] of [["github", "Work", "work"], ["jira", "Product", "product"], ["docusign", "Legal", "legal"]]) {
+  for (const [id, name, slug] of [["github", "Work", "work"], ["netlify", "Product", "product"], ["docusign", "Legal", "legal"]]) {
     cmd(hub, "integration.connect", { integration_id: id, default_node: node.id });
     cmd(hub, "integration.profile_add", { integration_id: id, name, slug, capability_tier: "read_only" });
     cmd(hub, "integration.set_access", { place: { kind: "project", project: project.id }, integration_id: id, all_profiles: true, max_capability_tier: "read_only" });
@@ -56,7 +56,6 @@ export function seedUnlisted(hub) {
   const { refused } = signInSeeded(HUB, hub);
   if (refused.length) throw new Error(refused.join("\n"));
   for (const [name, integration_id, profile_id, trigger_id] of [
-    [WOKEN.jira[0], "jira", "product", "issues.created"],
     [WOKEN.github[0], "github", "work", "prs.opened"],
     [WOKEN.github[1], "github", "work", "issues.created"],
   ])

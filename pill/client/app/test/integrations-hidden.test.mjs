@@ -17,12 +17,12 @@ const { BUNDLED_MANIFESTS } = await load("settings/integrations/roster.gen");
 const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const items = CAT.map(C.findableEntry);
 
-const HELD = ["confluence", "flyctl", "heroku", "jira", "microsoft-sentinel", "netlify", "planetscale", "quickbooks", "railway", "vdirsyncer"];
+const HELD = ["flyctl", "heroku", "microsoft-sentinel", "netlify", "planetscale", "quickbooks", "railway", "vdirsyncer"];
 /** Held back until they signed in on their vendors' hosted servers, and offered again since. */
-const BACK = ["datadog", "linear", "neon", "posthog", "sentry", "stripe", "supabase", "todoist"];
+const BACK = ["confluence", "datadog", "jira", "linear", "neon", "posthog", "sentry", "stripe", "supabase", "todoist"];
 
-test("the ten held back, each by its catalog id and its manifest's, and no other", () => {
-  assert.equal(HELD.length, 10);
+test("the eight held back, each by its catalog id and its manifest's, and no other", () => {
+  assert.equal(HELD.length, 8);
   assert.deepEqual([...C.HIDDEN_CATALOG_IDS].sort(), HELD.flatMap((id) => [id, `dev.pill.${id}`]).sort());
   for (const id of ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "stripe-link", "dev.pill.figma-code-connect", "dev.pill.stripe-link", ...BACK.flatMap((id) => [id, `dev.pill.${id}`])]) assert.equal(C.hidden(id), false, id);
 });
@@ -120,7 +120,7 @@ const cardFor = (id) =>
   });
 
 test("a request for one connected before it was held back names it, on its card and in the phone's Inbox (Review 1 P2-1)", async () => {
-  for (const [id, name] of [["confluence", "Confluence"], ["jira", "Jira"], ["github", "GitHub"]]) {
+  for (const [id, name] of [["netlify", "Netlify"], ["heroku", "Heroku"], ["github", "GitHub"]]) {
     assert.equal(!!C.entryOf(CAT, id), id === "github", `${id}: the catalog itself is unchanged`);
     const card = await cardFor(id);
     const q = card.__useRequest(() => "irq_1");
@@ -137,7 +137,7 @@ test("a request for one connected before it was held back names it, on its card 
 });
 
 test("one held back has no page in Settings, so its card links to none; one offered keeps its links", async () => {
-  const card = await cardFor("confluence");
+  const card = await cardFor("netlify");
   const parts = (id) => {
     const entry = C.namedEntry(CAT, id);
     return {
@@ -145,13 +145,13 @@ test("one held back has no page in Settings, so its card links to none; one offe
       only: card.__OnlyOn({ says: "Only on Mac Studio", entry, on: false, busy: false, cannot: "", onChange() {} }),
     };
   };
-  const held = parts("confluence");
+  const held = parts("netlify");
   assert.deepEqual(held.made, []);
   assert.ok(!held.only.join(" ").includes("Open"), JSON.stringify(held.only));
   const offered = parts("github");
   assert.ok(offered.made.includes("href:#integrations/github"), JSON.stringify(offered.made));
   assert.ok(offered.only.join(" ").includes("GitHub"), JSON.stringify(offered.only));
-  assert.deepEqual([C.settingsPathOf(C.namedEntry(CAT, "jira"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(C.namedEntry(CAT, "github"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(undefined)], [[], ["github", "work"], []]);
+  assert.deepEqual([C.settingsPathOf(C.namedEntry(CAT, "heroku"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(C.namedEntry(CAT, "github"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(undefined)], [[], ["github", "work"], []]);
 });
 
 test("one held back is listed as connected only where a connection of it is kept, and stays out of the catalog then too", () => {

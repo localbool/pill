@@ -11,7 +11,7 @@
 //   outlook    Email's own sign-in with Microsoft: the Entra page, then a 36-character ID
 //   defectdojo the longest hint a built-in's option has, chosen: three lines or so where there was one
 //   aws        two ways in, one named too long for a segmented control: a select, the way's line under it
-//   jira       a page whose label is longer than the sheet is wide: cut with an ellipsis, its icon still beside it
+//   argocd     a page whose label is longer than the sheet is wide: cut with an ellipsis, its icon still beside it
 //   long-host  GitLab's own server typed as a lookalike's: the host wraps and is read to its end, only the path is cut
 //   runs-on    Sentinel's "Runs on" where there is a choice of machines (the rich demo's second machine is up)
 //
@@ -218,9 +218,9 @@ async function walk(app, tag, mode) {
   await app.until(`!!document.querySelector('.u-sheet .um-int-f[data-k="provider"] select')`, 5000).catch(() => {});
   await shot(app, "aws", tag, { links: 0, long: false, cut: null, select: "provider", hint: "no key to copy" });
   await closeSheets(app);
-  await sheet(app, "jira");
+  await sheet(app, "argocd");
   await toLink(app);
-  await shot(app, "jira", tag, { links: 1, long: false, cut: true });
+  await shot(app, "argocd", tag, { links: 1, long: false, cut: true });
   await closeSheets(app);
   await sheet(app, "gitlab");
   await app.run(`([...document.querySelectorAll('.u-sheet .u-seg button, .u-sheet .u-seg [role=radio]')].find((e) => /Access token/.test(e.textContent))?.click(), true)`);

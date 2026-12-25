@@ -94,7 +94,8 @@ test("a hosted server is said by where it runs, never by who runs it: not its na
   const remote = CAT.filter((e) => e.tier === "remote");
   assert.ok(remote.length > 0);
   for (const e of remote) {
-    assert.equal(C.vendorOf(e), e.name);
+    const vendor = ["jira", "confluence"].includes(e.id) ? "Atlassian" : e.name;
+    assert.equal(C.vendorOf(e), vendor);
     // A server the member runs (`allow_custom_host`, Splunk's) is theirs, never the vendor's.
     const on = C.runsOn(e, { id: "k", integration_id: e.id }, [], []);
     if (e.runs.customHost) assert.equal(on, "Your server");
@@ -106,6 +107,24 @@ test("a hosted server is said by where it runs, never by who runs it: not its na
   assert.ok(remote.some((e) => e.runs.customHost), "Splunk: the member's own server");
   assert.deepEqual(remote.filter((e) => !e.runs.customHost && !e.runs.host).map((e) => e.id), ["google-workspace"], "every other one has an address to say");
   assert.doesNotMatch(source("settings/integrations/SetupSheet.tsx"), /cap\(e\.runs\.by\)/);
+});
+
+test("Jira and Confluence are Atlassian's hosted server: one sign-in, nothing to type, Read-only or Standard", () => {
+  for (const id of ["jira", "confluence"]) {
+    const m = BUNDLED_MANIFESTS.find((x) => x.folder === id);
+    assert.equal(m.auth.flow, "remote_mcp_oauth", id);
+    assert.deepEqual([m.auth.fields ?? [], m.auth.secrets ?? [], m.auth.providers ?? []], [[], [], []], `${id}: no field to fill`);
+    assert.equal(m.runtime.execution_locality, "hub_direct", id);
+    const e = byId(id);
+    assert.equal(e.tier, "remote", id);
+    assert.equal(e.runs.host, "mcp.atlassian.com", id);
+    assert.deepEqual(e.levels, ["read_only", "standard"], id);
+    assert.equal(e.proxyOptIn, false, `${id}: it runs on no machine of ours`);
+    assert.equal(C.eachMachine(e), false, id);
+  }
+  // One search finds both by the name they share.
+  const found = C.search(items, "atlassian").map((f) => f.key);
+  assert.ok(found.includes("jira") && found.includes("confluence"), found.join(" "));
 });
 
 test("counts are computed from the catalog: every entry on one of the eight shelves, the note adds up", () => {

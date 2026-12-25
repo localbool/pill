@@ -8696,7 +8696,7 @@ fn figma_code_connect_blanks_its_dotenv_before_every_run() {
 /// another host, open a local listener, start ssh/psql/git/a shell with
 /// options of the caller's, or run project tooling: it runs on any node,
 /// keeps its sign-in in the profile, and its endpoint flags are blocked.
-/// (A helper that opens a browser, `jira open`, is a nuisance on the
+/// (A helper that opens a browser, `gh browse`, is a nuisance on the
 /// host's screen, not a way out of the containment.) `permissions.network`
 /// names its vendor's hosts, and is now enforced on the node. The
 /// re-audit of `#18273` (each `AUDIT.md`, "Calls from elsewhere") added the
@@ -8718,8 +8718,8 @@ fn figma_code_connect_blanks_its_dotenv_before_every_run() {
 /// minters were blocked (federated credentials, user passwords, app key
 /// credentials, `@-` arguments read from stdin), and its live smoke passed
 /// through the real proxy under Linux's and macOS's confinement.
-const PROXIED_SAAS: [&str; 17] = [
-    "appdrop", "aws", "azure", "confluence", "firebase", "github", "gitlab", "google-places", "hetzner-cloud", "huggingface", "jira", "ncbi-datasets", "planetscale", "railway", "replicate", "resend", "sanity",
+const PROXIED_SAAS: [&str; 15] = [
+    "appdrop", "aws", "azure", "firebase", "github", "gitlab", "google-places", "hetzner-cloud", "huggingface", "ncbi-datasets", "planetscale", "railway", "replicate", "resend", "sanity",
 ];
 
 /// Audited and kept to the owner's switch before `#26009` made every
@@ -8997,7 +8997,7 @@ fn only_the_audited_pure_saas_clis_are_opted_in_for_other_machines() {
         assert!(!opted.contains(&folder), "{folder}");
     }
     // The flags that would aim an opted-in CLI at another host stay refused.
-    for (folder, flag) in [("jira", "--server"), ("google-places", "--base-url"), ("ncbi-datasets", "--gateway-url")] {
+    for (folder, flag) in [("google-places", "--base-url"), ("ncbi-datasets", "--gateway-url")] {
         assert!(by[folder].runtime.blocked_flags.iter().any(|b| b.subcommand.is_none() && b.flag == flag), "{folder}: {flag} blocked everywhere");
     }
     // And the commands that would run a program, a listener or project tooling.
@@ -9487,94 +9487,160 @@ fn hetzner_and_azure_each_keep_their_config_in_a_profile_path_of_their_own() {
     assert!(!xdg.starts_with(&config_dir) && !config_dir.starts_with(&xdg), "neither holds the other");
 }
 
-// ------------------------- Jira's profile config (itm_01MA4ZH0MR98ZCP6WWBQ7DXRNV)
+// ------------------------- a config rendered from the sign-in sheet (itm_01MA4ZH0MR98ZCP6WWBQ7DXRNV)
 
-/// jira-cli reads `server` and `login` from
-/// `$XDG_CONFIG_HOME/.jira/.config.yml` and refuses every command but
-/// `init` without it, so the profile's config is rendered from the sign-in
-/// sheet (the setup note's "no jira init by hand"): written again before
-/// every run, so a profile's edited values reach it, never holding the
-/// token, and no value can close its YAML string or start a key.
+/// An issue tracker's CLI that reads its site and login from a YAML file
+/// under `$XDG_CONFIG_HOME`, rendered from the sign-in sheet, and ends a
+/// list that found nothing with exit 1. The shape Jira shipped with before
+/// it moved to Atlassian's hosted server; no built-in has all of it now.
+fn issues_manifest() -> Value {
+    let mut raw = cli_manifest();
+    set(
+        &mut raw,
+        &["profiles", "seed_files"],
+        json!([{
+            "path": "config/.issues/.config.yml",
+            "mode": "template",
+            "overwrite": true,
+            "content": "# Written by pill.dev from this profile's sign-in.\ninstallation: Cloud\nserver: \"https://{{field.site}}\"\nlogin: \"{{field.email}}\"\nauth_type: basic\nproject:\n  key: \"{{field.project}}\"\nboard:\n  id: {{field.board}}\n"
+        }]),
+    );
+    set(
+        &mut raw,
+        &["auth"],
+        json!({
+            "flow": "api_key_guided",
+            "fields": [
+                { "name": "site", "label": "Site", "type": "host", "pattern": "[A-Za-z0-9.-]+(:(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?" },
+                { "name": "email", "label": "Email", "type": "email", "pattern": "[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63}){1,8}" },
+                { "name": "project", "label": "Default project key", "required": false, "pattern": "[A-Z][A-Z0-9_]{1,99}" },
+                { "name": "board", "label": "Default board ID", "required": false, "pattern": "[1-9][0-9]{0,17}" }
+            ],
+            "secrets": [{ "name": "api_token", "env": "ISSUES_API_TOKEN", "label": "API token", "create_url": "https://issues.example.com/tokens" }],
+            "test_args": ["me"]
+        }),
+    );
+    raw["triggers"][0]["empty_exit"] = json!({ "code": 1, "stderr_contains": "No result found" });
+    raw
+}
+
+/// A `template` seed file is rendered from the profile's values and written
+/// again before every run, so an edited value reaches it; it never holds
+/// the token, and no value can close its YAML string or start a key.
 #[test]
-fn jira_renders_its_config_from_the_sign_in_sheet() {
-    let all = shipped();
-    let jira = &all.iter().find(|(folder, _)| folder == "jira").expect("jira ships").1;
-    assert_eq!(jira.check(None, true), Ok(()));
-    assert!(jira.setup_note.as_deref().unwrap().contains("no jira init by hand"));
-    assert_eq!(jira.auth.test_args, strings(&["me"]));
-    let spec = jira.profile_spec();
+fn a_config_is_rendered_from_the_sign_in_sheet() {
+    let issues = &parse(issues_manifest());
+    assert_eq!(issues.check(None, false), Ok(()));
+    let spec = issues.profile_spec();
     assert_eq!(spec.isolation, integ::ProfileIsolationStrategy::XdgEnv);
     let [seed] = spec.seed_files.as_slice() else { panic!("one seeded config") };
-    assert_eq!((seed.path.as_str(), seed.mode, seed.overwrite), ("config/.jira/.config.yml", integ::SeedMode::Template, true), "written again before every run: a profile's edited site, email or project reaches it");
+    assert_eq!((seed.path.as_str(), seed.mode, seed.overwrite), ("config/.issues/.config.yml", integ::SeedMode::Template, true), "written again before every run: a profile's edited site, email or project reaches it");
 
-    // The seeded path is jira-cli's own under the profile's XDG_CONFIG_HOME.
+    // The seeded path is the program's own under the profile's XDG_CONFIG_HOME.
     let root = Path::new("/srv/pill/profiles");
-    let resolved = resolve_profile_env(jira, root, &ProfileId::parse("default").unwrap(), &BTreeMap::new()).unwrap();
+    let resolved = resolve_profile_env(issues, root, &ProfileId::parse("default").unwrap(), &BTreeMap::new()).unwrap();
     let config_home = resolved.env.get("XDG_CONFIG_HOME").unwrap();
-    assert_eq!(Path::new(&resolved.profile_dir).join(&seed.path), Path::new(&format!("{config_home}/.jira/.config.yml")));
+    assert_eq!(Path::new(&resolved.profile_dir).join(&seed.path), Path::new(&format!("{config_home}/.issues/.config.yml")));
     // Several profiles (#26963 residual): each its own config, its own
     // site, login and token.
     assert!(spec.multi_profile);
-    let other = resolve_profile_env(jira, root, &ProfileId::parse("client-b").unwrap(), &BTreeMap::new()).unwrap();
+    let other = resolve_profile_env(issues, root, &ProfileId::parse("client-b").unwrap(), &BTreeMap::new()).unwrap();
     assert_ne!(other.env.get("XDG_CONFIG_HOME"), Some(config_home), "one config per profile");
     assert_ne!(other.profile_dir, resolved.profile_dir);
-    // A quiet poll is not a failed one: `issue list` exits 1 saying
+    // A quiet poll is not a failed one: the list exits 1 saying
     // `No result found` when nothing new was created.
-    let [created] = jira.triggers.as_slice() else { panic!("one trigger") };
-    let quiet = created.empty_exit.as_ref().expect("issues.created names its quiet ending");
+    let [created] = issues.triggers.as_slice() else { panic!("one trigger") };
+    let quiet = created.empty_exit.as_ref().expect("the poll names its quiet ending");
     assert!(quiet.matches(Some(1), "\n", "\u{1b}[0;31m✗\u{1b}[0m No result found for given query in project \"OPS\"\n"));
     assert!(!quiet.matches(Some(1), "", "Error: 401 Unauthorized"));
     // The manifest reads it strictly: a key it does not have is refused
     // (the wire passes one over, so an older node keeps its frames).
-    let mut raw = shipped_raw("jira");
+    let mut raw = issues_manifest();
     raw["triggers"][0]["empty_exit"]["stdout_contains"] = json!("x");
     assert!(IntegrationManifest::from_json(&raw.to_string()).is_err(), "an unknown key in empty_exit");
     raw["triggers"][0]["empty_exit"] = json!({ "code": 1 });
     assert!(IntegrationManifest::from_json(&raw.to_string()).is_err(), "empty_exit without its words");
 
     let given = values(&[("site", "acme.atlassian.net"), ("email", "jane.doe+pill@example.org"), ("project", "OPS"), ("board", "42")]);
-    assert_eq!(jira.check_profile_fields(None, &given), Ok(()));
-    let rendered = jira.render_seed_files(None, &given, "default").unwrap()[0].render("/srv/pill/profiles/dev.pill.jira/default").unwrap();
+    assert_eq!(issues.check_profile_fields(None, &given), Ok(()));
+    let rendered = issues.render_seed_files(None, &given, "default").unwrap()[0].render("/srv/pill/profiles/dev.example.stripe/default").unwrap();
     assert_eq!(
         rendered.lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>(),
         ["installation: Cloud", "server: \"https://acme.atlassian.net\"", "login: \"jane.doe+pill@example.org\"", "auth_type: basic", "project:", "  key: \"OPS\"", "board:", "  id: 42"]
     );
-    assert!(!rendered.contains("{{") && !rendered.contains("JIRA_API_TOKEN=") && !rendered.contains("api_token"));
+    assert!(!rendered.contains("{{") && !rendered.contains("ISSUES_API_TOKEN=") && !rendered.contains("api_token"));
     // The project is optional: left out, the config still names the server
-    // and login `jira me` prints.
+    // and login the program prints.
     let bare = values(&[("site", "acme.atlassian.net:8443"), ("email", "jane@example.org")]);
-    assert_eq!(jira.check_profile_fields(None, &bare), Ok(()));
-    let rendered = jira.render_seed_files(None, &bare, "default").unwrap()[0].render("/srv/pill/profiles/dev.pill.jira/default").unwrap();
+    assert_eq!(issues.check_profile_fields(None, &bare), Ok(()));
+    let rendered = issues.render_seed_files(None, &bare, "default").unwrap()[0].render("/srv/pill/profiles/dev.example.stripe/default").unwrap();
     assert!(rendered.contains("server: \"https://acme.atlassian.net:8443\"\n") && rendered.contains("login: \"jane@example.org\"\n") && rendered.contains("  key: \"\"\n") && rendered.ends_with("board:\n  id: \n"), "{rendered}");
 
     // A secret is never a field, so the token cannot reach the file.
     let mut with_token = given.clone();
     with_token.insert("api_token".into(), "ATATT-secret".into());
-    assert!(jira.check_profile_fields(None, &with_token).is_err());
+    assert!(issues.check_profile_fields(None, &with_token).is_err());
     // Nothing that could close a YAML string, start a key or point elsewhere.
     let site = |bad: &str| values(&[("site", bad), ("email", "jane@example.org")]);
     for bad in ["acme.atlassian.net\"", "acme.atlassian.net\nauth_type: bearer", "https://acme.atlassian.net", "acme.atlassian.net/x", "acme atlassian", "acme.atlassian.net#x", "acme.atlassian.net:x", ""] {
-        assert!(jira.check_profile_fields(None, &site(bad)).is_err(), "site {bad:?}");
+        assert!(issues.check_profile_fields(None, &site(bad)).is_err(), "site {bad:?}");
     }
     // `'` is a plain character in a double-quoted YAML string: an address
     // that has one is kept (#26963 Review 1 Minor #7).
     let quoted = values(&[("site", "acme.atlassian.net"), ("email", "o'brien@example.org")]);
-    assert_eq!(jira.check_profile_fields(None, &quoted), Ok(()));
-    let rendered = jira.render_seed_files(None, &quoted, "default").unwrap()[0].render("/srv/pill/profiles/dev.pill.jira/default").unwrap();
+    assert_eq!(issues.check_profile_fields(None, &quoted), Ok(()));
+    let rendered = issues.render_seed_files(None, &quoted, "default").unwrap()[0].render("/srv/pill/profiles/dev.example.stripe/default").unwrap();
     assert!(rendered.contains("login: \"o'brien@example.org\"\n"), "{rendered}");
     for bad in ["jane\"@example.org", "jane@example.org\"\nserver: \"https://evil.example", "jane@example.org\n", "jane @example.org", "jane#@example.org", "jane", "jane\\@example.org", ""] {
-        assert!(jira.check_profile_fields(None, &values(&[("site", "acme.atlassian.net"), ("email", bad)])).is_err(), "email {bad:?}");
+        assert!(issues.check_profile_fields(None, &values(&[("site", "acme.atlassian.net"), ("email", bad)])).is_err(), "email {bad:?}");
     }
     for bad in ["ops", "O", "OPS\"", "OPS\nserver: x", "OPS-1", "1OPS", "OPS KEY"] {
-        assert!(jira.check_profile_fields(None, &values(&[("site", "acme.atlassian.net"), ("email", "jane@example.org"), ("project", bad)])).is_err(), "project {bad:?}");
+        assert!(issues.check_profile_fields(None, &values(&[("site", "acme.atlassian.net"), ("email", "jane@example.org"), ("project", bad)])).is_err(), "project {bad:?}");
     }
     // The optional board: digits alone, unquoted in the YAML, so nothing
-    // else; left out, `id:` is null and jira-cli reads 0 as before.
+    // else; left out, `id:` is null and the program reads 0.
     for bad in ["0", "012", "12a", "-1", "12 ", "12\nserver: x", "1234567890123456789"] {
-        assert!(jira.check_profile_fields(None, &values(&[("site", "acme.atlassian.net"), ("email", "jane@example.org"), ("board", bad)])).is_err(), "board {bad:?}");
+        assert!(issues.check_profile_fields(None, &values(&[("site", "acme.atlassian.net"), ("email", "jane@example.org"), ("board", bad)])).is_err(), "board {bad:?}");
     }
     // The renderer itself refuses a line break, whatever was kept.
-    assert!(jira.render_seed_files(None, &values(&[("site", "acme.atlassian.net"), ("email", "jane@example.org\nauth_type: bearer")]), "default").is_err());
+    assert!(issues.render_seed_files(None, &values(&[("site", "acme.atlassian.net"), ("email", "jane@example.org\nauth_type: bearer")]), "default").is_err());
+}
+
+/// Jira and Confluence are Atlassian's one hosted server, signed in to with
+/// nothing to type: a client registered dynamically, no address pinned, its
+/// own product's scopes alone, Read-only held by them, and no trace of the
+/// CLIs they ran before.
+#[test]
+fn jira_and_confluence_are_atlassians_hosted_server() {
+    let by: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
+    for folder in ["jira", "confluence"] {
+        let manifest = &by[folder];
+        assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
+        assert_eq!((manifest.tier, manifest.license.as_str()), (integ::IntegrationTier::OfficialRemoteMcp, "LicenseRef-Proprietary-Remote-MCP"), "{folder}");
+        let install = manifest.install.as_ref().expect("an install block");
+        assert!(install.strategy == InstallStrategy::RemoteMcp && install.no_auto_update && install.version.is_none() && install.package_spec.is_none(), "{folder}");
+
+        let runtime = &manifest.runtime;
+        assert_eq!((runtime.mode, runtime.execution_locality), (integ::RuntimeMode::RemoteMcp, integ::ExecutionLocality::HubDirect), "{folder}");
+        assert_eq!(runtime.remote_mcp_url.as_deref(), Some("https://mcp.atlassian.com/v2/mcp"), "{folder}: v1 names no protected resource, so the hub cannot discover it");
+        assert_eq!(runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard], "{folder}");
+        assert_eq!(manifest.permissions.network, strings(&["mcp.atlassian.com", "auth.atlassian.com"]), "{folder}");
+        assert_eq!(manifest.profile_spec().isolation, integ::ProfileIsolationStrategy::OauthTokenSet, "{folder}");
+
+        let auth = &manifest.auth;
+        assert_eq!(auth.flow, Some(integ::AuthFlow::RemoteMcpOauth), "{folder}");
+        assert!(auth.fields.is_empty() && auth.secrets.is_empty() && auth.providers.is_empty() && auth.test_args.is_empty(), "{folder}: nothing to type");
+        let spec = auth.remote_mcp_oauth.as_ref().unwrap();
+        assert_eq!((spec.registration, spec.redirect_uri.as_deref()), (integ::RemoteMcpClientRegistration::Dcr, None), "{folder}");
+        assert_eq!(spec.read_only_enforcement, Some(integ::ReadOnlyEnforcement::OauthScopes), "{folder}");
+        let reads = json!(["read:me", "offline_access", format!("read:{folder}:agent-interface"), format!("search:{folder}:agent-interface")]);
+        let mut writes = reads.clone();
+        writes.as_array_mut().unwrap().push(json!(format!("write:{folder}:agent-interface")));
+        assert_eq!(shipped_raw(folder)["auth"]["remote_mcp_oauth"]["scopes"], json!({ "read_only": reads, "standard": writes }), "{folder}: its own product's scopes, never to delete or manage");
+
+        assert!(manifest.binary_name.is_none() && manifest.upstream_repo.is_none() && runtime.command.is_none() && manifest.triggers.is_empty(), "{folder}: no CLI left");
+        assert!(runtime.blocked_flags.is_empty() && runtime.blocked_subcommands.is_empty() && runtime.tier_runtime.is_none(), "{folder}: no CLI left");
+    }
 }
 
 /// INT-10 N1: `runtime.allow_read_only_stdin` is a CLI's own word that a

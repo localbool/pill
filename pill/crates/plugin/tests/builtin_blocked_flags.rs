@@ -36,7 +36,6 @@ const WIRED: &[(&str, &[(&str, &str)])] = &[
     ("opa", &[("version", "--check"), ("version", "-c"), ("bench", "--e2e")]),
     ("wp-cli", &[("", "--exec"), ("", "--require")]),
     ("openbao", &[("", "-address"), ("", "--address"), ("", "-agent-address"), ("", "--agent-address"), ("", "-tls-skip-verify"), ("", "--tls-skip-verify"), ("", "-autocomplete-install"), ("", "--autocomplete-install"), ("", "-autocomplete-uninstall"), ("", "--autocomplete-uninstall")]),
-    ("jira", &[("", "--server"), ("", "--insecure"), ("", "--config"), ("", "-c")]),
     ("ffmpeg", &[("", "-listen"), ("", "-rtmp_listen")]),
     // Group C
     ("aws", &[("", "--profile"), ("", "--p"), ("", "--pr"), ("", "--pro"), ("", "--prof"), ("", "--profi"), ("", "--profil"), ("", "--no-verify-ssl"), ("", "--no-v"), ("", "--no-ve"), ("", "--no-ver"), ("", "--no-veri"), ("", "--no-verif"), ("", "--no-verify"), ("", "--no-verify-"), ("", "--no-verify-s"), ("", "--no-verify-ss"), ("", "--endpoint-url"), ("", "--e"), ("", "--en"), ("", "--end"), ("", "--endp"), ("", "--endpo"), ("", "--endpoi"), ("", "--endpoin"), ("", "--endpoint"), ("", "--endpoint-"), ("", "--endpoint-u"), ("", "--endpoint-ur"), ("", "--debug"), ("", "--debu"), ("", "--deb"), ("", "--de"), ("", "--d"), ("", "--ca-bundle"), ("", "--ca-bundl"), ("", "--ca-bund"), ("", "--ca-bun"), ("", "--ca-bu"), ("", "--ca-b"), ("", "--ca-"), ("", "--ca"), ("agent-registry list-skills", "--authorizer"), ("agent-registry list-skills", "--authorize"), ("agent-registry list-skills", "--authoriz"), ("agent-registry list-skills", "--authori"), ("agent-registry list-skills", "--author"), ("agent-registry list-skills", "--autho"), ("agent-registry list-skills", "--auth"), ("agent-registry list-skills", "--aut"), ("agent-registry list-skills", "--au"), ("agent-registry list-skills", "--a")]),
@@ -108,7 +107,6 @@ const BENIGN: &[(&str, &[&[&str]])] = &[
     ("opa", &[&["version"], &["eval", "-d", "policy.rego", "data.x"], &["bench", "data.x"], &["check", "-c", "policy.rego"]]),
     ("wp-cli", &[&["post", "list", "--format=json"], &["plugin", "list"]]),
     ("openbao", &[&["token", "lookup", "-format=json"], &["kv", "get", "-mount=secret", "app"]]),
-    ("jira", &[&["me"], &["issue", "list", "-s", "Done", "--plain"], &["init", "--installation", "cloud"], &["issue", "view", "PROJ-1"]]),
     ("ffmpeg", &[&["-i", "in.mp4", "-c:v", "libx264", "out.mp4"], &["-i", "in.wav", "-listen_timeout", "5", "out.mp3"]]),
     ("aws", &[&["sts", "get-caller-identity", "--region", "us-east-1", "--output", "json"], &["s3", "ls", "--region", "us-east-1"]]),
     ("cloudflare", &[&["auth", "whoami", "--json"], &["user", "tokens", "verify"], &["zones", "list"], &["zones", "list", "--name", "example.com"]]),
@@ -147,7 +145,6 @@ const REFUSED: &[(&str, &[&[&str]])] = &[
     ("playwright", &[&["test", "--ui"], &["--config=x", "test", "--ui-port=0"], &["install", "--with-deps", "chromium"]]),
     ("opa", &[&["version", "--check"], &["version", "-c"], &["bench", "--e2e", "data.x"]]),
     ("openbao", &[&["kv", "get", "-address=https://evil.example", "x"], &["token", "lookup", "--tls-skip-verify"], &["-agent-address=http://127.0.0.1:1", "token", "lookup"], &["version", "-autocomplete-install"], &["status", "--autocomplete-uninstall"]]),
-    ("jira", &[&["init", "--server", "https://evil.example"], &["init", "--insecure"], &["-c", "/tmp/other.yml", "me"], &["--config=/tmp/other.yml", "me"]]),
     ("ffmpeg", &[&["-listen", "1", "-i", "tcp://0.0.0.0:9000", "out.mp4"]]),
     ("aws", &[&["--profile", "default", "s3", "ls"], &["s3", "ls", "--no-verify-ssl"]]),
     ("vercel", &[&["-Q", "/tmp/other", "whoami"], &["--global-config=/tmp/other", "ls"], &["--api", "http://127.0.0.1:1", "whoami"], &["whoami", "--api=http://127.0.0.1:1"], &["--token", "vc_x", "whoami"], &["-t", "vc_x", "whoami"]]),
@@ -157,7 +154,6 @@ const REFUSED: &[(&str, &[&[&str]])] = &[
     ("hetzner-cloud", &[&["--endpoint", "https://evil.example/v1", "server", "list"], &["server", "list", "--hetzner-endpoint=https://evil.example"], &["server", "list", "--config=/tmp/x.toml"], &["--context", "other", "server", "list"]]),
     ("digitalocean", &[&["-u", "https://evil.example", "account", "get"], &["--api-url=https://evil.example", "account", "get"], &["-c", "/tmp/x.yaml", "account", "get"], &["account", "get", "-t", "dop_v1_x"], &["--context", "other", "account", "get"]]),
     // Step 4 (Review 1 #11833, audit #11834): one row per fix.
-    ("jira", &[&["configure", "--server", "http://127.0.0.1:18080"], &["setup", "--server=http://127.0.0.1:18080"], &["initialize", "--insecure"], &["config", "--server", "x"], &["setup", "--insecure"]]),
     ("lean4", &[&["-p", "evil.so", "Main.lean"], &["--pl=evil.so", "Main.lean"], &["--plugi", "evil.so", "Main.lean"], &["--l=evil.so", "Main.lean"], &["--load-dynli", "evil.so", "Main.lean"], &["-Dpp.all=true", "Main.lean"]]),
     ("pandoc", &[&["--lua=f.lua", "in.md"], &["--lu=f.lua", "in.md"], &["--lua-filt=f.lua", "in.md"], &["--filt=./x", "in.md"], &["--filte", "./x", "in.md"]]),
     ("aws", &[&["--p", "other", "s3", "ls"], &["--prof", "other", "s3", "ls"], &["s3", "ls", "--no-v"], &["s3", "ls", "--no-verify"], &["--profil=other", "s3", "ls"]]),
@@ -315,7 +311,7 @@ fn prefix_of(entry: &BlockedFlag) -> Vec<String> {
 
 #[test]
 fn every_wired_manifest_validates_and_carries_the_step_0_matrix() {
-    assert_eq!(WIRED.len(), 37, "Groups A (8), B (8), C (11), the #11402 addendum (3), blender (Step 4) and the six INT-6A programs; PostHog, Stripe and Neon left with their CLIs");
+    assert_eq!(WIRED.len(), 36, "Groups A (8), B (7), C (11), the #11402 addendum (3), blender (Step 4) and the six INT-6A programs; PostHog, Stripe, Neon and Jira left with their CLIs");
     for (folder, expected) in WIRED {
         let (manifest, _) = load(folder);
         assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
@@ -339,10 +335,6 @@ fn every_wired_manifest_validates_and_carries_the_step_0_matrix() {
     }
     assert!(check_blocked_flags_for_tier(&gitlab, CapabilityTier::ReadOnly, &strings(&["ci", "get", "-R", "g/p", "--branch", "main"])).is_ok(), "ci get itself runs at read-only");
     assert!(check_blocked_flags_for_tier(&gitlab, CapabilityTier::Standard, &strings(&["ci", "get", "--with-variables"])).is_ok(), "a standard grant on the host keeps it");
-    // The skipped entries (#11666 section 2) stay as they were.
-    let skipped = "confluence";
-    let (manifest, _) = load(skipped);
-    assert!(manifest.runtime.blocked_flags.is_empty(), "{skipped} is out of scope for this wave");
     for gone in ["rclone", "papis"] {
         assert!(!integrations_dir().join(gone).exists(), "{gone} is not in the catalog");
     }
@@ -747,14 +739,16 @@ fn docker_blocks_the_daemon_redirects_and_leaves_dash_c() {
     }
 }
 
-/// Jira's `init` also answers to `initialize`, `configure`, `config` and
-/// `setup` (jira-cli v1.7.0 `init.go:34`): `--server` and `--insecure` are
-/// global, so no alias reaches them.
+/// A global flag is refused under every alias of the subcommand it belongs
+/// to: jira-cli's `init` also answered to `initialize`, `configure`,
+/// `config` and `setup`, and its `--server` sent the token wherever a
+/// caller said.
 #[test]
-fn jira_init_aliases_cannot_reach_another_server() {
-    let (manifest, _) = load("jira");
+fn a_global_blocked_flag_holds_under_every_alias_of_its_subcommand() {
+    let (mut manifest, _) = load("github");
+    manifest.runtime.blocked_flags = ["--server", "--insecure"].map(|flag| BlockedFlag { subcommand: None, flag: flag.into(), tier: None }).to_vec();
     for alias in ["init", "initialize", "configure", "config", "setup"] {
-        for flag in ["--server", "--insecure"] {
+        for flag in ["--server", "--insecure", "--SERVER", "--server=x"] {
             assert!(check_blocked_flags(&manifest, &strings(&[alias, flag, "x"])).is_err(), "{alias} {flag}");
         }
     }

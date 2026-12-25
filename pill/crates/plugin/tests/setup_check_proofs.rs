@@ -1,8 +1,8 @@
 //! Built-in address fields whose format rule refuses a port the hub would
 //! refuse, and Better Stack's hosted install.
 //!
-//! - Argo CD, Jira, Confluence and Splunk take ports 1 to 65535 only, so the
-//!   sheet refuses `:0` before the hub does.
+//! - Argo CD and Splunk take ports 1 to 65535 only, so the sheet refuses `:0`
+//!   before the hub does.
 //! - Better Stack names its hosted install like every other hosted server.
 //!
 //! The setup checks themselves are pinned beside each integration's other
@@ -37,7 +37,7 @@ type WithPort<'a> = &'a dyn Fn(&str) -> String;
 fn address_fields_take_ports_one_to_65535() {
     let host = |port: &str| format!("ci.example.com{port}");
     let splunk = |port: &str| format!("https://acme.splunkcloud.com{port}/services/mcp");
-    let cases: [(&str, &str, WithPort); 4] = [("argocd", "server", &host), ("jira", "site", &host), ("confluence", "site", &host), ("splunk", "endpoint", &splunk)];
+    let cases: [(&str, &str, WithPort); 2] = [("argocd", "server", &host), ("splunk", "endpoint", &splunk)];
     for (id, field, value) in cases {
         let rule = field_rule(id, field);
         for port in ["", ":1", ":80", ":443", ":8443", ":9999", ":10000", ":59999", ":64999", ":65499", ":65529", ":65535"] {

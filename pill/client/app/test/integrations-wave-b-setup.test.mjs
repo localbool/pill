@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
+import { accountFields } from "../tools/gen-integrations-roster.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
@@ -2024,12 +2025,12 @@ async function signAgain({ entry, profile, typed = {}, secret, update }) {
   return { ...out, cleared };
 }
 
-const JIRA = { id: "ipf_jira", fields: { site: "acme.atlassian.net", email: "jane@example.com" } };
-const TOKEN = { api_token: "a-new-token" };
+const ARGO = { id: "ipf_argo", fields: { server: "argocd.example.com" } };
+const TOKEN = { auth_token: "a-new-token" };
 
-test("signed in again with another account's values, a profile with no provider (Jira) keeps its token: the refusal is said, no secret is sent", async () => {
-  const at = await signAgain({ entry: "jira", profile: JIRA, typed: { site: "other.atlassian.net" }, secret: TOKEN, update: { ok: false, reason: OTHER_ACCOUNT } });
-  assert.deepEqual(at.of("profileUpdate"), [{ profile: "ipf_jira", fields: { site: "other.atlassian.net", email: "jane@example.com" } }], "the values typed, and no provider to name");
+test("signed in again with another account's values, a profile with no provider (Argo CD) keeps its token: the refusal is said, no secret is sent", async () => {
+  const at = await signAgain({ entry: "argocd", profile: ARGO, typed: { server: "other.example.com" }, secret: TOKEN, update: { ok: false, reason: OTHER_ACCOUNT } });
+  assert.deepEqual(at.of("profileUpdate"), [{ profile: "ipf_argo", fields: { server: "other.example.com" } }], "the values typed, and no provider to name");
   assert.deepEqual(at.of("profileSecretSet"), [], "the old account's token is never written over");
   assert.deepEqual(at.of("profileTest"), [], "nothing is tested");
   assert.equal(at.cleared, 0, "what was typed stays for the next try");
@@ -2038,7 +2039,7 @@ test("signed in again with another account's values, a profile with no provider 
 });
 
 test("a change that never reached the hub stops it too: which account the profile is now is not known", async () => {
-  const at = await signAgain({ entry: "jira", profile: JIRA, typed: { site: "other.atlassian.net" }, secret: TOKEN, update: { ok: false, reason: "" } });
+  const at = await signAgain({ entry: "argocd", profile: ARGO, typed: { server: "other.example.com" }, secret: TOKEN, update: { ok: false, reason: "" } });
   assert.deepEqual([at.of("profileSecretSet"), at.stage, at.why], [[], "failed", "Work did not sign in again."]);
 });
 
@@ -2049,9 +2050,9 @@ test("a profile with a provider (Calendar & Contacts) is held the same", async (
 });
 
 test("the same values and a new token: the hub skips the values, and the token is replaced and tested", async () => {
-  const at = await signAgain({ entry: "jira", profile: JIRA, secret: TOKEN, update: { ok: true, output: { kind: "skipped", reason: "the profile is so already" } } });
+  const at = await signAgain({ entry: "argocd", profile: ARGO, secret: TOKEN, update: { ok: true, output: { kind: "skipped", reason: "the profile is so already" } } });
   assert.deepEqual(at.names().filter((n) => n.startsWith("profile")), ["profileUpdate", "profileSecretSet", "profileTest"]);
-  assert.deepEqual(at.of("profileSecretSet"), [{ integration: shipped("jira").id, profile: "ipf_jira", node: MAC.id, secrets: TOKEN }]);
+  assert.deepEqual(at.of("profileSecretSet"), [{ integration: shipped("argocd").id, profile: "ipf_argo", node: MAC.id, secrets: TOKEN }]);
   assert.equal(at.cleared, 1, "the sealed field is emptied once it is handed over");
   assert.notEqual(at.stage, "failed", at.why);
 });
@@ -2197,7 +2198,7 @@ test("the profile first made could not be removed: the refusal is said, and noth
 });
 
 test("a hub's own answer keeps the values that name an account, so a connected app makes a new profile too (Review #59177)", () => {
-  for (const id of ["emails", "jira", "vdirsyncer"]) {
+  for (const id of ["emails", "vdirsyncer"]) {
     const said = hubSays(id);
     assert.ok(said.profiles && !("account_fields" in said.profiles), `${id}: the hub sends its manifest's profiles, without the roster's list`);
     const { account_fields, ...rest } = connected(id).raw.profiles;
@@ -2261,8 +2262,11 @@ test("the values that name an account are the ones each manifest writes into a p
   const of = (id) => BUNDLED_MANIFESTS.find((m) => m.folder === id).profiles.account_fields;
   assert.deepEqual(of("vdirsyncer"), { icloud: ["email"], google: ["client_id"], fastmail: ["email"], nextcloud: ["server", "username"], custom: ["caldav_url", "carddav_url", "username"] });
   assert.deepEqual(of("emails").custom, ["email", "imap_host", "smtp_host"]);
-  assert.deepEqual(of("jira"), { "": ["site", "email"] });
-  assert.deepEqual(BUNDLED_MANIFESTS.filter((m) => m.profiles?.account_fields).map((m) => m.folder).sort(), ["emails", "jira", "vdirsyncer"]);
+  // One with a single way in is kept under no way's name; what is optional and no address names no account.
+  const seeded = (content) => accountFields({ profiles: { seed_files: [{ mode: "template", content }] }, auth: { fields: [{ name: "site", type: "host" }, { name: "email", type: "email" }, { name: "project", required: false }] } });
+  assert.deepEqual(seeded("{{field.site}} {{field.email}} {{field.project}}"), { "": ["site", "email"] });
+  assert.equal(seeded("{{field.project}}"), undefined);
+  assert.deepEqual(BUNDLED_MANIFESTS.filter((m) => m.profiles?.account_fields).map((m) => m.folder).sort(), ["emails", "vdirsyncer"]);
 });
 
 // ------------------------------------------------------------------ another way chosen after a failed check

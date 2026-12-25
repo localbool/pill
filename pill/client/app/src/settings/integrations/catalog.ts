@@ -52,10 +52,8 @@ export const categoryOf = (id: string | undefined): Category | undefined => CATE
  */
 export const HIDDEN_CATALOG_IDS: ReadonlySet<string> = new Set<string>(
   [
-    "confluence",
     "flyctl",
     "heroku",
-    "jira",
     "microsoft-sentinel",
     "netlify",
     "planetscale",
@@ -394,11 +392,14 @@ export function toolSays(e: Pick<Entry, "runs">): { name?: string; program?: str
   return r.program && bare(r.program) !== bare(r.name) ? { name: r.name, program: r.program } : { name: r.name };
 }
 
+/** The company whose account an entry signs in with, where the entry is one of its products by another name. */
+const VENDORS: ReadonlyMap<string, string> = new Map([["jira", "Atlassian"], ["confluence", "Atlassian"]]);
 /**
- * The service a hosted server signs in to, in words: the integration's own name ("Notion", "CourtListener"), never the
- * owner of its source on GitHub ("freelawproject"). Not who runs the server: Adobe runs Frame.io's.
+ * The service a hosted server signs in to, in words: the integration's own name ("Notion", "CourtListener"), or its
+ * company's where that is another (`VENDORS`: Jira's is Atlassian). Never the owner of its source on GitHub
+ * ("freelawproject"). Not who runs the server: Adobe runs Frame.io's.
  */
-export const vendorOf = (e: Pick<Entry, "name">): string => e.name;
+export const vendorOf = (e: Pick<Entry, "id" | "name">): string => VENDORS.get(e.id) ?? e.name;
 
 /** "Open source, MIT"; a hosted server says where it runs, never who runs it. */
 export function licenseSays(e: Pick<Entry, "tier" | "runs" | "name">): string {

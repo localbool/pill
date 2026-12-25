@@ -10,7 +10,7 @@
 //! bundled manifests (`pill/plugins/integrations`) for the pure checks; the
 //! hub is given a copy of three of them, GitHub and AWS opted in for other
 //! machines (`"proxy_allowed": true` written into the copy: neither bundled
-//! manifest says it; bundled Jira does, one of the 13 the `#14665` audit
+//! manifest says it; bundled Resend does, one of those the `#14665` audit
 //! opts in).
 //!
 //! Run with `cargo test -p pill-hub --test integrations integrations_proxy::`.
@@ -110,10 +110,10 @@ fn the_catalog_plans_runs_and_every_tool_leaves_its_machine_unless_its_owner_tur
     let github = catalog.get("github").expect("github is bundled");
     let docker = catalog.get("docker").expect("docker is bundled");
     let aws = catalog.get("aws").expect("aws is bundled");
-    let jira = catalog.get("jira").expect("jira is bundled");
+    let resend = catalog.get("resend").expect("resend is bundled");
     let kept = catalog.get("digitalocean").expect("digitalocean is bundled");
     // `#26009`: on by default, every one, a machine's own tool included.
-    assert!(jira.proxy_allowed() && github.proxy_allowed() && aws.proxy_allowed());
+    assert!(resend.proxy_allowed() && github.proxy_allowed() && aws.proxy_allowed());
     assert!(kept.proxy_allowed() && docker.proxy_allowed() && docker.machine_local(), "on by default, whatever its manifest says");
 
     // The plan: the bare program, the caller's words as they are, the
@@ -144,10 +144,10 @@ fn the_catalog_plans_runs_and_every_tool_leaves_its_machine_unless_its_owner_tur
             assert_eq!(hosting_node(tool, tool.proxy_allowed(), &access(&tool.id, Some(studio.clone())), Some(caller)).unwrap(), studio, "{caller:?}: on by default");
         }
     }
-    // Opted in: from anywhere, a VM and a sandbox included; Jira by its own
+    // Opted in: from anywhere, a VM and a sandbox included; Resend by its own
     // manifest, GitHub by the copy's.
     for caller in &elsewhere {
-        assert_eq!(hosting_node(jira, jira.proxy_allowed(), &access("jira", Some(studio.clone())), Some(caller)).unwrap(), studio);
+        assert_eq!(hosting_node(resend, resend.proxy_allowed(), &access("resend", Some(studio.clone())), Some(caller)).unwrap(), studio);
     }
     let dir = std::env::temp_dir().join(format!("pill-a3-catalog-{}", std::process::id()));
     let opted = Catalog::load(&opted_in(&dir));

@@ -2650,7 +2650,6 @@ async function getJson(url, init = {}, http = request) {
 const OSV_PACKAGES = {
   'dev.pill.openbao': { ecosystem: 'Go', name: 'github.com/openbao/openbao/v2' },
   'dev.pill.tailscale': { ecosystem: 'Go', name: 'tailscale.com' },
-  'dev.pill.jira': { ecosystem: 'Go', name: 'github.com/ankitpokhrel/jira-cli' },
   'dev.pill.replicate': { ecosystem: 'Go', name: 'github.com/replicate/cli' },
   'dev.pill.bitwarden': { ecosystem: 'npm', name: '@bitwarden/cli' },
   'dev.pill.agent-browser': { ecosystem: 'npm', name: 'agent-browser' },

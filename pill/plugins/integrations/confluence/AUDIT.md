@@ -1,43 +1,109 @@
-# Audit: Confluence (`dev.pill.confluence`)
+# Confluence: audit
 
-Audited 2026-12-13.
-
-## Upstream and provenance
+`dev.pill.confluence` · package `0.3.0` · audited 2026-12-23.
 
 | | |
 |---|---|
-| Program | confluence-cli, `confluence` (Node.js) |
-| Repository | https://github.com/pchuri/confluence-cli |
-| Pinned release | `2.31.5` (git tag `v2.31.5`, commit `74b2ff3c8f7cc8cd212f6c8a2549e32328c33d3b`). Published to npm 2026-12-10, `latest` at audit time. |
-| License | `MIT` (`LICENSE`, `package.json`) |
-| Install | `npm`, exactly `confluence-cli@2.31.5`, install scripts off. The package has none: its scripts are only `lint`, `test`, `start` and `lint:fix`. |
-| npm integrity | `sha512-82aYQqXzvXEFNOr1Eiv3lXwzxQhjKI2qIQYxfBpJyS5KR704ulUyo5oEBqQT3sBPL7hqIXtEvV/WRrEhpaH/Xg==` (shasum `b384d74fba38593a0278f55ae13438eb4bfbc138`), checked by npm on install |
-| Direct dependencies | `axios`, `chalk`, `commander`, `entities`, `form-data`, `html-to-text`, `htmlparser2`, `inquirer`, `js-yaml`, `markdown-it` |
+| Tier | `official_remote_mcp`, closed-source hosted server, badged as such |
+| Server | `https://mcp.atlassian.com/v2/mcp`, Atlassian's own hosted MCP (one server for Confluence and Jira; each integration asks for its own scopes) |
+| License | `LicenseRef-Proprietary-Remote-MCP` |
+| Install | none: the hub calls the hosted server directly (`hub_direct`) |
+| Sign-in | `remote_mcp_oauth`: OAuth 2.1 with PKCE `S256`, a public client registered dynamically (RFC 7591); nothing to type |
+| Read-only | the read and search scopes alone (`read_only_enforcement: oauth_scopes`); Standard adds `write:confluence:agent-interface` |
+| Category | `files_documents` / `docs_knowledge` |
 
-## Runtime review
+## Why the hosted MCP
 
-- **Telemetry.** Usage counts are kept locally only (`stats.json` in the config folder; `lib/analytics.js`). `CONFLUENCE_CLI_ANALYTICS=false` turns that off and is set in `env_overrides`. Nothing is sent anywhere.
-- **Updates.** No self-update or update check.
-- **TLS.** The CLI reads `CONFLUENCE_ALLOW_INSECURE_HTTP`, `CONFLUENCE_TLS_CA_CERT`, `CONFLUENCE_TLS_CLIENT_CERT` and `CONFLUENCE_TLS_CLIENT_KEY`. None is set, and none reaches the program from the node.
-- **Network.** The member's Atlassian site (`*.atlassian.net`) and `api.atlassian.com`. Self-hosted Confluence Data Center adds its own host when a profile is set up.
-- **Secrets.** Site, email and API token reach the program only as `CONFLUENCE_DOMAIN`, `CONFLUENCE_EMAIL` and `CONFLUENCE_API_TOKEN`; the CLI reads them ahead of any config file (`lib/config.js`). `--keychain` storage is never used.
-- **Profiles.** `xdg_env` plus `CONFLUENCE_CONFIG_DIR`: each profile has its own config and stats folder. The CLI's own `profile` command is blocked, because Pill keeps the profiles.
-- **Blocked subcommands.**
-  - `init`: the interactive setup that writes a config with the token.
-  - `install-skill`: writes agent skill files outside the profile.
-  - `profile`: `add`, `use`, `remove`.
-- **Read-only is enforced by the CLI's own switch** (`runtime.tier_runtime.read_only.env`: `CONFLUENCE_READ_ONLY=true`). At 2.31.5, `lib/config.js:978,1039,1136-1138` reads the variable ahead of any stored profile's `readOnly`, on both the environment and the stored-config paths. `bin/confluence.js:30-33,206` `withClient(..., { writable: true })` then calls `assertWritable` and refuses create, create-child, update, move, delete, edit and every other writing command. `api` refuses write methods on its own (`bin/commands/api.js:87-95`). The hub sets it on every agent call at read-only, and at the lowest level when the caller's level is unknown; never on the owner's own setup steps.
-- **Known gap: file-path arguments reach the node's files.**
-  - `attachment-upload <file>` uploads any file the node user can read, and `edit -o <file>` writes one.
-  - `api --input <file>` sends a file as a request body. `api` does refuse URLs off the configured site (verified during the audit), so a file can only go to the member's own site.
-  - `CONFLUENCE_CONFIG_DIR` keeps each profile's config apart, but it is not a sandbox.
-  - Stance: a call from another machine or a sandbox is confined by the hosting node, which refuses any caller word naming a path outside the run's own folder (`escapes`). A run on the hosting machine itself is the member's own and names its own paths. Read-only refuses every write to Confluence, but `export --dest` and `attachments --download --dest` still write local files.
-- **Destructive commands** are named in the agent notes: `delete`, `versions-purge`, `version-delete`, `attachment-delete`, `comment-delete` and `property-delete`, plus `update`, `edit`, `move` and `copy-tree`.
+Atlassian runs this server for Confluence Cloud and keeps it up to date. Signing in
+takes the member's Atlassian account and nothing else. The package before this one
+(`0.2.0`) ran the community CLI `pchuri/confluence-cli`, which needed a site, an
+email and an API token typed in.
 
-## Triggers: none in this version
+## The hosted server (checked 2026-12-23)
 
-A `pages.updated` poll was considered. `confluence --json search "<CQL>" --cql` prints one wrapped object (`{query, start, resultCount, results[]}`), and its results carry only `id`, `title`, `type` and `excerpt`, with no modified time to use as a cursor. That fails the trigger contract (a JSON array or one event per line, each carrying `cursor_field` and `dedupe_key`), so no trigger is declared. Noted for a later version: `confluence api` on `/wiki/rest/api/search` with `expand=content.version` returns `lastModified`. It becomes a valid poll once the trigger runner can read a results path (`results`, cursor `lastModified`, dedupe `content.id` + `content.version.number`).
+| Check | Answer |
+|---|---|
+| `POST /v2/mcp` (MCP `initialize`, no token) | HTTP 401, `WWW-Authenticate: Bearer resource_metadata="https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp"` |
+| RFC 9728 `/.well-known/oauth-protected-resource/v2/mcp` (the document the challenge names, which the hub reads) | HTTP 200: `resource` `https://mcp.atlassian.com/v2/mcp` (the server's address exactly), `authorization_servers` `["https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3"]`, `scopes_supported` lists every scope below |
+| RFC 8414 `https://auth.atlassian.com/.well-known/oauth-authorization-server/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3` | HTTP 200: `issuer` as asked, `/authorize`, `/oauth/token`, `registration_endpoint` `/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3/dcr/register`, `code_challenge_methods_supported` `["S256"]`, `client_id_metadata_document_supported` `true`, token auth `none`, `client_secret_post`, `client_secret_basic`, `private_key_jwt` |
+| Dynamic registration (a public client, `token_endpoint_auth_method` `none`) | HTTP 201 for the hub's own callback (`https://<hub>/oauth/remote-mcp/callback`) and for a loopback one (`http://127.0.0.1:<port>/callback`) |
+| `/authorize` with each level's scopes | HTTP 302 to Atlassian's login page (`id.atlassian.com/login`) |
+| `POST /v1/mcp` (the older address) | HTTP 401 with no `resource_metadata` in its challenge, so the hub's discovery cannot use it. Not named here. |
 
-## Sign-in sheet (2026-12-14)
+Every endpoint is a public `https://` host on Atlassian's own domain; the metadata
+names the server's own address as its resource, as the hub requires.
 
-`site` (host) and `email` moved from `auth.secrets` to `auth.fields` with the same names and variables (`CONFLUENCE_DOMAIN`, `CONFLUENCE_EMAIL`): they are not secret, and a second sign-in shows them again. `api_token` stays the one secret. `setup_steps` folded into the fields.
+## Scopes
+
+| Level | Scopes |
+|---|---|
+| Read-only | `read:me`, `offline_access`, `read:confluence:agent-interface`, `search:confluence:agent-interface` |
+| Standard | the same, and `write:confluence:agent-interface` |
+
+Atlassian lists no delete or manage scope for Confluence, so no Admin level is
+offered. No scope of Jira, or of any other Atlassian app, is asked for.
+
+## Checks
+
+- **Read-only.** A Read-only profile asks for the four read and search scopes
+  alone. Where a token answer or the token itself says what was granted, a wider
+  grant is refused; where neither says, the scopes asked for count as granted (the
+  manifest does not set `require_granted_scope` until a signed-in check shows
+  whether Atlassian's answers carry `scope`).
+- **Tools found on demand.** The server lists a few primary tools; the rest are
+  found with `discover` and run with `executeRead`, `executeWrite` or
+  `executeDestructive` (https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/).
+  Each needs its own group's scope, so the token's scopes hold a Read-only profile
+  whichever way a tool is called. The agent notes name the documented v2 tools.
+- **Data leaves the workspace.** Every call and its answer goes to and from
+  Atlassian. `agent_hints.safety_notes` say so, and the tier badge marks it closed
+  source.
+- **Network.** `mcp.atlassian.com` and its sign-in host `auth.atlassian.com`.
+- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and
+  takes no `triggers`. Nothing here opens a listener.
+- **Write actions.** Creating and editing pages, and changing who can see them, reaches everyone who
+  reads them; a few tools spend the organization's Rovo credits. The safety notes ask for the member's
+  confirmation first.
+
+## What changed from the CLI
+
+- **Profiles made for the CLI.** They keep a site and an email, which this sign-in
+  does not take. They stay where they are and are signed in again in place, nothing
+  removed or retyped:
+  - *When the hub starts on this version:* the connection takes the hosted server's
+    tier and levels, a machine set on it or on a profile is let go, and a profile kept
+    at Admin is held to Standard. Unless the connection is paused, each profile that read
+    as signed in is marked signed out, with "Confluence moved to hosted sign-in — sign in
+    again in Settings → Integrations".
+  - *Until it is signed in again:* the kept values are passed over, so the server's address is still
+    worked out and the health check finds the profile signed out. No thread is given
+    its Confluence tools.
+  - *Signing in again:* the Connect sheet sends none of the kept values. Once Atlassian's
+    sign-in is kept, they are cleared from the profile.
+- **No local files.** The CLI's `export --dest` and `attachments --download` wrote
+  files on the node; the hosted server returns links and text instead.
+
+## Known limits
+
+- **Allowed domains.** Atlassian holds an OAuth client's redirect address to each
+  organization's list of allowed domains
+  (https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-rovo-mcp-server-domains/).
+  The default list has `127.0.0.1` and `localhost`, not a hub's own `https://`
+  address, so an organization admin may have to add it. Registration and
+  `/authorize` both answer before the organization is known, so the checks above do
+  not cover this.
+- **Cloud only.** Confluence Data Center and Server are not reached.
+
+## Not checked yet
+
+The server answers nothing before sign-in. A first sign-in should confirm the tool
+list and its `readOnlyHint` annotations, whether the token answer carries `scope`,
+that a JWT access token's `aud` is `https://mcp.atlassian.com/v2/mcp` (the hub refuses
+any other), and whether an organization with the default domain list accepts a hub's
+own `https://` callback.
+
+## Re-audit
+
+Re-check the address, the metadata above, the scopes and the tool names when
+Atlassian changes its MCP documentation
+(https://developer.atlassian.com/cloud/rovo-mcp/). There is no version to pin.

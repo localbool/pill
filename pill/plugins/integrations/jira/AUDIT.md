@@ -1,109 +1,109 @@
 # Jira: audit
 
+`dev.pill.jira` · package `0.5.0` · audited 2026-12-23.
+
 | | |
 |---|---|
-| Upstream | https://github.com/ankitpokhrel/jira-cli (`jira`, Go) |
-| License | `MIT` |
-| Install | `github_release` v1.7.0 (latest at audit, 2025-08-31; commit `79067e2422df10e59f310bd6fd4979f43a1df0e7`, go1.24.1) |
-| Sign-in | `api_key_guided`: Atlassian API token as `JIRA_API_TOKEN`; config rendered from the sign-in sheet; tested with `jira me` |
-| Audited | 2026-12-13, linux_x86_64 build run in a sandbox (`--help`, `issue list --help`, `version`) |
+| Tier | `official_remote_mcp`, closed-source hosted server, badged as such |
+| Server | `https://mcp.atlassian.com/v2/mcp`, Atlassian's own hosted MCP (one server for Jira and Confluence; each integration asks for its own scopes) |
+| License | `LicenseRef-Proprietary-Remote-MCP` |
+| Install | none: the hub calls the hosted server directly (`hub_direct`) |
+| Sign-in | `remote_mcp_oauth`: OAuth 2.1 with PKCE `S256`, a public client registered dynamically (RFC 7591); nothing to type |
+| Read-only | the read and search scopes alone (`read_only_enforcement: oauth_scopes`); Standard adds `write:jira:agent-interface` |
+| Category | `projects_tasks` |
 
-## Pinned artifacts
+## Why the hosted MCP
 
-Each file was downloaded and hashed in a clean cloud sandbox;
-every sum also matches the
-`digest` GitHub publishes for the asset.
+Atlassian runs this server for Jira Cloud and keeps it up to date. Signing in takes
+the member's Atlassian account and nothing else. The package before this one
+(`0.4.0`) ran the community CLI `ankitpokhrel/jira-cli`, which needed a site, an
+email, an API token and, for sprints, a board ID typed in.
 
-| Platform | File | SHA-256 | Program in archive |
-|---|---|---|---|
-| darwin_arm64 | `jira_1.7.0_macOS_arm64.tar.gz` | `f9c75d1b242a4cbd78fc49c00c9854c3856f1bd421bdf196c567b3bb71ccf527` | `jira_1.7.0_macOS_arm64/bin/jira` |
-| darwin_x86_64 | `jira_1.7.0_macOS_x86_64.tar.gz` | `c2cb2f6b440522ec73439ec9a10f4a194b78e4c409341d18da3f91dfef59d090` | `jira_1.7.0_macOS_x86_64/bin/jira` |
-| linux_x86_64 | `jira_1.7.0_linux_x86_64.tar.gz` | `b5e0ba4804f3f11f92c483d9a6ea9ebccec1c735cd2e12b0440cab9d7afd626a` | `jira_1.7.0_linux_x86_64/bin/jira` |
-| linux_arm64 | `jira_1.7.0_linux_arm64.tar.gz` | `80aa3cc02790892b29e1580a8e49eb49a6550815b362c5ef8c05aea1dee73a95` | `jira_1.7.0_linux_arm64/bin/jira` |
+## The hosted server (checked 2026-12-23)
 
-`asset_pattern` is left out: the folder inside each archive is named per
-platform, and the contract takes one pattern for all platforms with only
-`{version}` documented. The installer has to find `bin/jira` by
-`binary_name` (follow-up for the installer: per-platform patterns or
-`{os}`/`{arch}` placeholders).
+| Check | Answer |
+|---|---|
+| `POST /v2/mcp` (MCP `initialize`, no token) | HTTP 401, `WWW-Authenticate: Bearer resource_metadata="https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp"` |
+| RFC 9728 `/.well-known/oauth-protected-resource/v2/mcp` (the document the challenge names, which the hub reads) | HTTP 200: `resource` `https://mcp.atlassian.com/v2/mcp` (the server's address exactly), `authorization_servers` `["https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3"]`, `scopes_supported` lists every scope below |
+| RFC 8414 `https://auth.atlassian.com/.well-known/oauth-authorization-server/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3` | HTTP 200: `issuer` as asked, `/authorize`, `/oauth/token`, `registration_endpoint` `/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3/dcr/register`, `code_challenge_methods_supported` `["S256"]`, `client_id_metadata_document_supported` `true`, token auth `none`, `client_secret_post`, `client_secret_basic`, `private_key_jwt` |
+| Dynamic registration (a public client, `token_endpoint_auth_method` `none`) | HTTP 201 for the hub's own callback (`https://<hub>/oauth/remote-mcp/callback`) and for a loopback one (`http://127.0.0.1:<port>/callback`) |
+| `/authorize` with each level's scopes | HTTP 302 to Atlassian's login page (`id.atlassian.com/login`) |
+| `POST /v1/mcp` (the older address) | HTTP 401 with no `resource_metadata` in its challenge, so the hub's discovery cannot use it. Not named here. |
+
+Every endpoint is a public `https://` host on Atlassian's own domain; the metadata
+names the server's own address as its resource, as the hub requires.
+
+## Scopes
+
+| Level | Scopes |
+|---|---|
+| Read-only | `read:me`, `offline_access`, `read:jira:agent-interface`, `search:jira:agent-interface` |
+| Standard | the same, and `write:jira:agent-interface` |
+
+`delete:jira:agent-interface` and `manage:jira:agent-interface` are never asked
+for: Atlassian keeps both groups off until an organization admin turns them on, so
+no Admin level is offered. No scope of Confluence, or of any other Atlassian app, is asked for.
 
 ## Checks
 
-- **Telemetry and updates.** jira-cli has no telemetry and no update
-  check or self-update command; pill's baseline applies.
-- **No webhooks.** Nothing listens; `jira open` only opens a browser
-  locally.
-- **Secrets.** The token reaches jira only as `JIRA_API_TOKEN`; the
-  config file holds the site, login email and defaults, never the token.
-- **Network.** `*.atlassian.net` and `api.atlassian.com`.
+- **Read-only.** A Read-only profile asks for the four read and search scopes
+  alone. Where a token answer or the token itself says what was granted, a wider
+  grant is refused; where neither says, the scopes asked for count as granted (the
+  manifest does not set `require_granted_scope` until a signed-in check shows
+  whether Atlassian's answers carry `scope`).
+- **Tools found on demand.** The server lists a few primary tools; the rest are
+  found with `discover` and run with `executeRead`, `executeWrite` or
+  `executeDestructive` (https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/).
+  Each needs its own group's scope, so the token's scopes hold a Read-only profile
+  whichever way a tool is called. The agent notes name the documented v2 tools.
+- **Data leaves the workspace.** Every call and its answer goes to and from
+  Atlassian. `agent_hints.safety_notes` say so, and the tier badge marks it closed
+  source.
+- **Network.** `mcp.atlassian.com` and its sign-in host `auth.atlassian.com`.
+- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and
+  takes no `triggers`. Nothing here opens a listener.
+- **Write actions.** Creating, editing, moving and commenting on issues changes the team's board. The safety notes ask for the member's
+  confirmation first.
 
-## Trigger `issues.created`
+## What changed from the CLI
 
-Polls every 60 s: `issue list --created -15m --order-by created --paginate 0:50 --raw`,
-`dedupe_key` `key`, `cursor_field` `fields.created`. jira-cli's date
-filters take days or relative periods, not the timestamp an issue carries,
-so the trigger looks back over a fixed 15-minute window and relies on the
-dedupe key to pass each issue on once. `--raw` prints the issues found as
-one JSON array (`internal/cmd/issue/list/list.go` `outputRawJSON`).
+- **No `issues.created` trigger.** It polled `jira issue list`, and a remote MCP takes
+  no triggers. A routine that used it no longer starts.
+- **Profiles made for the CLI.** They keep a site, an email and perhaps a project key and board, which this sign-in
+  does not take. They stay where they are and are signed in again in place, nothing
+  removed or retyped:
+  - *When the hub starts on this version:* the connection takes the hosted server's
+    tier and levels, a machine set on it or on a profile is let go, and a profile kept
+    at Admin is held to Standard. Unless the connection is paused, each profile that read
+    as signed in is marked signed out, with "Jira moved to hosted sign-in — sign in
+    again in Settings → Integrations".
+  - *Until it is signed in again:* the kept values are passed over, so the server's address is still
+    worked out and the health check finds the profile signed out. No thread is given
+    its Jira tools.
+  - *Signing in again:* the Connect sheet sends none of the kept values. Once Atlassian's
+    sign-in is kept, they are cleared from the profile.
 
-**Quiet polls (`empty_exit`).** When nothing matches, `issue list` prints
-an empty line, writes `✗ No result found for given query in project "KEY"`
-to stderr and exits 1 (`list.go:130`, `cmdutil.Failed` → `os.Exit(1)`),
-whatever the output flag. The trigger names that ending as
-`"empty_exit": {"code": 1, "stderr_contains": "No result found"}`, so the
-node reads a quiet 15-minute window as an empty page, not a failed poll.
-Every other ending (a 401, a network error, another code, or anything on
-stdout) still fails the poll.
+## Known limits
 
-## Deviations and residual risks
+- **Allowed domains.** Atlassian holds an OAuth client's redirect address to each
+  organization's list of allowed domains
+  (https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-rovo-mcp-server-domains/).
+  The default list has `127.0.0.1` and `localhost`, not a hub's own `https://`
+  address, so an organization admin may have to add it. Registration and
+  `/authorize` both answer before the organization is known, so the checks above do
+  not cover this.
+- **Cloud only.** Jira Data Center and Server are not reached.
 
-- **No `jira init` by hand.** The profile's config
-  (`$XDG_CONFIG_HOME/.jira/.config.yml`, which jira-cli reads before its
-  `~/.config` default) is rendered from the sign-in sheet as a
-  `profiles.seed_files` template: `installation: Cloud`, `server`,
-  `login`, `auth_type: basic`, the optional default `project.key` and the
-  optional default `board.id`.
-  It is written again before every run, so a change to the profile's
-  site, email, project or board reaches it at once; the same rewrite
-  replaces anything `jira init` or a hand edit added to that file (board
-  name and type, epic fields, project type).
-- **`jira me` only reads the config.** It prints the configured `login`
-  without calling Jira, so the setup check proves the config and the
-  token variable are in place, not that the token is accepted; the first
-  real call is that check.
-- **Sprints read the board on the sheet.** `sprint list` reads only
-  `board.id` (`internal/cmd/sprint/list/list.go:75`; `board.name` is a
-  label), so the optional `board` field (digits, unquoted) fills it. Left
-  out, `id:` is YAML null, jira-cli reads 0, and sprint commands fail:
-  the agent hints say to ask the member for the board.
-- **Epics without `jira init`.** `epic list` searches by issue type and
-  `epic add` uses the Agile API (`/rest/agile/1.0/epic/{key}/issue`), so
-  neither needs a custom field. `epic create` sends no Epic Name field
-  (`epic.name` empty), which Jira Cloud no longer requires. `issue create
-  -P EPIC-1` sends the parent under `epic.link`, and with that field empty
-  jira-cli drops it (`pkg/jira/create.go` `createFieldsMarshaler`), so the
-  agent hints point at `jira epic add`. `project.type` is not set, so
-  jira-cli treats every project as company-managed.
-- **No default project.** Issue commands then need `-p KEY`: jira-cli
-  searches `project=""`, so a project-less `issue list` and the
-  `issues.created` trigger fail.
-- **`multi_profile: true`.** Each profile has its own `XDG_CONFIG_HOME`,
-  its own rendered config (site, login, project, board) and its own
-  `JIRA_API_TOKEN`, so several Jira sites or accounts never share state.
-- The last release is from 2025-08-31; the repository is still active
-  (last push 2026-10-17). The daily audit reports a new release.
+## Not checked yet
 
-## Sign-in sheet (2026-12-14)
+The server answers nothing before sign-in. A first sign-in should confirm the tool
+list and its `readOnlyHint` annotations, whether the token answer carries `scope`,
+that a JWT access token's `aud` is `https://mcp.atlassian.com/v2/mcp` (the hub refuses
+any other), and whether an organization with the default domain list accepts a hub's
+own `https://` callback.
 
-`site` (host), `email`, the optional `project` (a default project key) and the optional `board` (a default board ID, added 2026-12-19) are `auth.fields`, with no variable: they go into the `jira` config rendered for the profile (`profiles.seed_files`, `config/.jira/.config.yml`), replacing the manual `jira init` step. Each is held to a pattern (a plain host with an optional port, a plain address, an upper-case key, digits), so none can close the YAML string it is written into or add a key. The address may hold `'` (`o'brien@…`), a plain character in a double-quoted YAML string; never `"`, `\`, `#`, a space or a line break. The board ID is the one value written unquoted, so its pattern is digits alone (`[1-9][0-9]{0,17}`). `api_token` stays the one secret (`JIRA_API_TOKEN`) and is never written into that file.
+## Re-audit
 
-## Blocked flags (`runtime.blocked_flags`)
-
-The runner refuses these flags when a caller passes them, before anything starts: a one-letter flag inside any short-flag cluster (case-sensitive), a longer flag by its exact name before `=` in any ASCII case, and a scoped flag wherever its subcommand runs, also behind leading flags and after `--`. Pinned `runtime.args` and the runner's profile flag are never refused. A CLI's own aliases, abbreviated long flags, camelCase spellings and `@file` response files are matched only where they are listed here by name. `test_args`, `login_args` and triggers pass (`crates/plugin/tests/builtin_blocked_flags.rs`).
-
-- `--server` (global)
-- `--insecure` (global)
-- `--config` (global)
-- `-c` (global)
-
-Verified against jira-cli v1.7.0 (`internal/cmd/init/init.go`, `internal/cmd/root/root.go`, and `--help` of the release binary). `--server` and `--insecure` exist only on `init`, which also answers to `initialize`, `configure`, `config` and `setup` (`init.go:34`); testing sent the token to a capture server through `configure` and `setup`, so both are blocked globally rather than under `init`. `--server` has no short form, so `-s` is not blocked (`jira issue list -s` is `--status`). The root's persistent `-c, --config` would read another config (another site for the token), so it is blocked everywhere. One-letter `-c` also matches inside a cluster and in free text that starts with `-` (`issue create -b "- fixed cache"`): write a value starting with `c` as a separate word (`-s closed`, not `-sclosed`) and keep a body from starting with `-`.
+Re-check the address, the metadata above, the scopes and the tool names when
+Atlassian changes its MCP documentation
+(https://developer.atlassian.com/cloud/rovo-mcp/). There is no version to pin.
