@@ -1304,12 +1304,14 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole]){width:var(--u-tap);gap:0;padding:0}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole])>.dlv-cap-word{display:none}
 /* A save that failed is one 44px row, its Retry beside the words (they take two lines on the smallest), never under
-   them: wrapped, it took 85px of a phone's 360. */
+   them: wrapped, it took 85px of a phone's 360. A file's name with no space in it breaks where the line ends, or it ran
+   on behind Retry. */
 .dlv[data-short-wide=true] .dlv-office>.dlv-notice.dlv-office-failed{flex-wrap:nowrap;min-height:44px;padding-block:0}
-.dlv[data-short-wide=true] .dlv-office-failed>span:first-child{flex:1 1 auto;min-width:0}
+.dlv[data-short-wide=true] .dlv-office-failed>span:first-child{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .dlv[data-short-wide=true] .dlv-office-failed>.dlv-notice-actions{flex:none}
-/* Under a finger Retry is a 32px face in its 44px target, as the bar's buttons are: whole, it filled the row edge to edge. */
-@media (pointer:coarse){.dlv[data-short-wide=true] .dlv-office-failed .dlv-retry{box-sizing:border-box;padding-inline:12px;border:6px solid transparent;background-clip:padding-box}}
+/* Under a finger Retry is a 32px face in its 44px target, as the bar's buttons are: whole, it filled the row edge to edge.
+   Its clear edge runs 4px into the row's padding, so the face ends 14px from the edge, as the formula's field over it does. */
+@media (pointer:coarse){.dlv[data-short-wide=true] .dlv-office-failed .dlv-retry{box-sizing:border-box;margin-inline-end:-4px;padding-inline:12px;border:6px solid transparent;background-clip:padding-box}}
 /* The surface's own Find as the whole bar, laid out as an Office file's (office.css `.dlv-mfind`): ✕, the field with its
    count inside it, the previous and next match. The field's face is 32px in the bar's height, a press on all of it. */
 .dlv-bar-find>.dlv-find{flex:1 1 auto;gap:0}

@@ -234,6 +234,7 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-tool.dlv-sp-new-add>.ic{width:16px;height:16px;flex:none;color:var(--u-text-2)}
 .dlv-sp-new-w{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dlv-tool.dlv-sp-new-menu{border-start-start-radius:0;border-end-start-radius:0;box-shadow:inset 1px 0 0 var(--u-rule)}
+.dlv-tool.dlv-sp-new-menu:is([dir=rtl],[dir=rtl] *){box-shadow:inset -1px 0 0 var(--u-rule)}
 .dlv-tool.dlv-sp-new-menu .ic{width:14px;height:14px}
 @media (hover:hover){.dlv-tool.dlv-sp-new-add:hover:not(:disabled){background-color:var(--dlv-over)}}
 /* Why New slide is off when the reason is its own: one token in the second colour at the menu item's end, where a

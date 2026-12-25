@@ -17,7 +17,9 @@
 //   - Save failed on an edited workbook, its Undo and Redo in the bar, a proposal waiting and a long name (640×360 and
 //     up): all of it drawn, the name 90px and more, and two tools' room (88px) kept. Conflict in its place, the same.
 //     A file with one revision keeps 8px either side of its plain `Rev 1`. The line under the bar that says it is one row,
-//     Retry beside the words.
+//     Retry beside the words, its face ending where the formula's field does; a name with no space in it breaks there, and
+//     none of it is behind Retry. Right to left, the same.
+//   - New slide's rule stands between its + and its chevron, whichever way the page reads.
 //   - A signed deck is View only as a whole: its words stay beside the eye in the bar (`data-cap-scope`), and it opens why.
 //   - Slides' tool row fades at an end with more past it, either direction of writing, and its band is never masked. Its
 //     strip of slides runs nowhere sideways right to left, and the ring round the slide in view is clear of its scrollbar.
@@ -358,13 +360,23 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
     });
 
     const SMALL = { ...DEVICES.small, name: "640×360, no insets", inset: 0 };
+    /**
+     * `saveFailed` on `d`, on a file of its own. The edit of the one before it outlives the page's reload, in its journal
+     * (opJournal.ts), and is saved again there: with that save refused too, the old file would not close, and was the one
+     * measured. So its journal is put away first, and the file on the screen is held to be the new one.
+     */
+    const failOn = async (d, how) => {
+      await s.app.run(`(Object.keys(sessionStorage).filter((k) => k.startsWith("pill.office.journal:")).forEach((k) => sessionStorage.removeItem(k)), true)`);
+      await s.device(d);
+      await s.saveFailed(how);
+      assert.ok((await s.app.run("location.hash")).includes(s.w.files.sheet.deliverable), `${d.name}: the new file is the one open`);
+    };
 
     await t.test("on its side, a save that failed with its Undo and Redo, a proposal and a long name: every one seen, and room for the tools", async () => {
       try {
         for (const d of [...SIDES, SMALL]) {
           await inset(d.inset);
-          await s.device(d);
-          await s.saveFailed();
+          await failOn(d);
           const f = await s.app.run(FAILED), line = (what) => `${d.name}, the failed save's line: ${what} (${J(f)})`;
           console.log(`# notice ${d.name} ${J(f)}`);
           assert.ok(f && f.row.h <= 48.5, line("one row"));
@@ -402,11 +414,76 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       }
     });
 
+    await t.test("on its side, a save that failed on a name with no space in it: the name breaks, and none of it is behind Retry", async () => {
+      const name = "regional_launch_budget_the_second_draft_for_the_board_with_every_region_and_quarter_set_out.xlsx";
+      assert.equal(name.length, 96);
+      try {
+        for (const d of [SMALL, DEVICES.low]) {
+          await failOn(d);
+          for (const dir of ["ltr", "rtl"]) {
+            // (The line's own words, with this name where the workbook's was.) `ink`: where its letters are drawn, not the box they are in.
+            const m = await s.app.run(`(() => {
+              document.documentElement.dir = ${J(dir)};
+              const n = document.querySelector(".dlv-office-failed"), words = n.querySelector(":scope > span"), text = words.firstChild, retry = n.querySelector(".dlv-retry").getBoundingClientRect();
+              text.data = text.data.replace(/Regional.*\\.xlsx/, ${J(name)});
+              const r = document.createRange(); r.selectNodeContents(words);
+              const ink = [...r.getClientRects()], row = n.getBoundingClientRect();
+              const hit = (b) => Math.max(0, Math.min(b.right, retry.right) - Math.max(b.left, retry.left)) * Math.max(0, Math.min(b.bottom, retry.bottom) - Math.max(b.top, retry.top));
+              return { says: text.data, lines: ink.length, over: Math.max(...ink.map(hit)), l: Math.min(...ink.map((b) => b.left)) - row.left, r: row.right - Math.max(...ink.map((b) => b.right)), t: Math.min(...ink.map((b) => b.top)) - row.top, b: row.bottom - Math.max(...ink.map((b) => b.bottom)), row: { w: row.width, h: row.height }, retry: { w: retry.width, h: retry.height },
+                overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, n.scrollWidth - n.clientWidth, words.scrollWidth - words.clientWidth) };
+            })()`), at = (what) => `${d.name}, ${dir}, a name with no space: ${what} (${J(m)})`;
+            console.log(`# unbroken ${d.name} ${dir} ${J(m)}`);
+            assert.ok(m.says.includes(name), at("said whole"));
+            assert.equal(m.over, 0, at("none of it behind Retry"));
+            assert.ok(m.overflowX <= 1, at("nothing sideways"));
+            assert.ok(m.lines > 1 && m.l >= -0.6 && m.r >= -0.6 && m.t >= -0.6 && m.b >= -0.6, at("on lines of its own, all in the row"));
+            assert.ok(m.retry.h >= 43.9 && m.retry.w >= 43.9, at("Retry is a finger's still"));
+          }
+        }
+      } finally {
+        await s.app.run(`(document.documentElement.removeAttribute("dir"), __pill.go({ project: null, screen: { kind: "needs" } }), true)`);
+        await new Promise((r) => setTimeout(r, 800));
+        await s.device(DEVICES.side);
+      }
+    });
+
+    await t.test("on its side, a failed save's Retry ends on the edge the formula's field does, left to right and right to left", async () => {
+      try {
+        for (const d of [SMALL, { ...DEVICES.low, inset: 0 }, SIDES[0]]) {
+          await inset(d.inset);
+          await failOn(d);
+          for (const dir of ["ltr", "rtl"]) {
+            await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+            await s.drawn();
+            const m = await s.app.run(`(() => {
+              const n = document.querySelector(".dlv-office-failed"), retry = n.querySelector(".dlv-retry"), row = n.getBoundingClientRect(), b = retry.getBoundingClientRect(), surface = document.querySelector("section.dlv:not([data-placement=inline])");
+              // How far a face (a finger's clear edge left out) ends from the row's end, whichever side that is.
+              const end = (e) => { const x = e.getBoundingClientRect(), c = getComputedStyle(e), clear = (v) => (c.backgroundClip === "padding-box" ? parseFloat(v) || 0 : 0); return ${J(dir)} === "rtl" ? x.left + clear(c.borderLeftWidth) - row.left : row.right - x.right + clear(c.borderRightWidth); };
+              const c = getComputedStyle(retry);
+              return { dir: getComputedStyle(n).direction, retry: end(retry), formula: end(document.querySelector(".dlv-formula input")), target: { w: b.width, h: b.height, inRow: b.left >= row.left - 0.6 && b.right <= row.right + 0.6 }, face: b.height - parseFloat(c.borderTopWidth) - parseFloat(c.borderBottomWidth), row: { l: row.left, r: row.right },
+                overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, surface.scrollWidth - surface.clientWidth, n.scrollWidth - n.clientWidth) };
+            })()`), at = (what) => `${d.name}, ${dir}, Retry: ${what} (${J(m)})`;
+            console.log(`# retry ${d.name} ${dir} ${J(m)}`);
+            assert.equal(m.dir, dir, at("the line reads that way"));
+            near(m.retry, 14, at("its face from the edge"));
+            near(m.retry, m.formula, at("as the formula's field's"));
+            near(m.face, 32, at("its face"));
+            assert.ok(m.target.w >= 43.9 && m.target.h >= 43.9 && m.target.inRow, at("a finger's target, in the row"));
+            assert.ok(m.overflowX <= 1, at("nothing sideways"));
+          }
+        }
+      } finally {
+        await inset(0);
+        await s.app.run(`(document.documentElement.removeAttribute("dir"), __pill.go({ project: null, screen: { kind: "needs" } }), true)`);
+        await new Promise((r) => setTimeout(r, 800));
+        await s.device(DEVICES.side);
+      }
+    });
+
     await t.test("on its side, a save that failed on a file with one revision: its plain Rev 1 stands clear of the name and of the word", async () => {
       try {
         for (const d of [DEVICES.low, DEVICES.small]) {
-          await s.device(d);
-          await s.saveFailed({ one: true });
+          await failOn(d, { one: true });
           for (const word of ["Save failed", "Conflict"]) {
             if (word === "Conflict") await s.app.run(`((e) => { e.className = "dlv-save is-conflict"; e.textContent = "Conflict"; return true; })(document.querySelector(".dlv-save"))`);
             const m = await s.app.run(SLOT), at = (what) => `${d.name} · one revision, ${word}: ${what} (${J(m)})`;
@@ -524,6 +601,28 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
         const f = await s.fade();
         console.log(`# fade ${d.name} ${J(f)}`);
         held(f, (what) => `${d.name}: ${what} (${J(f)})`);
+      }
+      await s.device(DEVICES.side);
+    });
+
+    await t.test("New slide's rule stands between its + and its chevron, left to right and right to left", async () => {
+      for (const d of [DEVICES.low, DEVICES.small, DEVICES.phone, DEVICES.upright, DEVICES.desk]) {
+        await s.device(d);
+        await s.open("pptx");
+        try {
+          for (const dir of ["ltr", "rtl"]) {
+            await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+            await s.drawn();
+            const m = await s.app.run(`(() => { const [add, menu] = ["add", "menu"].map((k) => document.querySelector(".dlv-sp-new-" + k)), box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right }; }; return { add: box(add), menu: box(menu), rule: getComputedStyle(menu).boxShadow }; })()`), at = (what) => `${d.name}, ${dir}, New slide: ${what} (${J(m)})`;
+            console.log(`# new slide ${d.name} ${dir} ${J(m)}`);
+            // An inset shadow set off by 1px is drawn on the left edge, by -1px on the right: the one the + is on.
+            const [side, x] = dir === "rtl" ? ["r", "-1px"] : ["l", "1px"];
+            near(m.menu[side], m.add[side === "r" ? "l" : "r"], at("the chevron beside the +"));
+            assert.match(m.rule, new RegExp(`(?:^|[ )])${x} 0px 0px 0px inset$`), at("one rule, on the edge they share"));
+          }
+        } finally {
+          await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+        }
       }
       await s.device(DEVICES.side);
     });

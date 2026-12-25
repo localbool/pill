@@ -7,16 +7,17 @@
 //     932×430 with a notch's insets and without, 844×390 with them and 667×375;
 //   - 667×375: a document with Find open, its Replace folded, unfolded, and unfolded right to left, and a PDF edited; 1280×380 with a mouse: a
 //     document with Find open;
-//   - 667×375 and 640×360: a workbook whose save failed, with its Undo and Redo, a proposal and a long name, and one
-//     with a single revision; a signed deck,
+//   - 667×375 and 640×360: a workbook whose save failed, with its Undo and Redo, a proposal and a long name, the same with
+//     a name that has no space in it, and one with a single revision; a signed deck,
 //     View only; and Slides' tools, more than fit, at rest, pulled to their end and right to left. 932×430: the signed deck;
-//   - 390×844, upright: a deck, a document and Markdown with Find open; 1194×834: a deck, whose tools share a phone's rules.
+//   - 390×844, upright: a deck, a document and Markdown with Find open; 1194×834: a deck, whose tools share a phone's rules;
+//     1440×900: a deck right to left, New slide's words and its chevron drawn whole.
 //
 // `facts.json` has one row for each picture, taken or not: its `file` (the PNG's name), the `shot` asked for, what it
 // measures (`paper`: the file's own part) and `missing`, why there is none (null when there is). `--only` takes one
 // screen, `--set residuals` only the last wave's states and the same files on a desktop, a tablet and a phone (any other
 // name is refused), `--match <regex>` only the pictures whose name it finds. `--dist <folder>` draws another build of the
-// app (main's, for a before).
+// app (main's, for a before). A flag with no value after it is refused.
 //
 //   CHROME=… node test/deliverables-short-wide-shots.mjs <folder> [--dist <folder>] [--only 932] [--set residuals] [--match sheet-failed] [--mode dark]
 
@@ -25,7 +26,15 @@ import { join, resolve } from "node:path";
 import { DEVICES, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
 
 const args = process.argv.slice(2);
-const flag = (name) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : "");
+/** The value after `name`, "" where `name` is not asked for. One left off, or another flag in its place, stops here: taken as nothing, `--match` alone took every picture. */
+const flag = (name) => {
+  const at = args.indexOf(name);
+  if (at < 0) return "";
+  const [, value] = args.splice(at, 2);
+  if (value && !value.startsWith("--")) return value;
+  console.error(`${name} needs a value${value ? `, not ${value}` : ""}. Leave ${name} out for its default.`);
+  process.exit(2);
+};
 const dist = flag("--dist"), only = flag("--only"), set = flag("--set"), match = flag("--match"), modes = [flag("--mode") || ["dark", "light"]].flat();
 const out = resolve(args[0] ?? "deliverables-short-wide-shots");
 mkdirSync(out, { recursive: true });
@@ -37,16 +46,17 @@ const ON = {
 };
 const RESIDUALS = [
   ...["low", "small"].flatMap((d) => [[d, "sheet", "failed"], [d, "signed", "rest"], [d, "pptx", "rest"], [d, "pptx", "tools-end"], [d, "pptx", "tools-rtl"]]),
-  ["low", "sheet", "failed-one"], ["small", "sheet", "failed-one"],
+  ["low", "sheet", "failed-one"], ["small", "sheet", "failed-one"], ["low", "sheet", "failed-long"], ["small", "sheet", "failed-long"], ["desk", "pptx", "tools-rtl"],
   ["notch", "sheet", "failed"], ["side", "pptx", "rest"], ["side", "signed", "rest"], ["side", "signed", "why"],
   ...["desk", "upright", "phone"].flatMap((d) => [[d, "pptx", "rest"], [d, "xlsx", "rest"]]),
 ];
 const SETS = { residuals: RESIDUALS };
-// (`flag` gives "" where there is none, and nothing where its value was left off.)
-if (set !== "" && !Object.hasOwn(SETS, set ?? "")) {
-  console.error(`--set ${set ?? "(nothing)"}: no such set. There is: ${Object.keys(SETS).join(", ")}. Leave --set out for every picture.`);
+if (set && !Object.hasOwn(SETS, set)) {
+  console.error(`--set ${set}: no such set. There is: ${Object.keys(SETS).join(", ")}. Leave --set out for every picture.`);
   process.exit(2);
 }
+/** A name with no space to break at (96 characters), put in the bar and in the failed save's line in place of the workbook's own. */
+const UNBROKEN = "regional_launch_budget_the_second_draft_for_the_board_with_every_region_and_quarter_set_out.xlsx";
 const named = (d, kind, what) => `${ON[d].name.replace("×", "x")}-${kind}-${what}`;
 const SHOTS = (SETS[set] ?? [
   ["side", "pptx", "rest"], ["side", "pptx", "find"], ["side", "pptx", "waiting"], ["side", "docx", "rest"], ["side", "docx", "find"], ["side", "xlsx", "rest"], ["side", "xlsx", "find"],
@@ -78,13 +88,23 @@ try {
       on = d;
       const file = `${named(d, kind, what)}-${mode}.png`;
       try {
-        if (what === "failed" || what === "failed-one") await s.saveFailed({ one: what === "failed-one" });
+        if (what.startsWith("failed")) await s.saveFailed({ one: what === "failed-one" });
         else await s.open(kind);
         if (what === "older" || what === "proposal") {
           const f = s.w.files[kind], rev = what === "older" ? f.revs[0] : f.proposal;
           await s.app.run(`(__pill.go({ project: ${JSON.stringify(s.w.project)}, screen: { kind: "deliverable", id: ${JSON.stringify(f.deliverable)}, rev: ${JSON.stringify(rev)} } }), true)`);
           await s.app.until(`/${what === "older" ? "Rev 1 of" : "Proposed"}/.test(document.querySelector(".dlv-rev")?.textContent ?? "")`, 20_000);
           await new Promise((r) => setTimeout(r, 1500));
+        }
+        if (what === "failed-long") {
+          const put = await s.app.run(`(() => {
+            const line = document.querySelector(".dlv-office-failed > span").firstChild, stem = document.querySelector(".dlv-title-stem").firstChild;
+            line.data = line.data.replace(/Regional.*\\.xlsx/, ${JSON.stringify(UNBROKEN)});
+            stem.data = ${JSON.stringify(UNBROKEN.slice(0, -5))};
+            return line.data.includes(${JSON.stringify(UNBROKEN)});
+          })()`);
+          if (!put) throw new Error("the failed save's line does not say the file's name");
+          await s.drawn();
         }
         const done = what === "waiting" ? await s.waiting(kind) : null;
         const rtl = what === "rtl" || what === "tools-rtl";
@@ -105,7 +125,9 @@ try {
         if (finds) await s.closeFind();
         if (rtl) await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);
         // Loaded again elsewhere: the page takes saves once more, and the edit is not taken up. Its list put away, too.
+        // (Its journal goes first: saved again after the reload, the edit could hold its file open over the next.)
         if (what.startsWith("failed") || what === "why") {
+          await s.app.run(`(Object.keys(sessionStorage).filter((k) => k.startsWith("pill.office.journal:")).forEach((k) => sessionStorage.removeItem(k)), true)`);
           await s.app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
           await new Promise((r) => setTimeout(r, 800));
           await s.device(ON[d], mode);
