@@ -815,14 +815,20 @@ test("the Assistant on a desktop: requests, access, the held photo, approve, Fin
     assert.ok(await press(app, ".apd .u-sheet-f", "Pre-approve"));
     await app.until(`document.querySelector('.apd .aerr')?.textContent.includes('Telegram username')`);
     await typeIn("handle", "@sara_k");
-    // Another channel chosen while the hub answers: the toast still names the one it was sent on.
+    // Another channel chosen while the hub answers: the toast still names the one it was sent on, and the form stays
+    // open on the one chosen since.
     await app.run(`(() => {
       [...document.querySelectorAll('.apd .u-sheet-f button')].find((b) => b.textContent.trim() === 'Pre-approve').click();
       [...document.querySelectorAll('.apd .aseg[aria-labelledby=ap-ll] [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === 'WhatsApp').click();
     })()`);
-    await app.until(`!document.querySelector('.apd')`);
     await app.until(`[...document.querySelectorAll('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')].some((t) => t.textContent.startsWith('Pre-approved Sara'))`);
     assert.equal(await app.run(`[...document.querySelectorAll('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')].map((t) => t.textContent).find((t) => t.startsWith('Pre-approved Sara'))`), "Pre-approved Sara on Telegram");
+    const cancelOnWhatsApp = async () => {
+      assert.equal(await app.run(`document.querySelector('.apd .aseg[aria-labelledby=ap-ll] [data-slot=segmented-control-item][aria-checked=true]')?.textContent.trim() ?? null`), "WhatsApp", "still open, on the channel chosen since");
+      assert.ok(await press(app, ".apd .u-sheet-f", "Cancel"));
+      await app.until(`!document.querySelector('.apd')`);
+    };
+    await cancelOnWhatsApp();
     const pre = await lastSent(app);
     assert.equal(pre.name, "assistant.contact.preapprove");
     assert.equal(pre.args.line, "Telegram");
@@ -846,7 +852,7 @@ test("the Assistant on a desktop: requests, access, the held photo, approve, Fin
     const omar = `[...document.querySelectorAll('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')].map((t) => t.textContent).find((t) => /^Pre-approved .*omar_k/.test(t))`;
     await app.until(`!!${omar}`);
     assert.equal(await app.run(omar), "Pre-approved @omar_k on Telegram");
-    await app.until(`!document.querySelector('.apd')`);
+    await cancelOnWhatsApp();
 
     step("Remove contact: the second step removes");
     await go(app, "approved", asId("ctc", 2));
@@ -1247,13 +1253,14 @@ test("changes on the hub: a refusal snaps back in plain words, arrow keys only m
   }
 });
 
-test("Pre-approve while the hub answers: an old answer never closes, holds or marks a form opened since, and a refusal shows only beside what it refused", async (t) => {
+test("Pre-approve while the hub answers: an old answer never closes, holds, frees or marks a form opened since, a refusal shows only beside what it refused, and a success closes only the form still as sent", async (t) => {
   const app = await openApp({ signal: t.signal, listen: true });
   const chan = (name) => `[...document.querySelectorAll('.apd .aseg[aria-labelledby=ap-ll] [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === ${J(name)})`;
   const foot = (words) => `[...document.querySelectorAll('.apd .u-sheet-f button')].find((b) => b.textContent.trim() === ${J(words)})`;
   const PRE = foot("Pre-approve");
   const HANDLE = `document.querySelector('.apd input[name=handle]')`;
-  const type = (value) => `(() => { const i = ${HANDLE}; i.value = ${J(value)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`;
+  const NAME = `document.querySelector('.apd input[name=name]')`;
+  const type = (value, field = HANDLE) => `(() => { const i = ${field}; i.value = ${J(value)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`;
   const ERR = `(document.querySelector('.apd .aerr')?.textContent ?? null)`;
   const OPEN = `document.querySelector('.asx .apreb').click()`;
   const toasts = `[...document.querySelectorAll('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')].map((t) => t.textContent)`;
@@ -1274,6 +1281,36 @@ test("Pre-approve while the hub answers: an old answer never closes, holds or ma
         for (const f of due) real(f);
       }
       return seen.map((x) => x ?? null);
+    })()`);
+  // Two sent within one task, the page looked at once the first is answered and before the second is: the answers come
+  // as microtasks in the order sent, and `look` is queued between them, drawing what the first answer changed.
+  const betweenAnswers = (first, second, look) =>
+    app.run(`(async () => {
+      const real = window.queueMicrotask;
+      const due = [];
+      window.queueMicrotask = (f) => void due.push(f);
+      const drawn = () => { while (due.length) due.shift()(); };
+      const restore = () => {
+        window.queueMicrotask = real;
+        for (const f of due.splice(0)) real(f);
+      };
+      let looked;
+      try {
+        ${first.map((s) => `${s}; drawn();`).join("\n        ")}
+        looked = Promise.resolve().then(() => {
+          try {
+            drawn();
+            return ${look};
+          } finally {
+            restore();
+          }
+        });
+        ${second.map((s) => `${s}; drawn();`).join("\n        ")}
+      } catch (e) {
+        restore();
+        throw e;
+      }
+      return looked;
     })()`);
   const openForm = async (channel) => {
     await app.run(OPEN);
@@ -1311,6 +1348,61 @@ test("Pre-approve while the hub answers: an old answer never closes, holds or ma
     assert.ok(await press(app, ".apd .u-sheet-f", "Pre-approve"));
     await app.until(`!document.querySelector('.apd')`);
     assert.deepEqual(await preSent(), [["Telegram", "@sara_k"], ["iMessage", "+1 555 010 0142"]]);
+
+    step("cancelled, opened again and sent: the first answer leaves the second one's Pre-approve off until its own");
+    await fresh(app, { tab: "approved", sel: asId("ctc", 2) });
+    await openForm("iMessage");
+    await app.run(type("+1 555 010 0143"));
+    const held = await betweenAnswers(
+      [`${PRE}.click()`, `${foot("Cancel")}.click()`, OPEN, type("+1 555 010 0144")],
+      [`${PRE}.click()`],
+      `[${toasts}.length, ${HANDLE}?.value ?? null, ${PRE}?.disabled ?? null]`,
+    );
+    assert.deepEqual(held, [1, "+1 555 010 0144", true], "the first is answered and said, the second still out: open, and off");
+    await app.until(`!document.querySelector('.apd')`);
+    assert.deepEqual(await preSent(), [["iMessage", "+1 555 010 0143"], ["iMessage", "+1 555 010 0144"]]);
+
+    // Edited while the hub answers: the success is said for what was sent, and the form stays, free, with the edits.
+    const edits = [
+      ["the handle", [type("@omar_k")], ["@omar_k", "Sara"]],
+      ["the name", [type("Omar", NAME)], ["@sara_k", "Omar"]],
+      ["the channel", [`${chan("WhatsApp")}.click()`], ["", "Sara"]],
+    ];
+    for (const [what, edit, left] of edits) {
+      step(`${what} changed while the hub answers: the success is said, and the form stays open with the edit`);
+      await fresh(app, { tab: "approved", sel: asId("ctc", 2) });
+      await openForm("Telegram");
+      await app.run(type("@sara_k"));
+      await app.run(type("Sara", NAME));
+      await beforeAnswer([`${PRE}.click()`, ...edit]);
+      await app.until(`${toasts}.includes('Pre-approved Sara on Telegram')`);
+      await sleep(150);
+      assert.deepEqual(await app.run(`[${HANDLE}?.value ?? null, ${NAME}?.value ?? null]`), left, "still open, as edited");
+      assert.deepEqual(await app.run(`[${PRE}.disabled, ${ERR}]`), [false, null], "free to send again, nothing refused");
+      assert.deepEqual(await preSent(), [["Telegram", "@sara_k"]]);
+      await cancel();
+    }
+
+    step("nothing changed: the success is said and the form closes");
+    await fresh(app, { tab: "approved", sel: asId("ctc", 2) });
+    await openForm("Telegram");
+    await app.run(type("@sara_k"));
+    await app.run(type("Sara", NAME));
+    await app.run(`${PRE}.click()`);
+    await app.until(`!document.querySelector('.apd') && ${toasts}.includes('Pre-approved Sara on Telegram')`);
+    assert.deepEqual(await preSent(), [["Telegram", "@sara_k"]]);
+
+    step("the name changed while the hub answers: the first one's refusal never shows beside the new one");
+    await fresh(app, { opts: { refuse: true }, tab: "approved", sel: asId("ctc", 2) });
+    await openForm("Telegram");
+    await app.run(type("@sara_k"));
+    await app.run(type("Sara", NAME));
+    await beforeAnswer([`${PRE}.click()`, type("Omar", NAME)]);
+    await app.until(`!${PRE}.disabled`);
+    await sleep(150);
+    assert.deepEqual(await preSent(), [["Telegram", "@sara_k"]]);
+    assert.deepEqual(await app.run(`[${HANDLE}.value, ${NAME}.value, ${ERR}]`), ["@sara_k", "Omar", null]);
+    await cancel();
 
     step("the handle changed while the hub answers: the first one's refusal never shows beside the new one");
     await fresh(app, { opts: { refuse: true }, tab: "approved", sel: asId("ctc", 2) });

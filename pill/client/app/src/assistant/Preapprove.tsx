@@ -156,13 +156,15 @@ function Fields(props: { lines: string[] }): JSX.Element {
       runs_at: target(),
     });
     if (!gone) setBusy(false);
+    // Whether the form still holds what was sent: with another channel, handle or name there since, the answer is not
+    // about them, so its refusal is not shown beside them and its success does not close the form on them. `gone` is
+    // read first: a form taken away has no fields to read.
+    const asSent = !gone && chosen() === l && handle().trim() === h && name().trim() === n;
     if (!out.ok) {
-      // Only beside what it refused: with another channel, handle or name there since, it is not about them. `gone` is
-      // read first: a form taken away has no fields to read.
-      if (!gone && chosen() === l && handle().trim() === h && name().trim() === n) refuse(out.reason);
+      if (asSent) refuse(out.reason);
       return;
     }
-    if (!gone) setOpen(false);
+    if (asSent) setOpen(false);
     say(`Pre-approved ${n || normalHandle(k, h)?.address || h} on ${on}`);
   };
   return (
