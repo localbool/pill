@@ -7,7 +7,7 @@
 //
 //   node tools/built-dist.mjs           build (npm run build) unless dist/ is of these sources
 //   node tools/built-dist.mjs --begin   a build starts: forget the last one, key the sources
-//   node tools/built-dist.mjs --end     it ended: keep the key, if the sources are still the same
+//   node tools/built-dist.mjs --end     it ended: keep the key, if it wrote dist/ and the sources are still the same
 //
 // Only what the build reads counts, not the commit pill-build.json names.
 // --begin and --end never fail a build: with no key, the next check builds.
@@ -16,13 +16,15 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runDirectly } from "./run-directly.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** What the build reads, from the app's folder: its own files, the sync package, the docs it bundles, both tracks' notes. */
+/** What the build reads, from the app's folder: its own files, the sync package, the docs it bundles, both tracks' notes. Its `.env*` files too (`sourceKey`). */
 export const INPUTS = [
   "index.html", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "src", "public", "tools/gen-integrations-roster.mjs",
-  "node_modules/.package-lock.json", "../sync/package.json", "../sync/package-lock.json", "../sync/src", "../../docs", "../../changelog", "../../plugins/integrations",
+  "node_modules/.package-lock.json", "../sync/package.json", "../sync/package-lock.json", "../sync/tsconfig.json",
+  "../sync/node_modules/.package-lock.json", "../sync/src", "../../docs", "../../changelog", "../../plugins/integrations",
 ];
 
 function* filesUnder(root, rel) {
@@ -32,12 +34,14 @@ function* filesUnder(root, rel) {
   for (const name of readdirSync(join(root, rel)).sort()) yield* filesUnder(root, `${rel}/${name}`);
 }
 
-/** The sources' key: every input file's path and bytes, and the version the build is stamped as. */
+/** The sources' key: every input file's path and bytes, the version the build is stamped as, and the NODE_ENV it is built under. */
 export function sourceKey(app = APP, env = process.env) {
   const hash = createHash("sha256");
   const add = (text) => hash.update(`${Buffer.byteLength(text)}:`).update(text);
   add(env.PILL_APP_VERSION?.trim() ?? "");
-  for (const input of INPUTS) {
+  add(env.NODE_ENV ?? "");
+  const dotenv = readdirSync(app).filter((name) => name.startsWith(".env")).sort();
+  for (const input of [...INPUTS, ...dotenv]) {
     for (const file of filesUnder(app, input)) {
       add(file);
       add(readFileSync(join(app, file)));
@@ -45,6 +49,9 @@ export function sourceKey(app = APP, env = process.env) {
   }
   return hash.digest("hex");
 }
+
+/** When dist/index.html was last written, to the nanosecond, or null with none. */
+const written = (app) => statSync(join(app, "dist/index.html"), { bigint: true, throwIfNoEntry: false })?.mtimeNs.toString() ?? null;
 
 /** dist/ as it stands: its index.html and every file's name and size. Null with no dist/index.html. */
 export function distKey(app = APP) {
@@ -72,17 +79,22 @@ function keep(app, row) {
 
 export function begin(app = APP, env = process.env) {
   rmSync(record(app), { force: true });
-  keep(app, { building: sourceKey(app, env) });
+  keep(app, { building: sourceKey(app, env), before: written(app) });
 }
 
-/** Whether the key was kept: not when a source changed as it built. */
+/** Keeps the key, or says why not: this build wrote no dist/ (`--outDir` elsewhere), or a source changed as it built. */
 export function end(app = APP, env = process.env) {
   const source = sourceKey(app, env);
   const dist = distKey(app);
-  const same = dist !== null && kept(app).building === source;
-  if (same) keep(app, { source, dist });
+  const { building, before } = kept(app);
+  let why = null;
+  if (building === undefined) why = "no build was begun";
+  // Against its own time before the build, never the clock's: a file system's may run a little behind.
+  else if (dist === null || written(app) === before) why = "the build did not write dist/";
+  else if (building !== source) why = "a source changed while it built";
+  if (why === null) keep(app, { source, dist });
   else rmSync(record(app), { force: true });
-  return same;
+  return why;
 }
 
 /** Why dist/ cannot be taken as the build of these sources, or null when it can. */
@@ -96,7 +108,7 @@ export function stale(app = APP, env = process.env) {
   return null;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (runDirectly(import.meta.url)) {
   const [flag, ...more] = process.argv.slice(2);
   if (more.length || (flag && flag !== "--begin" && flag !== "--end")) {
     console.error("usage: node tools/built-dist.mjs [--begin|--end]");
@@ -105,7 +117,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (flag) {
     try {
       if (flag === "--begin") begin();
-      else if (!end()) console.error("built-dist: a source changed while it built; test:built will build again");
+      else {
+        const why = end();
+        if (why !== null) console.error(`built-dist: ${why}; test:built will build again`);
+      }
     } catch (e) {
       console.error(`built-dist: ${e.message}; test:built will build again`);
     }

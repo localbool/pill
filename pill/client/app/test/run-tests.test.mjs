@@ -1,14 +1,16 @@
 // tools/run-tests.mjs runs every test file in exactly one of its three passes, the ones that read the clock and the
-// browser ones a file at a time, and names what failed; tools/built-dist.mjs takes dist/ as built only while the sources, the version and dist/ itself
-// are those the last whole build left, so `test:built` never tests an old build.
+// browser ones a file at a time, and names what failed; tools/built-dist.mjs takes dist/ as built only while the
+// sources, the version, NODE_ENV and dist/ itself are those of the last whole build that wrote it, so `test:built`
+// never tests an old build.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MOST, inTime } from "./in-time.mjs";
+import { runDirectly } from "../tools/run-directly.mjs";
 import { INPUTS, begin, end, stale } from "../tools/built-dist.mjs";
 import { classify } from "../tools/list-unit-tests.mjs";
 import { LONG, passes, readsClock, unitConcurrency } from "../tools/run-tests.mjs";
@@ -42,31 +44,48 @@ test("inTime: the fastest of three goes, the limit stretched only as far as the 
   const goes = (...takes) => {
     let now = 0;
     let ran = 0;
+    const said = [];
     const take = () => void (now += takes.shift());
-    const check = () => inTime(100, () => (ran++, take()), "the walk", { clock: () => now, stick: take });
-    return { check, ran: () => ran };
+    const check = () => inTime(100, () => (ran++, take()), "the walk", { clock: () => now, stick: take, say: (line) => said.push(line) });
+    return { check, said, ran: () => ran };
   };
   const quick = goes(99);
   quick.check();
   assert.equal(quick.ran(), 1);
+  assert.deepEqual(quick.said, []);
   const paused = goes(150, 250, 99);
   paused.check();
   assert.equal(paused.ran(), 2, "one go held up is not the walk's");
-  goes(190, 500).check();
+  assert.deepEqual(paused.said, [], "within the limit itself: nothing to say");
+  const stretched = goes(190, 500);
+  stretched.check();
+  assert.deepEqual(stretched.said, ["inTime: the walk took 190 ms, past its 100 ms limit: passed, the machine being 2.0x slow"]);
   assert.throws(goes(210, 500, 210, 500, 210, 500).check, /the walk took 210 ms \(the machine 2\.0x slow\), .*the limit is 100 ms/);
   assert.throws(goes(101, 10, 101, 10, 101, 10).check, /1\.0x slow/, "a fast machine never shortens it, nor passes a slow walk");
   assert.throws(goes(...Array(3).fill([100 * MOST, 1e6]).flat()).check, /4\.0x slow/);
   assert.throws(() => inTime(100, () => assert.fail("wrong answer")), /wrong answer/);
 });
 
-test("inTime: a walk that reads its input again for each piece fails for real", () => {
-  const text = "[[ ".repeat(50_000);
+test("inTime: a walk that reads its input again for each piece fails at the tests' own 2 s limit and length, however slow the machine", () => {
+  const limit = 2000;
+  const text = "[[ ".repeat(100_000);
+  // Past this no machine's stretch lets it by, so there is no need to wait for its end (some 10 s).
+  const most = limit * MOST;
+  let took = 0;
+  let skipped = 0;
+  const clock = () => performance.now() + skipped;
   const quadratic = () => {
+    // The first go for real; the two after take as long by the clock alone.
+    if (took) return void (skipped += took);
+    const from = performance.now();
     let n = 0;
-    for (let i = 0; i < text.length; i += 3) for (let j = i; j < text.length; j += 3) n += text.charCodeAt(j);
-    return n;
+    for (let i = 0; i < text.length && took <= most; i += 3) {
+      for (let j = i; j < text.length; j++) if (text[j] === "[") n++;
+      took = performance.now() - from;
+    }
+    assert.ok(n > 0);
   };
-  assert.throws(() => inTime(100, quadratic), /the limit is 100 ms/);
+  assert.throws(() => inTime(limit, quadratic, "the walk", { clock }), /the walk took .*the limit is 2000 ms/);
 });
 
 test("unit files at once: held to the CPUs and the memory, at least one; PILL_APP_UNIT_CONCURRENCY is taken as asked", () => {
@@ -108,12 +127,18 @@ function appFixture() {
   put("package.json", "{}");
   put("../sync/src/index.ts", "sync");
   put("../../docs/spec.md", "doc");
-  const build = (during = () => {}) => {
-    begin(app, {});
-    put("dist/index.html", "<html>");
-    put("dist/assets/main.js", "built");
+  put("../sync/tsconfig.json", "{}");
+  put("../sync/node_modules/.package-lock.json", "fflate 1");
+  put(".env.production", "VITE_A=1");
+  const build = ({ during = () => {}, env = {}, elsewhere = false } = {}) => {
+    // The one there is from a while ago: here two builds may fall in one tick of the file system's clock.
+    if (existsSync(join(app, "dist/index.html"))) utimesSync(join(app, "dist/index.html"), new Date(0), new Date(0));
+    begin(app, env);
+    const out = elsewhere ? "other" : "dist";
+    put(`${out}/index.html`, "<html>");
+    put(`${out}/assets/main.js`, "built");
     during();
-    return end(app, {});
+    return end(app, env);
   };
   return { app, put, build };
 }
@@ -123,10 +148,10 @@ test("dist/ counts as built only for the sources, version and files of the last 
   assert.match(stale(app, {}), /no dist/);
   put("dist/index.html", "<html>");
   assert.match(stale(app, {}), /no finished build/, "a dist/ nobody vouches for");
-  assert.equal(build(), true);
+  assert.equal(build(), null);
   assert.equal(stale(app, {}), null);
 
-  for (const [rel, was] of [["src/main.tsx", "one"], ["../sync/src/index.ts", "sync"], ["../../docs/spec.md", "doc"], ["package.json", "{}"]]) {
+  for (const [rel, was] of [["src/main.tsx", "one"], ["../sync/src/index.ts", "sync"], ["../../docs/spec.md", "doc"], ["package.json", "{}"], ["../sync/tsconfig.json", "{}"], ["../sync/node_modules/.package-lock.json", "fflate 1"], [".env.production", "VITE_A=1"]]) {
     put(rel, "two");
     // As a sync that keeps modification times would leave it.
     utimesSync(join(app, rel), new Date(0), new Date(0));
@@ -134,23 +159,70 @@ test("dist/ counts as built only for the sources, version and files of the last 
     put(rel, was);
     assert.equal(stale(app, {}), null, `${rel} put back`);
   }
-  put("src/new.ts", "");
-  assert.match(stale(app, {}), /sources changed/, "a file added");
-  rmSync(join(app, "src/new.ts"));
-  assert.equal(stale(app, {}), null);
+  for (const added of ["src/new.ts", ".env.local"]) {
+    put(added, "");
+    assert.match(stale(app, {}), /sources changed/, `${added} added`);
+    rmSync(join(app, added));
+    assert.equal(stale(app, {}), null);
+  }
+  // Taken away: not installed, or there no more.
+  rmSync(join(app, "../sync/node_modules/.package-lock.json"));
+  assert.match(stale(app, {}), /sources changed/, "the sync package's install gone");
+  put("../sync/node_modules/.package-lock.json", "fflate 1");
   assert.match(stale(app, { PILL_APP_VERSION: "9.9.9" }), /sources changed/, "built as another version");
 
   put("dist/assets/main.js", "another build's");
   assert.match(stale(app, {}), /not what the last build left/);
-  assert.equal(build(), true);
+  assert.equal(build(), null);
   begin(app, {});
   assert.match(stale(app, {}), /no finished build/, "a build that never ended");
 });
 
 test("a source changed while it built is not vouched for", () => {
   const { app, put, build } = appFixture();
-  assert.equal(build(() => put("src/main.tsx", "two")), false);
+  assert.equal(build({ during: () => put("src/main.tsx", "two") }), "a source changed while it built");
   assert.match(stale(app, {}), /no finished build/);
+});
+
+test("a build under another NODE_ENV is not this one's; unset and empty are the same", () => {
+  const { app, build } = appFixture();
+  assert.equal(build({ env: { NODE_ENV: "development" } }), null);
+  assert.match(stale(app, {}), /sources changed/);
+  assert.match(stale(app, { NODE_ENV: "production" }), /sources changed/);
+  assert.equal(stale(app, { NODE_ENV: "development" }), null);
+  assert.equal(build(), null);
+  assert.equal(stale(app, { NODE_ENV: "" }), null);
+  assert.match(stale(app, { NODE_ENV: "development" }), /sources changed/);
+});
+
+test("a build that wrote its files elsewhere (--outDir) vouches for no dist/, there or not", () => {
+  const { app, put, build } = appFixture();
+  assert.equal(build({ elsewhere: true }), "the build did not write dist/", "none there");
+  assert.match(stale(app, {}), /no dist/);
+  assert.equal(build(), null);
+  put("src/main.tsx", "two");
+  assert.equal(build({ elsewhere: true }), "the build did not write dist/", "the old source's still there");
+  assert.match(stale(app, {}), /no finished build/);
+  assert.equal(build(), null);
+  assert.equal(stale(app, {}), null);
+  // An end with no beginning: nothing was keyed before the build.
+  rmSync(join(app, "node_modules"), { recursive: true });
+  assert.equal(end(app, {}), "no build was begun");
+});
+
+test("both tools run when called through a symlink, to the file or a folder above it", () => {
+  const folder = join(scratch, "app-link");
+  symlinkSync(APP, folder, "dir");
+  for (const tool of ["run-tests", "built-dist"]) {
+    const file = join(scratch, `${tool}-link.mjs`);
+    symlinkSync(join(APP, `tools/${tool}.mjs`), file);
+    for (const at of [file, join(folder, `tools/${tool}.mjs`)]) {
+      const r = spawnSync(process.execPath, [at, "--no-such"], { encoding: "utf8" });
+      assert.equal(r.status, 2, `${at}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /usage/);
+    }
+  }
+  assert.equal(runDirectly(import.meta.url, join(scratch, "not-there.mjs")), false);
 });
 
 test("the npm scripts are wired to them, and every input named is there", () => {
@@ -160,7 +232,7 @@ test("the npm scripts are wired to them, and every input named is there", () => 
   assert.equal(scripts.test, "npm run build && node tools/run-tests.mjs");
   assert.equal(scripts["test:built"], "node tools/built-dist.mjs && node tools/run-tests.mjs");
   const there = new Set([...readdirSync(APP), ...readdirSync(join(APP, "tools")).map((f) => `tools/${f}`)]);
-  for (const input of INPUTS.filter((i) => !i.startsWith("node_modules"))) {
+  for (const input of INPUTS.filter((i) => !i.includes("node_modules"))) {
     if (input.startsWith("..")) assert.ok(readdirSync(resolve(APP, input, "..")).includes(input.split("/").at(-1)), input);
     else assert.ok(there.has(input), input);
   }

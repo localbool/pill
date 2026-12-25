@@ -27,15 +27,15 @@ const timed = (run, clock) => {
 /**
  * `run` takes under `limit` ms, the fastest of three goes, or throws. A go past it is read against the yardstick, timed
  * right after: on a machine that takes twice as long over that, twice the limit, and `MOST` times at the very most, so
- * what is quadratic on inputs this long still fails. Its own assertions throw as they are.
+ * what is quadratic on inputs this long still fails. A pass that needed it is said. Its own assertions throw as they are.
  */
-export function inTime(limit, run, what = "it", { clock = () => performance.now(), stick = yardstick } = {}) {
+export function inTime(limit, run, what = "it", { clock = () => performance.now(), stick = yardstick, say = console.log } = {}) {
   const said = [];
   for (let go = 0; go < 3; go++) {
     const ms = timed(run, clock);
     if (ms < limit) return;
     const slow = Math.min(MOST, Math.max(1, timed(stick, clock) / YARDSTICK_MS));
-    if (ms < limit * slow) return;
+    if (ms < limit * slow) return void say(`inTime: ${what} took ${Math.round(ms)} ms, past its ${limit} ms limit: passed, the machine being ${slow.toFixed(1)}x slow`);
     said.push(`${Math.round(ms)} ms (the machine ${slow.toFixed(1)}x slow)`);
   }
   throw new Error(`${what} took ${said.join(", ")}; the limit is ${limit} ms`);

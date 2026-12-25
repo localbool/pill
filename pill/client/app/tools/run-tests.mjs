@@ -18,6 +18,7 @@ import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classify, lex } from "./list-unit-tests.mjs";
+import { runDirectly } from "./run-directly.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const APP = resolve(dirname(SELF), "..");
@@ -88,7 +89,7 @@ function run({ name, files, concurrency }, scratch) {
   return { name, ok: status === 0, how: signal ?? `exit ${status}`, names, seconds: Math.round((Date.now() - began) / 1000) };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === SELF) {
+if (runDirectly(import.meta.url)) {
   const [which, ...more] = process.argv.slice(2);
   if (more.length || (which && which !== "unit" && which !== "browser")) {
     console.error("usage: node tools/run-tests.mjs [unit|browser]");
