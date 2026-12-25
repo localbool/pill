@@ -336,14 +336,184 @@ pub(super) const CONTEXT_OVERFLOW: &[&str] = &[
     "request entity too large",
 ];
 
+/// Claude Code's words before why an automatic compaction failed, after the
+/// overflow it compacted for (`Prompt is too long · automatic compaction
+/// failed: <cause>`). Lowercase.
+const CLAUDE_COMPACTION_FAILED: &str = "automatic compaction failed:";
+
+/// Pi's words before why its compaction failed, after the overflow it
+/// compacted for (`<overflow> (compacting the conversation to recover
+/// failed: <cause>)`, zeron-harness's `overflow_compacted`), pinned by
+/// `pis_words_for_a_failed_compaction_are_its_harnesses`. Lowercase.
+pub(super) const PI_COMPACTION_FAILED: &str = "(compacting the conversation to recover failed:";
+
+/// What a turn that failed on a context overflow whose compaction then
+/// failed too stopped on ([`compaction_failure`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompactionFailure<'a> {
+    /// The compaction failed for a reason of its own that passes (a cut
+    /// stream, a limit, an overload, Pill's relay away, a refused sign-in):
+    /// that cause, as the harness wrote it. The turn is read by it alone,
+    /// never by the overflow before it, which the next compaction clears.
+    Passing(&'a str),
+    /// It was refused as it is ([`FailureClass::Permanent`]): the context
+    /// stays too long.
+    Permanent,
+    /// Nothing says another try gets past it (still too long, money, a
+    /// policy refusal, no cause or one that says nothing): the context stays
+    /// too long.
+    Terminal,
+}
+
+/// Whether an error (lowercase) names a context too long outright, whatever
+/// limit it also names: [`CONTEXT_OVERFLOW`]'s words but the bare `too long`
+/// (a command can take that), Gemini's own, and the `context limit` Pi
+/// compacts for. Never the same words of a rate (`… tokens allowed per
+/// minute`), nor `too many tokens`, which a limit per minute says too.
+fn names_overflow(lower: &str) -> bool {
+    CONTEXT_OVERFLOW
+        .iter()
+        .filter(|said| **said != "too long")
+        .chain(&[
+            "input is too long",
+            "exceeds the maximum number of tokens allowed",
+            "context limit",
+        ])
+        .any(|said| {
+            lower
+                .match_indices(said)
+                .any(|(at, _)| !lower[at + said.len()..].trim_start().starts_with("per "))
+        })
+}
+
+/// Whether an overflow's headline (`before`, lowercase) names a refusal no
+/// compaction changes beside it: money, files or a context refused, a
+/// request or sign-in refused as it is, or a 401, 402, 403, 404 or 422 that
+/// is no count of tokens (`403 tokens > 200 maximum`). Never the words
+/// providers refuse an overflow itself in (a 400 or 413, `invalid_request_error`,
+/// `INVALID_ARGUMENT`).
+fn refused_beside_overflow(before: &str) -> bool {
+    const OVERFLOWS_TOO: &[&str] = &[
+        "invalid request",
+        "invalid argument",
+        "invalid_request_error",
+        "invalid_argument",
+    ];
+    let refused = REFUSED_FIRST_LINE
+        .iter()
+        .chain(REFUSED_STRUCTURED)
+        .filter(|said| !OVERFLOWS_TOO.contains(said));
+    if BILLING
+        .iter()
+        .chain(MEDIA_REFUSED)
+        .chain(refused)
+        .any(|said| before.contains(said))
+        || is_context_poison_or_refusal(before)
+    {
+        return true;
+    }
+    ["401", "402", "403", "404", "422"].iter().any(|code| {
+        // Counts of tokens blanked, so only a status is left to read.
+        let mut rest = String::with_capacity(before.len());
+        let mut from = 0;
+        for (at, _) in before.match_indices(code) {
+            let end = at + code.len();
+            let lead = before[..at].trim_end_matches(|c: char| c.is_ascii_digit() || c == ',');
+            if before[end..].trim_start().starts_with("tokens")
+                || lead.ends_with("> ")
+                || lead.ends_with("count (")
+                || lead.ends_with("count ")
+            {
+                rest.push_str(&before[from..at]);
+                rest.push('_');
+                from = end;
+            }
+        }
+        rest.push_str(&before[from..]);
+        status_code(&rest, code)
+    })
+}
+
+/// Why the compaction of a turn's overflowing context failed, where `error`
+/// says one did: a harness's own headline (the first line) that names an
+/// overflow, then [`CLAUDE_COMPACTION_FAILED`] or [`PI_COMPACTION_FAILED`].
+/// Every reading of a turn's error goes by it first ([`failure_class`],
+/// [`transient_resume_kind`], [`signin_refused`], [`context_overflow`], …),
+/// so they agree on what the turn stopped on.
+///
+/// None for the same words below the first line (an agent's or a tool's),
+/// or after a headline that names no overflow, or names a refusal no
+/// compaction changes beside it ([`refused_beside_overflow`]): the error is
+/// read whole, as any other.
+///
+/// Only a cause that passes on its own headline is
+/// [`CompactionFailure::Passing`]: a tool's `503` below `unknown error` is
+/// none. A cause that is an overflow (whatever limit it also names,
+/// [`names_overflow`]), or another failed compaction (read once, never
+/// deeper), never is, so nothing runs a context that stays too long round in
+/// a loop. Nor is the session's own history refused
+/// ([`ResumeKind::PoisonedHistory`]) after an overflow in a permanent word
+/// ([`permanent`]): the node's engine reads the whole error, so it never
+/// retires that session. After Pi's `context limits`, which is none, it does,
+/// and the turn runs again into the fresh one.
+fn compaction_failure(error: &str) -> Option<CompactionFailure<'_>> {
+    // ASCII lowercase keeps every byte where it was: the cause is cut from
+    // the error as written.
+    let first = error.lines().next()?.to_ascii_lowercase();
+    let marker = |line: &str| {
+        [CLAUDE_COMPACTION_FAILED, PI_COMPACTION_FAILED]
+            .into_iter()
+            .filter_map(|said| Some((line.find(said)?, said)))
+            .min()
+    };
+    let (at, said) = marker(&first)?;
+    let before = &first[..at];
+    if !(names_overflow(before) || context_overflow(before)) || refused_beside_overflow(before) {
+        return None;
+    }
+    let mut cause = error[at + said.len()..].trim_end();
+    // The bracket Pi closes after the cause, never one of the cause's own.
+    if said == PI_COMPACTION_FAILED && cause.matches(')').count() > cause.matches('(').count() {
+        cause = cause.strip_suffix(')').unwrap_or(cause);
+    }
+    // Never past a line break: a line below is no headline of the cause's.
+    let cause = cause.trim_start_matches([' ', '\t']);
+    let headline = cause.lines().next().unwrap_or_default();
+    if !headline.contains(char::is_alphanumeric)
+        || marker(&headline.to_ascii_lowercase()).is_some()
+        || names_overflow(&cause.to_ascii_lowercase())
+        || context_overflow(cause)
+    {
+        return Some(CompactionFailure::Terminal);
+    }
+    let resumes = |kind: ResumeKind| kind != ResumeKind::PoisonedHistory || !permanent(before);
+    let passes = |said: &str| {
+        failure_class(said) == FailureClass::Transient
+            || signin_refused(said)
+            || transient_resume_kind(said).is_some_and(resumes)
+    };
+    Some(if passes(headline) && passes(cause) {
+        CompactionFailure::Passing(cause)
+    } else if failure_class(cause) == FailureClass::Permanent {
+        CompactionFailure::Permanent
+    } else {
+        CompactionFailure::Terminal
+    })
+}
+
 /// Whether an error says, definitively, that the request was too long for
 /// its model's context (a provider's `prompt_too_long`, `context_length_exceeded`
 /// or `context_window_exceeded`, a 413): [`CONTEXT_OVERFLOW`]'s words but
 /// the bare `too long` (a command or a wait can be that too), too many
 /// tokens and Gemini's own words; never a limit per minute or a 429 (as
 /// a status of its own: a count of tokens that holds the digits is no 429). What a handoff's first turn is run once more for, tightened
-/// ([`crate::handoff::Overflow`]).
+/// ([`crate::handoff::Overflow`]). An overflow whose compaction failed for a
+/// reason that passes is none ([`compaction_failure`]): less of the
+/// conversation is not what gets past it.
 pub(crate) fn context_overflow(error: &str) -> bool {
+    if let Some(failed) = compaction_failure(error) {
+        return !matches!(failed, CompactionFailure::Passing(_));
+    }
     let lower = error.to_ascii_lowercase();
     // A limit per minute is a rate, never the context: waiting clears it.
     if ["tokens per minute", "per minute", "rate limit", "rate_limit"].iter().any(|said| lower.contains(said)) || status_code(&lower, "429") {
@@ -435,8 +605,15 @@ pub(super) const PASSING: &[&str] = &[
 /// A 402, 403, 404, 413 or 422, and the common words of a refusal, count
 /// only in the error's first line, the harness's own headline: what follows
 /// may be an agent's or a tool's (`curl: … error: 404` under a usage limit
-/// is no refusal of the turn).
+/// is no refusal of the turn). A context too long whose compaction failed is
+/// read by why it did ([`compaction_failure`]).
 pub(super) fn failure_class(error: &str) -> FailureClass {
+    match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => return failure_class(cause),
+        Some(CompactionFailure::Permanent) => return FailureClass::Permanent,
+        Some(CompactionFailure::Terminal) => return FailureClass::Terminal,
+        None => {}
+    }
     let error = error.to_lowercase();
     let first_line = error.lines().next().unwrap_or_default();
     let said = |words: &[&str]| words.iter().any(|w| error.contains(w));
@@ -843,8 +1020,14 @@ pub(super) fn held_retry_wait(model: String, on_pill_router: bool, pill_router: 
 /// Only a harness's own words count. A turn's error can carry what the
 /// agent or a tool wrote after the harness's headline (its last message,
 /// a command's stderr), and a 401 from some other service there is no
-/// refusal of the harness's sign-in.
+/// refusal of the harness's sign-in. One refused to a compaction is the
+/// harness's own ([`compaction_failure`]).
 pub(crate) fn signin_refused(error: &str) -> bool {
+    match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => return signin_refused(cause),
+        Some(_) => return false,
+        None => {}
+    }
     let error = error.to_lowercase();
     // A context its provider refused, whose fallback model then failed on a
     // 401: a fresh sign-in meets the same refusal.
@@ -957,6 +1140,11 @@ pub(super) const TERMINAL_GATEWAY_TOKEN_REFUSALS: &[&str] = &[
 /// Read only for such turns: on its own account a refusal runs once more
 /// and then fails, as it always did.
 pub(crate) fn gateway_transient_auth_refusal(error: &str) -> bool {
+    match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => return gateway_transient_auth_refusal(cause),
+        Some(_) => return false,
+        None => {}
+    }
     let lower = error.to_lowercase().replace('\u{2019}', "'");
     signin_refused(error)
         && !is_context_poison_or_refusal(&lower)
@@ -1223,7 +1411,14 @@ pub(crate) fn transient_resume(error: &str) -> bool {
 /// [`file_decode_runs_again`]), a passing fault of the provider
 /// ([`ResumeKind::Provider`]), and last a refused history said lower down
 /// with nothing else passing beside it ([`ResumeKind::PoisonedHistory`]).
+/// Before all of them, a context too long whose compaction failed is read by
+/// why it did ([`compaction_failure`]).
 pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
+    match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => return transient_resume_kind(cause),
+        Some(_) => return None,
+        None => {}
+    }
     let error = error.to_lowercase();
     // A context the provider rejects the same way each time never runs
     // again on its own, whatever else it says ([`is_context_poison_or_refusal`]).
@@ -1302,6 +1497,8 @@ fn passing_provider_fault(error: &str, first: &str) -> bool {
         "stream disconnected",
         "incomplete chunked",
         "error decoding response body",
+        // Claude Code's, of a reply's stream cut under it.
+        "connection lost mid-response",
     ];
     // Words common enough in what an agent or a tool writes: only in the
     // harness's own headline.
@@ -1319,6 +1516,7 @@ fn passing_provider_fault(error: &str, first: &str) -> bool {
         "econnreset",
         "connection closed",
         "connection aborted",
+        "connection lost",
         "econnaborted",
         "broken pipe",
         "epipe",
@@ -1774,6 +1972,11 @@ pub(super) const RELAY_REFUSED_STATUSES: &[&str] = &["400", "401", "402", "403",
 /// gateway (127.0.0.1:…)` alone is none either: it says that of a real
 /// provider 529 too.
 pub(super) fn local_gateway_relay_fault(error: &str) -> bool {
+    match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => return local_gateway_relay_fault(cause),
+        Some(_) => return false,
+        None => {}
+    }
     let lower = error.to_lowercase();
     if lower.trim().is_empty() || is_context_poison_or_refusal(&lower) || gateway_no_room(&lower).is_some() {
         return false;
@@ -2058,8 +2261,13 @@ pub(crate) fn retry_after(error: &str) -> Option<Duration> {
 /// before a wait, so `2026-12-10T12:00:00Z` is never 2026 seconds; one
 /// already past waits nothing. A number run into a date that cannot be
 /// read (`2026-13-45`) is no wait. Nothing is read as longer than
-/// [`MAX_PARSED_RETRY_AFTER`].
+/// [`MAX_PARSED_RETRY_AFTER`]. Where a compaction failed for a reason that
+/// passes, only that reason's wait counts ([`compaction_failure`]).
 pub(crate) fn retry_after_at(error: &str, now_ms: Millis) -> Option<Duration> {
+    let error = match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => cause,
+        _ => error,
+    };
     // ASCII lowercase keeps every byte where it was: what follows a key is
     // read from the error as written.
     let lower = error.to_ascii_lowercase();
@@ -2245,6 +2453,11 @@ pub(super) fn wait_said(text: &str) -> Option<f64> {
 /// limit, a quota), as against the provider being overloaded or down for
 /// everyone.
 pub(crate) fn limit_of_account(error: &str) -> bool {
+    match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => return limit_of_account(cause),
+        Some(_) => return false,
+        None => {}
+    }
     let error = error.to_lowercase();
     // The gateway's own no-room refusal is no word from a provider about an
     // account: the gateway reports its accounts' and models' states itself.
@@ -2268,6 +2481,11 @@ pub(crate) fn limit_of_account(error: &str) -> bool {
 /// Google turning an account away, money, an overload of the provider's for
 /// everyone, or anything else.
 pub(crate) fn limit_stop(error: &str) -> bool {
+    match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => return limit_stop(cause),
+        Some(_) => return false,
+        None => {}
+    }
     let lower = error.to_lowercase();
     if signin_refused(&lower) || !retryable(&lower) {
         return false;
@@ -2304,6 +2522,11 @@ pub(super) fn turned_away(lower: &str) -> bool {
 /// run again as that fault ([`ResumeKind::Provider`]), and are watched as
 /// its outage too once its runs again are spent.
 pub(crate) fn outage_stop(error: &str) -> bool {
+    match compaction_failure(error) {
+        Some(CompactionFailure::Passing(cause)) => return outage_stop(cause),
+        Some(_) => return false,
+        None => {}
+    }
     let lower = error.to_lowercase();
     if lower.trim().is_empty() || limit_stop(&lower) || signin_refused(&lower) || is_context_poison_or_refusal(&lower) || gateway_no_room(&lower).is_some() || turned_away(&lower) {
         return false;

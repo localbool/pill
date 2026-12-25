@@ -4132,6 +4132,464 @@ fn a_context_overflow_is_told_by_its_words_alone() {
     }
 }
 
+/// The end of the live turn a hub swap cut the automatic compaction of, as
+/// Claude Code said it.
+const COMPACTION_CUT: &str = "The request was rejected as invalid. Prompt is too long · automatic compaction failed: API Error: Connection lost mid-response. The response above may be incomplete.";
+
+/// A context too long whose compaction failed on `cause`, as Claude Code
+/// says it (its part alone, and after its harness's headline) and as Pi's
+/// harness does (`crates/harness/src/pi/mod.rs`, `overflow_compacted`).
+fn compaction_failed(cause: &str) -> [String; 4] {
+    [
+        format!("Prompt is too long · automatic compaction failed: {cause}"),
+        format!("The request was rejected as invalid. Prompt is too long · automatic compaction failed: {cause}"),
+        format!("prompt is too long: 1050000 tokens > 1000000 maximum (compacting the conversation to recover failed: {cause})"),
+        format!("400 Model rejected the request or context limits (compacting the conversation to recover failed: {cause})"),
+    ]
+}
+
+/// A compaction the hub's swap cut mid-reply is a passing fault of the
+/// stream: run again by a live end and by a reconcile, watched as an outage
+/// once its runs again are spent, and no overflow of a handoff's.
+#[test]
+fn a_compaction_cut_mid_reply_runs_again() {
+    let mut ids = IdGen::new();
+    let turn: pill_proto::TurnId = ids.id(1);
+    let cut = "API Error: Connection lost mid-response. The response above may be incomplete.";
+    for said in std::iter::once(COMPACTION_CUT.to_owned()).chain(compaction_failed(cut)) {
+        assert_eq!(
+            transient_resume_kind(&said),
+            Some(ResumeKind::Provider),
+            "{said}"
+        );
+        assert_ne!(
+            failure_class(&said),
+            FailureClass::Transient,
+            "run again, not held: {said}"
+        );
+        assert!(
+            !retryable(&said) && !limit_stop(&said) && !signin_refused(&said),
+            "{said}"
+        );
+        assert!(!context_overflow(&said), "{said}");
+        assert!(outage_stop(&said), "{said}");
+        assert!(!resume_failure(&said), "{said}");
+        let view = ThreadView {
+            ended_seq: 5,
+            started_seq: 3,
+            outcome: Some(TurnOutcome::Failed),
+            error: Some(said.clone()),
+            sent: sent_value(Some(&turn), "m1"),
+            ..ThreadView::default()
+        };
+        assert_eq!(
+            unhandled_transient_end(&view, Some(&turn), None),
+            Some(said.as_str()),
+            "a reconcile runs it again: {said}"
+        );
+    }
+    for cause in [
+        "API Error: 500 Internal server error",
+        "API Error: 502 Bad Gateway",
+        "504 Gateway Timeout",
+        "read tcp: connection reset by peer",
+        "unexpected EOF",
+        "stream disconnected before completion",
+        "Request timed out.",
+    ] {
+        for said in compaction_failed(cause) {
+            assert_eq!(
+                transient_resume_kind(&said),
+                Some(ResumeKind::Provider),
+                "{said}"
+            );
+            assert!(!retryable(&said) && !context_overflow(&said), "{said}");
+        }
+    }
+}
+
+/// A reply's stream lost under it runs again on its own too: Claude Code's
+/// whole phrase wherever it is, the bare words in the headline alone.
+#[test]
+fn a_connection_lost_mid_reply_runs_again() {
+    for said in [
+        "API Error: Connection lost mid-response. The response above may be incomplete.",
+        "Claude stopped: the model returned an error.\nAPI Error: Connection lost mid-response.",
+        "Connection lost",
+    ] {
+        assert_eq!(
+            transient_resume_kind(said),
+            Some(ResumeKind::Provider),
+            "{said}"
+        );
+        assert!(outage_stop(said) && !retryable(said), "{said}");
+    }
+    for said in [
+        "the harness gave up\nssh: connection lost",
+        "Invalid API key\nconnection lost mid-response",
+        "model not found: connection lost",
+    ] {
+        assert!(!transient_resume(said), "{said}");
+    }
+}
+
+/// A compaction stopped by a limit or an overload is held for as long as
+/// its cause says, and watched as that cause.
+#[test]
+fn a_compaction_stopped_by_a_limit_or_an_overload_is_held() {
+    let limits = ["API Error: 429 Too Many Requests: Retry-After: 30", "429 {\"error\":{\"type\":\"rate_limit_error\",\"message\":\"rate limit (retry after 30s)\"}}"];
+    let overloads = ["API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", "API Error: Repeated 529 Overloaded errors.", "API Error: 503 Service Unavailable"];
+    for (cause, limit) in limits
+        .into_iter()
+        .map(|cause| (cause, true))
+        .chain(overloads.into_iter().map(|cause| (cause, false)))
+    {
+        for said in compaction_failed(cause) {
+            assert_eq!(failure_class(&said), FailureClass::Transient, "{said}");
+            assert!(
+                retryable(&said) && !transient_resume(&said),
+                "held, not run again at once: {said}"
+            );
+            assert_eq!(
+                (
+                    limit_stop(&said),
+                    outage_stop(&said),
+                    limit_of_account(&said)
+                ),
+                (limit, !limit, limit),
+                "{said}"
+            );
+            assert!(!context_overflow(&said), "{said}");
+            assert_eq!(
+                retry_after(&said),
+                limit.then_some(Duration::from_secs(30)),
+                "{said}"
+            );
+        }
+    }
+    // A count of the overflow's is no status of the cause's.
+    let counted = "prompt is too long: 429 tokens over (compacting the conversation to recover failed: API Error: 529 Overloaded)";
+    assert!(
+        retryable(counted)
+            && outage_stop(counted)
+            && !limit_stop(counted)
+            && !limit_of_account(counted)
+    );
+}
+
+/// A compaction that met Pill's own relay away runs again at once for it,
+/// whatever status the overflow before it carried.
+#[test]
+fn a_compaction_that_met_the_relay_away_runs_again_for_it() {
+    let away = r#"API Error: 502 {"type":"error","error":{"type":"gateway_tunnel","message":"the sandbox is not connected to its hub"}}"#;
+    let refused = format!("API Error: 400 {{\"error\":{{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long\"}}}} (compacting the conversation to recover failed: {away})");
+    for said in compaction_failed(away).into_iter().chain([refused]) {
+        assert!(local_gateway_relay_fault(&said), "{said}");
+        assert_eq!(
+            transient_resume_kind(&said),
+            Some(ResumeKind::GatewayRelay),
+            "{said}"
+        );
+        assert_eq!(failure_class(&said), FailureClass::Terminal, "{said}");
+        assert!(
+            !retryable(&said)
+                && !limit_stop(&said)
+                && !outage_stop(&said)
+                && !limit_of_account(&said),
+            "{said}"
+        );
+        assert!(!context_overflow(&said), "{said}");
+    }
+}
+
+/// A compaction refused a sign-in is a sign-in refused; one whose token the
+/// gateway refused for good is no gateway away.
+#[test]
+fn a_compaction_refused_a_sign_in_is_a_refused_sign_in() {
+    let expired = r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"pill.dev gateway: the token's thread has no open turn","code":"turn_closed"}}"#;
+    for cause in [
+        expired,
+        "API Error: 401",
+        "Not logged in · Please run /login",
+        "Failed to authenticate. API Error: 401 turn_closed",
+    ] {
+        for said in compaction_failed(cause) {
+            assert!(
+                signin_refused(&said) && gateway_transient_auth_refusal(&said),
+                "{said}"
+            );
+            assert!(
+                !retryable(&said) && !transient_resume(&said) && !outage_stop(&said),
+                "{said}"
+            );
+            assert!(!context_overflow(&said), "{said}");
+        }
+    }
+    for said in compaction_failed("API Error: 401 pill.dev gateway: the token's thread has ended") {
+        assert!(
+            signin_refused(&said) && !gateway_transient_auth_refusal(&said),
+            "{said}"
+        );
+    }
+}
+
+/// A compaction refused for good, still too long, or failed with nothing
+/// said of why never runs the turn again nor holds it: the context is as
+/// long as it was, and it would only fail the same way in a loop.
+#[test]
+fn a_compaction_that_nothing_gets_past_never_loops() {
+    let terminal = [
+        "",
+        "   ",
+        ".",
+        "unknown error",
+        "API Error: 400 {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 1050000 tokens > 1000000 maximum\"}}",
+        "503 Service Unavailable: too many tokens",
+        "context_length_exceeded",
+        "API Error: 413 Request Entity Too Large",
+        "API Error: 413",
+        "Your credit balance is too low to access the API",
+        "429: billing hard limit reached",
+        "Output blocked by content filtering policy",
+        "API Error: Claude's safeguards flagged this message",
+        "API Error: 400 {\"error\":{\"code\":\"unsupported_input_modality\"}}",
+        // Read once: a failed compaction said of a failed compaction.
+        "Prompt is too long · automatic compaction failed: API Error: 503 Service Unavailable",
+        "automatic compaction failed: 502 the sandbox is not connected to its hub",
+        // What a tool wrote below is no cause of its own.
+        "\nAPI Error: 503 Service Unavailable",
+        "unknown error\ncurl: 503 Service Unavailable",
+        "unknown error\nAPI Error: Connection lost mid-response.",
+    ];
+    let permanent = [
+        "API Error: 403 Forbidden",
+        "404 Not Found",
+        "422 Unprocessable Entity",
+        "invalid_api_key",
+        "API Error: 400 {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad field\"}}",
+    ];
+    // Still too long, whatever limit is said with it.
+    let limited = [
+        "API Error: 429 The input token count (1050000) exceeds the maximum number of tokens allowed (1000000).",
+        "rate limit: exceeds the maximum number of tokens allowed",
+        "429 Too Many Requests: context_length_exceeded",
+        "429 Too Many Requests: input is too long",
+    ];
+    let class = |causes: &[&'static str], class: FailureClass| {
+        causes
+            .iter()
+            .map(|cause| (*cause, class))
+            .collect::<Vec<_>>()
+    };
+    for (cause, class) in [
+        class(&terminal, FailureClass::Terminal),
+        class(&permanent, FailureClass::Permanent),
+        class(&limited, FailureClass::Terminal),
+    ]
+    .concat()
+    {
+        for said in compaction_failed(cause) {
+            assert_eq!(failure_class(&said), class, "{said}");
+            assert!(!retryable(&said) && !transient_resume(&said), "{said}");
+            assert_eq!(stop_kind_of(&said), None, "{said}");
+            assert!(
+                !signin_refused(&said)
+                    && !gateway_transient_auth_refusal(&said)
+                    && !local_gateway_relay_fault(&said),
+                "{said}"
+            );
+            assert!(context_overflow(&said), "{said}");
+        }
+    }
+    let nested = format!(
+        "{}503",
+        "Prompt is too long · automatic compaction failed: ".repeat(20_000)
+    );
+    assert!(
+        !retryable(&nested) && !transient_resume(&nested) && context_overflow(&nested),
+        "never read deeper than once"
+    );
+}
+
+/// Tokens counted by the minute are a rate, not a context too long: a
+/// compaction stopped by one is held.
+#[test]
+fn a_compaction_stopped_by_a_rate_of_tokens_is_held() {
+    for cause in [
+        "429 Too Many Requests: too many tokens",
+        "rate limit reached: too many tokens per minute",
+        "429: exceeds the maximum number of tokens allowed per minute",
+    ] {
+        for said in compaction_failed(cause) {
+            assert!(
+                retryable(&said) && limit_stop(&said) && !context_overflow(&said),
+                "{said}"
+            );
+        }
+    }
+}
+
+/// The session's own history refused to a compaction runs again only where
+/// the node's engine retires that session: it reads the whole error, so
+/// never after an overflow in one of the permanent words.
+#[test]
+fn a_compaction_refused_its_history_runs_again_only_where_the_engine_retires_it() {
+    let history = "messages.4: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01A";
+    let [claude, claude_whole, pi, pi_limits] = compaction_failed(history);
+    for said in [claude, claude_whole, pi] {
+        assert!(permanent(&said.to_lowercase()), "{said}");
+        assert_eq!(
+            (transient_resume_kind(&said), failure_class(&said)),
+            (None, FailureClass::Terminal),
+            "{said}"
+        );
+        assert!(
+            context_overflow(&said) && !retryable(&said) && stop_kind_of(&said).is_none(),
+            "{said}"
+        );
+    }
+    assert!(
+        !permanent(&pi_limits.to_lowercase())
+            && poisoned_history_refusal(&pi_limits.to_lowercase())
+    );
+    assert_eq!(
+        transient_resume_kind(&pi_limits),
+        Some(ResumeKind::PoisonedHistory)
+    );
+    assert!(
+        !retryable(&pi_limits) && stop_kind_of(&pi_limits).is_none(),
+        "{pi_limits}"
+    );
+}
+
+/// Only the cause's own wait is waited, never one said of the overflow.
+#[test]
+fn a_failed_compactions_wait_is_its_causes() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-24T10:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let waits = |cause: &str| {
+        retry_after_at(&format!("prompt is too long, try again in 5s or until 2026-12-24T18:00:00Z (compacting the conversation to recover failed: {cause})"), now)
+    };
+    assert_eq!(
+        waits("429 usage limit reached, reset in 2h"),
+        Some(Duration::from_secs(7_200))
+    );
+    assert_eq!(
+        waits("429 usage limit reached until 2026-12-24T11:00:00Z"),
+        Some(Duration::from_secs(3_600))
+    );
+    assert_eq!(waits("529 Overloaded"), None);
+}
+
+/// A refusal no compaction changes, said beside the overflow, is never read
+/// past; the words providers refuse an overflow itself in are, and a count
+/// of tokens is no status.
+#[test]
+fn a_failed_compaction_is_read_only_past_an_overflow_alone() {
+    let failed = |before: &str, cause: &str| {
+        [
+            format!("{before} · automatic compaction failed: {cause}"),
+            format!("{before} (compacting the conversation to recover failed: {cause})"),
+        ]
+    };
+    let passing = [
+        "API Error: 503 Service Unavailable",
+        "API Error: 529 Overloaded",
+        "429 Too Many Requests",
+        "API Error: Connection lost mid-response",
+        "connection lost",
+    ];
+    for before in [
+        "API Error: 402 Prompt is too long",
+        "API Error: 401 prompt is too long",
+        "403 Forbidden: prompt is too long",
+        "404 Not Found: prompt is too long",
+        "422 Unprocessable Entity: prompt is too long",
+        "API Error: 403 maximum context length exceeded",
+        "TOS_VIOLATION: prompt is too long",
+        "PERMISSION_DENIED: prompt is too long",
+        "Invalid API key: prompt is too long",
+        "authentication_error: prompt is too long",
+        "invalid_grant: prompt is too long",
+        "invalid_model: prompt is too long",
+        "command took too long",
+        "403 Forbidden: command took too long",
+    ] {
+        for said in passing.iter().flat_map(|cause| failed(before, cause)) {
+            assert!(!retryable(&said) && !transient_resume(&said), "{said}");
+            assert_eq!(stop_kind_of(&said), None, "{said}");
+        }
+    }
+    for before in [
+        "API Error: 400 prompt is too long",
+        "413 Request Entity Too Large",
+        "invalid_request_error: prompt is too long",
+        "Invalid request: prompt is too long",
+        "400 INVALID_ARGUMENT: The input token count (1,404) exceeds the maximum number of tokens allowed (1000).",
+        "prompt is too long: 403 tokens > 402 maximum",
+        "prompt is too long: 200,404 tokens > 200,000 maximum",
+        "prompt is too long: 429 tokens over",
+        // Every phrase Pi compacts for (`CONTEXT_OVERFLOW_PHRASES`).
+        "400 Model rejected the request or context limits",
+        "context length exceeded",
+        "context_length_exceeded",
+        "the context window is full",
+        "over the maximum context",
+        "too many tokens",
+    ] {
+        for said in failed(before, "API Error: 503 Service Unavailable") {
+            assert!(retryable(&said) && outage_stop(&said) && !context_overflow(&said), "{said}");
+        }
+        for said in failed(before, "API Error: Connection lost mid-response") {
+            assert_eq!(transient_resume_kind(&said), Some(ResumeKind::Provider), "{said}");
+        }
+    }
+}
+
+/// Pi's words for a failed compaction are its harness's, read from its
+/// source: reworded there alone, its failures would be read by the overflow
+/// again.
+#[test]
+fn pis_words_for_a_failed_compaction_are_its_harnesses() {
+    const PI: &str = include_str!("../../../../../../crates/harness/src/pi/mod.rs");
+    assert!(
+        PI.contains(&format!(
+            "\"{{original}} {PI_COMPACTION_FAILED} {{error}})\""
+        )),
+        "zeron-harness's `overflow_compacted` changed its words"
+    );
+}
+
+/// The words of a failed compaction count only in the harness's headline,
+/// after an overflow it names: never a tool's below it, nor beside what no
+/// compaction changes.
+#[test]
+fn words_of_a_failed_compaction_elsewhere_are_never_its_cause() {
+    for said in [
+        "Invalid API key\nPrompt is too long · automatic compaction failed: API Error: Connection lost mid-response",
+        "The request was rejected as invalid.\nPrompt is too long · automatic compaction failed: API Error: 503 Service Unavailable",
+        "Prompt is too long\nautomatic compaction failed: 503 Service Unavailable",
+        "404 Not Found\nprompt is too long (compacting the conversation to recover failed: 429 Too Many Requests)",
+        "Billing error · automatic compaction failed: 503",
+        "Billing error: prompt is too long · automatic compaction failed: 503",
+        "403 Forbidden: automatic compaction failed: connection lost",
+        "Output blocked by content filtering policy: prompt is too long · automatic compaction failed: 529 Overloaded",
+    ] {
+        assert!(!retryable(said) && !transient_resume(said), "{said}");
+        assert_eq!(stop_kind_of(said), None, "{said}");
+    }
+    assert_eq!(
+        failure_class("Billing error · automatic compaction failed: 503"),
+        FailureClass::Terminal
+    );
+    // What Pi's cause holds below its first line is kept, its own brackets too.
+    let several = "prompt is too long (compacting the conversation to recover failed: API Error: 502 Bad Gateway (upstream)\n<html>\n</html>)";
+    assert_eq!(transient_resume_kind(several), Some(ResumeKind::Provider));
+    let vetoed = "prompt is too long (compacting the conversation to recover failed: API Error: 502 Bad Gateway\nmodel not found)";
+    assert!(!transient_resume(vetoed) && context_overflow(vetoed));
+}
+
 // ------------------------------- Token Efficiency HC-R2 claim fencing
 
 /// HC-R2 claim fencing: a pickup kept with the claims its worker held is
