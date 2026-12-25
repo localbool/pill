@@ -2753,6 +2753,16 @@ impl SqliteStore {
         Ok(crate::reduce::assistant::Owners::of(&self.conn)?.whose(thread)?.owners())
     }
 
+    /// The member whose own turn a thread runs now, if one does: a turn on
+    /// his own message that still carries his own word (never the rest of one
+    /// that let go of it, or that a routine or another agent steered since),
+    /// while he has access. The record's one reading of it
+    /// (`direct::members_own_turn_on`), as his settings and his decisions are
+    /// held to.
+    pub fn members_own_turn(&self, thread: &Thread) -> Result<Option<MemberId>, StoreError> {
+        Ok(crate::reduce::direct::members_own_turn_on(&self.conn, thread)?)
+    }
+
     /// What a contact's conversation that shares the assistant hive mind
     /// reaches of the owner's curated documents (Assistant Hive Mind S2):
     /// its circle's contact wikis and shared notes, each contact as it is

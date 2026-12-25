@@ -5407,8 +5407,20 @@ pub(crate) fn pool_helper_refused(ctx: &Ctx, helper: &Thread, node: &NodeId) -> 
     }
 }
 
-/// Whether a helper of a thread living in a provider's pool sandbox can
-/// start now, on that same node at no place ([`start_off_places`]).
+/// Why a helper may not run on the Agent-Managed server `node` its parent
+/// runs on, as `hub.turn_started` would refuse a turn there: its work is
+/// sealed, which no node with no place takes, or is not that server's
+/// project's.
+pub(crate) fn server_helper_refused(ctx: &Ctx, helper: &Thread, node: &NodeId) -> R<Option<String>> {
+    match crate::reduce::reach::reaching(ctx, helper)?.sealed() {
+        true => Ok(Some(NO_PLACE_SEALED.to_owned())),
+        false => machine_refused(ctx, helper, node),
+    }
+}
+
+/// Whether a helper of a thread living in a provider's pool sandbox, or on
+/// an Agent-Managed server, can start now, on that same node at no place
+/// ([`start_off_places`]).
 pub(crate) fn start_in_pool(ctx: &Ctx, thread: &Thread, project: Option<&Project>) -> R<Start> {
     start_off_places(ctx, thread, project, false)
 }
@@ -7820,8 +7832,7 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
         // into: that turn acts on it from here (the hub's own word keeps
         // whatever the turn had, `run::steer_running`).
         if let Some(directed) = directed.filter(|_| ctx.acting_for.is_none() && !row.contact_conversation()) {
-            if row.directed_by.as_ref() != Some(&directed) && crate::reduce::direct::may_carry(&row) {
-                row.directed_by = Some(directed);
+            if crate::reduce::direct::may_carry(&row) && crate::reduce::direct::steered(&mut row, Some(directed)) {
                 ctx.put(&mut row)?;
             }
         }

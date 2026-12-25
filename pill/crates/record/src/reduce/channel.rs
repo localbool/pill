@@ -2023,10 +2023,12 @@ pub(crate) fn same_provenance(a: &QueuedMessage, b: &QueuedMessage) -> bool {
 /// handed ([`Thread::may_take`]: what is joined then could go unread),
 /// nor a released held message, whose files are still
 /// fetched and join it by its id, nor one put back after its turn failed
-/// (what comes later must not fail, or be dropped, with it).
+/// (what comes later must not fail, or be dropped, with it), nor one put
+/// back from a turn that let go of the member's word (what he writes later
+/// says it anew, `direct::taken_let_go`).
 pub(crate) fn joinable(row: &Thread, message: &QueuedMessage) -> bool {
     let turns = row.may_take() == Some(message.id.as_str());
-    !turns && !message.id.starts_with(super::assistant::HELD) && !message.id.starts_with(super::run::FAILED)
+    !turns && !message.id.starts_with(super::assistant::HELD) && !message.id.starts_with(super::run::FAILED) && !super::direct::taken_let_go(row, message)
 }
 
 /// Two messages' words as one: both, the earlier first, else whichever

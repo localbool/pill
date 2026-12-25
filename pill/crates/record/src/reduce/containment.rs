@@ -7,7 +7,9 @@
 //! on a machine it could not act on itself:
 //!
 //! - **In an Isolated VM** nothing that touches a machine, widens who may
-//!   do what, or reaches past its own project is applied: he is asked.
+//!   do what, or reaches past its own project is applied: he is asked. On an
+//!   Agent-Managed server too: it is no machine of his, and is held as
+//!   strictly.
 //! - **In a cloud sandbox** what touches a machine ([`touched`]) is applied
 //!   only when the thread itself reaches every machine it touches, and each
 //!   takes remote commands (`Node::remote_commands`): what `job.start` with
@@ -31,31 +33,63 @@ use crate::ctx::{Ctx, R};
 pub(crate) enum Kept {
     /// In a cloud sandbox.
     Sandbox,
-    /// In a node's Isolated VM.
+    /// In a node's Isolated VM, or on an Agent-Managed server.
     Vm,
 }
 
-/// How `row` is kept off the bare machine now, if it is: by where it runs
-/// (`targets::isolated_target`), or by the provider's sandbox it still
-/// lives in when what named it changed since.
-pub(crate) fn kept(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
-    if let Some(placed) = placed(ctx, row)? {
-        return Ok(Some(placed));
-    }
-    let lives_in_one = match &row.node {
-        Some(node) => ctx.get::<Node>(node.as_str())?.is_some_and(|n| n.sandbox.is_some()),
-        None => row.sandbox_provider.is_some(),
-    };
-    Ok(lives_in_one.then_some(Kept::Sandbox))
+/// How a thread on `node` is kept: an Agent-Managed server as an Isolated VM
+/// is, a provider's sandbox as a cloud sandbox is; a machine of the
+/// workspace's not at all.
+fn node_kept(ctx: &Ctx, node: &NodeId) -> R<Option<Kept>> {
+    Ok(ctx.get::<Node>(node.as_str())?.and_then(|n| match (&n.agent_managed, &n.sandbox) {
+        (Some(_), _) => Some(Kept::Vm),
+        (None, Some(_)) => Some(Kept::Sandbox),
+        (None, None) => None,
+    }))
 }
 
-/// How `row` is kept by where its next turn runs alone, whatever sandbox it
-/// still lives in.
-pub(crate) fn placed(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
-    if super::targets::in_isolated_vm(ctx, row)? {
-        return Ok(Some(Kept::Vm));
+/// The Agent-Managed server `row` runs on, if it does: the one it lives on,
+/// else the one its next turn runs on. What it starts beside it runs there.
+pub(crate) fn server_of(ctx: &Ctx, row: &Thread) -> R<Option<NodeId>> {
+    let next = match super::targets::placed_target(ctx, row)? {
+        Some(ExecTarget::Node { node }) => Some(node),
+        _ => None,
+    };
+    for node in row.node.iter().chain(&next) {
+        if ctx.get::<Node>(node.as_str())?.is_some_and(|n| n.agent_managed.is_some()) {
+            return Ok(Some(node.clone()));
+        }
     }
-    Ok(super::targets::isolated_target(ctx, row)?.map(|_| Kept::Sandbox))
+    Ok(None)
+}
+
+/// How a thread that runs at `target` is kept off the bare machine.
+pub(crate) fn target_kept(ctx: &Ctx, target: &ExecTarget) -> R<Option<Kept>> {
+    match target {
+        ExecTarget::Vm { .. } => Ok(Some(Kept::Vm)),
+        ExecTarget::Node { node } => node_kept(ctx, node),
+        ExecTarget::Sandbox { .. } | ExecTarget::SandboxChain { .. } | ExecTarget::SandboxAuto => Ok(Some(Kept::Sandbox)),
+    }
+}
+
+/// How `row` is kept off the bare machine now, if it is: the more strictly
+/// of where its next turn runs ([`placed`]) and where it still lives, when
+/// what named that changed since.
+pub(crate) fn kept(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
+    let lives_in = match &row.node {
+        Some(node) => node_kept(ctx, node)?,
+        None => row.sandbox_provider.as_ref().map(|_| Kept::Sandbox),
+    };
+    Ok(placed(ctx, row)?.max(lives_in))
+}
+
+/// How `row` is kept by where its next turn runs alone
+/// (`targets::placed_target`), wherever it still lives.
+pub(crate) fn placed(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
+    match super::targets::placed_target(ctx, row)? {
+        Some(target) => target_kept(ctx, &target),
+        None => Ok(None),
+    }
 }
 
 /// Whether `row`'s `command` may be applied on the member's word as far as
@@ -83,7 +117,8 @@ pub(crate) fn allows_caller(ctx: &Ctx, command: &Command) -> R<bool> {
 
 /// Whether the Hive of `project`, by where its discussions run (`role`, its
 /// role), may say yes to a job that packs or unpacks on `thread`'s machine:
-/// not one in a cloud sandbox, for a machine closed to it. Asked before an
+/// not one in an Isolated VM or on an Agent-Managed server, nor one in a
+/// cloud sandbox, for a machine closed to it. Asked before an
 /// ask is raised to it, so the job goes to the member and never to a Hive
 /// whose yes could not start it (`setting::hive_may_start`).
 pub(crate) fn hive_acts_for(ctx: &Ctx, project: &ProjectId, role: &RoleId, thread: &ThreadId) -> R<bool> {
@@ -91,13 +126,14 @@ pub(crate) fn hive_acts_for(ctx: &Ctx, project: &ProjectId, role: &RoleId, threa
         Some(target) => Some(target),
         None => runs_unnamed(ctx, Some(project), Some(role))?,
     };
-    if !target.is_some_and(|t| t.kind() == TargetKind::Sandbox) {
-        return Ok(true);
+    match target.map(|target| target_kept(ctx, &target)).transpose()?.flatten() {
+        None => Ok(true),
+        Some(Kept::Vm) => Ok(false),
+        Some(Kept::Sandbox) => work_reaches_all(ctx, &super::reach::of_work(ctx, Some(project))?, &in_thread(ctx, thread)?),
     }
-    work_reaches_all(ctx, &super::reach::of_work(ctx, Some(project))?, &in_thread(ctx, thread)?)
 }
 
-/// Whether the thread acting now is kept in an Isolated VM.
+/// Whether the thread acting now is kept in an Isolated VM, or as strictly.
 pub(crate) fn caller_in_vm(ctx: &Ctx) -> R<bool> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(false) };
     match ctx.get::<Thread>(thread.as_str())? {
@@ -115,15 +151,14 @@ pub(crate) fn asks_for_kept(ctx: &Ctx, row: &Thread, command: &Command) -> R<boo
     Ok(weighed && !allows(ctx, row, command)?)
 }
 
-/// From an Isolated VM: its own project's settings, and what is only the
-/// thread's own or the member's screens', and of those none that touches a
-/// machine or says who may do what. A job is weighed whole where it starts
-/// (`job::checked` refuses a VM's on any machine).
+/// From an Isolated VM, or an Agent-Managed server: its own project's
+/// settings, and what is only the thread's own or the member's screens', and
+/// of those none that touches a machine or says who may do what. A job is
+/// weighed as any of them: its own thread's, or one in a sandbox that packs
+/// and unpacks nothing, touches none ([`job`]). `job::checked` refuses an
+/// Isolated VM's on any machine besides, but not a server's.
 fn vm_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
     use Command as C;
-    if matches!(command, C::JobStart(_)) {
-        return Ok(true);
-    }
     let widens = matches!(
         command,
         // What runs on its own later, where no VM holds it.

@@ -15,8 +15,8 @@
 //!
 //! An owner's decision is changed (superseded or retracted) by a thread
 //! only in a turn of the member's own message (one that let go of his word
-//! as the thread was moved, only once he says it again), and so is any
-//! decision that
+//! as the thread was moved, or that a routine or another agent steered since,
+//! only once he says it again), and so is any decision that
 //! took the place of one of his ([`reaches_owner`]): an agent never
 //! overrules the owner on its own, at any link.
 //!
@@ -53,17 +53,20 @@ impl Caller {
 
     /// Whether it may change a decision the owner stated: the member and
     /// the hub always; a thread only as a turn of the member's own message
-    /// runs, and not the rest of one that let go of his word until he says
-    /// it again (`direct::let_go`).
-    pub(crate) fn speaks_for_owner(&self) -> bool {
-        self.thread().is_none_or(|row| on_his_message(row) && !crate::reduce::direct::let_go(row))
+    /// runs, and not the rest of one that let go of his word, or that anyone
+    /// else steered, until he says it again (`direct::members_own_turn_on`).
+    pub(crate) fn speaks_for_owner(&self, conn: &Connection) -> R<bool> {
+        match self.thread() {
+            None => Ok(true),
+            Some(row) => Ok(crate::reduce::direct::members_own_turn_on(conn, row)?.is_some()),
+        }
     }
 
     /// Why one that does not speak for the owner has `what` (superseded,
     /// retracted) no decision of his.
     pub(crate) fn owners_alone(&self, what: &str) -> String {
         match self.thread() {
-            Some(row) if on_his_message(row) => format!("this thread was moved since his message, so an owner's decision (or one in its place) is {what} once he says it again here, or by him"),
+            Some(row) if on_his_message(row) && crate::reduce::direct::let_go(row) => format!("this turn let go of his word since his message (the thread was moved, or he took an answer back), so an owner's decision (or one in its place) is {what} once he says it again here, or by him"),
             _ => format!("an owner's decision (or one in its place) is {what} in a turn of his own message, or by him"),
         }
     }

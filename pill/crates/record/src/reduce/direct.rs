@@ -12,14 +12,17 @@
 //!
 //! It acts only while the thread's approvals ask nothing first
 //! ([`asks_first`]): where the member said to be asked, he is. From a thread
-//! in an Isolated VM or a cloud sandbox, `containment` says what of it still
-//! applies.
+//! in an Isolated VM, on an Agent-Managed server or in a cloud sandbox,
+//! `containment` says what of it still applies.
+
+use std::collections::{BTreeSet, HashMap};
 
 use pill_proto::command::JobStart;
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
+use rusqlite::Connection;
 
-use crate::ctx::{Ctx, R};
+use crate::ctx::{self, Ctx, R};
 
 /// Whether `row` may carry a member's direct instruction at all: never a
 /// contact's conversation, nor a thread a routine opened, began or holds,
@@ -43,7 +46,39 @@ fn carried(row: &Thread) -> Option<DirectAuth> {
 
 /// Whether the member `auth` names is still one, with access.
 fn live_member(ctx: &Ctx, auth: &DirectAuth) -> R<bool> {
-    Ok(ctx.get::<Member>(auth.member.as_str())?.is_some_and(|m| !m.revoked))
+    live_member_on(ctx.conn, auth)
+}
+
+fn live_member_on(conn: &Connection, auth: &DirectAuth) -> R<bool> {
+    Ok(ctx::get::<Member>(conn, auth.member.as_str())?.is_some_and(|m| !m.revoked))
+}
+
+/// The member whose own turn `row` runs now, the one reading of it for what
+/// only such a turn may do (a setting of its scope applied as him, a
+/// decision of his changed, a public card opened on his word): a turn
+/// running on a message of the member's, on a thread that may carry his word
+/// ([`may_carry`]), that carries his own word to it still ([`own_word`]) and
+/// not one passed down, nor another member's, for a member who still has
+/// access. A turn the hub started is no one's own, whatever word it carries
+/// or he steers into it: a helper's answer, a job's end and a peer's answer
+/// bring his word back as his own there ([`DirectAuth::up`]). None for the rest
+/// of a turn that let go of his word ([`let_go`]), or that a routine, a peer
+/// or a parent steered since, until he says it again; nor for one that waits
+/// or is over. The approvals it runs under are not weighed here
+/// ([`effective_direct_auth`] does).
+pub(crate) fn members_own_turn_on(conn: &Connection, row: &Thread) -> R<Option<MemberId>> {
+    if row.state != ThreadState::Running || row.turn.is_none() || !may_carry(row) || !own_word(row) {
+        return Ok(None);
+    }
+    match (&row.turn_by, &row.directed_by) {
+        (Some(Actor::Member { member }), Some(auth)) if *member == auth.member && live_member_on(conn, auth)? => Ok(Some(auth.member.clone())),
+        _ => Ok(None),
+    }
+}
+
+/// [`members_own_turn_on`], for the record being written.
+pub(crate) fn members_own_turn(ctx: &Ctx, row: &Thread) -> R<Option<MemberId>> {
+    members_own_turn_on(ctx.conn, row)
 }
 
 /// How much `row` asks before it acts: its role's own setting, else the
@@ -178,7 +213,8 @@ pub(crate) fn down_unmade(ctx: &Ctx, parent: &Thread, helper: &Thread) -> R<Opti
 }
 
 /// Whether `child` is kept off the bare machine at least as strictly as
-/// `parent` (an Isolated VM over a cloud sandbox over the machine itself):
+/// `parent` (an Isolated VM or an Agent-Managed server over a cloud sandbox
+/// over the machine itself):
 /// else what the word may not do from `parent`, it would from `child`. The
 /// child by where its next turn runs, which takes the word: not the sandbox
 /// it still lives in once it is set to run elsewhere.
@@ -211,91 +247,150 @@ pub(crate) fn held(ctx: &Ctx, row: &Thread) -> R<Held> {
 /// cut turn's carry-on, the threads under it, the jobs that would wake any
 /// of them and the questions they asked (of it, too). Whether it let go.
 pub(crate) fn moved(ctx: &mut Ctx, was: Held, row: &mut Thread) -> R<bool> {
-    let lets_more = was.asks_first != AsksFirst::Nothing && asks_first(ctx, row)? == AsksFirst::Nothing;
-    // By where its next turn runs, not the sandbox this one still lives in.
-    if !lets_more && super::containment::placed(ctx, row)? >= was.kept {
+    if !lets_go(ctx, was, row)? {
         return Ok(false);
     }
-    let id = row.id.clone();
-    let mut under = super::reach::threads_under(ctx, &id)?;
-    under.remove(&id);
-    // One he said to a thread under it himself is that thread's own.
-    let through = |auth: &DirectAuth| auth.root_thread.as_ref().is_none_or(|root| !under.contains(root));
-    row.directed_by = None;
-    // One that waits keeps its id as it starts.
-    if matches!(row.state, ThreadState::Running | ThreadState::Queued) {
-        row.let_go_turn = row.turn.clone();
+    let going = Going::of(ctx, BTreeSet::from([row.id.clone()]))?;
+    going.clear(row);
+    going.clear_the_rest(ctx, Some(&row.id))?;
+    Ok(true)
+}
+
+/// Whether `row`, as it is now, is held less than it was ([`moved`]).
+fn lets_go(ctx: &Ctx, was: Held, row: &Thread) -> R<bool> {
+    let lets_more = was.asks_first != AsksFirst::Nothing && asks_first(ctx, row)? == AsksFirst::Nothing;
+    // By where its next turn runs, not the sandbox this one still lives in.
+    Ok(lets_more || super::containment::placed(ctx, row)? < was.kept)
+}
+
+/// The threads that let go of the member's word in one step ([`moved`],
+/// [`retargeted`]), and what says which words go with them: read once,
+/// however many let go.
+struct Going {
+    threads: BTreeSet<ThreadId>,
+    /// Each thread's parent, archived or removed ones too, and whether it
+    /// is there still.
+    line: HashMap<ThreadId, (Option<ThreadId>, bool)>,
+}
+
+impl Going {
+    fn of(ctx: &Ctx, threads: BTreeSet<ThreadId>) -> R<Going> {
+        Ok(Going { threads, line: super::reach::parents_of_all(ctx)? })
     }
-    row.helper_answers_pending_directed.clear();
-    for message in &mut row.queued {
-        // His own messages waiting say it anew.
-        if !matches!(message.by, Actor::Member { .. }) {
-            message.directed_by = None;
+
+    /// `thread`'s parents, nearest first, up to its root, as
+    /// `reach::threads_under` walks them.
+    fn above(&self, thread: &ThreadId) -> Vec<&ThreadId> {
+        let mut out: Vec<&ThreadId> = Vec::new();
+        let mut at = self.line.get(thread).and_then(|(parent, _)| parent.as_ref());
+        while let Some(id) = at {
+            if out.len() >= ROOT_DEPTH || id == thread || out.contains(&id) {
+                break;
+            }
+            let Some((parent, _)) = self.line.get(id) else { break };
+            out.push(id);
+            at = parent.as_ref();
         }
+        out
     }
-    if let Some(cut) = &mut row.cut_for {
-        cut.directed_by = None;
-        // Nor is what goes on from it his: the hub's.
-        if matches!(cut.by, Actor::Member { .. }) {
-            cut.by = Actor::Hub;
+
+    /// Whether `auth`, on `thread`, came down to it through a thread over
+    /// it that lets go. One he said to a thread under that one himself is
+    /// that thread's own.
+    fn through(&self, thread: &ThreadId, auth: &DirectAuth) -> bool {
+        let over: Vec<&ThreadId> = self.above(thread).into_iter().filter(|over| self.threads.contains(*over)).collect();
+        if over.is_empty() {
+            return false;
         }
+        let said_under = match &auth.root_thread {
+            Some(root) if self.line.get(root).is_some_and(|(_, there)| *there) => self.above(root),
+            _ => Vec::new(),
+        };
+        over.iter().any(|over| !said_under.contains(over))
     }
-    // Whether what would come back to `thread` is let go: any of its own.
-    let goes = |thread: &ThreadId, auth: &DirectAuth| *thread == id || (under.contains(thread) && through(auth));
-    let let_go_questions = |asked: &mut Vec<PeerQuestion>| {
+
+    /// Whether what would come back to `thread` is let go: any of a
+    /// thread's own that lets go.
+    fn goes(&self, thread: &ThreadId, auth: &DirectAuth) -> bool {
+        self.threads.contains(thread) || self.through(thread, auth)
+    }
+
+    /// Lets go of what `row` holds of it, and of the questions put to it.
+    /// Whether that changed anything.
+    fn clear(&self, row: &mut Thread) -> bool {
+        let id = row.id.clone();
+        let own = self.threads.contains(&id);
         let mut changed = false;
-        for question in asked {
-            if question.asker_directed_by.as_ref().is_some_and(|auth| goes(&question.from, auth)) {
-                question.asker_directed_by = None;
+        for question in &mut row.peer_questions {
+            changed |= question.asker_directed_by.take_if(|auth| self.goes(&question.from, auth)).is_some();
+        }
+        changed |= row.directed_by.take_if(|auth| self.goes(&id, auth)).is_some();
+        for message in &mut row.queued {
+            // His own messages waiting say it anew.
+            let anew = own && matches!(message.by, Actor::Member { .. });
+            changed |= message.directed_by.take_if(|auth| if anew { self.through(&id, auth) } else { self.goes(&id, auth) }).is_some();
+        }
+        let pending = row.helper_answers_pending_directed.len();
+        row.helper_answers_pending_directed.retain(|answer| !self.goes(&id, &answer.directed_by));
+        changed |= row.helper_answers_pending_directed.len() != pending;
+        if let Some(cut) = &mut row.cut_for {
+            changed |= cut.directed_by.take_if(|auth| self.goes(&id, auth)).is_some();
+            // Nor is what goes on from it his: the hub's.
+            if own && matches!(cut.by, Actor::Member { .. }) {
+                cut.by = Actor::Hub;
                 changed = true;
             }
+        }
+        // One that waits keeps its id as it starts. Where the turn before it
+        // let go, that one is said still: what it had taken may be put back,
+        // and one that goes on from it says so as it starts ([`goes_on`]).
+        let says = match row.state {
+            ThreadState::Running => true,
+            ThreadState::Queued => !last_let_go(row),
+            _ => false,
+        };
+        if own && says && row.let_go_turn != row.turn {
+            row.let_go_turn = row.turn.clone();
+            changed = true;
         }
         changed
-    };
-    let_go_questions(&mut row.peer_questions);
-    for mut other in ctx.list::<Thread>("state != 'archived'", &[])? {
-        if other.id == id {
-            continue;
-        }
-        let mut changed = let_go_questions(&mut other.peer_questions);
-        if under.contains(&other.id) {
-            if other.directed_by.as_ref().is_some_and(through) {
-                other.directed_by = None;
-                changed = true;
-            }
-            for message in other.queued.iter_mut().filter(|m| m.directed_by.as_ref().is_some_and(through)) {
-                message.directed_by = None;
-                changed = true;
-            }
-            let pending = other.helper_answers_pending_directed.len();
-            other.helper_answers_pending_directed.retain(|answer| !through(&answer.directed_by));
-            changed |= other.helper_answers_pending_directed.len() != pending;
-            if let Some(cut) = other.cut_for.as_mut().filter(|cut| cut.directed_by.as_ref().is_some_and(through)) {
-                cut.directed_by = None;
-                changed = true;
-            }
-        }
-        if changed {
-            ctx.put(&mut other)?;
-        }
     }
-    // A job may run in one thread and wake another (`notify_thread`).
-    for mut job in ctx.list::<Job>(&format!("({}) = 1", crate::schema::JOB_ACTIVE), &[])? {
-        if job.directed_by.as_ref().is_some_and(|auth| goes(&job.thread, auth) || job.notify_thread.as_ref().is_some_and(|wakes| goes(wakes, auth))) {
-            job.directed_by = None;
-            ctx.put(&mut job)?;
+
+    /// [`Going::clear`] for every thread there is but `but`, whose row the
+    /// caller keeps, and for the jobs that run. Only what changed is
+    /// written.
+    fn clear_the_rest(&self, ctx: &mut Ctx, but: Option<&ThreadId>) -> R<()> {
+        for mut row in ctx.list::<Thread>("state != 'archived'", &[])? {
+            if Some(&row.id) != but && self.clear(&mut row) {
+                ctx.put(&mut row)?;
+            }
         }
+        // A job may run in one thread and wake another (`notify_thread`).
+        for mut job in ctx.list::<Job>(&format!("({}) = 1", crate::schema::JOB_ACTIVE), &[])? {
+            if job.directed_by.as_ref().is_some_and(|auth| self.goes(&job.thread, auth) || job.notify_thread.as_ref().is_some_and(|wakes| self.goes(wakes, auth))) {
+                job.directed_by = None;
+                ctx.put(&mut job)?;
+            }
+        }
+        Ok(())
     }
-    Ok(true)
 }
 
 /// Whether the turn `row` runs or waits with let go of the member's word
 /// ([`Thread::let_go_turn`]) and he has not said it again since: his own
 /// word on a turn that let go came after ([`moved`] cleared what it had), by
 /// his steer, his yes or a message of his it took. One passed down to it by
-/// a parent, a level deeper, is not his own.
+/// a parent, a level deeper, is not his own; nor is another member's.
 pub(crate) fn let_go(row: &Thread) -> bool {
-    row.let_go_turn.is_some() && row.let_go_turn == row.turn && !own_word(row)
+    row.let_go_turn.is_some() && row.let_go_turn == row.turn && !said_anew(row)
+}
+
+/// Whether what `row`'s turn carries says anew the word it let go of: the
+/// member's own word to it ([`own_word`]), and on a turn a member started,
+/// that same member's.
+fn said_anew(row: &Thread) -> bool {
+    let anothers = matches!((&row.turn_by, &row.directed_by), (Some(Actor::Member { member }), Some(auth)) if *member != auth.member);
+    own_word(row) && !anothers
 }
 
 /// Whether what `row`'s turn carries is the member's own word to it.
@@ -304,21 +399,80 @@ fn own_word(row: &Thread) -> bool {
 }
 
 /// Whether the turn that took the message the hub puts back on `row` now
-/// (`failed` and `front` on `hub.steer_folded`) had let go of his word: the
-/// one running, or the last one where it has ended already.
+/// (`front` on `hub.steer_folded`, whether its turn failed, was parked or
+/// was stopped by the hub) had let go of his word: the
+/// one running, or the last one where it has ended already, also while the
+/// turn that goes on from it waits or once that one was dropped
+/// ([`goes_on`]).
 pub(crate) fn put_back_let_go(row: &Thread) -> bool {
     if row.state == ThreadState::Running {
         return let_go(row);
     }
+    last_let_go(row)
+}
+
+/// Whether the last turn of `row` that ran had let go of the member's word
+/// ([`Thread::let_go_turn`]).
+fn last_let_go(row: &Thread) -> bool {
     row.let_go_turn.is_some() && row.let_go_turn.as_ref() == row.last_turn.as_ref().map(|over| &over.turn)
+}
+
+/// `row`'s turn, starting now, goes on from its last one, cut short: where
+/// that one let go of the member's word, this one has too. Said only as it
+/// starts: one that waits may be dropped (its project stopped, its place in
+/// the queue cancelled, interrupted), and what the last turn had taken is
+/// then put back from that one.
+pub(crate) fn goes_on(row: &mut Thread) {
+    if last_let_go(row) && !own_word(row) {
+        row.let_go_turn = row.turn.clone();
+    }
 }
 
 /// Whether `message`, a member's, was put back from a turn that had let go
 /// of his word ([`put_back_let_go`]): put back so, it carries none, as any
 /// other of his on a thread that may carry one does. The turn that takes it
-/// is the hub's, as a cut turn's that let go is.
+/// is the hub's, as a cut turn's that let go is, and nothing of his that
+/// comes later joins it (`channel::joinable`).
 pub(crate) fn taken_let_go(row: &Thread, message: &QueuedMessage) -> bool {
-    message.id.starts_with(super::run::FAILED) && message.directed_by.is_none() && message.from_routine.is_none() && of_message(row, &message.by).is_some()
+    let put_back = message.id.starts_with(super::run::FAILED) || message.id.starts_with(super::run::FOLDED);
+    put_back && message.directed_by.is_none() && message.from_routine.is_none() && of_message(row, &message.by).is_some()
+}
+
+/// `row`'s running turn acts from here on what a steer brought (`directed`,
+/// none where it brought no word). The member's own word says it anew on a
+/// turn that had let go of it ([`Thread::let_go_turn`]): the turn is his
+/// again, and so is a message of his put back from it, once it ended too.
+/// His answer to its ask is his own word as his steer is, unless it is a no
+/// (`hub::tell_ask_thread`); taken back, see [`answer_taken_back`]. Another
+/// member's steer says nothing of his. Whether the row changed.
+pub(crate) fn steered(row: &mut Thread, directed: Option<DirectAuth>) -> bool {
+    let changed = row.directed_by != directed;
+    row.directed_by = directed;
+    if said_anew(row) && row.let_go_turn.is_some() && row.let_go_turn == row.turn {
+        row.let_go_turn = None;
+        return true;
+    }
+    changed
+}
+
+/// The member took back an answer that carried his word to `row`'s thread
+/// (given at `given_at`): the turn running now acts on none of it, and has
+/// let go of his word. So has one that ended since he gave it: the answer may
+/// have said his word anew on a turn that let go ([`steered`]), so what that
+/// turn took is put back with none. Whether the row changed.
+pub(crate) fn answer_taken_back(row: &mut Thread, given_at: Millis) -> bool {
+    let turn = match row.state {
+        ThreadState::Running => row.turn.clone(),
+        // A turn that waits, moved as it did, keeps its own mark.
+        _ if row.let_go_turn.is_some() && row.let_go_turn == row.turn => None,
+        _ => row.last_turn.as_ref().filter(|over| over.at >= given_at).map(|over| over.turn.clone()),
+    };
+    let mut changed = row.state == ThreadState::Running && row.directed_by.take().is_some();
+    if turn.is_some() && row.let_go_turn != turn {
+        row.let_go_turn = turn;
+        changed = true;
+    }
+    changed
 }
 
 /// A turn of `row` starting with the message at the head of its queue: one
@@ -337,28 +491,39 @@ pub(crate) fn starts_with_head(row: &mut Thread) {
     }
 }
 
-/// How each thread in `role` holds the member's word, and where its next
-/// turn runs, before the role's target is changed ([`role_moved`]).
-pub(crate) fn held_in_role(ctx: &Ctx, role: &RoleId) -> R<Vec<(ThreadId, Held, Option<super::containment::Kept>)>> {
-    ctx.list::<Thread>("role = ? AND state != 'archived'", &[Sql::Text(role.to_string())])?
+/// How a thread held the member's word, and how it was kept where its next
+/// turn ran, before a target it may inherit is changed ([`retargeted`]).
+pub(crate) type HeldAt = (ThreadId, Held, Option<super::containment::Kept>);
+
+/// How each thread `filter` picks holds the member's word, and where its next
+/// turn runs, before the target of its role, its project or the workspace is
+/// changed ([`retargeted`]).
+pub(crate) fn held_where(ctx: &Ctx, filter: &str, args: &[Sql]) -> R<Vec<HeldAt>> {
+    ctx.list::<Thread>(filter, args)?
         .iter()
         .map(|row| Ok((row.id.clone(), held(ctx, row)?, super::containment::placed(ctx, row)?)))
         .collect()
 }
 
-/// The role's target changed: each of its threads that now runs elsewhere
-/// lets go of the member's word as one set to run there is ([`moved`]). One
+/// A role's, a project's or the workspace's target changed: each of the
+/// threads it may move (`was`, from [`held_where`]) that is now kept
+/// otherwise lets go of the member's word as one set to run there is ([`moved`]). One
 /// with a target of its own, or that stays in the sandbox it lives in, runs
 /// where it did.
-pub(crate) fn role_moved(ctx: &mut Ctx, was: Vec<(ThreadId, Held, Option<super::containment::Kept>)>) -> R<()> {
+/// All at once: a change for the whole workspace reads each thread and job
+/// once more, and writes those alone that held some of his word.
+pub(crate) fn retargeted(ctx: &mut Ctx, was: Vec<HeldAt>) -> R<()> {
+    let mut threads = BTreeSet::new();
     for (thread, held, placed) in was {
-        // As it is now: one let go of before may have changed it.
-        let mut row: Thread = ctx.need(thread.as_str())?;
-        if super::containment::placed(ctx, &row)? != placed && moved(ctx, held, &mut row)? {
-            ctx.put(&mut row)?;
+        let row: Thread = ctx.need(thread.as_str())?;
+        if super::containment::placed(ctx, &row)? != placed && lets_go(ctx, held, &row)? {
+            threads.insert(thread);
         }
     }
-    Ok(())
+    if threads.is_empty() {
+        return Ok(());
+    }
+    Going::of(ctx, threads)?.clear_the_rest(ctx, None)
 }
 
 /// What a `helper` settling or stuck passes back up to `parent`: `auth`,
@@ -412,7 +577,7 @@ pub(crate) fn joined<'a>(mut each: impl Iterator<Item = Option<&'a DirectAuth>>)
 
 /// [`effective_direct_auth`] of the thread acting now, if a thread is, for
 /// a pinned page of `project`'s wiki (none: a contact's). None from an
-/// Isolated VM, whose every such change is the member's to say; and from a
+/// Isolated VM or an Agent-Managed server, whose every such change is the member's to say; and from a
 /// cloud sandbox, none but for its own project's.
 pub(crate) fn of_caller(ctx: &Ctx, project: Option<&ProjectId>) -> R<Option<DirectAuth>> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(None) };
@@ -591,6 +756,120 @@ mod tests {
                 ctx.put(&mut him)?;
                 assert_eq!(super::effective_direct_auth(ctx, &row)?, None);
                 row.directed_by = None;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A turn is the member's own only while it runs on his message and
+    /// carries his own word still, on a thread that may carry one, for a
+    /// member who has access: anything short of that names no one.
+    #[test]
+    fn a_turn_is_the_members_own_only_while_it_carries_his_own_live_word() {
+        let (mut store, owner, thread) = his_running_turn();
+        let routine: RoutineId = "rtn_01JD0000000000000000000000".parse().unwrap();
+        store
+            .with_ctx(Actor::Hub, 2_000, |ctx| {
+                let row: Thread = ctx.need(thread.as_str())?;
+                assert_eq!(super::members_own_turn(ctx, &row)?, Some(owner.clone()));
+
+                type Change<'a> = Box<dyn Fn(&mut Thread) + 'a>;
+                let not_his: Vec<(&str, Change)> = vec![
+                    ("at rest", Box::new(|row| row.state = ThreadState::Warm)),
+                    ("waiting", Box::new(|row| row.state = ThreadState::Queued)),
+                    ("no turn", Box::new(|row| row.turn = None)),
+                    ("the hub's turn", Box::new(|row| row.turn_by = Some(Actor::Hub))),
+                    ("another member's turn", Box::new(|row| row.turn_by = Some(Actor::Member { member: "mem_01JD0000000000000000000001".parse().unwrap() }))),
+                    ("no one's turn", Box::new(|row| row.turn_by = None)),
+                    ("no word", Box::new(|row| row.directed_by = None)),
+                    ("let go", Box::new(|row| (row.directed_by, row.let_go_turn) = (None, row.turn.clone()))),
+                    ("passed down", Box::new(|row| row.directed_by.as_mut().unwrap().depth = 1)),
+                    ("steered by a routine", Box::new(|row| row.turn_routine = Some(routine.clone()))),
+                    ("begun on a routine's turn", Box::new(|row| row.from_routine_turn = Some(routine.clone()))),
+                    ("held by a routine", Box::new(|row| row.routine_hold = Some(routine.clone()))),
+                    ("a member never known", Box::new(|row| row.directed_by.as_mut().unwrap().member = "mem_01JD0000000000000000000000".parse().unwrap())),
+                ];
+                for (what, change) in &not_his {
+                    let mut other = row.clone();
+                    change(&mut other);
+                    assert_eq!(super::members_own_turn(ctx, &other)?, None, "{what}");
+                }
+
+                let mut him: Member = ctx.need(owner.as_str())?;
+                him.revoked = true;
+                ctx.put(&mut him)?;
+                assert_eq!(super::members_own_turn(ctx, &row)?, None, "his access gone");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// His own word steered into a turn that let go of it makes that turn
+    /// his again, by either way in; a parent's, or no word at all, does not.
+    #[test]
+    fn his_own_word_steered_in_makes_a_turn_that_let_go_his_again() {
+        let (mut store, owner, thread) = his_running_turn();
+        store
+            .with_ctx(Actor::Hub, 2_000, |ctx| {
+                let mut row: Thread = ctx.need(thread.as_str())?;
+                let his = DirectAuth::of(owner.clone(), &thread);
+                (row.directed_by, row.let_go_turn) = (None, row.turn.clone());
+                ctx.put(&mut row)?;
+
+                let mut told = row.clone();
+                assert!(!super::steered(&mut told, None) && super::let_go(&told));
+                assert!(super::steered(&mut told, his.down(&thread)) && super::let_go(&told), "a parent's");
+                assert!(super::steered(&mut told, Some(his.clone())));
+                assert_eq!((told.directed_by.as_ref(), told.let_go_turn.as_ref()), (Some(&his), None));
+                assert!(!super::steered(&mut told, Some(his.clone())), "nothing more to change");
+                // Said by his yes first, his steer still makes the turn his.
+                let mut yes = Thread { directed_by: Some(his.clone()), ..row.clone() };
+                assert!(super::steered(&mut yes, Some(his.clone())) && yes.let_go_turn.is_none());
+
+                // The hub's own steer of his words, as `thread.steer` does.
+                assert!(crate::reduce::run::steer_running(ctx, &row, "told-1", "There too", &Actor::Member { member: owner.clone() }, serde_json::json!({}))?);
+                let now: Thread = ctx.need(thread.as_str())?;
+                assert_eq!((now.directed_by, now.let_go_turn), (Some(his), None));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Another member's word, steered into a turn of his, makes it no turn
+    /// of the other's own; and another member rewording his message put back
+    /// says none of his word, which he does by rewording it himself.
+    #[test]
+    fn another_members_steer_or_edit_is_not_his_own_word() {
+        let (mut store, owner, thread) = his_running_turn();
+        let sam: MemberId = "mem_01JD0000000000000000000002".parse().unwrap();
+        let his = Actor::Member { member: owner.clone() };
+        store
+            .with_ctx(Actor::Hub, 2_000, |ctx| {
+                let owners: Member = ctx.need(owner.as_str())?;
+                ctx.put(&mut Member { id: sam.clone(), name: "Sam".into(), role: MemberRole::Member, rev: Revision::ZERO, created_rev: Revision::ZERO, ..owners })?;
+                let mut row: Thread = ctx.need(thread.as_str())?;
+                (row.directed_by, row.let_go_turn) = (None, row.turn.clone());
+                row.queued.clear();
+                ctx.put(&mut row)?;
+                let back = SteerFolded { front: true, failed: true, ..SteerFolded::plain(thread.clone(), "Set the time zone".into(), his.clone(), Vec::new(), None) };
+                crate::reduce::run::steer_folded(ctx, &back)?;
+                assert_eq!(ctx.need::<Thread>(thread.as_str())?.queued[0].directed_by, None, "the premise: put back with none");
+                for (by, says) in [(Actor::Member { member: sam.clone() }, None), (his.clone(), Some(owner.clone()))] {
+                    ctx.actor = by.clone();
+                    let message = ctx.need::<Thread>(thread.as_str())?.queued[0].id.clone();
+                    let edit = QueuedEdit { thread: thread.clone(), message, text: format!("Set it, says {by:?}"), mentions: None, execution_target: None };
+                    crate::reduce::run::queued_edit(ctx, &edit)?;
+                    assert_eq!(ctx.need::<Thread>(thread.as_str())?.queued[0].directed_by.as_ref().map(|auth| auth.member.clone()), says, "{by:?}");
+                    let steer = ThreadText { thread: thread.clone(), text: "There too".into(), mentions: Vec::new(), execution_target: None };
+                    crate::reduce::run::thread_steer(ctx, &steer)?;
+                    let row: Thread = ctx.need(thread.as_str())?;
+                    assert_eq!(row.directed_by.as_ref().map(|auth| Actor::Member { member: auth.member.clone() }).as_ref(), Some(&by), "the premise: on that word");
+                    assert_eq!(super::members_own_turn(ctx, &row)?, says, "{by:?}");
+                    // Nor does another's steer say his word anew on a turn
+                    // that let go of it: his message is put back with none.
+                    let his_steer = says.is_some();
+                    assert_eq!((row.let_go_turn.is_none(), !super::put_back_let_go(&row)), (his_steer, his_steer), "{by:?}");
+                }
                 Ok(())
             })
             .unwrap();

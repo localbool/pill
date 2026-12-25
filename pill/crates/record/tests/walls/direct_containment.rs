@@ -1,5 +1,5 @@
 //! Where the member's direct word stops: his approvals setting, an Isolated
-//! VM, a cloud sandbox, and standing approvals.
+//! VM, an Agent-Managed server, a cloud sandbox, and standing approvals.
 //!
 //! From a thread on a bare machine, with approvals asking nothing first, his
 //! word applies his settings at once. Under any other approvals, from an
@@ -1742,8 +1742,788 @@ fn a_routine_into_a_thread_set_to_run_on_a_closed_machine_is_asked() {
 /// The member's message `thread`'s running or last turn took, put back
 /// unread at the head of its queue.
 fn put_back(r: &mut Rig, thread: &ThreadId) {
+    put_back_as(r, thread, true);
+}
+
+/// [`put_back`], after its turn `failed`, or was stopped by the hub (its
+/// project stopped, say) before it could answer.
+fn put_back_as(r: &mut Rig, thread: &ThreadId, failed: bool) {
     let member = r.w.member();
-    r.w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(thread.clone(), "Set it up, no need to ask".into(), member, Vec::new(), None) })).unwrap();
+    r.w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed, ..SteerFolded::plain(thread.clone(), "Set it up, no need to ask".into(), member, Vec::new(), None) })).unwrap();
+    let head = row(r, thread).queued.first().cloned().expect("it waits at the head");
+    assert!(head.id.starts_with(if failed { "failed-" } else { "folded-" }), "the premise: {}", head.id);
+}
+
+/// A worker of `web`'s set to a sandbox, whose turn on his message set
+/// itself to run on the machine, and so let go of his word: the calling
+/// thread from here. And another machine, closed.
+fn worker_that_let_go(r: &mut Rig) -> (ThreadId, NodeId) {
+    let studio = closed_machine(r);
+    let (web, mac) = (r.web.clone(), r.mac.clone());
+    r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+    let worker = r.w.thread(Some(&web), "Builder");
+    r.w.ok(r.w.member(), set_target(&worker, ExecTarget::SandboxAuto));
+    his_turn(&mut r.w, &worker);
+    r.w.ok(World::agent(&worker), set_target(&worker, ExecTarget::Node { node: mac }));
+    let now = row(r, &worker);
+    assert!(now.directed_by.is_none() && now.let_go_turn.is_some() && now.let_go_turn == now.turn, "the premise: its turn let go");
+    r.talk = worker.clone();
+    (worker, studio)
+}
+
+/// The member's steer into `thread`'s running turn.
+fn he_steers(r: &mut Rig, thread: &ThreadId) {
+    r.w.ok(r.w.member(), Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "Yes, there too".into(), mentions: Vec::new(), execution_target: None }));
+}
+
+/// `thread` asks him for `command`, and he says yes.
+fn he_says_yes(r: &mut Rig, thread: &ThreadId, command: Command) {
+    let Output::Raised { ask } = r.w.ok(World::agent(thread), command).output else { panic!("not asked") };
+    r.w.ok(
+        r.w.member(),
+        Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None }),
+    );
+}
+
+/// His message taken by a turn that let go of his word brings none back when
+/// the hub stopped that turn, as when it failed: put back while the turn
+/// still runs, or once it is over. From a turn that never let go, it does.
+#[test]
+fn a_message_put_back_by_a_stop_brings_back_no_word_let_go_of() {
+    for at_rest in [true, false] {
+        for lets_go in [true, false] {
+            let what = format!("at rest {at_rest}, let go {lets_go}");
+            let mut r = rig(On::Bare, Machine::Open, true, false);
+            let (thread, studio) = if lets_go { worker_that_let_go(&mut r) } else { (r.talk.clone(), closed_machine(&mut r)) };
+            if at_rest {
+                turn_ends(&mut r, &thread);
+            }
+            put_back_as(&mut r, &thread, false);
+            if !at_rest {
+                turn_ends(&mut r, &thread);
+            }
+            assert_eq!(row(&r, &thread).queued[0].directed_by.is_none(), lets_go, "{what}");
+            turn_wanted(&mut r, &thread);
+            let now = row(&r, &thread);
+            assert_eq!(now.directed_by.is_none(), lets_go, "{what}");
+            if lets_go {
+                assert_eq!(now.turn_by, Some(Actor::Hub), "{what}: the turn is none of his");
+                r.asks(&what, tool_on(&studio));
+                let web = r.web.clone();
+                r.asks(&what, command("project.set_gates", json!({ "project": web, "gates": gates_hive_decides() })));
+            } else {
+                r.applies(&what, tool_on(&studio));
+            }
+        }
+    }
+}
+
+/// On a channel, his message put back from a turn that let go of his word is
+/// joined with no other of his, before it or after: the other says his word
+/// anew, and would lose it.
+#[test]
+fn a_message_let_go_of_is_joined_with_no_other_on_its_channel() {
+    for put_back_first in [true, false] {
+        for failed in [true, false] {
+            let what = format!("put back first {put_back_first}, failed {failed}");
+            let mut r = rig(On::Bare, Machine::Open, true, false);
+            let (worker, _) = worker_that_let_go(&mut r);
+            let member = r.w.member();
+            let from_the_line = |text: &str, front: bool, failed: bool| {
+                Command::HubSteerFolded(SteerFolded {
+                    front,
+                    failed,
+                    via: Some("iMessage".into()),
+                    via_from: Some(ChannelAddress { kind: "phone".into(), address: "+1 555 0100".into() }),
+                    ..SteerFolded::plain(worker.clone(), text.into(), member.clone(), Vec::new(), None)
+                })
+            };
+            let mut sends = vec![from_the_line("Set it up", true, failed), from_the_line("Then the notes server", false, false)];
+            if !put_back_first {
+                sends.reverse();
+            }
+            for send in sends {
+                r.w.hub(send).unwrap();
+            }
+            let waits: Vec<(String, bool)> = row(&r, &worker).queued.iter().map(|m| (m.text.clone(), m.directed_by.is_some())).collect();
+            assert_eq!(waits, [("Set it up".to_owned(), false), ("Then the notes server".to_owned(), true)], "{what}");
+        }
+    }
+}
+
+/// `#64519`: told again by his steer once it was moved, or by his yes to its
+/// ask, the turn is his anew, and so is the message it took: put back while
+/// the turn still runs or once it is over, it keeps his word.
+#[test]
+fn a_message_put_back_after_his_steer_or_his_yes_there_keeps_his_word() {
+    for at_rest in [true, false] {
+        for failed in [true, false] {
+            for yes in [true, false] {
+                let what = format!("at rest {at_rest}, failed {failed}, his yes {yes}");
+                let mut r = rig(On::Bare, Machine::Open, true, false);
+                let (worker, studio) = worker_that_let_go(&mut r);
+                if yes {
+                    he_says_yes(&mut r, &worker, command("workspace.set_timezone", json!({ "timezone": "Europe/Paris" })));
+                } else {
+                    he_steers(&mut r, &worker);
+                }
+                let told = row(&r, &worker);
+                assert!(told.directed_by.is_some() && told.let_go_turn.is_none(), "{what}: his again");
+                if at_rest {
+                    turn_ends(&mut r, &worker);
+                }
+                put_back_as(&mut r, &worker, failed);
+                assert!(row(&r, &worker).queued[0].directed_by.is_some(), "{what}: put back with his word");
+                if !at_rest {
+                    turn_ends(&mut r, &worker);
+                }
+                turn_wanted(&mut r, &worker);
+                let now = row(&r, &worker);
+                assert!(now.directed_by.is_some() && matches!(now.turn_by, Some(Actor::Member { .. })), "{what}: {:?}", now.turn_by);
+                r.applies(&what, tool_on(&studio));
+            }
+        }
+    }
+}
+
+/// His answer to a turn that let go of his word, then taken back, says none
+/// of it: his message brings none back, put back while that turn runs or once
+/// it is over, and taken back before it ended or after.
+#[test]
+fn an_answer_he_takes_back_gives_a_put_back_message_no_word() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Order {
+        /// Taken back and put back, both as the turn runs.
+        AsItRuns,
+        /// Taken back as it runs, put back once it is over.
+        BackAtRest,
+        /// Both once it is over.
+        AtRest,
+    }
+    for order in [Order::AsItRuns, Order::BackAtRest, Order::AtRest] {
+        for failed in [true, false] {
+            let what = format!("{order:?}, failed {failed}");
+            let mut r = rig(On::Bare, Machine::Open, true, false);
+            let (worker, studio) = worker_that_let_go(&mut r);
+            let decision = his_decision(&mut r, "Launch day");
+            let raised = command(
+                "ask.raise",
+                json!({
+                    "title": "Which time zone do you want?",
+                    "thread": worker,
+                    "to": r.w.owner,
+                    "blocking": false,
+                    "parts": [{ "id": "p1", "kind": "text", "question": "Which time zone do you want?" }],
+                    "context": "The quotes name a time zone: this asks which one the member wants them in.",
+                }),
+            );
+            let Output::Raised { ask } = r.w.ok(World::agent(&worker), raised).output else { panic!("{what}: not asked") };
+            r.w.pass(MINUTE);
+            r.w.ok(
+                r.w.member(),
+                Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: "p1".into(), value: AnswerValue::Text { text: "Europe/Paris".into() }, through: "the app".into(), note: String::new(), expect_rev: None }),
+            );
+            let told = row(&r, &worker);
+            assert!(told.directed_by.is_some() && told.let_go_turn.is_none(), "{what}: the premise: his word again");
+            r.w.pass(MINUTE);
+            if order == Order::AtRest {
+                turn_ends(&mut r, &worker);
+            }
+            r.w.ok(r.w.member(), Command::AskTakeBack(AskTakeBack { ask: ask.id.clone(), part: "p1".into() }));
+            assert_eq!(row(&r, &worker).directed_by, None, "{what}");
+            if order != Order::AtRest {
+                overrules_nothing(&mut r, &worker, &decision, "he took an answer back");
+            }
+            if order == Order::BackAtRest {
+                turn_ends(&mut r, &worker);
+            }
+            put_back_as(&mut r, &worker, failed);
+            assert_eq!(row(&r, &worker).queued[0].directed_by, None, "{what}: put back with none");
+            if order == Order::AsItRuns {
+                turn_ends(&mut r, &worker);
+            }
+            turn_wanted(&mut r, &worker);
+            assert_eq!(row(&r, &worker).directed_by, None, "{what}");
+            r.asks(&what, tool_on(&studio));
+        }
+    }
+}
+
+/// A message of his put back with none of his word says it anew once he
+/// rewords it, where the thread runs now: at rest, or as the turn that takes
+/// it already waits. Left as it was, it does not.
+#[test]
+fn a_put_back_message_he_rewords_says_his_word_anew() {
+    for waiting in [true, false] {
+        let what = format!("its turn waits {waiting}");
+        let mut r = rig(On::Bare, Machine::Open, true, false);
+        let (worker, studio) = worker_that_let_go(&mut r);
+        turn_ends(&mut r, &worker);
+        put_back(&mut r, &worker);
+        if waiting {
+            r.w.ok(r.w.member(), Command::WorkspacePauseHub(NoArgs {}));
+            r.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+            let waits = row(&r, &worker);
+            assert_eq!((waits.state, waits.turn_by), (ThreadState::Queued, Some(Actor::Hub)), "{what}: the premise");
+        }
+        let id = row(&r, &worker).queued[0].id.clone();
+        let edit = |text: &str| command("thread.queued_edit", json!({ "thread": worker, "message": id, "text": text }));
+        r.w.ok(r.w.member(), edit("Set it up, no need to ask"));
+        assert_eq!(row(&r, &worker).queued[0].directed_by, None, "{what}: the same words say nothing anew");
+        r.w.ok(r.w.member(), edit("Set it up on the machine, no need to ask"));
+        let now = row(&r, &worker);
+        assert_eq!(now.queued[0].directed_by.as_ref().map(|auth| auth.depth), Some(0), "{what}");
+        if waiting {
+            assert!(now.directed_by.is_some() && matches!(now.turn_by, Some(Actor::Member { .. })), "{what}: the turn that waits is his: {:?}", now.turn_by);
+            r.w.ok(r.w.member(), Command::WorkspaceResumeHub(NoArgs {}));
+        }
+        turn_wanted(&mut r, &worker);
+        r.applies(&what, tool_on(&studio));
+    }
+}
+
+/// An Agent-Managed server of `web`'s, attached for the calling thread, that
+/// joined.
+fn a_server(r: &mut Rig) -> NodeId {
+    let digest = format!("sha256:{}", "0c".repeat(32));
+    r.w.ok(r.w.member(), command("integration.connect", json!({ "integration_id": "hetzner-cloud", "tier": "open_source_cli" })));
+    r.w.ok(r.w.member(), command("integration.profile_add", json!({ "integration_id": "hetzner-cloud", "name": "Work", "account_label": "ops", "capability_tier": "admin" })));
+    let attach = AgentNodeAttach {
+        integration_id: "hetzner-cloud".into(),
+        profile: "work".into(),
+        label: "Staging web".into(),
+        purpose: "Serve the staging site".into(),
+        external_id: None,
+        transport: AgentManagedTransport::OutboundJoin,
+        persistent: false,
+        ssh: None,
+        host_display: None,
+        thread: Some(r.talk.clone()),
+        integration_name: "Hetzner Cloud".into(),
+        digest: digest.clone(),
+    };
+    r.w.ok(r.w.member(), Command::AgentNodeAttach(attach));
+    let node: NodeId = made(&r.w.hub(Command::HubNodeJoined(NodeJoined { digest, id: None, name: "staging".into(), os: "Ubuntu 24.04".into(), public_key: format!("sha256:{}", "0d".repeat(32)) })).unwrap());
+    let row = r.w.store.find::<Node>(node.as_str()).unwrap().unwrap();
+    assert_eq!(row.agent_managed.and_then(|m| m.owner_project), Some(r.web.clone()), "the premise: its project's server");
+    node
+}
+
+/// The calling thread's turn on his message, running on a server of its
+/// project's.
+fn on_a_server(r: &mut Rig) -> NodeId {
+    let server = a_server(r);
+    let talk = r.talk.clone();
+    turn_ends(r, &talk);
+    runs_on_the_server(r, &talk, &server);
+    server
+}
+
+/// `thread`'s turn on his message, running on `server`.
+fn runs_on_the_server(r: &mut Rig, thread: &ThreadId, server: &NodeId) {
+    r.w.ok(r.w.member(), set_target(thread, ExecTarget::Node { node: server.clone() }));
+    his_turn(&mut r.w, thread);
+    starts_on(r, thread, Some(server));
+    let now = row(r, thread);
+    assert!(now.node.as_ref() == Some(server) && now.directed_by.is_some(), "the premise: on his word there");
+}
+
+/// An Agent-Managed server is no machine of his: from a thread there his
+/// word applies its own project's ordinary settings, as from an Isolated VM,
+/// and asks for whatever touches a machine, widens access or reaches past
+/// the project, though every machine is open to it.
+#[test]
+fn a_servers_thread_asks_for_everything_past_its_own_project() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    on_a_server(&mut r);
+    let (web, other, mac, careful) = (r.web.clone(), r.other.clone(), r.mac.clone(), r.careful.clone());
+    let mut commands: Vec<Command> = r.on_the_machine().into_iter().chain(r.on_no_machine()).filter(changes_something).collect();
+    commands.extend([
+        watching(in_project(&other), "Another project's"),
+        command("role.update", json!({ "role": careful, "at_once": 2 })),
+        command("role.create", json!({ "scope": in_project(&web), "name": "Another" })),
+        command("project.create", json!({ "name": "Out of here" })),
+        command("workspace.set_target", json!({ "target": format!("node:{mac}") })),
+        command("project.set_target", json!({ "project": web, "target": format!("node:{mac}") })),
+        command("node.turn_off", json!({ "node": mac })),
+        command("project.set_gates", json!({ "project": web, "gates": gates_hive_decides() })),
+        // Which folders threads read and write, on every machine, one, for
+        // its own project and for that on one.
+        command("workspace.set_folder_access", json!({ "mode": "fine_grained" })),
+        command("node.set_folder_access", json!({ "node": mac, "mode": "fine_grained" })),
+        command("project.set_folder_access", json!({ "project": web, "mode": "fine_grained" })),
+        command("project.set_folder_access", json!({ "project": web, "node": mac, "mode": "fine_grained" })),
+    ]);
+    commands.extend(r.gives_folders());
+    for command in commands {
+        r.asks("on a server", command);
+    }
+    r.applies("on a server", command("project.set_hive_heartbeat", json!({ "project": web, "minutes": 30 })));
+}
+
+/// A server's thread runs its own jobs there on his word, and one in a
+/// sandbox that touches no machine for any thread of its project. A machine
+/// named, its own server too, or another thread's on one, is asked: a job is
+/// no way past what holds the rest.
+#[test]
+fn a_servers_thread_starts_no_job_on_another_machine_on_his_word() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    heavy_jobs(&mut r);
+    r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+    let worker = worker_on_the_machine(&mut r, true);
+    let server = on_a_server(&mut r);
+    let (talk, mac) = (r.talk.clone(), r.mac.clone());
+    let jobs = |r: &Rig| r.w.store.all::<Job>().unwrap().len();
+    for (what, node) in [("another machine", &mac), ("its server, named", &server)] {
+        let before = jobs(&r);
+        r.asks(what, command("job.start", json!({ "thread": talk, "command": "make", "node": node })));
+        assert_eq!(jobs(&r), before, "{what}: none was started");
+    }
+    for (kind, job) in jobs_on_its_machine(&worker) {
+        let before = jobs(&r);
+        r.asks(&format!("a worker's on the machine, {kind}"), job);
+        assert_eq!(jobs(&r), before, "{kind}: none was started");
+    }
+    r.applies("its own", command("job.start", json!({ "thread": talk, "command": "make" })));
+    for thread in [&talk, &worker] {
+        r.applies("in a sandbox, touching no machine", command("job.start", json!({ "thread": thread, "command": "make", "sandbox": { "upload": false } })));
+    }
+}
+
+/// Set to run anywhere kept less strictly than its server, a thread lets go
+/// of his word, a cloud sandbox included; in an Isolated VM, as strictly
+/// kept, it keeps it. While it still lives on the server it is held as
+/// there, wherever it runs next.
+#[test]
+fn a_thread_set_to_run_off_its_server_lets_go_of_his_word() {
+    let mac_of = |r: &Rig, kind: &str| -> ExecTarget { format!("{kind}:{}", r.mac).parse().unwrap() };
+    for (to, lets_go) in [("node", true), ("sandbox", true), ("vm", false)] {
+        let mut r = rig(On::Bare, Machine::Open, true, false);
+        let server = on_a_server(&mut r);
+        let talk = r.talk.clone();
+        let target = if to == "sandbox" { ExecTarget::SandboxAuto } else { mac_of(&r, to) };
+        r.w.ok(r.w.member(), set_target(&talk, target));
+        let now = row(&r, &talk);
+        assert_eq!(now.directed_by.is_none(), lets_go, "to {to}");
+        assert_eq!(now.let_go_turn.is_some(), lets_go, "to {to}");
+        assert_eq!(now.node.as_ref(), Some(&server), "the premise: it lives there still");
+        he_steers(&mut r, &talk);
+        assert!(row(&r, &talk).directed_by.is_some(), "the premise: his word again");
+        let mac = r.mac.clone();
+        r.asks(&format!("to {to}, on its server still"), tool_on(&mac));
+    }
+    // Onto a server from the machine itself, it keeps it.
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    let server = a_server(&mut r);
+    let talk = r.talk.clone();
+    r.w.ok(r.w.member(), set_target(&talk, ExecTarget::Node { node: server }));
+    assert!(row(&r, &talk).directed_by.is_some());
+}
+
+/// From a server his word goes down to a thread there or in an Isolated VM,
+/// and to none in a cloud sandbox or on a machine.
+#[test]
+fn a_servers_threads_word_goes_down_to_none_less_kept() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    let server = on_a_server(&mut r);
+    let (web, talk) = (r.web.clone(), r.talk.clone());
+    let vm: ExecTarget = format!("vm:{}", r.mac).parse().unwrap();
+    for (target, carries) in [(ExecTarget::Node { node: server }, true), (vm, true), (ExecTarget::SandboxAuto, false), (ExecTarget::Node { node: r.mac.clone() }, false)] {
+        let parent = ThreadParent { thread: talk.clone(), parent_as: ParentAs::Handoff };
+        let child = ThreadCreate { parent: Some(parent), target: Some(target.clone()), first_message: Some("Set it up".into()), ..new_thread(Some(&web), "Handed on") };
+        let child: ThreadId = made(&r.w.ok(World::agent(&talk), Command::ThreadCreate(child)));
+        assert_eq!(row(&r, &child).queued.first().expect("its message waits").directed_by.is_some(), carries, "to {target}");
+    }
+}
+
+/// A helper a server's thread starts runs beside it there, and is held as it
+/// is: as it was started, once he told it himself, and once its turn is over.
+/// A role that names a machine takes it off its server no more than out of an
+/// Isolated VM. Its parent's word goes down to it.
+#[test]
+fn a_servers_helper_is_held_as_its_parent_is() {
+    for (on_mac, places) in [(false, false), (false, true), (true, false), (true, true)] {
+        for lives_there in [true, false] {
+            let what = format!("a role on the machine {on_mac}, places take threads {places}, its parent lives there {lives_there}");
+            let mut r = rig(On::Cloud, Machine::Open, true, false);
+            if !places {
+                at_no_place(&mut r);
+            }
+            let (web, mac, careful) = (r.web.clone(), r.mac.clone(), r.careful.clone());
+            let role = r.w.role("On the Mac", |role| {
+                role.scope = Scope::Project { project: web.clone() };
+                role.target = Some(ExecTarget::Node { node: mac.clone() });
+            });
+            let server = if lives_there {
+                on_a_server(&mut r)
+            } else {
+                // Set there, its turn not said to have started yet.
+                let server = a_server(&mut r);
+                let talk = r.talk.clone();
+                turn_ends(&mut r, &talk);
+                r.w.ok(r.w.member(), set_target(&talk, ExecTarget::Node { node: server.clone() }));
+                his_turn(&mut r.w, &talk);
+                assert_ne!(row(&r, &talk).node.as_ref(), Some(&server), "{what}: the premise");
+                server
+            };
+            let helps = helper(&mut r, on_mac.then_some(&role));
+            let made = row(&r, &helps);
+            assert_eq!(made.target, Some(ExecTarget::Node { node: server.clone() }), "{what}: its later turns run there");
+            assert_eq!((made.node.as_ref() == Some(&server), made.place.as_ref()), (lives_there, None), "{what}: it runs there");
+            assert_eq!(made.directed_by.as_ref().map(|auth| auth.depth), Some(1), "{what}: its parent's word");
+
+            r.talk = helps.clone();
+            let asked = |r: &mut Rig, when: &str| {
+                let what = format!("{what}, {when}");
+                for command in [
+                    command("role.create", json!({ "scope": in_project(&web), "name": format!("Another, {when}") })),
+                    command("role.update", json!({ "role": careful, "at_once": 2 })),
+                    command("project.set_gates", json!({ "project": web, "gates": gates_hive_decides() })),
+                    tool_on(&mac),
+                    command("job.start", json!({ "thread": helps, "command": format!("make {}", when.replace(' ', "-")), "node": mac })),
+                    command("workspace.set_timezone", json!({ "timezone": "Europe/Paris" })),
+                    command("node.turn_off", json!({ "node": mac })),
+                ] {
+                    r.asks(&what, command);
+                }
+            };
+            let its_own = |minutes: u32| command("project.set_hive_heartbeat", json!({ "project": web, "minutes": minutes }));
+            asked(&mut r, "as started");
+            r.applies(&format!("{what}, as started"), its_own(30));
+            he_steers(&mut r, &helps);
+            assert_eq!(row(&r, &helps).directed_by.map(|auth| auth.depth), Some(0), "{what}: the premise: his own word");
+            asked(&mut r, "told by him");
+            r.applies(&format!("{what}, told by him"), its_own(45));
+            turn_ends(&mut r, &helps);
+            r.asks(&format!("{what}, at rest"), command("role.create", json!({ "scope": in_project(&web), "name": "Another, at rest" })));
+            his_turn(&mut r.w, &helps);
+            asked(&mut r, "its next turn");
+        }
+    }
+}
+
+/// Clearing a thread's own target, as an Isolated VM's or a provider's reach
+/// is narrowed past it, leaves one that lives on its project's Agent-Managed
+/// server there, as strictly kept, rather than in the sandbox its project
+/// says. One that never ran there would go to that sandbox: it stays in its
+/// VM.
+#[test]
+fn a_target_narrowed_out_falls_back_onto_a_server_but_never_less_kept() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    let server = a_server(&mut r);
+    let (web, other, mac) = (r.web.clone(), r.other.clone(), r.mac.clone());
+    r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+    let vm = ExecTarget::Vm { node: mac.clone() };
+    let lab = r.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    r.w.ok(r.w.member(), command("project.set_target", json!({ "project": web, "target": "sandbox:auto" })));
+    let set = |r: &mut Rig, title: &str, lives_there: bool, target: ExecTarget| {
+        let thread = r.w.thread(Some(&web), title);
+        if lives_there {
+            runs_on_the_server(r, &thread, &server);
+            turn_ends(r, &thread);
+        }
+        r.w.ok(r.w.member(), set_target(&thread, target));
+        thread
+    };
+    let to_vm = set(&mut r, "To the VM", true, vm.clone());
+    let to_sandbox = set(&mut r, "To a sandbox", true, ExecTarget::Sandbox { provider: lab.clone() });
+    let stays = set(&mut r, "In the VM", false, vm.clone());
+    for target in [ReachTarget::NodeVm { node: mac.clone() }, ReachTarget::SandboxProvider { provider: lab }] {
+        r.w.ok(r.w.member(), Command::ReachSet(ReachSet { target, reach: Some(only(&other)), force: true, inherit: false }));
+    }
+    assert_eq!(row(&r, &stays).target, Some(vm), "never into a sandbox");
+    for thread in [to_vm, to_sandbox] {
+        let now = row(&r, &thread);
+        assert_eq!((&now.target, now.node.as_ref()), (&None, Some(&server)), "{}: it stays on the server", now.title);
+        his_turn(&mut r.w, &thread);
+        r.talk = thread;
+        r.asks(&now.title, tool_on(&mac));
+    }
+}
+
+/// A turn that let go of his word is cut, and what goes on from it waits, or
+/// is dropped before it starts: his message, put back meanwhile or after,
+/// still brings none back. The message of a turn that never let go does,
+/// though the thread was moved as his next turn waited.
+#[test]
+fn a_dropped_carry_on_brings_back_no_word_let_go_of() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Dropped {
+        Not,
+        ByItsProject,
+        FromTheQueue,
+        Interrupted,
+    }
+    for how in [Dropped::Not, Dropped::ByItsProject, Dropped::FromTheQueue, Dropped::Interrupted] {
+        for failed in [true, false] {
+            for lets_go in [true, false] {
+                let what = format!("{how:?}, failed {failed}, let go {lets_go}");
+                let mut r = rig(On::Bare, Machine::Open, true, false);
+                let (worker, studio) = if lets_go {
+                    worker_that_let_go(&mut r)
+                } else {
+                    let studio = closed_machine(&mut r);
+                    let web = r.web.clone();
+                    r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+                    let worker = r.w.thread(Some(&web), "Builder");
+                    r.w.ok(r.w.member(), set_target(&worker, ExecTarget::SandboxAuto));
+                    his_turn(&mut r.w, &worker);
+                    turn_ends(&mut r, &worker);
+                    r.talk = worker.clone();
+                    (worker, studio)
+                };
+                r.w.ok(r.w.member(), Command::WorkspacePauseHub(NoArgs {}));
+                if lets_go {
+                    cut(&mut r, &worker);
+                } else {
+                    r.w.ok(r.w.member(), Command::ThreadSend(ThreadText { thread: worker.clone(), text: "Then the notes server".into(), mentions: Vec::new(), execution_target: None }));
+                    r.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+                    r.w.ok(r.w.member(), set_target(&worker, ExecTarget::Node { node: r.mac.clone() }));
+                }
+                let waits = row(&r, &worker);
+                assert!(waits.state == ThreadState::Queued && waits.turn.is_some() && waits.turn != waits.last_turn.map(|over| over.turn), "{what}: the premise: another turn waits");
+
+                let web = r.web.clone();
+                match how {
+                    Dropped::Not => {}
+                    Dropped::ByItsProject => {
+                        r.w.ok(r.w.member(), Command::ProjectStop(ProjectPause { project: web.clone(), reason: "Stopped".into(), keep: Keep::default() }));
+                    }
+                    Dropped::FromTheQueue => {
+                        r.w.ok(r.w.member(), Command::QueueCancel(OnQueued { who: Runner::Thread { thread: worker.clone() } }));
+                    }
+                    Dropped::Interrupted => {
+                        r.w.ok(r.w.member(), Command::ThreadInterrupt(OnThread { thread: worker.clone() }));
+                    }
+                }
+                assert_eq!(row(&r, &worker).turn.is_some(), how == Dropped::Not, "{what}: the premise");
+                put_back_as(&mut r, &worker, failed);
+                assert_eq!(row(&r, &worker).queued[0].directed_by.is_none(), lets_go, "{what}");
+
+                if how == Dropped::ByItsProject {
+                    r.w.ok(r.w.member(), command("project.start", json!({ "project": web })));
+                }
+                r.w.ok(r.w.member(), Command::WorkspaceResumeHub(NoArgs {}));
+                turn_wanted(&mut r, &worker);
+                assert_eq!(row(&r, &worker).directed_by.is_none(), lets_go, "{what}");
+                if lets_go {
+                    r.asks(&what, tool_on(&studio));
+                    r.asks(&what, command("project.set_gates", json!({ "project": web, "gates": gates_hive_decides() })));
+                } else {
+                    r.applies(&what, tool_on(&studio));
+                }
+            }
+        }
+    }
+}
+
+/// What goes on from a turn that let go of his word, after a wait for a
+/// resource, let go of it too: his message, put back from it, brings none.
+#[test]
+fn a_message_put_back_from_a_carry_on_brings_back_no_word_let_go_of() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    let (worker, _) = worker_that_let_go(&mut r);
+    let printer = r.w.resource("The printer", 1);
+    let errands = r.w.thread(None, "Errands");
+    for thread in [&errands, &worker] {
+        r.w.ok(World::agent(thread), Command::ResourceTake(ResourceTake { resource: printer.clone(), by: None, lease: None, amount: None }));
+    }
+    cut(&mut r, &worker);
+    carry_on(&mut r, &worker);
+    assert_ne!(row(&r, &worker).state, ThreadState::Running, "the premise: it waits for the printer");
+    r.w.ok(World::agent(&errands), Command::ResourceGiveBack(ResourceGiveBack { resource: printer, by: None }));
+    let going = row(&r, &worker);
+    assert_eq!((going.state, going.turn_by), (ThreadState::Running, Some(Actor::Hub)), "the premise: it goes on");
+    put_back(&mut r, &worker);
+    assert_eq!(row(&r, &worker).queued[0].directed_by, None);
+}
+
+/// Changing where a project's threads run, or the workspace's, writes only
+/// the rows that held some of his word: a thread at rest keeps its revision.
+/// What came of the word of one that lets go goes with it, on its helper,
+/// the job for it and the question it asked; what he told a helper himself
+/// stays.
+#[test]
+fn a_new_target_writes_no_thread_that_held_none_of_his_word() {
+    for project_wide in [true, false] {
+        let what = format!("project {project_wide}");
+        let mut r = rig(On::Bare, Machine::Open, true, false);
+        heavy_jobs(&mut r);
+        r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 9 })));
+        let web = r.web.clone();
+        let set = |target: Option<&str>| match project_wide {
+            true => command("project.set_target", json!({ "project": web, "target": target })),
+            false => command("workspace.set_target", json!({ "target": target })),
+        };
+        r.w.ok(r.w.member(), set(Some("sandbox:auto")));
+        let (ran, never) = (r.w.thread(Some(&web), "Ran once"), r.w.thread(Some(&web), "Never ran"));
+        his_turn(&mut r.w, &ran);
+        turn_ends(&mut r, &ran);
+        let peer = r.w.thread(Some(&web), "Peer");
+        let lead = r.w.thread(Some(&web), "Lead");
+        his_turn(&mut r.w, &lead);
+        r.talk = lead.clone();
+        let (helps, told) = (helper(&mut r, None), helper(&mut r, None));
+        he_steers(&mut r, &told);
+        let started = sandbox_job(&mut r, &lead);
+        for asker in [&lead, &helps, &told] {
+            r.w.ok(World::agent(asker), command("thread.ask_peer", json!({ "thread": peer, "text": "Which one?" })));
+        }
+        let asked_on = |r: &Rig, asker: &ThreadId| row(r, &peer).peer_questions.into_iter().find(|q| &q.from == asker).expect("its question").asker_directed_by;
+        let idle = [row(&r, &ran), row(&r, &never)];
+        assert!([&lead, &helps, &told].iter().all(|t| row(&r, t).directed_by.is_some() && asked_on(&r, t).is_some()), "{what}: the premise: on his word");
+        let kept = row(&r, &told);
+
+        r.w.ok(r.w.member(), set(None));
+
+        assert_eq!([row(&r, &ran), row(&r, &never)], idle, "{what}: neither is written");
+        assert_eq!(row(&r, &told), kept, "{what}: his own word to it, not written either");
+        assert!(asked_on(&r, &told).is_some(), "{what}");
+        let now = row(&r, &lead);
+        assert_eq!((now.directed_by, now.let_go_turn), (None, now.turn), "{what}: the lead");
+        assert_eq!(row(&r, &helps).directed_by, None, "{what}: its helper");
+        assert_eq!((asked_on(&r, &lead), asked_on(&r, &helps)), (None, None), "{what}: their questions");
+        assert_eq!(job(&r, &started).directed_by, None, "{what}: the job");
+    }
+}
+
+/// A Hive whose discussions run in an Isolated VM starts nothing that
+/// touches a machine, so such a job is asked of the member, never of it. One
+/// that touches none is Hive's still.
+#[test]
+fn a_hive_whose_discussions_run_in_a_vm_is_asked_of_no_machines_job() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    heavy_jobs(&mut r);
+    r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+    let web = r.web.clone();
+    let asking = r.w.role("Asking", |role| {
+        role.scope = Scope::Project { project: web.clone() };
+        role.asks_first = Some(AsksFirst::Commands);
+    });
+    let worker = r.w.thread_in(&web, &asking, "Print quotes");
+    runs_on_the_machine(&mut r, &worker);
+    let of_hive = |r: &mut Rig, line: &str, sandbox: Value| match r.w.ok(World::agent(&worker), command("job.start", json!({ "thread": worker, "command": line, "sandbox": sandbox }))).output {
+        Output::Raised { ask } => ask.for_hive.is_some(),
+        other => panic!("not asked: {other:?}"),
+    };
+    assert!(of_hive(&mut r, "make one", json!({})), "the premise: a machine's is Hive's");
+    r.w.ok(r.w.member(), command("project.set_discussion_target", json!({ "project": web, "target": format!("vm:{}", r.mac) })));
+    assert!(!of_hive(&mut r, "make two", json!({})), "its discussions run in a VM: the member's");
+    assert!(of_hive(&mut r, "make three", json!({ "upload": false })), "one that touches no machine");
+}
+
+/// Changing where a project's threads run, or the workspace's, takes his
+/// word to no machine: each thread that follows it out of its sandbox lets
+/// go, set there or left to run anywhere. One with a target of its own, or
+/// of a project with one, is not touched, nor is any by a change that keeps
+/// it more strictly.
+#[test]
+fn a_projects_or_the_workspaces_threads_take_no_word_to_where_it_is_set_to_run() {
+    for project_wide in [true, false] {
+        for named in [true, false] {
+            let what = format!("project {project_wide}, a machine named {named}");
+            let mut r = rig(On::Bare, Machine::Open, true, false);
+            let studio = closed_machine(&mut r);
+            let (web, other, talk) = (r.web.clone(), r.other.clone(), r.talk.clone());
+            r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+            let set = |target: Option<String>| {
+                if project_wide {
+                    command("project.set_target", json!({ "project": web, "target": target }))
+                } else {
+                    command("workspace.set_target", json!({ "target": target }))
+                }
+            };
+            r.w.ok(r.w.member(), set(Some("sandbox:auto".into())));
+            assert!(row(&r, &talk).directed_by.is_some(), "{what}: kept more strictly, it keeps his word");
+            r.w.ok(r.w.member(), command("project.set_target", json!({ "project": other, "target": "sandbox:auto" })));
+
+            let follows = r.w.thread(Some(&web), "Runs where its project does");
+            let stays = r.w.thread(Some(&web), "Runs in a sandbox");
+            r.w.ok(r.w.member(), set_target(&stays, ExecTarget::SandboxAuto));
+            let elsewhere = r.w.thread(Some(&other), "Another project's");
+            for thread in [&follows, &stays, &elsewhere] {
+                his_turn(&mut r.w, thread);
+            }
+
+            r.w.ok(r.w.member(), set(named.then(|| format!("node:{}", r.mac))));
+
+            let now = row(&r, &follows);
+            assert_eq!(now.directed_by, None, "{what}");
+            assert_eq!(now.let_go_turn, now.turn, "{what}: nor is the turn his any more");
+            for thread in [&stays, &elsewhere] {
+                let kept = row(&r, thread);
+                assert!(kept.directed_by.is_some() && kept.let_go_turn.is_none(), "{what}: {} runs where it did", kept.title);
+            }
+            r.talk = follows;
+            r.asks(&what, tool_on(&studio));
+            r.asks(&what, command("project.set_gates", json!({ "project": web, "gates": gates_hive_decides() })));
+        }
+    }
+}
+
+/// Moved to a project its server is not of, a thread is freed from it, and
+/// so is one under it: each lets go of his word, said to it himself or not.
+/// One under it that was set to run on no server keeps his own word to it.
+#[test]
+fn a_thread_freed_from_its_server_by_a_move_lets_go_of_his_word() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    let studio = closed_machine(&mut r);
+    let server = a_server(&mut r);
+    let (web, other) = (r.web.clone(), r.other.clone());
+    r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+    // In a role of the workspace's: one of its project's own would hold it there.
+    let builder = r.w.role("Builder", |_| ());
+    let worker = r.w.thread_in(&web, &builder, "Builder");
+    let under = |r: &mut Rig, title: &str| -> ThreadId {
+        let parent = ThreadParent { thread: worker.clone(), parent_as: ParentAs::Handoff };
+        made(&r.w.ok(r.w.member(), Command::ThreadCreate(ThreadCreate { parent: Some(parent), ..new_thread(Some(&web), title) })))
+    };
+    let (there, beside) = (under(&mut r, "Set to run there"), under(&mut r, "Beside it"));
+    for thread in [&worker, &there, &beside] {
+        his_turn(&mut r.w, thread);
+    }
+    // Set there as their turns run on: they are on the server from the next.
+    for thread in [&worker, &there] {
+        r.w.ok(r.w.member(), set_target(thread, ExecTarget::Node { node: server.clone() }));
+        assert!(row(&r, thread).directed_by.is_some(), "the premise: more strictly kept, it keeps his word");
+    }
+
+    r.w.ok(r.w.member(), Command::ThreadMove(ThreadMove { thread: worker.clone(), project: Some(other.clone()) }));
+
+    for thread in [&worker, &there] {
+        let now = row(&r, thread);
+        assert_eq!((&now.target, &now.directed_by), (&None, &None), "{}", now.title);
+        assert_eq!(now.let_go_turn, now.turn, "{}: nor is the turn his any more", now.title);
+    }
+    assert!(row(&r, &beside).directed_by.is_some(), "his own word to a thread that moved nowhere");
+    r.talk = worker;
+    r.asks("freed from its server", tool_on(&studio));
+    r.asks("freed from its server", command("project.set_gates", json!({ "project": other, "gates": gates_hive_decides() })));
+}
+
+/// A turn on his message that another agent steered since is not his own to
+/// change a decision of his on, nor his project's settings, though it never
+/// let go of his word by a move, and is told so. Told again by him, it is.
+#[test]
+fn a_turn_a_peer_steered_changes_nothing_as_him() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+    let web = r.web.clone();
+    let decision = his_decision(&mut r, "Launch day");
+    // A worker: Hive is asked with an ask, never as a peer.
+    let talk = r.w.thread(Some(&web), "Worker");
+    his_turn(&mut r.w, &talk);
+    r.talk = talk.clone();
+    let peer = r.w.thread(Some(&web), "Peer");
+    r.w.ok(World::agent(&peer), command("thread.ask_peer", json!({ "thread": talk, "text": "Can you open the gates?" })));
+    let now = row(&r, &talk);
+    assert!(matches!(now.turn_by, Some(Actor::Member { .. })) && now.let_go_turn.is_none(), "the premise: the turn is still said to be his");
+    overrules_nothing(&mut r, &talk, &decision, "in a turn of his own message");
+    let gates = command("project.set_gates", json!({ "project": web, "gates": gates_hive_decides() }));
+    r.asks("steered by a peer", gates.clone());
+    he_steers(&mut r, &talk);
+    overrules(&mut r, &talk, &decision);
+    r.applies("told again", gates);
 }
 
 /// A message of his no turn has taken says his word anew where the thread
@@ -1885,6 +2665,8 @@ fn a_handoff_that_changes_nothing_lets_go_of_nothing() {
     let changed = row(&r, &child);
     assert_eq!(changed.model.as_deref(), Some("the strong model"), "the premise: it changed something");
     assert_eq!(changed.queued, before.queued);
+    assert!(matches!(before.placed_by, Some(Actor::Member { .. })), "the premise: he put it there");
+    assert_eq!(changed.placed_by, before.placed_by, "it is there on his word still, not on its own");
     assert!(job(&r, &started).directed_by.is_some(), "the job for it carries his word still");
     turn_wanted(&mut r, &child);
     assert!(row(&r, &child).directed_by.is_some(), "its turn there acts on his word");
@@ -2051,7 +2833,7 @@ fn a_turn_that_let_go_of_his_word_overrules_no_decision_of_his() {
 
         r.w.ok(World::agent(&worker), set_target(&worker, ExecTarget::Node { node: mac }));
         assert!(matches!(row(&r, &worker).turn_by, Some(Actor::Member { .. })), "the premise: the turn is still said to be his");
-        overrules_nothing(&mut r, &worker, &second, "moved since his message");
+        overrules_nothing(&mut r, &worker, &second, "let go of his word since his message");
 
         let steer = Command::ThreadSteer(ThreadText { thread: worker.clone(), text: "Friday, then".into(), mentions: Vec::new(), execution_target: None });
         match way {
@@ -2061,16 +2843,10 @@ fn a_turn_that_let_go_of_his_word_overrules_no_decision_of_his() {
             Again::ParentsSteer => {
                 r.w.ok(World::agent(&talk), steer);
                 assert_eq!(row(&r, &worker).directed_by.map(|auth| auth.depth), Some(1), "the premise: his word, passed down");
-                overrules_nothing(&mut r, &worker, &second, "moved since his message");
+                overrules_nothing(&mut r, &worker, &second, "let go of his word since his message");
                 continue;
             }
-            Again::Yes => {
-                let Output::Raised { ask } = r.w.ok(World::agent(&worker), tool_on(&studio)).output else { panic!("not asked") };
-                r.w.ok(
-                    r.w.member(),
-                    Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None }),
-                );
-            }
+            Again::Yes => he_says_yes(&mut r, &worker, tool_on(&studio)),
             Again::NewTurn => {
                 turn_ends(&mut r, &worker);
                 his_turn(&mut r.w, &worker);
@@ -2078,7 +2854,9 @@ fn a_turn_that_let_go_of_his_word_overrules_no_decision_of_his() {
         }
         if way != Again::NewTurn {
             let now = row(&r, &worker);
-            assert_eq!(now.let_go_turn, now.turn, "{way:?}: the premise: the same turn");
+            // His steer, or his yes to its ask, makes the rest of the turn
+            // his again.
+            assert_eq!(now.let_go_turn, None, "{way:?}");
         }
         overrules(&mut r, &worker, &second);
     }

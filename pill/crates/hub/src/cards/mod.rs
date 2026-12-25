@@ -848,6 +848,10 @@ async fn caller_of(way: &WayIn, thread: &ThreadId) -> Result<Caller, String> {
                 None => false,
             };
             let open = store.assistant_caller_open(&id)?;
+            let own_turn = match &row {
+                Some(row) => store.members_own_turn(row)?.is_some(),
+                None => false,
+            };
             // The contact a contact's conversation is for, as it reads now.
             let person = match row.as_ref().and_then(|row| row.assistant.as_ref()).filter(|_| row.as_ref().is_some_and(is_contacts)) {
                 Some(tag) => store.find::<pill_proto::Contact>(tag.contact_id.as_str())?,
@@ -856,11 +860,11 @@ async fn caller_of(way: &WayIn, thread: &ThreadId) -> Result<Caller, String> {
             let ws = store.find::<Workspace>(WORKSPACE_KEY)?;
             let mut members: Vec<Member> = store.all::<Member>()?.into_iter().filter(|m| !m.revoked).collect();
             members.sort_by(|a, b| (a.role != pill_proto::MemberRole::Owner, a.id.as_str()).cmp(&(b.role != pill_proto::MemberRole::Owner, b.id.as_str())));
-            Ok((row, project, owners, open, ws, members.into_iter().next().map(|m| m.id), person))
+            Ok((row, project, owners, open, own_turn, ws, members.into_iter().next().map(|m| m.id), person))
         })
         .await
         .map_err(|err| err.to_string())?;
-    let (row, project, owners, open, ws, owner, person) = found;
+    let (row, project, owners, open, own_turn, ws, owner, person) = found;
     let row = row.ok_or("this thread is not in the record")?;
     let contact = is_contacts(&row);
     makes_cards(contact, open, way.cards_enabled())?;
@@ -876,7 +880,7 @@ async fn caller_of(way: &WayIn, thread: &ThreadId) -> Result<Caller, String> {
         }
     };
     // A contact's word is never the member's.
-    let member_turn = !contact && members_turn(&row);
+    let member_turn = !contact && own_turn;
     Ok(Caller { thread: thread.clone(), project: row.project, owners_assistant, blanket, member_turn, said_at: row.last_member_at, owner, contact })
 }
 
@@ -902,12 +906,6 @@ fn makes_cards(contact: bool, open: bool, on: bool) -> Result<(), String> {
         return Err("this thread is sealed in: it makes no cards".into());
     }
     Ok(())
-}
-
-/// Whether the thread's turn is the member's own: started by him, and no
-/// routine's run (nor a hub wake, an action's or a job's).
-fn members_turn(row: &Thread) -> bool {
-    matches!(row.turn_by, Some(Actor::Member { .. })) && row.from_routine_turn.is_none() && row.turn_routine.is_none()
 }
 
 /// Whether the gate opens at once: the member's own word in his own turn,

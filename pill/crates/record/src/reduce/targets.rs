@@ -15,6 +15,7 @@ use pill_proto::command::*;
 use pill_proto::targets::{is_vm_target, Bound, ExecTarget, Places};
 use pill_proto::vm::{ActiveVm, VmNetwork, VmReport};
 use pill_proto::*;
+use rusqlite::types::Value as Sql;
 use serde_json::json;
 
 use super::reach;
@@ -302,8 +303,11 @@ pub(crate) fn workspace_set_target(ctx: &mut Ctx, a: &SetTarget) -> R<Output> {
     if ws.default_target == a.target {
         return skipped("new runs start there already");
     }
+    // Any thread may run where the workspace says.
+    let held = super::direct::held_where(ctx, "state != 'archived'", &[])?;
     ws.default_target = a.target.clone();
     ctx.put(&mut ws)?;
+    super::direct::retargeted(ctx, held)?;
     ctx.emit(EventKind::WorkspaceTargetSet, ctx::row_ref(&ws), json!({ "target": a.target }));
     Ok(Output::Done)
 }
@@ -318,8 +322,10 @@ pub(crate) fn project_set_target(ctx: &mut Ctx, a: &ProjectSetTarget) -> R<Outpu
     if project.target == a.target {
         return skipped("its threads run there already");
     }
+    let held = super::direct::held_where(ctx, "project = ? AND state != 'archived'", &[Sql::Text(project.id.to_string())])?;
     project.target = a.target.clone();
     ctx.put(&mut project)?;
+    super::direct::retargeted(ctx, held)?;
     ctx.emit(EventKind::ProjectTargetSet, ctx::row_ref(&project), json!({ "target": a.target }));
     Ok(Output::Done)
 }
@@ -548,15 +554,19 @@ pub(crate) fn isolating(target: &ExecTarget) -> bool {
 /// Whether a thread's own target `was` stays when a forced reach narrows
 /// it out (`reach::thread_targets_left_out`): kept, failing closed, when
 /// clearing it would let the thread run where it was kept from. That is
-/// out of an Isolated VM onto anything but another one, out of any
-/// isolation (a VM or a sandbox) onto a bare machine or nowhere, or back
-/// onto what was narrowed (`still_on`: a provider it lives in the sandbox
+/// anywhere it is kept off the bare machine less strictly
+/// (`containment::target_kept`): out of an Isolated VM or an Agent-Managed
+/// server onto anything but either, out of a sandbox onto a bare machine or
+/// nowhere; or back onto what was narrowed (`still_on`: a provider it lives in the sandbox
 /// of, or where new runs start naming it). Read as the hub places it with
 /// no target of its own (`effective_for_bound`).
 pub(crate) fn own_target_kept(ctx: &Ctx, thread: &Thread, was: &ExecTarget, still_on: impl Fn(&ExecTarget) -> bool) -> R<bool> {
     let fallback = effective_with(ctx, thread.project.as_ref(), thread.role.as_ref(), None, Some(thread))?;
-    let fallback = fallback.as_ref();
-    Ok((is_vm_target(was) && !fallback.is_some_and(is_vm_target)) || (isolating(was) && !fallback.is_some_and(isolating)) || fallback.is_some_and(still_on))
+    let then = match &fallback {
+        Some(target) => super::containment::target_kept(ctx, target)?,
+        None => None,
+    };
+    Ok(then < super::containment::target_kept(ctx, was)? || fallback.as_ref().is_some_and(still_on))
 }
 
 /// Where a thread runs isolated now, if it does.

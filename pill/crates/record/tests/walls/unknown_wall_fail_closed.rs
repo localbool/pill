@@ -250,6 +250,9 @@ fn a_workspace_setting_on_the_members_turn_is_asked_from_behind_an_unknown_wall(
             t.state = ThreadState::Running;
             t.turn = Some(turn.clone());
             t.turn_by = Some(member.clone());
+            // On his own word, as any turn on his message is: the wall alone
+            // keeps it from the workspace's settings.
+            t.directed_by = Some(DirectAuth::of(w.owner.clone(), thread));
         });
     }
     let timezone = |w: &World| w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().timezone;

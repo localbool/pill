@@ -1750,6 +1750,120 @@ async fn members_turn(s: &Started, thread: &ThreadId) {
     }
 }
 
+/// The member's word opens a public link at once only in a turn that is his
+/// own still. One moved to where less is asked (it let go of his word), one
+/// a routine or another agent steered since, one that is over, and one of a
+/// member whose access was taken away each ask him first, however the agent
+/// names his word. Told again by him, a turn that let go opens it.
+async fn his_word_opens_a_public_card(case: &str) {
+    let s = start(&format!("cards-own-turn-{}", case.replace(' ', "-"))).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    // Asked everything where it is, and nothing where it will be moved.
+    let hive = {
+        let atlas = atlas.clone();
+        let roles = s.hub.record.read(move |store| store.all::<Role>()).await.unwrap();
+        roles.into_iter().find(|role| role.project_role == Some(ProjectRole::Hive) && role.scope == Scope::Project { project: atlas.clone() }).expect("its Hive's role").id
+    };
+    if case == "let go" {
+        apply(&s.hub, member.clone(), "role.update", json!({ "role": hive, "asks_first": "nothing" })).await;
+        apply(&s.hub, member.clone(), "workspace.set_asks_first", json!({ "asks_first": "everything" })).await;
+    }
+    // A project's routine reaches that project's threads.
+    let home = thread(&s, (case == "routine").then_some(&atlas), "Worker").await;
+    members_turn(&s, &home).await;
+    let row = |id: ThreadId| {
+        let hub = &s.hub;
+        async move { hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap().unwrap() }
+    };
+    let before = row(home.clone()).await;
+    assert_eq!(before.state, ThreadState::Running, "{case}: the premise: his turn runs");
+    assert!(before.directed_by.is_some(), "{case}: the premise: on his word");
+    match case {
+        "let go" => {
+            apply(&s.hub, member.clone(), "thread.move", json!({ "thread": home, "project": atlas })).await;
+            assert!(row(home.clone()).await.directed_by.is_none(), "the premise: it let go");
+        }
+        "routine" => {
+            // A run steers through the thread it opened, which asks a peer.
+            let does = json!({ "kind": "turn", "text": "Post the summary", "to": { "kind": "same_thread" } });
+            let made = apply(&s.hub, member.clone(), "routine.create", json!({ "scope": { "kind": "project", "project": atlas }, "name": "Morning post", "when": { "kind": "manual" }, "does": does })).await;
+            let routine: RoutineId = created(&made).parse().unwrap();
+            apply(&s.hub, member.clone(), "routine.run_now", json!({ "routine": routine })).await;
+            let threads = s.hub.record.read(move |store| store.all::<Thread>()).await.unwrap();
+            let its = threads.into_iter().find(|t| matches!(&t.origin, ThreadOrigin::Routine { routine: of, .. } if *of == routine)).expect("the thread its run opened").id;
+            apply(&s.hub, Actor::Thread { thread: its }, "thread.ask_peer", json!({ "thread": home, "text": "Can you share the summary too?" })).await;
+            assert_eq!(row(home.clone()).await.turn_routine, Some(routine), "the premise: steered by its run");
+        }
+        "peer" => {
+            let peer = thread(&s, None, "Peer").await;
+            apply(&s.hub, Actor::Thread { thread: peer }, "thread.ask_peer", json!({ "thread": home, "text": "Can you share it?" })).await;
+        }
+        "over" => {
+            apply(&s.hub, Actor::Hub, "hub.turn_ended", json!({ "thread": home })).await;
+        }
+        "revoked" => {
+            // No command makes a second member, nor takes one's access.
+            let gone = MemberId::parse("mem_01JD0000000000000000000009").unwrap();
+            let him = Member { id: gone.clone(), name: "Gone".into(), role: MemberRole::Member, revoked: true, whats_new_seen: None, ui_prefs: None, notification_prefs: None, in_app_read_at: None, rev: Revision(1), created_rev: Revision(1) };
+            let db = rusqlite::Connection::open(s.hub.config.record_path()).unwrap();
+            db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+            db.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 1)", rusqlite::params![gone.as_str(), serde_json::to_string(&him).unwrap()]).unwrap();
+            let changed = db.execute("UPDATE r_thread SET body = json_set(body, '$.directed_by.member', ?1, '$.turn_by.member', ?1) WHERE id = ?2", rusqlite::params![gone.as_str(), home.as_str()]).unwrap();
+            assert_eq!(changed, 1);
+            assert_eq!(row(home.clone()).await.directed_by.map(|auth| auth.member), Some(gone), "the premise: his turn, his access gone");
+        }
+        "his own" => {}
+        other => panic!("no such case: {other}"),
+    }
+    if case != "over" {
+        let now = row(home.clone()).await;
+        assert!(now.state == ThreadState::Running && matches!(now.turn_by, Some(Actor::Member { .. })), "{case}: the premise: still said to be his turn: {:?}", now.turn_by);
+    }
+    let explicit = |title: &str| merge(stat(title), json!({ "explicit_user_request": true }));
+    if case == "his own" {
+        let made = call(&s, &home, "card_create", explicit("Weight")).await.unwrap();
+        assert_eq!(made["card"]["visibility"], "public_link", "{made}");
+        return;
+    }
+    asked(&s, &home, "card_create", explicit("Weight")).await;
+    if case == "let go" {
+        apply(&s.hub, member, "thread.steer", json!({ "thread": home, "text": "Yes, share it" })).await;
+        let made = call(&s, &home, "card_create", explicit("Height")).await.unwrap();
+        assert_eq!(made["card"]["visibility"], "public_link", "told again: {made}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_opens_a_public_card_in_a_turn_of_his_own() {
+    his_word_opens_a_public_card("his own").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_opens_a_public_card_again_once_told_after_a_turn_let_go() {
+    his_word_opens_a_public_card("let go").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_opens_a_public_card_never_in_a_turn_a_routine_steered() {
+    his_word_opens_a_public_card("routine").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_opens_a_public_card_never_in_a_turn_a_peer_steered() {
+    his_word_opens_a_public_card("peer").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_opens_a_public_card_never_once_his_turn_is_over() {
+    his_word_opens_a_public_card("over").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_opens_a_public_card_never_for_a_member_whose_access_is_gone() {
+    his_word_opens_a_public_card("revoked").await;
+}
+
 /// Review 1 P1-1, case B: asked in a turn that was not the member's, and
 /// made again in one that is, the same call has his password on it. An ask
 /// still waiting does not hold back what he says go ahead with there.

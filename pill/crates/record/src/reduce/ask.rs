@@ -4744,7 +4744,7 @@ pub(crate) fn take_back(ctx: &mut Ctx, a: &AskTakeBack) -> R<Output> {
     // Whether the answer taken back is one that carried the member's word
     // to the asker (his own approving answer, `tell_ask_thread`): the turn
     // it stamped acts on it no more.
-    let carried = given.by.is_some() && given.hive.is_none() && given.through != ASSISTANT_THROUGH && carries_word(slot, given);
+    let carried = (given.by.is_some() && given.hive.is_none() && given.through != ASSISTANT_THROUGH && carries_word(slot, given)).then_some(given.at);
     slot.answer = None;
     // A lease's no taken back waits again: nothing was lent on it.
     if denied_lease {
@@ -4801,11 +4801,11 @@ pub(crate) fn take_back(ctx: &mut Ctx, a: &AskTakeBack) -> R<Output> {
         // answer never acts on it undone.
         // Never carrying the member's word: an answer taken back approves
         // nothing, and the running turn its yes stamped keeps none of it
-        // (a hub's steer keeps the turn's word, `run::steer_running`).
-        if carried {
+        // (a hub's steer keeps the turn's word, `run::steer_running`), nor
+        // does a message put back from that turn (`direct::answer_taken_back`).
+        if let Some(given_at) = carried {
             if let Some(mut row) = ctx.get::<Thread>(thread.as_str())? {
-                if row.state == ThreadState::Running && row.directed_by.is_some() {
-                    row.directed_by = None;
+                if super::direct::answer_taken_back(&mut row, given_at) {
                     ctx.put(&mut row)?;
                 }
             }

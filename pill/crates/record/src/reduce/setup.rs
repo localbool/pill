@@ -1598,9 +1598,9 @@ pub(crate) fn role_update(ctx: &mut Ctx, a: &RoleUpdate) -> R<Output> {
     members_alone(ctx, "role.update", role_update_members_alone(a))?;
     let mut row = role_updated(ctx, row, a)?;
     // Its threads that name no target of their own run where it says.
-    let held = if row.target != was_target { super::direct::held_in_role(ctx, &row.id)? } else { Vec::new() };
+    let held = if row.target != was_target { super::direct::held_where(ctx, "role = ? AND state != 'archived'", &[rusqlite::types::Value::Text(row.id.to_string())])? } else { Vec::new() };
     ctx.put(&mut row)?;
-    super::direct::role_moved(ctx, held)?;
+    super::direct::retargeted(ctx, held)?;
     let mut said = json!({ "model": row.model, "at_once": row.at_once, "was_at_once": was_at_once, "auto_dispatch": row.auto_dispatch, "was_auto_dispatch": was_auto_dispatch });
     if row.target != was_target {
         said["target"] = json!(row.target);

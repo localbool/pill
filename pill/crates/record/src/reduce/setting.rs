@@ -5019,20 +5019,19 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         || (at_workspace && !workspace_ok)
         || uncovered
         || each_command;
-    // Nor on a turn that let go of his word (`direct::moved`).
-    let asked_by = match (&row.state, &row.turn, &row.turn_by) {
-        (ThreadState::Running, Some(turn), Some(Actor::Member { member })) if row.let_go_turn.as_ref() != Some(turn) => Some(member.clone()),
-        _ => None,
-    };
+    // On the member's own turn alone: not one that let go of his word, nor
+    // one a routine, a peer or a parent steered since.
+    let asked_by = super::direct::members_own_turn(ctx, &row)?;
     let in_scope = match (&project, &row.project) {
         (Some(project), Some(own)) => project == own,
         (None, None) => true,
         _ => false,
     };
     if let (Some(member), true, None, false) = (asked_by, in_scope, &secret, always_ask) {
-        // Applied as the member, but on a routine's run's doing when the
-        // thread's is (a turn a routine steered, a helper begun on a
-        // routine's turn): everything it does says so (invariant 9).
+        // Applied as the member, but on a routine's run's doing were the
+        // thread's one: everything it does says so (invariant 9). A turn a
+        // routine steered, and a helper begun on a routine's turn, are no
+        // turn of his own and are asked above; this holds should one pass.
         let mark = super::routine::routine_mark(ctx, &ctx.actor.clone())?;
         let acting_for = ctx.acting_for.clone();
         if acting_for.is_none() {

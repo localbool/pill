@@ -481,17 +481,35 @@ dials nothing you did not ask for.
 An agent in a thread can change most settings through the same tools you use. The record, not the
 agent, decides whether a call applies at once or raises an ask in your Inbox. Four things decide it.
 
-**1. Your direct word.** A thread applies one of your settings itself only while its turn runs on
-your own message, or on the same request carried on (a helper it started, a peer's answer to it,
-your yes to its ask). A routine, a timer, another agent's message or a contact's conversation never
-carries it: such a turn asks. A thread in an Isolated VM or a cloud sandbox passes it down only to a
-thread kept at least as strictly as itself. Moved to where approvals ask less, or set to run where it
-is less strictly kept (its own or its role's target, its pinned place, a handoff or a task's place), a
-thread lets go of it at once, until you write to it again: the rest of its running turn, and a turn
-that goes on from it after a crash, included, also when that one first waits for a resource or takes the
-same message again. A message of yours no turn has taken yet counts as writing to it again, even one you
-sent before the move: the turn that takes it acts on your word where the thread runs by then. Cancel a
-waiting message you don't mean for there.
+**1. Your direct word.** A thread applies one of your settings itself only while its turn runs on your
+own message, or on the same request carried on (a helper it started, a peer's answer to it, your yes to
+its ask). A routine, a timer, another agent's message or a contact's conversation never carries it:
+such a turn asks. One of them steering into a turn of yours ends your word there too, until you say it
+again. What only your own turn may do is held to the same: changing a decision of yours, opening a
+public card because you asked for it, or applying a setting of the thread's own project. Your own turn
+is one that started on a message of yours. One the hub started (to go on with a message put back, say,
+or on a helper's answer), or another member did, is not, even once you steer into it: it applies
+settings on your word from there, as any turn that carries it does, but changes no decision of yours
+and opens no public card because you asked. A thread in an Isolated VM, on an Agent-Managed server or
+in a cloud sandbox passes your word down only to a thread kept at least as strictly as itself.
+
+A thread lets go of your word at once when it is moved to where approvals ask less, or set to run where
+it is less strictly kept: by its own target, its role's, its project's or the workspace's, its pinned
+place, a handoff, a task's place, or a move to a project that its Agent-Managed server doesn't serve.
+That covers the rest of its running turn, and a turn that goes on from it after a crash, also when that
+one first waits for a resource. It lasts until you write to the thread again:
+
+- A message of yours that no turn has taken yet counts as writing to it again, even one you sent before
+  the move: the turn that takes it acts on your word where the thread runs by then. Cancel a waiting
+  message you don't mean for there.
+- A message that the turn which let go had already taken doesn't. Put back in the queue because that
+  turn failed, was parked or was stopped, or because the turn going on from it was dropped, it carries
+  none of your word when a turn takes it again, unless you reword it yourself as it waits.
+- A steer of yours into the running turn does, and so does your answer to something it asks you while it
+  runs, unless it is a no. The message that turn took then keeps your word if it is put back. Taking such
+  an answer back lets go of your word again, for the rest of that turn and for that message.
+- A message put back from a turn that never let go keeps your word. If the thread was moved between
+  turns, with none running, it acts on it where the thread runs by then, as any waiting message does.
 
 **2. The approvals setting.** Each role's own, else the workspace's (**System → Approvals**). Your
 direct word applies a setting only under *Accept everything*. Under any stricter level, each of
@@ -503,7 +521,7 @@ lets a read-only role write, without your yes; it may tighten them.
 | The thread runs | What your direct word applies |
 |---|---|
 | On your machine itself | Every setting you could change, short of the floor below. |
-| In an Isolated VM | Its own project's ordinary settings. Whatever touches a machine (routines, plugins, skills, MCP servers, harnesses, updates, places), widens access, changes who decides (its project's gates, a pinned wiki page) or where a project's or role's threads run, or reaches the workspace or another project is asked. |
+| In an Isolated VM, or on an Agent-Managed server | Its own project's ordinary settings. Whatever touches a machine (routines, plugins, skills, MCP servers, harnesses, updates, places), widens access, changes who decides (its project's gates, a pinned wiki page) or where a project's or role's threads run, or reaches the workspace or another project is asked. |
 | In a cloud sandbox | Settings that touch no machine. Whatever runs on a machine, sets one up or opens one to more work applies only if the thread itself reaches every machine it touches and each has **remote commands** on; else it is asked. The workspace's, a project's or a role's target (where their threads run) is always asked. A pinned wiki page of its own project's applies; another project's or a contact's is asked. |
 
 A scope never lends reach: a routine made for the workspace, or for another project, is weighed by
@@ -511,7 +529,13 @@ the machines it could run on, as the thread that makes it reaches them. If no ma
 none is in reach, it is asked. So from a cloud sandbox, running anything on a machine takes both: the
 thread reaches that machine, and remote commands are on there (set for each machine in **Places**).
 A thread in an Isolated VM can't start a command on a machine at all, nor add, change or test a
-connection, nor ask for a folder there: those are refused, not asked.
+connection, nor ask for a folder there: those are refused, not asked. A thread on an Agent-Managed
+server runs its own commands on that server; one that names a machine, or runs for another thread on
+one, is asked. A helper it starts runs on that server too, whatever machine its role names, and is held
+the same.
+
+A thread is held as strictly as the stricter of where it runs next and where it still lives, so one set
+to leave its server or sandbox is held as there until a turn of it runs elsewhere.
 
 **4. The floor.** Always asked, wherever the thread runs and whatever you told it: standing
 approvals (added, changed or replaced), join tokens and pairing, moving the hub, a machine's remote
@@ -524,7 +548,8 @@ makes a standing approval for that gate.
 One kind of machine joins without an ask: a server made for a thread through an integration, where
 you set **Agent-managed sandboxes** to **Auto-allow** on that integration's profile
 (`allow_agent_managed_nodes`; **Ask first** otherwise) and gave the thread's work that profile. It
-runs in its own trust tier, with no reach into your local files or local-only integrations. Pairing
+runs in its own trust tier, with no reach into your local files or local-only integrations, and your
+direct word there applies only what it would from an Isolated VM (the table above). Pairing
 any other machine is asked.
 
 What this does not do: a thread on your machine itself runs as your user, so these checks hold what

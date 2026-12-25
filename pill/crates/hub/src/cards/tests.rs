@@ -1001,24 +1001,13 @@ fn thread_row(more: serde_json::Value) -> pill_proto::Thread {
 
 #[test]
 fn the_members_word_opens_the_gate_in_his_own_turn_alone() {
-    let member = json!({ "kind": "member", "member": "mem_01JD0000000000000000000001" });
-    // His turn: his word counts.
-    let his = thread_row(json!({ "turn_by": member }));
-    assert!(members_turn(&his));
-    let caller = Caller { thread: thread(), project: None, owners_assistant: true, blanket: false, member_turn: members_turn(&his), said_at: None, owner: None, contact: false };
+    // Whose turn it is, the record says (`Store::members_own_turn`, held to
+    // in `tests/cards_tools.rs`). His own: his word counts.
+    let caller = Caller { thread: thread(), project: None, owners_assistant: true, blanket: false, member_turn: true, said_at: None, owner: None, contact: false };
     assert!(opens_at_once(&caller, true, false));
     assert!(!opens_at_once(&caller, false, true), "no blanket approval: asked");
-    // A hub wake (an action, a job), or a routine's run: his word is not.
-    for row in [
-        thread_row(json!({ "turn_by": { "kind": "hub" } })),
-        thread_row(json!({})),
-        thread_row(json!({ "turn_by": member, "turn_routine": "rtn_01JD0000000000000000000001" })),
-        thread_row(json!({ "turn_by": member, "from_routine_turn": "rtn_01JD0000000000000000000001" })),
-    ] {
-        assert!(!members_turn(&row), "{:?}", row.turn_by);
-        let caller = Caller { member_turn: members_turn(&row), ..caller.clone() };
-        assert!(!opens_at_once(&caller, true, false));
-    }
+    // Any other: it does not.
+    assert!(!opens_at_once(&Caller { member_turn: false, ..caller.clone() }, true, false));
     // Blanket approval opens only what it covers.
     let blanket = Caller { blanket: true, member_turn: false, ..caller };
     assert!(opens_at_once(&blanket, false, true));

@@ -17,8 +17,10 @@
 //! person's, whatever turn Hive (or the assistant thread) is on when the
 //! hub starts the job. Hive passing an ask on on a routine's turn marks
 //! it. A thread on a person's turn steered by a routine, or a helper begun
-//! on a routine's turn, asking for a job (or applying a setting as the
-//! member) is that run's doing too.
+//! on a routine's turn, asking for a job or a setting is that run's doing
+//! too: neither turn is the member's own any more, so the setting is asked
+//! of him and never applied as him at once, and his yes applies it as that
+//! run's.
 //!
 //! A person's work still sets routines off: a yes to an ask raised on a
 //! person's turn, and the member's own job.
@@ -421,12 +423,23 @@ fn a_sandbox_job_hive_passed_on_stays_the_routines_on_the_members_yes() {
 
 // -------------------- 4. a person's turn a routine steered, as the member
 
-/// A setting of its project the thread applies on the member's turn, at
-/// once and as him (`setting::by_thread`): its `project.gates_set` and its
-/// `setting.changed` line, each with the routine it says.
-fn sets_gates_as_the_member(w: &mut World, thread: &ThreadId, project: &ProjectId) -> [(EventKind, u64, Option<String>); 2] {
-    let set = w.ok(World::agent(thread), Command::ProjectSetGates(ProjectSetGates { project: project.clone(), gates: default_gates() }));
-    assert_eq!(set.output, Output::Done, "applied at once on his turn");
+/// A setting of its project the thread sends on a turn that is not the
+/// member's own (`direct::members_own_turn_on`): asked of him, kept as
+/// `routine`'s run's, and nothing applied before he says yes.
+fn asks_for_gates(w: &mut World, thread: &ThreadId, project: &ProjectId, routine: &RoutineId, what: &str) -> Ask {
+    let sent = w.ok(World::agent(thread), Command::ProjectSetGates(ProjectSetGates { project: project.clone(), gates: default_gates() }));
+    let ask = raised(&sent);
+    assert!(ask.for_hive.is_none(), "{what}: asked of the member: {ask:?}");
+    assert!(sent.events.iter().all(|e| !matches!(e.kind, EventKind::ProjectGatesSet | EventKind::SettingChanged)), "{what}: nothing is applied yet: {:?}", sent.events);
+    assert_eq!(w.ask(&ask.id).from_routine.as_ref(), Some(routine), "{what}: the ask keeps the routine");
+    ask
+}
+
+/// The member's yes to a setting asked of him, applied as him in the same
+/// step: its `project.gates_set` and its `setting.changed` line, each with
+/// the routine it says.
+fn sets_gates_on_his_yes(w: &mut World, ask: &Ask) -> [(EventKind, u64, Option<String>); 2] {
+    let set = w.ok(w.member(), answer(ask, AnswerValue::Yes));
     let one = |kind: EventKind| {
         let found: Vec<&Event> = set.events.iter().filter(|e| e.kind == kind).collect();
         assert_eq!(found.len(), 1, "one {}: {:?}", kind.as_str(), set.events);
@@ -459,9 +472,8 @@ fn what_a_routine_steered_turn_asks_or_sets_as_the_member_stays_the_routines() {
     let row = thread_row(&w, &shared);
     assert!(matches!(row.turn_by, Some(Actor::Member { .. })) && row.turn_routine.as_ref() == Some(&maker), "his turn, steered by the routine: {row:?}");
 
-    // A setting it applies as the member on that turn is the run's doing.
-    let set = sets_gates_as_the_member(&mut w, &shared, &o.ops);
-    set_for_the_run(&mut w, set, &maker, "a setting a routine-steered turn applied as the member");
+    // A setting it sends on that turn is asked, on the run's doing.
+    let gates = asks_for_gates(&mut w, &shared, &o.ops, &maker, "a setting a routine-steered turn asked for");
 
     // A job it asks for, started on the member's later yes.
     let ask = raised(&w.ok(World::agent(&shared), local_job(&shared)));
@@ -471,6 +483,9 @@ fn what_a_routine_steered_turn_asks_or_sets_as_the_member_stays_the_routines() {
     w.ok(w.member(), answer(&ask, AnswerValue::Yes));
     let started = member_starts(&mut w, &ask);
     stays_the_runs(&mut w, &started, &maker, "a job a routine-steered turn asked for");
+    // And so is the setting, on his later yes.
+    let set = sets_gates_on_his_yes(&mut w, &gates);
+    set_for_the_run(&mut w, set, &maker, "a setting a routine-steered turn asked for");
 }
 
 // ------------------ 5. a helper begun on a routine's turn, on a person's
@@ -486,8 +501,7 @@ fn what_a_helper_begun_on_a_routines_turn_asks_or_sets_on_a_persons_turn_stays_t
     turn_over(&mut w, &shared);
     on_his_turn(&mut w, &helper);
 
-    let set = sets_gates_as_the_member(&mut w, &helper, &o.ops);
-    set_for_the_run(&mut w, set, &poster, "a setting a helper begun on a routine's turn applied as the member");
+    let gates = asks_for_gates(&mut w, &helper, &o.ops, &poster, "a setting a helper begun on a routine's turn asked for");
 
     let ask = raised(&w.ok(World::agent(&helper), local_job(&helper)));
     assert_eq!(w.ask(&ask.id).from_routine.as_ref(), Some(&poster), "the ask keeps the routine");
@@ -495,6 +509,8 @@ fn what_a_helper_begun_on_a_routines_turn_asks_or_sets_on_a_persons_turn_stays_t
     w.ok(w.member(), answer(&ask, AnswerValue::Yes));
     let started = member_starts(&mut w, &ask);
     stays_the_runs(&mut w, &started, &poster, "a job a helper begun on a routine's turn asked for");
+    let set = sets_gates_on_his_yes(&mut w, &gates);
+    set_for_the_run(&mut w, set, &poster, "a setting a helper begun on a routine's turn asked for");
 }
 
 // ----------------------------------------------- 6. its job.asked pruned

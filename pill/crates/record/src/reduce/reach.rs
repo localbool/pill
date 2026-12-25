@@ -18,7 +18,7 @@
 //! sealing and moving a project unbind them. Each unbound thread gets an
 //! entry (`thread.reach_moved`) and is placed again by its next turn.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use pill_proto::command::*;
 use pill_proto::*;
@@ -532,6 +532,22 @@ pub(crate) fn threads_under(ctx: &Ctx, thread: &ThreadId) -> R<BTreeSet<ThreadId
         if among(ctx, &row, Among::Under(thread))? {
             out.insert(row.id);
         }
+    }
+    Ok(out)
+}
+
+/// Every thread's parent, archived or removed ones too, and whether it is
+/// there still: what [`parents`] and [`threads_under`] walk, read once for
+/// many threads.
+pub(crate) fn parents_of_all(ctx: &Ctx) -> R<HashMap<ThreadId, (Option<ThreadId>, bool)>> {
+    let mut stmt = ctx.conn.prepare_cached(&format!("SELECT id, json_extract(body, '$.parent.thread'), gone FROM {}", crate::schema::table(RowKind::Thread)))?;
+    let mut rows = stmt.query([])?;
+    let mut out = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let (id, parent, gone): (String, Option<String>, bool) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        // No row holds an id that does not parse.
+        let Ok(id) = id.parse::<ThreadId>() else { continue };
+        out.insert(id, (parent.and_then(|parent| parent.parse().ok()), !gone));
     }
     Ok(out)
 }

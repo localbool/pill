@@ -2310,7 +2310,8 @@ struct LetGo {
 /// project's work alone, so one that does not admit the moved thread, or a
 /// thread under it, where it is now keeps no hold on it, neither as the
 /// machine it lives on, nor as its own target, nor by a folder there it was
-/// let read. A target that isolates it (a VM, a sandbox) is never one of
+/// let read, nor the member's word it took while kept there
+/// (`direct::moved`). A target that isolates it (a VM, a sandbox) is never one of
 /// these, and stays. One running there now refuses the move instead (`what`
 /// says which), in the words [`super::reach::settle_strands`] refuses with:
 /// its turn would go on there as another project's.
@@ -2318,7 +2319,7 @@ fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo
     let mut running = Vec::new();
     let mut freed = Vec::new();
     for id in super::reach::threads_under(ctx, moved)? {
-        let Some(mut row) = ctx.get::<Thread>(id.as_str())? else { continue };
+        let Some(row) = ctx.get::<Thread>(id.as_str())? else { continue };
         let target = match &row.target {
             Some(pill_proto::targets::ExecTarget::Node { node }) => Some(node.clone()),
             _ => None,
@@ -2343,21 +2344,30 @@ fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo
         }
         let paths = row.node_paths.len() - kept.len();
         if node || target || paths > 0 {
-            if node {
-                row.node = None;
-            }
-            if target {
-                row.target = None;
-            }
-            row.node_paths = kept;
-            freed.push((row, LetGo { thread: id, node, target, paths }));
+            freed.push((kept, LetGo { thread: id, node, target, paths }));
         }
     }
     if !running.is_empty() {
         return conflict(format!("{what} would leave out {}, running there now: let it finish or move it first", running.join(", ")));
     }
     let mut said = Vec::with_capacity(freed.len());
-    for (mut row, let_go) in freed {
+    for (kept, let_go) in freed {
+        // As it is now: one freed before it may have let go of its word.
+        let mut row: Thread = ctx.need(let_go.thread.as_str())?;
+        let held = super::direct::held(ctx, &row)?;
+        if let_go.node {
+            row.node = None;
+        }
+        if let_go.target {
+            row.target = None;
+        }
+        row.node_paths = kept;
+        // Off its server, it lets go of the member's word as one moved
+        // anywhere less strictly kept does. A folder there it may no longer
+        // read moves it nowhere.
+        if let_go.node || let_go.target {
+            super::direct::moved(ctx, held, &mut row)?;
+        }
         ctx.put(&mut row)?;
         said.push(let_go);
     }
@@ -3841,8 +3851,18 @@ pub(crate) fn queued_edit(ctx: &mut Ctx, a: &QueuedEdit) -> R<Output> {
     if reworded {
         row.queued[at].attached = Some(false);
     }
-    // New tags on what heads the queue grant the turn that waits for it.
-    if at == 0 && a.mentions.is_some() {
+    // Reworded by the member who sent it, a message put back with none of
+    // his word (`direct::taken_let_go`) says it anew, where the thread runs
+    // now. Another member's words in it are not his.
+    let message = &row.queued[at];
+    let by_its_sender = matches!((&ctx.actor, &message.by), (Actor::Member { member: editor }, Actor::Member { member: by }) if editor == by);
+    let says_anew = reworded && by_its_sender && message.directed_by.is_none() && message.from_routine.is_none();
+    if says_anew {
+        row.queued[at].directed_by = super::direct::of_message(&row, &ctx.actor);
+    }
+    // New tags on what heads the queue grant the turn that waits for it, and
+    // his word said anew makes it his.
+    if at == 0 && (a.mentions.is_some() || says_anew) {
         sync_queued_turn(ctx, &mut row)?;
     }
     ctx.put(&mut row)?;
@@ -4017,6 +4037,10 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         (None, Actor::Hub) => row.turn_routine.clone(),
         (None, by) => super::routine::routine_mark(ctx, by)?,
     };
+    // One put back from a turn that let go of his word brings none back: that
+    // turn had taken it ([`head_turn`]). Nor is it joined with another, which
+    // may carry it.
+    let put_back_let_go = a.front && super::direct::put_back_let_go(&row);
     let mut message = QueuedMessage {
         id: format!("{}{}", if a.failed { FAILED } else { FOLDED }, ctx.ids.ulid(ctx.now)),
         text: a.text.clone(),
@@ -4032,9 +4056,7 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         via_reply_to_text: via_reply_to.as_ref().and(a.via_reply_to_text.as_deref()).and_then(pill_proto::preview_of),
         via_reply_to,
         via_parts: Vec::new(),
-        // One put back from a turn that let go of his word brings none back:
-        // that turn had taken it ([`head_turn`]).
-        directed_by: if folded_mark.is_none() && !(a.failed && a.front && super::direct::put_back_let_go(&row)) { super::direct::of_message(&row, &a.by) } else { None },
+        directed_by: if folded_mark.is_none() && !put_back_let_go { super::direct::of_message(&row, &a.by) } else { None },
         from_routine: folded_mark,
         via_from_name: a.via_from_name.as_deref().map(|n| untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty()),
         job_ended: Vec::new(),
@@ -4059,9 +4081,10 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
     // it (folded before it), else the one waiting right after it. Never the
     // message the running turn took, or may be taking (`after`,
     // `Thread::may_take`). One put back first joins only the head, which
-    // came after it; one that failed joins nothing.
+    // came after it; one that failed, or whose turn had let go of the
+    // member's word, joins nothing.
     let joins = |row: &Thread, m: &QueuedMessage| a.after.as_deref() != Some(m.id.as_str()) && super::channel::joinable(row, m) && super::channel::same_provenance(m, &message);
-    let into = if message.via.is_none() || a.failed {
+    let into = if message.via.is_none() || a.failed || put_back_let_go {
         None
     } else if !a.front && at > 0 && joins(&row, &row.queued[at - 1]) {
         super::channel::coalesce_after(&mut row.queued[at - 1], message.clone());
@@ -6353,10 +6376,6 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
     let prev_turn_by = row.turn_by.clone();
     let is_carried = carried.is_some();
     if let Some((by, granted_models, routine_run, directed)) = carried {
-        // What goes on from a turn that let go of the member's word has too.
-        if row.let_go_turn.is_some() && row.let_go_turn.as_ref() == row.last_turn.as_ref().map(|over| &over.turn) {
-            row.let_go_turn = Some(turn.clone());
-        }
         row.turn_by = by;
         row.granted_models = granted_models;
         row.turn_routine_run = routine_run;
@@ -6597,15 +6616,26 @@ fn derive_turn_from_head(row: &mut Thread) {
     head_turn(row).apply(row);
 }
 
+/// Whether what heads `row`'s queue is the hub's own, put back there: a cut
+/// turn's carry-on that waited for a resource, which a turn that let go of
+/// the member's word keeps nothing for ([`Thread::cut_for`]).
+fn takes_hubs_put_back(row: &Thread) -> bool {
+    row.queued.first().is_some_and(|m| matches!(m.by, Actor::Hub) && (m.id.starts_with(FOLDED) || m.id.starts_with(FAILED)))
+}
+
+/// Whether the carry-on a cut turn kept ([`Thread::cut_for`]) heads `row`'s
+/// queue.
+fn takes_cut_carry_on(row: &Thread) -> bool {
+    row.cut_for
+        .as_ref()
+        .and_then(|cut| cut.message.as_deref())
+        .is_some_and(|carry| row.queued.first().is_some_and(|m| m.id == carry))
+}
+
 /// A turn that takes a cut turn's carry-on, starting: what that cut turn
 /// kept ([`Thread::cut_for`]) is used up.
 fn consume_cut_carried_on(row: &mut Thread) {
-    let heads = row
-        .cut_for
-        .as_ref()
-        .and_then(|cut| cut.message.as_deref())
-        .is_some_and(|carry| row.queued.first().is_some_and(|m| m.id == carry));
-    if heads {
+    if takes_cut_carry_on(row) {
         row.cut_for = None;
     }
 }
@@ -6786,16 +6816,20 @@ pub(crate) fn turn_routine_of(ctx: &Ctx, row: &Thread, turn: &TurnId) -> R<Optio
     Ok(None)
 }
 
-/// A turn starting now (not `carried`, it takes what heads the queue): a
-/// member's cut turn's carry-on is used up, a watch's wake that waited
-/// hours for it says it is stale ([`mark_stale_wake`]), whether it lets go
-/// of the member's word is said by what it takes
+/// A turn starting now (not `carried`, it takes what heads the queue): one
+/// that goes on from a cut turn that let go of the member's word has too
+/// (`direct::goes_on`), a member's cut turn's carry-on is used up, a watch's
+/// wake that waited hours for it says it is stale ([`mark_stale_wake`]),
+/// whether it lets go of the member's word is said by what it takes
 /// (`direct::starts_with_head`), and the thread's workspace routine hold
 /// follows the turn that takes it ([`keep_routine_hold`]).
 ///
 /// [`keep_routine_hold`]: super::assistant::keep_routine_hold
 /// [`mark_stale_wake`]: super::board::mark_stale_wake
 pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<()> {
+    if carried || takes_cut_carry_on(row) || takes_hubs_put_back(row) {
+        super::direct::goes_on(row);
+    }
     if !carried {
         super::direct::starts_with_head(row);
         consume_cut_carried_on(row);
@@ -6888,20 +6922,28 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
     // The rule for any thread that starts another.
     may::start(ctx, &parent, role_id.as_ref(), parent.project.as_ref())?;
     // A helper of a contact's conversation, or of a thread inside an
-    // Isolated VM, runs where its parent does: never on the machine
-    // directly. A helper of any other thread that runs isolated (the
-    // owner's, in a cloud sandbox) runs beside it too, unless its role
-    // names where its threads run: there it runs, a machine included.
-    let confined = super::assistant::is_contact_thread(&parent) || super::targets::in_isolated_vm(ctx, &parent)?;
+    // Isolated VM or on an Agent-Managed server, runs where its parent does:
+    // never on the machine directly. A helper of any other thread that runs
+    // isolated (the owner's, in a cloud sandbox) runs beside it too, unless
+    // its role names where its threads run: there it runs, a machine
+    // included.
+    let of_contact = super::assistant::is_contact_thread(&parent);
+    let in_vm = super::targets::in_isolated_vm(ctx, &parent)?;
+    let server = if of_contact { None } else { super::containment::server_of(ctx, &parent)? };
+    let confined = of_contact || in_vm || server.is_some();
     // Its parent lives in a provider's pool sandbox: the harness there runs
     // the helper on that same node whatever its role's target says, and no
     // `hub.turn_started` follows to put its row right. So it is said to run
     // there, at no place, and is never offered a machine's.
     let parent_in_pool = hub::lives_in_pool(ctx, &parent)?.is_some();
+    // Nor is there a place on an Agent-Managed server: one of a thread that
+    // lives there is said to run there, so it is held as its parent is
+    // (`containment::kept`).
+    let parent_on_server = server.is_some() && server == parent.node;
     // A helper runs where its parent runs, when its role may; otherwise at
     // a place its role may use.
     let mut beside: Vec<PlaceId> = match &parent.place {
-        _ if parent_in_pool => Vec::new(),
+        _ if parent_in_pool || parent_on_server => Vec::new(),
         Some(place) if may::place(ctx, role_id.as_ref(), place).is_ok() => vec![place.clone()],
         _ => may::confined_to(role.as_ref())
             .map(<[PlaceId]>::to_vec)
@@ -6922,9 +6964,11 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
             }
         }
     }
-    // Where its parent runs isolated, unless its role names somewhere.
-    let target = match role.as_ref().and_then(|role| role.target.as_ref()) {
-        Some(_) if !confined => None,
+    // Where its parent runs isolated, or on an Agent-Managed server, unless
+    // its role names somewhere: its later turns run there too.
+    let target = match (role.as_ref().and_then(|role| role.target.as_ref()), &server) {
+        (Some(_), _) if !confined => None,
+        (_, Some(node)) if !in_vm => Some(ExecTarget::Node { node: node.clone() }),
         _ => super::targets::isolated_target(ctx, &parent)?,
     };
     // Nor does it reach more of the network than its parent.
@@ -6960,7 +7004,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         handoff: None,
         effort: None,
         place: beside.first().cloned(),
-        node: if beside.is_empty() && !parent_in_pool {
+        node: if beside.is_empty() && !parent_in_pool && !parent_on_server {
             None
         } else {
             parent.node.clone()
@@ -7089,6 +7133,13 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
     let at_a_machine = parent.node.is_some() && parent.place.is_some();
     let start = if let (true, Some(node)) = (parent_in_pool, &row.node) {
         if let Some(why) = hub::pool_helper_refused(ctx, &row, node)? {
+            return conflict(why);
+        }
+        hub::start_in_pool(ctx, &row, project.as_ref())?
+    } else if let Some(node) = server.as_ref().filter(|_| parent_on_server || !at_a_machine) {
+        // One of a thread on an Agent-Managed server runs there with it: it
+        // waits for no machine's place, which would run it off the server.
+        if let Some(why) = hub::server_helper_refused(ctx, &row, node)? {
             return conflict(why);
         }
         hub::start_in_pool(ctx, &row, project.as_ref())?
@@ -9018,8 +9069,7 @@ pub(crate) fn thread_steer_carrying(ctx: &mut Ctx, a: &ThreadText, attachments: 
         },
         _ => None,
     };
-    if directed != row.directed_by {
-        row.directed_by = directed;
+    if super::direct::steered(&mut row, directed) {
         ctx.put(&mut row)?;
     }
     let message = ctx.ids.ulid(ctx.now).to_string();
@@ -9104,8 +9154,7 @@ pub(crate) fn steer_running(ctx: &mut Ctx, row: &Thread, message: &str, text: &s
     };
     if let Some(directed) = directed {
         if let Some(mut fresh) = ctx.get::<Thread>(row.id.as_str())? {
-            if fresh.directed_by != directed {
-                fresh.directed_by = directed;
+            if super::direct::steered(&mut fresh, directed) {
                 ctx.put(&mut fresh)?;
             }
         }
@@ -9911,7 +9960,10 @@ pub(crate) fn thread_handoff(ctx: &mut Ctx, a: &ThreadHandoff) -> R<Output> {
         }
         // Left where it was, it lets go of nothing, whatever else changes.
         changed |= held.is_some();
-        placed_by_caller(ctx, &mut row);
+        // Nor is it on anyone's word but whose put it there.
+        if held.is_some() {
+            placed_by_caller(ctx, &mut row);
+        }
         // Onto another machine: held to the gate every such move meets.
         super::remote::check_move(ctx, Some(&was), &row)?;
     }

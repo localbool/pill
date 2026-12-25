@@ -76,7 +76,7 @@ pub(crate) fn record(ctx: &mut Ctx, a: &DecisionRecord) -> R<Output> {
             if found.status != DecisionStatus::Active {
                 return invalid(format!("decision {old} is {} already: supersede an active one", found.status.as_str()));
             }
-            if !caller.speaks_for_owner() && reaches_owner(ctx.conn, &found)? {
+            if !caller.speaks_for_owner(ctx.conn)? && reaches_owner(ctx.conn, &found)? {
                 return not_allowed(caller.owners_alone("superseded"));
             }
             Some(found)
@@ -132,7 +132,7 @@ pub(crate) fn retract(ctx: &mut Ctx, a: &DecisionRetract) -> R<Output> {
     if decision.status != DecisionStatus::Active {
         return invalid(format!("decision {} is {} already", decision.id, decision.status.as_str()));
     }
-    if !caller.speaks_for_owner() && reaches_owner(ctx.conn, &decision)? {
+    if !caller.speaks_for_owner(ctx.conn)? && reaches_owner(ctx.conn, &decision)? {
         return not_allowed(caller.owners_alone("retracted"));
     }
     decision.status = DecisionStatus::Retracted;
