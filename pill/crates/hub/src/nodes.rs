@@ -3760,7 +3760,14 @@ impl Inner {
         // it does is not taken, whatever its hello says.
         // Nor syncs a password manager or fills a login (VS-1), nor fetches
         // a synced item live (VS-1R3).
-        features.retain(|f| f != pill_proto::vault::VAULT_CARD_FILL_FEATURE && f != pill_proto::vault::VAULT_SYNC_FEATURE && f != pill_proto::vault::VAULT_LOGIN_FILL_FEATURE && f != pill_proto::vault::VAULT_SYNC_JIT_FEATURE);
+        const NEVER_IN_A_SANDBOX: [&str; 5] = [
+            pill_proto::vault::VAULT_CARD_FILL_FEATURE,
+            pill_proto::vault::VAULT_LOGIN_FILL_FEATURE,
+            pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE,
+            pill_proto::vault::VAULT_SYNC_FEATURE,
+            pill_proto::vault::VAULT_SYNC_JIT_FEATURE,
+        ];
+        features.retain(|f| !NEVER_IN_A_SANDBOX.contains(&f.as_str()));
         // What it reads and does, kept with its line as a node's is.
         let speaks = Speaks::of(&features).in_sandbox();
         // It takes lists of tools by hash.

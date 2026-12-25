@@ -22,9 +22,10 @@ use serde_json::{json, Value};
 use sha2::Digest;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::files::{FillUnanswered, NotSent};
 use crate::keys::vault_lock::{is_vault_locked_err, vault_locked_err, VaultSecretKey};
 use crate::keys::{ApprovedUse, Keys, SecretOwner, Typed};
-use crate::vault_unlock::{LeaseId, Material, Place, Use};
+use crate::vault_unlock::{Ended, FillLeaseGuard, LeaseId, Material, Place, Use};
 use crate::way_in::WayIn;
 
 /// Why a thread in an Isolated VM fills nothing.
@@ -718,6 +719,11 @@ struct VaultCaller {
 pub(crate) const SPEND_CHECKOUT_MS: i64 = 5 * 60 * 1000;
 /// The most fills one approved spend allows, retries of a form included.
 pub(crate) const SPEND_FILLS_MOST: u32 = 10;
+/// The most fills of one approved spend, login or unlock given back because
+/// the machine refused them before anything of the value reached a page (a
+/// wrong selector or frame): past it, the next ones are counted, so a page
+/// is never probed without end.
+pub(crate) const SPEND_PRE_ENTRY_REFUSALS_MOST: u32 = 30;
 /// The most intake links a thread (or the member) may have open at once.
 pub(crate) const INTAKE_OPEN_MOST: usize = 20;
 
@@ -730,20 +736,100 @@ const UNRECORDED_WINDOW_MS: i64 = 30 * 60 * 1000;
 const SPEND_USE: &str = "spend";
 const LOGIN_USE: &str = "login";
 
+/// An approval, as [`ApprovedUses`] knows it: which of the two it is, its
+/// ask, and its part (a login's: none).
+type Approval = (&'static str, String, String);
+
+/// Why an approval takes no more uses now.
+enum Shut {
+    /// Used up, or its window is over.
+    Used,
+    /// It is another tab's.
+    Elsewhere,
+    /// Each use it has left is under way.
+    Busy,
+}
+
+/// Whether an approval used for `kept` so far, `in_flight` of it under way in
+/// this hub, may be used once more, in `place` where it names a tab: within
+/// [`SPEND_CHECKOUT_MS`] of the first, in the first's tab, and fewer than
+/// [`SPEND_FILLS_MOST`] times. With nothing counted, nothing is begun.
+fn open(kept: &ApprovedUse, in_flight: u32, place: Option<&Place>, now: i64) -> Result<(), Shut> {
+    if kept.count == 0 {
+        return Ok(());
+    }
+    let full = kept.count >= SPEND_FILLS_MOST;
+    if now.saturating_sub(kept.first_at) > SPEND_CHECKOUT_MS || (full && in_flight == 0) {
+        return Err(Shut::Used);
+    }
+    if place.is_some_and(|place| kept.place.as_ref().is_some_and(|its| !its.is(place))) {
+        return Err(Shut::Elsewhere);
+    }
+    if full {
+        return Err(Shut::Busy);
+    }
+    Ok(())
+}
+
+/// One use of an approval, held while it is made: counted in `keys.db`, its
+/// window begun and its tab pinned, before it is sent. It is given back only
+/// where the value is known to have reached no page: it was never sent, or
+/// the machine refused it first. Else, dropped once sent
+/// ([`UseGuard::sent`]) or the hub stopped meanwhile, it stays counted.
+#[must_use = "dropped unsent, the use it holds is given back"]
+struct UseGuard<'a> {
+    uses: &'a ApprovedUses,
+    of: Approval,
+    sent: bool,
+    settled: bool,
+}
+
+impl UseGuard<'_> {
+    /// It goes to the machine now.
+    fn sent(&mut self) {
+        self.sent = true;
+    }
+
+    /// It ended so: whether it is counted.
+    fn settle(mut self, ended: Ended) -> bool {
+        self.settled = true;
+        self.uses.ended(&self.of, ended)
+    }
+}
+
+impl Drop for UseGuard<'_> {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        if self.uses.ended(&self.of, if self.sent { Ended::Made } else { Ended::Unsent }) && self.sent {
+            eprintln!("pill-hub: a fill for ask {} part {:?} was let go once sent, counted as filled", self.of.1, self.of.2);
+        }
+    }
+}
+
 /// What approved asks have been used for on this hub
 /// ([`WayIn::approved_uses`]): kept in its `keys.db`, so an approval used
 /// before a restart is as used after it, and let go only once it has lapsed.
 /// What cannot be read or written there is refused.
+///
+/// Each is asked twice: whether it may be used, as the caller is let in
+/// (`_open`, which counts nothing), and for one use to hold, right before it
+/// is made (`_reserved`), which alone settles which of two at once has it.
 pub(crate) struct ApprovedUses {
     keys: std::sync::Arc<Keys>,
     /// Since when they are kept there.
     since: i64,
+    /// How many uses of each are under way in this hub, each held by its
+    /// [`UseGuard`] and counted there already: only tells one that is used up
+    /// from one whose last uses may yet be given back.
+    in_flight: std::sync::Mutex<std::collections::HashMap<Approval, u32>>,
 }
 
 impl ApprovedUses {
     pub(crate) fn open(keys: std::sync::Arc<Keys>, now: i64) -> Result<ApprovedUses, String> {
         let since = keys.approved_uses_since(now)?;
-        Ok(ApprovedUses { keys, since })
+        Ok(ApprovedUses { keys, since, in_flight: Default::default() })
     }
 
     /// Whether the yes to `part` may still be used, as far as what was kept
@@ -756,75 +842,253 @@ impl ApprovedUses {
         part.answer.as_ref().is_some_and(|answer| answer.at >= self.since || own_lapse || now < answer.at.saturating_add(UNRECORDED_WINDOW_MS))
     }
 
-    /// Counts one fill against an approved spend part: refused past its own
-    /// checkout window or fill count, whatever the ask's other parts have
-    /// left, and in another tab than the one it is pinned to. It pins none
-    /// itself: the machine may yet turn out to fill nothing. One that names
-    /// no `place` is refused further on: it is not counted, and begins
-    /// nothing. `expires_at`: the spend's own lapse, when it names one.
-    fn spend_fill_counted(&self, ask: &AskId, part: &str, place: Option<&Place>, expires_at: Option<i64>, now: i64) -> Result<(), String> {
-        self.keys.approved_use(SPEND_USE, ask.as_str(), part, Some(now), |kept| {
-            if kept.as_ref().is_some_and(|kept| used_up(kept, now)) {
-                return Err(spend_filled_already());
-            }
-            let Some(place) = place else { return Ok(None) };
-            if kept.as_ref().and_then(|kept| kept.place.as_ref()).is_some_and(|pinned| pinned != place) {
-                return Err(SPEND_ELSEWHERE.into());
-            }
-            Ok(Some(used_once_more(kept, expires_at, now)))
+    /// The uses under way. Taken before `keys.db`'s own lock, never after.
+    fn under_way(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<Approval, u32>> {
+        self.in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether an approval may be used once more ([`open`]), or why not.
+    fn may_use(&self, of: &Approval, place: Option<&Place>, shut: fn(Shut) -> String, now: i64) -> Result<(), String> {
+        let in_flight = self.under_way().get(of).copied().unwrap_or(0);
+        self.keys.approved_use(of.0, &of.1, &of.2, Some(now), |kept| match kept {
+            Some(kept) => open(&kept, in_flight, place, now).map(|()| None).map_err(shut),
+            None => Ok(None),
         })
     }
 
-    /// Pins an approved spend part, counted already
-    /// ([`ApprovedUses::spend_fill_counted`]), to the tab it is about to
-    /// fill, so one yes pays for one checkout whichever threads fill it:
-    /// refused where another tab was first, in one step, so of two at once
-    /// one has it. Called last, when all else a fill needs is there.
-    fn spend_pinned(&self, ask: &AskId, part: &str, place: &Place) -> Result<(), String> {
-        self.keys.approved_use(SPEND_USE, ask.as_str(), part, None, |kept| {
-            // Let go since it was counted: past its lapse.
-            let mut kept = kept.ok_or_else(spend_filled_already)?;
-            if kept.place.get_or_insert_with(|| place.clone()) != place {
-                return Err(SPEND_ELSEWHERE.into());
+    /// Holds one use of an approval, counted from here on, in one step with
+    /// whether it may be: of two at once, the second sees the first. Kept
+    /// past its lapse, four hours from its yes or its own `expires_at`.
+    fn reserved(&self, of: Approval, place: Option<&Place>, expires_at: Option<i64>, shut: fn(Shut) -> String, now: i64) -> Result<UseGuard<'_>, String> {
+        let mut under_way = self.under_way();
+        let in_flight = under_way.get(&of).copied().unwrap_or(0);
+        let retain_until = now.saturating_add(SPEND_FILL_WINDOW_MS).max(expires_at.unwrap_or(0));
+        self.keys.approved_use(of.0, &of.1, &of.2, Some(now), |kept| {
+            let kept = match kept {
+                Some(kept) => {
+                    open(&kept, in_flight, place, now).map_err(shut)?;
+                    kept
+                }
+                None => ApprovedUse { first_at: now, count: 0, refusals: 0, place: None, retain_until },
+            };
+            let begun = kept.count > 0;
+            Ok(Some(ApprovedUse {
+                first_at: if begun { kept.first_at } else { now },
+                count: kept.count + 1,
+                refusals: kept.refusals,
+                place: kept.place.filter(|_| begun).or_else(|| place.cloned()),
+                retain_until: retain_until.max(kept.retain_until),
+            }))
+        })?;
+        *under_way.entry(of.clone()).or_default() += 1;
+        drop(under_way);
+        Ok(UseGuard { uses: self, of, sent: false, settled: false })
+    }
+
+    /// One use of an approval ended so: whether it stays counted. It is given
+    /// back where it was never sent, and where the machine refused it before
+    /// anything of the value reached a page, the first
+    /// [`SPEND_PRE_ENTRY_REFUSALS_MOST`] times. The last given back leaves the
+    /// approval in no tab, its window not begun. One that cannot be given
+    /// back in `keys.db` stays counted.
+    fn ended(&self, of: &Approval, ended: Ended) -> bool {
+        let mut under_way = self.under_way();
+        if let Some(uses) = under_way.get_mut(of) {
+            *uses = uses.saturating_sub(1);
+            if *uses == 0 {
+                under_way.remove(of);
+            }
+        }
+        if ended == Ended::Made {
+            return true;
+        }
+        let mut counted = false;
+        let kept = self.keys.approved_use(of.0, &of.1, &of.2, None, |kept| {
+            let Some(mut kept) = kept else { return Ok(None) };
+            if ended == Ended::Refused {
+                if kept.refusals >= SPEND_PRE_ENTRY_REFUSALS_MOST {
+                    counted = true;
+                    return Ok(None);
+                }
+                kept.refusals += 1;
+            }
+            kept.count = kept.count.saturating_sub(1);
+            if kept.count == 0 {
+                kept.place = None;
             }
             Ok(Some(kept))
-        })
+        });
+        if let Err(why) = kept {
+            eprintln!("pill-hub: a use of ask {} part {:?} that reached no page stays counted: {why}", of.1, of.2);
+            return true;
+        }
+        counted
     }
 
-    /// Counts one use of a login on an approved ask: refused past its window
+    fn spend(ask: &AskId, part: &str) -> Approval {
+        (SPEND_USE, ask.to_string(), part.to_owned())
+    }
+
+    fn login(ask: &AskId) -> Approval {
+        (LOGIN_USE, ask.to_string(), String::new())
+    }
+
+    /// Whether an approved spend part may be filled in `place`: refused past
+    /// its own checkout window or fill count, whatever the ask's other parts
+    /// have left, and in another tab than the one it was filled in or is
+    /// being filled in. A fill that names no `place` is refused further on.
+    fn spend_open(&self, ask: &AskId, part: &str, place: Option<&Place>, now: i64) -> Result<(), String> {
+        self.may_use(&Self::spend(ask, part), place, spend_shut, now)
+    }
+
+    /// Holds one fill of an approved spend part for `place`, so one yes pays
+    /// for one checkout whichever threads fill it: refused as
+    /// [`ApprovedUses::spend_open`] refuses, in one step, so of two tabs at
+    /// once one has it. Called last, when all else a fill needs is there.
+    /// `expires_at`: the spend's own lapse, when it names one.
+    fn spend_reserved(&self, ask: &AskId, part: &str, place: &Place, expires_at: Option<i64>, now: i64) -> Result<UseGuard<'_>, String> {
+        self.reserved(Self::spend(ask, part), Some(place), expires_at, spend_shut, now)
+    }
+
+    /// Whether an approved ask's login may be used: refused past its window
     /// ([`SPEND_CHECKOUT_MS`] from the first) or its count
     /// ([`SPEND_FILLS_MOST`]).
-    fn login_use_counted(&self, ask: &AskId, now: i64) -> Result<(), String> {
-        self.keys.approved_use(LOGIN_USE, ask.as_str(), "", Some(now), |kept| {
-            if kept.as_ref().is_some_and(|kept| used_up(kept, now)) {
-                return Err(format!("this ask's login was used already: within {} minutes of the first use, at most {} times; raise a new ask", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST));
-            }
-            Ok(Some(used_once_more(kept, None, now)))
-        })
+    fn login_open(&self, ask: &AskId, now: i64) -> Result<(), String> {
+        self.may_use(&Self::login(ask), None, login_shut, now)
+    }
+
+    /// Holds one use of an approved ask's login, refused as
+    /// [`ApprovedUses::login_open`] refuses.
+    fn login_reserved(&self, ask: &AskId, now: i64) -> Result<UseGuard<'_>, String> {
+        self.reserved(Self::login(ask), None, None, login_shut, now)
     }
 }
 
-/// Whether an approval has no use left: past its window from the first, or
-/// its count.
-fn used_up(kept: &ApprovedUse, now: i64) -> bool {
-    now.saturating_sub(kept.first_at) > SPEND_CHECKOUT_MS || kept.count >= SPEND_FILLS_MOST
+/// The approved spend part a card's fill is counted against.
+struct SpentOn {
+    part: String,
+    /// The spend's own lapse, when it names one.
+    expires_at: Option<i64>,
 }
 
-/// An approval used now, for the first time or again: kept past its lapse,
-/// four hours from its yes or its own `expires_at`.
-fn used_once_more(kept: Option<ApprovedUse>, expires_at: Option<i64>, now: i64) -> ApprovedUse {
-    let retain_until = now.saturating_add(SPEND_FILL_WINDOW_MS).max(expires_at.unwrap_or(0));
-    match kept {
-        Some(kept) => ApprovedUse { count: kept.count + 1, retain_until: retain_until.max(kept.retain_until), ..kept },
-        None => ApprovedUse { first_at: now, count: 1, place: None, retain_until },
+/// What a login or a code is used on.
+enum UsedOn {
+    /// The owner's own word, or a grant that asks nothing: not counted.
+    Grant,
+    /// An approved ask, which counts it ([`ApprovedUses::login_reserved`]).
+    Ask(AskId),
+    /// The owner's unlock, a Vault password being on.
+    Unlock(LeaseId),
+}
+
+impl UsedOn {
+    fn unlock(&self) -> Option<&LeaseId> {
+        match self {
+            UsedOn::Unlock(unlock) => Some(unlock),
+            UsedOn::Grant | UsedOn::Ask(_) => None,
+        }
     }
 }
+
+/// A use under way (a fill, a code), held on what let it be.
+enum FillHeld<'a> {
+    /// Nothing counts it: the owner's own, or a blanket grant's.
+    Free,
+    Approval(UseGuard<'a>),
+    Unlock(FillLeaseGuard<'a>),
+}
+
+impl FillHeld<'_> {
+    /// It goes to the machine now: from here it counts, unless it is settled
+    /// as one that does not.
+    fn sent(&mut self) {
+        match self {
+            FillHeld::Free => {}
+            FillHeld::Approval(held) => held.sent(),
+            FillHeld::Unlock(held) => held.sent(),
+        }
+    }
+
+    /// It ended so: whether it was counted against anything.
+    fn settle(self, ended: Ended) -> bool {
+        match self {
+            FillHeld::Free => false,
+            FillHeld::Approval(held) => held.settle(ended),
+            FillHeld::Unlock(held) => held.settle(ended),
+        }
+    }
+}
+
+/// Settles a fill that was sent, on the machine's `answer`: whether it
+/// filled the field, and why not. It is given back only where the value is
+/// known to have reached no page: it was never sent, or the machine refused
+/// it with a code that says so ([`v::is_pre_entry_fill_error`]). Anything
+/// else counts as one filled, a page having maybe read it, and is written
+/// down (`what`: the field, the machine, who filled it and on which ask;
+/// never the value, nor the machine's own words). `cannot`: what a machine
+/// whose node fills no such secret is refused with.
+fn fill_ended(held: FillHeld<'_>, answer: Result<(bool, Option<String>), FillUnanswered>, what: &str, cannot: &str) -> Result<(), Rejected> {
+    let (counted, code, refused) = match answer {
+        Ok((true, _)) => {
+            held.settle(Ended::Made);
+            return Ok(());
+        }
+        Ok((false, error)) => {
+            let ended = if v::is_pre_entry_fill_error(error.as_deref()) { Ended::Refused } else { Ended::Made };
+            let code = v::fill_error_code(error.as_deref()).unwrap_or("a reason not known");
+            (held.settle(ended), code, Rejected::invalid(format!("the field was not filled: {}", error.unwrap_or_else(|| "the machine said no".into()))))
+        }
+        Err(FillUnanswered::NotSent(why)) => {
+            let refused = match why {
+                NotSent::Away => Rejected::Failed { error: crate::files::MACHINE_WENT_AWAY.into() },
+                NotSent::CannotFill => Rejected::invalid(cannot),
+                NotSent::CannotNameFrame => Rejected::invalid(NO_FRAME_HOST),
+            };
+            (held.settle(Ended::Unsent), "not sent", refused)
+        }
+        Err(FillUnanswered::NoAnswer(why)) => (held.settle(Ended::Made), why, Rejected::Failed { error: why.into() }),
+    };
+    if counted {
+        eprintln!("pill-hub: did not fill {what}, counted as filled: {code}");
+    }
+    Err(refused)
+}
+
+/// Why a machine that is away, or whose node fills no card, is refused.
+const CANNOT_FILL_CARD: &str = "that machine is away, or its node cannot fill a card yet: update it";
+/// The same, for a login.
+const CANNOT_FILL_LOGIN: &str = "that machine is away, or its node cannot fill a login yet: update it";
+
+/// Refused as a fill naming a frame is by a machine whose node would pass
+/// the name over ([`v::VAULT_FILL_FRAME_HOST_FEATURE`]), and might fill
+/// another frame.
+const NO_FRAME_HOST: &str = "that machine's node cannot target a cross-origin frame yet: update it";
 
 /// Why a spend's fill in another tab than its first is refused.
 const SPEND_ELSEWHERE: &str = "this spend's card is pinned to the one tab it was first filled in; another checkout needs a spend of its own";
 
 fn spend_filled_already() -> String {
     format!("this spend's card was filled already: its fields are filled within {} minutes of the first, at most {} times; raise a new spend", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST)
+}
+
+fn spend_shut(why: Shut) -> String {
+    match why {
+        Shut::Used => spend_filled_already(),
+        Shut::Elsewhere => SPEND_ELSEWHERE.into(),
+        Shut::Busy => "this spend's card is being filled now, try again".into(),
+    }
+}
+
+fn login_shut(why: Shut) -> String {
+    match why {
+        // It is held to no one tab.
+        Shut::Used | Shut::Elsewhere => login_used_already(),
+        Shut::Busy => "this ask's login is being filled now, try again".into(),
+    }
+}
+
+fn login_used_already() -> String {
+    format!("this ask's login was used already: within {} minutes of the first use, at most {} times; raise a new ask", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST)
 }
 
 /// Whether two currency codes are the same, case aside.
@@ -1352,9 +1616,14 @@ impl WayIn {
     }
 
     /// What an unlock hands over, used once ([`crate::vault_unlock`]):
-    /// taken last, when all else a use needs is there.
-    fn vault_taken(&self, name: &str, unlock: &LeaseId, place: Option<&Place>) -> Result<Material, Rejected> {
-        self.keys.unlock_used(unlock, name, place, self.clock.now()).map_err(|why| Rejected::not_allowed(why.said(name)))
+    /// taken last, when all else a use needs is there. A fill's (`filling`,
+    /// the tab it names) is held, and settled as it ends ([`fill_ended`]).
+    fn vault_taken(&self, name: &str, unlock: &LeaseId, filling: Option<Option<&Place>>) -> Result<(Material, Option<FillLeaseGuard<'_>>), Rejected> {
+        match filling {
+            Some(place) => self.keys.unlock_fill_reserved(unlock, name, place, self.clock.as_ref()).map(|(material, held)| (material, Some(held))),
+            None => self.keys.unlock_used(unlock, name, self.clock.now()).map(|material| (material, None)),
+        }
+        .map_err(|why| Rejected::not_allowed(why.said(name)))
     }
 
     /// Refuses `thread` (none: the owner) an item of `source` fetched live
@@ -1454,8 +1723,9 @@ impl WayIn {
     ///   an ask whose parts go together, none until every required one is
     ///   answered.
     ///
-    /// The id of the spend part it was counted against, when it was one.
-    async fn vault_may_fill(&self, caller: &VaultCaller, card: &str, fill: &v::SecretCardFill, place: Option<&Place>) -> Result<Option<String>, Rejected> {
+    /// The spend part it is counted against, when it is one:
+    /// counted only as it ends ([`ApprovedUses::spend_reserved`]).
+    async fn vault_may_fill(&self, caller: &VaultCaller, card: &str, fill: &v::SecretCardFill, place: Option<&Place>) -> Result<Option<SpentOn>, Rejected> {
         let Some(thread) = &caller.thread else { return Ok(None) };
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == card)).cloned();
@@ -1525,8 +1795,8 @@ impl WayIn {
         }
         let part = spend_part_for(&approved, fill)?;
         let expires_at = approved.iter().find(|(id, _)| *id == part).and_then(|(_, approval)| approval.expires_at);
-        self.approved_uses.spend_fill_counted(ask, part, place, expires_at, now).map_err(Rejected::not_allowed)?;
-        Ok(Some(part.to_owned()))
+        self.approved_uses.spend_open(ask, part, place, now).map_err(Rejected::not_allowed)?;
+        Ok(Some(SpentOn { part: part.to_owned(), expires_at }))
     }
 
     /// The ask `thread` names for a fill, as far as it may know of it. One it
@@ -1657,27 +1927,38 @@ impl WayIn {
             return Err(Rejected::invalid(NOT_A_MACHINE));
         }
         if !nodes.says(&node, v::VAULT_CARD_FILL_FEATURE) {
-            return Err(Rejected::invalid("that machine is away, or its node cannot fill a card yet: update it"));
+            return Err(Rejected::invalid(CANNOT_FILL_CARD));
+        }
+        let frame_host = fill.frame.filter(|frame| !frame.trim().is_empty());
+        if frame_host.is_some() && !nodes.says(&node, v::VAULT_FILL_FRAME_HOST_FEATURE) {
+            return Err(Rejected::invalid(NO_FRAME_HOST));
         }
         let files = self.files.get().ok_or_else(|| Rejected::Failed { error: "the hub cannot reach machines yet".into() })?;
         let last4 = typed.meta.as_ref().and_then(|m| m["last4"].as_str()).unwrap_or_default().to_owned();
-        let mut value = {
-            let sealed = match &unlock {
-                Some(unlock) => match self.vault_taken(&card, unlock, place.as_ref())? {
-                    Material::Value(value) => value,
-                    Material::Jit => return Err(not_kept()),
-                },
-                None => {
-                    if let (Some(ask), Some(part)) = (&fill.ask, &spent) {
-                        let pinned = place.as_ref().ok_or_else(|| SPEND_ELSEWHERE.to_owned()).and_then(|place| self.approved_uses.spend_pinned(ask, part, place));
-                        if let Err(why) = pinned {
-                            return Err(if hidden { not_kept() } else { Rejected::not_allowed(why) });
-                        }
+        // Lost to another fill since it was let in, it is told no more of a
+        // hidden card than one refused then.
+        let lost = |refused: Rejected| if hidden { not_kept() } else { refused };
+        // Held last, right before it goes to the machine: counted from here
+        // on, and given back only if it ends as one that reached no page
+        // ([`fill_ended`]).
+        let (mut value, mut held) = match &unlock {
+            Some(unlock) => {
+                let (material, held) = self.vault_taken(&card, unlock, Some(place.as_ref())).map_err(lost)?;
+                let Material::Value(sealed) = material else { return Err(not_kept()) };
+                (card_field(&sealed, fill.field).map_err(Rejected::invalid)?, held.map_or(FillHeld::Free, FillHeld::Unlock))
+            }
+            None => {
+                let sealed = Zeroizing::new(self.keys.try_secret_raw(&card).ok().flatten().ok_or_else(not_kept)?.0);
+                let value = card_field(&sealed, fill.field).map_err(Rejected::invalid)?;
+                let held = match (&fill.ask, &spent) {
+                    (Some(ask), Some(on)) => {
+                        let held = place.as_ref().ok_or_else(|| SPEND_ELSEWHERE.to_owned()).and_then(|place| self.approved_uses.spend_reserved(ask, &on.part, place, on.expires_at, self.clock.now()));
+                        FillHeld::Approval(held.map_err(|why| lost(Rejected::not_allowed(why)))?)
                     }
-                    Zeroizing::new(self.keys.try_secret_raw(&card).ok().flatten().ok_or_else(not_kept)?.0)
-                }
-            };
-            card_field(&sealed, fill.field).map_err(Rejected::invalid)?
+                    _ => FillHeld::Free,
+                };
+                (value, held)
+            }
         };
         // The order owns the one copy, wiped when it goes (`VaultCardFill`'s
         // `Drop`).
@@ -1689,22 +1970,22 @@ impl WayIn {
             thread: caller.thread.as_ref().map(|t| t.id.clone()),
             target: fill.target,
             selector: fill.selector,
-            frame: fill.frame,
+            frame_host,
         };
-        let filled = files.vault_card_fill(&node, order).await.map_err(|error| Rejected::Failed { error })?;
-        if !filled.ok {
-            return Err(Rejected::invalid(format!("the field was not filled: {}", filled.error.unwrap_or_else(|| "the machine said no".into()))));
-        }
-        // The spend it was counted against, when no grant covered it; the
+        // The spend it is counted against, when no grant covered it; the
         // part's id is the asker's own words, so escaped.
         let on = match (&unlock, &fill.ask, &spent) {
             (Some(unlock), ..) => format!(" for ask {} part {:?}", unlock.ask, unlock.part),
-            (None, Some(ask), Some(part)) => format!(" for ask {ask} part {part:?}"),
+            (None, Some(ask), Some(on)) => format!(" for ask {ask} part {:?}", on.part),
             _ => String::new(),
         };
-        // Who filled it: no longer always the ask's own thread.
+        // Who fills it: no longer always the ask's own thread.
         let by = caller.thread.as_ref().map(|thread| format!(" by thread {}", thread.id)).unwrap_or_default();
-        eprintln!("pill-hub: filled `{}` of card `{card}` on {node}{by}{on}", fill.field.as_str());
+        let what = format!("`{}` of card `{card}` on {node}{by}{on}", fill.field.as_str());
+        held.sent();
+        let answer = files.vault_card_fill(&node, order).await.map(|mut filled| (filled.ok, filled.error.take()));
+        fill_ended(held, answer, &what, CANNOT_FILL_CARD)?;
+        eprintln!("pill-hub: filled {what}");
         Ok(self.vault_done(Output::CardFilled { ok: true, card, field: fill.field, last4 }))
     }
 
@@ -1717,15 +1998,17 @@ impl WayIn {
     /// owner in the app within 4 hours, at most [`SPEND_FILLS_MOST`]
     /// uses within [`SPEND_CHECKOUT_MS`] of the first. Of an ask whose parts
     /// go together, none until every required one is answered.
-    async fn vault_may_use_login(&self, caller: &VaultCaller, name: &str, ask: Option<&AskId>, policy: Option<&v::VaultPolicy>) -> Result<(), Rejected> {
-        let Some(thread) = &caller.thread else { return Ok(()) };
+    ///
+    /// The use itself is counted as it is made ([`WayIn::login_held`]).
+    async fn vault_may_use_login(&self, caller: &VaultCaller, name: &str, ask: Option<&AskId>, policy: Option<&v::VaultPolicy>) -> Result<UsedOn, Rejected> {
+        let Some(thread) = &caller.thread else { return Ok(UsedOn::Grant) };
         match policy {
             Some(policy) => {
                 if policy.grant_for(thread.project.as_ref(), caller.assistant).is_some_and(v::GrantRule::is_blanket) {
-                    return Ok(());
+                    return Ok(UsedOn::Grant);
                 }
             }
-            None if caller.assistant && self.source_blanket(name).await? => return Ok(()),
+            None if caller.assistant && self.source_blanket(name).await? => return Ok(UsedOn::Grant),
             None => {}
         }
         let refused = || {
@@ -1753,7 +2036,8 @@ impl WayIn {
             let Some(by) = login_approval(part, name, now).filter(|_| self.approved_uses.vouches_for(part, now)) else { continue };
             let owner = self.record.read_fast(move |store| store.find::<Member>(by.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
             if owner.is_some_and(|row| !row.revoked && row.role == MemberRole::Owner) {
-                return self.approved_uses.login_use_counted(ask, now).map_err(Rejected::not_allowed);
+                self.approved_uses.login_open(ask, now).map_err(Rejected::not_allowed)?;
+                return Ok(UsedOn::Ask(ask.clone()));
             }
         }
         Err(refused())
@@ -1762,10 +2046,20 @@ impl WayIn {
     /// Whether `caller` may use a login or a code now: with a Vault
     /// password on, on the owner's own unlock alone (which); off, as
     /// [`WayIn::vault_may_use_login`] says.
-    async fn vault_may_use(&self, caller: &VaultCaller, name: &str, action: v::VaultUnlockAction, ask: Option<&AskId>, place: Option<&Place>, policy: Option<&v::VaultPolicy>) -> Result<Option<LeaseId>, Rejected> {
+    async fn vault_may_use(&self, caller: &VaultCaller, name: &str, action: v::VaultUnlockAction, ask: Option<&AskId>, place: Option<&Place>, policy: Option<&v::VaultPolicy>) -> Result<UsedOn, Rejected> {
         match self.vault_unlocked(caller, name, action, (ask, None), place).await? {
-            Some(unlock) => Ok(Some(unlock)),
-            None => self.vault_may_use_login(caller, name, ask, policy).await.map(|()| None),
+            Some(unlock) => Ok(UsedOn::Unlock(unlock)),
+            None => self.vault_may_use_login(caller, name, ask, policy).await,
+        }
+    }
+
+    /// One use of a login or a code held on what lets it be, right before it
+    /// is made: `unlocked` is what its unlock handed over with it, if one
+    /// did ([`WayIn::item_sealed`]).
+    fn login_held<'a>(&'a self, on: &UsedOn, unlocked: Option<FillLeaseGuard<'a>>) -> Result<FillHeld<'a>, Rejected> {
+        match on {
+            UsedOn::Ask(ask) => self.approved_uses.login_reserved(ask, self.clock.now()).map(FillHeld::Approval).map_err(Rejected::not_allowed),
+            UsedOn::Grant | UsedOn::Unlock(_) => Ok(unlocked.map_or(FillHeld::Free, FillHeld::Unlock)),
         }
     }
 
@@ -1806,18 +2100,24 @@ impl WayIn {
                 }
             }
         }
-        let unlock = match self.vault_may_use(caller, name, v::VaultUnlockAction::Totp, ask, None, policy.as_ref()).await {
-            Ok(unlock) => unlock,
+        let on = match self.vault_may_use(caller, name, v::VaultUnlockAction::Totp, ask, None, policy.as_ref()).await {
+            Ok(on) => on,
             Err(_) if hidden => return Err(not_kept()),
             Err(refused) => return Err(refused),
         };
-        let sealed = self.item_sealed(caller, name, prov.as_ref(), unlock.as_ref(), None).await?;
+        // Lost to another use since it was let in, it is told no more of a
+        // hidden item than one refused then.
+        let lost = |refused: Rejected| if hidden && matches!(refused, Rejected::NotAllowed { .. }) { not_kept() } else { refused };
+        let (sealed, _) = self.item_sealed(caller, name, prov.as_ref(), on.unlock(), None).await.map_err(lost)?;
+        let held = self.login_held(&on, None).map_err(lost)?;
         let now = self.clock.now();
-        match typed.kind {
+        let code = match typed.kind {
             SecretKind::Password => password_totp_code(&sealed, now),
             _ => totp_code(&sealed, now),
         }
-        .map_err(Rejected::invalid)
+        .map_err(Rejected::invalid)?;
+        held.settle(Ended::Made);
+        Ok(code)
     }
 
     async fn secret_login_fill(&self, actor: &Actor, fill: v::SecretLoginFill) -> Result<Applied, Rejected> {
@@ -1850,8 +2150,8 @@ impl WayIn {
             return Err(not_kept());
         }
         let place = fill_place(&caller, fill.node.as_ref(), fill.target.as_deref());
-        let unlock = match self.vault_may_use(&caller, &login, v::VaultUnlockAction::LoginFill, fill.ask.as_ref(), place.as_ref(), policy.as_ref()).await {
-            Ok(unlock) => unlock,
+        let on = match self.vault_may_use(&caller, &login, v::VaultUnlockAction::LoginFill, fill.ask.as_ref(), place.as_ref(), policy.as_ref()).await {
+            Ok(on) => on,
             Err(_) if hidden => return Err(not_kept()),
             Err(refused) => return Err(refused),
         };
@@ -1879,14 +2179,23 @@ impl WayIn {
             return Err(Rejected::invalid(NOT_A_MACHINE_LOGIN));
         }
         if !self.owner_machine_says(&node, v::VAULT_LOGIN_FILL_FEATURE).await? {
-            return Err(Rejected::invalid("that machine is away, or its node cannot fill a login yet: update it"));
+            return Err(Rejected::invalid(CANNOT_FILL_LOGIN));
+        }
+        let frame_host = fill.frame.filter(|frame| !frame.trim().is_empty());
+        if frame_host.is_some() && !nodes.says(&node, v::VAULT_FILL_FRAME_HOST_FEATURE) {
+            return Err(Rejected::invalid(NO_FRAME_HOST));
         }
         let files = self.files.get().ok_or_else(|| Rejected::Failed { error: "the hub cannot reach machines yet".into() })?;
-        let now = self.clock.now();
-        let mut value = {
-            let sealed = self.item_sealed(&caller, &login, prov.as_ref(), unlock.as_ref(), place.as_ref()).await?;
-            login_field(&sealed, fill.field, now).map_err(Rejected::invalid)?
-        };
+        // Lost to another fill since it was let in, it is told no more of a
+        // hidden login than one refused then.
+        let lost = |refused: Rejected| if hidden && matches!(refused, Rejected::NotAllowed { .. }) { not_kept() } else { refused };
+        // Held last, once a live item is fetched: counted from there on, and
+        // given back only if it ends as one that reached no page
+        // ([`fill_ended`]).
+        let (sealed, unlocked) = self.item_sealed(&caller, &login, prov.as_ref(), on.unlock(), Some(place.as_ref())).await.map_err(lost)?;
+        let mut value = login_field(&sealed, fill.field, self.clock.now()).map_err(Rejected::invalid)?;
+        drop(sealed);
+        let mut held = self.login_held(&on, unlocked).map_err(lost)?;
         let order = pill_proto::wire::VaultLoginFill {
             id: String::new(),
             login: login.clone(),
@@ -1897,13 +2206,19 @@ impl WayIn {
             thread: caller.thread.as_ref().map(|t| t.id.clone()),
             target: fill.target,
             selector: fill.selector,
-            frame: fill.frame,
+            frame_host,
         };
-        let filled = files.vault_login_fill(&node, order).await.map_err(|error| Rejected::Failed { error })?;
-        if !filled.ok {
-            return Err(Rejected::invalid(format!("the field was not filled: {}", filled.error.unwrap_or_else(|| "the machine said no".into()))));
-        }
-        eprintln!("pill-hub: filled the {} of login `{login}` on {node}", fill.field.as_str());
+        let on = match &on {
+            UsedOn::Unlock(unlock) => format!(" for ask {} part {:?}", unlock.ask, unlock.part),
+            UsedOn::Ask(ask) => format!(" for ask {ask}"),
+            UsedOn::Grant => String::new(),
+        };
+        let by = caller.thread.as_ref().map(|thread| format!(" by thread {}", thread.id)).unwrap_or_default();
+        let what = format!("the {} of login `{login}` on {node}{by}{on}", fill.field.as_str());
+        held.sent();
+        let answer = files.vault_login_fill(&node, order).await.map(|mut filled| (filled.ok, filled.error.take()));
+        fill_ended(held, answer, &what, CANNOT_FILL_LOGIN)?;
+        eprintln!("pill-hub: filled {what}");
         Ok(self.vault_done(Output::LoginFilled { ok: true, login, field: fill.field }))
     }
 
@@ -1926,20 +2241,22 @@ impl WayIn {
     /// never on a machine for a `caller` in an Isolated VM. On
     /// `unlock` (a Vault password on), what it hands over, used once: one
     /// that is fetched is used only once its manager gave it, so a manager
-    /// that did not answer leaves the unlock whole.
-    async fn item_sealed(&self, caller: &VaultCaller, name: &str, prov: Option<&crate::keys::synced::Provenance>, unlock: Option<&LeaseId>, place: Option<&Place>) -> Result<Zeroizing<String>, Rejected> {
+    /// that did not answer leaves the unlock whole. For a fill (`filling`,
+    /// the tab it names) the unlock is held, not used
+    /// ([`WayIn::vault_taken`]).
+    async fn item_sealed(&self, caller: &VaultCaller, name: &str, prov: Option<&crate::keys::synced::Provenance>, unlock: Option<&LeaseId>, filling: Option<Option<&Place>>) -> Result<(Zeroizing<String>, Option<FillLeaseGuard<'_>>), Rejected> {
         let not_kept = || Rejected::invalid(format!("nothing is kept under `{name}` that this thread reaches"));
         let sealed = match unlock {
             Some(unlock) if self.keys.unlocks.is_jit(unlock) => None,
-            Some(unlock) => match self.vault_taken(name, unlock, place)? {
-                Material::Value(value) => return Ok(value),
-                Material::Jit => return Err(not_kept()),
+            Some(unlock) => match self.vault_taken(name, unlock, filling)? {
+                (Material::Value(value), held) => return Ok((value, held)),
+                (Material::Jit, _) => return Err(not_kept()),
             },
             None => Some(Zeroizing::new(self.keys.try_secret_raw(name).ok().flatten().ok_or_else(not_kept)?.0)),
         };
         let prov = match (prov, sealed) {
-            (None, Some(sealed)) => return Ok(sealed),
-            (Some(_), Some(sealed)) if !is_jit(&sealed) => return Ok(sealed),
+            (None, Some(sealed)) => return Ok((sealed, None)),
+            (Some(_), Some(sealed)) if !is_jit(&sealed) => return Ok((sealed, None)),
             (Some(prov), _) => prov,
             (None, None) => return Err(not_kept()),
         };
@@ -1954,10 +2271,11 @@ impl WayIn {
         let normal = crate::vault_sync::normalize(&item).map_err(|_| Rejected::invalid("the fetched item could not be read"))?;
         // Ended, or used by another, while it was fetched: what was fetched
         // goes to nobody.
-        if let Some(unlock) = unlock {
-            self.vault_taken(name, unlock, place)?;
-        }
-        Ok(normal.sealed)
+        let held = match unlock {
+            Some(unlock) => self.vault_taken(name, unlock, filling)?.1,
+            None => None,
+        };
+        Ok((normal.sealed, held))
     }
 
     async fn secret_intake_link(&self, actor: &Actor, link: v::SecretIntakeLink) -> Result<Applied, Rejected> {
@@ -2185,7 +2503,8 @@ impl WayIn {
 fn fill_place(caller: &VaultCaller, node: Option<&pill_proto::NodeId>, target: Option<&str>) -> Option<Place> {
     let node = node.or_else(|| caller.thread.as_ref().and_then(|thread| thread.node.as_ref()))?;
     let target = target.map(str::trim).filter(|target| !target.is_empty())?;
-    Some(Place { node: node.to_string(), target: target.to_owned() })
+    // A tab is known by its id whatever its case, as the node finds it.
+    Some(Place { node: node.to_string(), target: target.to_ascii_lowercase() })
 }
 
 /// What an intake token is kept with in `keys.db`: the form's spec and
@@ -2299,15 +2618,16 @@ mod tests {
         let hello = json!({
             "frame": "hello", "wire": pill_proto::wire::WIRE_VERSION, "min_version": pill_proto::wire::WIRE_MIN_VERSION, "max_version": pill_proto::wire::WIRE_VERSION,
             "node": link, "key": "a-sandbox-link", "engine": "stand-in", "version": crate::config::VERSION,
-            "features": ["durable_steer", v::VAULT_CARD_FILL_FEATURE, v::VAULT_SYNC_FEATURE, v::VAULT_LOGIN_FILL_FEATURE, v::VAULT_SYNC_JIT_FEATURE],
+            "features": ["durable_steer", v::VAULT_CARD_FILL_FEATURE, v::VAULT_SYNC_FEATURE, v::VAULT_LOGIN_FILL_FEATURE, v::VAULT_FILL_FRAME_HOST_FEATURE, v::VAULT_SYNC_JIT_FEATURE],
         });
         sandbox.send(Message::Text(hello.to_string())).await.unwrap();
         assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(10), welcomed_rx).await.expect("welcomed in time").unwrap(), Ok(crate::config::VERSION.to_owned()));
         assert!(hub.nodes.is_sandbox_link(&link), "a sandbox's link, connected");
         assert!(hub.nodes.says(&link, "durable_steer"), "its other features are taken");
         assert!(!hub.nodes.says(&link, v::VAULT_CARD_FILL_FEATURE), "its word that it fills is not");
-        // Nor that it syncs, fills a login or fetches live (VS-1, VS-1R3).
-        for feature in [v::VAULT_SYNC_FEATURE, v::VAULT_LOGIN_FILL_FEATURE, v::VAULT_SYNC_JIT_FEATURE] {
+        // Nor that it syncs, fills a login or a frame it is told of, or
+        // fetches live (VS-1, VS-1R3).
+        for feature in [v::VAULT_SYNC_FEATURE, v::VAULT_LOGIN_FILL_FEATURE, v::VAULT_FILL_FRAME_HOST_FEATURE, v::VAULT_SYNC_JIT_FEATURE] {
             assert!(!hub.nodes.says(&link, feature), "{feature}: not taken from a sandbox");
         }
 
@@ -2512,42 +2832,120 @@ mod tests {
         }
     }
 
+    const NOW: i64 = 1_900_000_000_000;
+
+    fn ask(n: u8) -> AskId {
+        AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap()
+    }
+
+    /// The tab `target` of one machine.
+    fn tab(target: &str) -> Place {
+        Place { node: "nod_a".into(), target: target.into() }
+    }
+
+    /// A spend's fill in `T1` and a login's use, each made and come through.
+    type Used<'a> = &'a dyn Fn(&ApprovedUses, &AskId, i64) -> Result<(), String>;
+    const SPENT: Used = &|uses, ask, now| spent(uses, ask, "T1", now);
+    const USED: Used = &|uses, ask, now| {
+        assert!(uses.login_reserved(ask, now)?.settle(Ended::Made));
+        Ok(())
+    };
+
+    /// A spend's fill in `target`, made and come through.
+    fn spent(uses: &ApprovedUses, ask: &AskId, target: &str, now: i64) -> Result<(), String> {
+        assert!(uses.spend_reserved(ask, "pay", &tab(target), None, now)?.settle(Ended::Made));
+        Ok(())
+    }
+
+    /// What is kept of one approval of a kind: its count, its refusals, and
+    /// its tab.
+    type Row = (u32, u32, Option<String>);
+
+    impl Folder {
+        fn rows(&self, kind: &str) -> Vec<Row> {
+            let raw = self.raw();
+            let mut rows = raw.prepare("SELECT count, refusals, target FROM vault_approved_use WHERE kind = ?1 ORDER BY ask, part").unwrap();
+            rows.query_map([kind], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
+        }
+
+        /// That nothing at all is kept.
+        #[track_caller]
+        fn untouched(&self) {
+            assert_eq!((self.rows(SPEND_USE), self.rows(LOGIN_USE)), (vec![], vec![]), "as if never asked");
+        }
+    }
+
     /// A restart gives nothing back: neither the uses, nor the window, nor
     /// the tab, as long as the approval could still be good.
     #[test]
     fn a_restart_never_forgets_what_an_approval_was_used_for() {
-        const NOW: i64 = 1_900_000_000_000;
         let folder = Folder::new("restart");
-        let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
-        let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
         let uses = folder.uses(NOW);
         for _ in 0..SPEND_FILLS_MOST {
-            uses.spend_fill_counted(&ask(1), "pay", Some(&tab("T1")), None, NOW).unwrap();
-            uses.login_use_counted(&ask(1), NOW).unwrap();
+            SPENT(&uses, &ask(1), NOW).unwrap();
+            USED(&uses, &ask(1), NOW).unwrap();
         }
         // One use each, in one tab.
-        uses.spend_fill_counted(&ask(2), "pay", Some(&tab("T1")), None, NOW).unwrap();
-        uses.spend_pinned(&ask(2), "pay", &tab("T1")).unwrap();
-        uses.login_use_counted(&ask(2), NOW).unwrap();
+        SPENT(&uses, &ask(2), NOW).unwrap();
+        USED(&uses, &ask(2), NOW).unwrap();
         drop(uses);
 
         let uses = folder.uses(NOW + 60_000);
-        assert!(uses.spend_fill_counted(&ask(1), "pay", Some(&tab("T1")), None, NOW + 60_000).unwrap_err().contains("filled already"));
-        assert!(uses.login_use_counted(&ask(1), NOW + 60_000).unwrap_err().contains("used already"));
+        assert!(SPENT(&uses, &ask(1), NOW + 60_000).unwrap_err().contains("filled already"));
+        assert!(USED(&uses, &ask(1), NOW + 60_000).unwrap_err().contains("used already"));
         // Its checkout goes on where it was, in its own tab alone.
-        assert!(uses.spend_fill_counted(&ask(2), "pay", Some(&tab("T2")), None, NOW + 60_000).unwrap_err().contains("the one tab"));
-        assert!(uses.spend_pinned(&ask(2), "pay", &tab("T2")).unwrap_err().contains("the one tab"));
-        uses.spend_fill_counted(&ask(2), "pay", Some(&tab("T1")), None, NOW + 60_000).expect("its next field");
-        uses.spend_pinned(&ask(2), "pay", &tab("T1")).expect("the same tab");
-        uses.login_use_counted(&ask(2), NOW + 60_000).expect("its next use");
+        assert!(uses.spend_open(&ask(2), "pay", Some(&tab("T2")), NOW + 60_000).unwrap_err().contains("the one tab"));
+        assert!(spent(&uses, &ask(2), "T2", NOW + 60_000).unwrap_err().contains("the one tab"));
+        spent(&uses, &ask(2), "t1", NOW + 60_000).expect("its next field, its tab's id in another case");
+        USED(&uses, &ask(2), NOW + 60_000).expect("its next use");
         drop(uses);
 
         // The window is the first use's, restarted or not.
         for later in [SPEND_CHECKOUT_MS + 1, 60 * 60_000, SPEND_FILL_WINDOW_MS] {
             let uses = folder.uses(NOW + later);
             for n in [1, 2] {
-                assert!(uses.spend_fill_counted(&ask(n), "pay", Some(&tab("T1")), None, NOW + later).unwrap_err().contains("filled already"), "{later} ms on");
-                assert!(uses.login_use_counted(&ask(n), NOW + later).unwrap_err().contains("used already"), "{later} ms on");
+                assert!(SPENT(&uses, &ask(n), NOW + later).unwrap_err().contains("filled already"), "{later} ms on");
+                assert!(USED(&uses, &ask(n), NOW + later).unwrap_err().contains("used already"), "{later} ms on");
+            }
+        }
+    }
+
+    /// A hub that stops with a fill on its way, sent or about to be, has it
+    /// counted as it starts again, its tab the one tab and its window begun:
+    /// the page may have read the value. Nothing is under way there any more,
+    /// so one with all its uses gone is used up, never to be tried again.
+    #[test]
+    fn a_use_under_way_as_the_hub_stops_stays_counted() {
+        for sent in [false, true] {
+            let folder = Folder::new(if sent { "stopped-sent" } else { "stopped" });
+            let uses = folder.uses(NOW);
+            // The hub gone, nothing settles what it held.
+            let left = |mut held: UseGuard<'_>| {
+                if sent {
+                    held.sent();
+                }
+                std::mem::forget(held);
+            };
+            left(uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap());
+            left(uses.login_reserved(&ask(1), NOW).unwrap());
+            for _ in 0..SPEND_FILLS_MOST {
+                left(uses.spend_reserved(&ask(2), "pay", &tab("T1"), None, NOW).unwrap());
+                left(uses.login_reserved(&ask(2), NOW).unwrap());
+            }
+            assert!(uses.spend_open(&ask(2), "pay", Some(&tab("T1")), NOW).unwrap_err().contains("being filled now"));
+            drop(uses);
+
+            let uses = folder.uses(NOW + 1_000);
+            assert_eq!(folder.rows(SPEND_USE), [(1, 0, Some("T1".into())), (10, 0, Some("T1".into()))]);
+            assert_eq!(folder.rows(LOGIN_USE), [(1, 0, None), (10, 0, None)]);
+            assert!(spent(&uses, &ask(1), "T2", NOW + 1_000).unwrap_err().contains("the one tab"));
+            for _ in 0..SPEND_FILLS_MOST - 1 {
+                SPENT(&uses, &ask(1), NOW + SPEND_CHECKOUT_MS).unwrap();
+                USED(&uses, &ask(1), NOW + SPEND_CHECKOUT_MS).unwrap();
+            }
+            for n in [1, 2] {
+                assert!(uses.spend_open(&ask(n), "pay", Some(&tab("T1")), NOW + 1_000).unwrap_err().contains("filled already"));
+                assert!(uses.login_open(&ask(n), NOW + 1_000).unwrap_err().contains("used already"));
             }
         }
     }
@@ -2555,35 +2953,43 @@ mod tests {
     /// A spend with a lapse of its own, days off, is remembered until then.
     #[test]
     fn a_spend_is_remembered_as_long_as_it_could_be_paid_with() {
-        const NOW: i64 = 1_900_000_000_000;
         const LAPSE: i64 = NOW + 3 * 24 * 60 * 60_000;
         let folder = Folder::new("own-lapse");
-        let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
-        let tab = Place { node: "nod_a".into(), target: "T1".into() };
-        folder.uses(NOW).spend_fill_counted(&ask, "pay", Some(&tab), Some(LAPSE), NOW).unwrap();
+        assert!(folder.uses(NOW).spend_reserved(&ask(1), "pay", &tab("T1"), Some(LAPSE), NOW).unwrap().settle(Ended::Made));
+        assert!(!folder.uses(NOW).spend_reserved(&ask(2), "pay", &tab("T1"), Some(LAPSE), NOW).unwrap().settle(Ended::Refused));
         for later in [NOW + SPEND_FILL_WINDOW_MS + 1, LAPSE - 1, LAPSE] {
-            assert!(folder.uses(later).spend_fill_counted(&ask, "pay", Some(&tab), Some(LAPSE), later).unwrap_err().contains("filled already"), "{later}");
+            assert!(folder.uses(later).spend_open(&ask(1), "pay", Some(&tab("T1")), later).unwrap_err().contains("filled already"), "{later}");
+            assert_eq!(folder.rows(SPEND_USE), [(1, 0, Some("T1".into())), (0, 1, None)], "{later}");
         }
     }
 
-    /// What it was used for unread or unwritten, an approval is not used.
+    /// What it was used for unread or unwritten, an approval is not used; and
+    /// a use that cannot be given back stays counted.
     #[test]
     fn an_approval_whose_uses_cannot_be_kept_is_refused() {
-        const NOW: i64 = 1_900_000_000_000;
-        let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
-        let tab = Place { node: "nod_a".into(), target: "T1".into() };
         let folder = Folder::new("unkept");
         let uses = folder.uses(NOW);
-        uses.spend_fill_counted(&ask, "pay", Some(&tab), None, NOW).unwrap();
-        folder.raw().execute("UPDATE vault_approved_use SET count = -1", []).unwrap();
-        assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab), None, NOW).unwrap_err().contains("could not be read or kept"));
+        SPENT(&uses, &ask(1), NOW).unwrap();
+        for (column, bad) in [("count", -1), ("refusals", -1)] {
+            folder.raw().execute(&format!("UPDATE vault_approved_use SET {column} = ?1"), [bad]).unwrap();
+            assert!(SPENT(&uses, &ask(1), NOW).unwrap_err().contains("could not be read or kept"), "{column}");
+            folder.raw().execute(&format!("UPDATE vault_approved_use SET {column} = 1"), []).unwrap();
+        }
         // Half a tab is no tab: it lets none in.
-        folder.raw().execute("UPDATE vault_approved_use SET count = 1, node = 'nod_a', target = NULL", []).unwrap();
-        assert!(uses.spend_pinned(&ask, "pay", &tab).unwrap_err().contains("the one tab"));
-        folder.raw().execute_batch("DROP TABLE vault_approved_use").unwrap();
-        for refused in [uses.spend_fill_counted(&ask, "pay", Some(&tab), None, NOW), uses.spend_pinned(&ask, "pay", &tab), uses.login_use_counted(&ask, NOW)] {
+        folder.raw().execute("UPDATE vault_approved_use SET node = 'nod_a', target = NULL", []).unwrap();
+        assert!(SPENT(&uses, &ask(1), NOW).unwrap_err().contains("the one tab"));
+
+        let held = [Ended::Unsent, Ended::Refused].map(|ended| (uses.spend_reserved(&ask(2), "pay", &tab("T1"), None, NOW).unwrap(), uses.login_reserved(&ask(2), NOW).unwrap(), ended));
+        folder.raw().execute_batch("ALTER TABLE vault_approved_use RENAME TO aside").unwrap();
+        for refused in [SPENT(&uses, &ask(1), NOW), uses.spend_open(&ask(1), "pay", None, NOW), USED(&uses, &ask(1), NOW), uses.login_open(&ask(1), NOW)] {
             assert!(refused.unwrap_err().contains("could not be read or kept"));
         }
+        for (spend, login, ended) in held {
+            assert!(spend.settle(ended) && login.settle(ended), "{ended:?}: counted, for want of giving it back");
+        }
+        folder.raw().execute_batch("ALTER TABLE aside RENAME TO vault_approved_use").unwrap();
+        assert_eq!((folder.rows(SPEND_USE)[1].clone(), folder.rows(LOGIN_USE)), ((2, 0, Some("T1".into())), vec![(2, 0, None)]));
+        assert!(uses.under_way().is_empty(), "none is under way any more");
     }
 
     /// A yes given to a hub that kept no uses holds the thirty minutes it
@@ -2643,26 +3049,219 @@ mod tests {
         assert!(!ours(Value::Null, 1, Some(1)) && !ours(Value::Null, 1, Some(2)) && !ours(Value::Null, 1, None));
     }
 
-    /// Fills counted before either was let through to a machine: the first
-    /// that is has the spend, and one counted for another tab is refused.
-    /// One that never gets there pins nothing.
+    /// A spend is the one tab's a fill of it is under way in, and for good
+    /// once one came through; one that fills nothing leaves it to any tab,
+    /// and leaves nothing behind.
     #[test]
-    fn a_spend_is_pinned_by_the_first_fill_let_through() {
-        const NOW: i64 = 1_900_000_000_000;
+    fn a_spend_is_pinned_only_by_a_fill_that_came_through() {
         let folder = Folder::new("pinned");
         let uses = folder.uses(NOW);
-        let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
-        let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
-        assert!(uses.spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("filled already"), "never counted");
-        for target in ["T1", "T2", "T3"] {
-            uses.spend_fill_counted(&ask, "pay", Some(&tab(target)), None, NOW).expect("none pinned yet");
+        let hold = |part: &str, target: &str| uses.spend_reserved(&ask(1), part, &tab(target), None, NOW);
+        let elsewhere = |target: &str| {
+            assert!(uses.spend_open(&ask(1), "pay", Some(&tab(target)), NOW).unwrap_err().contains("the one tab"));
+            assert!(hold("pay", target).map(drop).unwrap_err().contains("the one tab"));
+        };
+        // Under way in one, two of them: no other's until both are over.
+        let (one, two) = (hold("pay", "T1").unwrap(), hold("pay", "T1").unwrap());
+        elsewhere("T2");
+        drop(one);
+        elsewhere("T2");
+        uses.spend_open(&ask(1), "pay", Some(&tab("T1")), NOW).expect("its own tab");
+        uses.spend_open(&ask(1), "pay", None, NOW).expect("refused further on");
+        drop(two);
+        folder.untouched();
+        // Another part is another checkout.
+        let other = hold("tip", "T9").unwrap();
+        assert!(hold("pay", "T2").expect("the first filled nothing").settle(Ended::Made));
+        drop(other);
+        elsewhere("T1");
+        // One that fails later takes nothing back.
+        drop(hold("pay", "T2").unwrap());
+        elsewhere("T1");
+        assert_eq!((0..15).filter(|_| spent(&uses, &ask(1), "T2", NOW).is_ok()).count(), 9, "one was made");
+    }
+
+    /// Uses never sent, however many and however long ago, count for nothing
+    /// and begin no window; it begins as the first that counts is sent.
+    #[test]
+    fn a_use_that_comes_to_nothing_counts_for_nothing() {
+        let folder = Folder::new("nothing");
+        let uses = folder.uses(NOW);
+        for _ in 0..3 * SPEND_FILLS_MOST {
+            drop(uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap());
+            assert!(!uses.login_reserved(&ask(1), NOW).unwrap().settle(Ended::Unsent));
         }
-        uses.spend_pinned(&ask, "pay", &tab("T2")).expect("the first let through");
-        assert!(uses.spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("the one tab"));
-        uses.spend_pinned(&ask, "pay", &tab("T2")).expect("its next field");
-        assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab("T1")), None, NOW).unwrap_err().contains("the one tab"));
-        // Three counted before, and none for the refused.
-        assert_eq!((0..10).filter(|_| uses.spend_fill_counted(&ask, "pay", Some(&tab("T2")), None, NOW).is_ok()).count(), 7);
+        folder.untouched();
+        // One refused leaves its row, and no window, for the next.
+        assert!(!uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap().settle(Ended::Refused));
+        assert!(!uses.login_reserved(&ask(1), NOW).unwrap().settle(Ended::Refused));
+        let later = NOW + 2 * SPEND_CHECKOUT_MS;
+        for used in [SPENT, USED] {
+            used(&uses, &ask(1), later).expect("no window was begun");
+            used(&uses, &ask(1), later + SPEND_CHECKOUT_MS).expect("in its window");
+            assert!(used(&uses, &ask(1), later + SPEND_CHECKOUT_MS + 1).unwrap_err().contains("already"));
+        }
+    }
+
+    /// Ten at once and no more, each given back or counted: never an
+    /// eleventh, however they overlap.
+    #[test]
+    fn uses_under_way_are_counted_with_those_made() {
+        let folder = Folder::new("under-way");
+        let uses = folder.uses(NOW);
+        let mut spends: Vec<_> = (0..SPEND_FILLS_MOST).map(|_| uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap()).collect();
+        let mut logins: Vec<_> = (0..SPEND_FILLS_MOST).map(|_| uses.login_reserved(&ask(1), NOW).unwrap()).collect();
+        // None is used up yet: told to try again, not to ask anew.
+        for busy in [uses.spend_open(&ask(1), "pay", Some(&tab("T1")), NOW), uses.login_open(&ask(1), NOW), SPENT(&uses, &ask(1), NOW), USED(&uses, &ask(1), NOW)] {
+            assert!(busy.unwrap_err().contains("being filled now, try again"));
+        }
+        assert!(uses.spend_open(&ask(1), "pay", Some(&tab("T2")), NOW).unwrap_err().contains("the one tab"));
+        // One comes to nothing: one more may be made.
+        drop((spends.pop(), logins.pop()));
+        SPENT(&uses, &ask(1), NOW).unwrap();
+        USED(&uses, &ask(1), NOW).unwrap();
+        assert!(SPENT(&uses, &ask(1), NOW).is_err() && USED(&uses, &ask(1), NOW).is_err());
+        // Its window over, it is used up, whatever is under way.
+        for used_up in [SPENT(&uses, &ask(1), NOW + SPEND_FILL_WINDOW_MS), USED(&uses, &ask(1), NOW + SPEND_FILL_WINDOW_MS)] {
+            assert!(used_up.unwrap_err().contains("already"));
+        }
+        for held in spends.into_iter().chain(logins) {
+            assert!(held.settle(Ended::Made));
+        }
+        assert_eq!((folder.rows(SPEND_USE), folder.rows(LOGIN_USE)), (vec![(10, 0, Some("T1".into()))], vec![(10, 0, None)]));
+        for used_up in [SPENT(&uses, &ask(1), NOW), USED(&uses, &ask(1), NOW)] {
+            assert!(used_up.unwrap_err().contains("already"));
+        }
+    }
+
+    /// Sent and never settled (its caller gone), a use stays counted, and a
+    /// spend's tab pinned: the page may have read the value. Not sent yet, it
+    /// is as if never asked.
+    #[test]
+    fn a_use_dropped_once_sent_is_counted() {
+        let folder = Folder::new("dropped");
+        let uses = folder.uses(NOW);
+        let send = |sent: bool| {
+            for mut held in [uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap(), uses.login_reserved(&ask(1), NOW).unwrap()] {
+                if sent {
+                    held.sent();
+                }
+            }
+        };
+        send(false);
+        folder.untouched();
+        send(true);
+        assert_eq!((folder.rows(SPEND_USE), folder.rows(LOGIN_USE)), (vec![(1, 0, Some("T1".into()))], vec![(1, 0, None)]));
+        assert!(uses.spend_open(&ask(1), "pay", Some(&tab("T2")), NOW).unwrap_err().contains("the one tab"));
+        assert!(uses.under_way().is_empty());
+        // Sent, it is given back only where it is told so.
+        let mut held = uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap();
+        held.sent();
+        assert!(!held.settle(Ended::Unsent));
+        assert_eq!(folder.rows(SPEND_USE)[0].0, 1);
+    }
+
+    /// Refused before anything of the value reached a page, a use is given
+    /// back, in whichever tab and with no window begun, thirty times, however
+    /// often the hub starts again meanwhile; the next is counted, however
+    /// they overlap.
+    #[test]
+    fn refusals_before_entry_are_given_back_thirty_times() {
+        let folder = Folder::new("refusals");
+        let mut now = NOW;
+        for n in 1..SPEND_PRE_ENTRY_REFUSALS_MOST {
+            let uses = folder.uses(now);
+            assert!(!uses.spend_reserved(&ask(1), "pay", &tab(&format!("T{n}")), None, now).unwrap().settle(Ended::Refused));
+            assert!(!uses.login_reserved(&ask(1), now).unwrap().settle(Ended::Refused));
+            assert_eq!((folder.rows(SPEND_USE), folder.rows(LOGIN_USE)), (vec![(0, n, None)], vec![(0, n, None)]), "no tab, and none used");
+            now += SPEND_CHECKOUT_MS;
+        }
+        let uses = folder.uses(now);
+        // Two at once, with one left: the second is counted, and pins.
+        let spends = [(); 2].map(|()| uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, now).unwrap());
+        let logins = [(); 2].map(|()| uses.login_reserved(&ask(1), now).unwrap());
+        assert_eq!(spends.map(|held| held.settle(Ended::Refused)), [false, true]);
+        assert_eq!(logins.map(|held| held.settle(Ended::Refused)), [false, true]);
+        drop(uses);
+        let uses = folder.uses(now);
+        assert!(uses.spend_open(&ask(1), "pay", Some(&tab("T2")), now).unwrap_err().contains("the one tab"));
+        // Another part has its own.
+        assert!(!uses.spend_reserved(&ask(1), "tip", &tab("T2"), None, now).unwrap().settle(Ended::Refused));
+        // One never sent is given back all the same, and is no refusal.
+        assert!(!uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, now).unwrap().settle(Ended::Unsent));
+        for _ in 0..SPEND_FILLS_MOST - 1 {
+            assert!(uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, now).unwrap().settle(Ended::Refused));
+            assert!(uses.login_reserved(&ask(1), now).unwrap().settle(Ended::Refused));
+        }
+        assert!(uses.spend_open(&ask(1), "pay", Some(&tab("T1")), now).unwrap_err().contains("filled already"));
+        assert!(uses.login_open(&ask(1), now).unwrap_err().contains("used already"));
+        assert_eq!((folder.rows(SPEND_USE), folder.rows(LOGIN_USE)), (vec![(10, 30, Some("T1".into())), (0, 1, None)], vec![(10, 30, None)]));
+        // Past its lapse it is as none, and let go with the rest as the next
+        // use is written.
+        let later = now + SPEND_FILL_WINDOW_MS + 1;
+        uses.spend_open(&ask(1), "pay", Some(&tab("T2")), later).unwrap();
+        uses.login_open(&ask(1), later).unwrap();
+        USED(&uses, &ask(2), later).unwrap();
+        assert_eq!((folder.rows(SPEND_USE), folder.rows(LOGIN_USE)), (vec![], vec![(1, 0, None)]));
+    }
+
+    /// What a fill sent is settled as, by how it ended: given back only where
+    /// it is known that no page had the value.
+    #[test]
+    fn a_fill_counts_unless_no_page_had_its_value() {
+        let folder = Folder::new("ends");
+        let uses = folder.uses(NOW);
+        let counted = |answer: Result<(bool, Option<String>), FillUnanswered>| {
+            folder.raw().execute("DELETE FROM vault_approved_use", []).unwrap();
+            let mut held = FillHeld::Approval(uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap());
+            held.sent();
+            let told = fill_ended(held, answer, "a field", CANNOT_FILL_CARD);
+            let counted = folder.rows(SPEND_USE).first().map_or(0, |(count, ..)| *count);
+            (counted == 1, told.err().map(|refused| refused.to_string()).unwrap_or_default())
+        };
+        let refused = |error: &str| counted(Ok((false, Some(error.to_owned()))));
+        assert_eq!(counted(Ok((true, None))), (true, String::new()));
+        for code in v::PRE_ENTRY_FILL_ERRORS {
+            assert!(!refused(&format!("{code}: words")).0, "{code}");
+        }
+        for code in v::CHARGED_FILL_ERRORS.iter().copied().chain(["no_field_yet", "NO_FIELD", " no_field", "", "of_a_later_node"]) {
+            let (counted, told) = refused(&format!("{code}: words"));
+            assert!(counted && told.contains("the field was not filled"), "{code}: {told}");
+        }
+        assert!(counted(Ok((false, None))).0, "no reason given");
+        for (why, said) in [(NotSent::Away, "went away"), (NotSent::CannotFill, CANNOT_FILL_CARD), (NotSent::CannotNameFrame, NO_FRAME_HOST)] {
+            let (counted, told) = counted(Err(FillUnanswered::NotSent(why)));
+            assert!(!counted && told.contains(said), "{why:?}: {told}");
+        }
+        for why in [crate::files::MACHINE_WENT_AWAY, crate::files::MACHINE_DID_NOT_ANSWER] {
+            let (counted, told) = counted(Err(FillUnanswered::NoAnswer(why)));
+            assert!(counted && told.contains(why), "{told}");
+        }
+    }
+
+    /// Of first fills in several tabs at once, one tab has the spend.
+    #[test]
+    fn of_first_fills_in_several_tabs_at_once_one_has_the_spend() {
+        let folder = Folder::new("at-once");
+        let uses = folder.uses(NOW);
+        for n in 10..35 {
+            let (start, tried) = (std::sync::Barrier::new(4), std::sync::Barrier::new(4));
+            let had = std::thread::scope(|scope| {
+                let tries: Vec<_> = (0..4)
+                    .map(|t| {
+                        let (uses, start, tried) = (&uses, &start, &tried);
+                        scope.spawn(move || {
+                            start.wait();
+                            let held = uses.spend_reserved(&ask(n), "pay", &tab(&format!("T{t}")), None, NOW);
+                            tried.wait();
+                            held.is_ok_and(|held| held.settle(Ended::Made))
+                        })
+                    })
+                    .collect();
+                tries.into_iter().map(|tried| tried.join().unwrap()).filter(|had| *had).count()
+            });
+            assert_eq!(had, 1);
+        }
     }
 
     /// One hub's approvals: ten uses, within five minutes of the first,
@@ -2670,37 +3269,29 @@ mod tests {
     /// passed.
     #[test]
     fn an_approvals_uses_end_with_their_count_and_their_window() {
-        const NOW: i64 = 1_900_000_000_000;
-        let asks = ["ask_01JD0000000000000000000071", "ask_01JD0000000000000000000072"].map(|id| AskId::parse(id).unwrap());
-        let tab = Place { node: "nod_a".into(), target: "T1".into() };
-        type Count<'a> = &'a dyn Fn(&ApprovedUses, &AskId, i64) -> Result<(), String>;
-        let spend: Count = &|uses, ask, now| uses.spend_fill_counted(ask, "pay", Some(&tab), None, now);
-        let login: Count = &|uses, ask, now| uses.login_use_counted(ask, now);
-        for (count, name) in [(spend, "ends-spend"), (login, "ends-login")] {
+        for (used, name) in [(SPENT, "ends-spend"), (USED, "ends-login")] {
             let folder = Folder::new(name);
             let uses = folder.uses(NOW);
-            assert_eq!((0..12).filter(|_| count(&uses, &asks[0], NOW).is_ok()).count(), 10);
+            assert_eq!((0..12).filter(|_| used(&uses, &ask(1), NOW).is_ok()).count(), 10);
             // Another ask has its own.
-            count(&uses, &asks[1], NOW).expect("its first");
-            count(&uses, &asks[1], NOW + SPEND_CHECKOUT_MS).expect("in its window");
-            assert!(count(&uses, &asks[1], NOW + SPEND_CHECKOUT_MS + 1).unwrap_err().contains("already"));
-            for ask in &asks {
-                assert!(count(&uses, ask, NOW + SPEND_FILL_WINDOW_MS).unwrap_err().contains("already"), "still kept");
+            used(&uses, &ask(2), NOW).expect("its first");
+            used(&uses, &ask(2), NOW + SPEND_CHECKOUT_MS).expect("in its window");
+            assert!(used(&uses, &ask(2), NOW + SPEND_CHECKOUT_MS + 1).unwrap_err().contains("already"));
+            for n in [1, 2] {
+                assert!(used(&uses, &ask(n), NOW + SPEND_FILL_WINDOW_MS).unwrap_err().contains("already"), "still kept");
             }
-            count(&uses, &asks[0], NOW + SPEND_FILL_WINDOW_MS + 1).expect("forgotten, and begun again");
+            used(&uses, &ask(1), NOW + SPEND_FILL_WINDOW_MS + 1).expect("forgotten, and begun again");
         }
         // What is past its lapse is let go, not only passed over.
         let folder = Folder::new("let-go");
         let uses = folder.uses(NOW);
-        for ask in &asks {
-            spend(&uses, ask, NOW).unwrap();
-            login(&uses, ask, NOW).unwrap();
+        for n in [1, 2] {
+            SPENT(&uses, &ask(n), NOW).unwrap();
+            USED(&uses, &ask(n), NOW).unwrap();
         }
-        let third = AskId::parse("ask_01JD0000000000000000000073").unwrap();
-        spend(&uses, &third, NOW + SPEND_FILL_WINDOW_MS + 1).unwrap();
-        login(&uses, &third, NOW + SPEND_FILL_WINDOW_MS + 1).unwrap();
-        let left = |kind: &str| -> i64 { folder.raw().query_row("SELECT count(*) FROM vault_approved_use WHERE kind = ?1", [kind], |row| row.get(0)).unwrap() };
-        assert_eq!((left("spend"), left("login")), (1, 1));
+        SPENT(&uses, &ask(3), NOW + SPEND_FILL_WINDOW_MS + 1).unwrap();
+        USED(&uses, &ask(3), NOW + SPEND_FILL_WINDOW_MS + 1).unwrap();
+        assert_eq!((folder.rows(SPEND_USE).len(), folder.rows(LOGIN_USE).len()), (1, 1));
     }
 
     /// Two hubs in one process, their clocks apart: neither lets go of, nor
@@ -2708,29 +3299,23 @@ mod tests {
     /// have one id.
     #[test]
     fn one_hubs_clock_never_forgets_anothers_uses() {
-        const NOW: i64 = 1_900_000_000_000;
         const LATER: i64 = NOW + 2 * SPEND_FILL_WINDOW_MS;
-        let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
-        let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
         let (one, other) = (Folder::new("early"), Folder::new("late"));
         let (early, late) = (one.uses(NOW), other.uses(LATER));
-        for _ in 0..SPEND_FILLS_MOST {
-            early.spend_fill_counted(&ask, "pay", Some(&tab("T1")), None, NOW).unwrap();
-            early.login_use_counted(&ask, NOW).unwrap();
-        }
-        early.spend_pinned(&ask, "pay", &tab("T1")).unwrap();
         // The other's are all there still, and its tab is its own.
-        for _ in 0..SPEND_FILLS_MOST {
-            late.spend_fill_counted(&ask, "pay", Some(&tab("T2")), None, LATER).unwrap();
-            late.login_use_counted(&ask, LATER).unwrap();
+        for (uses, now, target) in [(&early, NOW, "T1"), (&late, LATER, "T2")] {
+            for _ in 0..SPEND_FILLS_MOST - 1 {
+                spent(uses, &ask(1), target, now).unwrap();
+                USED(uses, &ask(1), now).unwrap();
+            }
         }
-        late.spend_pinned(&ask, "pay", &tab("T2")).unwrap();
         // Each is as used up as it was, and pinned where it was.
-        for (uses, now, mine, other) in [(&early, NOW, "T1", "T2"), (&late, LATER, "T2", "T1")] {
-            assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab(mine)), None, now).unwrap_err().contains("filled already"));
-            assert!(uses.login_use_counted(&ask, now).unwrap_err().contains("used already"));
-            uses.spend_pinned(&ask, "pay", &tab(mine)).unwrap();
-            assert!(uses.spend_pinned(&ask, "pay", &tab(other)).unwrap_err().contains("the one tab"));
+        for (uses, now, mine, elsewhere) in [(&early, NOW, "T1", "T2"), (&late, LATER, "T2", "T1")] {
+            assert!(uses.spend_open(&ask(1), "pay", Some(&tab(elsewhere)), now).unwrap_err().contains("the one tab"));
+            spent(uses, &ask(1), mine, now).expect("its tenth");
+            USED(uses, &ask(1), now).expect("its tenth");
+            assert!(uses.spend_open(&ask(1), "pay", Some(&tab(mine)), now).unwrap_err().contains("filled already"));
+            assert!(uses.login_open(&ask(1), now).unwrap_err().contains("used already"));
         }
     }
 
@@ -2824,9 +3409,9 @@ mod tests {
         let row = hub.record.read(move |store| store.find::<Thread>(&thread.id)).await.unwrap().unwrap();
         let outside = VaultCaller { thread: Some(row.clone()), assistant: false };
         let unread = VaultCaller { thread: Some(Thread { id: pill_proto::IdGen::new().id(3), ..row }), assistant: false };
-        let refused = way.item_sealed(&unread, "dl/codes", Some(&prov), None, None).await.expect_err("unread: refused");
+        let refused = way.item_sealed(&unread, "dl/codes", Some(&prov), None, None).await.map(drop).expect_err("unread: refused");
         assert!(matches!(&refused, Rejected::Failed { error } if error.contains("does not exist")), "{refused:?}");
-        let away = way.item_sealed(&outside, "dl/codes", Some(&prov), None, None).await.expect_err("no machine is on");
+        let away = way.item_sealed(&outside, "dl/codes", Some(&prov), None, None).await.map(drop).expect_err("no machine is on");
         assert!(away.to_string().contains("machine_away"), "it went looking for the machine: {away}");
         let mut source = way.vault_source(&id).await.unwrap();
         let unread = unread.thread.as_ref().map(|thread| &thread.id);

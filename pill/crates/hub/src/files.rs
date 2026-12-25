@@ -28,7 +28,7 @@ use pill_sync::Read;
 use tokio::sync::oneshot;
 
 use crate::keys::Keys;
-use crate::outbox::Outbox;
+use crate::outbox::{Outbox, Speaks};
 use crate::record::Record;
 
 /// The harnesses whose own account a member signs in on his machines from
@@ -47,6 +47,38 @@ pub const HUB_HOLDS_MUSE: &str = "Muse Code is signed in at the hub. Manage it f
 pub fn hub_holds_sign_in(harness: &str, accounts: &[pill_proto::Account]) -> bool {
     let Some(provider) = pill_proto::api::harness_kind(harness).account else { return false };
     pill_proto::api::sign_in_of(accounts, provider).is_some_and(|a| !a.leased && !a.credential.trim().is_empty())
+}
+
+/// Why a fill ([`Files::vault_card_fill`], [`Files::vault_login_fill`]) has
+/// no answer: whether its value may have reached the machine is all that
+/// says if it counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillUnanswered {
+    /// It was never queued for the machine: its value never left the hub.
+    NotSent(NotSent),
+    /// It was, and no answer came in time, or none ever will: it may have
+    /// been filled all the same.
+    NoAnswer(&'static str),
+}
+
+/// Why a fill was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotSent {
+    /// The machine has no connection that takes it.
+    Away,
+    /// The node on its present connection does not fill that kind of secret.
+    CannotFill,
+    /// It names a frame, which that node would pass over.
+    CannotNameFrame,
+}
+
+/// How a wait for a node's answer ended without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AskEnded {
+    /// The order was never queued for it.
+    NotSent,
+    WentAway,
+    NoAnswer,
 }
 
 /// How long a node has to answer before the client is told it did not.
@@ -106,6 +138,18 @@ pub(crate) fn fallback_eligible_error(why: &str) -> bool {
         || ["offline", "not connected", "unreachable", "timed out", "no such file", "not found", "enoent", "does not exist", "is on none of the connected machines", "os error 2"]
             .iter()
             .any(|gone| lower.contains(gone))
+}
+
+/// Whether a fill may go to a node that `fills` its kind of secret or not,
+/// and reads what `speaks` says; `framed`: it names a frame.
+fn takes_fill(fills: bool, framed: bool, speaks: Speaks) -> Result<(), NotSent> {
+    if !fills {
+        return Err(NotSent::CannotFill);
+    }
+    if framed && !speaks.fill_frame_host {
+        return Err(NotSent::CannotNameFrame);
+    }
+    Ok(())
 }
 
 /// "`name` is away": a machine or a place named, not connected.
@@ -3427,6 +3471,36 @@ impl Files {
 
     /// [`Files::ask_within`], bound to its connection or not.
     async fn ask_waiting(&self, node: &NodeId, id: String, order: HubFrame, wait: Duration, on_connection: bool) -> Result<NodeFrame, String> {
+        // Bound: the connection it goes on; should that end before it is
+        // answered, it hears so at once ([`Files::connection_ended`]).
+        let conn = if on_connection { Some(self.outbox.connection(node).ok_or_else(|| MACHINE_WENT_AWAY.to_owned())?) } else { None };
+        // Bound, looked at again once it waits: one that ended between is
+        // never missed.
+        let send = || !conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) && self.outbox.send(node, &order);
+        self.ask_sent(node, id, wait, conn, send).await.map_err(|ended| match ended {
+            AskEnded::NotSent | AskEnded::WentAway => MACHINE_WENT_AWAY.into(),
+            AskEnded::NoAnswer => MACHINE_DID_NOT_ANSWER.into(),
+        })
+    }
+
+    /// Sends a fill on the machine's present connection, and only where the
+    /// node on that very one can take it (`takes`): the machine may have come
+    /// back with an older node since it was last asked. It waits on through a
+    /// reconnect, as any ask does.
+    async fn ask_fill(&self, node: &NodeId, id: String, order: HubFrame, takes: impl FnOnce(Speaks) -> Result<(), NotSent>) -> Result<NodeFrame, FillUnanswered> {
+        let (conn, speaks) = self.outbox.link(node).ok_or(FillUnanswered::NotSent(NotSent::Away))?;
+        takes(speaks).map_err(FillUnanswered::NotSent)?;
+        self.ask_sent(node, id, ANSWER, None, || self.outbox.send_on(node, conn, &order)).await.map_err(|ended| match ended {
+            AskEnded::NotSent => FillUnanswered::NotSent(NotSent::Away),
+            AskEnded::WentAway => FillUnanswered::NoAnswer(MACHINE_WENT_AWAY),
+            AskEnded::NoAnswer => FillUnanswered::NoAnswer(MACHINE_DID_NOT_ANSWER),
+        })
+    }
+
+    /// Waits for the answer to what `send` queues for `node` under `id`, on
+    /// connection `conn` alone where one is given. `send` is called once,
+    /// with the answer already waited for.
+    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, conn: Option<u64>, send: impl FnOnce() -> bool) -> Result<NodeFrame, AskEnded> {
         /// Takes the order off the waiting list when the ask ends.
         struct Waiting<'a> {
             files: &'a Files,
@@ -3437,23 +3511,17 @@ impl Files {
                 self.files.waiting().remove(&self.key);
             }
         }
-        // Bound: the connection it goes on; should that end before it is
-        // answered, it hears so at once ([`Files::connection_ended`]).
-        let conn = if on_connection { Some(self.outbox.connection(node).ok_or_else(|| MACHINE_WENT_AWAY.to_owned())?) } else { None };
         let (to, answer) = oneshot::channel();
         let key = (node.clone(), id);
         self.waiting().insert(key.clone(), (conn, to));
         let _waiting = Waiting { files: self, key };
-        // Bound, looked at again once it waits: one that ended between is
-        // never missed.
-        if conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) || !self.outbox.send(node, &order) {
-            return Err(MACHINE_WENT_AWAY.into());
+        if !send() {
+            return Err(AskEnded::NotSent);
         }
-        let got = tokio::time::timeout(wait, answer).await;
-        match got {
+        match tokio::time::timeout(wait, answer).await {
             Ok(Ok(frame)) => Ok(frame),
-            Ok(Err(_)) => Err(MACHINE_WENT_AWAY.into()),
-            Err(_) => Err(MACHINE_DID_NOT_ANSWER.into()),
+            Ok(Err(_)) => Err(AskEnded::WentAway),
+            Err(_) => Err(AskEnded::NoAnswer),
         }
     }
 
@@ -3535,24 +3603,26 @@ impl Files {
     /// A vaulted card's field typed into a page on a node (VC-1,
     /// `secret.card_fill`). The order's id is the hub's own; its value goes
     /// to that node alone, in memory, and is never logged here.
-    pub async fn vault_card_fill(&self, node: &NodeId, mut order: pill_proto::wire::VaultCardFill) -> Result<pill_proto::wire::VaultCardFilled, String> {
+    pub async fn vault_card_fill(&self, node: &NodeId, mut order: pill_proto::wire::VaultCardFill) -> Result<pill_proto::wire::VaultCardFilled, FillUnanswered> {
         let id = self.order_id("vault-fill");
         order.id = id.clone();
-        match self.ask(node, id, HubFrame::VaultCardFill(order)).await? {
+        let framed = order.frame_host.is_some();
+        match self.ask_fill(node, id, HubFrame::VaultCardFill(order), |speaks| takes_fill(speaks.fills_cards, framed, speaks)).await? {
             NodeFrame::VaultCardFilled(filled) => Ok(filled),
-            _ => Err("the machine answered something else".into()),
+            _ => Err(FillUnanswered::NoAnswer("the machine answered something else")),
         }
     }
 
     /// A vaulted login's field typed into a page on a node, origin-pinned
     /// (VS-1, `secret.login_fill`). Its value goes to that node alone, in
     /// memory, and is never logged here.
-    pub async fn vault_login_fill(&self, node: &NodeId, mut order: pill_proto::wire::VaultLoginFill) -> Result<pill_proto::wire::VaultLoginFilled, String> {
+    pub async fn vault_login_fill(&self, node: &NodeId, mut order: pill_proto::wire::VaultLoginFill) -> Result<pill_proto::wire::VaultLoginFilled, FillUnanswered> {
         let id = self.order_id("vault-login");
         order.id = id.clone();
-        match self.ask(node, id, HubFrame::VaultLoginFill(order)).await? {
+        let framed = order.frame_host.is_some();
+        match self.ask_fill(node, id, HubFrame::VaultLoginFill(order), |speaks| takes_fill(speaks.fills_logins, framed, speaks)).await? {
             NodeFrame::VaultLoginFilled(filled) => Ok(filled),
-            _ => Err("the machine answered something else".into()),
+            _ => Err(FillUnanswered::NoAnswer("the machine answered something else")),
         }
     }
 
@@ -5925,6 +5995,72 @@ mod tests {
     use pill_proto::command::*;
     use pill_proto::{ClosesOn, Command, Envelope, Millis, Output};
     use pill_record::RecordStore;
+
+    /// A fill is sent on the connection whose own node takes it, or not at
+    /// all: whatever the machine's node before it did. Never sent, it says
+    /// so; sent and not answered, it is never taken for one that was not.
+    #[tokio::test(start_paused = true)]
+    async fn a_fill_goes_only_to_the_node_that_takes_it_and_says_if_it_was_sent() {
+        use pill_proto::vault::{CardField, LoginField, VAULT_CARD_FILL_FEATURE as CARD, VAULT_FILL_FRAME_HOST_FEATURE as FRAMED, VAULT_LOGIN_FILL_FEATURE as LOGIN};
+        use pill_proto::wire::{VaultCardFill, VaultCardFilled, VaultLoginFill};
+        let dir = std::env::temp_dir().join(format!("pill-files-fills-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), keys);
+        let card = |frame: Option<&str>| {
+            let order = VaultCardFill { id: String::new(), card: "CARD".into(), field: CardField::CardCvv, value: "987".into(), thread: None, target: Some("T1".into()), selector: None, frame_host: frame.map(str::to_owned) };
+            let (files, node) = (files.clone(), node.clone());
+            async move { files.vault_card_fill(&node, order).await }
+        };
+        let login = |frame: Option<&str>| {
+            let order = VaultLoginFill { id: String::new(), login: "LOGIN".into(), field: LoginField::Password, value: "pw".into(), origins: Vec::new(), allow_domains: Vec::new(), thread: None, target: Some("T1".into()), selector: None, frame_host: frame.map(str::to_owned) };
+            let (files, node) = (files.clone(), node.clone());
+            async move { files.vault_login_fill(&node, order).await }
+        };
+        let not_sent = |why| Err(FillUnanswered::NotSent(why));
+        assert_eq!((card(None).await, login(None).await.map(drop)), (not_sent(NotSent::Away), Err(FillUnanswered::NotSent(NotSent::Away))));
+
+        // Each connection's own node, whatever the one before it said.
+        let frame = Some("js.chargebee.com");
+        let unanswered = FillUnanswered::NoAnswer(MACHINE_DID_NOT_ANSWER);
+        let says: [(&[&str], [FillUnanswered; 4]); 4] = [
+            (&[CARD, LOGIN, FRAMED], [unanswered; 4]),
+            (&[CARD, LOGIN], [unanswered, FillUnanswered::NotSent(NotSent::CannotNameFrame), unanswered, FillUnanswered::NotSent(NotSent::CannotNameFrame)]),
+            (&[CARD, FRAMED], [unanswered, unanswered, FillUnanswered::NotSent(NotSent::CannotFill), FillUnanswered::NotSent(NotSent::CannotFill)]),
+            (&[], [FillUnanswered::NotSent(NotSent::CannotFill); 4]),
+        ];
+        for (conn, (features, ended)) in (1..).zip(says) {
+            let (line, mut sent) = outbox.line();
+            outbox.put(&node, conn, line.speaking(Speaks::of(features)));
+            let told = [card(None).await.unwrap_err(), card(frame).await.unwrap_err(), login(None).await.map(drop).unwrap_err(), login(frame).await.map(drop).unwrap_err()];
+            assert_eq!(told, ended, "{features:?}");
+            let queued = std::iter::from_fn(|| sent.try_recv().ok()).filter(|out| matches!(out, crate::outbox::Out::Frame(_))).count();
+            assert_eq!(queued, ended.iter().filter(|ended| **ended == unanswered).count(), "{features:?}: only what it takes");
+            assert!(files.waiting().is_empty(), "none is waited for any more");
+        }
+
+        // Answered, it is as the machine says.
+        let (line, mut sent) = outbox.line();
+        outbox.put(&node, 9, line.speaking(Speaks::of(&[CARD])));
+        let answered = async {
+            let Some(crate::outbox::Out::Frame(text)) = sent.recv().await else { panic!("sent") };
+            let HubFrame::VaultCardFill(order) = serde_json::from_str(&text).unwrap() else { panic!("a fill") };
+            let (_, to) = files.waiting().remove(&(node.clone(), order.id.clone())).expect("waited for");
+            to.send(NodeFrame::VaultCardFilled(VaultCardFilled { id: order.id.clone(), ok: true, error: None })).unwrap();
+        };
+        let (filled, ()) = tokio::join!(card(None), answered);
+        assert!(filled.unwrap().ok);
+        // Its wait let go of with no answer, once sent: it may have filled it.
+        let let_go = async {
+            let Some(crate::outbox::Out::Frame(_)) = sent.recv().await else { panic!("sent") };
+            files.waiting().clear();
+        };
+        let (ended, ()) = tokio::join!(card(None), let_go);
+        assert_eq!(ended, Err(FillUnanswered::NoAnswer(MACHINE_WENT_AWAY)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A thread's failed read falls back to the picture its reply named,
     /// kept, only when its machine or sandbox is away or the file is gone,

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use common::*;
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::vault::{ExternalItem, SecretIntake, SecretIntakeMode, SecretIntakeReply, SecretKind, VaultProvider, VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_PASSWORD_FEATURE};
+use pill_proto::vault::{ExternalItem, SecretIntake, SecretIntakeMode, SecretIntakeReply, SecretKind, VaultProvider, VAULT_CARD_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_PASSWORD_FEATURE};
 use pill_proto::wire::{HubFrame, JobOut, JobOutKind, JobStream, NodeFrame, StartTurn, VaultCardFilled, VaultLoginFilled, JOB_ENV_FEATURE};
 use pill_proto::{Actor, Applied, MemberId, NodeId, Rejected, ThreadId};
 use pill_vault_sync::memory::MemoryAdapter;
@@ -202,38 +202,80 @@ fn on_disk(data: &std::path::Path, value: &str) -> Vec<String> {
 
 /// The owner's machine, which fills and runs jobs with secrets.
 async fn machine(h: &Hubbed) -> StandIn {
+    machine_saying(h, MACHINE, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, JOB_ENV_FEATURE]).await
+}
+
+/// A machine of the owner's, connected (again), whose node says just these.
+async fn machine_saying(h: &Hubbed, id: &str, features: &[&str]) -> StandIn {
     let mut member = h.client();
-    if member.get("row", json!({ "kind": "node", "id": MACHINE }))["row"].is_null() {
-        member.done("node.pair", json!({ "id": MACHINE, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MACHINE}")) }));
+    if member.get("row", json!({ "kind": "node", "id": id }))["row"].is_null() {
+        member.done("node.pair", json!({ "id": id, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{id}")) }));
     }
     let address = format!("ws://{}", h.hub.node_address());
-    let features = ["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, JOB_ENV_FEATURE];
-    let node = match StandIn::hello_full(&address, MACHINE, &format!("key-of-{MACHINE}"), None, false, &features).await {
+    let node = match StandIn::hello_full(&address, id, &format!("key-of-{id}"), None, false, features).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
-    let id = NodeId::parse(MACHINE).unwrap();
-    said_connected_when(&h.hub, &id, VAULT_CARD_FILL_FEATURE, |nodes| nodes.says(&id, VAULT_CARD_FILL_FEATURE)).await;
+    let id = NodeId::parse(id).unwrap();
+    let framed = features.contains(&VAULT_FILL_FRAME_HOST_FEATURE);
+    said_connected_when(&h.hub, &id, "what it fills", |nodes| nodes.says(&id, VAULT_CARD_FILL_FEATURE) && nodes.says(&id, VAULT_FILL_FRAME_HOST_FEATURE) == framed).await;
     node
+}
+
+/// A fill sent to the machine and not yet answered.
+pub(crate) struct Begun {
+    asked: tokio::task::JoinHandle<Result<Value, Value>>,
+    id: String,
+    card: bool,
+    pub(crate) value: String,
+    /// The frame's host it names.
+    pub(crate) frame_host: Option<String>,
+}
+
+/// One fill of `agent`'s, as far as the machine it is sent to; or why it was
+/// sent to none.
+pub(crate) async fn begun(mut agent: Client, machine: &mut StandIn, name: &'static str, args: Value) -> Result<Begun, String> {
+    let mut asked = tokio::task::spawn_blocking(move || agent.cmd(name, args));
+    let order = machine.until("the fill", |frame| match frame {
+        HubFrame::VaultCardFill(order) => Some((order.id.clone(), true, order.value.clone(), order.frame_host.clone())),
+        HubFrame::VaultLoginFill(order) => Some((order.id.clone(), false, order.value.clone(), order.frame_host.clone())),
+        _ => None,
+    });
+    let (id, card, value, frame_host) = tokio::select! {
+        order = order => order,
+        refused = &mut asked => return Err(said(refused.unwrap())),
+    };
+    Ok(Begun { asked, id, card, value, frame_host })
+}
+
+impl Begun {
+    /// The machine answers it: filled, or not for this `error`.
+    pub(crate) async fn settled(self, machine: &mut StandIn, error: Option<&str>) -> Result<String, String> {
+        self.answered(machine, error.is_none(), error).await
+    }
+
+    /// The machine answers it, whether it filled the field and what it says
+    /// went wrong.
+    pub(crate) async fn answered(self, machine: &mut StandIn, ok: bool, error: Option<&str>) -> Result<String, String> {
+        let (id, error) = (self.id, error.map(str::to_owned));
+        machine.send(&if self.card { NodeFrame::VaultCardFilled(VaultCardFilled { id, ok, error }) } else { NodeFrame::VaultLoginFilled(VaultLoginFilled { id, ok, error }) }).await;
+        let told = match self.asked.await.unwrap() {
+            Ok(told) => told.to_string(),
+            refused => return Err(said(refused)),
+        };
+        assert!(self.value.len() < 6 || !told.contains(&self.value), "the thread is never told what was typed: {told}");
+        Ok(self.value)
+    }
+
+    /// What it is told when the machine never answers.
+    pub(crate) async fn unanswered(self) -> String {
+        said(self.asked.await.unwrap())
+    }
 }
 
 /// One fill of a thread's, answered by the machine: the value it typed.
 async fn filled(h: &Hubbed, machine: &mut StandIn, thread: &str, name: &'static str, args: Value) -> Result<String, String> {
-    let mut agent = h.thread(thread);
-    let mut asked = tokio::task::spawn_blocking(move || agent.cmd(name, args));
-    let order = machine.until("the fill", |frame| match frame {
-        HubFrame::VaultCardFill(order) => Some((order.value.clone(), order.id.clone(), true)),
-        HubFrame::VaultLoginFill(order) => Some((order.value.clone(), order.id.clone(), false)),
-        _ => None,
-    });
-    let (value, id, card) = tokio::select! {
-        order = order => order,
-        refused = &mut asked => return Err(said(refused.unwrap())),
-    };
-    machine.send(&if card { NodeFrame::VaultCardFilled(VaultCardFilled { id, ok: true, error: None }) } else { NodeFrame::VaultLoginFilled(VaultLoginFilled { id, ok: true, error: None }) }).await;
-    let told = asked.await.unwrap().expect("filled").to_string();
-    assert!(value.len() < 6 || !told.contains(&value), "the thread is never told what was typed: {told}");
-    Ok(value)
+    begun(h.thread(thread), machine, name, args).await?.settled(machine, None).await
 }
 
 fn card_fill(field: &str, ask: Option<&str>) -> Value {
@@ -1426,6 +1468,223 @@ async fn a_fills_unlock_is_the_first_tabs_alone() {
     h.hub.stop().await;
 }
 
+/// What a machine says of a fill whose field is not there.
+pub(crate) const NO_FIELD: &str = "no_field: no field matches `selector`";
+
+/// What a machine may say of a fill it did not make that proves nothing: the
+/// page may have had the value first, or been told something of it. With no
+/// reason, or one no hub knows, too.
+pub(crate) const MAYBE_READ: [Option<&str>; 8] = [
+    Some("not_taken: the field did not take the value"),
+    Some("no_choice: no choice in that list matches"),
+    Some("insecure_page: the page is not served over HTTPS"),
+    Some("origin_mismatch: the page is on none of the login's own sites"),
+    Some("timed_out: the browser did not finish in time"),
+    Some("browser_refused: the browser refused a step of the fill"),
+    Some("a_later_nodes_code: whatever it means"),
+    None,
+];
+
+/// A fill's arguments on a machine's tab, both named.
+pub(crate) type FillOn = Box<dyn Fn(&str, &str) -> Value>;
+
+/// A card's unlock and a login's, each for its own ask: the ask, the command
+/// that fills on it, and its fill on `node`'s tab `target`.
+async fn unlocked_fills(h: &Hubbed, thread: &str) -> Vec<(&'static str, FillOn)> {
+    let mut each: Vec<(&'static str, FillOn)> = Vec::new();
+    for (secret, action) in [("TRAVEL_CARD", "card_fill"), ("GH_LOGIN", "login_fill")] {
+        let ask = raise(&mut h.thread(thread), unlock_part(secret, action)).unwrap();
+        h.unlock(&ask, "u").await;
+        let card = action == "card_fill";
+        let fill = move |node: &str, target: &str| {
+            let args = if card { card_fill("card_number", Some(&ask)) } else { login_fill("password", Some(&ask)) };
+            over(args, json!({ "node": node, "target": target }))
+        };
+        each.push((if card { "secret.card_fill" } else { "secret.login_fill" }, Box::new(fill)));
+    }
+    each
+}
+
+/// A fill known to have put nothing in a page (its machine away, or none of
+/// the owner's, or one that refused it first) takes nothing of its unlock:
+/// no field of its ten, none of its five minutes, no tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fill_that_fills_nothing_leaves_its_unlock_whole() {
+    const AWAY: &str = "nod_01JD0000000000000000000062";
+    const NONE: &str = "nod_01JD0000000000000000000063";
+    let h = start_hub("vp-unfilled").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    h.client().done("node.pair", json!({ "id": AWAY, "name": "An iMac", "public_key": pill_hub::keys::digest("key-of-the-imac") }));
+    let mut node = machine(&h).await;
+    let fills = unlocked_fills(&h, &thread).await;
+    for &(name, ref fill) in &fills {
+        for n in 0..4 {
+            for (to, why) in [(AWAY, "is away"), (NONE, "only on a machine of the owner's")] {
+                let refused = begun(h.thread(&thread), &mut node, name, fill(to, &format!("T{n}"))).await.err().expect("sent nowhere");
+                assert!(refused.contains(why), "{name}: {refused}");
+            }
+            let one = begun(h.thread(&thread), &mut node, name, fill(MACHINE, &format!("T{n}"))).await.expect("sent, in whichever tab");
+            assert!(one.settled(&mut node, Some(NO_FIELD)).await.unwrap_err().contains("no_field"));
+        }
+    }
+    h.clock.advance(HOUR);
+    for &(name, ref fill) in &fills {
+        for n in 0..10 {
+            filled(&h, &mut node, &thread, name, fill(MACHINE, "T1")).await.unwrap_or_else(|why| panic!("{name} {n}: {why}"));
+        }
+        assert!(filled(&h, &mut node, &thread, name, fill(MACHINE, "T1")).await.unwrap_err().contains(LOCKED), "{name}: the eleventh");
+    }
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// A fill a page may have read counts as one made, whatever the machine says
+/// of it, and when it says nothing: one of its unlock's ten, its five minutes
+/// begun, its tab the one tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fill_a_page_may_have_read_counts_against_its_unlock() {
+    let h = start_hub("vp-maybe-read").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let mut node = machine(&h).await;
+    let mut unanswered = Vec::new();
+    for (name, fill) in unlocked_fills(&h, &thread).await {
+        unanswered.push((begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T1")).await.expect("sent"), name, fill));
+    }
+    for error in MAYBE_READ {
+        for (name, fill) in unlocked_fills(&h, &thread).await {
+            let one = begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T1")).await.expect("sent");
+            assert!(one.answered(&mut node, false, error).await.unwrap_err().contains("the field was not filled"), "{name} {error:?}");
+            counted_once(&h, &mut node, &thread, name, &fill).await;
+        }
+    }
+    for (one, name, fill) in unanswered {
+        let told = one.unanswered().await;
+        assert!(told.contains("the machine did not answer"), "{told}");
+        counted_once(&h, &mut node, &thread, name, &fill).await;
+    }
+    // Its five minutes are over, though none of it was filled.
+    for (name, fill) in unlocked_fills(&h, &thread).await {
+        let one = begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T1")).await.expect("sent");
+        assert!(one.answered(&mut node, false, MAYBE_READ[0]).await.is_err());
+        h.clock.advance(5 * MINUTE);
+        assert!(begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T1")).await.err().expect("over").contains(LOCKED), "{name}");
+    }
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// One field of an unlock is counted, in `T1`: no other tab has it, and nine
+/// more fields are all it gives.
+async fn counted_once(h: &Hubbed, node: &mut StandIn, thread: &str, name: &'static str, fill: &FillOn) {
+    let elsewhere = begun(h.thread(thread), node, name, fill(MACHINE, "T2")).await.err().expect("T1's");
+    assert!(elsewhere.contains("the one tab"), "{name}: {elsewhere}");
+    for n in 0..9 {
+        // The same tab, however its id is written.
+        filled(h, node, thread, name, fill(MACHINE, if n % 2 == 0 { "t1" } else { "T1" })).await.unwrap_or_else(|why| panic!("{name} {n}: {why}"));
+    }
+    assert!(begun(h.thread(thread), node, name, fill(MACHINE, "T1")).await.err().expect("ten in all").contains(LOCKED), "{name}");
+}
+
+/// A machine that comes back with an older node while a login is fetched for
+/// it live is never sent the fill it was asked for: that node would pass
+/// over the frame it names, and might fill another. Its unlock is as whole as
+/// it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_back_with_an_older_node_is_never_sent_a_fill_that_names_a_frame() {
+    const FILLER: &str = "nod_01JD0000000000000000000064";
+    managers();
+    let h = start_hub("vp-older-back").await;
+    let mut mac = vm_machine(&h).await;
+    let (_, thread) = h.project_and_thread();
+    let listed = || {
+        ExternalItem::new("p1", "Portal").with(|i| {
+            i.kind = SecretKind::Password;
+            i.username = "me".into();
+            i.urls = vec!["https://portal.example.com".into()];
+        })
+    };
+    let full = || listed().with(|i| i.password = "fetched-secret-0123".into());
+    pooled_live_source(&h, &mut mac, vec![listed()]).await;
+    h.enable().await;
+    let ask = raise(&mut h.thread(&thread), unlock_part("1p/portal", "login_fill")).unwrap();
+    h.unlock(&ask, "u").await;
+    let fill = |target: &str| json!({ "login": "1p/portal", "field": "password", "node": FILLER, "target": target, "ask": ask });
+
+    let mut before = machine_saying(&h, FILLER, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE]).await;
+    let mut agent = h.thread(&thread);
+    let framed = over(fill("T1"), json!({ "frame": "js.chargebee.com" }));
+    let asked = tokio::task::spawn_blocking(move || agent.cmd("secret.login_fill", framed));
+    let fetch = mac.until("the live fetch", |frame| if let HubFrame::VaultSyncJitFetch(order) = frame { Some(order.id.clone()) } else { None }).await;
+    let mut older = machine_saying(&h, FILLER, &["durable_steer", VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE]).await;
+    mac.send(&NodeFrame::VaultSyncJitFetched(pill_proto::wire::VaultSyncJitFetched { id: fetch, ok: true, item: Some(full()), error: None, detail: None })).await;
+    let refused = said(asked.await.unwrap());
+    assert!(refused.contains("cannot target a cross-origin frame yet: update it"), "{refused}");
+    for node in [&mut before, &mut older] {
+        let until = tokio::time::Instant::now() + Duration::from_millis(500);
+        while let Ok(frame) = node.next(until.saturating_duration_since(tokio::time::Instant::now())).await {
+            assert!(!matches!(frame, HubFrame::VaultLoginFill(_)), "sent the fill");
+        }
+    }
+
+    // Naming no frame it fills it, in another tab and ten times.
+    for n in 0..10 {
+        let (one, ()) = tokio::join!(begun(h.thread(&thread), &mut older, "secret.login_fill", fill("T2")), fetched_live(&mut mac, full()));
+        let one = one.unwrap_or_else(|why| panic!("{n}: {why}"));
+        assert_eq!(one.settled(&mut older, None).await.as_deref(), Ok("fetched-secret-0123"));
+    }
+    assert!(begun(h.thread(&thread), &mut older, "secret.login_fill", fill("T2")).await.err().expect("the eleventh").contains(LOCKED));
+    older.close().await;
+    mac.close().await;
+    h.hub.stop().await;
+}
+
+/// Fills under way count with those made, and hold their tab: never two
+/// tabs at once, nor an eleventh; each that fills nothing gives its place
+/// back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fills_under_way_hold_their_unlocks_tab_and_count() {
+    let h = start_hub("vp-under-way").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let (_, token) = h.enable().await;
+    let mut node = machine(&h).await;
+    for (name, fill) in unlocked_fills(&h, &thread).await {
+        let first = begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T1")).await.expect("sent");
+        assert!(begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T2")).await.err().expect("T1's now").contains("the one tab"));
+        assert!(first.settled(&mut node, Some(NO_FIELD)).await.is_err());
+        filled(&h, &mut node, &thread, name, fill(MACHINE, "T2")).await.expect("T1 filled nothing");
+        assert!(begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T1")).await.err().expect("T2's for good").contains("the one tab"));
+
+        let mut under_way = Vec::new();
+        for _ in 0..9 {
+            under_way.push(begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T2")).await.expect("ten in all"));
+        }
+        assert!(begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T2")).await.err().expect("an eleventh").contains("being filled now, try again"));
+        assert!(under_way.remove(0).settled(&mut node, Some(NO_FIELD)).await.is_err());
+        under_way.push(begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T2")).await.expect("one filled nothing"));
+        if name == "secret.card_fill" {
+            // Hidden, another tab's refusal is a card's not kept, and so is
+            // one too many's.
+            h.send("secret.set_policy", json!({ "secret": "TRAVEL_CARD", "allow_projects_list": false, "settings_token": token })).await.expect("hidden");
+            for target in ["T1", "T2"] {
+                let told = begun(h.thread(&thread), &mut node, name, fill(MACHINE, target)).await.err().expect("refused");
+                assert!(told.contains("no card is kept") && !told.contains(LOCKED), "{target}: {told}");
+            }
+        }
+        for one in under_way {
+            one.settled(&mut node, None).await.expect("filled, though another was refused meanwhile");
+        }
+        let told = begun(h.thread(&thread), &mut node, name, fill(MACHINE, "T2")).await.err().expect("ten were filled");
+        assert!(told.contains(if name == "secret.card_fill" { "no card is kept" } else { LOCKED }), "{told}");
+    }
+    node.close().await;
+    h.hub.stop().await;
+}
+
 /// P2-1: an ask unlocked from two screens and a link at once is unlocked
 /// once: one answer, one use.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1674,6 +1933,11 @@ async fn an_item_its_manager_keeps_is_unlocked_and_fetched_at_its_use() {
     let away = filled(&h, &mut node, &thread, "secret.login_fill", fill("password", "T1")).await.unwrap_err();
     assert!(away.contains("could not be fetched"), "{away}");
     manager.put_upstream(b"any", item());
+    // Fetched, and the machine then fills nothing: no less whole.
+    for _ in 0..3 {
+        let one = begun(h.thread(&thread), &mut node, "secret.login_fill", fill("password", "T1")).await.expect("fetched and sent");
+        assert!(one.settled(&mut node, Some(NO_FIELD)).await.unwrap_err().contains("no_field"));
+    }
     assert_eq!(filled(&h, &mut node, &thread, "secret.login_fill", fill("password", "T2")).await.as_deref(), Ok("portal-first-0123"), "neither used nor bound to a tab by the one that failed");
     assert!(filled(&h, &mut node, &thread, "secret.login_fill", fill("password", "T1")).await.unwrap_err().contains("the one tab"));
     for _ in 0..9 {

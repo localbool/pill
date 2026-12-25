@@ -15,9 +15,10 @@ use crate::common;
 
 use std::sync::Arc;
 
+use crate::vault_password::{begun, FillOn, MAYBE_READ, NO_FIELD};
 use common::*;
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::vault::{SecretIntake, SecretKind};
+use pill_proto::vault::{SecretIntake, SecretKind, VAULT_CARD_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE, VAULT_LOGIN_FILL_FEATURE};
 use pill_proto::{Actor, Applied, Command, Envelope, MemberId, Rejected, ThreadId};
 use serde_json::{json, Value};
 
@@ -582,8 +583,9 @@ async fn a_fill_keeps_to_its_grants_cap_and_its_spends_amount_and_uses() {
     h.send("ask.answer", json!({ "ask": ask, "part": "pay", "value": { "kind": "yes" }, "through": "the app" })).await.expect("approved");
     let over = worker.cmd("secret.card_fill", fill(json!({ "ask": ask, "amount_minor": 30000, "currency": "EUR" }))).expect_err("over").to_string();
     assert!(over.contains("approved"), "{over}");
-    for n in 0..10 {
-        assert!(passes(worker.cmd("secret.card_fill", fill(json!({ "ask": ask })))), "fill {n}");
+    fills_all(&h).await;
+    for _ in 0..10 {
+        made(&mut worker, &ask, json!({}));
     }
     let spent = worker.cmd("secret.card_fill", fill(json!({ "ask": ask }))).expect_err("used up").to_string();
     assert!(spent.contains("filled already"), "{spent}");
@@ -897,11 +899,21 @@ fn try_fill(worker: &mut Client, ask: &str, extra: Value) -> Result<Value, Value
     worker.cmd("secret.card_fill", args)
 }
 
-/// The fill was allowed and counted: it went on to the machine, away here.
+/// The fill was allowed: it went on to the machine, away here, so it is not
+/// counted.
 #[track_caller]
 fn allowed(worker: &mut Client, ask: &str, extra: Value) {
     let said = try_fill(worker, ask, extra.clone()).expect_err("the machine is away").to_string();
     assert!(said.contains("that machine is away"), "{extra}: {said}");
+}
+
+/// The fill was made, and counted: `FILLS` ([`fills_all`]) filled it.
+#[track_caller]
+fn made(worker: &mut Client, ask: &str, extra: Value) {
+    let mut args = json!({ "node": FILLS });
+    args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let filled = try_fill(worker, ask, args).unwrap_or_else(|refused| panic!("{extra}: {refused}"));
+    assert_eq!(filled["output"]["ok"], true, "{filled}");
 }
 
 /// The fill was refused before any machine was asked: the words of it.
@@ -1012,14 +1024,16 @@ async fn each_spend_of_an_ask_fills_on_its_own_terms() {
 async fn each_spend_of_an_ask_has_its_own_fills() {
     let h = start_hub("vault-multi-fills").await;
     let mut worker = worker_of(&h).await;
+    fills_all(&h).await;
     let ask = bills(&h, &mut worker).await;
-    // A refused fill is not counted.
+    // A refused fill is not counted, nor one whose machine is away.
     refused(&mut worker, &ask, json!({ "part": "logic_utilities", "amount_minor": 57108, "currency": "AED" }));
+    allowed(&mut worker, &ask, json!({ "part": "logic_utilities" }));
     refused(&mut worker, &ask, json!({ "amount_minor": 54000, "currency": "AED" }));
     // Counted alike with the part named or singled out by its amount.
     let bill = json!({ "amount_minor": 57107, "currency": "AED" });
     for n in 0..10 {
-        allowed(&mut worker, &ask, if n % 2 == 0 { json!({ "part": "logic_utilities" }) } else { bill.clone() });
+        made(&mut worker, &ask, if n % 2 == 0 { json!({ "part": "logic_utilities" }) } else { bill.clone() });
     }
     assert!(refused(&mut worker, &ask, json!({ "part": "logic_utilities" })).contains("filled already"));
     // Spent, it is still the one its amount singles out, and still one of
@@ -1030,7 +1044,7 @@ async fn each_spend_of_an_ask_has_its_own_fills() {
     // The others have all ten of theirs.
     for part in ["eand_mobile", "eand_neo"] {
         for _ in 0..10 {
-            allowed(&mut worker, &ask, json!({ "part": part }));
+            made(&mut worker, &ask, json!({ "part": part }));
         }
         assert!(refused(&mut worker, &ask, json!({ "part": part })).contains("filled already"), "{part}");
     }
@@ -1043,16 +1057,17 @@ async fn each_spend_of_an_ask_has_its_own_checkout_window() {
     const MINUTE: i64 = 60 * 1000;
     let h = start_hub("vault-multi-window").await;
     let mut worker = worker_of(&h).await;
+    fills_all(&h).await;
     let ask = bills(&h, &mut worker).await;
     let unused = raise_bills(&mut worker, vec![bill("water", "TRAVEL_CARD", 1000, "AED")]);
     answer(&h, &unused, "water", "yes").await;
-    allowed(&mut worker, &ask, json!({ "part": "eand_mobile" }));
+    made(&mut worker, &ask, json!({ "part": "eand_mobile" }));
     h.clock.advance(4 * MINUTE);
-    allowed(&mut worker, &ask, json!({ "part": "eand_mobile" }));
-    allowed(&mut worker, &ask, json!({ "part": "eand_neo" }));
+    made(&mut worker, &ask, json!({ "part": "eand_mobile" }));
+    made(&mut worker, &ask, json!({ "part": "eand_neo" }));
     h.clock.advance(2 * MINUTE);
     assert!(refused(&mut worker, &ask, json!({ "part": "eand_mobile" })).contains("filled already"));
-    allowed(&mut worker, &ask, json!({ "part": "eand_neo" }));
+    made(&mut worker, &ask, json!({ "part": "eand_neo" }));
     h.clock.advance(4 * MINUTE);
     assert!(refused(&mut worker, &ask, json!({ "part": "eand_neo" })).contains("filled already"));
     // One not used yet holds past half an hour, and to its fourth.
@@ -1076,22 +1091,24 @@ async fn a_spend_paid_with_stays_so_when_the_hub_restarts() {
     let project = h.client().created("project.create", json!({ "name": "Home" }));
     h.save_card("TRAVEL_CARD").await;
     h.paired_away();
+    fills_all(&h).await;
     let (thread, mut worker) = thread_in(&h, Some(&project), "Pay the bills");
     let ask = raise_bills(&mut worker, vec![bill("paid", "TRAVEL_CARD", 25000, "EUR"), bill("spent", "TRAVEL_CARD", 1000, "EUR"), bill("unpaid", "TRAVEL_CARD", 90000, "EUR")]);
     for part in ["paid", "spent", "unpaid"] {
         answer(&h, &ask, part, "yes").await;
     }
-    allowed(&mut worker, &ask, json!({ "part": "paid" }));
+    made(&mut worker, &ask, json!({ "part": "paid" }));
     for _ in 0..10 {
-        allowed(&mut worker, &ask, json!({ "part": "spent" }));
+        made(&mut worker, &ask, json!({ "part": "spent" }));
     }
     drop(worker);
 
     // At once, all its fills used, or in its window with nine left.
     let h = h.again(|_| {}).await;
+    fills_all(&h).await;
     let mut worker = h.thread(&thread);
     assert!(refused(&mut worker, &ask, json!({ "part": "spent" })).contains("filled already"));
-    allowed(&mut worker, &ask, json!({ "part": "paid" }));
+    made(&mut worker, &ask, json!({ "part": "paid" }));
     drop(worker);
 
     h.clock.advance(60 * MINUTE);
@@ -1233,8 +1250,9 @@ async fn a_hidden_cards_part_refusals_say_nothing_of_it() {
         assert_eq!(hidden.replace("TRAVEL_CARD", "X"), missing.replace("NO_SUCH_CARD", "X"), "{extra}");
     }
     // The owner's yes still fills it, and a part used up is as hidden.
+    fills_all(&h).await;
     for _ in 0..10 {
-        allowed(&mut worker, &ask, json!({ "part": "eand_mobile" }));
+        made(&mut worker, &ask, json!({ "part": "eand_mobile" }));
     }
     let spent = refused(&mut worker, &ask, json!({ "part": "eand_mobile" }));
     let missing = refused(&mut worker, &ask, json!({ "card": "NO_SUCH_CARD", "part": "eand_mobile" }));
@@ -1369,6 +1387,7 @@ async fn a_projects_threads_pay_with_a_spend_one_of_them_raised_by_naming_it() {
     let project = h.client().created("project.create", json!({ "name": "Launch" }));
     h.save_card("TRAVEL_CARD").await;
     h.paired_away();
+    fills_all(&h).await;
     let (_, mut asker) = thread_in(&h, Some(&project), "Raise the purchase");
     let (_, mut buyer) = thread_in(&h, Some(&project), "Make the purchase");
     let terms = json!({ "amount_minor": 25000, "currency": "EUR" });
@@ -1390,8 +1409,8 @@ async fn a_projects_threads_pay_with_a_spend_one_of_them_raised_by_naming_it() {
 
     // Ten fills in all, with the part named or not, whoever makes them.
     for n in 0..5 {
-        allowed(&mut buyer, &ask, if n % 2 == 0 { json!({}) } else { json!({ "part": "pay" }) });
-        allowed(&mut asker, &ask, terms.clone());
+        made(&mut buyer, &ask, if n % 2 == 0 { json!({}) } else { json!({ "part": "pay" }) });
+        made(&mut asker, &ask, terms.clone());
     }
     assert!(refused(&mut buyer, &ask, terms.clone()).contains("filled already"));
     assert!(refused(&mut asker, &ask, terms.clone()).contains("filled already"));
@@ -1400,7 +1419,7 @@ async fn a_projects_threads_pay_with_a_spend_one_of_them_raised_by_naming_it() {
     let ask = raise_choice_and_spend(&mut asker);
     choose(&h, &ask, "buy").await;
     answer(&h, &ask, "pay", "yes").await;
-    allowed(&mut asker, &ask, json!({}));
+    made(&mut asker, &ask, json!({}));
     h.clock.advance(6 * 60_000);
     assert!(refused(&mut buyer, &ask, json!({})).contains("filled already"));
 
@@ -1553,14 +1572,39 @@ fn as_no_ask(client: &mut Client, ask: &str, extra: Value) {
 const FILLS: &str = "nod_01JD0000000000000000000041";
 
 async fn machine_that_fills(h: &Hubbed) -> StandIn {
-    let key = format!("key-of-{FILLS}");
-    h.client().done("node.pair", json!({ "id": FILLS, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&key) }));
+    machine_saying(h, FILLS, &[VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE]).await
+}
+
+/// One that fills every field it is sent, in a task of its own.
+async fn fills_all(h: &Hubbed) {
+    use pill_proto::wire::{HubFrame, NodeFrame, VaultCardFilled};
+    let mut machine = machine_that_fills(h).await;
+    tokio::spawn(async move {
+        while let Ok(frame) = machine.next(std::time::Duration::from_secs(24 * 3600)).await {
+            match frame {
+                HubFrame::VaultCardFill(order) => machine.send(&NodeFrame::VaultCardFilled(VaultCardFilled { id: order.id.clone(), ok: true, error: None })).await,
+                HubFrame::CreateThread(create) => machine.applied(&create.id).await,
+                HubFrame::Settings(settings) => machine.applied(&settings.id).await,
+                HubFrame::Tools(tools) => machine.applied(&tools.id).await,
+                _ => {}
+            }
+        }
+    });
+}
+
+/// The owner's machine `id`, connected, whose node says these of its own.
+async fn machine_saying(h: &Hubbed, id: &str, says: &[&str]) -> StandIn {
+    let key = format!("key-of-{id}");
+    let mut member = h.client();
+    if member.get("row", json!({ "kind": "node", "id": id }))["row"].is_null() {
+        member.done("node.pair", json!({ "id": id, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&key) }));
+    }
     let address = format!("ws://{}", h.hub.node_address());
-    let node = match StandIn::hello_full(&address, FILLS, &key, None, false, &["durable_steer", pill_proto::vault::VAULT_CARD_FILL_FEATURE]).await {
+    let node = match StandIn::hello_full(&address, id, &key, None, false, &[&["durable_steer"][..], says].concat()).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
-    let id = pill_proto::NodeId::parse(FILLS).unwrap();
+    let id = pill_proto::NodeId::parse(id).unwrap();
     said_connected_when(&h.hub, &id, pill_proto::vault::VAULT_CARD_FILL_FEATURE, |nodes| nodes.says(&id, pill_proto::vault::VAULT_CARD_FILL_FEATURE)).await;
     node
 }
@@ -1604,7 +1648,8 @@ async fn a_spend_is_one_tabs_whichever_thread_fills_it() {
             assert!(refused(&mut buyer, &ask, on(FILLS, target.clone())).contains("name the tab it fills"));
         }
     }
-    // Two on machines that fill nothing: counted, and no tab is pinned.
+    // Two on machines that fill nothing: neither counted, nor their tab
+    // pinned.
     allowed(&mut buyer, &ask, on(NODE, json!("T9")));
     assert!(refused(&mut buyer, &ask, on("nod_01JD0000000000000000000031", json!("T8"))).contains(pill_hub::vault::NOT_A_MACHINE));
 
@@ -1613,8 +1658,8 @@ async fn a_spend_is_one_tabs_whichever_thread_fills_it() {
         assert!(refused(client, &ask, on(FILLS, json!("T2"))).contains("the one tab"));
         assert!(refused(client, &ask, on(NODE, json!("T1"))).contains("the one tab"), "the same tab id on another machine");
     }
-    // None of those counted: seven of the ten are left, for either thread.
-    for n in 0..7 {
+    // None of those counted: nine of the ten are left, for either thread.
+    for n in 0..9 {
         typed_in(&h, &mut machine, if n % 2 == 0 { &asking } else { &buying }, &ask, on(FILLS, json!(" T1 "))).await;
     }
     for target in [json!("T1"), json!("T2"), Value::Null] {
@@ -1950,6 +1995,7 @@ async fn hubs_hours_apart(name: &str) -> (Hubbed, Hubbed) {
 async fn another_hubs_clock_never_gives_a_spend_back_its_fills() {
     async fn approved(h: &Hubbed) -> (Client, String) {
         let mut worker = worker_of(h).await;
+        fills_all(h).await;
         let ask = raise_bills(&mut worker, vec![bill("hosting", "TRAVEL_CARD", 25000, "EUR")]);
         answer(h, &ask, "hosting", "yes").await;
         (worker, ask)
@@ -1958,11 +2004,11 @@ async fn another_hubs_clock_never_gives_a_spend_back_its_fills() {
     let (mut worker, ask) = approved(&still).await;
     let (mut other, other_ask) = approved(&ahead).await;
     for _ in 0..10 {
-        allowed(&mut worker, &ask, json!({}));
+        made(&mut worker, &ask, json!({}));
     }
     assert!(refused(&mut worker, &ask, json!({})).contains("filled already"));
     for _ in 0..10 {
-        allowed(&mut other, &other_ask, json!({}));
+        made(&mut other, &other_ask, json!({}));
         assert!(refused(&mut worker, &ask, json!({})).contains("filled already"));
     }
     assert!(refused(&mut other, &other_ask, json!({})).contains("filled already"));
@@ -2004,4 +2050,255 @@ async fn another_hubs_clock_never_gives_a_login_back_its_uses() {
     used_up(&mut other, &other_ask);
     still.hub.stop().await;
     ahead.hub.stop().await;
+}
+
+// ------------------------- a fill counted only once a machine filled it
+
+/// A card and a login, each approved for `thread` on its own ask, for fills
+/// with no Vault password on: the command, its fill on `node`'s tab
+/// `target`, and what an eleventh is refused with. `n` tells one call's asks
+/// from another's: the same ask raised twice is one ask.
+async fn approved_fills(h: &Hubbed, thread: &str, n: i64) -> Vec<(&'static str, FillOn, &'static str)> {
+    let login = json!({ "username": "me", "password": "hunter2-correct", "urls": ["https://example.com"] });
+    h.send("secret.save", json!({ "name": "SITE_LOGIN", "kind": "password", "value": login.to_string(), "replace": true })).await.expect("kept");
+    let mut worker = h.thread(thread);
+    let paid = raise_bills(&mut worker, vec![spend("TRAVEL_CARD", 25000 + n)]);
+    answer(h, &paid, "pay", "yes").await;
+    let signed_in = raise_parts(&mut worker, vec![json!({ "id": "go", "kind": "approve", "action": "Use `SITE_LOGIN`.", "does": format!("Signs in, number {n}."), "where": "example.com", "undo": "Sign out." })], false);
+    answer(h, &signed_in, "go", "yes").await;
+    vec![
+        ("secret.card_fill", Box::new(move |node: &str, target: &str| json!({ "card": "TRAVEL_CARD", "field": "card_number", "ask": paid, "node": node, "target": target })), "filled already"),
+        ("secret.login_fill", Box::new(move |node: &str, target: &str| json!({ "login": "SITE_LOGIN", "field": "password", "ask": signed_in, "node": node, "target": target })), "used already"),
+    ]
+}
+
+/// A project's thread, with `TRAVEL_CARD` kept and `NODE` paired.
+async fn buyer(h: &Hubbed) -> String {
+    let project = h.client().created("project.create", json!({ "name": "Launch" }));
+    h.save_card("TRAVEL_CARD").await;
+    h.paired_away();
+    thread_in(h, Some(&project), "Make the purchase").0
+}
+
+/// The host of the frame a fill is for reaches the machine under its own
+/// name, a card's fill and a login's, and is answered. A machine whose node
+/// would pass it over, and might fill another frame, is sent no such fill,
+/// and none is counted; one that names no frame goes to it as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fill_names_its_frame_only_to_a_machine_that_reads_it() {
+    const OLDER: &str = "nod_01JD0000000000000000000042";
+    let h = start_hub("vault-frame-host").await;
+    let thread = buyer(&h).await;
+    let mut machine = machine_that_fills(&h).await;
+    let mut older = machine_saying(&h, OLDER, &[VAULT_CARD_FILL_FEATURE, VAULT_LOGIN_FILL_FEATURE]).await;
+    let framed = |mut args: Value, frame: &str| {
+        args["frame"] = json!(frame);
+        args
+    };
+    for (name, fill, _) in approved_fills(&h, &thread, 1).await {
+        // Refused by the older, however often: nothing is taken by it.
+        for n in 0..12 {
+            let refused = begun(h.thread(&thread), &mut older, name, framed(fill(OLDER, &format!("T{n}")), "js.chargebee.com")).await.err().expect("never sent");
+            assert!(refused.contains("cannot target a cross-origin frame yet: update it"), "{name}: {refused}");
+        }
+        let one = begun(h.thread(&thread), &mut machine, name, framed(fill(FILLS, "T1"), "js.chargebee.com")).await.expect("sent");
+        assert_eq!(one.frame_host.as_deref(), Some("js.chargebee.com"), "{name}");
+        one.settled(&mut machine, None).await.expect("filled");
+    }
+    // Naming none, or nothing, the older fills it.
+    for (name, fill, _) in approved_fills(&h, &thread, 2).await {
+        for args in [fill(OLDER, "T1"), framed(fill(OLDER, "T1"), "  ")] {
+            let one = begun(h.thread(&thread), &mut older, name, args).await.expect("sent");
+            assert_eq!(one.frame_host, None, "{name}");
+            one.settled(&mut older, None).await.expect("filled");
+        }
+    }
+    older.close().await;
+    machine.close().await;
+    h.hub.stop().await;
+}
+
+/// A fill known to have put nothing in a page (no tab named, its machine
+/// away, or none of the owner's, or one that refused it first) takes nothing
+/// of its approval: none of its ten, none of its five minutes, no tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fill_that_fills_nothing_leaves_its_approval_whole() {
+    let h = start_hub("vault-unfilled").await;
+    let thread = buyer(&h).await;
+    let mut machine = machine_that_fills(&h).await;
+    let fills = approved_fills(&h, &thread, 1).await;
+    for &(name, ref fill, _) in &fills {
+        for n in 0..4 {
+            for (to, target, why) in [(NODE, format!("T{n}"), "is away"), ("nod_01JD0000000000000000000031", format!("T{n}"), "only on a machine of the owner's"), (FILLS, " ".into(), "name the tab it fills")] {
+                let refused = begun(h.thread(&thread), &mut machine, name, fill(to, &target)).await.err().expect("sent nowhere");
+                assert!(refused.contains(why), "{name}: {refused}");
+            }
+            let one = begun(h.thread(&thread), &mut machine, name, fill(FILLS, &format!("T{n}"))).await.expect("sent, in whichever tab");
+            assert!(one.settled(&mut machine, Some(NO_FIELD)).await.unwrap_err().contains("no_field"));
+        }
+    }
+    // Past the five minutes any of those would have begun.
+    h.clock.advance(6 * 60_000);
+    for &(name, ref fill, used_up) in &fills {
+        for n in 0..10 {
+            let one = begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T1")).await.unwrap_or_else(|why| panic!("{name} {n}: {why}"));
+            one.settled(&mut machine, None).await.expect("filled");
+        }
+        let refused = begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T1")).await.err().expect("the eleventh");
+        assert!(refused.contains(used_up), "{name}: {refused}");
+    }
+    machine.close().await;
+    h.hub.stop().await;
+}
+
+/// One use of an approval is counted, in `T1`: a spend's in no other tab (a
+/// login's approval is held to none), and nine more are all it gives.
+async fn counted_once(h: &Hubbed, machine: &mut StandIn, thread: &str, (name, fill, used_up): &(&'static str, FillOn, &'static str)) {
+    if *name == "secret.card_fill" {
+        let elsewhere = begun(h.thread(thread), machine, name, fill(FILLS, "T2")).await.err().expect("T1's");
+        assert!(elsewhere.contains("the one tab"), "{elsewhere}");
+    }
+    for n in 0..9 {
+        // The same tab, however its id is written.
+        let one = begun(h.thread(thread), machine, name, fill(FILLS, if n % 2 == 0 { "t1" } else { "T1" })).await.unwrap_or_else(|why| panic!("{name} {n}: {why}"));
+        one.settled(machine, None).await.expect("filled");
+    }
+    let refused = begun(h.thread(thread), machine, name, fill(FILLS, "T1")).await.err().expect("ten in all");
+    assert!(refused.contains(used_up), "{name}: {refused}");
+}
+
+/// A fill a page may have read counts as one made, whatever the machine says
+/// of it, and when it says nothing: one of its approval's ten, its five
+/// minutes begun, a spend's tab the one tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fill_a_page_may_have_read_counts_against_its_approval() {
+    let h = start_hub("vault-maybe-read").await;
+    let thread = buyer(&h).await;
+    let mut machine = machine_that_fills(&h).await;
+    let mut unanswered = Vec::new();
+    for approved in approved_fills(&h, &thread, 100).await {
+        unanswered.push((begun(h.thread(&thread), &mut machine, approved.0, (approved.1)(FILLS, "T1")).await.expect("sent"), approved));
+    }
+    for (n, error) in MAYBE_READ.into_iter().enumerate() {
+        for approved in approved_fills(&h, &thread, n as i64).await {
+            let one = begun(h.thread(&thread), &mut machine, approved.0, (approved.1)(FILLS, "T1")).await.expect("sent");
+            assert!(one.answered(&mut machine, false, error).await.unwrap_err().contains("the field was not filled"), "{error:?}");
+            counted_once(&h, &mut machine, &thread, &approved).await;
+        }
+    }
+    for (one, approved) in unanswered {
+        let told = one.unanswered().await;
+        assert!(told.contains("the machine did not answer"), "{told}");
+        counted_once(&h, &mut machine, &thread, &approved).await;
+    }
+    // Its five minutes are over, though none of it was filled.
+    for (name, fill, used_up) in approved_fills(&h, &thread, 101).await {
+        let one = begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T1")).await.expect("sent");
+        assert!(one.answered(&mut machine, false, MAYBE_READ[0]).await.is_err());
+        h.clock.advance(5 * 60_000 + 1);
+        let refused = begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T1")).await.err().expect("over");
+        assert!(refused.contains(used_up), "{name}: {refused}");
+    }
+    machine.close().await;
+    h.hub.stop().await;
+}
+
+/// A machine's refusals before anything is typed are given back thirty times,
+/// in whichever tab; the next is counted, so no page is probed without end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refusals_before_anything_is_typed_are_given_back_thirty_times() {
+    let h = start_hub("vault-refusals").await;
+    let thread = buyer(&h).await;
+    let mut machine = machine_that_fills(&h).await;
+    for approved in approved_fills(&h, &thread, 1).await {
+        for n in 0..=30 {
+            let target = if n == 30 { "T1".to_owned() } else { format!("P{n}") };
+            let one = begun(h.thread(&thread), &mut machine, approved.0, (approved.1)(FILLS, &target)).await.unwrap_or_else(|why| panic!("{n}: {why}"));
+            assert!(one.settled(&mut machine, Some(NO_FIELD)).await.is_err());
+        }
+        counted_once(&h, &mut machine, &thread, &approved).await;
+    }
+    machine.close().await;
+    h.hub.stop().await;
+}
+
+/// What a fill took of its approval, and what it was given back, are the same
+/// after the hub starts again: thirty refusals in all, and a page that may
+/// have read the value still the one tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_gives_no_refusal_or_tab_back() {
+    let h = start_hub("vault-refusals-restart").await;
+    let thread = buyer(&h).await;
+    let fills = approved_fills(&h, &thread, 1).await;
+    let mut h = h;
+    for tried in [0..18, 18..30] {
+        let mut machine = machine_that_fills(&h).await;
+        for &(name, ref fill, _) in &fills {
+            for n in tried.clone() {
+                let one = begun(h.thread(&thread), &mut machine, name, fill(FILLS, &format!("P{n}"))).await.unwrap_or_else(|why| panic!("{name} {n}: {why}"));
+                assert!(one.settled(&mut machine, Some(NO_FIELD)).await.is_err());
+            }
+        }
+        machine.close().await;
+        h = h.again(|_| {}).await;
+    }
+    let mut machine = machine_that_fills(&h).await;
+    for (name, fill, _) in &fills {
+        let one = begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T1")).await.expect("none counted yet");
+        assert!(one.settled(&mut machine, Some(NO_FIELD)).await.is_err());
+    }
+    machine.close().await;
+    let h = h.again(|_| {}).await;
+    let mut machine = machine_that_fills(&h).await;
+    for approved in &fills {
+        counted_once(&h, &mut machine, &thread, approved).await;
+    }
+    machine.close().await;
+    h.hub.stop().await;
+}
+
+/// Fills under way count with those made, and a spend's hold its tab: never
+/// two tabs at once, nor an eleventh; each that fills nothing gives its
+/// place back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fills_under_way_hold_their_approvals_tab_and_count() {
+    let h = start_hub("vault-under-way").await;
+    let thread = buyer(&h).await;
+    let mut machine = machine_that_fills(&h).await;
+    for (name, fill, _) in approved_fills(&h, &thread, 1).await {
+        let card = name == "secret.card_fill";
+        let first = begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T1")).await.expect("sent");
+        if card {
+            assert!(begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T2")).await.err().expect("T1's now").contains("the one tab"));
+        }
+        assert!(first.settled(&mut machine, Some(NO_FIELD)).await.is_err());
+        begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T2")).await.expect("T1 filled nothing").settled(&mut machine, None).await.expect("filled");
+        if card {
+            assert!(begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T1")).await.err().expect("T2's for good").contains("the one tab"));
+        }
+
+        let mut under_way = Vec::new();
+        for _ in 0..9 {
+            under_way.push(begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T2")).await.expect("ten in all"));
+        }
+        let refused = begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T2")).await.err().expect("an eleventh");
+        assert!(refused.contains("being filled now, try again"), "{name}: {refused}");
+        assert!(under_way.remove(0).settled(&mut machine, Some(NO_FIELD)).await.is_err());
+        under_way.push(begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T2")).await.expect("one filled nothing"));
+        // Hidden, another tab's refusal, and one too many's, is that of one
+        // not kept.
+        let secret = if card { "TRAVEL_CARD" } else { "SITE_LOGIN" };
+        h.send("secret.set_policy", json!({ "secret": secret, "allow_projects_list": false })).await.expect("hidden");
+        for target in ["T1", "T2"] {
+            let refused = begun(h.thread(&thread), &mut machine, name, fill(FILLS, target)).await.err().expect("refused");
+            assert!(refused.contains("is kept under") && !refused.contains("being filled") && !refused.contains("the one tab"), "{name} {target}: {refused}");
+        }
+        for one in under_way {
+            one.settled(&mut machine, None).await.expect("filled, though another was refused meanwhile");
+        }
+        let refused = begun(h.thread(&thread), &mut machine, name, fill(FILLS, "T2")).await.err().expect("ten were filled");
+        assert!(refused.contains("is kept under"), "{name}: {refused}");
+    }
+    machine.close().await;
+    h.hub.stop().await;
 }

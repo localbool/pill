@@ -297,7 +297,7 @@ fn given(text: Option<String>) -> Option<String> {
 /// out, so the wire type may wipe itself when dropped.
 pub fn split(mut order: VaultCardFill) -> (String, Ask, Zeroizing<String>) {
     let value = Zeroizing::new(std::mem::take(&mut order.value));
-    let ask = Ask { field: Some(What::Card(order.field)), target: given(order.target.take()), selector: given(order.selector.take()), frame: given(order.frame.take()), origins: Vec::new(), allow_domains: Vec::new() };
+    let ask = Ask { field: Some(What::Card(order.field)), target: given(order.target.take()), selector: given(order.selector.take()), frame: given(order.frame_host.take()), origins: Vec::new(), allow_domains: Vec::new() };
     (std::mem::take(&mut order.id), ask, value)
 }
 
@@ -306,7 +306,7 @@ pub fn split_login(mut order: VaultLoginFill) -> (String, Ask, Zeroizing<String>
     let value = Zeroizing::new(std::mem::take(&mut order.value));
     let origins = std::mem::take(&mut order.origins).into_iter().map(|origin| origin.trim().to_owned()).filter(|origin| !origin.is_empty()).collect();
     let allow_domains = std::mem::take(&mut order.allow_domains).into_iter().map(|domain| domain.trim().to_owned()).filter(|domain| !domain.is_empty()).collect();
-    let ask = Ask { field: Some(What::Login(order.field)), target: given(order.target.take()), selector: given(order.selector.take()), frame: given(order.frame.take()), origins, allow_domains };
+    let ask = Ask { field: Some(What::Login(order.field)), target: given(order.target.take()), selector: given(order.selector.take()), frame: given(order.frame_host.take()), origins, allow_domains };
     (std::mem::take(&mut order.id), ask, value)
 }
 

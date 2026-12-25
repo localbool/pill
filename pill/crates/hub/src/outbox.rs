@@ -163,6 +163,13 @@ pub struct Speaks {
     pub project_mentions: bool,
     /// It runs a compaction turn of the hub's own.
     pub hub_compact: bool,
+    /// It fills a vaulted card's field into a page.
+    pub fills_cards: bool,
+    /// It fills a vaulted login's field into a page.
+    pub fills_logins: bool,
+    /// It reads which frame of the page a fill is for: one that does not
+    /// would fill another ([`pill_proto::wire::VaultCardFill::frame_host`]).
+    pub fill_frame_host: bool,
 }
 
 impl Speaks {
@@ -188,13 +195,17 @@ impl Speaks {
             draining_slots: cross_harness && says(wire::DRAINING_SLOTS_FEATURE),
             project_mentions: says(wire::PROJECT_MENTIONS_FEATURE),
             hub_compact: says(wire::HUB_COMPACT_FEATURE),
+            fills_cards: says(pill_proto::vault::VAULT_CARD_FILL_FEATURE),
+            fills_logins: says(pill_proto::vault::VAULT_LOGIN_FILL_FEATURE),
+            fill_frame_host: says(pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE),
         }
     }
 
-    /// The same, of a cloud thread sandbox's link: it runs no Isolated VM
-    /// and drives no one's desktop, whatever its build could.
+    /// The same, of a cloud thread sandbox's link: it runs no Isolated VM,
+    /// drives no one's desktop and fills no card or login, whatever its
+    /// build could.
     pub fn in_sandbox(self) -> Speaks {
-        Speaks { microvm: false, microvm_network: false, computer_use: false, ..self }
+        Speaks { microvm: false, microvm_network: false, computer_use: false, fills_cards: false, fills_logins: false, fill_frame_host: false, ..self }
     }
 }
 
@@ -768,10 +779,10 @@ mod tests {
         let all = Speaks::of(&wire::known_features());
         let every = Speaks {
             microvm: true, microvm_network: true, durable_steer: true, steer_only_running: true, attachment_notes: true, native_pdf: true, staged_by_path: true, computer_use: true, holds_background: true,
-            system_message: true, create_base: true, cross_harness: true, session_rotation: true, draining_slots: true, project_mentions: true, hub_compact: true,
+            system_message: true, create_base: true, cross_harness: true, session_rotation: true, draining_slots: true, project_mentions: true, hub_compact: true, fills_cards: true, fills_logins: true, fill_frame_host: true,
         };
         assert_eq!(all, every, "a node of this build reads all of it");
-        assert_eq!(all.in_sandbox(), Speaks { microvm: false, microvm_network: false, computer_use: false, ..every });
+        assert_eq!(all.in_sandbox(), Speaks { microvm: false, microvm_network: false, computer_use: false, fills_cards: false, fills_logins: false, fill_frame_host: false, ..every });
     }
 
     #[tokio::test]

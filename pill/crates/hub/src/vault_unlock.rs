@@ -14,11 +14,13 @@
 //!   asked (a spend's: any thread of its project that names the ask), the
 //!   item and the use, and ends unused after four hours. A code and a job's
 //!   variable take it whole, once; a card's or a login's fill makes it one
-//!   checkout or sign-in with its first field: the same tab of the same
-//!   machine, at most [`crate::vault::SPEND_FILLS_MOST`] fields within
-//!   [`crate::vault::SPEND_CHECKOUT_MS`]. Its ask is read again at each
-//!   use: withdrawn, or its yes taken back, it is gone; so it is once its
-//!   item is kept anew or let go.
+//!   checkout or sign-in with the first field a page may have read: the same
+//!   tab of the same machine, at most [`crate::vault::SPEND_FILLS_MOST`]
+//!   fields within [`crate::vault::SPEND_CHECKOUT_MS`]. A fill holds one of
+//!   those fields, and its tab, from right before it is sent
+//!   ([`FillLeaseGuard`]), and gives both back only where the value is known
+//!   to have reached no page ([`Ended`]). Its ask is read again at each use: withdrawn, or its yes taken back, it is
+//!   gone; so it is once its item is kept anew or let go.
 //! - A **Settings session** holds the vault's key for the owner's own
 //!   screen, by a token only that screen has, until 15 minutes pass unused.
 //!   It shows and changes what is kept; no thread's use reads it.
@@ -43,7 +45,7 @@ use zeroize::Zeroizing;
 use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, Tries, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
 use crate::keys::Keys;
 use crate::record::Record;
-use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST};
+use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST, SPEND_PRE_ENTRY_REFUSALS_MOST};
 use crate::way_in::WayIn;
 
 /// Passwords hashed at once: each takes 64 MiB, so a burst of guesses waits
@@ -108,8 +110,15 @@ pub(crate) struct Place {
     pub target: String,
 }
 
-/// The checkout or sign-in a fill's unlock became with its first field:
-/// every other field goes to the same tab, before `until`.
+impl Place {
+    /// Whether it is the same tab: one is known by its id whatever its case.
+    pub(crate) fn is(&self, other: &Place) -> bool {
+        self.node == other.node && self.target.eq_ignore_ascii_case(&other.target)
+    }
+}
+
+/// The checkout or sign-in a fill's unlock became with the first field
+/// counted: every other field goes to the same tab, before `until`.
 #[derive(Clone, Debug)]
 struct Checkout {
     place: Place,
@@ -140,8 +149,17 @@ pub(crate) struct Lease {
     /// The lock whose password opened it.
     pub lock_gen: i64,
     pub expires_at: Millis,
+    /// The fields counted: filled, or that a page may have read.
     pub fills: u32,
+    /// The fills given back that a machine refused before anything of the
+    /// value reached a page: past [`SPEND_PRE_ENTRY_REFUSALS_MOST`], the next
+    /// ones are counted.
+    refusals: u32,
     checkout: Option<Checkout>,
+    /// The fills sent to a machine and not yet answered, each held by its
+    /// [`FillLeaseGuard`], and the one tab they are all in.
+    in_flight: u32,
+    in_flight_place: Option<Place>,
 }
 
 impl Lease {
@@ -160,6 +178,24 @@ impl Lease {
         self.checkout.as_ref().map_or(self.expires_at, |checkout| checkout.until) <= now
     }
 
+    /// Whether it is let go by its clock. One that lapsed before a checkout
+    /// began in it is kept, for no other fill, until those sent in time are
+    /// settled: none of them begins a checkout any more.
+    fn over(&self, now: Millis) -> bool {
+        self.lapsed(now) && (self.checkout.is_some() || self.in_flight == 0)
+    }
+
+    /// Whether it is a card's or a login's fill's, used field by field.
+    fn fills_a_page(&self) -> bool {
+        matches!(self.action, VaultUnlockAction::CardFill | VaultUnlockAction::LoginFill)
+    }
+
+    /// Whether every field it allows is counted, or being filled now. As its
+    /// last one counted lets it go, some of one that stands are being filled.
+    fn spoken_for(&self) -> bool {
+        self.fills.saturating_add(self.in_flight) >= SPEND_FILLS_MOST
+    }
+
     /// Whether it is for this use, wherever a fill already took it.
     fn serves(&self, wanted: &Use<'_>, now: Millis) -> bool {
         // Its project's, by its ask alone: another purchase's is never taken
@@ -172,10 +208,63 @@ impl Lease {
         own && self.secret == wanted.secret && self.action == wanted.action && wanted.ask.is_none_or(|ask| self.ask == *ask) && wanted.part.is_none_or(|part| self.part == part) && !self.lapsed(now)
     }
 
-    /// Whether a checkout in another tab than `place` took it. A use that
-    /// names no tab is not told so here: it is refused when it is used.
+    /// Whether a checkout in another tab than `place` took it, or a fill
+    /// being made in one holds it. A use that names no tab is not told so
+    /// here: it is refused when it is used.
     fn elsewhere(&self, place: Option<&Place>) -> bool {
-        place.is_some_and(|place| self.checkout.as_ref().is_some_and(|checkout| checkout.place != *place))
+        let its = self.checkout.as_ref().map(|checkout| &checkout.place).or(self.in_flight_place.as_ref());
+        place.is_some_and(|place| its.is_some_and(|its| its != place))
+    }
+}
+
+/// How a use that was held ended, for what it is counted against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// It never left the hub: as if never asked.
+    Unsent,
+    /// The machine refused it before anything of the value reached a page
+    /// ([`pill_proto::vault::is_pre_entry_fill_error`]): given back, the
+    /// first [`SPEND_PRE_ENTRY_REFUSALS_MOST`] times.
+    Refused,
+    /// It was made, or may have been: counted.
+    Made,
+}
+
+/// One field of a fill's unlock, held while a machine fills it. Dropped
+/// before it is sent ([`FillLeaseGuard::sent`]), it goes back as if never
+/// asked; dropped after (its caller gone), it is counted, for the page may
+/// have read the value.
+#[must_use = "dropped unsent, the field it holds is given back"]
+pub(crate) struct FillLeaseGuard<'a> {
+    unlocks: &'a Unlocks,
+    clock: &'a dyn crate::Clock,
+    id: LeaseId,
+    place: Place,
+    sent: bool,
+    settled: bool,
+}
+
+impl FillLeaseGuard<'_> {
+    /// It goes to the machine now.
+    pub(crate) fn sent(&mut self) {
+        self.sent = true;
+    }
+
+    /// It ended so: whether it was counted.
+    pub(crate) fn settle(mut self, ended: Ended) -> bool {
+        self.settled = true;
+        self.unlocks.fill_settled(&self.id, &self.place, ended, self.clock.now())
+    }
+}
+
+impl Drop for FillLeaseGuard<'_> {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        if self.unlocks.fill_settled(&self.id, &self.place, if self.sent { Ended::Made } else { Ended::Unsent }, self.clock.now()) {
+            eprintln!("pill-hub: a fill for ask {} part {:?} was let go once sent, counted as filled", self.id.ask, self.id.part);
+        }
     }
 }
 
@@ -248,6 +337,8 @@ pub(crate) enum NotUsed {
     Gone,
     /// A fill's unlock, taken by a checkout in another tab.
     Elsewhere,
+    /// A fill's unlock, each field it has left being filled now.
+    Busy,
 }
 
 impl NotUsed {
@@ -255,6 +346,7 @@ impl NotUsed {
         match self {
             NotUsed::Gone => vault_locked_err(secret),
             NotUsed::Elsewhere => format!("{VAULT_LOCKED}: `{secret}`'s unlock is for the one tab it was first typed in; another checkout or sign-in needs an ask of its own"),
+            NotUsed::Busy => format!("`{secret}` is being filled now, try again"),
         }
     }
 }
@@ -361,7 +453,7 @@ impl Unlocks {
     /// Lets go what has lapsed.
     pub(crate) fn purge(&self, now: Millis) {
         let mut state = self.state();
-        state.leases.retain(|lease| !lease.lapsed(now));
+        state.leases.retain(|lease| !lease.over(now));
         state.sessions.retain(|session| session.expires_at > now);
     }
 
@@ -396,10 +488,15 @@ impl Unlocks {
     }
 
     /// The leases for one use, oldest first; or that there is one, taken by
-    /// a checkout in another tab.
+    /// a checkout in another tab, or with each field it has left being
+    /// filled now.
     fn serving(&self, wanted: &Use<'_>, now: Millis) -> Result<Vec<LeaseId>, NotUsed> {
         let state = self.state();
         let (here, elsewhere): (Vec<&Lease>, Vec<&Lease>) = state.leases.iter().filter(|lease| lease.serves(wanted, now)).partition(|lease| !lease.elsewhere(wanted.place));
+        let (busy, here): (Vec<&Lease>, Vec<&Lease>) = here.into_iter().partition(|lease| lease.spoken_for());
+        if here.is_empty() && !busy.is_empty() {
+            return Err(NotUsed::Busy);
+        }
         if here.is_empty() && !elsewhere.is_empty() {
             return Err(NotUsed::Elsewhere);
         }
@@ -416,37 +513,89 @@ impl Unlocks {
         self.state().leases.iter().any(|lease| lease.is(id) && matches!(lease.material, Material::Jit))
     }
 
-    /// Uses a lease once. A code or a variable takes it whole. A fill's
-    /// first field makes it that tab's checkout, for
-    /// [`SPEND_CHECKOUT_MS`] and at most [`SPEND_FILLS_MOST`] fields, all in
-    /// one step: of two tabs at once, one has it and the other is refused.
-    fn use_now(&self, id: &LeaseId, place: Option<&Place>, lock_gen: i64, version: u64, now: Millis) -> Result<Material, NotUsed> {
-        let mut state = self.state();
+    /// Which lease `id` is, still good under this lock and at this version;
+    /// one that is not is let go.
+    fn standing(state: &mut State, id: &LeaseId, lock_gen: i64, version: u64, now: Millis) -> Result<usize, NotUsed> {
         let at = state.leases.iter().position(|lease| lease.is(id)).ok_or(NotUsed::Gone)?;
-        if state.leases[at].lapsed(now) || state.leases[at].lock_gen != lock_gen || state.leases[at].version != version {
-            state.leases.remove(at);
+        let lease = &state.leases[at];
+        let changed = lease.lock_gen != lock_gen || lease.version != version;
+        if changed || lease.lapsed(now) {
+            if changed || lease.over(now) {
+                state.leases.remove(at);
+            }
             return Err(NotUsed::Gone);
         }
-        let lease = &mut state.leases[at];
-        if !matches!(lease.action, VaultUnlockAction::CardFill | VaultUnlockAction::LoginFill) {
-            return Ok(state.leases.remove(at).material);
+        Ok(at)
+    }
+
+    /// Takes a lease whole, once: a code's or a variable's. Never a fill's,
+    /// which names its tab ([`Unlocks::use_fill_reserve`]).
+    fn use_now(&self, id: &LeaseId, lock_gen: i64, version: u64, now: Millis) -> Result<Material, NotUsed> {
+        let mut state = self.state();
+        let at = Self::standing(&mut state, id, lock_gen, version, now)?;
+        if state.leases[at].fills_a_page() {
+            return Err(NotUsed::Elsewhere);
         }
-        // A fill names its tab: one that does not has none to be held to.
-        let place = place.ok_or(NotUsed::Elsewhere)?;
+        Ok(state.leases.remove(at).material)
+    }
+
+    /// Holds one field of a fill's lease for `place`, right before it is
+    /// sent to a machine: refused when [`SPEND_FILLS_MOST`] are counted or
+    /// held, and in another tab than the one filled, or being filled, all in
+    /// one step: of two tabs at once, one has it and the other is refused.
+    /// Whether it counts is said as it ends ([`FillLeaseGuard`]).
+    fn use_fill_reserve<'a>(&'a self, id: &LeaseId, place: &Place, lock_gen: i64, version: u64, clock: &'a dyn crate::Clock) -> Result<(Material, FillLeaseGuard<'a>), NotUsed> {
+        let mut state = self.state();
+        let at = Self::standing(&mut state, id, lock_gen, version, clock.now())?;
+        let lease = &mut state.leases[at];
+        if !lease.fills_a_page() {
+            return Err(NotUsed::Gone);
+        }
         if lease.elsewhere(Some(place)) {
             return Err(NotUsed::Elsewhere);
         }
-        if lease.checkout.is_none() {
-            lease.checkout = Some(Checkout { place: place.clone(), until: now + SPEND_CHECKOUT_MS });
+        if lease.spoken_for() {
+            return Err(NotUsed::Busy);
         }
-        lease.fills += 1;
-        if lease.fills >= SPEND_FILLS_MOST {
-            return Ok(state.leases.remove(at).material);
-        }
-        Ok(match &lease.material {
+        lease.in_flight += 1;
+        lease.in_flight_place = Some(place.clone());
+        let material = match &lease.material {
             Material::Value(value) => Material::Value(value.clone()),
             Material::Jit => Material::Jit,
-        })
+        };
+        Ok((material, FillLeaseGuard { unlocks: self, clock, id: id.clone(), place: place.clone(), sent: false, settled: false }))
+    }
+
+    /// One held field of a lease ended so at `now`: whether it is counted.
+    /// The first that is begins the checkout, unless its four hours are over
+    /// by then. A lease ended meanwhile (its ask withdrawn, its secret
+    /// changed) is not there to settle.
+    fn fill_settled(&self, id: &LeaseId, place: &Place, ended: Ended, now: Millis) -> bool {
+        let mut state = self.state();
+        let Some(at) = state.leases.iter().position(|lease| lease.is(id)) else { return ended == Ended::Made };
+        let lease = &mut state.leases[at];
+        lease.in_flight = lease.in_flight.saturating_sub(1);
+        let counted = match ended {
+            Ended::Unsent => false,
+            Ended::Refused if lease.refusals < SPEND_PRE_ENTRY_REFUSALS_MOST => {
+                lease.refusals += 1;
+                false
+            }
+            Ended::Refused | Ended::Made => true,
+        };
+        if counted {
+            lease.fills = lease.fills.saturating_add(1);
+            if lease.checkout.is_none() && now < lease.expires_at {
+                lease.checkout = Some(Checkout { place: place.clone(), until: now + SPEND_CHECKOUT_MS });
+            }
+        }
+        if lease.in_flight == 0 {
+            lease.in_flight_place = None;
+            if lease.fills >= SPEND_FILLS_MOST {
+                state.leases.remove(at);
+            }
+        }
+        counted
     }
 
     /// Takes every one of `ids` whole, in one step, or none of them: two
@@ -644,10 +793,18 @@ impl Keys {
         granted.unwrap_or_else(|| Err(Rejected::conflict(LOCK_CHANGED)))
     }
 
-    /// Uses an unlock once, at the version its secret is kept at and under
-    /// the lock there is, in one step with both.
-    pub(crate) fn unlock_used(&self, id: &LeaseId, secret: &str, place: Option<&Place>, now: Millis) -> Result<Material, NotUsed> {
-        self.with_kept_version(secret, |lock_gen, version| self.unlocks.use_now(id, place, lock_gen, version, now)).unwrap_or(Err(NotUsed::Gone))
+    /// Uses an unlock once, whole, at the version its secret is kept at and
+    /// under the lock there is, in one step with both.
+    pub(crate) fn unlock_used(&self, id: &LeaseId, secret: &str, now: Millis) -> Result<Material, NotUsed> {
+        self.with_kept_version(secret, |lock_gen, version| self.unlocks.use_now(id, lock_gen, version, now)).unwrap_or(Err(NotUsed::Gone))
+    }
+
+    /// Holds one field of a fill's unlock for the tab it is about to be
+    /// typed in, as [`Keys::unlock_used`] uses one whole. A fill that names
+    /// no tab has none to be held to.
+    pub(crate) fn unlock_fill_reserved<'a>(&'a self, id: &LeaseId, secret: &str, place: Option<&Place>, clock: &'a dyn crate::Clock) -> Result<(Material, FillLeaseGuard<'a>), NotUsed> {
+        let place = place.ok_or(NotUsed::Elsewhere)?;
+        self.with_kept_version(secret, |lock_gen, version| self.unlocks.use_fill_reserve(id, place, lock_gen, version, clock)).unwrap_or(Err(NotUsed::Gone))
     }
 
     /// An item's value for the hub's own upkeep (a password manager's
@@ -1433,7 +1590,10 @@ impl WayIn {
             lock_gen: lock.lock_gen,
             expires_at,
             fills: 0,
+            refusals: 0,
             checkout: None,
+            in_flight: 0,
+            in_flight_place: None,
         };
         // Kept before the yes is told, so the thread it wakes finds it; its
         // ask not answered yet, nothing uses it (`Stands::Waits`).
@@ -1494,7 +1654,10 @@ impl Keys {
             lock_gen,
             expires_at: now + VAULT_UNLOCK_TTL_MS,
             fills: 0,
+            refusals: 0,
             checkout: None,
+            in_flight: 0,
+            in_flight_place: None,
         };
         self.lease_granted(lease, now).unwrap();
     }
@@ -1508,6 +1671,7 @@ impl Keys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Clock as _;
 
     const NOW: Millis = 1_900_000_000_000;
 
@@ -1538,7 +1702,10 @@ mod tests {
             lock_gen: 7,
             expires_at: NOW + VAULT_UNLOCK_TTL_MS,
             fills: 0,
+            refusals: 0,
             checkout: None,
+            in_flight: 0,
+            in_flight_place: None,
         }
     }
 
@@ -1546,8 +1713,17 @@ mod tests {
         Place { node: "nod_a".into(), target: target.into() }
     }
 
+    /// A code's use, or a fill's (its tab named) come through.
     fn used(unlocks: &Unlocks, id: &LeaseId, place: Option<&Place>, now: Millis) -> Result<Material, NotUsed> {
-        unlocks.use_now(id, place, 7, 3, now)
+        match place {
+            Some(place) => {
+                let clock = crate::ManualClock::at(now);
+                let (material, held) = unlocks.use_fill_reserve(id, place, 7, 3, &clock)?;
+                assert!(held.settle(Ended::Made));
+                Ok(material)
+            }
+            None => unlocks.use_now(id, 7, 3, now),
+        }
     }
 
     #[test]
@@ -1682,13 +1858,147 @@ mod tests {
         }
     }
 
+    /// A fill holds its unlock for its tab; one that never left the hub gives
+    /// it back whole, and only one counted begins the checkout.
+    #[test]
+    fn a_fill_never_sent_leaves_its_unlock_whole() {
+        let (t1, t2) = (tab("T1"), tab("T2"));
+        for action in [VaultUnlockAction::CardFill, VaultUnlockAction::LoginFill] {
+            let (unlocks, clock) = (Unlocks::default(), crate::ManualClock::at(NOW));
+            let id = unlocks.grant(lease(1, action), NOW);
+            let hold = |place: &Place| unlocks.use_fill_reserve(&id, place, 7, 3, &clock).map(|(_, held)| held);
+            for _ in 0..3 * SPEND_FILLS_MOST {
+                drop(hold(&t1).unwrap());
+                assert!(!hold(&t2).unwrap().settle(Ended::Unsent));
+            }
+            let thread = thread(1);
+            let wanted = |place| Use { thread: &thread, project: None, secret: "ITEM", action, ask: None, part: None, place: Some(place) };
+            // Under way in one tab, it is no other's, until both are over.
+            let (one, two) = (hold(&t1).unwrap(), hold(&t1).unwrap());
+            for _ in 0..2 {
+                assert_eq!(hold(&t2).err(), Some(NotUsed::Elsewhere));
+                assert_eq!(unlocks.serving(&wanted(&t2), NOW), Err(NotUsed::Elsewhere));
+                assert_eq!(unlocks.serving(&wanted(&t1), NOW), Ok(vec![id.clone()]));
+            }
+            drop(one);
+            assert_eq!(hold(&t2).err(), Some(NotUsed::Elsewhere));
+            drop(two);
+            // An hour on, as whole as it was: the first counted begins it.
+            clock.advance(60 * 60_000);
+            let first = hold(&t2).expect("none was sent");
+            let now = clock.advance(20_000);
+            assert!(first.settle(Ended::Made));
+            assert_eq!(hold(&t1).err(), Some(NotUsed::Elsewhere));
+            // Ten made or under way, and never an eleventh: told to try
+            // again, for one may come back.
+            let mut held: Vec<_> = (0..9).map(|_| hold(&t2).unwrap()).collect();
+            assert_eq!((hold(&t2).err(), hold(&t1).err()), (Some(NotUsed::Busy), Some(NotUsed::Elsewhere)));
+            assert_eq!((unlocks.serving(&wanted(&t2), now), unlocks.serving(&wanted(&t1), now)), (Err(NotUsed::Busy), Err(NotUsed::Elsewhere)));
+            assert_eq!(NotUsed::Busy.said("ITEM"), "`ITEM` is being filled now, try again");
+            drop(held.pop());
+            held.push(hold(&t2).expect("one came to nothing"));
+            held.into_iter().for_each(|held| assert!(held.settle(Ended::Made)));
+            assert!(unlocks.state().leases.is_empty(), "the tenth lets it go");
+
+            let id = unlocks.grant(lease(2, action), now);
+            let (_, first) = unlocks.use_fill_reserve(&id, &t1, 7, 3, &clock).unwrap();
+            let now = clock.advance(20_000);
+            assert!(first.settle(Ended::Made));
+            assert!(used(&unlocks, &id, Some(&t1), now + SPEND_CHECKOUT_MS - 1).is_ok(), "five minutes from when it was counted");
+            assert!(used(&unlocks, &id, Some(&t1), now + SPEND_CHECKOUT_MS).is_err());
+        }
+    }
+
+    /// Sent and never settled (its caller gone), a fill is counted and its
+    /// tab the one tab: the page may have read the value.
+    #[test]
+    fn a_fill_dropped_once_sent_is_counted() {
+        let (t1, t2) = (tab("T1"), tab("T2"));
+        for action in [VaultUnlockAction::CardFill, VaultUnlockAction::LoginFill] {
+            let (unlocks, clock) = (Unlocks::default(), crate::ManualClock::at(NOW));
+            let id = unlocks.grant(lease(1, action), NOW);
+            let (_, mut held) = unlocks.use_fill_reserve(&id, &t1, 7, 3, &clock).unwrap();
+            held.sent();
+            clock.advance(20_000);
+            drop(held);
+            assert_eq!(unlocks.state().leases[0].fills, 1);
+            assert_eq!(used(&unlocks, &id, Some(&t2), NOW + 20_000).err(), Some(NotUsed::Elsewhere));
+            assert!(used(&unlocks, &id, Some(&t1), NOW + 20_000 + SPEND_CHECKOUT_MS).is_err(), "its five minutes began");
+        }
+    }
+
+    /// Refused before anything of the value reached a page, a fill is given
+    /// back, in whichever tab and with no checkout begun, thirty times; the
+    /// next is counted. A new unlock has thirty of its own.
+    #[test]
+    fn refusals_before_entry_are_given_back_thirty_times() {
+        let (unlocks, clock) = (Unlocks::default(), crate::ManualClock::at(NOW));
+        for _ in 0..2 {
+            let id = unlocks.grant(lease(1, VaultUnlockAction::CardFill), clock.now());
+            let refused = |target: &str| unlocks.use_fill_reserve(&id, &tab(target), 7, 3, &clock).unwrap().1.settle(Ended::Refused);
+            for n in 0..SPEND_PRE_ENTRY_REFUSALS_MOST {
+                assert!(!refused(&format!("T{n}")), "{n}");
+                clock.advance(60_000);
+            }
+            assert!(unlocks.state().leases[0].checkout.is_none());
+            assert!(refused("T1"));
+            assert_eq!(used(&unlocks, &id, Some(&tab("T2")), clock.now()).err(), Some(NotUsed::Elsewhere));
+            for _ in 0..SPEND_FILLS_MOST - 1 {
+                assert!(refused("T1"));
+            }
+            assert!(unlocks.state().leases.is_empty(), "the tenth lets it go");
+        }
+    }
+
+    /// A first field sent in the unlock's last moment is counted after it and
+    /// begins no checkout: its four hours end when they do. Counted in time,
+    /// it begins one whole. An unlock ended meanwhile stays ended, and its
+    /// part's next is not touched.
+    #[test]
+    fn a_fill_under_way_as_its_unlock_ends() {
+        let t1 = tab("T1");
+        for ended in [Ended::Made, Ended::Refused, Ended::Unsent] {
+            let (unlocks, clock) = (Unlocks::default(), crate::ManualClock::at(NOW + VAULT_UNLOCK_TTL_MS - 1));
+            let id = unlocks.grant(lease(1, VaultUnlockAction::CardFill), NOW);
+            let [one, two] = [(); 2].map(|()| unlocks.use_fill_reserve(&id, &t1, 7, 3, &clock).unwrap().1);
+            let over = clock.advance(1);
+            unlocks.purge(over);
+            assert_eq!(used(&unlocks, &id, Some(&t1), over).err(), Some(NotUsed::Gone), "its four hours are over");
+            assert_eq!(one.settle(ended), ended == Ended::Made);
+            {
+                let state = unlocks.state();
+                assert_eq!((state.leases[0].fills, state.leases[0].checkout.is_none()), (u32::from(ended == Ended::Made), true));
+            }
+            assert_eq!(used(&unlocks, &id, Some(&t1), over).err(), Some(NotUsed::Gone), "still over");
+            two.settle(ended);
+            unlocks.purge(over);
+            assert!(unlocks.ids().is_empty());
+        }
+        let (unlocks, clock) = (Unlocks::default(), crate::ManualClock::at(NOW + VAULT_UNLOCK_TTL_MS - 1));
+        let id = unlocks.grant(lease(1, VaultUnlockAction::CardFill), NOW);
+        assert!(unlocks.use_fill_reserve(&id, &t1, 7, 3, &clock).unwrap().1.settle(Ended::Made));
+        assert!(used(&unlocks, &id, Some(&t1), clock.now() + SPEND_CHECKOUT_MS - 1).is_ok(), "begun in them, its window is whole");
+
+        for ended in [Ended::Made, Ended::Refused, Ended::Unsent] {
+            let (unlocks, clock) = (Unlocks::default(), crate::ManualClock::at(NOW));
+            let id = unlocks.grant(lease(1, VaultUnlockAction::LoginFill), NOW);
+            let (_, held) = unlocks.use_fill_reserve(&id, &t1, 7, 3, &clock).unwrap();
+            unlocks.revoke_ask(ask(1).as_str());
+            let next = unlocks.grant(lease(1, VaultUnlockAction::LoginFill), NOW);
+            held.settle(ended);
+            assert_eq!(unlocks.ids(), vec![next]);
+            let state = unlocks.state();
+            assert_eq!((state.leases[0].fills, state.leases[0].in_flight, state.leases[0].refusals), (0, 0, 0));
+        }
+    }
+
     /// P1-2, P2-2: an unlock is of one lock and one version of its item.
     #[test]
     fn an_unlock_of_another_lock_or_version_gives_nothing() {
         let unlocks = Unlocks::default();
         for (lock_gen, version) in [(8, 3), (7, 4)] {
             let id = unlocks.grant(lease(1, VaultUnlockAction::Totp), NOW);
-            assert_eq!(unlocks.use_now(&id, None, lock_gen, version, NOW).err(), Some(NotUsed::Gone));
+            assert_eq!(unlocks.use_now(&id, lock_gen, version, NOW).err(), Some(NotUsed::Gone));
             assert!(unlocks.state().leases.is_empty(), "wiped");
         }
         let id = unlocks.grant(lease(1, VaultUnlockAction::Totp), NOW);
@@ -1840,7 +2150,7 @@ mod tests {
         let (next, _) = b.lock.rewrap(&b.key, "another password", false, NOW).unwrap();
         keys.vault_lock_change(&b.lock, &next, &b.key).unwrap();
 
-        assert_eq!(keys.unlock_used(&early, "ITEM", None, NOW).err(), Some(NotUsed::Gone), "given before it");
+        assert_eq!(keys.unlock_used(&early, "ITEM", NOW).err(), Some(NotUsed::Gone), "given before it");
         assert!(keys.unlocks.session(&member(1), token.expose(), NOW, true).is_none());
         refused(keys.lease_granted(of(&c), NOW).unwrap_err());
         refused(keys.settings_opened(member(1), c.key, c.lock.lock_gen, NOW).unwrap_err());

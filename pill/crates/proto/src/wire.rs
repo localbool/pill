@@ -630,8 +630,9 @@ pub const OAUTH_CAPTURE_FEATURE: &str = "oauth_capture";
 /// where it can open a terminal for an owner's sign-in, and
 /// [`crate::integrations_exec::INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE`]
 /// where it holds Pill's own Telegram app, and
-/// [`crate::vault::VAULT_CARD_FILL_FEATURE`] and
-/// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`] where a person may browse, and
+/// [`crate::vault::VAULT_CARD_FILL_FEATURE`],
+/// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`] and
+/// [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`] where a person may browse, and
 /// [`crate::vault::VAULT_SYNC_FEATURE`] on a machine of the owner's, never
 /// in a cloud sandbox), beside [`WIRE_FEATURES`], which it always says. A hub knows both: it takes
 /// either from a node's hello ([`known_features`]); one left out here is
@@ -653,6 +654,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::vault::VAULT_CARD_FILL_FEATURE,
     crate::vault::VAULT_SYNC_FEATURE,
     crate::vault::VAULT_LOGIN_FILL_FEATURE,
+    crate::vault::VAULT_FILL_FRAME_HOST_FEATURE,
     crate::vault::VAULT_SYNC_JIT_FEATURE,
 ];
 
@@ -3209,7 +3211,7 @@ pub enum ConnectionCheckOutcome {
 /// the hub opened it from its key store, for this fill alone. The node
 /// types it into `target` (required: a `targetId` from `dia_tab_create`;
 /// the hub refuses a fill naming none), at `selector` (else the focused
-/// field), in a frame whose host is, or ends with, `frame`; and drops it at
+/// field), in a frame whose host is, or ends with, `frame_host`; and drops it at
 /// once: never in a log, a transcript, a frame back or a file. `Debug`
 /// never prints it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -3227,8 +3229,12 @@ pub struct VaultCardFill {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
+    /// The host asked for as `frame`: under its own name, since `frame` is
+    /// the tag that says which [`HubFrame`] this is. Sent only to a node that
+    /// says [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`]: an older one
+    /// would pass it over and fill another frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame: Option<String>,
+    pub frame_host: Option<String>,
 }
 
 /// A card's field is written over in memory once the order goes (VC-1).
@@ -3280,8 +3286,12 @@ pub struct VaultLoginFill {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
+    /// The host asked for as `frame`: under its own name, since `frame` is
+    /// the tag that says which [`HubFrame`] this is. Sent only to a node that
+    /// says [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`]: an older one
+    /// would pass it over and fill another frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame: Option<String>,
+    pub frame_host: Option<String>,
 }
 
 impl Drop for VaultLoginFill {
@@ -11366,7 +11376,7 @@ mod tests {
             thread: None,
             target: Some("T1".into()),
             selector: None,
-            frame: None,
+            frame_host: None,
         });
         let text = serde_json::to_string(&fill).unwrap();
         assert!(text.starts_with(r#"{"frame":"vault_login_fill","#), "{text}");
@@ -11413,7 +11423,7 @@ mod tests {
         assert!(text.starts_with(r#"{"frame":"vault_sync_jit_fetched","#), "{text}");
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), fetched);
         assert!(!format!("{fetched:?}").contains("fetched-secret"));
-        for feature in [crate::vault::VAULT_SYNC_FEATURE, crate::vault::VAULT_LOGIN_FILL_FEATURE, crate::vault::VAULT_SYNC_JIT_FEATURE] {
+        for feature in [crate::vault::VAULT_SYNC_FEATURE, crate::vault::VAULT_LOGIN_FILL_FEATURE, crate::vault::VAULT_FILL_FRAME_HOST_FEATURE, crate::vault::VAULT_SYNC_JIT_FEATURE] {
             assert!(HOST_FEATURES.contains(&feature) && !WIRE_FEATURES.contains(&feature), "{feature} is said only where a machine can");
         }
     }
@@ -11428,7 +11438,7 @@ mod tests {
             thread: None,
             target: Some("T1".into()),
             selector: Some("#cc".into()),
-            frame: None,
+            frame_host: None,
         });
         let text = serde_json::to_string(&order).unwrap();
         assert!(text.starts_with(r#"{"frame":"vault_card_fill","#), "{text}");
@@ -11438,6 +11448,43 @@ mod tests {
         let text = serde_json::to_string(&filled).unwrap();
         assert_eq!(text, r#"{"frame":"vault_card_filled","id":"vf1","ok":true}"#);
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), filled);
+    }
+
+    /// A fill naming its frame's host reads back whole: the host never takes
+    /// the name of the tag that says which frame it is, which no node could
+    /// then read (the hub waited out its answer).
+    #[test]
+    fn a_fill_that_names_its_frame_reads_back_as_itself() {
+        let thread = Some(ThreadId::parse("thr_01JD0000000000000000000001").unwrap());
+        let host = Some("js.chargebee.com".to_owned());
+        let card = HubFrame::VaultCardFill(VaultCardFill {
+            id: "vf1".into(),
+            card: "TRAVEL_CARD".into(),
+            field: crate::vault::CardField::CardCvv,
+            value: "987".into(),
+            thread: thread.clone(),
+            target: Some("T1".into()),
+            selector: Some("#cvv".into()),
+            frame_host: host.clone(),
+        });
+        let login = HubFrame::VaultLoginFill(VaultLoginFill {
+            id: "vl1".into(),
+            login: "1p/shop".into(),
+            field: crate::vault::LoginField::Username,
+            value: "me".into(),
+            origins: vec!["https://example.com".into()],
+            allow_domains: vec!["pay.example.com".into()],
+            thread,
+            target: Some("T1".into()),
+            selector: Some("#user".into()),
+            frame_host: host,
+        });
+        for (frame, tag) in [(card, "vault_card_fill"), (login, "vault_login_fill")] {
+            let text = serde_json::to_string(&frame).unwrap();
+            assert_eq!(text.matches(r#""frame":"#).count(), 1, "{text}");
+            assert!(text.starts_with(&format!(r#"{{"frame":"{tag}","#)) && text.contains(r#""frame_host":"js.chargebee.com""#), "{text}");
+            assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), frame);
+        }
     }
 
     #[test]

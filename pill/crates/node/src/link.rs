@@ -2180,7 +2180,8 @@ fn held_catalogs(node: &Node) -> Vec<String> {
 /// [`WIRE_FEATURES`], and `files_reveal` only when its machine has a
 /// desktop to show a path on (`can_reveal`) and it is no cloud sandbox
 /// (`sandbox`: a sandbox server's link, or [`crate::node::Shared::in_sandbox`]);
-/// `vault_card_fill`, `vault_login_fill` and `oauth_capture` likewise, only
+/// `vault_card_fill`, `vault_login_fill`, `vault_fill_frame_host` and
+/// `oauth_capture` likewise, only
 /// where it has a desktop and is no cloud sandbox; `vault_sync` on any machine that is no
 /// cloud sandbox (a headless one syncs a local password file too).
 /// Where it holds a call from elsewhere (`confines`), the sandbox, egress
@@ -2199,6 +2200,8 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
         features.push(pill_proto::vault::VAULT_CARD_FILL_FEATURE.to_owned());
         // A vaulted login's field likewise, origin-pinned (VS-1).
         features.push(pill_proto::vault::VAULT_LOGIN_FILL_FEATURE.to_owned());
+        // Either in the frame of the page it names.
+        features.push(pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE.to_owned());
     }
     // A sign-in's return caught on its loopback: only where a person's
     // browser comes back to.
@@ -3632,25 +3635,28 @@ mod tests {
         let headless = with_terminal([wire, vec![sync.clone(), jit.clone()]].concat());
         assert_eq!(hello_features(false, false, None), headless);
         let desktop = hello_features(false, true, None);
-        assert_eq!(desktop.len(), always.len() + 6);
+        assert_eq!(desktop.len(), always.len() + 7);
         assert!(desktop.contains(&jit));
         assert!(desktop.contains(&sync) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_LOGIN_FILL_FEATURE));
         assert!(desktop.contains(&reveal) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_CARD_FILL_FEATURE) && always.iter().all(|f| desktop.contains(f)));
     }
 
-    /// `vault_card_fill` (VC-4) is said only by a machine with a desktop a
-    /// person browses on: never by a cloud sandbox or a headless server,
-    /// and by no machine as a matter of course ([`WIRE_FEATURES`]). The hub
-    /// sends a card's value only to a node that says it.
+    /// `vault_card_fill` (VC-4), and `vault_fill_frame_host` beside it, is
+    /// said only by a machine with a desktop a person browses on: never by
+    /// a cloud sandbox or a headless server, and by no machine as a matter
+    /// of course ([`WIRE_FEATURES`]). The hub sends a card's value only to a
+    /// node that says it.
     #[test]
     fn vault_card_fill_is_said_only_by_a_desktop_that_is_no_sandbox() {
-        let vault = pill_proto::vault::VAULT_CARD_FILL_FEATURE;
-        assert_eq!(vault, "vault_card_fill");
-        assert!(!WIRE_FEATURES.contains(&vault), "never said by every machine");
-        for confines in [None, whole(crate::integration_egress::Net::Seatbelt)] {
-            assert!(hello_features(false, true, confines).iter().any(|f| f == vault), "a desktop: {confines:?}");
-            assert!(!hello_features(false, false, confines).iter().any(|f| f == vault), "a headless server: {confines:?}");
-            assert!(!hello_features(true, true, confines).iter().any(|f| f == vault), "a sandbox: {confines:?}");
+        let (vault, frame_host) = (pill_proto::vault::VAULT_CARD_FILL_FEATURE, pill_proto::vault::VAULT_FILL_FRAME_HOST_FEATURE);
+        assert_eq!((vault, frame_host), ("vault_card_fill", "vault_fill_frame_host"));
+        for feature in [vault, frame_host] {
+            assert!(!WIRE_FEATURES.contains(&feature), "{feature}: never said by every machine");
+            for confines in [None, whole(crate::integration_egress::Net::Seatbelt)] {
+                assert!(hello_features(false, true, confines).iter().any(|f| f == feature), "a desktop: {feature} {confines:?}");
+                assert!(!hello_features(false, false, confines).iter().any(|f| f == feature), "a headless server: {feature} {confines:?}");
+                assert!(!hello_features(true, true, confines).iter().any(|f| f == feature), "a sandbox: {feature} {confines:?}");
+            }
         }
     }
 

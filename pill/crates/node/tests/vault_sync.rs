@@ -12,7 +12,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use pill_proto::vault::{ExternalItem, LoginField, VaultProvider, VAULT_LOGIN_FILL_FEATURE, VAULT_SYNC_FEATURE};
+use pill_proto::vault::{ExternalItem, LoginField, VaultProvider, VAULT_FILL_FRAME_HOST_FEATURE, VAULT_LOGIN_FILL_FEATURE, VAULT_SYNC_FEATURE};
 use pill_proto::wire::{HubFrame, VaultLoginFill, VaultSyncProbe, VaultSyncPull, VaultSyncPush, WritebackOp};
 
 const SOON: Duration = Duration::from_secs(60);
@@ -30,7 +30,7 @@ fn login_fill(id: &str, origins: Vec<String>) -> HubFrame {
         thread: None,
         target: Some("T1".into()),
         selector: Some("#password".into()),
-        frame: None,
+        frame_host: None,
     })
 }
 
@@ -81,7 +81,7 @@ async fn an_owners_machine_syncs_and_pins_a_logins_origin() {
     hub.hellos(1, SOON).await;
     let features = hub.wait("the hello", SOON, |seen| seen.hellos.first().map(|hello| hello.features.clone())).await;
     assert!(features.iter().any(|f| f == VAULT_SYNC_FEATURE), "{features:?}");
-    assert!(features.iter().any(|f| f == VAULT_LOGIN_FILL_FEATURE), "{features:?}");
+    assert!(features.iter().any(|f| f == VAULT_LOGIN_FILL_FEATURE) && features.iter().any(|f| f == VAULT_FILL_FRAME_HOST_FEATURE), "{features:?}");
 
     // A probe: every provider, each said where it stands.
     assert!(hub.send(&HubFrame::VaultSyncProbe(VaultSyncProbe { id: "q1".into(), provider: None, settings: Default::default() })));
@@ -121,7 +121,7 @@ async fn a_cloud_sandbox_says_neither_and_refuses_every_order() {
     let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("PILL_SANDBOX_PROVIDER", "test"), ("DISPLAY", ":0")]);
     hub.hellos(1, SOON).await;
     let features = hub.wait("the hello", SOON, |seen| seen.hellos.first().map(|hello| hello.features.clone())).await;
-    assert!(!features.iter().any(|f| f == VAULT_SYNC_FEATURE || f == VAULT_LOGIN_FILL_FEATURE), "{features:?}");
+    assert!(!features.iter().any(|f| f == VAULT_SYNC_FEATURE || f == VAULT_LOGIN_FILL_FEATURE || f == VAULT_FILL_FRAME_HOST_FEATURE), "{features:?}");
 
     assert!(hub.send(&login_fill("lf-s", vec!["https://github.com".into()])));
     assert!(hub.send(&HubFrame::VaultSyncProbe(VaultSyncProbe { id: "q-s".into(), provider: None, settings: Default::default() })));

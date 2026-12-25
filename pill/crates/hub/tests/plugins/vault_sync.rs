@@ -206,17 +206,18 @@ async fn who_may_fill_a_login_and_where() {
     worker.done("ask.withdraw", json!({ "ask": gone }));
     let said = worker.cmd("secret.login_fill", fill(json!({ "ask": gone }))).expect_err("withdrawn").to_string();
     assert!(refused_on_grant(&said), "{said}");
-    // Unused, one is through for four hours from its yes; used, for the one
-    // sign-in it was. (The same ask raised twice is one, so each says why.)
+    // Unused, one is through for four hours from its yes: a fill that got as
+    // far as no machine used nothing. (The same ask raised twice is one, so
+    // each says why.)
     let [half, last, never] = ["the settings", "the keys", "the billing"].map(|page| raise(&mut worker, &format!("Fill `GH_LOGIN` to open {page}.")));
     for unused in [&half, &last, &never] {
         h.send("ask.answer", yes(unused)).await.expect("approved");
     }
     h.clock.advance(31 * 60 * 1000);
-    let said = worker.cmd("secret.login_fill", fill(json!({ "ask": half }))).expect_err("no machine").to_string();
-    assert!(through(&said), "31 minutes on: {said}");
-    let said = worker.cmd("secret.login_fill", fill(json!({ "ask": ask }))).expect_err("used").to_string();
-    assert!(reason(&said).contains("used already"), "{said}");
+    for unused in [&half, &ask] {
+        let said = worker.cmd("secret.login_fill", fill(json!({ "ask": unused }))).expect_err("no machine").to_string();
+        assert!(through(&said), "31 minutes on: {said}");
+    }
     h.clock.advance(208 * 60 * 1000);
     let said = worker.cmd("secret.login_fill", fill(json!({ "ask": last }))).expect_err("no machine").to_string();
     assert!(through(&said), "a minute before its lapse: {said}");
@@ -523,7 +524,8 @@ fn both_refused(worker: &mut Client, ask: &str) {
     assert!(refused_on_grant(&said), "{said}");
 }
 
-/// [`SHOP`]'s fill gets past its grant and its code is given: two uses.
+/// [`SHOP`]'s fill gets past its grant and its code is given: one use, the
+/// code's, for a fill with no machine to fill on is none.
 #[track_caller]
 fn both_allowed(worker: &mut Client, ask: &str) {
     let said = fill_said(worker, SHOP, ask);
@@ -555,7 +557,7 @@ async fn a_login_of_parts_that_go_together_waits_for_every_required_answer() {
     // Both required ones answered: the optional one holds nothing back, and
     // all ten uses are left.
     answer(&h, &ask, "address", "yes").await;
-    for _ in 0..5 {
+    for _ in 0..10 {
         both_allowed(&mut worker, &ask);
     }
     let said = fill_said(&mut worker, SHOP, &ask);

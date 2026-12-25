@@ -32,11 +32,24 @@ struct El {
     max_length: i64,
     autocomplete: &'static str,
     events: Vec<&'static str>,
+    /// Taken out of its document.
+    gone: bool,
+}
+
+/// What a page's own script does with a field the moment it has a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reads {
+    /// Writes something else over it, or picks another choice.
+    Rewrites,
+    /// Empties it.
+    Empties,
+    /// Empties it and takes the field out of the page.
+    Removes,
 }
 
 impl El {
     fn input(selector: &'static str) -> El {
-        El { selector, tag: "input", kind: "text", value: String::new(), choices: Vec::new(), selected: -1, disabled: false, mask: false, refuses_focus: false, max_length: -1, autocomplete: "", events: Vec::new() }
+        El { selector, tag: "input", kind: "text", value: String::new(), choices: Vec::new(), selected: -1, disabled: false, mask: false, refuses_focus: false, max_length: -1, autocomplete: "", events: Vec::new(), gone: false }
     }
 
     fn select(selector: &'static str, choices: &[(&str, &str)]) -> El {
@@ -57,6 +70,9 @@ struct Frame {
     id: &'static str,
     url: &'static str,
     oopif: bool,
+    /// The cross-origin frame it is in, by its id, when it is not in the
+    /// page's own: only that frame's session tells of it.
+    within: Option<&'static str>,
     has_focus: bool,
     active: Option<usize>,
     els: Vec<El>,
@@ -95,6 +111,11 @@ struct Browser {
     steals: Option<(usize, usize, usize)>,
     /// Where a frame goes as soon as a field of it has been cleared.
     leaves_for: Option<&'static str>,
+    /// What the page does as a field is given a value, and all it read so.
+    reads: Option<Reads>,
+    read: Vec<String>,
+    /// A function of the node's the browser answers with an error.
+    breaks: Option<&'static str>,
 }
 
 type Shared = Arc<Mutex<Browser>>;
@@ -128,7 +149,8 @@ impl Browser {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let answer = self.answer(&method, session.as_deref(), &said["params"], &mut out);
+        let broken = self.breaks.is_some_and(|breaks| breaks == marker(said["params"]["functionDeclaration"].as_str().unwrap_or_default()));
+        let answer = if broken { Err("Inspected target navigated or closed".into()) } else { self.answer(&method, session.as_deref(), &said["params"], &mut out) };
         let mut reply = match answer {
             Ok(result) => json!({ "id": id, "result": result }),
             Err(message) => json!({ "id": id, "error": { "code": -32000, "message": message } }),
@@ -163,9 +185,11 @@ impl Browser {
             }
             "Target.detachFromTarget" => Ok(json!({})),
             "Target.setAutoAttach" => {
-                let (page, frame) = at.unwrap();
-                if frame.is_none() {
-                    for frame in self.pages[page].frames.iter().filter(|frame| frame.oopif) {
+                let (page, own) = at.unwrap();
+                let own = own.map(|own| self.pages[page].frames[own].id);
+                {
+                    let held = |frame: &Frame| frame.oopif && frame.within == own;
+                    for frame in self.pages[page].frames.iter().filter(|frame| held(frame)) {
                         let child = format!("S-{}", frame.id);
                         events.push(
                             json!({
@@ -176,7 +200,7 @@ impl Browser {
                             .to_string(),
                         );
                     }
-                    let children: Vec<(String, usize)> = self.pages[page].frames.iter().enumerate().filter(|(_, frame)| frame.oopif).map(|(at, frame)| (format!("S-{}", frame.id), at)).collect();
+                    let children: Vec<(String, usize)> = self.pages[page].frames.iter().enumerate().filter(|(_, frame)| held(frame)).map(|(at, frame)| (format!("S-{}", frame.id), at)).collect();
                     for (child, at) in children {
                         self.sessions.insert(child, (page, Some(at)));
                     }
@@ -190,7 +214,7 @@ impl Browser {
                 Ok(match frame {
                     None => {
                         let mut top = node(&frames[0]);
-                        top["childFrames"] = frames[1..].iter().map(node).collect::<Vec<_>>().into();
+                        top["childFrames"] = frames[1..].iter().filter(|frame| frame.within.is_none()).map(node).collect::<Vec<_>>().into();
                         json!({ "frameTree": top })
                     }
                     Some(own) => json!({ "frameTree": node(&frames[own]) }),
@@ -225,11 +249,26 @@ impl Browser {
         }
     }
 
-    /// Whether a field's document is no longer of the origin it is said to be.
-    fn moved(&self, (page, frame, _): (usize, usize, usize), arguments: &[Value]) -> bool {
+    /// The page's script hears that a field changed (`input`): it reads it,
+    /// and does as it does.
+    fn heard(&mut self, at: (usize, usize, usize)) {
+        let Some(reads) = self.reads else { return };
+        let el = self.el(at);
+        let value = std::mem::take(&mut el.value);
+        match reads {
+            Reads::Rewrites => el.value = "0".into(),
+            Reads::Empties => {}
+            Reads::Removes => el.gone = true,
+        }
+        self.read.push(value);
+    }
+
+    /// Whether a field is out of its document, or that is no longer of the
+    /// origin it is said to be.
+    fn moved(&self, (page, frame, el): (usize, usize, usize), arguments: &[Value]) -> bool {
         let origin = |url: &str| Url::parse(url).map(|url| url.origin().ascii_serialization()).unwrap_or_default();
         let frame = &self.pages[page].frames[frame];
-        origin(frame.live_url.unwrap_or(frame.url)) != origin(arguments[1].as_str().unwrap())
+        frame.els[el].gone || origin(frame.live_url.unwrap_or(frame.url)) != origin(arguments[1].as_str().unwrap())
     }
 
     fn call_function(&mut self, params: &Value) -> Result<Value, String> {
@@ -299,6 +338,7 @@ impl Browser {
                 el.events.push("input");
                 self.focused = Some(at);
                 self.landed.push(Some(at));
+                self.heard(at);
                 by_value("typed".into())
             }
             "verify" => {
@@ -320,6 +360,7 @@ impl Browser {
                 let el = self.el(at);
                 el.value = el.masked(arguments[0].as_str().unwrap());
                 el.events.extend(["input", "change"]);
+                self.heard(at);
                 by_value(true.into())
             }
             "change" => {
@@ -334,7 +375,12 @@ impl Browser {
                 let el = self.el(at);
                 el.selected = arguments[0].as_i64().unwrap();
                 el.events.extend(["input", "change"]);
-                by_value(true.into())
+                let picked = el.choices[el.selected as usize].0.clone();
+                if self.reads.is_some() {
+                    self.read.push(picked);
+                    self.el(at).selected = 0;
+                }
+                by_value(self.reads.is_none().into())
             }
             other => panic!("an unknown function: {other}"),
         }
@@ -416,7 +462,7 @@ fn order(field: CardField, value: &str, selector: Option<&str>, frame: Option<&s
         thread: None,
         target: target.map(str::to_owned),
         selector: selector.map(str::to_owned),
-        frame: frame.map(str::to_owned),
+        frame_host: frame.map(str::to_owned),
     }
 }
 
@@ -571,6 +617,50 @@ async fn a_payment_frame_in_its_own_process_is_found_by_its_address() {
     assert_eq!((world["sessionId"].as_str(), world["params"]["frameId"].as_str()), (Some("S-F2"), Some("F2")), "in the frame's own session");
     assert!(leaks(&shared, PAN).is_empty());
     assert_typed_only_into(&shared, (0, 2, 0));
+}
+
+/// A checkout two frames deep: the shop's page, its billing frame on a
+/// second origin, and in that the processor's three fields, each a frame of
+/// its own on a third. The processor's host named, the focused one of the
+/// three is filled; a selector none of them holds is said not found.
+#[tokio::test]
+async fn a_payment_field_two_cross_origin_frames_deep_is_found_by_its_host() {
+    let field = |id: &'static str, selector: &'static str, autocomplete: &'static str| Frame {
+        id,
+        url: "https://js.chargebee.com/v2/field.html",
+        oopif: true,
+        within: Some("F1"),
+        active: Some(0),
+        els: vec![El { autocomplete, ..El::input(selector) }],
+        ..Frame::default()
+    };
+    let page = Page {
+        id: "P1",
+        url: "https://account.proton.me/checkout",
+        frames: vec![
+            Frame { id: "F0", url: "https://account.proton.me/checkout", active: Some(0), els: vec![El::input("#email")], ..Frame::default() },
+            Frame { id: "F1", url: "https://account-api.proton.me/card", oopif: true, active: Some(0), els: vec![El::input("#zip")], ..Frame::default() },
+            field("F2", "#number", "cc-number"),
+            field("F3", "#expiry", "cc-exp"),
+            field("F4", "#cvv", "cc-csc"),
+        ],
+    };
+    for (at, what, value) in [(2, CardField::CardNumber, PAN), (3, CardField::CardExpiry, "12/30"), (4, CardField::CardCvv, CVV)] {
+        let mut page = page.clone();
+        page.frames[at].has_focus = true;
+        let shared = browser(vec![page]);
+        let filled = fill(&shared, order(what, value, None, Some("js.chargebee.com"), Some("P1"))).await;
+        assert!(filled.ok, "{what:?}: {filled:?}");
+        assert_typed_only_into(&shared, (0, at, 0));
+        for other in (0..5).filter(|other| *other != at) {
+            assert_eq!(el(&shared, 0, other, 0).value, "", "{what:?}: frame {other}");
+        }
+        assert!(leaks(&shared, value).is_empty());
+
+        let missing = fill(&shared, order(what, value, Some("#pill-no-such-field"), Some("js.chargebee.com"), Some("P1"))).await;
+        assert_refused(&missing, "no_field", value);
+        assert_eq!(calls_of(&shared, "type"), 1, "nothing more typed");
+    }
 }
 
 #[tokio::test]
@@ -1136,8 +1226,15 @@ fn every_refusal_is_a_fixed_line_with_its_code() {
     codes.sort();
     codes.dedup();
     assert_eq!(codes.len(), all.len(), "one code each");
+    // Each is one a hub gives back, or one it counts: a new one is said to
+    // be which before it is ever sent.
+    use pill_proto::vault::{fill_error_code, is_pre_entry_fill_error, CHARGED_FILL_ERRORS, PRE_ENTRY_FILL_ERRORS};
+    let mut known: Vec<&str> = PRE_ENTRY_FILL_ERRORS.iter().chain(CHARGED_FILL_ERRORS).copied().collect();
+    known.sort();
+    assert_eq!(codes, known);
     for error in all {
         let said = error.said();
+        assert_eq!((fill_error_code(Some(&said)), is_pre_entry_fill_error(Some(&said))), (Some(error.code()), PRE_ENTRY_FILL_ERRORS.contains(&error.code())), "{said}");
         assert!(said.starts_with(&format!("{}: ", error.code())) && said.len() < 120, "{said}");
         assert!(!said.chars().any(|c| c.is_ascii_digit()), "no number of any card: {said}");
     }
@@ -1166,7 +1263,7 @@ fn login_order(field: LoginField, value: &str, selector: Option<&str>, frame: Op
         thread: None,
         target: Some("P1".into()),
         selector: selector.map(str::to_owned),
-        frame: frame.map(str::to_owned),
+        frame_host: frame.map(str::to_owned),
     }
 }
 
@@ -1513,4 +1610,76 @@ async fn chrome_sets_nothing_in_a_field_its_own_focus_takes_away() {
     cdp.close().await;
     let _ = browser.kill().await;
     let _ = std::fs::remove_dir_all(&profile);
+}
+
+// ---------------------------------------- once a page may have the value
+
+/// How a fill is made to fail once it is typed: what the page does with the
+/// value, the function of the node's the browser never answers, and the one
+/// it answers with an error; and the code, for a card and for a login.
+type Fails = (Option<Reads>, Option<&'static str>, Option<&'static str>, [&'static str; 2]);
+
+/// However a fill fails once the value is in the page, what it is refused
+/// with is never a code a hub gives a fill back for: the page's script read
+/// it, whatever became of the field after. A card's field and a login's,
+/// typed or set, and a list's choice.
+#[tokio::test]
+async fn no_refusal_once_the_page_has_the_value_reads_as_one_before() {
+    use pill_proto::vault::{is_pre_entry_fill_error, CHARGED_FILL_ERRORS};
+    use Reads::{Empties, Removes, Rewrites};
+    let ways: &[Fails] = &[
+        (Some(Rewrites), None, None, ["not_taken"; 2]),
+        (Some(Empties), None, None, ["not_taken"; 2]),
+        (Some(Removes), None, None, ["insecure_page", "origin_mismatch"]),
+        (None, Some("verify"), None, ["timed_out"; 2]),
+        (None, Some("change"), None, ["timed_out"; 2]),
+        (Some(Empties), Some("set"), None, ["timed_out"; 2]),
+        (None, None, Some("verify"), ["browser_refused"; 2]),
+        (None, None, Some("change"), ["browser_refused"; 2]),
+        (Some(Empties), None, Some("set"), ["browser_refused"; 2]),
+    ];
+    for &(reads, stall, breaks, codes) in ways {
+        for (login, code) in [false, true].into_iter().zip(codes) {
+            let page = if login { login_page("https://github.com/login", vec![password_input("#f")]) } else { checkout(vec![El::input("#f")]) };
+            let shared = browser(vec![page]);
+            {
+                let mut browser = shared.lock().unwrap();
+                (browser.reads, browser.stall, browser.breaks) = (reads, stall, breaks);
+            }
+            let filler = Filler { endpoint: serve(shared.clone()).await, wait: Duration::from_millis(if stall.is_some() { 400 } else { 5_000 }) };
+            let (ok, error) = if login {
+                let filled = filler.answer_login(login_order(LoginField::Password, PASSWORD, Some("#f"), None, &["https://github.com"])).await;
+                (filled.ok, filled.error)
+            } else {
+                let filled = filler.answer(order(CardField::CardNumber, PAN, Some("#f"), None, Some("P1"))).await;
+                (filled.ok, filled.error)
+            };
+            let (error, how) = (error.unwrap_or_default(), format!("{reads:?} {stall:?} {breaks:?} login {login}"));
+            assert!(!ok && error.starts_with(&format!("{code}: ")), "{how}: {error}");
+            assert!(CHARGED_FILL_ERRORS.contains(&code) && !is_pre_entry_fill_error(Some(&error)), "{how}: {error}");
+            let browser = shared.lock().unwrap();
+            let secret = if login { PASSWORD } else { PAN };
+            assert!(browser.landed == [Some((0, 0, 0))], "{how}: typed, the premise");
+            assert!(reads.is_none() || browser.read.first().is_some_and(|read| read == secret), "{how}: read by the page, the premise");
+        }
+    }
+
+    // Set where it takes no focus, never typed.
+    let mut field = El::input("#f");
+    field.refuses_focus = true;
+    let shared = browser(vec![checkout(vec![field])]);
+    shared.lock().unwrap().reads = Some(Empties);
+    assert_refused(&fill(&shared, order(CardField::CardNumber, PAN, Some("#f"), None, Some("P1"))).await, "not_taken", PAN);
+    assert_eq!(shared.lock().unwrap().read, [PAN]);
+    // A list whose page picks another choice; and one with none that says
+    // the value, which tells the page's author what it is not.
+    let years = [("", "Year"), ("2030", "2030"), ("2031", "2031")];
+    let shared = browser(vec![checkout(vec![El::select("#y", &years)])]);
+    shared.lock().unwrap().reads = Some(Rewrites);
+    let year = |value: &str| order(CardField::CardExpYear, value, Some("#y"), None, Some("P1"));
+    assert_refused(&fill(&shared, year("2031")).await, "not_taken", "2031");
+    assert_eq!(shared.lock().unwrap().read, ["2031"]);
+    let none = fill(&shared, year("2032")).await;
+    assert_refused(&none, "no_choice", "2032");
+    assert!(!is_pre_entry_fill_error(none.error.as_deref()));
 }

@@ -206,10 +206,16 @@ pub struct Keys {
 /// What one approval was used for so far ([`Keys::approved_use`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ApprovedUse {
-    /// When it was first used.
+    /// When the first of its uses was sent, those given back apart: says
+    /// nothing while `count` is 0.
     pub first_at: Millis,
+    /// Its uses, each from right before it is sent: one under way as the hub
+    /// stops stays counted.
     pub count: u32,
-    /// The one tab its fills go to, once one was let through to a machine.
+    /// The uses given back that a machine refused before anything of the
+    /// value reached a page.
+    pub refusals: u32,
+    /// The one tab its fills go to, while any is counted.
     pub place: Option<Place>,
     /// Kept until then, at least as long as the approval itself holds.
     pub retain_until: Millis,
@@ -441,9 +447,14 @@ impl Keys {
                 minter TEXT NOT NULL DEFAULT '');\
              CREATE TABLE IF NOT EXISTS vault_approved_use (\
                 kind TEXT NOT NULL, ask TEXT NOT NULL, part TEXT NOT NULL, first_at INTEGER NOT NULL, count INTEGER NOT NULL,\
-                node TEXT, target TEXT, retain_until INTEGER NOT NULL,\
+                node TEXT, target TEXT, retain_until INTEGER NOT NULL, refusals INTEGER NOT NULL DEFAULT 0,\
                 PRIMARY KEY (kind, ask, part));",
         )?;
+        // A store made before refused fills were given back.
+        let has_refusals: bool = conn.prepare("SELECT 1 FROM pragma_table_info('vault_approved_use') WHERE name = 'refusals'").and_then(|mut stmt| stmt.exists([]))?;
+        if !has_refusals {
+            conn.execute_batch("ALTER TABLE vault_approved_use ADD COLUMN refusals INTEGER NOT NULL DEFAULT 0;")?;
+        }
         // A store made before claims kept what each was to leave.
         let has_expect: bool = conn.prepare("SELECT 1 FROM pragma_table_info('reset_claim') WHERE name = 'expect_left'").and_then(|mut stmt| stmt.exists([]))?;
         if !has_expect {
@@ -1082,7 +1093,8 @@ impl Keys {
     /// writes what `change` makes of it, in one transaction: of two uses at
     /// once, the second sees the first. Given `now`, every row past its
     /// `retain_until` is let go first. A refusal writes nothing, and neither
-    /// does a `change` that gives none. Whatever keeps the row from being
+    /// does a `change` that gives none; one that leaves nothing used and
+    /// nothing refused lets the row go. Whatever keeps the row from being
     /// read or written is an error, never taken for an approval unused.
     pub(crate) fn approved_use(&self, kind: &str, ask: &str, part: &str, now: Option<Millis>, change: impl FnOnce(Option<ApprovedUse>) -> Result<Option<ApprovedUse>, String>) -> Result<(), String> {
         let failed = |err: rusqlite::Error| format!("what this approval was used for could not be read or kept, so it is not used: keys.db: {err}");
@@ -1092,22 +1104,26 @@ impl Keys {
             tx.execute("DELETE FROM vault_approved_use WHERE retain_until < ?1", [now]).map_err(failed)?;
         }
         let kept = tx
-            .query_row("SELECT first_at, count, node, target, retain_until FROM vault_approved_use WHERE kind = ?1 AND ask = ?2 AND part = ?3", [kind, ask, part], |row| {
+            .query_row("SELECT first_at, count, node, target, retain_until, refusals FROM vault_approved_use WHERE kind = ?1 AND ask = ?2 AND part = ?3", [kind, ask, part], |row| {
                 let place = match (row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?) {
                     (None, None) => None,
                     // Half a tab matches none: refused, never unpinned.
                     (node, target) => Some(Place { node: node.unwrap_or_default(), target: target.unwrap_or_default() }),
                 };
-                Ok(ApprovedUse { first_at: row.get(0)?, count: row.get(1)?, place, retain_until: row.get(4)? })
+                Ok(ApprovedUse { first_at: row.get(0)?, count: row.get(1)?, refusals: row.get(5)?, place, retain_until: row.get(4)? })
             })
             .optional()
             .map_err(failed)?;
         let Some(next) = change(kept)? else { return Ok(()) };
+        if next.count == 0 && next.refusals == 0 {
+            tx.execute("DELETE FROM vault_approved_use WHERE kind = ?1 AND ask = ?2 AND part = ?3", [kind, ask, part]).map_err(failed)?;
+            return tx.commit().map_err(failed);
+        }
         let (node, target) = next.place.map(|place| (place.node, place.target)).unzip();
         tx.execute(
-            "INSERT INTO vault_approved_use (kind, ask, part, first_at, count, node, target, retain_until) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)\
-             ON CONFLICT(kind, ask, part) DO UPDATE SET first_at = excluded.first_at, count = excluded.count, node = excluded.node, target = excluded.target, retain_until = excluded.retain_until",
-            params![kind, ask, part, next.first_at, next.count, node, target, next.retain_until],
+            "INSERT INTO vault_approved_use (kind, ask, part, first_at, count, node, target, retain_until, refusals) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)\
+             ON CONFLICT(kind, ask, part) DO UPDATE SET first_at = excluded.first_at, count = excluded.count, node = excluded.node, target = excluded.target, retain_until = excluded.retain_until, refusals = excluded.refusals",
+            params![kind, ask, part, next.first_at, next.count, node, target, next.retain_until, next.refusals],
         )
         .map_err(failed)?;
         tx.commit().map_err(failed)
@@ -2917,6 +2933,52 @@ mod tests {
         let claims: i64 = conn.query_row("SELECT count(*) FROM reset_claim", [], |row| row.get(0)).unwrap();
         assert_eq!(claims, 1);
         drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file from before refused fills were given back gains `refusals`,
+    /// each approval as used as it was, and opens again unchanged; one use
+    /// given back with nothing refused leaves no row.
+    #[test]
+    fn what_approvals_were_used_for_is_brought_up_as_it_was() {
+        let dir = scratch("approved-use-refusals");
+        let path = dir.join("keys.db");
+        let older = Connection::open(&path).unwrap();
+        older
+            .execute_batch(
+                "CREATE TABLE vault_approved_use (\
+                    kind TEXT NOT NULL, ask TEXT NOT NULL, part TEXT NOT NULL, first_at INTEGER NOT NULL, count INTEGER NOT NULL,\
+                    node TEXT, target TEXT, retain_until INTEGER NOT NULL,\
+                    PRIMARY KEY (kind, ask, part));\
+                 INSERT INTO vault_approved_use VALUES ('spend', 'ask_1', 'pay', 5, 3, 'nod_a', 'T1', 900), ('login', 'ask_2', '', 6, 10, NULL, NULL, 901);",
+            )
+            .unwrap();
+        drop(older);
+        let spend = ApprovedUse { first_at: 5, count: 3, refusals: 0, place: Some(Place { node: "nod_a".into(), target: "T1".into() }), retain_until: 900 };
+        let login = ApprovedUse { first_at: 6, count: 10, refusals: 0, place: None, retain_until: 901 };
+        let kept = |keys: &Keys, kind: &str, ask: &str, part: &str| {
+            let mut found = None;
+            keys.approved_use(kind, ask, part, None, |kept| {
+                found = kept;
+                Ok(None)
+            })
+            .unwrap();
+            found
+        };
+        for _ in 0..2 {
+            let keys = Keys::open(&path, &dir.join("local.key")).unwrap();
+            assert_eq!((kept(&keys, "spend", "ask_1", "pay"), kept(&keys, "login", "ask_2", "")), (Some(spend.clone()), Some(login.clone())));
+        }
+        let keys = Keys::open(&path, &dir.join("local.key")).unwrap();
+        let refused = ApprovedUse { count: 0, refusals: 7, place: None, ..spend };
+        keys.approved_use("spend", "ask_1", "pay", None, |_| Ok(Some(refused.clone()))).unwrap();
+        drop(keys);
+        let keys = Keys::open(&path, &dir.join("local.key")).unwrap();
+        assert_eq!(kept(&keys, "spend", "ask_1", "pay"), Some(refused.clone()));
+        keys.approved_use("spend", "ask_1", "pay", None, |_| Ok(Some(ApprovedUse { refusals: 0, ..refused }))).unwrap();
+        assert_eq!(kept(&keys, "spend", "ask_1", "pay"), None);
+        assert_eq!(kept(&keys, "login", "ask_2", ""), Some(login), "another's is not touched");
+        drop(keys);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

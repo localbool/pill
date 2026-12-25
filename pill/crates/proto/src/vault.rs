@@ -1031,6 +1031,55 @@ pub const VAULT_SYNC_JIT_FEATURE: &str = "vault_sync_jit";
 /// ([`crate::wire::HubFrame::VaultLoginFill`]): only where a person may
 /// browse, never in a cloud sandbox. A node without it is never sent one.
 pub const VAULT_LOGIN_FILL_FEATURE: &str = "vault_login_fill";
+/// What a node says (beside [`VAULT_CARD_FILL_FEATURE`] and
+/// [`VAULT_LOGIN_FILL_FEATURE`]) when it reads which frame of the page a
+/// fill is for ([`crate::wire::VaultCardFill::frame_host`]). A node without
+/// it is sent no fill that names one: it would pass the name over and might
+/// fill another frame.
+pub const VAULT_FILL_FRAME_HOST_FEATURE: &str = "vault_fill_frame_host";
+/// The codes a node refuses a fill with only before anything of the value
+/// is in the page, and whatever the value is: a hub gives such a fill back
+/// to what allowed it. One that may follow the typing, or that says
+/// something of the value, is never here ([`CHARGED_FILL_ERRORS`]).
+pub const PRE_ENTRY_FILL_ERRORS: &[&str] = &[
+    "node_stopping",
+    "no_browser",
+    "not_loopback",
+    "no_target",
+    "no_tab",
+    "no_frame",
+    "bad_selector",
+    "no_field",
+    "no_focused_field",
+    "which_field",
+    "not_a_field",
+    "field_locked",
+    "wrong_field",
+    "field_mismatch",
+    "not_https",
+    "not_this_machine",
+];
+/// The codes a hub counts as a fill made: the page may have read the value
+/// first (`insecure_page` and `origin_mismatch` are also how a field that
+/// left as it was typed in is refused), or was told something of it
+/// (`no_choice`: none of its choices is the value).
+pub const CHARGED_FILL_ERRORS: &[&str] = &["not_taken", "no_choice", "insecure_page", "origin_mismatch", "timed_out", "browser_refused"];
+
+/// The code a node refused a fill with, of those there are, from what it
+/// said (`code: words`): none for any other, so what is written down of it
+/// is one of these alone.
+pub fn fill_error_code(error: Option<&str>) -> Option<&'static str> {
+    let error = error?;
+    let code = error.split_once(':').map_or(error, |(code, _)| code);
+    PRE_ENTRY_FILL_ERRORS.iter().chain(CHARGED_FILL_ERRORS).find(|known| **known == code).copied()
+}
+
+/// Whether what a node refused a fill with proves that nothing of the value
+/// reached the page ([`PRE_ENTRY_FILL_ERRORS`]): never for a code not known,
+/// nor for none.
+pub fn is_pre_entry_fill_error(error: Option<&str>) -> bool {
+    fill_error_code(error).is_some_and(|code| PRE_ENTRY_FILL_ERRORS.contains(&code))
+}
 /// The most password manager sources one workspace keeps.
 pub const VAULT_SOURCES_MOST: usize = 32;
 /// The most machines one source's pool names, first first.
@@ -1941,6 +1990,28 @@ pub struct LoginMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fill is given back only for a code known to come before anything is
+    /// typed, read whole: never one like it, one not known, or none.
+    #[test]
+    fn a_fills_refusal_is_read_by_its_whole_code() {
+        assert_eq!((PRE_ENTRY_FILL_ERRORS.len(), CHARGED_FILL_ERRORS.len()), (16, 6));
+        for code in PRE_ENTRY_FILL_ERRORS {
+            assert!(!CHARGED_FILL_ERRORS.contains(code), "{code}: one or the other");
+            for said in [(*code).to_owned(), format!("{code}: nothing was typed"), format!("{code}: a: b")] {
+                assert!(is_pre_entry_fill_error(Some(&said)) && fill_error_code(Some(&said)) == Some(*code), "{said}");
+            }
+            for said in [format!("{code}s: x"), format!(" {code}: x"), format!("{code} : x"), code.to_uppercase(), format!("not_taken: {code}: x")] {
+                assert!(!is_pre_entry_fill_error(Some(&said)), "{said}");
+            }
+        }
+        for code in CHARGED_FILL_ERRORS {
+            assert!(!is_pre_entry_fill_error(Some(&format!("{code}: x"))) && fill_error_code(Some(&format!("{code}: x"))) == Some(*code), "{code}");
+        }
+        for said in [None, Some(""), Some(":"), Some("4242424242424242"), Some("the machine said no")] {
+            assert!(!is_pre_entry_fill_error(said) && fill_error_code(said).is_none(), "{said:?}");
+        }
+    }
 
     #[test]
     fn luhn_and_card_numbers() {

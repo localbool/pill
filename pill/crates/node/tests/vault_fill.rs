@@ -13,13 +13,13 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use pill_proto::vault::{CardField, VAULT_CARD_FILL_FEATURE};
+use pill_proto::vault::{CardField, VAULT_CARD_FILL_FEATURE, VAULT_FILL_FRAME_HOST_FEATURE};
 use pill_proto::wire::{HubFrame, Settings, VaultCardFill, VaultCardFilled};
 
 const SOON: Duration = Duration::from_secs(60);
 const PAN: &str = "4242424242424242";
 
-fn fill(id: &str) -> HubFrame {
+fn fill(id: &str, frame_host: Option<&str>) -> HubFrame {
     HubFrame::VaultCardFill(VaultCardFill {
         id: id.into(),
         card: "TRAVEL_CARD".into(),
@@ -29,7 +29,7 @@ fn fill(id: &str) -> HubFrame {
         // The agent's own tab, by its CDP target id.
         target: Some("T1".into()),
         selector: Some("#cc-number".into()),
-        frame: None,
+        frame_host: frame_host.map(str::to_owned),
     })
 }
 
@@ -52,11 +52,14 @@ async fn a_card_fill_is_answered_beside_the_line_and_never_with_its_value() {
     let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("PILL_VAULT_CDP_ENDPOINT", &nothing), ("DISPLAY", ":0")]);
     hub.hellos(1, SOON).await;
     let features = hub.wait("the hello", SOON, |seen| seen.hellos.first().map(|hello| hello.features.clone())).await;
-    assert!(features.iter().any(|feature| feature == VAULT_CARD_FILL_FEATURE), "{features:?}");
+    assert!(features.iter().any(|feature| feature == VAULT_CARD_FILL_FEATURE) && features.iter().any(|feature| feature == VAULT_FILL_FRAME_HOST_FEATURE), "{features:?}");
 
-    assert!(hub.send(&fill("vf-1")));
-    let filled = hub.wait("the fill's answer", SOON, |seen| seen.vault_fills.get("vf-1").cloned()).await;
-    refused(&filled, "no_browser");
+    // One that names its frame is read, and answered, as any other.
+    for (id, frame_host) in [("vf-1", None), ("vf-1f", Some("js.chargebee.com"))] {
+        assert!(hub.send(&fill(id, frame_host)));
+        let filled = hub.wait("the fill's answer", SOON, |seen| seen.vault_fills.get(id).cloned()).await;
+        refused(&filled, "no_browser");
+    }
     node.stop();
     assert!(!node.log().contains(PAN), "the value is never in the node's log");
 }
@@ -72,7 +75,7 @@ async fn a_browser_that_never_answers_holds_up_neither_the_line_nor_the_answer()
     hub.hellos(1, SOON).await;
 
     let sent = Instant::now();
-    assert!(hub.send(&fill("vf-2")));
+    assert!(hub.send(&fill("vf-2", None)));
     // An order behind it is taken at once.
     let applied = hub.order("settings-1", &HubFrame::Settings(Settings { id: "settings-1".into(), ..Settings::default() })).await;
     assert!(applied.ok, "{applied:?}");
