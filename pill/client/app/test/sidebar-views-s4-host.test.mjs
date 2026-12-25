@@ -431,3 +431,317 @@ test("pill.data follows a read's pages (next_cursor) to its bound, then filters 
   assert.equal(H.nextCursorOf({ rows: [] }), null);
   globalThis.__s4Host = prev;
 });
+
+/** `pill.data` over a stand-in hub that reads `rows` as `record.rows` does: `state` and `project` first, two to a page, `fields` alone (`opts.said`: what it says beside the rows). */
+async function dataOver(rows, opts = {}) {
+  const [H] = await loadMany(["views/viewHost"], HOST_STUBS);
+  const asked = [];
+  const prev = globalThis.__s4Host;
+  globalThis.__s4Host = {
+    ...prev,
+    read: async (_name, { args }) => {
+      asked.push(args);
+      if (opts.refuse) throw new Error(opts.refuse);
+      const state = args.state ?? (["asks", "notices"].includes(args.collection) ? "open" : "all");
+      const about = (r) => r.project ?? r.scope?.project;
+      const stateOf = (r) => (args.collection === "notices" ? (r.past ? "past" : "open") : (r.state ?? r.status));
+      const seen = rows.filter((r) => (state === "all" || stateOf(r) === state) && (!args.project || about(r) === args.project));
+      const at = Number(args.cursor ?? 0);
+      const page = seen.slice(at, at + Math.min(2, args.limit)).map((r) => (args.fields ? Object.fromEntries(Object.entries(r).filter(([k]) => args.fields.includes(k))) : r));
+      return { tool: "record.rows", read: true, answer: { rows: page, ...(typeof opts.said === "function" ? opts.said(at) : opts.said), ...(at + 2 < seen.length ? { next_cursor: String(at + 2) } : {}) } };
+    },
+  };
+  const host = H.makeHost({ view: () => ({ id: "spg_SELF00000000000000000000", version: 3 }), route: { get: () => ({}), set() {}, subscribe: () => () => {} }, menu: async () => null, confirm: async () => false, select: async () => null, open() {} });
+  return { list: host.data.list, asked, restore: () => (globalThis.__s4Host = prev) };
+}
+
+const COBALT = "prj_01JD0000000000000000000001";
+const HARBOR = "prj_01JD0000000000000000000002";
+
+test("pill.data asks the hub for a filter's state and project, on every page, so a match past the pages read is found", async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ id: `itm_${i}`, state: i === 27 || i === 28 || i === 29 ? "later" : "open", project: i === 29 ? HARBOR : COBALT }));
+  const d = await dataOver(rows);
+  try {
+    assert.deepEqual((await d.list("items", { filter: { state: "later" } })).map((r) => r.id), ["itm_27", "itm_28", "itm_29"]);
+    assert.deepEqual(d.asked.map((a) => [a.state, a.cursor ?? null]), [["later", null], ["later", "2"]], "the same question on each page");
+    assert.deepEqual((await d.list("items", { filter: { project: HARBOR } })).map((r) => r.id), ["itm_29"]);
+    assert.equal(d.asked.at(-1).project, HARBOR);
+    // One state in a list is that state; no project's id is matched here, never sent for the hub to refuse.
+    assert.equal((await d.list("items", { filter: { state: ["later"], project: "Harbor" } })).length, 0);
+    assert.deepEqual([d.asked.at(-1).state, "project" in d.asked.at(-1)], ["later", false]);
+  } finally {
+    d.restore();
+  }
+});
+
+test("pill.data: what the hub answered is not asked again of a row that does not say it", async () => {
+  // A brief rule names its project under `scope`; a notice has no `state`; a decision's is its `status`.
+  let d = await dataOver([{ id: "rul_1", scope: { project: COBALT } }, { id: "rul_2", scope: { project: HARBOR } }]);
+  try {
+    assert.deepEqual((await d.list("rules", { filter: { project: COBALT } })).map((r) => r.id), ["rul_1"]);
+  } finally {
+    d.restore();
+  }
+  d = await dataOver([{ id: "ntc_1", past: false }, { id: "ntc_2", past: true }]);
+  try {
+    assert.deepEqual((await d.list("notices", {})).map((r) => r.id), ["ntc_1"], "the open ones unless `state` says");
+    assert.deepEqual((await d.list("notices", { filter: { state: "past" } })).map((r) => r.id), ["ntc_2"]);
+    assert.deepEqual((await d.list("notices", { filter: { state: "all" } })).map((r) => r.id), ["ntc_1", "ntc_2"]);
+    assert.deepEqual(await d.list("notices", { filter: { state: ["open", "past"] }, fields: ["id"] }), [{ id: "ntc_1" }, { id: "ntc_2" }]);
+  } finally {
+    d.restore();
+  }
+  d = await dataOver([{ id: "dec_1", status: "active" }, { id: "dec_2", status: "retracted" }]);
+  try {
+    assert.deepEqual((await d.list("decisions", { filter: { state: ["active", "superseded"] } })).map((r) => r.id), ["dec_1"]);
+  } finally {
+    d.restore();
+  }
+});
+
+test("pill.data: each state a filter lists is read on its own, so many newer rows of one never crowd out another's", async () => {
+  // An open ask older than more answered ones than one read's pages hold.
+  const answered = Array.from({ length: 2 * 5 + 10 }, (_, i) => ({ id: `ask_a${i}`, state: "answered" }));
+  const rows = [...answered, { id: "ask_old", state: "open" }, { id: "ask_w", state: "withdrawn" }];
+  const d = await dataOver(rows);
+  try {
+    const [H] = await loadMany(["views/viewHost"], HOST_STUBS);
+    const most = 2 * H.DATA_PAGES_MOST;
+    assert.ok(answered.length > most, "more answered ones than the pages read");
+    const first = answered.slice(0, most).map((r) => r.id);
+    // Grouped by state, in the order listed; each with its own pages.
+    assert.deepEqual((await d.list("asks", { filter: { state: ["answered", "open"] } })).map((r) => r.id), [...first, "ask_old"]);
+    assert.deepEqual(d.asked.map((a) => [a.state, a.cursor ?? null]), [["answered", null], ["answered", "2"], ["answered", "4"], ["answered", "6"], ["answered", "8"], ["open", null]]);
+    assert.equal(d.asked.at(-1).limit, H.DATA_ROWS_MOST, "its own row bound too");
+    assert.deepEqual((await d.list("asks", { filter: { state: ["open", "answered"] } })).map((r) => r.id), ["ask_old", ...first]);
+    // Sorted and cut over all of them together; unsorted, no more is read than `limit` asks for.
+    assert.deepEqual((await d.list("asks", { filter: { state: ["answered", "open"] }, sort: "-id", limit: 1 })).map((r) => r.id), ["ask_old"]);
+    d.asked.length = 0;
+    assert.deepEqual((await d.list("asks", { filter: { state: ["open", "answered"] }, limit: 1 })).map((r) => r.id), ["ask_old"]);
+    assert.deepEqual(d.asked.map((a) => a.state), ["open"]);
+    // The same state twice is one read; `all` among them is every one; none listed is no row, and no read.
+    d.asked.length = 0;
+    assert.deepEqual((await d.list("asks", { filter: { state: ["open", " Open "] } })).map((r) => r.id), ["ask_old"]);
+    assert.equal(d.asked.length, 1);
+    d.asked.length = 0;
+    await d.list("asks", { filter: { state: ["open", "all"] } });
+    assert.ok(d.asked.every((a) => a.state === "all"));
+    d.asked.length = 0;
+    assert.deepEqual(await d.list("asks", { filter: { state: [] } }), []);
+    assert.equal(d.asked.length, 0);
+    await assert.rejects(d.list("asks", { filter: { state: Array.from({ length: H.DATA_STATES_MOST + 1 }, (_, i) => `s${i}`) } }), /at most 16 states/);
+  } finally {
+    d.restore();
+  }
+});
+
+test("pill.data: a row whose state changed between two states' reads is given once, its `id` asked for and left off", async () => {
+  const row = { id: "ask_1", state: "open", title: "Ship it?" };
+  const d = await dataOver([row, { id: "ask_2", state: "answered", title: "Which one?" }]);
+  const read = globalThis.__s4Host.read;
+  globalThis.__s4Host.read = async (...a) => {
+    const got = await read(...a);
+    row.state = "answered";
+    return got;
+  };
+  try {
+    assert.deepEqual(await d.list("asks", { filter: { state: ["open", "answered"] }, fields: ["title"] }), [{ title: "Ship it?" }, { title: "Which one?" }]);
+    assert.deepEqual(d.asked[0].fields, ["title", "id"]);
+  } finally {
+    d.restore();
+  }
+});
+
+test("pill.data refuses `fields` no whole row has, by what the hub says of them, and never for a key it added itself", async () => {
+  const rows = [{ id: "thr_1", title: "a", rev: 1 }];
+  const refusals = [
+    // As `check_fields` (projection.rs) says them, a paging note after.
+    [["id", "titel"], { unknown_fields: ["titel"], note: "`titel` is no key of a row of `threads`: its keys are `id`, `title` (and, in a brief entry only, `updated_at`). 3 more; pass cursor=\"2\"" }, /`fields`: `titel`: no such key in a whole row of `threads`$/],
+    [["id", "updated_at"], { note: "`updated_at` is in a brief entry only: ask `view: \"brief\"`." }, /`fields`: `updated_at`: no such key/],
+    [["titel", "title_truncated", "updated_at", "id"], { unknown_fields: ["titel"], note: "`titel` is no key of a row of `threads`: its keys are `id`. `title_truncated`, `updated_at` are in a brief entry only: ask `view: \"brief\"`." }, /`titel`, `title_truncated`, `updated_at`: no such key/],
+  ];
+  for (const [fields, said, why] of refusals) {
+    const d = await dataOver(rows, { said });
+    try {
+      await assert.rejects(d.list("threads", { fields }), why);
+    } finally {
+      d.restore();
+    }
+  }
+  // A key its type's schema leaves out is told unknown of a page whose rows hold none, and is a key all the same.
+  const later = [...rows, { id: "thr_2", rev: 2 }, { id: "thr_3", last_active_at: 5 }];
+  const page = await dataOver(later, { said: (at) => (at === 0 ? { unknown_fields: ["last_active_at"] } : {}) });
+  try {
+    assert.deepEqual(await page.list("threads", { fields: ["id", "last_active_at"] }), [{ id: "thr_1" }, { id: "thr_2" }, { id: "thr_3", last_active_at: 5 }]);
+  } finally {
+    page.restore();
+  }
+  // A name only the sort or the filter used matches or orders nothing, as without `fields`.
+  const d = await dataOver(rows, { said: { unknown_fields: ["nope"], note: "`nope` is no key of a row of `threads`: its keys are `id`, `title` (and, in a brief entry only, `updated_at`)." } });
+  try {
+    assert.deepEqual(await d.list("threads", { sort: "nope", fields: ["id"] }), [{ id: "thr_1" }]);
+  } finally {
+    d.restore();
+  }
+});
+
+/**
+ * A View following `pill.data` through the real bridge and host, over a stand-in hub (`answer(args)`: what `record.rows`
+ * answers, or throws), its polls run by hand (`tick`). `told`: what the View's callback was given.
+ */
+async function following(answer, args) {
+  const [H, B] = await loadMany(["views/viewHost", "sidebar-pages/bridge"], HOST_STUBS);
+  const prev = globalThis.__s4Host;
+  const real = { set: globalThis.setInterval, clear: globalThis.clearInterval };
+  const timers = new Map();
+  let reads = 0;
+  globalThis.__s4Host = { ...prev, read: async (_name, { args: asked }) => (reads++, { tool: "record.rows", read: true, answer: await answer(asked) }) };
+  globalThis.setInterval = (f, ms) => (timers.set(timers.size + 1, { f, ms }), timers.size);
+  globalThis.clearInterval = (id) => timers.delete(id);
+  const win = {};
+  const clock = fakeClock();
+  const host = H.makeHost({ view: () => ({ id: "spg_SELF00000000000000000000", version: 3 }), route: { get: () => ({}), set() {}, subscribe: () => () => {} }, menu: async () => null, confirm: async () => false, select: async () => null, open() {} });
+  const bridge = new B.Bridge({ token: "ab".repeat(16), source: () => win, host, clock });
+  const ch = new FakeChannel();
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) await flush();
+    clock.advance(1000);
+  };
+  bridge.handle({ source: win, data: { pill: "ab".repeat(16), t: "hello", kit: 1 }, ports: [ch.port2] });
+  ch.port2.onmessage({ data: { t: "sub", id: 1, m: "data", a: args } });
+  await settle();
+  return {
+    H,
+    bridge,
+    timers,
+    reads: () => reads,
+    told: () => ch.port2.sent.filter((m) => m.t === "event" && m.id === 1).map((m) => m.value),
+    tick: async () => {
+      for (const t of [...timers.values()]) t.f();
+      await settle();
+    },
+    restore: () => {
+      bridge.revoke();
+      globalThis.__s4Host = prev;
+      globalThis.setInterval = real.set;
+      globalThis.clearInterval = real.clear;
+    },
+  };
+}
+
+test("pill.data.subscribe tells the View a refused query once (FeedError), and the feed ends: never asked again every 15 s", async () => {
+  const rows = [{ id: "thr_1", title: "a" }];
+  const bogus = "`fields`: `bogus` is no key of a row of `threads`: its keys are `id`, `title` (and, in a brief entry only, `updated_at`).";
+  const cases = [
+    // A brief row's key alone, a misspelt one beside real ones, none a key (the hub's own refusal), too many states.
+    [["threads", { fields: ["id", "title", "updated_at"] }], () => ({ rows, note: "`updated_at` is in a brief entry only: ask `view: \"brief\"`." }), "`fields`: `updated_at`: no such key in a whole row of `threads`", 1],
+    [["threads", { fields: ["id", "titel"] }], () => ({ rows, unknown_fields: ["titel"], note: "`titel` is no key of a row of `threads`: its keys are `id`, `title`." }), "`fields`: `titel`: no such key in a whole row of `threads`", 1],
+    [["threads", { fields: ["bogus"] }], () => { throw new Error(bogus); }, bogus, 1],
+    [["asks", { filter: { state: Array.from({ length: 17 }, (_, i) => `s${i}`) } }], () => ({ rows }), "a `filter` lists at most 16 states", 0],
+  ];
+  for (const [args, answer, message, reads] of cases) {
+    const f = await following(answer, args);
+    try {
+      const said = JSON.stringify(args);
+      assert.deepEqual(f.told(), [{ error: { code: "bad_args", message } }], said);
+      assert.equal(f.bridge.openFeeds, 0, `${said}: the feed ended`);
+      assert.equal(f.timers.size, 0, `${said}: its poll too`);
+      await f.tick();
+      assert.deepEqual([f.reads(), f.told().length], [reads, 1], `${said}: not asked again`);
+    } finally {
+      f.restore();
+    }
+  }
+});
+
+test("pill.data.subscribe keeps trying a read that failed for the line's or the hub's sake, and tells the View nothing of it", async () => {
+  for (const why of ["offline", "the line dropped", "database is locked"]) {
+    let down = true;
+    const f = await following(
+      () => {
+        if (down) throw new Error(why);
+        return { rows: [{ id: "thr_1" }] };
+      },
+      ["threads", { fields: ["id"] }],
+    );
+    try {
+      assert.equal(f.H.FOLLOW_MS, [...f.timers.values()][0].ms);
+      await f.tick();
+      assert.deepEqual([f.told(), f.reads(), f.bridge.openFeeds], [[], 2, 1], why);
+      down = false;
+      await f.tick();
+      assert.deepEqual(f.told(), [[[{ id: "thr_1" }]]], `${why}: the rows once it is back`);
+      down = true;
+      await f.tick();
+      assert.deepEqual([f.told().length, f.bridge.openFeeds], [1, 1], `${why}: the View keeps what it had`);
+    } finally {
+      f.restore();
+    }
+  }
+});
+
+test("pill.data.subscribe reads one refresh at a time: a poll that comes while the last still reads is passed over", async () => {
+  const waiting = [];
+  const f = await following(() => new Promise((ok, no) => waiting.push({ ok, no })), ["threads", {}]);
+  try {
+    await f.tick();
+    await f.tick();
+    assert.equal(f.reads(), 1, "still the first");
+    waiting[0].ok({ rows: [{ id: "thr_1" }] });
+    await f.tick();
+    assert.deepEqual(f.told(), [[[{ id: "thr_1" }]]]);
+    await f.tick();
+    assert.equal(f.reads(), 2, "read again once it is done");
+    waiting[1].no(new Error("the line dropped"));
+    await f.tick();
+    await f.tick();
+    assert.equal(f.reads(), 3, "and after one that failed");
+  } finally {
+    f.restore();
+  }
+});
+
+test("pill.data: `fields` are asked of the hub with the keys the filter and sort read, and only the named ones given", async () => {
+  const rows = [{ id: "itm_1", state: "open", body: "b", round: 2, claim: { thread: "thr_1" } }, { id: "itm_2", state: "open", body: "a", round: 1, claim: { thread: "thr_1" } }, { id: "itm_3", state: "open", body: "c", round: 0 }];
+  const d = await dataOver(rows);
+  try {
+    assert.deepEqual(await d.list("items", { filter: { "claim.thread": "thr_1" }, sort: "-round", fields: ["id", "body"] }), [{ id: "itm_1", body: "b" }, { id: "itm_2", body: "a" }]);
+    assert.deepEqual(d.asked[0].fields, ["id", "body", "claim", "round"]);
+    await d.list("items", { filter: { state: "open" } });
+    assert.ok(!("fields" in d.asked.at(-1)), "none named: the brief rows");
+  } finally {
+    d.restore();
+  }
+});
+
+test("pill.data stops at `limit` rows found when unsorted, and reads on to its bound when sorted", async () => {
+  const d = await dataOver(Array.from({ length: 30 }, (_, i) => ({ id: `itm_${i}`, n: i % 3 })));
+  try {
+    assert.deepEqual((await d.list("items", { limit: 3 })).map((r) => r.id), ["itm_0", "itm_1", "itm_2"]);
+    assert.equal(d.asked.length, 2);
+    d.asked.length = 0;
+    assert.deepEqual((await d.list("items", { filter: { n: 2 }, limit: 2 })).map((r) => r.id), ["itm_2", "itm_5"]);
+    assert.equal(d.asked.length, 3, "counted after the filter");
+    d.asked.length = 0;
+    await d.list("items", { sort: "-n", limit: 1 });
+    assert.equal(d.asked.length, 5);
+  } finally {
+    d.restore();
+  }
+});
+
+test("pill.data: a project the View may not see matches no row; any other refusal is told", async () => {
+  let d = await dataOver([], { refuse: "there is no such thing this caller may see" });
+  try {
+    assert.deepEqual(await d.list("items", { filter: { project: HARBOR } }), []);
+    await assert.rejects(d.list("items", {}), /no such thing/, "with no project named, it is no filter's");
+  } finally {
+    d.restore();
+  }
+  d = await dataOver([], { refuse: "the hub is away" });
+  try {
+    await assert.rejects(d.list("items", { filter: { project: HARBOR } }), /away/);
+  } finally {
+    d.restore();
+  }
+});

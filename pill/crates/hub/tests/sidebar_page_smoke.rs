@@ -208,6 +208,9 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
         (r#"pill.confirm({ body: "no title" });"#, "pill.confirm: expected a title"),
         (r#"pill.export.csv({ filename: "x.csv", rows: "a,b" });"#, "pill.export.csv: expected `rows`"),
         (r#"pill.export.csv({ filename: "x.csv", rows: [{}] });"#, "pill.export.csv: expected `rows`"),
+        (r#"pill.data.list("items", { fields: [] });"#, "pill.data.list: expected `fields`"),
+        (r#"pill.data.subscribe("items", { fields: [] }, () => {});"#, "pill.data.subscribe: expected `fields`"),
+        (r#"pill.data.subscribe("items", { feilds: ["id"] }, () => {});"#, "pill.data.subscribe: expected options with only"),
         (r#"pill.clipboard.write("");"#, "pill.clipboard.write: expected text"),
         (r#"pill.store.set("k", 1, { expectedRev: "3" });"#, "pill.store.set: expected `expectedRev` as a revision number"),
         (r#"pill.store.get("k", { scop: "member" });"#, "pill.store.get: expected options with only `scope` (not `scop`)"),
@@ -237,6 +240,8 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
   pill.store.subscribe(() => {}, { scope: "member" })();
   pill.auth.subscribe("github", () => {})();
   pill.contract.subscribe("tasks", () => {})();
+  pill.data.subscribe("items", { fields: ["id", "body"], filter: { state: "open" }, limit: 5 }, () => {})();
+  pill.data.subscribe("items", null, () => {})();
   Promise.all([
     pill.menu({ items: [{ id: "a", label: "Archive" }], anchor: { x: 1, y: 2 } }),
     pill.menu([{ id: "a", label: "Archive", danger: true }]),
@@ -251,6 +256,7 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
     pill.contract.call("Bad Slot", "list"),
     pill.toast("Saved", { label: "Undo" }),
     pill.contract.call("tasks", "list", { filter: () => true }),
+    pill.data.list("items", { fields: ["id", "body"], limit: 5 }),
   ]).then(([m, , ok, , , copied, entry, , auth, read, bad, , unclonable]) => {
     if (unclonable.ok !== false || unclonable.code !== "invalid") boom("contract unclonable " + JSON.stringify(unclonable));
     if (m !== null || ok !== false || copied !== true) boom("answers " + JSON.stringify([m, ok, copied]));

@@ -40,8 +40,9 @@ use crate::record::Record;
 use crate::registry::ReadWith;
 use crate::transcripts::said;
 
-/// What a caller is told of a project it may not see, and of one there is
-/// not: the same words, so neither is told from the other.
+/// What a caller is told of what it may not see (a project, a row), and of
+/// what is not there: the same words, so neither is told from the other and
+/// a sealed compartment's ids tell nothing. Said by `reads.rs` too.
 pub const NOT_SEEN: &str = "there is no such thing this caller may see";
 
 /// What a thread whose own project's memory is off is told, in Memory's

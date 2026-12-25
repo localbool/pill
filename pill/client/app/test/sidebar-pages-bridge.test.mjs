@@ -127,7 +127,7 @@ test("every call a Page may make reaches the app's own method, its arguments che
   const { say, replies } = rig(host);
   const args = {
     call: ["item.move", { item: "itm_1", before: "itm_2" }],
-    "data.list": ["items", { limit: 20 }],
+    "data.list": ["items", { limit: 20, fields: ["id", "body"] }],
     "files.list": ["node_1", "/srv"],
     "files.read": ["node_1", "/srv/a.csv"],
     "files.pick": [{ accept: ["text/csv"], multiple: true }],
@@ -160,7 +160,7 @@ test("every call a Page may make reaches the app's own method, its arguments che
   const by = Object.fromEntries(got.map(([n, ...a]) => [n, a]));
   assert.deepEqual(by.call, ["item.move", { item: "itm_1", before: "itm_2" }]);
   assert.deepEqual(by["store.set"], ["filters", { open: true }, { expectedRev: 3 }]);
-  assert.deepEqual(by["data.list"], ["items", { limit: 20 }]);
+  assert.deepEqual(by["data.list"], ["items", { limit: 20, fields: ["id", "body"] }]);
   assert.deepEqual(by["export.csv"], [{ filename: "ledger.csv", rows: [["a", 1]], csv: "a,1\r\n" }], "the app gets the rows as safe CSV too");
   assert.deepEqual(by["route.set"], [{ tab: "done", page: "2" }], "route values are strings");
   assert.deepEqual(by["files.pick"], [{ accept: ["text/csv"], multiple: true }]);

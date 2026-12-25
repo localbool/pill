@@ -525,10 +525,11 @@ var authScope=function(o,bad){var s=o.scope;return s===undefined?"page":s==="pag
 var PROVIDER=/^[a-z0-9][a-z0-9_-]{0,63}$/,SLOT=/^[a-z][a-z0-9_]{0,31}$/,AUTH_KINDS=["api_key","bearer","oauth","cookies"];
 var provider=function(v,bad){return typeof v==="string"&&PROVIDER.test(v)?v:bad("a provider (1 to 64 of a-z, 0-9, `_` and `-`)");};
 var status=function(p,scope){return {connected:false,provider:p,scope:scope,expired:false};};
-var query=function(v,bad){var q=objOr(v,bad);only(q,["filter","sort","limit"],"options",bad);
+var query=function(v,bad){var q=objOr(v,bad);only(q,["filter","sort","limit","fields"],"options",bad);
 if(q.limit!==undefined&&!(typeof q.limit==="number"&&Num.isInteger(q.limit)&&q.limit>0&&q.limit<=10000))bad("`limit` from 1 to 10000");
 if(q.sort!==undefined&&!(typeof q.sort==="string"||(isArr(q.sort)&&q.sort.every(function(s){return typeof s==="string";}))))bad("`sort` as a field or fields");
-if(q.filter!==undefined&&!isObj(q.filter))bad("`filter` as an object");};
+if(q.filter!==undefined&&!isObj(q.filter))bad("`filter` as an object");
+if(q.fields!==undefined&&!(isArr(q.fields)&&q.fields.length>0&&q.fields.length<=64&&q.fields.every(function(f){return isStr(f,64)&&f.trim()===f;})))bad("`fields` as 1 to 64 keys of a row");};
 var https=function(v,bad){if(typeof v!=="string"||v.length>2000)bad("`loginUrl` as an https:// address");var u;try{u=new win.URL(v);}catch(e){bad("`loginUrl` as an https:// address");}if(u.protocol!=="https:"||!u.hostname||u.username||u.password)bad("`loginUrl` as an https:// address");};
 var csvRows=function(v){if(!isArr(v)||v.length>200000)return null;if(v.every(isArr))return v;if(!v.every(isObj))return null;var head=[];v.forEach(function(r){keys(r).forEach(function(k){if(head.indexOf(k)<0)head.push(k);});});return head.length?[head].concat(v.map(function(r){return head.map(function(k){return hasOwn2(r,k)?r[k]:null;});})):null;};
 var token=function(v){var t=typeof v==="number"&&Num.isSafeInteger(v)&&v>=0?Str(v):v;return typeof t==="string"&&t.length>=1&&t.length<=128&&!/[\u0000-\u001f\u007f-\u009f]/.test(t)?t:null;};
@@ -540,12 +541,13 @@ return op!=="list"?key!==undefined&&rev!==undefined:key===undefined&&rev===undef
 var follow=function(m,cb){if(typeof cb!=="function")throw new TypeErr("pill: "+m+".subscribe needs a callback");return function(){};};
 var toast=checked("toast",function(a,bad){str(a[0],"a message",200,bad);if(a[1]!==undefined){if(!isObj(a[1]))bad("an action as { label }");str(a[1].label,"an action label",40,bad);}return null;});
 var datasetOf=function(a,bad){return {name:str(a[0],"an action name",128,bad),state:"never-ran"};};
+var dataFeed=checked("data.subscribe",function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);return null;});
 var pill=freeze({kit:%KIT%,
 ready:function(){if(readied)return;readied=true;send({t:"ready"});},
 dirty:function(){},saved:function(){},
 call:checked("call",function(a,bad){var t=str(a[0],"a tool name",64,bad);if(!/^[a-z][a-z0-9_.]*$/.test(t))bad("a tool name (letters, digits, `_` and `.`)");objOr(none(a[1])?{}:a[1],bad);return null;}),
 data:freeze({list:checked("data.list",function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);return [];}),
-subscribe:function(collection,q,cb){return follow("data",cb);}}),
+subscribe:function(collection,q,cb){var stop=follow("data",cb);dataFeed(collection,q);return stop;}}),
 files:freeze({list:checked("files.list",function(a,bad){str(a[0],"a node",128,bad);str(a[1],"a path",4096,bad);return [];}),
 read:checked("files.read",function(a,bad){str(a[0],"a node",128,bad);str(a[1],"a path",4096,bad);return null;}),
 pick:checked("files.pick",function(a,bad){var o=objOr(none(a[0])?{}:a[0],bad);only(o,["accept","multiple"],"options",bad);if(o.accept!==undefined&&!(isArr(o.accept)&&o.accept.every(function(x){return isStr(x,128);})))bad("`accept` as a list of types");return [];})}),

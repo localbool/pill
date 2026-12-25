@@ -59,7 +59,12 @@ export interface DataQuery {
   filter?: Record<string, unknown>;
   sort?: string | string[];
   limit?: number;
+  /** The keys of a whole row to give (at most `DATA_FIELDS_MOST`); left out, rows are the hub's brief ones. */
+  fields?: string[];
 }
+
+/** The most `fields` a `pill.data` read names. */
+export const DATA_FIELDS_MOST = 64;
 
 /** The most a `pill.clipboard.write` text holds, in UTF-8 bytes. */
 export const CLIPBOARD_BYTES_MOST = 256 * 1024;
@@ -233,7 +238,8 @@ export interface HostApi {
   call?(tool: string, args: Record<string, unknown>): Promise<unknown> | unknown;
   data?: {
     list?(collection: string, opts: DataQuery): Promise<unknown> | unknown;
-    subscribe?(collection: string, query: DataQuery, emit: (patch: unknown) => void): () => void;
+    /** The rows now and as they change; `fail` ends the feed with a refusal of the query itself the View is told. */
+    subscribe?(collection: string, query: DataQuery, emit: (patch: unknown) => void, fail?: (err: unknown) => void): () => void;
   };
   files?: {
     list?(node: string, path: string): Promise<unknown> | unknown;

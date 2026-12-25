@@ -11,8 +11,8 @@
 // `store.subscribe`, or pushed with `syncLocalStorage`) is sent to the frame (`{ t: "ls_sync" }`), never its own
 // writes coming back.
 
-import { AUTH_KINDS, CALLS, CLIPBOARD_BYTES_MOST, CONTRACT_CODES, CONTRACT_FEEDS_MOST, CONTRACT_INPUT_MOST, CONTRACT_KEY_MOST, CONTRACT_OP, CONTRACT_READS_MOST, CONTRACT_RETRY_MS, CONTRACT_SLOT, DISCUSS_MOST, FEEDS, LS_PREFIX } from "./types";
-import type { AuthKind, AuthScope, AuthStatus, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DiscussBrief, FeedName, Fault, HostApi, LsOp, PageError, Picked, StoreChange, StoreScope } from "./types";
+import { AUTH_KINDS, CALLS, CLIPBOARD_BYTES_MOST, CONTRACT_CODES, CONTRACT_FEEDS_MOST, CONTRACT_INPUT_MOST, CONTRACT_KEY_MOST, CONTRACT_OP, CONTRACT_READS_MOST, CONTRACT_RETRY_MS, CONTRACT_SLOT, DATA_FIELDS_MOST, DISCUSS_MOST, FEEDS, LS_PREFIX } from "./types";
+import type { AuthKind, AuthScope, AuthStatus, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DataQuery, DiscussBrief, FeedName, Fault, HostApi, LsOp, PageError, Picked, StoreChange, StoreScope } from "./types";
 
 /** How long a Page has to say `pill.ready()` before the app shows its fallback. */
 export const READY_MS = 5000;
@@ -99,14 +99,15 @@ function only(o: Record<string, unknown>, allowed: readonly string[], what: stri
   for (const k of Object.keys(o)) if (!allowed.includes(k)) bad(`${what} with only ${allowed.map((a) => `\`${a}\``).join(", ")} (not \`${k}\`)`);
 }
 
-/** The options of `pill.data.list` and `pill.data.subscribe`: `{ filter?, sort?, limit? }`, nothing else. */
-function dataQuery(v: unknown): { filter?: Record<string, unknown>; sort?: string | string[]; limit?: number } {
+/** The options of `pill.data.list` and `pill.data.subscribe`: `{ filter?, sort?, limit?, fields? }`, nothing else. */
+function dataQuery(v: unknown): DataQuery {
   const q = objOr(v);
-  only(q, ["filter", "sort", "limit"], "options");
+  only(q, ["filter", "sort", "limit", "fields"], "options");
   const limit = q.limit === undefined ? undefined : typeof q.limit === "number" && Number.isInteger(q.limit) && q.limit > 0 && q.limit <= 10000 ? q.limit : bad("`limit` from 1 to 10000");
   const sort = q.sort === undefined ? undefined : typeof q.sort === "string" || (Array.isArray(q.sort) && q.sort.every((s) => typeof s === "string")) ? (q.sort as string | string[]) : bad("`sort` as a field or fields");
   const filter = q.filter === undefined ? undefined : isObj(q.filter) ? q.filter : bad("`filter` as an object");
-  return { ...(filter ? { filter } : {}), ...(sort ? { sort } : {}), ...(limit ? { limit } : {}) };
+  const fields = q.fields === undefined ? undefined : Array.isArray(q.fields) && q.fields.length > 0 && q.fields.length <= DATA_FIELDS_MOST && q.fields.every((f) => isStr(f, 64) && f.trim() === f) ? (q.fields as string[]) : bad(`\`fields\` as 1 to ${DATA_FIELDS_MOST} keys of a row`);
+  return { ...(filter ? { filter } : {}), ...(sort ? { sort } : {}), ...(limit ? { limit } : {}), ...(fields ? { fields } : {}) };
 }
 
 const PURE_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -545,7 +546,8 @@ function feed(host: HostApi, m: FeedName, a: unknown[], emit: (v: unknown) => vo
     case "data": {
       const c = str(a[0], "a collection name", 128);
       const q = dataQuery(a[1]);
-      return need(host.data?.subscribe, "data").call(host.data, c, q, emit);
+      // Refused after it opened (`fields` no row has, say): the feed ends, and the View is told why.
+      return need(host.data?.subscribe, "data").call(host.data, c, q, emit, fail);
     }
     case "actions":
       return need(host.actions?.subscribe, "actions").call(host.actions, str(a[0], "an action name", 128), emit);

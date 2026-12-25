@@ -7583,7 +7583,6 @@ pub struct Routine {
     /// (`Run::infra`) leaves it be, so none of them wakes a check-in. Kept by
     /// the hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
     pub last_active_at: Option<Millis>,
     /// Events that came while it waited out its debounce or a run, folded
     /// into one run that starts at `next_at`.

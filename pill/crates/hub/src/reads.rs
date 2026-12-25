@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 
 use crate::record::Record;
 use crate::registry::ReadWith;
+use crate::thread_search::NOT_SEEN;
 
 /// The most rows `record.rows` gives.
 const ROWS_MOST: u32 = 1_000;
@@ -290,10 +291,6 @@ impl Sight {
         }
     }
 }
-
-/// What a caller is told of what it may not see: the same as of what is
-/// not there, so a sealed compartment's ids tell nothing.
-const NOT_SEEN: &str = "there is no such thing this caller may see";
 
 fn store_err(err: impl std::fmt::Display) -> String {
     err.to_string()

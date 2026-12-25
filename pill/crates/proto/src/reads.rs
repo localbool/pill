@@ -1384,6 +1384,9 @@ mod row_collection_tests {
         assert!(!open && ["id", "project", "state", "rev"].iter().all(|key| keys.iter().any(|k| k == key)), "{keys:?}");
         let (keys, open) = RowCollection::Items.row_keys();
         assert!(!open && keys.iter().any(|k| k == "waits_on") && !keys.iter().any(|k| k == "body_preview"), "{keys:?}");
+        // One the hub keeps that a reader may name: known whether or not a routine on the page holds it.
+        let (keys, _) = RowCollection::Routines.row_keys();
+        assert!(keys.iter().any(|k| k == "last_active_at"), "{keys:?}");
     }
 
     /// A flattened map beside a flattened enum is said open as well

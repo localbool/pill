@@ -861,12 +861,12 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 
 ## window.pill
 {{pill.call}}
-- `pill.data.list(collection, { filter?, sort?, limit? })` and `pill.data.subscribe(collection, { filter?, sort?, limit? }, cb)`: rows read through the hub with `record.rows` under this View's own scope, never the member's app's copy: the same collections, and the same fields left out of their rows, as `record.rows` under `pill.call` says; `subscribe` polls while the View is visible and notifies on change. Each reads one such page (its `brief` rows near 4 KB) and filters, sorts and limits that page in the frame: for every row of a longer collection, follow `next_cursor` with `pill.call("record.rows", …)` instead.
+- `pill.data.list(collection, { filter?, sort?, limit?, fields? })` and `pill.data.subscribe(collection, { filter?, sort?, limit?, fields? }, cb)`: rows read through the hub with `record.rows` under this View's own scope, never the member's app's copy: the same collections, and the same fields left out of their rows, as `record.rows` under `pill.call` says; `subscribe` polls while the View is visible and notifies on change. The hub answers a `filter`'s `state` (asks and notices are the open ones unless it names another, or `all`) and `project` (its id) over the whole collection; the app then follows `next_cursor` for at most 5 pages near 4 KB each (1000 rows) and applies the rest of `filter`, `sort` and `limit` to those before the View is handed any. A list of states (`state: ["open", "answered"]`, at most 16) is one such read each, with its own 5 pages: unsorted, the rows come grouped by state, in the order listed. Rows are `brief`; `fields` names the keys of a whole row to give instead (a name no whole row has is refused; `subscribe` tells `cb` the `FeedError` and ends), and with it `filter` and `sort` may use any key of a whole row (without it, only a brief row's). An app not yet updated refuses `fields` with `bad_args`. Past 5 pages the rest is left out with no word of it: for every row of a longer collection, follow `next_cursor` with `pill.call("record.rows", …)` instead.
 - `pill.store.get(key)`, `pill.store.set(key, value, { expectedRev? })`, `pill.store.delete(key)` and `pill.store.subscribe(cb)` (or `pill.store.subscribe(key, cb)` for one key's changes): the View's own state, shared by everyone who sees it, per key, compare-and-set (`sidebar_page_store_get` / `sidebar_page_store_set` with `expected_rev` from an agent). `get` answers `{ key, value, entry_rev, rev, updated_at? }`: `expectedRev` is the key's own `entry_rev` (0 for a key not set), never `rev` (the hub's revision as it answered). Add `{ scope: "member" }` to any `pill.store` call (`get`, `set`, `delete`, `subscribe`) for the viewing member's own state instead: synced across their devices, read and written by that member alone (never by another member or an agent).
 - `window.localStorage` works as in a browser, kept in the viewing member's own store of this View and synced live across their devices (a `storage` event fires when another device changes it), for non-secret UI state only (filters, folded sections, the last tab), never a token or a password. Its limits: a key is 1 to 120 characters with no control character (else `setItem` throws `TypeError`); a value is at most 64 KiB as JSON; at most 500 keys and 256 KiB together, keys and values (else `QuotaExceededError`). These are its own, apart from the 500 `{ scope: "member" }` keys `pill.store` holds. `window.sessionStorage` lasts while the View stays open and is never synced.
 - `pill.auth.status(provider, { scope? })`, `pill.auth.connect(provider, { kind, scope?, label?, loginUrl?, hint? })`, `pill.auth.disconnect(provider, { scope? })`, `pill.auth.subscribe(provider, { scope? }, cb)`: the viewing member signs in once, in a sheet Pill draws over the View (never a form of the View's own): their credentials stay encrypted on their Pill Hub and are never readable by this View's code, nor by another member or an agent. `provider` is 1 to 64 of `a-z`, `0-9`, `_` and `-`; `kind` is `api_key`, `bearer`, `oauth` or `cookies`; `scope` is `page` (this View only, the default) or `workspace` (all their Views; refused for a View in a sealed project); `loginUrl` (`https://` only) is the provider's own page the sheet links to. Each answers how it stands, never a value: `{ connected, provider, scope, kind?, account_label?, updated_at?, expires_at?, expired, version? }`. Use the sign-in only through an action's `auth_refs`.
 - `pill.actions.cached(name)`, `pill.actions.run(name, args?)`, `pill.actions.subscribe(name, cb)`: a named dataset, its content in `data` and how fresh it is in `state` (`fresh`, `stale`, `refreshing`, `failed`, `never-ran`), filled by an action or pushed by an agent or a routine with `sidebar_page_dataset_put`. `run` of an action with a `dataset` answers `{ state, dataset, bytes, ms }` and no `data`: read it with `cached` (or hear it on `subscribe`); one without a `dataset` answers `{ state: "ran", data, ms }`.
-- `pill.files.list(node, path)`, `.read(node, path)`, `.pick({ accept?, multiple? })`; `pill.export.csv({ filename, rows })`, `rows` a list of lists (the first your header) or a list of objects (a header of every key they name, in order). `node` names a machine by its name (a `places` row's `name`), or `"hub"` for the hub's kept files; `pill.call("files.list_on_node", { place, path })` (or `files.read_from_node`) takes a place's `id` instead: a connected place. A View is never given a place's node, so Agent-Managed servers are not named through places.
+- `pill.files.list(node, path)`, `.read(node, path)`, `.pick({ accept?, multiple? })`: `list` and `read` answer in the envelope of a `pill.call` read, `{ tool, read: true, answer }`: a folder's entries at `answer.page.entries` (each `{ name, kind, size, modified, hidden }`, `kind` one of `file`, `folder`, `link` or `other`; `answer.page.after` when there are more), a file's content at `answer.piece.text` (or `answer.piece.base64` when it is not text; at most 256 KiB a read, from `answer.piece.offset`, of the file's `answer.piece.size` bytes). Neither reads on by itself: for the next page or piece, use `pill.call("files.list_on_node", { node, path, after: answer.page.after })`, or `pill.call("files.read_from_node", { node, path, offset })` with `offset` at `answer.piece.offset + answer.piece.length`. `pill.export.csv({ filename, rows })`, `rows` a list of lists (the first your header) or a list of objects (a header of every key they name, in order). `node` names a machine by its name (a `places` row's `name`), or `"hub"` for the hub's kept files; `pill.call("files.list_on_node", { place, path })` (or `files.read_from_node`) takes a place's `id` instead: a connected place. A View is never given a place's node, so Agent-Managed servers are not named through places.
 - `pill.dirty(true|false)` and `pill.saved()`: unsaved edits, so the host asks before leaving; search boxes and `[data-pill-transient]` never count.
 - A `<form>` handles its own `submit` and calls `e.preventDefault()` first: the sandbox never navigates, so a form left to submit does nothing.
 - Host overlays: `pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null), `pill.confirm({ title, body?, confirm?, danger? })` (answers true or false), `pill.toast(message, { label }?)`, `pill.select({ title?, options: [{ id, label }], multiple? })`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page in Pill.
@@ -891,7 +891,7 @@ type AuthKind = "api_key" | "bearer" | "oauth" | "cookies";
 type AuthScope = "page" | "workspace";
 interface AuthStatus { connected: boolean; provider: string; scope: AuthScope; kind?: AuthKind; account_label?: string; updated_at?: number; expires_at?: number; expired: boolean; version?: number }
 type ContractResult = { ok: true; data: Json; rev: string | null } | { ok: false; code: "unavailable" | "unsupported" | "invalid" | "conflict" | "confirmation_required" | "denied" | "rate_limited" | "unknown_outcome"; retryAfterMs?: number };
-interface DataQuery { filter?: Record<string, Json>; sort?: string | string[]; limit?: number } // limit 1 to 10000
+interface DataQuery { filter?: Record<string, Json>; sort?: string | string[]; limit?: number; fields?: string[] } // limit 1 to 10000; fields 1 to 64 keys of a whole row
 interface MenuItem { id: string; label: string; danger?: boolean; disabled?: boolean }
 interface ChartSpec { type?: "bar" | "stacked-bar" | "line" | "sparkline"; labels?: string[]; series: { name: string; values: (number | null)[]; emphasis?: "primary" | "muted" }[]; renderer?: "svg" | "canvas"; height?: number; unit?: string; decimals?: number; label?: string }
 interface ChartHandle { update(spec: ChartSpec): void; select(index: number | null): void; destroy(): void }
@@ -907,8 +907,8 @@ declare const pill: {
     subscribe(collection: string, opts: DataQuery | undefined, cb: (changes: Row[][] | FeedError) => void): Stop; // changes held together: the last is now
   };
   files: {
-    list(node: string, path: string): Promise<Json>;
-    read(node: string, path: string): Promise<Json>;
+    list(node: string, path: string): Promise<Json>; // { tool, read: true, answer: { node, page: { path, entries, after } } }
+    read(node: string, path: string): Promise<Json>; // { tool, read: true, answer: { node, piece: { path, offset, size, length, text, base64 } } }
     pick(opts?: { accept?: string[]; multiple?: boolean }): Promise<Json>; // not offered by the app yet
   };
   actions: {
@@ -1061,7 +1061,9 @@ mod tests {
     /// The guide says what `pill.call` answers in (the bridge's envelope,
     /// the tool's own answer under it) and how `record.rows` pages through
     /// it, near the cap an agent's list read is held to, whatever its
-    /// `limit`; and that `pill.data` reads that one page alone.
+    /// `limit`; how far `pill.data` reads on through those pages, as its
+    /// host does (`viewHost.ts`); and that `pill.files` answers in the same
+    /// envelope.
     #[test]
     fn the_guide_says_the_call_envelope_and_how_record_rows_pages() {
         let guide = guide_text();
@@ -1073,13 +1075,51 @@ mod tests {
             "call again with `cursor: answer.next_cursor` for the rest",
             "unless `state` says (`all`: every one)",
             "name only the `fields` you show",
-            "Each reads one such page (its `brief` rows near 4 KB) and filters, sorts and limits that page in the frame",
+            "The hub answers a `filter`'s `state` (asks and notices are the open ones unless it names another, or `all`) and `project` (its id) over the whole collection",
+            "the app then follows `next_cursor` for at most 5 pages near 4 KB each (1000 rows) and applies the rest of `filter`, `sort` and `limit` to those before the View is handed any",
+            "A list of states (`state: [\"open\", \"answered\"]`, at most 16) is one such read each, with its own 5 pages: unsorted, the rows come grouped by state, in the order listed",
+            "`fields` names the keys of a whole row to give instead (a name no whole row has is refused; `subscribe` tells `cb` the `FeedError` and ends)",
+            "An app not yet updated refuses `fields` with `bad_args`",
+            "`list` and `read` answer in the envelope of a `pill.call` read, `{ tool, read: true, answer }`",
+            "Promise<Json>; // { tool, read: true, answer: { node, page: { path, entries, after } } }",
+            "Promise<Json>; // { tool, read: true, answer: { node, piece: { path, offset, size, length, text, base64 } } }",
+            "at most 256 KiB a read, from `answer.piece.offset`, of the file's `answer.piece.size` bytes",
+            "`pill.call(\"files.list_on_node\", { node, path, after: answer.page.after })`",
+            "`pill.call(\"files.read_from_node\", { node, path, offset })` with `offset` at `answer.piece.offset + answer.piece.length`",
             "follow `next_cursor` with `pill.call(\"record.rows\", …)`",
         ] {
             assert!(guide.contains(said), "{said}");
         }
         // The 4 KB said is the cap a thread's (and so a View's) list read is held to.
         assert_eq!(crate::projection::AGENT_READ_BYTE_CAP, 4_096, "say the new cap in the guide");
+        // And the 256 KiB, the most one read of a file gives.
+        assert_eq!(pill_proto::NODE_READ_MOST, 256 * 1024, "say the new cap in the guide");
+        assert!(!guide.contains("in the frame:") && !guide.contains("reads one such page"), "{guide}");
+        // The pages and rows said are the ones `pill.data`'s host reads, and
+        // the refusal it knows is the hub's own.
+        let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/app/src/views/viewHost.ts");
+        let host = std::fs::read_to_string(&at).unwrap_or_else(|err| panic!("{}: {err}", at.display()));
+        for line in ["export const DATA_PAGES_MOST = 5;".to_owned(), "export const DATA_ROWS_MOST = 1000;".to_owned(), "export const DATA_STATES_MOST = 16;".to_owned(), format!("const NOT_SEEN = \"{}\";", crate::thread_search::NOT_SEEN), "const FIELDS_REFUSED = \"`fields`: \";".to_owned()] {
+            assert!(host.lines().any(|l| l == line), "viewHost.ts no longer says: {line}");
+        }
+        // And the words it knows a brief row's key by, named in `fields`, are the hub's.
+        let keys = crate::projection::EntryKeys::new("a row", &["id"], &["id", "cut", "short"]);
+        for (named, said) in [(vec!["id", "cut"], "`cut` is in a brief entry only"), (vec!["id", "cut", "short"], "`cut`, `short` are in a brief entry only")] {
+            let named: Vec<String> = named.into_iter().map(str::to_owned).collect();
+            let note = crate::projection::check_fields(&named, &keys, pill_proto::reads::ReadView::Full).unwrap().note.unwrap();
+            assert!(note.starts_with(said), "{note}");
+        }
+        assert!(host.contains("(?:is|are) in a brief entry only/"), "viewHost.ts no longer knows a brief row's key");
+        // And its refusal of `fields` none of which is a key, which ends a `pill.data` feed, begins as the host knows it.
+        let refused = crate::projection::check_fields(&["bogus".to_owned()], &keys, pill_proto::reads::ReadView::Full).unwrap_err();
+        assert!(refused.starts_with("`fields`: "), "{refused}");
+        // What a file read answers in, by the keys the guide names.
+        let keys = |value: Value, named: &[&str]| named.iter().all(|key| value.get(*key).is_some());
+        let entry = pill_proto::wire::FolderEntry { name: "a".into(), kind: pill_proto::wire::FileKind::Folder, size: 1, modified: Some(1), hidden: true };
+        assert!(keys(serde_json::to_value(&entry).unwrap(), &["name", "kind", "size", "modified", "hidden"]));
+        assert_eq!(serde_json::to_value(entry.kind).unwrap(), "folder");
+        assert!(keys(serde_json::to_value(pill_proto::wire::FolderPage { after: Some("a".into()), ..Default::default() }).unwrap(), &["path", "entries", "after"]));
+        assert!(keys(serde_json::to_value(pill_proto::wire::FilePiece { text: Some("a".into()), base64: Some("YQ==".into()), ..Default::default() }).unwrap(), &["path", "offset", "size", "length", "text", "base64"]));
     }
 
     #[test]

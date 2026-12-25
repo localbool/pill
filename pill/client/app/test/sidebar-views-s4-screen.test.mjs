@@ -689,3 +689,48 @@ test("Views residuals: a measure changed and changed back over unsaved work leav
     assert.deepEqual(after, { fresh: false, same: true, state: "ready", bar: fell }, `${slug}: the frame shows it already, its unsaved work kept`);
   }
 });
+
+test("pill.data in a mounted View: the hub answers a filter's state and project past the pages read, and gives the named fields alone", async () => {
+  // The one parked before the rest: a thread's read tells the last changed first, so it is the last of them all.
+  const made = (title) => {
+    cmd(app.hub, "outcome.create", { project: w.project, title });
+    return rows(app.hub, "outcome").find((o) => o.title === title);
+  };
+  const parked = made("Parked long before the rest");
+  assert.ok(parked, "no outcome made");
+  cmd(app.hub, "outcome.park", { outcome: parked.id, wake: Date.now() + 90 * 86_400_000 });
+  const state = rows(app.hub, "outcome").find((o) => o.id === parked.id).state;
+  // More than the five pages of about 4 KB `pill.data` reads.
+  for (let i = 0; i < 100; i++) cmd(app.hub, "outcome.create", { project: w.project, title: `Filler ${i} ${"of a page ".repeat(12)}`.trim() });
+  const list = (q) => inFrame(`window.pill.data.list("outcomes", ${J(q)})`);
+  for (const [slug, scope] of [["open-bugs", w.project], ["habits", null]]) {
+    await away();
+    await go({ kind: "view", slug }, scope);
+    await app.until("!!document.querySelector('.vw-stage[data-state=ready] .vw-canvas > iframe')", 30_000);
+    await sleep(300);
+    assert.deepEqual(await list({ filter: { title: parked.title } }), [], `${slug}: past the pages read, by a filter only the app knows`);
+    const found = await list({ filter: { state, project: w.project } });
+    assert.ok(found.some((r) => r.id === parked.id), `${slug}: found by its state: ${J(found).slice(0, 400)}`);
+    assert.ok(found.every((r) => r.state === state && r.project === w.project), `${slug}: only those asked for`);
+    const named = await list({ filter: { state, project: w.project, title: parked.title }, fields: ["id"] });
+    assert.deepEqual(named, [{ id: parked.id }], `${slug}: the named field alone`);
+    // Every state listed is read on its own: the one parked is found beside more open ones than the pages read.
+    const both = await list({ filter: { state: ["open", state], project: w.project }, fields: ["id", "state"] });
+    assert.ok(both.length > 1 && both.at(-1).state === state && both.some((r) => r.id === parked.id), `${slug}: ${J(both).slice(0, 400)}`);
+    // A name no whole row has is told, a misspelt one and a brief row's alone, in the hub's own words.
+    const refused = (collection, fields) => inFrame(`window.pill.data.list(${J(collection)}, { fields: ${J(fields)} }).then(() => "given", (e) => e.message)`);
+    assert.match(await refused("outcomes", ["id", "titel"]), /`titel`: no such key in a whole row of `outcomes`/, slug);
+    assert.match(await refused("threads", ["id", "updated_at"]), /`updated_at`: no such key in a whole row of `threads`/, slug);
+    // A feed's callback is told the same, and none of its names a key as well (the hub's own refusal).
+    const fed = (collection, fields) =>
+      inFrame(`new Promise((ok) => { const stop = window.pill.data.subscribe(${J(collection)}, { fields: ${J(fields)} }, (v) => { stop(); ok(v.error ? [v.error.code, v.error.message] : ["given", ""]); }); setTimeout(() => ok(["nothing told", ""]), 10000); })`);
+    for (const [collection, fields, why] of [["threads", ["id", "updated_at"], /`updated_at`: no such key in a whole row of `threads`/], ["outcomes", ["bogus"], /^`fields`: `bogus` is no key/]]) {
+      const [code, message] = await fed(collection, fields);
+      assert.equal(code, "bad_args", `${slug}: ${message}`);
+      assert.match(message, why, slug);
+    }
+    assert.deepEqual(await fed("outcomes", ["id"]), ["given", ""], slug);
+    // No such project (or one it may not see): no rows, never a refusal.
+    assert.deepEqual(await list({ filter: { project: "prj_01JD0000000000000000000009" } }), [], `${slug}: a project it does not see`);
+  }
+});

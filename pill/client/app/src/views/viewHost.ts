@@ -67,9 +67,11 @@ export interface HostDeps {
 /** A refusal that names the action's missing approval (`sidebar_page.action_approve`). */
 export const notApproved = (why: unknown): boolean => /not approved to run|approves what runs there/i.test(String((why as { message?: string })?.message ?? why ?? ""));
 
-/** The most pages and rows one `pill.data` read gathers. */
+/** The most pages and rows one `pill.data` read gathers, of each state its `filter` lists. */
 export const DATA_PAGES_MOST = 5;
 export const DATA_ROWS_MOST = 1000;
+/** The most states a `filter` may list: each is a read of its own. */
+export const DATA_STATES_MOST = 16;
 
 /**
  * What a `record.rows` answer holds under the bridge's own envelope: `sidebar_page.call` answers a read
@@ -127,6 +129,75 @@ export function query(rows: Record<string, unknown>[], q: DataQuery): Record<str
   return typeof q.limit === "number" ? out.slice(0, Math.max(0, q.limit)) : out;
 }
 
+const PROJECT_ID = /^prj_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/**
+ * A `pill.data` query refused for what it asks: asked again, it is refused again. A list rejects with it; a feed ends
+ * and tells the View. Anything else a read fails with (the line down, a busy hub) may pass, so a feed tries again.
+ */
+class QueryRefused extends Error {
+  readonly code = "bad_args";
+}
+
+/** How the hub's refusal of `fields` none of which is a row's key begins (`check_fields`, `projection.rs`). */
+const FIELDS_REFUSED = "`fields`: ";
+
+/** What of a View's query the hub answers (`ask`, to send with every page), and what is left to do over the rows (`rest`). */
+interface Split {
+  ask: { project?: string; fields?: string[] };
+  /** The states to ask for, one read each, in the order listed: the hub takes one at a time. `undefined`: none named. */
+  states: (string | undefined)[];
+  rest: DataQuery;
+}
+
+/** The states a `filter`'s list names, each once, as the hub reads them (trimmed, any case); `all` among them is every one. */
+function statesOf(list: unknown[]): string[] {
+  const named = [...new Set(list.filter((s): s is string => typeof s === "string").map((s) => s.trim().toLowerCase()))].filter(Boolean);
+  if (named.includes("all")) return ["all"];
+  if (named.length > DATA_STATES_MOST) throw new QueryRefused(`a \`filter\` lists at most ${DATA_STATES_MOST} states`);
+  return named;
+}
+
+/**
+ * Splits a query between the hub and here. The hub answers a `filter`'s `state` and `project` over the whole
+ * collection, not only the pages read, and by what a row is about: a brief rule or routine names no `project`, a notice
+ * no `state`, and asks and notices are only the open ones unless `state` says. With `fields`, the keys the rest of the
+ * query reads are asked for too, then left off the rows given.
+ */
+function split(q: DataQuery): Split {
+  const { state, project, ...filter } = q.filter ?? {};
+  const ask: Split["ask"] = {};
+  let states: Split["states"] = [undefined];
+  if (Array.isArray(state)) states = statesOf(state);
+  else if (typeof state === "string" && state.trim()) states = [state];
+  else if (state !== undefined) filter.state = state;
+  if (typeof project === "string" && PROJECT_ID.test(project)) ask.project = project;
+  else if (project !== undefined) filter.project = project;
+  const rest: DataQuery = { filter, ...(q.sort !== undefined ? { sort: q.sort } : {}), ...(q.limit !== undefined ? { limit: q.limit } : {}) };
+  if (q.fields?.length) {
+    const sorts = q.sort === undefined ? [] : Array.isArray(q.sort) ? q.sort : [q.sort];
+    const used = [...Object.keys(filter), ...sorts.map((s) => s.replace(/^-/, ""))].map((path) => path.split(".")[0]!);
+    // Rows of several reads are told apart by `id`.
+    ask.fields = [...new Set([...q.fields, ...used, ...(states.length > 1 ? ["id"] : [])])];
+  }
+  return { ask, states, rest };
+}
+
+/**
+ * The `fields` a View named that an answer says no whole row has: a name that is no key (`unknown_fields`), or a brief
+ * row's alone (said in its `note`: `check_fields`, `projection.rs`). The hub itself refuses only a read none of whose
+ * names is a key.
+ */
+function wrongFields(named: string[], answer: unknown): string[] {
+  const a = readOf(answer) as { unknown_fields?: unknown; note?: unknown } | null;
+  const unknown = Array.isArray(a?.unknown_fields) ? a.unknown_fields : [];
+  const brief = typeof a?.note === "string" ? (/((?:`[^`]+`, )*`[^`]+`) (?:is|are) in a brief entry only/.exec(a.note)?.[1]?.split(", ") ?? []) : [];
+  return named.filter((f) => unknown.includes(f) || brief.includes(`\`${f}\``));
+}
+
+/** The hub's refusal of a project the View may not see (`NOT_SEEN`, `reads.rs`): to a filter, one no row matches. */
+const NOT_SEEN = "there is no such thing this caller may see";
+
 /** The collections a View reads through `pill.data`, as the hub's `record.rows` names them. */
 export const COLLECTIONS: readonly string[] = ["projects", "outcomes", "items", "asks", "roles", "playbooks", "rules", "routines", "places", "pages", "notices", "threads", "decisions", "members"];
 
@@ -157,12 +228,18 @@ export function makeHost(d: HostDeps): HostApi {
   d.onStop?.(() => {
     for (const s of stops.splice(0)) s();
   });
-  /** Reads `fetch` now and again every `FOLLOW_MS` while the page shows, emitting what changed. */
-  const follow = (fetch: () => Promise<unknown>, emit: (v: unknown) => void): (() => void) => {
+  /**
+   * Reads `fetch` now and again every `FOLLOW_MS` while the page shows, emitting what changed. One read at a time: a
+   * tick that comes while the last is still under way is passed over. A refused query (`QueryRefused`) ends it, told
+   * to `fail`.
+   */
+  const follow = (fetch: () => Promise<unknown>, emit: (v: unknown) => void, fail?: (err: unknown) => void): (() => void) => {
     let last = "";
     let gone = false;
+    let reading = false;
     const tick = async () => {
-      if (gone || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+      if (gone || reading || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+      reading = true;
       try {
         const v = await fetch();
         const said = JSON.stringify(v);
@@ -170,30 +247,68 @@ export function makeHost(d: HostDeps): HostApi {
           last = said;
           emit(v);
         }
-      } catch {
+      } catch (e) {
         // A read that failed is tried again on the next tick: the View keeps what it had.
+        if (gone || !(e instanceof QueryRefused)) return;
+        stop();
+        fail?.(e);
+      } finally {
+        reading = false;
       }
     };
-    void tick();
     const timer = setInterval(() => void tick(), FOLLOW_MS);
-    return keep(() => {
+    const stop = keep(() => {
       gone = true;
       clearInterval(timer);
     });
+    void tick();
+    return stop;
   };
   const rows = async (collection: string, q: DataQuery) => {
-    if (!COLLECTIONS.includes(collection)) throw new Error(`pill.data reads ${COLLECTIONS.join(", ")}`);
+    if (!COLLECTIONS.includes(collection)) throw new QueryRefused(`pill.data reads ${COLLECTIONS.join(", ")}`);
+    const { ask, states, rest } = split(q);
     // A View's read is answered a page at a time (a few kilobytes): follow `next_cursor` to at most
-    // DATA_PAGES_MOST pages or DATA_ROWS_MOST rows, then filter, sort and limit over all of them.
+    // DATA_PAGES_MOST pages or DATA_ROWS_MOST rows, then filter, sort and limit over all of them. Unsorted rows
+    // are in the hub's order, so those of the first pages are enough once there are `limit` of them. Each state
+    // listed is read so on its own, one after the other, so many rows of one never crowd out another's.
     const all: Record<string, unknown>[] = [];
-    let cursor: string | null = null;
-    for (let page = 0; page < DATA_PAGES_MOST && all.length < DATA_ROWS_MOST; page++) {
-      const answer = await call("record.rows", { collection, limit: DATA_ROWS_MOST - all.length, ...(cursor ? { cursor } : {}) });
-      all.push(...rowsOf(answer));
-      cursor = nextCursorOf(answer);
-      if (!cursor) break;
+    // A row whose state changed between two of the reads is given once.
+    const seen = new Set<unknown>();
+    let found: Record<string, unknown>[] = [];
+    // The named `fields` every page so far calls no key: one a page's rows do hold is a key its type's schema leaves out.
+    let wrong = [...new Set(q.fields)];
+    const enough = () => rest.sort === undefined && rest.limit !== undefined && found.length >= rest.limit;
+    for (const state of states) {
+      let cursor: string | null = null;
+      let count = 0;
+      for (let page = 0; page < DATA_PAGES_MOST && count < DATA_ROWS_MOST; page++) {
+        let answer: unknown;
+        try {
+          answer = await call("record.rows", { collection, limit: DATA_ROWS_MOST - count, ...(state !== undefined ? { state } : {}), ...ask, ...(cursor ? { cursor } : {}) });
+        } catch (e) {
+          const why = String((e as { message?: string })?.message ?? e);
+          if (ask.project && why.includes(NOT_SEEN)) return [];
+          if (why.startsWith(FIELDS_REFUSED)) throw new QueryRefused(why);
+          throw e;
+        }
+        wrong = wrongFields(wrong, answer);
+        const got = rowsOf(answer).slice(0, DATA_ROWS_MOST - count);
+        count += got.length;
+        for (const r of got) {
+          if (states.length > 1 && r.id !== undefined && seen.has(r.id)) continue;
+          seen.add(r.id);
+          all.push(r);
+        }
+        found = query(all, rest);
+        cursor = nextCursorOf(answer);
+        if (!cursor || enough()) break;
+      }
+      if (enough()) break;
     }
-    return query(all.slice(0, DATA_ROWS_MOST), q);
+    if (states.length && wrong.length) throw new QueryRefused(`${FIELDS_REFUSED}${wrong.map((f) => `\`${f}\``).join(", ")}: no such key in a whole row of \`${collection}\``);
+    const named = q.fields;
+    if (!named?.length || ask.fields?.length === new Set(named).size) return found;
+    return found.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => named.includes(k))));
   };
   const dataset = (name: string) => read("sidebar_page.dataset_get", { page: page(), name });
   // Under the version the frame shows (`d.view().version`, the mounted one), never the live row's.
@@ -215,7 +330,7 @@ export function makeHost(d: HostDeps): HostApi {
     call: (tool, args) => call(tool, args),
     data: {
       list: (collection, q) => rows(collection, q),
-      subscribe: (collection, q, emit) => follow(() => rows(collection, q), emit),
+      subscribe: (collection, q, emit, fail) => follow(() => rows(collection, q), emit, fail),
     },
     files: {
       list: (node, path) => call("files.list_on_node", { node, path }),
