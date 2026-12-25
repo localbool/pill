@@ -55,7 +55,9 @@ use pill_record::{BoardQuery, ReadGate, RecordStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::deliverables::OnHeap;
 use crate::keys::Keys;
+use crate::reads::built_on_heap;
 use crate::record::Record;
 use crate::way_in::WayIn;
 
@@ -1736,32 +1738,36 @@ fn defer_threads(out: &mut Value, asked: &BoardReadArgs, found: &[u64], deferred
 }
 
 /// Does one read for a caller. The answer is JSON, as a tool returns it.
-pub async fn read(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+///
+/// A plain function, as [`read_here`] is: each read's future is made on the
+/// heap in a frame gone before it is polled ([`built_on_heap`]), so whoever
+/// awaits this holds a pointer, whichever read it is. An unoptimised build
+/// (every test run, and CI's) gives an async fn's poll a stack slot for each
+/// arm's temporaries and futures: `read_here`'s frame was over half a MiB of
+/// a worker's 2 MiB when it was one (wiki `engineering/hub-debug-stack-headroom`).
+pub fn read<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, actor: &'a Actor, name: &'a str, args: Value) -> OnHeap<'a, Result<Value, String>> {
     // The reads another module answers whole go on before [`read_here`]: a
     // View's (whose `sidebar_page.call` calls Pill again, through here) and
-    // the record's parity reads (`crate::reads`). An unoptimised build (every
-    // test run, and CI's) gives an async fn's poll a stack slot for each
-    // arm's temporaries, so `read_here`'s frame is about half a MiB, and a
-    // View calling Pill back held it twice on a 2 MiB worker's stack.
+    // those of `crate::reads`.
     if crate::sidebar_pages::READS.contains(&name) {
         let args = if args.is_null() { json!({}) } else { args };
-        return crate::sidebar_pages::read(record, with, actor, name, args).await;
+        return built_on_heap(|| crate::sidebar_pages::read(record, with, actor, name, args));
     }
     // A mounted View's typed data: the member's app's alone, never a tool
     // (`pill_proto::reads::APP_ONLY_READS`).
     if pill_proto::reads::VIEW_CONTRACT_READS.contains(&name) {
-        return Box::pin(crate::view_contracts::read(record, with, actor, name, args)).await;
+        return built_on_heap(|| crate::view_contracts::read(record, with, actor, name, args));
     }
     // A View offer (Foundations F4-A): the member's app's alone, never a
     // tool (`pill_proto::reads::VIEW_OFFER_READS`).
     if pill_proto::reads::VIEW_OFFER_READS.contains(&name) {
-        return Box::pin(crate::view_offers::read(record, with, actor, name, args)).await;
+        return built_on_heap(|| crate::view_offers::read(record, with, actor, name, args));
     }
-    if pill_proto::reads::PARITY_READS.contains(&name) && !PARITY_ANSWERED_HERE.contains(&name) {
+    if sent_to_reads(name) {
         let args = if args.is_null() { json!({}) } else { args };
-        return crate::reads::read(record, with, actor, name, args).await;
+        return built_on_heap(|| crate::reads::read(record, with, actor, name, args));
     }
-    read_here(record, with, actor, name, args).await
+    read_here(record, with, actor, name, args)
 }
 
 /// The most messages one thread's page read on the short readers
@@ -1836,760 +1842,874 @@ fn deliverables_read_uses_fast_pool(name: &str, args: &Value) -> bool {
 /// parity read on to `crate::reads` before `read_here`'s frame is made.
 const PARITY_ANSWERED_HERE: &[&str] = &["thread.find"];
 
-/// The reads [`read`] does not send on whole.
-async fn read_here(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+/// The reads that are no parity read and that `crate::reads` answers all
+/// the same: a project's check-in state (Hive Check-In v2), and the latest
+/// location someone shares with a line, asked of its plugin under every
+/// check a send there passes.
+const ANSWERED_BY_READS: &[&str] = &["project.check_in_state", "channel.location"];
+
+/// Whether [`read`] sends `name` on to `crate::reads`.
+fn sent_to_reads(name: &str) -> bool {
+    (pill_proto::reads::PARITY_READS.contains(&name) && !PARITY_ANSWERED_HERE.contains(&name)) || ANSWERED_BY_READS.contains(&name)
+}
+
+/// Why a read's arguments could not be read.
+fn shape(name: &str) -> impl Fn(serde_json::Error) -> String + '_ {
+    move |err| format!("the arguments of `{name}`: {err}")
+}
+
+/// The reads [`read`] does not send on whole. A plain function (see
+/// [`read`]): an arm that does more than call another module's read is an
+/// async fn of its own below, never a block here.
+fn read_here<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, actor: &'a Actor, name: &'a str, args: Value) -> OnHeap<'a, Result<Value, String>> {
     let args = if args.is_null() { json!({}) } else { args };
-    let shape = |err: serde_json::Error| format!("the arguments of `{name}`: {err}");
     let now = with.now;
     match name {
-        "board.list_channels" => {
-            let asked: BoardListChannels = crate::tool_args::from_args(args).map_err(shape)?;
-            let who = reader(record, actor, asked.project).await?;
-            let (project, by, archived) = (who.project.clone(), actor.clone(), asked.archived);
-            let (rev, head, (channels, seen)) = record
-                .read(move |store| Ok((store.revision(), store.board_head(&project)?, store.board_channels(&project, Some(&by), archived)?)))
-                .await
-                .map_err(store_err)?;
-            let channels: Vec<_> = channels.into_iter().filter(|c| who.gate.allows(&c.channel.path)).collect();
-            Ok(json!({
-                "rev": rev,
-                "project": who.project,
-                "head": head,
-                "channels": channels,
-                "pinned": seen.as_ref().map(|r| r.pinned.clone()).unwrap_or_default(),
-                "muted": seen.as_ref().map(|r| r.muted.clone()).unwrap_or_default(),
-                "next": ["pill board read <channel>", "pill board read --all --after <seq>"],
-            }))
-        }
-        "board.read" => {
-            let asked: BoardReadArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            if asked.wait.is_some_and(|w| w > 0) && asked.before.is_some() {
-                return Err("`wait` waits for messages newer than `after`: leave out `before` to wait".into());
-            }
-            if let (Some(after), Some(before)) = (asked.after, asked.before) {
-                if after >= before {
-                    return Err(format!("a range reads the seqs strictly between `after` and `before`: `after` ({after}) must be below `before` ({before})"));
-                }
-            }
-            check_threads_read(&asked)?;
-            let who = reader(record, actor, asked.project.clone()).await?;
-            let agent = matches!(actor, Actor::Thread { .. });
-            // `fields` no message could hold are refused now, never after
-            // a wait: what the page says of its channel is checked with it.
-            if agent && crate::projection::has_fields(&asked.fields) {
-                let view = crate::projection::effective_view(asked.view, true, true, false);
-                crate::projection::check_fields(&asked.fields, &board_post_keys(false), view)?;
-            }
-            if !asked.threads.is_empty() {
-                return read_threads(record, actor, &who, &asked, agent).await;
-            }
-            let scope = if asked.all { BoardScope::All } else { scope_of(asked.channel.as_deref())? };
-            let scope = board_scope(record, &who, scope).await?;
-            if asked.thread.is_none() {
-                who.scope(&scope)?;
-            }
-            let wait = asked.wait.unwrap_or(0).min(READ_WAIT_MOST);
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(wait));
-            // Woken only when some board moves (`Record::follow_board`), and
-            // read again only when this project's has: never on every
-            // commit of the workspace.
-            let mut follow = record.follow_board();
-            loop {
-                // Taken before the read: a board that moves after this is
-                // seen by the wait below, never lost between the read and it.
-                follow.borrow_and_update();
-                let gen_before = record.board_gen(&who.project);
-                let (project, filter, me, within) = (who.project.clone(), asked.filter.clone(), who.me.clone(), scope.clone());
-                // Every reader's default is `BOARD_READ_DEFAULT` (a thread's
-                // look over a channel had fewer threads of its own until it
-                // came down to the same); `more` and `next` say there are others.
-                let limit = pill_record::read_limit(asked.limit);
-                let (thread, after, before) = (asked.thread, asked.after, asked.before);
-                let notices = asked.notices.unwrap_or(thread.is_some() && !asked.latest_only);
-                let by = actor.clone();
-                let latest_only = asked.latest_only;
-                // One thread's page as it is (`board_read_is_fast`) is read
-                // on the short readers, never behind a long read; anything
-                // that may look past its page on the shared ones.
-                let fast = board_read_is_fast(&asked, limit, notices);
-                let read = move |store: &pill_record::SqliteStore| {
-                    let mut matcher = store.board_matcher(&project, &by, within.clone(), &filter, me.as_deref())?;
-                    matcher.notices = notices;
-                    let query = BoardQuery { project, scope: within, thread, matcher, after, before, limit };
-                    let view = if latest_only { store.board_read_latest(&query)? } else { store.board_read(&query)? };
-                    Ok((store.revision(), view))
-                };
-                let (rev, mut view) = if fast { record.read_fast(read).await } else { record.read(read).await }.map_err(store_err)?;
-                // A thread the caller may not read is refused as one that
-                // is not there, word for word: a read never tells a hidden
-                // thread, or where it is, from none.
-                if let (Some(root), Some(seq)) = (&view.root, thread) {
-                    if !who.gate.allows(&root.path) {
-                        return Err(not_on_board(seq));
-                    }
-                }
-                view.posts.retain(|p| who.gate.allows(&p.path));
-                view.threads.retain(|t| who.gate.allows(&t.root.path));
-                let empty = view.posts.is_empty() && view.threads.is_empty();
-                if !empty || wait == 0 || tokio::time::Instant::now() >= deadline {
-                    let mut next = pill_record::next_of(&view, &scope);
-                    // Only the newest reply came: older ones that match are
-                    // read back from it.
-                    if let (true, true, Some(root), Some(newest)) = (asked.latest_only, view.more, &view.root, view.posts.first()) {
-                        next.push(format!("pill board read {} --before {}", root.seq, newest.seq));
-                    }
-                    // Which message brought each thread into a page read on
-                    // `after` a seq: a cut page reads on from its last.
-                    let moved: Vec<Option<u64>> = view.threads.iter().map(|t| t.moved).collect();
-                    // A poll for replies from the root on: the caller has
-                    // the root already. From before it, the root is new. A
-                    // task's root always comes: its state, claim and result
-                    // change after it was posted.
-                    let drop_root = asked.thread.is_some()
-                        && matches!((asked.after, &view.root), (Some(after), Some(root)) if after >= root.seq && root.task.is_none());
-                    let mut out = serde_json::to_value(&view).map_err(store_err)?;
-                    out["rev"] = json!(rev);
-                    out["next"] = json!(next);
-                    if agent {
-                        lean_for_a_thread(&mut out, drop_root);
-                        let at = match &scope {
-                            BoardScope::All => "--all".to_owned(),
-                            other => other.to_string(),
-                        };
-                        page_for_a_thread(&mut out, &asked, &moved, &at)?;
-                    }
-                    // Each read `next` says to run is filtered as this one
-                    // was: following it never widens the read.
-                    let flags = pill_record::filter_flags(&asked.filter);
-                    if let (false, Some(next)) = (flags.is_empty(), out["next"].as_array_mut()) {
-                        for line in next.iter_mut() {
-                            if let Some(read) = line.as_str().filter(|l| l.starts_with("pill board read ")) {
-                                *line = json!(format!("{read}{flags}"));
-                            }
-                        }
-                    }
-                    return Ok(out);
-                }
-                // Nothing yet: wait for this project's board to move. Another
-                // project's board moving is waited past without a read.
-                loop {
-                    match tokio::time::timeout_at(deadline, follow.changed()).await {
-                        Ok(Err(_)) => return Err("the record stopped".into()),
-                        // The deadline: read once more, and answer.
-                        Err(_) => break,
-                        Ok(Ok(())) if record.board_gen(&who.project) == gen_before => continue,
-                        Ok(Ok(())) => {
-                            // A burst of posts is read once, never past the deadline.
-                            tokio::time::sleep(TRY_EVERY.min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        "board.search" => {
-            let asked: BoardSearchArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let who = reader(record, actor, asked.project.clone()).await?;
-            let within = scope_of(asked.within.as_deref())?;
-            let within = board_scope(record, &who, within).await?;
-            who.scope(&within)?;
-            let limit = pill_record::list_limit(asked.limit);
-            let (project, words, before) = (who.project.clone(), asked.query.clone(), asked.before);
-            let (rev, mut posts) = record
-                .read(move |store| Ok((store.revision(), store.board_search(&project, &words, &within, before, limit)?)))
-                .await
-                .map_err(store_err)?;
-            posts.retain(|p| who.gate.allows(&p.path));
-            let next: Vec<String> = posts.first().map(|p| vec![format!("pill board read {}", p.thread_seq())]).unwrap_or_default();
-            let mut out = json!({ "rev": rev, "project": who.project, "query": asked.query, "posts": posts, "next": next });
-            if matches!(actor, Actor::Thread { .. }) {
-                search_for_a_thread(&mut out);
-            }
-            Ok(out)
-        }
-        "board.tasks" => {
-            let asked: BoardTasksArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let who = reader(record, actor, asked.project.clone()).await?;
-            let scope = scope_of(asked.channel.as_deref())?;
-            let scope = board_scope(record, &who, scope).await?;
-            who.scope(&scope)?;
-            let states = states_of(asked.state.as_deref())?;
-            let limit = pill_record::list_limit(asked.limit);
-            let filter = pill_proto::BoardFilter { labels: asked.labels.clone(), by: asked.by.iter().cloned().collect(), ..Default::default() };
-            let (project, me, within, by) = (who.project.clone(), who.me.clone(), scope.clone(), actor.clone());
-            let (rev, mut tasks) = record
-                .read(move |store| {
-                    let matcher = store.board_matcher(&project, &by, within.clone(), &filter, me.as_deref())?;
-                    Ok((store.revision(), store.board_tasks(&project, &within, &states, &matcher, limit)?))
-                })
-                .await
-                .map_err(store_err)?;
-            tasks.retain(|t| who.gate.allows(&t.path));
-            let at = match &scope {
-                BoardScope::All => "*".to_owned(),
-                other => other.to_string(),
-            };
-            Ok(json!({ "rev": rev, "project": who.project, "tasks": tasks, "next": [format!("pill board tasks claim --ready {at} --wait 10m")] }))
-        }
-        "board.leases" | "board.schedules" | "board.watches" => {
-            let asked: BoardOnProject = crate::tool_args::from_args(args).map_err(shape)?;
-            let who = reader(record, actor, asked.project.clone()).await?;
-            let mine = if asked.mine { who.thread.clone() } else { None };
-            if asked.mine && mine.is_none() {
-                return Err("`mine` is a thread's: only a thread holds leases, schedules and watches".into());
-            }
-            // A thread is shown only what is held by a thread it sees: never
-            // a lease, schedule or watch of one held from it (the
-            // assistant's conversations, the owner's own) or across a
-            // sealed compartment, as the threads index holds them.
-            let sight = match &who.thread {
-                Some(_) => Some(crate::reads::sight(record, actor).await?),
-                None => None,
-            };
-            let sees = move |thread: &ThreadId| sight.as_ref().is_none_or(|s| s.sees_thread_id(thread));
-            let (project, what, gate) = (who.project.clone(), name.to_owned(), who.gate.clone());
-            let (rev, rows) = record
-                .read(move |store| {
-                    let rows = match what.as_str() {
-                        "board.leases" => serde_json::to_value(store.board_leases(&project, mine.as_ref(), now)?.into_iter().filter(|l| gate.allows(&l.path) && sees(&l.holder)).collect::<Vec<_>>())?,
-                        "board.schedules" => serde_json::to_value(store.board_schedules(&project, mine.as_ref())?.into_iter().filter(|s| gate.allows(&s.path) && sees(&s.by)).collect::<Vec<_>>())?,
-                        _ => serde_json::to_value(store.board_watches(&project, mine.as_ref())?.into_iter().filter(|w| sees(&w.thread)).collect::<Vec<_>>())?,
-                    };
-                    Ok((store.revision(), rows))
-                })
-                .await
-                .map_err(store_err)?;
-            let key = name.trim_start_matches("board.");
-            let mut out = json!({ "rev": rev, "project": who.project, "now": now, key: rows });
-            if let Some(me) = &who.thread {
-                own_first_for_a_thread(&mut out, key, me, asked.mine);
-            }
-            Ok(out)
-        }
-        "board.stats" => {
-            let asked: BoardStatsArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let who = reader(record, actor, asked.project.clone()).await?;
-            let scope = scope_of(asked.channel.as_deref())?;
-            let scope = board_scope(record, &who, scope).await?;
-            who.scope(&scope)?;
-            let since = now - i64::from(asked.since.unwrap_or(3600)) * 1000;
-            // Counted over the channels the caller may read only: with no
-            // channel named the scope is the whole board, hidden ones too.
-            let (project, gate) = (who.project.clone(), who.gate.clone());
-            let (rev, stats) = record.read(move |store| Ok((store.revision(), store.board_stats(&project, &scope, &gate, since, now)?))).await.map_err(store_err)?;
-            let mut out = serde_json::to_value(&stats).map_err(store_err)?;
-            out["rev"] = json!(rev);
-            out["project"] = json!(who.project);
-            Ok(out)
-        }
-        "board.grants_explain" => {
-            let asked: BoardGrantsExplain = crate::tool_args::from_args(args).map_err(shape)?;
-            let who = reader(record, actor, Some(asked.project.clone())).await?;
-            let path = pill_proto::board_path(&asked.channel)?;
-            let (project, typed, at) = (who.project.clone(), asked.who.clone(), path.clone());
-            let by = actor.clone();
-            let (grants, (whom, shown), from_outside) = record
-                .read(move |store| {
-                    let (whom, shown) = store.board_who(&project, &by, &typed)?;
-                    // A thread of no project here: the owner's own thread
-                    // outside projects, the only one `board_who` finds so.
-                    let from_outside = match &whom.thread {
-                        Some(thread) => store.find::<Thread>(thread.as_str())?.is_some_and(|row| row.project.as_ref() != Some(&project)),
-                        None => false,
-                    };
-                    Ok((store.board_grants(&project)?, (whom, shown), from_outside))
-                })
-                .await
-                .map_err(store_err)?;
-            let decided = pill_record::grant_for(&grants, &whom, &at).cloned();
-            let default = if whom.outside.is_some() {
-                "nothing: an outside caller needs a grant"
-            } else if from_outside {
-                FROM_OUTSIDE
-            } else {
-                "read, post, label and claim on its own project's board; Hive threads administer it too"
-            };
-            // From outside the project a grant narrows read, post and label
-            // and never widens past them (`reduce::board::may_on`): only
-            // what it may do is said.
-            let perms = decided.as_ref().map(|g| g.perms.iter().filter(|p| !from_outside || OUTSIDE_PERMS.contains(p)).map(|p| p.as_str()).collect::<Vec<_>>());
-            let mut said = json!({
-                "who": shown,
-                "channel": path,
-                "grant": decided,
-                "perms": perms,
-                "default": decided.is_none().then_some(default),
-                "grants": grants,
-            });
-            if from_outside && decided.is_some() {
-                said["cap"] = json!(FROM_OUTSIDE);
-            }
-            Ok(said)
-        }
-        "accounts.list" => crate::upkeep::read(record, name, actor, now).await,
-        "places.list" => {
-            let mut list = crate::upkeep::read(record, name, actor, now).await?;
-            // Agent-Managed nodes, by the integration they were made
-            // through: never among the machines.
-            list["agent_managed_sandboxes"] = Box::pin(crate::agent_managed_nodes::for_places_list(record, with.places, actor)).await;
-            // Each machine's version and its part in a rollout.
-            if let Some(fleet) = with.places.and_then(|p| p.fleet.get()) {
-                fleet.annotate(&mut list).await;
-            }
-            // How the relay connection is now, live: beside how screens
-            // reach the hub, for whoever is shown that.
-            if let (Some(relay), false) = (with.places.and_then(|p| p.relay.get()), list["connection"].is_null()) {
-                list["relay_status"] = serde_json::to_value(relay.status()).unwrap_or_default();
-            }
-            // Sandbox jobs running and waiting, in all and on each provider,
-            // with their caps, overflow and minutes used: counts alone.
-            if let Some(jobs) = with.places.and_then(|p| p.jobs.get()).cloned() {
-                // On the heap: a read's future stays small (`way_in::future_sizes`).
-                if let Some(mut status) = Box::pin(jobs.sandbox_status()).await {
-                    // Threads' own sandboxes share their provider's host with
-                    // its jobs: said beside them, so one full of them never
-                    // reads as idle (`0/60`). Live here is running, starting
-                    // or waking. Then each provider's threads running in a
-                    // sandbox now (`running` alone, as its row says it):
-                    // counts alone, as its jobs are. One read of them for
-                    // both; none said when it fails, never a zero.
-                    if let Some(counts) = with.places.and_then(|p| p.sandbox_links.get()).and_then(|links| links.thread_vm_counts()) {
-                        crate::placement::with_thread_vms_status(&mut status, counts.iter().map(|(id, c)| (id, c.live, c.sleeping)));
-                        annotate_threads_running(&mut status, &counts);
-                    }
-                    list["sandbox_jobs"] = status;
-                }
-            }
-            Ok(list)
-        }
-        "places.targets" => crate::targets::read(record, with.places, actor, args).await,
-        "agent_node.list" => {
-            let _: pill_proto::reads::ReadAll = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `agent_node.list`: {err}"))?;
-            // On the heap: a read's future stays small (`way_in::future_sizes`).
-            Box::pin(crate::agent_managed_nodes::read(record, with.places, actor)).await
-        }
-        "providers.list" => Ok(crate::providers::with_api_presets(crate::providers::registry().public())),
-        "sandboxes.list" => {
-            let mut asked: pill_proto::reads::SandboxesList = crate::tool_args::from_args(args).map_err(shape)?;
-            let places = with.places.ok_or("sandbox providers are read on the hub")?;
-            // The provider named, else the workspace's default: its only
-            // one, the one heavy jobs go to, or the sandbox the work's
-            // target (its thread's, project's, or the workspace's) names.
-            // A thread is never listed a provider whose reach leaves its
-            // work out, named or by default.
-            let by = actor.clone();
-            let scope = record.read(move |store| list_scope(store, &by)).await.map_err(|err| err.to_string())??;
-            // None named: every provider in reach that lists is asked, so
-            // one that fails is said beside the others' sandboxes. With none
-            // that lists, or a warm list, the default is taken as below.
-            if asked.provider.is_none() && asked.list == pill_proto::reads::SandboxList::Live {
-                // On the heap: a read's future stays small (`way_in::future_sizes`).
-                if let Some(page) = Box::pin(list_several(record, places, actor, &scope, &asked)).await {
-                    return page;
-                }
-            }
-            let provider = pill_proto::sandbox_jobs::list_provider_for(&scope.ws.sandbox_providers, asked.provider.as_ref(), scope.target.as_ref(), scope.reaching.as_ref())?;
-            // A thread sees its own project's sandboxes alone, and only of
-            // a provider that says which project each is: nothing of
-            // another project, sealed or not, is named to it.
-            let Some(own) = scope.own else {
-                // The member sees the threads' sandboxes the hub keeps
-                // beside the provider's own list, asleep ones too.
-                // Every live read of the member's is told apart (a thread's or
-                // a job's, how it stands, what it runs), whatever the provider
-                // runs: a provider for jobs alone too.
-                if let (Actor::Member { member }, pill_proto::reads::SandboxList::Live) = (actor, asked.list) {
-                    let (items, capped, bindings) = member_live(record, places, member, provider, None).await?;
-                    // A provider that lists nothing, runs no thread and holds
-                    // none is refused as any list of it is.
-                    if lists_none(provider, &bindings) {
-                        return places.sandboxes.list(provider, &asked).await;
-                    }
-                    return Ok(crate::sandboxes::member_page(items, capped, bindings, &asked, provider.effective_capabilities().resume));
-                }
-                return places.sandboxes.list(provider, &asked).await;
-            };
-            let Some((project, name)) = own else { return Err("a thread outside any project sees no sandboxes".into()) };
-            if let Some(why) = thread_list_refusal(asked.list, provider) {
-                return Err(why);
-            }
-            let Actor::Thread { thread: caller } = actor else { return Err("a thread outside any project sees no sandboxes".into()) };
-            // Live alone here (`thread_list_refusal`): one that lists none is
-            // refused as any list of it is.
-            if !provider.fields.live_sandboxes {
-                return places.sandboxes.list(provider, &asked).await;
-            }
-            let ThreadLive { items, capped, jobs, seen } = thread_live(record, places, provider, caller, &project, None).await?;
-            // Its own project's alone, by whichever words the provider has
-            // for it: `projects` says those, or its id where there is none.
-            let items = crate::sandboxes::of_project(items, &[name, project.to_string()]);
-            asked.project = None;
-            let mut answer = crate::sandboxes::thread_page(items, &jobs, &seen, &asked, capped);
-            if answer["projects"].as_array().is_none_or(Vec::is_empty) {
-                answer["projects"] = json!([project]);
-            }
-            Ok(answer)
-        }
-        "sandbox.preview" => {
-            let asked: pill_proto::reads::SandboxPreview = crate::tool_args::from_args(args).map_err(shape)?;
-            // A sandbox a job kept: its owner's (the thread's, its project's
-            // Hive, or the member), through the provider's private address.
-            // Held to its owner, not to the provider's reach now: it was
-            // made while the reach covered the work, and like a job the hub
-            // reattaches to (`jobs::reattachable`) or a destroy
-            // (`sandbox.destroy`) it reaches a sandbox already made, never
-            // picks a provider. A new job in it is held to that reach
-            // (`sandbox_jobs::job_providers_for`).
-            if let Some(sandbox) = &asked.sandbox {
-                let places = with.places.ok_or("sandboxes are reached on the hub")?;
-                let (provider, job) = kept_sandbox_reached(record, actor, sandbox, asked.provider.as_ref()).await?;
-                if let Some(why) = kept_preview_refusal(&job, sandbox, record.now()) {
-                    return Err(why);
-                }
-                if asked.port == 0 {
-                    return Err("a port is 1 to 65535".into());
-                }
-                let endpoint = places.sandboxes.private_endpoint(&provider, sandbox, asked.port, places.config.sandbox_loopback_endpoints).await?;
-                return Ok(kept_preview(&endpoint, asked.port, sandbox, &job, provider.effective_capabilities().endpoint_revoke));
-            }
-            let links = with.places.and_then(|p| p.sandbox_links.get()).ok_or("this hub runs no thread in a cloud sandbox")?;
-            // A thread asks for its own sandbox's alone; the member names one.
-            let thread = match (actor, &asked.thread) {
-                (Actor::Thread { thread }, Some(named)) if named != thread => return Err("a thread previews its own sandbox alone".into()),
-                (Actor::Thread { thread }, _) => thread.clone(),
-                (Actor::Member { .. } | Actor::Hub, Some(named)) => named.clone(),
-                (Actor::Member { .. } | Actor::Hub, None) => return Err("name the `thread` whose sandbox to preview".into()),
-                _ => return Err("a thread or the member previews a sandbox".into()),
-            };
-            links.preview(&thread, asked.port).await
-        }
-        "sandbox.preview_revoke" => {
-            // Refused here too, however it is asked: its tool is held from a
-            // contact's conversation and a thread that only reads.
-            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Changes).await?;
-            let asked: pill_proto::reads::SandboxPreviewRevoke = crate::tool_args::from_args(args).map_err(shape)?;
-            // A sandbox a job kept: whoever may preview it, while it may be.
-            if let Some(sandbox) = &asked.sandbox {
-                let places = with.places.ok_or("sandboxes are reached on the hub")?;
-                let (provider, job) = kept_sandbox_reached(record, actor, sandbox, asked.provider.as_ref()).await?;
-                if let Some(why) = kept_preview_refusal(&job, sandbox, record.now()) {
-                    return Err(why);
-                }
-                if asked.port == 0 {
-                    return Err("a port is 1 to 65535".into());
-                }
-                // A thread's own cloud sandbox is never reached so, even one
-                // a job's id were to name: this path does not know its
-                // server's port, whose link the hub runs the thread over.
-                if places.sandbox_links.get().and_then(|links| links.bound_thread(&provider.id, sandbox)).is_some() {
-                    return Err(format!("`{sandbox}` is a thread's own cloud sandbox: name its `thread`, not `sandbox`"));
-                }
-                let done = places.sandboxes.revoke_private_endpoint(&provider, sandbox, asked.port).await?;
-                return Ok(json!({ "port": done.port, "public": done.public, "sandbox": sandbox, "job": job.id, "revoked": done.revoked, "was_open": done.was_open }));
-            }
-            let links = with.places.and_then(|p| p.sandbox_links.get()).ok_or("this hub runs no thread in a cloud sandbox")?;
-            // A thread revokes its own sandbox's; its project's Hive another
-            // thread's of the project too, so a link a worker leaked is
-            // ended at once; the member names one.
-            let thread = match (actor, asked.thread) {
-                (Actor::Thread { thread }, None) => thread.clone(),
-                (Actor::Thread { thread }, Some(named)) if named == *thread => named,
-                (Actor::Thread { thread }, Some(named)) => {
-                    let (me, of) = (thread.clone(), named.clone());
-                    if !record.read(move |store| hive_revokes_for(store, &me, &of)).await.map_err(store_err)? {
-                        return Err("a thread revokes its own sandbox's links alone, or as its project's Hive those of a thread of the project".into());
-                    }
-                    named
-                }
-                (Actor::Member { .. } | Actor::Hub, Some(named)) => named,
-                (Actor::Member { .. } | Actor::Hub, None) => return Err("name the `thread` whose sandbox's links to revoke".into()),
-                _ => return Err("a thread or the member revokes a sandbox's links".into()),
-            };
-            links.revoke_preview(&thread, asked.port).await
-        }
-        "sandbox.destroy" => {
-            let asked: pill_proto::reads::SandboxDestroy = crate::tool_args::from_args(args).map_err(shape)?;
-            let places = with.places.ok_or("sandboxes are destroyed on the hub")?;
-            let (provider, job) = match kept_sandbox_reached(record, actor, &asked.sandbox, asked.provider.as_ref()).await {
-                Ok(kept) => kept,
-                // No job says it kept it: one a job left as it was being
-                // made (the hub restarted before its answer came), perhaps.
-                // On the heap: a read's future stays small (`way_in::future_sizes`).
-                Err(why) if why == no_kept_sandbox(&asked.sandbox) => return Box::pin(destroy_orphan(record, places, actor, asked, why)).await,
-                Err(why) => return Err(why),
-            };
-            // A thread's own cloud sandbox is never a job's to destroy, even
-            // one a job's id were to name.
-            if places.sandbox_links.get().and_then(|links| links.bound_thread(&provider.id, &asked.sandbox)).is_some() {
-                return Err(format!("`{}` is a thread's own cloud sandbox: it is never destroyed here", asked.sandbox));
-            }
-            // Never pulled out from under a job running in it, nor from
-            // under the thread that keeps it while that thread works.
-            let (who, id, on, keeper, now) = (actor.clone(), asked.sandbox.clone(), provider.id.clone(), job.clone(), record.now());
-            if let Some(why) = record.read(move |store| kept_destroy_refusal(store, &who, &on, &id, &keeper, now)).await.map_err(|err| err.to_string())? {
-                return Err(why);
-            }
-            // Marked being destroyed before the provider is asked: the
-            // record weighs that mark with every `job.start` in its one
-            // writer, refusing it while a job is queued or running in the
-            // sandbox (one started since the check above) and refusing a
-            // job in it while marked, so none starts there mid-destroy.
-            let mark = |destroying: bool| {
-                let id = format!("job-sandbox-destroying:{}:{destroying}:{}:{}", job.id, record.now(), DESTROY_MARKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-                record.hub(id, pill_proto::command::Command::HubSandboxDestroying(pill_proto::command::SandboxDestroying { job: job.id.clone(), destroying }))
-            };
-            if let Err(refused) = mark(true).await {
-                // Said to the hub, of every job in it: `actor` is told only
-                // of those it may know of.
-                let (who, on, id) = (actor.clone(), provider.id.clone(), asked.sandbox.clone());
-                return Err(record.read(move |store| mark_destroy_refusal(store, &who, &on, &id, &refused)).await.map_err(store_err)?);
-            }
-            // The provider is asked every time, the record's word or not: a
-            // sandbox its time to live ended, or one whose last destroy was
-            // never recorded, is let go of all the same. One already gone is
-            // destroyed as far as anyone may tell.
-            let was_there = match places.sandboxes.destroy_gone_ok(&provider, &asked.sandbox).await {
-                Ok(was_there) => was_there,
-                Err(why) => {
-                    // Still there, as far as anyone may tell: run in again.
-                    // A destroy that timed out may yet have gone through;
-                    // its error is not told apart from a refusal here, so
-                    // the mark is cleared all the same (a job then started
-                    // in it fails `not_found`, as before the mark).
-                    if let Err(err) = mark(false).await {
-                        eprintln!("pill-hub: `{}` was not destroyed, and its mark could not be cleared (it lapses by itself): {err}", asked.sandbox);
-                    }
-                    return Err(format!("{} could not destroy `{}`: {why}", provider.name, asked.sandbox));
-                }
-            };
-            forget_destroyed_uploads(&places.config.data, &provider.id, &asked.sandbox);
-            if !job.sandbox_destroyed {
-                let command = pill_proto::command::Command::HubJobState(pill_proto::command::JobStateSet {
-                    job: job.id.clone(),
-                    state: job.state,
-                    exit_code: job.exit_code,
-                    reason: None,
-                    placement: None,
-                    output_bytes: 0,
-                    output_tail: None,
-                    sandbox_id: None,
-                    sandbox_destroyed: true,
-                });
-                record.hub(format!("job-sandbox-destroyed:{}", job.id), command).await.map_err(|why| format!("`{}` was destroyed, and the record could not be told: {why:?}", asked.sandbox))?;
-            }
-            Ok(json!({ "sandbox": asked.sandbox, "provider": provider.id, "job": job.id, "destroyed": true, "was_there": was_there }))
-        }
+        "board.list_channels" => built_on_heap(|| answer_board_list_channels(record, actor, name, args)),
+        "board.read" => built_on_heap(|| answer_board_read(record, actor, name, args)),
+        "board.search" => built_on_heap(|| answer_board_search(record, actor, name, args)),
+        "board.tasks" => built_on_heap(|| answer_board_tasks(record, actor, name, args)),
+        "board.leases" | "board.schedules" | "board.watches" => built_on_heap(|| answer_board_held(record, actor, name, args, now)),
+        "board.stats" => built_on_heap(|| answer_board_stats(record, actor, name, args, now)),
+        "board.grants_explain" => built_on_heap(|| answer_board_grants_explain(record, actor, name, args)),
+        "accounts.list" => built_on_heap(|| crate::upkeep::read(record, name, actor, now)),
+        "places.list" => built_on_heap(|| answer_places_list(record, with, actor, name, now)),
+        "places.targets" => built_on_heap(|| crate::targets::read(record, with.places, actor, args)),
+        "agent_node.list" => built_on_heap(|| answer_agent_node_list(record, with, actor, args)),
+        "providers.list" => Box::pin(std::future::ready(Ok(crate::providers::with_api_presets(crate::providers::registry().public())))),
+        "sandboxes.list" => built_on_heap(|| answer_sandboxes_list(record, with, actor, name, args)),
+        "sandbox.preview" => built_on_heap(|| answer_sandbox_preview(record, with, actor, name, args)),
+        "sandbox.preview_revoke" => built_on_heap(|| answer_sandbox_preview_revoke(record, with, actor, name, args)),
+        "sandbox.destroy" => built_on_heap(|| answer_sandbox_destroy(record, with, actor, name, args)),
         // A move of the hub checked, never started: a lazy tool since TP-2,
         // never a contact's conversation's or a sealed compartment's.
-        "hub.move_preflight" => {
-            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
-            let asked: pill_proto::reads::MovePreflight = crate::tool_args::from_args(args).map_err(shape)?;
-            // Each check walks the hub's data folder: a thread checks a
-            // few times a minute at most (TP-2 Review 2 N7).
-            if let Actor::Thread { thread } = actor {
-                if !crate::places::thread_preflight_allowed(thread) {
-                    return Err(format!("at most {} checks of a move a minute from one thread: wait, then check again", crate::places::THREAD_PREFLIGHTS_PER_MINUTE));
-                }
-            }
-            let places = with.places.ok_or("a move is checked on the hub")?;
-            // Each machine it would say something of, to a thread, is one its
-            // work reaches: any other reads as one that is not there.
-            if let Some(told) = crate::targets::machines_told(record, actor).await? {
-                crate::places::preflight_told(record, &asked, told).await?;
-            }
-            crate::places::preflight(places, asked).await
-        }
-        "fleet.status" => crate::fleet::status(record, with, actor, args).await,
-        "fleet.check" => crate::fleet::check(record, with, actor, args).await,
-        "release.whats_new" => crate::reads::release_whats_new(record, with, actor, args).await,
+        "hub.move_preflight" => built_on_heap(|| answer_hub_move_preflight(record, with, actor, name, args)),
+        "fleet.status" => built_on_heap(|| crate::fleet::status(record, with, actor, args)),
+        "fleet.check" => built_on_heap(|| crate::fleet::check(record, with, actor, args)),
+        "release.whats_new" => built_on_heap(|| crate::reads::release_whats_new(record, with, actor, args)),
         // The member's own past messages in a thread, for the composer's
         // Up, and a thread's lazy tool (TP-2), held to what it sees.
-        pill_proto::reads::THREAD_MEMBER_MESSAGES_READ => crate::reads::thread_member_messages(record, with, actor, args).await,
+        pill_proto::reads::THREAD_MEMBER_MESSAGES_READ => built_on_heap(|| crate::reads::thread_member_messages(record, with, actor, args)),
         // A look at a pill-router, connected or not (Settings → Harnesses,
         // and a thread's lazy tool since TP-2).
-        "pill_router.probe" => pill_router_probe(record, with, actor, args, now).await,
-        "threads.index" | "recall.search" | "recall.read" | "recall.ask" => crate::registry::read(record, with, actor, name, args).await,
-        // Both kept on the heap: every read's future is inside each of the
-        // way in's (`way_in::future_sizes`).
-        "threads.search" => Box::pin(crate::thread_search::search(record, with, actor, args)).await,
-        "thread.find" => Box::pin(crate::thread_search::find(record, with, actor, args)).await,
-        "wiki.index" | "wiki.read" | "wiki.search" | "wiki.history" | "wiki.asset_list" => crate::wiki::read(record, actor, name, args, now).await,
-        "wiki.asset_read" => {
-            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Contacts).await?;
-            crate::wiki::asset_read(with.way, record, actor, args).await
-        }
-        n if crate::sidebar_pages::READS.contains(&n) => crate::sidebar_pages::read(record, with, actor, n, args).await,
-        "outward.list" => {
-            let asked: pill_proto::OutwardListArgs = serde_json::from_value(if args.is_null() { serde_json::json!({}) } else { args }).map_err(|err| format!("the arguments of `outward.list`: {err}"))?;
-            let who = actor.clone();
-            let (rev, answer) = record.read(move |store| Ok((store.revision(), store.outward_list(&who, &asked)))).await.map_err(|err| err.to_string())?;
-            let mut answer = answer.map_err(|err| err.to_string())?;
-            answer["rev"] = serde_json::json!(rev);
-            Ok(answer)
-        }
-        "deliverables.list" | "deliverables.get" | "deliverables.revisions" | "deliverables.notes" | "deliverables.pins" => {
-            // One deliverable's or one pin's reads are bounded look-ups a
-            // person waits on (the Side Panel, Compare, a notice's card): on
-            // the fast readers, never behind a scan; a list, whole revisions
-            // past their cap or a batch of pins on the shared ones.
-            let fast = deliverables_read_uses_fast_pool(name, &args);
-            let (who, name) = (actor.clone(), name.to_owned());
-            let read = move |store: &pill_record::SqliteStore| Ok((store.revision(), store.deliverables_read(&who, &name, args)));
-            let (rev, answer) = if fast { record.read_fast(read).await } else { record.read(read).await }.map_err(|err| err.to_string())?;
-            let mut answer = answer.map_err(|err| err.to_string())?;
-            answer["rev"] = serde_json::json!(rev);
-            Ok(answer)
-        }
+        "pill_router.probe" => built_on_heap(|| pill_router_probe(record, with, actor, args, now)),
+        "threads.index" | "recall.search" | "recall.read" | "recall.ask" => built_on_heap(|| crate::registry::read(record, with, actor, name, args)),
+        "threads.search" => built_on_heap(|| crate::thread_search::search(record, with, actor, args)),
+        "thread.find" => built_on_heap(|| crate::thread_search::find(record, with, actor, args)),
+        "wiki.index" | "wiki.read" | "wiki.search" | "wiki.history" | "wiki.asset_list" => built_on_heap(|| crate::wiki::read(record, actor, name, args, now)),
+        "wiki.asset_read" => built_on_heap(|| answer_wiki_asset_read(record, with, actor, name, args)),
+        n if crate::sidebar_pages::READS.contains(&n) => built_on_heap(|| crate::sidebar_pages::read(record, with, actor, name, args)),
+        "outward.list" => built_on_heap(|| answer_outward_list(record, actor, args)),
+        "deliverables.list" | "deliverables.get" | "deliverables.revisions" | "deliverables.notes" | "deliverables.pins" => built_on_heap(|| answer_deliverables(record, actor, name, args)),
         // A skill's file, held to the skills that reach the thread; a
         // node's own skill folders, the workspace's (lazy tools since TP-2).
-        "skill.get_file" => {
-            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Contacts).await?;
-            crate::skills::get_file(with.way, record, actor, args).await
-        }
-        "node.detect_local_skills" => {
-            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
-            crate::reads::held_from_vm(record, actor, name).await?;
-            crate::skills::detect_local_skills(with.way, record, actor, args).await
-        }
+        "skill.get_file" => built_on_heap(|| answer_skill_get_file(record, with, actor, name, args)),
+        "node.detect_local_skills" => built_on_heap(|| answer_node_detect_local_skills(record, with, actor, name, args)),
         // What the machines are signed in to on forges, and a Git account
         // checked before it is added: the workspace's, never across a
         // sealed wall. A thread never sends a token: it names a kept
         // secret (`sign_in.secret_ref`).
-        "git.detect" | "git.verify" => {
-            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
-            if matches!(actor, Actor::Thread { .. }) && args.get("token").is_some_and(|token| !token.is_null()) {
-                return Err("a thread never sends a token: keep it as a secret and name it in `sign_in` (`secret_ref`)".into());
-            }
-            // Either may have a machine's own CLI asked who is signed in.
-            crate::reads::held_from_vm(record, actor, name).await?;
-            let way = with.way.ok_or("Git accounts are checked on the hub")?;
-            crate::git_setup::read(way, actor, name, args).await
-        }
+        "git.detect" | "git.verify" => built_on_heap(|| answer_git(record, with, actor, name, args)),
         // What there is to bring into Memory, and bringing it in (which
         // writes Memory: never a thread that only reads).
-        "memory.detect" | "memory.import_sessions" => {
-            let held = if name == "memory.import_sessions" { crate::reads::Held::Writes } else { crate::reads::Held::Sealed };
-            crate::reads::held_from_thread(record, actor, name, held).await?;
-            if name == "memory.detect" {
-                crate::reads::held_from_vm(record, actor, name).await?;
-            }
-            let way = with.way.ok_or("Memory is filled on the hub")?;
-            crate::memory_import::read(way, actor, name, args).await
-        }
-        "files.list_on_node" | "files.read_from_node" | "files.grep" | "files.volumes" | "files.find" | "files.recent" | "files.reveal" => {
-            let way = with.way.ok_or("files on a node are read on the hub")?;
-            let files = way.files.get().ok_or("this hub reads no files yet")?;
-            // On the heap: its walls and its answers stay out of every read's future.
-            Box::pin(files.agent_read(record, Some(way), actor, name, args)).await
-        }
-        "render.image" => crate::visual_render::read(with, actor, args).await,
+        "memory.detect" | "memory.import_sessions" => built_on_heap(|| answer_memory(record, with, actor, name, args)),
+        "files.list_on_node" | "files.read_from_node" | "files.grep" | "files.volumes" | "files.find" | "files.recent" | "files.reveal" => built_on_heap(|| answer_node_files(record, with, actor, name, args)),
+        "render.image" => built_on_heap(|| crate::visual_render::read(with, actor, args)),
         // A kept file's bytes: a thread's only one it may send, never a
         // contact's conversation's nor a sealed compartment's (lazy tools
         // since TP-2): an id is no wall, and a sealed thread's own file
         // reads stay its harness's own.
-        "attachment.picture" | "attachment.file" => {
-            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
-            if name == "attachment.picture" {
-                crate::visual_render::picture(with, actor, args).await
-            } else {
-                crate::visual_render::file(with, actor, args).await
-            }
-        }
-        crate::file_stream::TICKET_READ => {
-            let way = with.way.ok_or("a file is streamed from the hub")?;
-            way.streams.ticket(record, with, actor, args).await
-        }
-        crate::file_stream::UPLOAD_TICKET_READ => {
-            let way = with.way.ok_or("a file is sent up to the hub")?;
-            way.streams.upload_ticket(with, actor, args).await
-        }
+        "attachment.picture" | "attachment.file" => built_on_heap(|| answer_attachment(record, with, actor, name, args)),
+        crate::file_stream::TICKET_READ => built_on_heap(|| answer_stream_ticket(record, with, actor, args)),
+        crate::file_stream::UPLOAD_TICKET_READ => built_on_heap(|| answer_upload_ticket(with, actor, args)),
         // A temporary public link to a file through pill.link: it mints a
         // live capability, so never a contact's conversation's, a sealed
         // compartment's, a thread's that only reads, a routine's or a
         // page's (`Held::Writes`); the file is read as the caller's own
         // read of it (`file_downloads::link`).
-        pill_proto::reads::DOWNLOAD_LINK_READ => {
-            crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Writes).await?;
-            Box::pin(crate::file_downloads::link(record, with, actor, args)).await
-        }
+        pill_proto::reads::DOWNLOAD_LINK_READ => built_on_heap(|| answer_download_link(record, with, actor, name, args)),
         // Metered media renders (NI-W7): the member's app's (a thread's own
         // through `media_render_status`), held to what the caller sees.
-        n if pill_proto::media_render::MEDIA_RENDER_READS.contains(&n) => {
-            let way = with.way.ok_or("renders are read through the hub")?;
-            crate::integrations::media_render::read(way, actor, n, args).await
-        }
+        n if pill_proto::media_render::MEDIA_RENDER_READS.contains(&n) => built_on_heap(|| answer_media_render(with, actor, name, args)),
         // A cloud provider's documents (DL-4): the member's app's alone
         // (`pill_proto::reads::APP_ONLY_READS`).
-        n if crate::deliverable_providers::READS.contains(&n) => {
-            let way = with.way.ok_or("a cloud document is synced on the hub")?;
-            Box::pin(crate::deliverable_providers::read(way, actor, n, args)).await
-        }
+        n if crate::deliverable_providers::READS.contains(&n) => built_on_heap(|| answer_cloud_document(with, actor, name, args)),
         // pill.link cards in the In-app chat and the Active shared links
         // ledger (PC-3): the member's app's alone
         // (`pill_proto::reads::APP_ONLY_READS`).
-        n if crate::cards::app::READS.contains(&n) => {
-            let way = with.way.ok_or("cards are kept on the hub")?;
-            Box::pin(crate::cards::app::read(way, actor, n, args)).await
-        }
-        n if n.starts_with("assistant.") => crate::assistant::read(record, with, actor, name, args).await,
-        "hub.reset_plan" => crate::quota::reset_plan(record, actor, args, record.now()).await,
+        n if crate::cards::app::READS.contains(&n) => built_on_heap(|| answer_cards(with, actor, name, args)),
+        n if n.starts_with("assistant.") => built_on_heap(|| crate::assistant::read(record, with, actor, name, args)),
+        "hub.reset_plan" => built_on_heap(|| crate::quota::reset_plan(record, actor, args, record.now())),
         // Never a secret's value: a key is named, and said to be kept or not.
-        "dictation.status" => {
-            let _: pill_proto::dictation::StatusRead = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(shape)?;
-            let places = with.places.ok_or("dictation is read on the hub")?;
-            let status = places.dictation.status().await?;
-            serde_json::to_value(status).map_err(|err| err.to_string())
-        }
-        "dictation.vocab" => {
-            let asked: pill_proto::dictation::VocabRead = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(shape)?;
-            let places = with.places.ok_or("dictation is read on the hub")?;
-            places.dictation.vocab(asked.query.as_deref()).await
-        }
-        // A project's check-in state (Hive Check-In v2), read where the
-        // parity reads are.
-        "project.check_in_state" => crate::reads::read(record, with, actor, name, args).await,
-        // The latest location someone shares with a line, asked of its
-        // plugin under every check a send there passes.
-        "channel.location" => crate::reads::read(record, with, actor, name, args).await,
+        "dictation.status" => built_on_heap(|| answer_dictation_status(with, name, args)),
+        "dictation.vocab" => built_on_heap(|| answer_dictation_vocab(with, name, args)),
         // A step of an extension's setup from the owner's screen: the
         // owner's alone, held there (`crate::integrations::client_extension_pair`).
-        "integration.extension_pair" => {
-            let way = with.way.ok_or("an extension is set up through the hub")?;
-            crate::integrations::client_extension_pair(way, actor, &args).await
-        }
+        "integration.extension_pair" => built_on_heap(|| answer_integration_extension_pair(with, actor, args)),
         // What the catalog holds and what each machine can do with it, for
         // Settings (Wave B); never a secret.
         // A thread reads it as anyone but the owner does, never from a
         // contact's conversation (`crate::integrations::catalog_for_thread`).
-        crate::integrations::CATALOG_READ => {
-            let way = with.way.ok_or("the catalog is read through the hub")?;
-            match actor {
-                Actor::Thread { thread } => crate::integrations::catalog_for_thread(way, thread, &args).await,
-                _ => crate::integrations::client_catalog(way, actor, &args).await,
-            }
-        }
+        crate::integrations::CATALOG_READ => built_on_heap(|| answer_integration_catalog(with, actor, args)),
         // Each Link account's cards, bank accounts and balance: the
         // owner's alone, never a card's number.
-        crate::integrations::WALLET_LIST_READ => {
-            let way = with.way.ok_or("a wallet is read through the hub")?;
-            crate::integrations::stripe_link::wallet_list(way, actor, &args).await
-        }
+        crate::integrations::WALLET_LIST_READ => built_on_heap(|| answer_wallet_list(with, actor, args)),
         // Which of a profile's secrets its machine keeps: the owner's, or a
         // thread's that sets integrations up for him, never one in an
         // Isolated VM (`crate::integrations::secrets_status_for_thread`);
         // never a value.
-        crate::integrations::SECRETS_STATUS_READ => {
-            crate::reads::held_from_vm(record, actor, name).await?;
-            let way = with.way.ok_or("a profile's secrets are read through the hub")?;
-            match actor {
-                Actor::Thread { thread } => crate::integrations::secrets_status_for_thread(way, thread, &args).await,
-                _ => crate::integrations::client_secrets_status(way, actor, &args).await,
-            }
-        }
+        crate::integrations::SECRETS_STATUS_READ => built_on_heap(|| answer_secrets_status(record, with, actor, name, args)),
         // Sent on by [`read`] before here, but for `PARITY_ANSWERED_HERE`
         // (each answered by an arm above).
-        parity if pill_proto::reads::PARITY_READS.contains(&parity) => crate::reads::read(record, with, actor, parity, args).await,
-        other => Err(format!("`{other}` is not one of the reads")),
+        parity if pill_proto::reads::PARITY_READS.contains(&parity) => built_on_heap(|| crate::reads::read(record, with, actor, parity, args)),
+        other => Box::pin(std::future::ready(Err(format!("`{other}` is not one of the reads")))),
+    }
+}
+
+/// `board.list_channels`, for [`read_here`].
+async fn answer_board_list_channels(record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: BoardListChannels = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let who = reader(record, actor, asked.project).await?;
+    let (project, by, archived) = (who.project.clone(), actor.clone(), asked.archived);
+    let (rev, head, (channels, seen)) = record
+        .read(move |store| Ok((store.revision(), store.board_head(&project)?, store.board_channels(&project, Some(&by), archived)?)))
+        .await
+        .map_err(store_err)?;
+    let channels: Vec<_> = channels.into_iter().filter(|c| who.gate.allows(&c.channel.path)).collect();
+    Ok(json!({
+        "rev": rev,
+        "project": who.project,
+        "head": head,
+        "channels": channels,
+        "pinned": seen.as_ref().map(|r| r.pinned.clone()).unwrap_or_default(),
+        "muted": seen.as_ref().map(|r| r.muted.clone()).unwrap_or_default(),
+        "next": ["pill board read <channel>", "pill board read --all --after <seq>"],
+    }))
+}
+
+/// `board.read`, for [`read_here`].
+async fn answer_board_read(record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: BoardReadArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    if asked.wait.is_some_and(|w| w > 0) && asked.before.is_some() {
+        return Err("`wait` waits for messages newer than `after`: leave out `before` to wait".into());
+    }
+    if let (Some(after), Some(before)) = (asked.after, asked.before) {
+        if after >= before {
+            return Err(format!("a range reads the seqs strictly between `after` and `before`: `after` ({after}) must be below `before` ({before})"));
+        }
+    }
+    check_threads_read(&asked)?;
+    let who = reader(record, actor, asked.project.clone()).await?;
+    let agent = matches!(actor, Actor::Thread { .. });
+    // `fields` no message could hold are refused now, never after
+    // a wait: what the page says of its channel is checked with it.
+    if agent && crate::projection::has_fields(&asked.fields) {
+        let view = crate::projection::effective_view(asked.view, true, true, false);
+        crate::projection::check_fields(&asked.fields, &board_post_keys(false), view)?;
+    }
+    if !asked.threads.is_empty() {
+        return read_threads(record, actor, &who, &asked, agent).await;
+    }
+    let scope = if asked.all { BoardScope::All } else { scope_of(asked.channel.as_deref())? };
+    let scope = board_scope(record, &who, scope).await?;
+    if asked.thread.is_none() {
+        who.scope(&scope)?;
+    }
+    let wait = asked.wait.unwrap_or(0).min(READ_WAIT_MOST);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(wait));
+    // Woken only when some board moves (`Record::follow_board`), and
+    // read again only when this project's has: never on every
+    // commit of the workspace.
+    let mut follow = record.follow_board();
+    loop {
+        // Taken before the read: a board that moves after this is
+        // seen by the wait below, never lost between the read and it.
+        follow.borrow_and_update();
+        let gen_before = record.board_gen(&who.project);
+        let (project, filter, me, within) = (who.project.clone(), asked.filter.clone(), who.me.clone(), scope.clone());
+        // Every reader's default is `BOARD_READ_DEFAULT` (a thread's
+        // look over a channel had fewer threads of its own until it
+        // came down to the same); `more` and `next` say there are others.
+        let limit = pill_record::read_limit(asked.limit);
+        let (thread, after, before) = (asked.thread, asked.after, asked.before);
+        let notices = asked.notices.unwrap_or(thread.is_some() && !asked.latest_only);
+        let by = actor.clone();
+        let latest_only = asked.latest_only;
+        // One thread's page as it is (`board_read_is_fast`) is read
+        // on the short readers, never behind a long read; anything
+        // that may look past its page on the shared ones.
+        let fast = board_read_is_fast(&asked, limit, notices);
+        let read = move |store: &pill_record::SqliteStore| {
+            let mut matcher = store.board_matcher(&project, &by, within.clone(), &filter, me.as_deref())?;
+            matcher.notices = notices;
+            let query = BoardQuery { project, scope: within, thread, matcher, after, before, limit };
+            let view = if latest_only { store.board_read_latest(&query)? } else { store.board_read(&query)? };
+            Ok((store.revision(), view))
+        };
+        let (rev, mut view) = if fast { record.read_fast(read).await } else { record.read(read).await }.map_err(store_err)?;
+        // A thread the caller may not read is refused as one that
+        // is not there, word for word: a read never tells a hidden
+        // thread, or where it is, from none.
+        if let (Some(root), Some(seq)) = (&view.root, thread) {
+            if !who.gate.allows(&root.path) {
+                return Err(not_on_board(seq));
+            }
+        }
+        view.posts.retain(|p| who.gate.allows(&p.path));
+        view.threads.retain(|t| who.gate.allows(&t.root.path));
+        let empty = view.posts.is_empty() && view.threads.is_empty();
+        if !empty || wait == 0 || tokio::time::Instant::now() >= deadline {
+            let mut next = pill_record::next_of(&view, &scope);
+            // Only the newest reply came: older ones that match are
+            // read back from it.
+            if let (true, true, Some(root), Some(newest)) = (asked.latest_only, view.more, &view.root, view.posts.first()) {
+                next.push(format!("pill board read {} --before {}", root.seq, newest.seq));
+            }
+            // Which message brought each thread into a page read on
+            // `after` a seq: a cut page reads on from its last.
+            let moved: Vec<Option<u64>> = view.threads.iter().map(|t| t.moved).collect();
+            // A poll for replies from the root on: the caller has
+            // the root already. From before it, the root is new. A
+            // task's root always comes: its state, claim and result
+            // change after it was posted.
+            let drop_root = asked.thread.is_some()
+                && matches!((asked.after, &view.root), (Some(after), Some(root)) if after >= root.seq && root.task.is_none());
+            let mut out = serde_json::to_value(&view).map_err(store_err)?;
+            out["rev"] = json!(rev);
+            out["next"] = json!(next);
+            if agent {
+                lean_for_a_thread(&mut out, drop_root);
+                let at = match &scope {
+                    BoardScope::All => "--all".to_owned(),
+                    other => other.to_string(),
+                };
+                page_for_a_thread(&mut out, &asked, &moved, &at)?;
+            }
+            // Each read `next` says to run is filtered as this one
+            // was: following it never widens the read.
+            let flags = pill_record::filter_flags(&asked.filter);
+            if let (false, Some(next)) = (flags.is_empty(), out["next"].as_array_mut()) {
+                for line in next.iter_mut() {
+                    if let Some(read) = line.as_str().filter(|l| l.starts_with("pill board read ")) {
+                        *line = json!(format!("{read}{flags}"));
+                    }
+                }
+            }
+            return Ok(out);
+        }
+        // Nothing yet: wait for this project's board to move. Another
+        // project's board moving is waited past without a read.
+        loop {
+            match tokio::time::timeout_at(deadline, follow.changed()).await {
+                Ok(Err(_)) => return Err("the record stopped".into()),
+                // The deadline: read once more, and answer.
+                Err(_) => break,
+                Ok(Ok(())) if record.board_gen(&who.project) == gen_before => continue,
+                Ok(Ok(())) => {
+                    // A burst of posts is read once, never past the deadline.
+                    tokio::time::sleep(TRY_EVERY.min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// `board.search`, for [`read_here`].
+async fn answer_board_search(record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: BoardSearchArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let who = reader(record, actor, asked.project.clone()).await?;
+    let within = scope_of(asked.within.as_deref())?;
+    let within = board_scope(record, &who, within).await?;
+    who.scope(&within)?;
+    let limit = pill_record::list_limit(asked.limit);
+    let (project, words, before) = (who.project.clone(), asked.query.clone(), asked.before);
+    let (rev, mut posts) = record
+        .read(move |store| Ok((store.revision(), store.board_search(&project, &words, &within, before, limit)?)))
+        .await
+        .map_err(store_err)?;
+    posts.retain(|p| who.gate.allows(&p.path));
+    let next: Vec<String> = posts.first().map(|p| vec![format!("pill board read {}", p.thread_seq())]).unwrap_or_default();
+    let mut out = json!({ "rev": rev, "project": who.project, "query": asked.query, "posts": posts, "next": next });
+    if matches!(actor, Actor::Thread { .. }) {
+        search_for_a_thread(&mut out);
+    }
+    Ok(out)
+}
+
+/// `board.tasks`, for [`read_here`].
+async fn answer_board_tasks(record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: BoardTasksArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let who = reader(record, actor, asked.project.clone()).await?;
+    let scope = scope_of(asked.channel.as_deref())?;
+    let scope = board_scope(record, &who, scope).await?;
+    who.scope(&scope)?;
+    let states = states_of(asked.state.as_deref())?;
+    let limit = pill_record::list_limit(asked.limit);
+    let filter = pill_proto::BoardFilter { labels: asked.labels.clone(), by: asked.by.iter().cloned().collect(), ..Default::default() };
+    let (project, me, within, by) = (who.project.clone(), who.me.clone(), scope.clone(), actor.clone());
+    let (rev, mut tasks) = record
+        .read(move |store| {
+            let matcher = store.board_matcher(&project, &by, within.clone(), &filter, me.as_deref())?;
+            Ok((store.revision(), store.board_tasks(&project, &within, &states, &matcher, limit)?))
+        })
+        .await
+        .map_err(store_err)?;
+    tasks.retain(|t| who.gate.allows(&t.path));
+    let at = match &scope {
+        BoardScope::All => "*".to_owned(),
+        other => other.to_string(),
+    };
+    Ok(json!({ "rev": rev, "project": who.project, "tasks": tasks, "next": [format!("pill board tasks claim --ready {at} --wait 10m")] }))
+}
+
+/// `board.leases` and `board.schedules` and `board.watches`, for [`read_here`].
+async fn answer_board_held(record: &Record, actor: &Actor, name: &str, args: Value, now: Millis) -> Result<Value, String> {
+    let asked: BoardOnProject = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let who = reader(record, actor, asked.project.clone()).await?;
+    let mine = if asked.mine { who.thread.clone() } else { None };
+    if asked.mine && mine.is_none() {
+        return Err("`mine` is a thread's: only a thread holds leases, schedules and watches".into());
+    }
+    // A thread is shown only what is held by a thread it sees: never
+    // a lease, schedule or watch of one held from it (the
+    // assistant's conversations, the owner's own) or across a
+    // sealed compartment, as the threads index holds them.
+    let sight = match &who.thread {
+        Some(_) => Some(crate::reads::sight(record, actor).await?),
+        None => None,
+    };
+    let sees = move |thread: &ThreadId| sight.as_ref().is_none_or(|s| s.sees_thread_id(thread));
+    let (project, what, gate) = (who.project.clone(), name.to_owned(), who.gate.clone());
+    let (rev, rows) = record
+        .read(move |store| {
+            let rows = match what.as_str() {
+                "board.leases" => serde_json::to_value(store.board_leases(&project, mine.as_ref(), now)?.into_iter().filter(|l| gate.allows(&l.path) && sees(&l.holder)).collect::<Vec<_>>())?,
+                "board.schedules" => serde_json::to_value(store.board_schedules(&project, mine.as_ref())?.into_iter().filter(|s| gate.allows(&s.path) && sees(&s.by)).collect::<Vec<_>>())?,
+                _ => serde_json::to_value(store.board_watches(&project, mine.as_ref())?.into_iter().filter(|w| sees(&w.thread)).collect::<Vec<_>>())?,
+            };
+            Ok((store.revision(), rows))
+        })
+        .await
+        .map_err(store_err)?;
+    let key = name.trim_start_matches("board.");
+    let mut out = json!({ "rev": rev, "project": who.project, "now": now, key: rows });
+    if let Some(me) = &who.thread {
+        own_first_for_a_thread(&mut out, key, me, asked.mine);
+    }
+    Ok(out)
+}
+
+/// `board.stats`, for [`read_here`].
+async fn answer_board_stats(record: &Record, actor: &Actor, name: &str, args: Value, now: Millis) -> Result<Value, String> {
+    let asked: BoardStatsArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let who = reader(record, actor, asked.project.clone()).await?;
+    let scope = scope_of(asked.channel.as_deref())?;
+    let scope = board_scope(record, &who, scope).await?;
+    who.scope(&scope)?;
+    let since = now - i64::from(asked.since.unwrap_or(3600)) * 1000;
+    // Counted over the channels the caller may read only: with no
+    // channel named the scope is the whole board, hidden ones too.
+    let (project, gate) = (who.project.clone(), who.gate.clone());
+    let (rev, stats) = record.read(move |store| Ok((store.revision(), store.board_stats(&project, &scope, &gate, since, now)?))).await.map_err(store_err)?;
+    let mut out = serde_json::to_value(&stats).map_err(store_err)?;
+    out["rev"] = json!(rev);
+    out["project"] = json!(who.project);
+    Ok(out)
+}
+
+/// `board.grants_explain`, for [`read_here`].
+async fn answer_board_grants_explain(record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: BoardGrantsExplain = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let who = reader(record, actor, Some(asked.project.clone())).await?;
+    let path = pill_proto::board_path(&asked.channel)?;
+    let (project, typed, at) = (who.project.clone(), asked.who.clone(), path.clone());
+    let by = actor.clone();
+    let (grants, (whom, shown), from_outside) = record
+        .read(move |store| {
+            let (whom, shown) = store.board_who(&project, &by, &typed)?;
+            // A thread of no project here: the owner's own thread
+            // outside projects, the only one `board_who` finds so.
+            let from_outside = match &whom.thread {
+                Some(thread) => store.find::<Thread>(thread.as_str())?.is_some_and(|row| row.project.as_ref() != Some(&project)),
+                None => false,
+            };
+            Ok((store.board_grants(&project)?, (whom, shown), from_outside))
+        })
+        .await
+        .map_err(store_err)?;
+    let decided = pill_record::grant_for(&grants, &whom, &at).cloned();
+    let default = if whom.outside.is_some() {
+        "nothing: an outside caller needs a grant"
+    } else if from_outside {
+        FROM_OUTSIDE
+    } else {
+        "read, post, label and claim on its own project's board; Hive threads administer it too"
+    };
+    // From outside the project a grant narrows read, post and label
+    // and never widens past them (`reduce::board::may_on`): only
+    // what it may do is said.
+    let perms = decided.as_ref().map(|g| g.perms.iter().filter(|p| !from_outside || OUTSIDE_PERMS.contains(p)).map(|p| p.as_str()).collect::<Vec<_>>());
+    let mut said = json!({
+        "who": shown,
+        "channel": path,
+        "grant": decided,
+        "perms": perms,
+        "default": decided.is_none().then_some(default),
+        "grants": grants,
+    });
+    if from_outside && decided.is_some() {
+        said["cap"] = json!(FROM_OUTSIDE);
+    }
+    Ok(said)
+}
+
+/// `places.list`, for [`read_here`].
+async fn answer_places_list(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, now: Millis) -> Result<Value, String> {
+    let mut list = crate::upkeep::read(record, name, actor, now).await?;
+    // Agent-Managed nodes, by the integration they were made
+    // through: never among the machines.
+    list["agent_managed_sandboxes"] = built_on_heap(|| crate::agent_managed_nodes::for_places_list(record, with.places, actor)).await;
+    // Each machine's version and its part in a rollout.
+    if let Some(fleet) = with.places.and_then(|p| p.fleet.get()) {
+        fleet.annotate(&mut list).await;
+    }
+    // How the relay connection is now, live: beside how screens
+    // reach the hub, for whoever is shown that.
+    if let (Some(relay), false) = (with.places.and_then(|p| p.relay.get()), list["connection"].is_null()) {
+        list["relay_status"] = serde_json::to_value(relay.status()).unwrap_or_default();
+    }
+    // Sandbox jobs running and waiting, in all and on each provider,
+    // with their caps, overflow and minutes used: counts alone.
+    if let Some(jobs) = with.places.and_then(|p| p.jobs.get()).cloned() {
+        // On the heap: a read's future stays small (`way_in::future_sizes`).
+        if let Some(mut status) = built_on_heap(|| jobs.sandbox_status()).await {
+            // Threads' own sandboxes share their provider's host with
+            // its jobs: said beside them, so one full of them never
+            // reads as idle (`0/60`). Live here is running, starting
+            // or waking. Then each provider's threads running in a
+            // sandbox now (`running` alone, as its row says it):
+            // counts alone, as its jobs are. One read of them for
+            // both; none said when it fails, never a zero.
+            if let Some(counts) = with.places.and_then(|p| p.sandbox_links.get()).and_then(|links| links.thread_vm_counts()) {
+                crate::placement::with_thread_vms_status(&mut status, counts.iter().map(|(id, c)| (id, c.live, c.sleeping)));
+                annotate_threads_running(&mut status, &counts);
+            }
+            list["sandbox_jobs"] = status;
+        }
+    }
+    Ok(list)
+}
+
+/// `agent_node.list`, for [`read_here`].
+async fn answer_agent_node_list(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let _: pill_proto::reads::ReadAll = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `agent_node.list`: {err}"))?;
+    // On the heap: a read's future stays small (`way_in::future_sizes`).
+    built_on_heap(|| crate::agent_managed_nodes::read(record, with.places, actor)).await
+}
+
+/// `sandboxes.list`, for [`read_here`].
+async fn answer_sandboxes_list(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let mut asked: pill_proto::reads::SandboxesList = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let places = with.places.ok_or("sandbox providers are read on the hub")?;
+    // The provider named, else the workspace's default: its only
+    // one, the one heavy jobs go to, or the sandbox the work's
+    // target (its thread's, project's, or the workspace's) names.
+    // A thread is never listed a provider whose reach leaves its
+    // work out, named or by default.
+    let by = actor.clone();
+    let scope = record.read(move |store| list_scope(store, &by)).await.map_err(|err| err.to_string())??;
+    // None named: every provider in reach that lists is asked, so
+    // one that fails is said beside the others' sandboxes. With none
+    // that lists, or a warm list, the default is taken as below.
+    if asked.provider.is_none() && asked.list == pill_proto::reads::SandboxList::Live {
+        // On the heap: a read's future stays small (`way_in::future_sizes`).
+        if let Some(page) = built_on_heap(|| list_several(record, places, actor, &scope, &asked)).await {
+            return page;
+        }
+    }
+    let provider = pill_proto::sandbox_jobs::list_provider_for(&scope.ws.sandbox_providers, asked.provider.as_ref(), scope.target.as_ref(), scope.reaching.as_ref())?;
+    // A thread sees its own project's sandboxes alone, and only of
+    // a provider that says which project each is: nothing of
+    // another project, sealed or not, is named to it.
+    let Some(own) = scope.own else {
+        // The member sees the threads' sandboxes the hub keeps
+        // beside the provider's own list, asleep ones too.
+        // Every live read of the member's is told apart (a thread's or
+        // a job's, how it stands, what it runs), whatever the provider
+        // runs: a provider for jobs alone too.
+        if let (Actor::Member { member }, pill_proto::reads::SandboxList::Live) = (actor, asked.list) {
+            let (items, capped, bindings) = member_live(record, places, member, provider, None).await?;
+            // A provider that lists nothing, runs no thread and holds
+            // none is refused as any list of it is.
+            if lists_none(provider, &bindings) {
+                return places.sandboxes.list(provider, &asked).await;
+            }
+            return Ok(crate::sandboxes::member_page(items, capped, bindings, &asked, provider.effective_capabilities().resume));
+        }
+        return places.sandboxes.list(provider, &asked).await;
+    };
+    let Some((project, name)) = own else { return Err("a thread outside any project sees no sandboxes".into()) };
+    if let Some(why) = thread_list_refusal(asked.list, provider) {
+        return Err(why);
+    }
+    let Actor::Thread { thread: caller } = actor else { return Err("a thread outside any project sees no sandboxes".into()) };
+    // Live alone here (`thread_list_refusal`): one that lists none is
+    // refused as any list of it is.
+    if !provider.fields.live_sandboxes {
+        return places.sandboxes.list(provider, &asked).await;
+    }
+    let ThreadLive { items, capped, jobs, seen } = thread_live(record, places, provider, caller, &project, None).await?;
+    // Its own project's alone, by whichever words the provider has
+    // for it: `projects` says those, or its id where there is none.
+    let items = crate::sandboxes::of_project(items, &[name, project.to_string()]);
+    asked.project = None;
+    let mut answer = crate::sandboxes::thread_page(items, &jobs, &seen, &asked, capped);
+    if answer["projects"].as_array().is_none_or(Vec::is_empty) {
+        answer["projects"] = json!([project]);
+    }
+    Ok(answer)
+}
+
+/// `sandbox.preview`, for [`read_here`].
+async fn answer_sandbox_preview(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::SandboxPreview = crate::tool_args::from_args(args).map_err(shape(name))?;
+    // A sandbox a job kept: its owner's (the thread's, its project's
+    // Hive, or the member), through the provider's private address.
+    // Held to its owner, not to the provider's reach now: it was
+    // made while the reach covered the work, and like a job the hub
+    // reattaches to (`jobs::reattachable`) or a destroy
+    // (`sandbox.destroy`) it reaches a sandbox already made, never
+    // picks a provider. A new job in it is held to that reach
+    // (`sandbox_jobs::job_providers_for`).
+    if let Some(sandbox) = &asked.sandbox {
+        let places = with.places.ok_or("sandboxes are reached on the hub")?;
+        let (provider, job) = kept_sandbox_reached(record, actor, sandbox, asked.provider.as_ref()).await?;
+        if let Some(why) = kept_preview_refusal(&job, sandbox, record.now()) {
+            return Err(why);
+        }
+        if asked.port == 0 {
+            return Err("a port is 1 to 65535".into());
+        }
+        let endpoint = places.sandboxes.private_endpoint(&provider, sandbox, asked.port, places.config.sandbox_loopback_endpoints).await?;
+        return Ok(kept_preview(&endpoint, asked.port, sandbox, &job, provider.effective_capabilities().endpoint_revoke));
+    }
+    let links = with.places.and_then(|p| p.sandbox_links.get()).ok_or("this hub runs no thread in a cloud sandbox")?;
+    // A thread asks for its own sandbox's alone; the member names one.
+    let thread = match (actor, &asked.thread) {
+        (Actor::Thread { thread }, Some(named)) if named != thread => return Err("a thread previews its own sandbox alone".into()),
+        (Actor::Thread { thread }, _) => thread.clone(),
+        (Actor::Member { .. } | Actor::Hub, Some(named)) => named.clone(),
+        (Actor::Member { .. } | Actor::Hub, None) => return Err("name the `thread` whose sandbox to preview".into()),
+        _ => return Err("a thread or the member previews a sandbox".into()),
+    };
+    links.preview(&thread, asked.port).await
+}
+
+/// `sandbox.preview_revoke`, for [`read_here`].
+async fn answer_sandbox_preview_revoke(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    // Refused here too, however it is asked: its tool is held from a
+    // contact's conversation and a thread that only reads.
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Changes).await?;
+    let asked: pill_proto::reads::SandboxPreviewRevoke = crate::tool_args::from_args(args).map_err(shape(name))?;
+    // A sandbox a job kept: whoever may preview it, while it may be.
+    if let Some(sandbox) = &asked.sandbox {
+        let places = with.places.ok_or("sandboxes are reached on the hub")?;
+        let (provider, job) = kept_sandbox_reached(record, actor, sandbox, asked.provider.as_ref()).await?;
+        if let Some(why) = kept_preview_refusal(&job, sandbox, record.now()) {
+            return Err(why);
+        }
+        if asked.port == 0 {
+            return Err("a port is 1 to 65535".into());
+        }
+        // A thread's own cloud sandbox is never reached so, even one
+        // a job's id were to name: this path does not know its
+        // server's port, whose link the hub runs the thread over.
+        if places.sandbox_links.get().and_then(|links| links.bound_thread(&provider.id, sandbox)).is_some() {
+            return Err(format!("`{sandbox}` is a thread's own cloud sandbox: name its `thread`, not `sandbox`"));
+        }
+        let done = places.sandboxes.revoke_private_endpoint(&provider, sandbox, asked.port).await?;
+        return Ok(json!({ "port": done.port, "public": done.public, "sandbox": sandbox, "job": job.id, "revoked": done.revoked, "was_open": done.was_open }));
+    }
+    let links = with.places.and_then(|p| p.sandbox_links.get()).ok_or("this hub runs no thread in a cloud sandbox")?;
+    // A thread revokes its own sandbox's; its project's Hive another
+    // thread's of the project too, so a link a worker leaked is
+    // ended at once; the member names one.
+    let thread = match (actor, asked.thread) {
+        (Actor::Thread { thread }, None) => thread.clone(),
+        (Actor::Thread { thread }, Some(named)) if named == *thread => named,
+        (Actor::Thread { thread }, Some(named)) => {
+            let (me, of) = (thread.clone(), named.clone());
+            if !record.read(move |store| hive_revokes_for(store, &me, &of)).await.map_err(store_err)? {
+                return Err("a thread revokes its own sandbox's links alone, or as its project's Hive those of a thread of the project".into());
+            }
+            named
+        }
+        (Actor::Member { .. } | Actor::Hub, Some(named)) => named,
+        (Actor::Member { .. } | Actor::Hub, None) => return Err("name the `thread` whose sandbox's links to revoke".into()),
+        _ => return Err("a thread or the member revokes a sandbox's links".into()),
+    };
+    links.revoke_preview(&thread, asked.port).await
+}
+
+/// `sandbox.destroy`, for [`read_here`].
+async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::SandboxDestroy = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let places = with.places.ok_or("sandboxes are destroyed on the hub")?;
+    let (provider, job) = match kept_sandbox_reached(record, actor, &asked.sandbox, asked.provider.as_ref()).await {
+        Ok(kept) => kept,
+        // No job says it kept it: one a job left as it was being
+        // made (the hub restarted before its answer came), perhaps.
+        // On the heap: a read's future stays small (`way_in::future_sizes`).
+        Err(why) if why == no_kept_sandbox(&asked.sandbox) => return built_on_heap(|| destroy_orphan(record, places, actor, asked, why)).await,
+        Err(why) => return Err(why),
+    };
+    // A thread's own cloud sandbox is never a job's to destroy, even
+    // one a job's id were to name.
+    if places.sandbox_links.get().and_then(|links| links.bound_thread(&provider.id, &asked.sandbox)).is_some() {
+        return Err(format!("`{}` is a thread's own cloud sandbox: it is never destroyed here", asked.sandbox));
+    }
+    // Never pulled out from under a job running in it, nor from
+    // under the thread that keeps it while that thread works.
+    let (who, id, on, keeper, now) = (actor.clone(), asked.sandbox.clone(), provider.id.clone(), job.clone(), record.now());
+    if let Some(why) = record.read(move |store| kept_destroy_refusal(store, &who, &on, &id, &keeper, now)).await.map_err(|err| err.to_string())? {
+        return Err(why);
+    }
+    // Marked being destroyed before the provider is asked: the
+    // record weighs that mark with every `job.start` in its one
+    // writer, refusing it while a job is queued or running in the
+    // sandbox (one started since the check above) and refusing a
+    // job in it while marked, so none starts there mid-destroy.
+    let mark = |destroying: bool| {
+        let id = format!("job-sandbox-destroying:{}:{destroying}:{}:{}", job.id, record.now(), DESTROY_MARKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        record.hub(id, pill_proto::command::Command::HubSandboxDestroying(pill_proto::command::SandboxDestroying { job: job.id.clone(), destroying }))
+    };
+    if let Err(refused) = mark(true).await {
+        // Said to the hub, of every job in it: `actor` is told only
+        // of those it may know of.
+        let (who, on, id) = (actor.clone(), provider.id.clone(), asked.sandbox.clone());
+        return Err(record.read(move |store| mark_destroy_refusal(store, &who, &on, &id, &refused)).await.map_err(store_err)?);
+    }
+    // The provider is asked every time, the record's word or not: a
+    // sandbox its time to live ended, or one whose last destroy was
+    // never recorded, is let go of all the same. One already gone is
+    // destroyed as far as anyone may tell.
+    let was_there = match places.sandboxes.destroy_gone_ok(&provider, &asked.sandbox).await {
+        Ok(was_there) => was_there,
+        Err(why) => {
+            // Still there, as far as anyone may tell: run in again.
+            // A destroy that timed out may yet have gone through;
+            // its error is not told apart from a refusal here, so
+            // the mark is cleared all the same (a job then started
+            // in it fails `not_found`, as before the mark).
+            if let Err(err) = mark(false).await {
+                eprintln!("pill-hub: `{}` was not destroyed, and its mark could not be cleared (it lapses by itself): {err}", asked.sandbox);
+            }
+            return Err(format!("{} could not destroy `{}`: {why}", provider.name, asked.sandbox));
+        }
+    };
+    forget_destroyed_uploads(&places.config.data, &provider.id, &asked.sandbox);
+    if !job.sandbox_destroyed {
+        let command = pill_proto::command::Command::HubJobState(pill_proto::command::JobStateSet {
+            job: job.id.clone(),
+            state: job.state,
+            exit_code: job.exit_code,
+            reason: None,
+            placement: None,
+            output_bytes: 0,
+            output_tail: None,
+            sandbox_id: None,
+            sandbox_destroyed: true,
+        });
+        record.hub(format!("job-sandbox-destroyed:{}", job.id), command).await.map_err(|why| format!("`{}` was destroyed, and the record could not be told: {why:?}", asked.sandbox))?;
+    }
+    Ok(json!({ "sandbox": asked.sandbox, "provider": provider.id, "job": job.id, "destroyed": true, "was_there": was_there }))
+}
+
+/// `hub.move_preflight`, for [`read_here`].
+async fn answer_hub_move_preflight(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
+    let asked: pill_proto::reads::MovePreflight = crate::tool_args::from_args(args).map_err(shape(name))?;
+    // Each check walks the hub's data folder: a thread checks a
+    // few times a minute at most (TP-2 Review 2 N7).
+    if let Actor::Thread { thread } = actor {
+        if !crate::places::thread_preflight_allowed(thread) {
+            return Err(format!("at most {} checks of a move a minute from one thread: wait, then check again", crate::places::THREAD_PREFLIGHTS_PER_MINUTE));
+        }
+    }
+    let places = with.places.ok_or("a move is checked on the hub")?;
+    // Each machine it would say something of, to a thread, is one its
+    // work reaches: any other reads as one that is not there.
+    if let Some(told) = crate::targets::machines_told(record, actor).await? {
+        crate::places::preflight_told(record, &asked, told).await?;
+    }
+    crate::places::preflight(places, asked).await
+}
+
+/// `wiki.asset_read`, for [`read_here`].
+async fn answer_wiki_asset_read(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Contacts).await?;
+    crate::wiki::asset_read(with.way, record, actor, args).await
+}
+
+/// `outward.list`, for [`read_here`].
+async fn answer_outward_list(record: &Record, actor: &Actor, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::OutwardListArgs = serde_json::from_value(if args.is_null() { serde_json::json!({}) } else { args }).map_err(|err| format!("the arguments of `outward.list`: {err}"))?;
+    let who = actor.clone();
+    let (rev, answer) = record.read(move |store| Ok((store.revision(), store.outward_list(&who, &asked)))).await.map_err(|err| err.to_string())?;
+    let mut answer = answer.map_err(|err| err.to_string())?;
+    answer["rev"] = serde_json::json!(rev);
+    Ok(answer)
+}
+
+/// `deliverables.list` and `deliverables.get` and `deliverables.revisions` and `deliverables.notes` and `deliverables.pins`, for [`read_here`].
+async fn answer_deliverables(record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    // One deliverable's or one pin's reads are bounded look-ups a
+    // person waits on (the Side Panel, Compare, a notice's card): on
+    // the fast readers, never behind a scan; a list, whole revisions
+    // past their cap or a batch of pins on the shared ones.
+    let fast = deliverables_read_uses_fast_pool(name, &args);
+    let (who, name) = (actor.clone(), name.to_owned());
+    let read = move |store: &pill_record::SqliteStore| Ok((store.revision(), store.deliverables_read(&who, &name, args)));
+    let (rev, answer) = if fast { record.read_fast(read).await } else { record.read(read).await }.map_err(|err| err.to_string())?;
+    let mut answer = answer.map_err(|err| err.to_string())?;
+    answer["rev"] = serde_json::json!(rev);
+    Ok(answer)
+}
+
+/// `skill.get_file`, for [`read_here`].
+async fn answer_skill_get_file(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Contacts).await?;
+    crate::skills::get_file(with.way, record, actor, args).await
+}
+
+/// `node.detect_local_skills`, for [`read_here`].
+async fn answer_node_detect_local_skills(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
+    crate::reads::held_from_vm(record, actor, name).await?;
+    crate::skills::detect_local_skills(with.way, record, actor, args).await
+}
+
+/// `git.detect` and `git.verify`, for [`read_here`].
+async fn answer_git(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
+    if matches!(actor, Actor::Thread { .. }) && args.get("token").is_some_and(|token| !token.is_null()) {
+        return Err("a thread never sends a token: keep it as a secret and name it in `sign_in` (`secret_ref`)".into());
+    }
+    // Either may have a machine's own CLI asked who is signed in.
+    crate::reads::held_from_vm(record, actor, name).await?;
+    let way = with.way.ok_or("Git accounts are checked on the hub")?;
+    crate::git_setup::read(way, actor, name, args).await
+}
+
+/// `memory.detect` and `memory.import_sessions`, for [`read_here`].
+async fn answer_memory(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let held = if name == "memory.import_sessions" { crate::reads::Held::Writes } else { crate::reads::Held::Sealed };
+    crate::reads::held_from_thread(record, actor, name, held).await?;
+    if name == "memory.detect" {
+        crate::reads::held_from_vm(record, actor, name).await?;
+    }
+    let way = with.way.ok_or("Memory is filled on the hub")?;
+    crate::memory_import::read(way, actor, name, args).await
+}
+
+/// `files.list_on_node` and `files.read_from_node` and `files.grep` and `files.volumes` and `files.find` and `files.recent` and `files.reveal`, for [`read_here`].
+async fn answer_node_files(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("files on a node are read on the hub")?;
+    let files = way.files.get().ok_or("this hub reads no files yet")?;
+    // On the heap: its walls and its answers stay out of every read's future.
+    built_on_heap(|| files.agent_read(record, Some(way), actor, name, args)).await
+}
+
+/// `attachment.picture` and `attachment.file`, for [`read_here`].
+async fn answer_attachment(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
+    if name == "attachment.picture" {
+        crate::visual_render::picture(with, actor, args).await
+    } else {
+        crate::visual_render::file(with, actor, args).await
+    }
+}
+
+/// A ticket to stream a file (`TICKET_READ`), for [`read_here`].
+async fn answer_stream_ticket(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("a file is streamed from the hub")?;
+    way.streams.ticket(record, with, actor, args).await
+}
+
+/// A ticket to send a file up (`UPLOAD_TICKET_READ`), for [`read_here`].
+async fn answer_upload_ticket(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("a file is sent up to the hub")?;
+    way.streams.upload_ticket(with, actor, args).await
+}
+
+/// A temporary public link to a file (`DOWNLOAD_LINK_READ`), for [`read_here`].
+async fn answer_download_link(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Writes).await?;
+    built_on_heap(|| crate::file_downloads::link(record, with, actor, args)).await
+}
+
+/// A metered media render (`MEDIA_RENDER_READS`), for [`read_here`].
+async fn answer_media_render(with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("renders are read through the hub")?;
+    crate::integrations::media_render::read(way, actor, name, args).await
+}
+
+/// A cloud provider's document (`deliverable_providers::READS`), for [`read_here`].
+async fn answer_cloud_document(with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("a cloud document is synced on the hub")?;
+    built_on_heap(|| crate::deliverable_providers::read(way, actor, name, args)).await
+}
+
+/// pill.link cards (`cards::app::READS`), for [`read_here`].
+async fn answer_cards(with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("cards are kept on the hub")?;
+    built_on_heap(|| crate::cards::app::read(way, actor, name, args)).await
+}
+
+/// `dictation.status`, for [`read_here`].
+async fn answer_dictation_status(with: &crate::registry::ReadWith<'_>, name: &str, args: Value) -> Result<Value, String> {
+    let _: pill_proto::dictation::StatusRead = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(shape(name))?;
+    let places = with.places.ok_or("dictation is read on the hub")?;
+    let status = places.dictation.status().await?;
+    serde_json::to_value(status).map_err(|err| err.to_string())
+}
+
+/// `dictation.vocab`, for [`read_here`].
+async fn answer_dictation_vocab(with: &crate::registry::ReadWith<'_>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::dictation::VocabRead = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(shape(name))?;
+    let places = with.places.ok_or("dictation is read on the hub")?;
+    places.dictation.vocab(asked.query.as_deref()).await
+}
+
+/// `integration.extension_pair`, for [`read_here`].
+async fn answer_integration_extension_pair(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("an extension is set up through the hub")?;
+    crate::integrations::client_extension_pair(way, actor, &args).await
+}
+
+/// The integrations catalog (`CATALOG_READ`), for [`read_here`].
+async fn answer_integration_catalog(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("the catalog is read through the hub")?;
+    match actor {
+        Actor::Thread { thread } => crate::integrations::catalog_for_thread(way, thread, &args).await,
+        _ => crate::integrations::client_catalog(way, actor, &args).await,
+    }
+}
+
+/// A wallet's cards and accounts (`WALLET_LIST_READ`), for [`read_here`].
+async fn answer_wallet_list(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("a wallet is read through the hub")?;
+    crate::integrations::stripe_link::wallet_list(way, actor, &args).await
+}
+
+/// Which of a profile's secrets are kept (`SECRETS_STATUS_READ`), for [`read_here`].
+async fn answer_secrets_status(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_vm(record, actor, name).await?;
+    let way = with.way.ok_or("a profile's secrets are read through the hub")?;
+    match actor {
+        Actor::Thread { thread } => crate::integrations::secrets_status_for_thread(way, thread, &args).await,
+        _ => crate::integrations::client_secrets_status(way, actor, &args).await,
     }
 }
 
@@ -3140,6 +3260,30 @@ async fn pill_router_probe(record: &Record, with: &crate::registry::ReadWith<'_>
 }
 
 #[cfg(test)]
+mod future_sizes {
+    //! Every read's future stays on the heap, whoever awaits it. Read off
+    //! the functions' types, as `way_in::future_sizes` is: nothing is called.
+
+    use super::*;
+
+    fn of_read<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a Record, &'a crate::registry::ReadWith<'a>, &'a Actor, &'a str, Value) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    /// Made `async` again, either would put every arm's future in one poll
+    /// frame, on every read's stack.
+    #[test]
+    fn every_reads_future_stays_on_the_heap() {
+        let pointer = std::mem::size_of::<OnHeap<'static, ()>>();
+        assert_eq!(of_read(read), pointer, "`read` keeps each read's work on the heap");
+        assert_eq!(of_read(read_here), pointer, "`read_here` keeps each arm's work on the heap");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3215,6 +3359,9 @@ mod tests {
         }
         for name in PARITY_ANSWERED_HERE {
             assert!(pill_proto::reads::PARITY_READS.contains(name), "{name} is no parity read");
+        }
+        for name in ANSWERED_BY_READS {
+            assert!(!pill_proto::reads::PARITY_READS.contains(name) && sent_to_reads(name), "{name}");
         }
         for name in pill_proto::reads::PARITY_READS {
             assert!(!name.starts_with("board.") && !name.starts_with("assistant.") && !crate::deliverable_providers::READS.contains(name), "{name}");

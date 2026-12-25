@@ -317,7 +317,33 @@ async fn the_check_in_digest_names_only_the_holds_the_work_sees() {
 /// digest; the member is told it whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hold_s_release_item_is_told_only_to_who_sees_it() {
-    let Desk { _scratch, hub, mut member, launch, hive, worker, kit, walled, .. } = desk_with("ledger-held-release", true).await;
+    release_item_told_only_where_seen("ledger-held-release").await;
+}
+
+/// The worker stack a thread's reads must still be answered on: three
+/// quarters of the 2 MiB a test's tokio worker gets. An unoptimised build
+/// gives an async fn's poll a stack slot for each arm's futures and
+/// temporaries, and the reads' two large dispatchers (`board::read_here`,
+/// `reads::read_seen_here`) once took over 1 MiB of it between them: this
+/// file's check-in reads overflowed 2 MiB on `main`. Both now make each
+/// arm's future on the heap (`reads::built_on_heap`): give a new read an
+/// async fn of its own rather than raise this (wiki
+/// `engineering/hub-debug-stack-headroom`). The floor under this test is
+/// no read but the runner's worker (`Runner::on_events` and `Runner::run`,
+/// some 1.4 MiB): where the overflow is there, it is the runner that grew.
+const READ_MARGIN_STACK: usize = 1536 * 1024;
+
+#[test]
+fn a_threads_reads_are_still_answered_with_a_quarter_of_the_stack_to_spare() {
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).thread_stack_size(READ_MARGIN_STACK).enable_all().build().unwrap();
+    runtime.block_on(release_item_told_only_where_seen("ledger-held-release-margin"));
+}
+
+/// The kit's hold, with its release item behind a sealed wall, as each
+/// caller reads it (`project.check_in_state` and `record.rows`), and the
+/// work's own board (`board.read`, answered by `board::read_here`).
+async fn release_item_told_only_where_seen(name: &str) {
+    let Desk { _scratch, hub, mut member, launch, hive, worker, kit, walled, .. } = desk_with(name, true).await;
     let kept = stored(&mut member, &launch);
     let kit_hold = |ledger: &Value| ledger["holds"].as_array().and_then(|list| list.iter().find(|entry| entry["item"] == json!(kit)).cloned());
     assert_eq!(kit_hold(&kept).unwrap()["release_item"], json!(walled), "the premise: stored with it: {kept}");
@@ -332,6 +358,8 @@ async fn a_hold_s_release_item_is_told_only_to_who_sees_it() {
         let state = read(&mut client, "project.check_in_state", json!({ "project": launch }));
         assert!(!state.to_string().contains(walled.as_str()), "{who}: the digest names it: {state}");
         assert_eq!(held_ids(&state["ledger"]), std::slice::from_ref(&kit), "{who}: {state}");
+        let board = read(&mut client, "board.read", json!({ "all": true }));
+        assert_eq!(board["project"], json!(launch), "{who}: its own project's board: {board}");
     }
     for (how, ledger, _) in ledgers(&mut member, &launch) {
         assert_eq!(kit_hold(&ledger).unwrap()["release_item"], json!(walled), "the member, {how}: {ledger}");

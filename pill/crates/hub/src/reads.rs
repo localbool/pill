@@ -25,6 +25,7 @@ use pill_proto::{
 use pill_record::{RecordStore, SqliteStore, Stored, StoreError};
 use serde_json::{json, Value};
 
+use crate::deliverables::OnHeap;
 use crate::record::Record;
 use crate::registry::ReadWith;
 use crate::thread_search::NOT_SEEN;
@@ -1020,35 +1021,48 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     let mut keyed = Keyed::Untried;
     if let Actor::Thread { thread } = actor {
         if name == "record.rows" {
-            match Box::pin(item_bounded(record, with, thread, &args)).await {
+            match built_on_heap(|| item_bounded(record, with, thread, &args)).await {
                 ItemBounded::Answered(answer) => return answer,
                 ItemBounded::NotByKey => keyed = Keyed::Left,
                 ItemBounded::Unread => {}
             }
-        } else if let Some(answer) = Box::pin(read_bounded(record, with, actor, thread, name, &args)).await {
+        } else if let Some(answer) = built_on_heap(|| read_bounded(record, with, actor, thread, name, &args)).await {
             return answer;
         }
     }
-    let sight = sight(record, actor).await?;
+    let sight = built_on_heap(|| boxed_sight(record, actor)).await?;
     if name == "record.rows" {
-        return Box::pin(record_rows_read(record, with, sight, name, args, keyed)).await;
+        return built_on_heap(|| record_rows_read(record, with, *sight, name, args, keyed)).await;
     }
-    // Boxed: the reads' futures, each holding a sight, stay off the
-    // caller's own (a debug build's tokio worker has 2 MiB of stack).
-    Box::pin(read_seen(record, with, sight, actor, name, args)).await
+    read_seen_here(record, with, sight, actor, name, args).await
+}
+
+/// [`sight`], boxed: [`read`]'s poll frame moves a pointer, not a sight.
+async fn boxed_sight(record: &Record, actor: &Actor) -> Result<Box<Sight>, String> {
+    sight(record, actor).await.map(Box::new)
+}
+
+/// A future built in this plain function's own short-lived frame and kept
+/// on the heap: what awaits it holds a pointer. `Box::pin(big(..)).await`
+/// written in an async fn still builds the future in that fn's poll frame
+/// first in an unoptimised build, a slot of its own beside every other one
+/// there, on a test's 2 MiB worker stack (wiki
+/// `engineering/hub-debug-stack-headroom`). As `way_in`'s own.
+pub(crate) fn built_on_heap<'a, T, F>(make: impl FnOnce() -> F) -> OnHeap<'a, T>
+where
+    F: std::future::Future<Output = T> + Send + 'a,
+{
+    Box::pin(make())
 }
 
 /// One of the reads this module answers, held to `sight`: the caller's
 /// own, or what a sidebar page's scope sees (`crate::sidebar_page_bridge`).
-pub(crate) async fn read_seen(record: &Record, with: &ReadWith<'_>, sight: Sight, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
-    // `record_rows` goes on before [`read_seen_here`]: an unoptimised build
-    // gives an async fn's poll a stack slot for each arm's temporaries, and
-    // `read_seen_here`'s frame (some 300 KiB) need not sit under every page
-    // of rows on a 2 MiB worker's stack.
+/// A plain function, as `crate::board::read` is and for its reason.
+pub(crate) fn read_seen<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Sight, actor: &'a Actor, name: &'a str, args: Value) -> OnHeap<'a, Result<Value, String>> {
     if name == "record.rows" {
-        return record_rows_read(record, with, sight, name, args, Keyed::Untried).await;
+        return built_on_heap(|| record_rows_read(record, with, sight, name, args, Keyed::Untried));
     }
-    read_seen_here(record, with, sight, actor, name, args).await
+    read_seen_here(record, with, Box::new(sight), actor, name, args)
 }
 
 /// What a bounded read's one fast read found ([`read_bounded`]).
@@ -1395,14 +1409,13 @@ async fn receipts_found(jobs: &std::sync::Arc<crate::jobs::Jobs>, me: Option<&Th
 /// its key came to, where that was tried.
 async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, name: &str, args: Value, keyed: Keyed) -> Result<Value, String> {
     let args = if args.is_null() { json!({}) } else { args };
-    let shape = |err: serde_json::Error| format!("the arguments of `{name}`: {err}");
     // No `collection`, and an `id` whose prefix names one: that one, said
     // in the answer.
     let mut args = args;
     let inferred = crate::tool_aliases::record_rows_collection(&mut args)?;
-    let asked: RecordRowsArgs = crate::tool_args::from_args(args).map_err(shape)?;
+    let asked: RecordRowsArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
-    let mut answer = Box::pin(record_rows(record, sight, asked, with.now, with.transcripts, keyed)).await?;
+    let mut answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed)).await?;
     if inferred.is_some() {
         answer["collection_from"] = json!("id");
     }
@@ -1414,778 +1427,870 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
     Ok(answer)
 }
 
-/// The reads [`read_seen`] does not send on.
-async fn read_seen_here(record: &Record, with: &ReadWith<'_>, sight: Sight, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+/// Why a read's arguments could not be read.
+fn shape(name: &str) -> impl Fn(serde_json::Error) -> String + '_ {
+    move |err| format!("the arguments of `{name}`: {err}")
+}
+
+/// The reads [`read_seen`] does not send on: each an async fn of its own
+/// below, never a block here. `sight` is boxed, as every arm's closure
+/// holds one.
+fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sight>, actor: &'a Actor, name: &'a str, args: Value) -> OnHeap<'a, Result<Value, String>> {
     let args = if args.is_null() { json!({}) } else { args };
-    let shape = |err: serde_json::Error| format!("the arguments of `{name}`: {err}");
-    let way = with.way;
     match name {
-        "usage.dashboard" => {
-            let asked: UsageDashboardArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let way = way.ok_or("usage is read on the hub")?;
-            usage_dashboard(record, way, &sight, asked, with.now).await
-        }
-        "usage.thread" => {
-            let asked: pill_proto::reads::UsageThreadArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let way = way.ok_or("usage is read on the hub")?;
-            usage_thread(record, way, &sight, asked, with.now).await
-        }
-        "usage.settings" => {
-            let _: ReadAll = crate::tool_args::from_args(args).map_err(shape)?;
-            let way = way.ok_or("usage is read on the hub")?;
-            let usage = way.usage.clone();
-            let mut settings = tokio::task::spawn_blocking(move || usage.settings(None)).await.map_err(store_err)??;
-            if sight.thread.is_some() {
-                // The models with usage and no price, only of the usage it
-                // may see: a model used only in a sealed compartment it
-                // does not see is not named to it.
-                let seen = UsageDashboardArgs { range: pill_proto::usage::UsageRange::All, tz: None, group_by: Default::default(), filter: Default::default() };
-                let view = usage_dashboard(record, way, &sight, seen, with.now).await?;
-                let used: HashSet<String> = view["unpriced"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().or_else(|| m["model"].as_str()).map(str::to_owned)).collect();
-                if let Some(unpriced) = settings.get_mut("unpriced").and_then(Value::as_array_mut) {
-                    unpriced.retain(|name| name.as_str().is_some_and(|name| used.contains(name)));
-                }
-            }
-            // Pointed to the change only where the caller may make it: the
-            // owner, the owner's assistant and Home; never a project's
-            // Hive or worker, which are refused it.
-            let next: Vec<&str> = if may_set_usage(record, actor).await { vec!["usage_set_settings"] } else { Vec::new() };
-            Ok(json!({ "settings": settings, "next": next }))
-        }
-        "settings.list" => {
-            let asked: SettingsListArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            Box::pin(settings_list(record, &sight, asked)).await
-        }
-        "secrets.list" => {
-            let asked: pill_proto::reads::SecretsListArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let way = way.ok_or("secrets are listed on the hub")?;
-            // Settings' Vault, while a Vault password locks it: nothing of
-            // it is told, not even how much there is, until this very
-            // screen unlocked it (VP-1). A thread is told what each item is
-            // (never its value) and that it is locked, so it can ask for
-            // the one it needs; a member picking one for an ask, their
-            // names, as he answers it.
-            let vault_locked = way.keys.vault_lock_on();
-            if sight.thread.is_some() && asked.settings_token.is_some() {
-                return Err("`settings_token` is the owner's own screen's".into());
-            }
-            if vault_locked && sight.thread.is_none() && asked.ask.is_none() && asked.part.is_none() && way.vault_settings_needed(actor, asked.settings_token.as_ref()).is_err() {
-                return Ok(json!({ "vault_locked": true, "secrets": [], "items": [], "total": 0, "values": "never given: a secret's value is the member's to give, through his own form" }));
-            }
-            // An ask's `secret` part named: what each may be picked for it,
-            // read as an answer to it is checked (`way_in::secret_ask_reach`),
-            // for a member alone: no thread is told another ask's reach.
-            let at = match (asked.ask, asked.part) {
-                (None, None) => None,
-                (Some(ask), Some(part)) => {
-                    if sight.thread.is_some() || !matches!(actor, Actor::Member { .. }) {
-                        return Err("`ask` and `part` on `secrets.list` are for members alone".into());
-                    }
-                    Some(secret_part_reach(record, ask, part).await?)
-                }
-                _ => return Err("`ask` and `part` go together on `secrets.list`: give both, or neither".into()),
-            };
-            let owners = way.keys.secret_owners();
-            // What a thread is told of: a member is told of every name, so
-            // its list needs no reach read.
-            let uses = if sight.thread.is_some() { secret_uses(record, &sight, &owners).await? } else { HashMap::new() };
-            // What each side of the ask reaches, read once per side; never
-            // a secret's value.
-            let reach = match &at {
-                Some((reach, _)) => Some((reach, reach.side_uses(record, &way.keys).await?)),
-                None => None,
-            };
-            // As an answer picking it is checked (`SecretAskReach::may_pick_kept`),
-            // with whether the hub keeps it read once by the caller.
-            // Picked from by a member whose screen is not unlocked: each is
-            // told by its name and kind alone (no last four, username,
-            // source or policy), as much as an answer needs.
-            let names_alone = vault_locked && at.is_some() && way.vault_settings_needed(actor, asked.settings_token.as_ref()).is_err();
-            let reachable = |name: &str, hub_owned: bool| match &reach {
-                Some((reach, side_uses)) => reach.may_pick_kept(hub_owned, owners.get(name), side_uses, name),
-                None => false,
-            };
-            let kept = way.keys.secret_names();
-            // Which items the Vault password locks, for the owner's own
-            // unlocked screen: one it does not (the hub signs in with it
-            // itself) is told so, never taken for a locked one.
-            let sealed = if vault_locked && sight.thread.is_none() && !names_alone { Some(way.keys.vault_sealed_names()) } else { None };
-            // Typed vault secrets (VC-1): their kind, label and safe
-            // metadata (a card's brand and last four, never its number),
-            // and who may use each without asking; a plain one is told as
-            // before, by its name and version alone.
-            let typed = way.keys.secrets_typed();
-            // Synced items' provenance (VS-1): never a value.
-            let provenances = way.keys.provenances();
-            let sources = if provenances.is_empty() {
-                Vec::new()
-            } else {
-                record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| ws.vault_sources).unwrap_or_default()
-            };
-            let policies = if typed.is_empty() {
-                Vec::new()
-            } else {
-                record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| ws.vault_policies).unwrap_or_default()
-            };
-            let assistant = match &sight.thread {
-                Some(row) => record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.and_then(|ws| ws.assistant_thread).is_some_and(|own| own == row.id),
-                None => false,
-            };
-            let own_project = sight.own_project();
-            let policy_of = |name: &str| policies.iter().find(|p| p.secret == name);
-            // Names alone, never a value; the hub's own sign-in flows and
-            // pill-router's key are not secrets anyone names. A thread is told only of a secret
-            // a row that reaches it names, or, outside every sealed
-            // compartment, of one no row with a reach names.
-            let names: Vec<Value> = kept
-                .iter()
-                .filter(|(name, _)| !crate::oauth::reserved(name) && !crate::way_in::pill_router_reserved(name) && !crate::sandbox_links::reserved_secret(name) && !crate::remote_mcp::reserved(name) && !crate::way_in::key_staging_reserved(name))
-                // A password manager source's own key (VS-1): never told.
-                .filter(|(name, _)| !pill_proto::vault::source_secret_reserved(name))
-                // An item gone upstream is told to the member alone (fail
-                // closed for every thread at once).
-                .filter(|(name, _)| sight.thread.is_none() || !provenances.get(name.as_str()).is_some_and(|prov| prov.tombstoned()))
-                // A profile's secret staged for an ask is never told to a
-                // thread; the member sees its name, as the hub's own.
-                .filter(|(name, _)| sight.thread.is_none() || !crate::way_in::staged_setup_secret(name))
-                .filter(|(name, _)| match uses.get(name) {
-                    _ if sight.thread.is_none() => true,
-                    Some(reached) => *reached,
-                    None => sight.sees_unowned(),
-                })
-                // A card the owner keeps from projects' lists is told to the
-                // member and the assistant alone.
-                .filter(|(name, _)| sight.thread.is_none() || assistant || policy_of(name).is_none_or(|p| p.allow_projects_list))
-                .map(|(name, version)| {
-                    // One the hub keeps for itself (a channel's, Git's, a
-                    // sign-in held): never handed to an ask, so never offered.
-                    // Told by its name and what was noted of it, never by
-                    // opening every secret kept.
-                    let hub_owned = way.hub_keeps(name);
-                    let mut listed = json!({ "name": name, "version": version });
-                    if hub_owned {
-                        listed["hub_owned"] = json!(true);
-                    }
-                    // The owner's own that stays outside the lock, as the
-                    // count told when it was turned on has it.
-                    if let Some(sealed) = sealed.as_ref().filter(|_| !hub_owned || crate::keys::vault_lock::named_as_a_lease(name)) {
-                        listed["lock_exempt"] = json!(!sealed.contains(name));
-                    }
-                    if reach.is_some() {
-                        listed["reachable"] = json!(reachable(name, hub_owned));
-                    }
-                    if let Some(prov) = provenances.get(name.as_str()).filter(|prov| !prov.source_id.is_empty()) {
-                        listed["source_id"] = json!(prov.source_id);
-                        if let Some(source) = sources.iter().find(|source| source.id == prov.source_id) {
-                            listed["provider"] = json!(source.provider);
-                        }
-                        listed["sync_state"] = json!(prov.sync_state);
-                        listed["read_only"] = json!(prov.read_only);
-                        if let Some(at) = prov.synced_at {
-                            listed["synced_at"] = json!(at);
-                        }
-                        if let Some(at) = prov.external_updated_at {
-                            listed["external_updated_at"] = json!(at);
-                        }
-                        // Edited here while deleted there: told so for the
-                        // owner to settle (VS-1R); or gone upstream (out of
-                        // its source's scope), kept for the grace (VS-1R2).
-                        // Never one deleted here, owed upstream as a delete.
-                        let gone_conflict = prov.sync_state == pill_proto::vault::SyncState::Conflict && prov.external_hash.is_none();
-                        if gone_conflict || prov.sync_state == pill_proto::vault::SyncState::Tombstoned {
-                            listed["upstream_deleted"] = json!(true);
-                        }
-                    }
-                    if let Some(typed) = typed.get(name.as_str()) {
-                        listed["kind"] = json!(typed.kind);
-                        if let Some(label) = &typed.label {
-                            listed["label"] = json!(label);
-                        }
-                        if let Some(meta) = &typed.meta {
-                            listed["meta"] = meta.clone();
-                        }
-                        // The member is told the whole policy; a thread, its
-                        // own grant alone.
-                        match (policy_of(name), &sight.thread) {
-                            (Some(policy), None) => listed["policy"] = json!(policy),
-                            (policy, Some(_)) if matches!(typed.kind, pill_proto::vault::SecretKind::Card | pill_proto::vault::SecretKind::Password) || provenances.get(name.as_str()).is_some_and(|prov| !prov.source_id.is_empty()) || vault_locked => {
-                                let mut grant = policy.and_then(|p| p.grant_for(own_project.as_ref(), assistant)).cloned().unwrap_or_default();
-                                // With no policy of its own, a synced item's
-                                // source may grant the assistant its use.
-                                let source_blanket = policy.is_none()
-                                    && assistant
-                                    && provenances.get(name.as_str()).is_some_and(|prov| sources.iter().any(|source| source.id == prov.source_id && source.default_policy == pill_proto::vault::GrantMode::Blanket));
-                                if source_blanket {
-                                    grant.mode = pill_proto::vault::GrantMode::Blanket;
-                                }
-                                // No grant uses it while the vault is locked.
-                                if vault_locked {
-                                    grant = pill_proto::vault::GrantRule::default();
-                                }
-                                listed["policy"] = json!(pill_proto::vault::PolicySeen {
-                                    mode: grant.mode,
-                                    channels_may_approve: assistant && policy.is_some_and(|p| p.channels_may_approve),
-                                    max_amount_minor: grant.max_amount_minor,
-                                    currency: grant.currency,
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                    // In conflict, upstream's side as safe metadata alone
-                    // (`label`, `username`, `urls`; never a value), for the
-                    // owner to compare before settling it (VS-1R3).
-                    if let Some(upstream) = provenances
-                        .get(name.as_str())
-                        .filter(|prov| !prov.source_id.is_empty() && prov.sync_state == pill_proto::vault::SyncState::Conflict)
-                        .and_then(|prov| prov.upstream_meta.as_deref())
-                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                    {
-                        if !listed["meta"].is_object() {
-                            listed["meta"] = json!({});
-                        }
-                        listed["meta"]["upstream"] = upstream;
-                    }
-                    if names_alone {
-                        if let Some(listed) = listed.as_object_mut() {
-                            listed.retain(|field, _| matches!(field.as_str(), "name" | "version" | "kind" | "label" | "hub_owned" | "reachable"));
-                        }
-                    }
-                    listed
-                })
-                .collect();
-            // Narrowed (VS-1): by words, domain, source or kind, a page at a
-            // time, so a vault of synced logins stays small to read.
-            // A thread is given a page of 50 unless it asks for more (500
-            // synced logins in one bare call is no agent's context).
-            let limit = asked.limit.or(sight.thread.is_some().then_some(SECRETS_THREAD_PAGE));
-            let (names, next_cursor) = secrets_narrowed(names, &asked.query, &asked.domain, &asked.source_id, asked.kind, limit, &asked.cursor)?;
-            let mut answer = json!({ "secrets": names, "values": "never given: a secret's value is the member's to give, through his own form" });
-            // Said only where a Vault password is on: a thread is told the
-            // vault is locked, the owner's unlocked screen that it is not.
-            if vault_locked {
-                answer["vault_locked"] = json!(sight.thread.is_some() || names_alone);
-                if sight.thread.is_some() {
-                    answer["next"] = json!("Each use needs the owner's Vault password: raise `ask_raise` with a part {kind: \"vault_unlock\", secret, action: card_fill|login_fill|totp|secret_env, reason, target?}, or for a purchase a `spend` with `card`; then use it once within 4 hours, passing the ask's id as `ask`. On a channel, send the owner `secret_intake_link` with `mode: vault_unlock`, `ask` and `part`.");
-                }
-            }
-            if let Some(next) = next_cursor {
-                answer["next_cursor"] = json!(next);
-            }
-            if let Some((reach, name)) = &at {
-                // Saving or picking under the part's own name is refused
-                // where the name is not one a secret is kept under, the hub
-                // keeps it, or one kept under it may not be picked here.
-                let exists = kept.iter().any(|(kept, _)| kept == name);
-                let hub_owned = way.hub_keeps(name);
-                // No owner (sealed, no project of its own known): nothing
-                // new is kept, so the name is blocked; the wire keeps its
-                // shape (`workspace`, with `sealed` and `name_blocked`).
-                let name_blocked = !pill_proto::ask::secret_name_ok(name) || hub_owned || (exists && !reachable(name, hub_owned)) || reach.owner.is_none();
-                let owner = match &reach.owner {
-                    None | Some(crate::keys::SecretOwner::Workspace) => json!({ "kind": "workspace" }),
-                    Some(crate::keys::SecretOwner::Project(project)) => json!({ "kind": "project", "project": project }),
-                };
-                answer["target"] = json!({ "name": name, "owner": owner, "sealed": reach.sealed, "name_blocked": name_blocked });
-            }
-            Ok(answer)
-        }
-        "hub.status" => {
-            let _: ReadAll = crate::tool_args::from_args(args).map_err(shape)?;
-            hub_status(record, way, &sight).await
-        }
+        "usage.dashboard" => built_on_heap(|| answer_usage_dashboard(record, with, sight, name, args)),
+        "usage.thread" => built_on_heap(|| answer_usage_thread(record, with, sight, name, args)),
+        "usage.settings" => built_on_heap(|| answer_usage_settings(record, with, sight, actor, name, args)),
+        "settings.list" => built_on_heap(|| answer_settings_list(record, sight, name, args)),
+        "secrets.list" => built_on_heap(|| answer_secrets_list(record, with, sight, actor, name, args)),
+        "hub.status" => built_on_heap(|| answer_hub_status(record, with, sight, name, args)),
         // The screens waiting at the pairing handshake (TP-3 Review 1
         // P2-2a): the member's, or the owner's own assistant thread's, which
         // lets one in or turns it away (`device.approve_pairing`,
         // `device.deny_pairing`). Never a screen's key or its link's digest.
-        "device.pairing_requests" => {
-            let _: ReadAll = crate::tool_args::from_args(args).map_err(shape)?;
-            // The workspace by its key: on the fast readers.
-            let workspace = record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?;
-            pairing_requests_answer(sight.thread.as_ref(), actor, workspace, with.now)
-        }
-        "job.output" => {
-            let asked: pill_proto::reads::JobOutputArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            // Checked before any job is looked up: a read asked wrong is
-            // refused alike whether the job is there or not.
-            // A thread reads a bounded piece (its newest bytes by default);
-            // the member and a client read as they always did.
-            let query = crate::job_output::OutputQuery::from_args_for(&asked, sight.thread.is_some())?;
-            let way = way.ok_or("a job's output is read on the hub")?;
-            let jobs = way.files.get().and_then(|files| files.jobs());
-            job_output_read(record, &sight, &asked, query, jobs).await
-        }
-        "job.find_verified" => {
-            let asked: pill_proto::reads::JobFindVerifiedArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let way = way.ok_or("receipts are read on the hub")?;
-            let jobs = way.files.get().and_then(|files| files.jobs()).cloned().ok_or("this hub keeps no receipts")?;
-            let now = crate::job_output::now_ms();
-            if let Some(job_id) = asked.job.clone() {
-                // A job's receipt: read where its output may be read.
-                let of = job_id.clone();
-                let job = record.read_fast(move |store| store.find::<pill_proto::Job>(of.as_str())).await.map_err(store_err)?;
-                let Some(job) = job else { return Err(format!("job {job_id} does not exist")) };
-                may_read_job(record, &sight, &job.thread, &job_id).await?;
-                return job_receipt_answer(&jobs, job_id, job, now).await;
-            }
-            receipts_found(&jobs, sight.thread.as_ref(), &asked, now).await
-        }
-        "reply.formats" => {
-            let _: ReadAll = crate::tool_args::from_args(args).map_err(shape)?;
-            Ok(pill_proto::attach::reply_formats())
-        }
-        "thread.changes" => {
-            let asked: ThreadChangesArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            held_from_vm(record, actor, name).await?;
-            let way = way.ok_or("a thread's changes are read on the hub")?;
-            let thread = sight.thread_or_own(asked.thread)?;
-            seen_thread(record, &sight, &thread).await?;
-            if let Some(base) = &asked.base {
-                pill_proto::reads::check_base_ref(base)?;
-            }
-            let node = way.transcripts.view(&thread).and_then(|view| view.runner()).ok_or_else(|| format!("thread {thread} is on no machine yet"))?;
-            let files = way.files.get().ok_or("this hub reads no files yet")?;
-            let changes = files.changes_at(&node, thread.clone(), asked.scope, asked.base, asked.turn_seq).await?;
-            if let Some(folder) = &changes.not_git {
-                return Ok(not_a_checkout(&thread, folder));
-            }
-            let of = thread.clone();
-            // A thread is given the notes of only the ties it sees, as
-            // `pr.link` and `pr.unlink` judge one: never a tie whose Git
-            // account is kept for a sealed compartment it is outside, one
-            // left pinned across a sealed wall by a move, nor one naming a
-            // thread or item it may not see. The member sees them all.
-            let reader = sight.thread.as_ref().map(|row| row.id.clone());
-            let now = with.now;
-            let links = record
-                .read(move |store| {
-                    let tied = pr_links_tied_to(store, &of)?;
-                    match &reader {
-                        Some(reader) => store.pr_links_seen_by(reader, tied, now),
-                        None => Ok(tied),
-                    }
-                })
-                .await
-                .map_err(store_err)?;
-            let notes = crate::git::notes(&links, &changes.files);
-            Ok(json!({
-                "thread": thread,
-                "branch": changes.branch,
-                "files": changes.files,
-                "additions": changes.additions,
-                "deletions": changes.deletions,
-                "truncated": changes.truncated,
-                "notes": notes,
-            }))
-        }
-        "thread.rewind_preview" => {
-            let asked: ThreadRewindPreviewArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            held_from_vm(record, actor, name).await?;
-            let way = way.ok_or("a thread's rewind is previewed on the hub")?;
-            let thread = sight.thread_or_own(asked.thread)?;
-            seen_thread(record, &sight, &thread).await?;
-            let of = thread.clone();
-            let row = record.read(move |store| store.find::<pill_proto::Thread>(of.as_str())).await.map_err(store_err)?.ok_or_else(|| format!("thread {thread} is not there"))?;
-            let (transcripts, of, seq, versions) = (way.transcripts.clone(), thread.clone(), asked.message_seq, row.versions.clone());
-            let target = tokio::task::spawn_blocking(move || rewind_target(&transcripts, &of, seq, &versions, None)).await.map_err(|err| err.to_string())??;
-            // A steer's files cannot be put back on their own; a thread on no
-            // machine (a Home thread, one never run) has no folder: either
-            // way its conversation alone is rewound.
-            let runner = way.transcripts.view(&thread).and_then(|view| view.runner());
-            let (files, unavailable) = match runner {
-                _ if target.steer => (pill_proto::wire::RewindFrame::to(String::new(), thread.clone()), Some("steer")),
-                Some(node) => {
-                    let files = way.files.get().ok_or("this hub reads no files yet")?;
-                    (files.rewind_preview(&node, thread.clone(), asked.message_seq, row.versions.clone(), Some(target.version)).await?, None)
-                }
-                None => (pill_proto::wire::RewindFrame::to(String::new(), thread.clone()), Some("no_machine")),
-            };
-            let unavailable = unavailable.or(files.rests_on_undone.then_some("undone_turns")).or((!files.has_git_checkpoints).then_some("no_checkpoints"));
-            Ok(json!({
-                "thread": thread,
-                "message_seq": asked.message_seq,
-                "version": target.version,
-                "turns_to_drop": target.turns_to_drop,
-                "has_git_checkpoints": files.has_git_checkpoints,
-                "restore_unavailable": unavailable,
-                "checkpoint_turns": files.checkpoint_turns,
-                "turns_without_checkpoints": turns_without_checkpoints(&target, files.has_git_checkpoints, files.checkpoint_turns, files.undone_after),
-                "affected_files": files.affected_files,
-                "skipped_large_files": files.skipped_large_files,
-                "harness_rewind_mode": REWIND_HARNESS_MODE,
-            }))
-        }
-        "items.closed" => {
-            let asked: ItemsClosedArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            items_closed(record, &sight, asked).await
-        }
-        "page.read" => {
-            let asked: PageReadArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let way = way.ok_or("a page's content is read on the hub")?;
-            let id = asked.page.clone();
-            // The page, whether it is seen, and its notes, in one read of the
-            // record: its revision is theirs, and the notes of a page not
-            // seen are never read. Each by its key (the page, its thread,
-            // its notes), so on the fast readers: a page opened is never
-            // left waiting behind the shared queue's long reads.
-            let looking = sight.clone();
-            let (rev, row, notes) = record.read_fast(move |store| page_seen_in(store, id.as_str(), |_| Ok(&looking))).await.map_err(store_err)?;
-            page_read_answer(way, sight.thread.is_some(), &asked, rev, row, notes).await
-        }
-        "channel.location" => {
-            let asked: pill_proto::reads::ChannelLocationArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            channel_location(record, with, actor, asked).await
-        }
+        "device.pairing_requests" => built_on_heap(|| answer_device_pairing_requests(record, with, sight, actor, name, args)),
+        "job.output" => built_on_heap(|| answer_job_output(record, with, sight, name, args)),
+        "job.find_verified" => built_on_heap(|| answer_job_find_verified(record, with, sight, name, args)),
+        "reply.formats" => built_on_heap(|| answer_reply_formats(name, args)),
+        "thread.changes" => built_on_heap(|| answer_thread_changes(record, with, sight, actor, name, args)),
+        "thread.rewind_preview" => built_on_heap(|| answer_thread_rewind_preview(record, with, sight, actor, name, args)),
+        "items.closed" => built_on_heap(|| answer_items_closed(record, sight, name, args)),
+        "page.read" => built_on_heap(|| answer_page_read(record, with, sight, name, args)),
+        "channel.location" => built_on_heap(|| answer_channel_location(record, with, actor, name, args)),
         // The Inbox's past (`inbox.history`): the History page's read, and a
         // lazy tool, never a contact's conversation's, held to what the
         // caller sees of each ask, notice and request.
-        pill_proto::reads::INBOX_HISTORY_READ => {
-            held_from_thread(record, actor, name, Held::Contacts).await?;
-            let asked: pill_proto::reads::InboxHistoryArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            Box::pin(crate::inbox_history::read(record, &sight, actor, asked)).await
-        }
-        "channel.in_app_feed" => {
-            let asked: pill_proto::reads::ChannelInAppFeedArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let uploads = way.and_then(|way| way.stores.get()).map(|stores| stores.uploads.clone());
-            let (member, caller) = (sight.member.clone(), sight.thread.clone());
-            let mut feed = record.read(move |store| Ok(crate::in_app::feed(store, member.as_ref(), caller.as_ref(), asked, uploads.as_deref()))).await.map_err(store_err)??;
-            // The cards in it, each as it is now (PC-3).
-            if let Some(way) = way {
-                Box::pin(crate::cards::app::dress_feed(way, &mut feed)).await;
-            }
-            Ok(feed)
-        }
-        "channel.sent" => {
-            let asked: ChannelSentArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let seer = sight.clone();
-            record.read(move |store| Ok(channel_sent(store, &seer, asked))).await.map_err(store_err)?
-        }
-        "project.since_seen" => {
-            let asked: OnProjectRead = crate::tool_args::from_args(args).map_err(shape)?;
-            let way = way.ok_or("what moved is read on the hub")?;
-            let project = sight.project_or_own(asked.project)?;
-            let member = sight.member.clone().ok_or("no member looks at this workspace yet")?;
-            let (since, lines) = way.since.lines(record, &member, &project).await?;
-            Ok(json!({ "project": project, "since": since, "lines": lines }))
-        }
-        "project.check_in_state" => {
-            // No arguments at all reads as `{}`: its own project, every ready item.
-            let args = if args.is_null() { json!({}) } else { args };
-            let asked: pill_proto::reads::CheckInStateArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            // Held to the projects the caller may see, never past a sealed
-            // compartment either way.
-            let project = sight.project_or_own(asked.project.clone())?;
-            let sandbox_queue = match way.and_then(|w| w.files.get()).and_then(|f| f.jobs()).cloned() {
-                Some(jobs) => jobs.sandbox_queue_digest().await,
-                None => None,
-            };
-            // Its asks, and the asks its ledger tracks
-            // (`ledger.pending_asks`), as `check_in::AskSight` tells them:
-            // only those the project's own work sees (the thread that asked
-            // and each merged draft's, the items they name and the live
-            // threads that owe them, none of the assistant's conversations,
-            // never across a sealed wall, nor what a setting or sign-in
-            // part names across one, `ask_sealed_for`), and of those only
-            // the ones whose threads the caller sees too. Stricter than
-            // `Seer::ask_seen`, which weighs the caller's sight alone. Its
-            // holds (`ledger.holds`), its item lists, each role's ready
-            // count, the delta's items and item events, and the due
-            // wakes on items (`check_in::BehindSight`) alike: only items
-            // the project's own work sees and whose owing thread the
-            // caller sees too, one whose owing thread is gone left to the
-            // work as `Seer::item` leaves it; stricter than `Seer::item`,
-            // which weighs the caller alone. Due wakes on threads go by
-            // `AskSight`'s thread sight, and so do the delta's failed
-            // turns. What a ready item conflicts with, and what fills a
-            // lane, is only what is under way that the caller sees too
-            // (`hub::Busy::seen_by`); its routines, due or failing, only
-            // those the work sees and `sees_routine_in` tells the caller;
-            // what settled under an outcome ready to close, by its items.
-            // Told whole, as bare numbers that name nothing: each role's
-            // active threads and free slots, the room every start is
-            // weighed against (`check_in::role_rooms`). And work the caller
-            // does not see that is still owed under an outcome keeps it
-            // from being said ready to close (`check_in::ready_outcomes`).
-            // What it says of the board is held to the caller's read gate
-            // (its grants): a caller refused the board is told nothing of
-            // it, neither its recent posts nor its threads marked ready.
-            let (of, now, seer, reader) = (project.clone(), with.now, sight.clone(), actor.clone());
-            let (digest, text) = record
-                .read_bulk("project_check_in_state", move |store| {
-                    let sees = |thread: &ThreadId| seer.sees_thread_id(thread);
-                    // Its connections, as a read of connections: only those
-                    // whose reach reaches the caller (`Sight::reached`).
-                    let reaches = |reach: &Reach| seer.reached(reach);
-                    // Its routines, as a read of routines: one that cannot
-                    // be weighed is left out.
-                    let sees_routine = |routine: &pill_proto::Routine| sees_routine_in(store, &seer, routine).unwrap_or(false);
-                    let gate = match store.board_read_gate(&of, &reader) {
-                        Ok(gate) => Some(gate),
-                        Err(pill_record::StoreError::Refused(_)) => None,
-                        Err(other) => return Err(other),
-                    };
-                    let caller = seer.thread.is_some();
-                    // The project's `rules` page inlined only for a caller
-                    // `wiki_read` would give it to: never another project's
-                    // Hive nor a Home thread.
-                    let sees_rules = store.can_read_project_wiki(&reader, &of);
-                    // The ready items paged after the digest's own sight
-                    // weighs each: a role names only the project's own or
-                    // the workspace's shared ones, never a built-in's.
-                    store.check_in_digest_filtered(&of, now, caller.then_some(&sees as &dyn Fn(&ThreadId) -> bool), gate.as_ref(), caller.then_some(&reaches as &dyn Fn(&Reach) -> bool), caller.then_some(&sees_routine as &dyn Fn(&pill_proto::Routine) -> bool), &asked, sees_rules)
-                })
-                .await
-                .map_err(store_err)?;
-            // The project's token use over the last day, said only past the
-            // bar (`usage::token_signal`): nothing while healthy.
-            let token_signal = match way {
-                Some(way) => {
-                    let (usage, of) = (way.usage.clone(), project.clone());
-                    tokio::task::spawn_blocking(move || usage.project_token_signal(&of, now)).await.ok().flatten()
-                }
-                None => None,
-            };
-            // The hub's live lines fit within the digest's bytes: its
-            // sections gave up entries first, so a line is never cut.
-            let queue_line = sandbox_queue.as_ref().map(|queue| queue.line());
-            let hub_lines: Vec<&str> = queue_line.iter().chain(token_signal.iter()).map(String::as_str).collect();
-            let markdown = if hub_lines.is_empty() { text } else { pill_record::with_hub_lines(&digest, &hub_lines) };
-            let mut state = json!({
-                "project": project,
-                "digest_markdown": markdown,
-                "ledger": &digest.ledger,
-                "scorecards": &digest.scorecards,
-                "digest": &digest,
-                "sandbox_queue": sandbox_queue,
-            });
-            // Where the page of ready items stands among those that match:
-            // said only for a read that asked for a page (none for `{}`).
-            if let Some(page) = &digest.ready_page {
-                for (key, value) in [
-                    ("ready_total_matching", json!(page.ready_total_matching)),
-                    ("ready_offset", json!(page.ready_offset)),
-                    ("ready_limit", json!(page.ready_limit)),
-                    ("ready_has_more", json!(page.ready_has_more)),
-                ] {
-                    state[key] = value;
-                }
-            }
-            // Said only past the bar: a healthy project's state is not a byte longer.
-            if let Some(signal) = token_signal {
-                state["token_signal"] = json!(signal);
-            }
-            Ok(state)
-        }
-        "lifecycle.preflight" => {
-            use pill_proto::reads::{LifecyclePreflight, LifecycleTarget};
-            let asked: LifecyclePreflight = crate::tool_args::from_args(args).map_err(shape)?;
-            let sees = match &asked.target {
-                LifecycleTarget::Project { project } => sight.sees_project(project),
-                LifecycleTarget::Thread { thread } => sight.sees_thread_id(thread),
-                // Removing a connection is a member's alone, and the
-                // routines reading through it may sit in projects the
-                // thread may not see: a thread is told nothing of it.
-                LifecycleTarget::Connection { .. } => sight.thread.is_none(),
-            };
-            if !sees {
-                return Err("that is not there".into());
-            }
-            let seer = sight.clone();
-            // Settling a thread withdraws only the asks the caller may
-            // withdraw: a thread is told just those.
-            let by = actor.clone();
-            let stops = record
-                .read(move |store| {
-                    store.what_stops_as(&asked, &|r: &pill_proto::Routine| sees_routine_in(store, &seer, r).unwrap_or(false), &|t: &ThreadId| seer.sees_thread_id(t), &by)
-                })
-                .await
-                .map_err(|err| err.to_string())?;
-            serde_json::to_value(stops).map_err(|err| err.to_string())
-        }
+        pill_proto::reads::INBOX_HISTORY_READ => built_on_heap(|| answer_inbox_history(record, sight, actor, name, args)),
+        "channel.in_app_feed" => built_on_heap(|| answer_channel_in_app_feed(record, with, sight, name, args)),
+        "channel.sent" => built_on_heap(|| answer_channel_sent(record, sight, name, args)),
+        "project.since_seen" => built_on_heap(|| answer_project_since_seen(record, with, sight, name, args)),
+        "project.check_in_state" => built_on_heap(|| answer_project_check_in_state(record, with, sight, actor, name, args)),
+        "lifecycle.preflight" => built_on_heap(|| answer_lifecycle_preflight(record, sight, actor, name, args)),
         // A plugin the member built, checked as attaching it would check
         // it, and nothing attached.
-        "plugin.validate" => {
-            let asked: pill_proto::reads::PluginValidateArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            if sight.thread.is_some() {
-                return Err("checking a plugin to attach is the member's".into());
-            }
-            let way = way.ok_or("plugins are checked on the hub")?;
-            let validation = match asked.kind {
-                pill_proto::places::PluginAttachKind::Sandbox => way.places.sandboxes.validate(asked.path.trim(), asked.credential.as_deref()).await.0,
-                pill_proto::places::PluginAttachKind::Channel => crate::channels::validate_plugin(asked.path.trim()).await.0,
-            };
-            serde_json::to_value(validation).map_err(|err| err.to_string())
-        }
-        "channels.catalog" => {
-            let _: ReadAll = crate::tool_args::from_args(args).map_err(shape)?;
-            let (plugins, mut channels) = record
-                .read(|store| Ok((store.all::<pill_proto::Plugin>()?, store.all::<pill_proto::Channel>()?)))
-                .await
-                .map_err(|err| err.to_string())?;
-            // A thread is told only of the lines that reach it: a sealed
-            // compartment's line is not named, under its plugin or apart.
-            if sight.thread.is_some() {
-                channels.retain(|c| sight.reached(&c.reach));
-            }
-            Ok(json!({
-                "plugins": crate::channels::catalog(&plugins, &channels),
-                "channels": crate::channels::declared_debounce(&plugins, &channels),
-            }))
-        }
+        "plugin.validate" => built_on_heap(|| answer_plugin_validate(with, sight, name, args)),
+        "channels.catalog" => built_on_heap(|| answer_channels_catalog(record, sight, name, args)),
         // Ids of any kind, read at once, as a chip shows each.
-        "entities.resolve" => {
-            let asked: pill_proto::reads::EntitiesResolveArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            Box::pin(entities_resolve(record, sight, actor.clone(), asked, with.transcripts)).await
-        }
+        "entities.resolve" => built_on_heap(|| answer_entities_resolve(record, with, sight, actor, name, args)),
         // The plugins in the hub's plugin folders, for a picker: nothing
         // is attached.
-        "plugins.available" => {
-            let asked: pill_proto::reads::PluginsAvailableArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            if sight.thread.is_some() {
-                return Err("listing the plugins to attach is the member's".into());
-            }
-            let way = way.ok_or("plugins are listed on the hub")?;
-            let config = &way.places.config;
-            let mut folders: Vec<std::path::PathBuf> = config.plugins.iter().cloned().collect();
-            folders.push(config.data.join("plugins"));
-            let (plugins, workspace) = record
-                .read(|store| Ok((store.all::<pill_proto::Plugin>()?, store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?)))
-                .await
-                .map_err(|err| err.to_string())?;
-            let providers = workspace.map(|w| w.sandbox_providers).unwrap_or_default();
-            Ok(json!({ "plugins": crate::channels::available(&folders, asked.kind, &plugins, &providers) }))
-        }
-        "harness.versions" => {
-            let asked: pill_proto::reads::HarnessVersionsArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let (harnesses, nodes) = record
-                .read(|store| Ok((store.all::<pill_proto::Harness>()?, store.all::<pill_proto::Node>()?)))
-                .await
-                .map_err(|err| err.to_string())?;
-            let nodes: Vec<pill_proto::Node> = nodes.into_iter().filter(|n| sight.machine(&n.id)).collect();
-            let files = way
-                .and_then(|way| way.places.config.harnesses.clone())
-                .unwrap_or(crate::config::HarnessDefaults::Shipped)
-                .files()
-                .unwrap_or_default();
-            let wanted = asked.harness.as_deref().map(str::trim);
-            // What each machine last said it carries stands over its row,
-            // which keeps none of it; whether it is connected, as now.
-            let live = way.and_then(|way| way.files.get()).map(|files| files.live_carries()).unwrap_or_default();
-            let nodes = crate::versions::harness::on_nodes(&nodes, &live, |id| way.is_some_and(|way| way.outbox.connected(id)));
-            let list: Vec<Value> = harnesses
-                .iter()
-                // Only harnesses the member added: one pill.dev ships but no
-                // one added has no versions to choose.
-                .filter(|h| h.state != pill_proto::HarnessStatus::Available)
-                .filter(|h| wanted.is_none_or(|w| w == h.name))
-                .map(|h| {
-                    let pinnable = crate::versions::harness::defaults_of(&files, &h.name).is_some_and(|d| crate::versions::harness::pinnable(&d));
-                    let mut entry = crate::versions::harness::available(h, &nodes, pinnable);
-                    entry["background_compaction"] = background_compaction_of(&h.name);
-                    entry["code_mode"] = code_mode_of(&h.name);
-                    entry
-                })
-                .collect();
-            if let (Some(w), true) = (wanted, list.is_empty()) {
-                return Err(format!("no harness `{w}` is added"));
-            }
-            Ok(json!({ "harnesses": list }))
-        }
-        "node.capacity" => {
-            let asked: pill_proto::reads::NodeCapacityArgs = crate::tool_args::from_args(args).map_err(shape)?;
-            let nodes = record.read(|store| store.all::<pill_proto::Node>()).await.map_err(|err| err.to_string())?;
-            let list: Vec<Value> = nodes
-                .iter()
-                .filter(|n| n.is_machine() && sight.machine(&n.id))
-                .filter(|n| asked.node.as_ref().is_none_or(|want| want == &n.id))
-                .map(node_capacity)
-                .collect();
-            if let (Some(want), true) = (&asked.node, list.is_empty()) {
-                return Err(format!("node {want} is not a paired machine"));
-            }
-            Ok(json!({ "nodes": list }))
-        }
-        "settings.defaults" => {
-            let _: ReadAll = crate::tool_args::from_args(args).map_err(shape)?;
-            let (ws, harnesses, models, roles, accounts, runnable, needing) = record
-                .read(|store| {
-                    Ok((
-                        store.find::<Workspace>(WORKSPACE_KEY)?,
-                        store.all::<pill_proto::Harness>()?,
-                        store.all::<pill_proto::Model>()?,
-                        store.all::<pill_proto::Role>()?,
-                        store.all::<pill_proto::Account>()?,
-                        // The workspace's default as a project made now
-                        // gets it: of the models that run (a chat model in
-                        // a harness added), so Auto never names one whose
-                        // harness is not added yet.
-                        store.workspace_default()?,
-                        store.harnesses_needing_a_model()?,
-                    ))
-                })
-                .await
-                .map_err(|err| err.to_string())?;
-            let default_model = ws.as_ref().and_then(|w| w.default_model.clone());
-            // Auto passes over a small model its harness turned off for
-            // itself, as the hub does when it runs the job
-            // (`asker::choice_for`, `decisions::job_accounts`).
-            let routing = ws.as_ref().map(|w| w.routing.clone()).unwrap_or_default();
-            let pill_router = ws.as_ref().and_then(|w| w.pill_router.as_ref());
-            let allowed = |harness: &str, model: &str| pill_proto::api::harness_allows_model_on_source(harness, model, &routing, &accounts, pill_router);
-            // Naming and Memory: what the member set (or `auto`), what the
-            // hub would pick, and what runs now.
-            let job = |job: pill_proto::SystemJob| {
-                let role = roles.iter().find(|r| r.built_in == Some(job));
-                let set = role.and_then(|r| r.model.clone()).filter(|m| !pill_proto::settings::is_auto_model(Some(m)));
-                json!({
-                    "set": set.clone().unwrap_or_else(|| pill_proto::settings::AUTO_MODEL.to_owned()),
-                    "is_auto": set.is_none(),
-                    "effort_set": role.and_then(|r| r.effort.clone()),
-                    "auto": pill_proto::settings::small_model_default_on(job, role.and_then(|r| r.effort.as_deref()), runnable.clone(), &harnesses, &models, &allowed),
-                    "in_use": pill_proto::settings::system_job_model_on(job, role, || runnable.clone(), &harnesses, &models, &allowed),
-                })
-            };
-            let small_models: Vec<Value> = pill_proto::settings::SMALL_MODELS.iter().map(|(harness, model)| json!({ "harness": harness, "model": model })).collect();
-            let set_tz = ws.as_ref().map(|w| w.timezone.clone()).unwrap_or_default();
-            use pill_proto::settings as defaults;
-            Ok(json!({
-                "assistant_name": {
-                    "default": defaults::DEFAULT_ASSISTANT_NAME,
-                    "now": defaults::effective_assistant_name(ws.as_ref()),
-                },
-                // None by default: the app shows its own.
-                "assistant_picture": {
-                    "default": Value::Null,
-                    "now": ws.as_ref().and_then(|w| w.assistant_picture.clone()),
-                },
-                "timezone": {
-                    "auto": defaults::AUTO_TIMEZONE,
-                    "set": set_tz,
-                    "is_auto": defaults::is_auto_timezone(&set_tz),
-                    "system": defaults::system_timezone(),
-                    "in_use": defaults::resolved_timezone(&set_tz),
-                },
-                "default_model": default_model,
-                // What new work that names no model runs on now: the default
-                // where one was picked, else the model last used, else the
-                // hub's pick; null where nothing runs.
-                "runs_on": runnable,
-                // Whether the hub was given a harness of its own
-                // (`PILL_HUB_HARNESS`): it runs a thread that names nothing.
-                "own_harness": with.way.is_some_and(|way| way.default_harness.is_some()),
-                // The added harnesses that run nothing with no model named.
-                "harnesses_needing_a_model": needing,
-                "naming_model": job(pill_proto::SystemJob::Titles),
-                "memory_model": job(pill_proto::SystemJob::Recall),
-                "small_models": small_models,
-                "system_jobs": {
-                    "shown": pill_proto::SystemJob::SHOWN.iter().map(|j| j.as_str()).collect::<Vec<_>>(),
-                    "retired": pill_proto::SystemJob::RETIRED.iter().map(|j| j.as_str()).collect::<Vec<_>>(),
-                },
-            }))
-        }
-        other => Err(format!("`{other}` is not one of the reads")),
+        "plugins.available" => built_on_heap(|| answer_plugins_available(record, with, sight, name, args)),
+        "harness.versions" => built_on_heap(|| answer_harness_versions(record, with, sight, name, args)),
+        "node.capacity" => built_on_heap(|| answer_node_capacity(record, sight, name, args)),
+        "settings.defaults" => built_on_heap(|| answer_settings_defaults(record, with, name, args)),
+        other => Box::pin(std::future::ready(Err(format!("`{other}` is not one of the reads")))),
     }
+}
+
+/// `usage.dashboard`, for [`read_seen_here`].
+async fn answer_usage_dashboard(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: UsageDashboardArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let way = with.way.ok_or("usage is read on the hub")?;
+    usage_dashboard(record, way, &sight, asked, with.now).await
+}
+
+/// `usage.thread`, for [`read_seen_here`].
+async fn answer_usage_thread(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::UsageThreadArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let way = with.way.ok_or("usage is read on the hub")?;
+    usage_thread(record, way, &sight, asked, with.now).await
+}
+
+/// `usage.settings`, for [`read_seen_here`].
+async fn answer_usage_settings(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let way = with.way.ok_or("usage is read on the hub")?;
+    let usage = way.usage.clone();
+    let mut settings = tokio::task::spawn_blocking(move || usage.settings(None)).await.map_err(store_err)??;
+    if sight.thread.is_some() {
+        // The models with usage and no price, only of the usage it
+        // may see: a model used only in a sealed compartment it
+        // does not see is not named to it.
+        let seen = UsageDashboardArgs { range: pill_proto::usage::UsageRange::All, tz: None, group_by: Default::default(), filter: Default::default() };
+        let view = usage_dashboard(record, way, &sight, seen, with.now).await?;
+        let used: HashSet<String> = view["unpriced"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().or_else(|| m["model"].as_str()).map(str::to_owned)).collect();
+        if let Some(unpriced) = settings.get_mut("unpriced").and_then(Value::as_array_mut) {
+            unpriced.retain(|name| name.as_str().is_some_and(|name| used.contains(name)));
+        }
+    }
+    // Pointed to the change only where the caller may make it: the
+    // owner, the owner's assistant and Home; never a project's
+    // Hive or worker, which are refused it.
+    let next: Vec<&str> = if may_set_usage(record, actor).await { vec!["usage_set_settings"] } else { Vec::new() };
+    Ok(json!({ "settings": settings, "next": next }))
+}
+
+/// `settings.list`, for [`read_seen_here`].
+async fn answer_settings_list(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: SettingsListArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    built_on_heap(|| settings_list(record, &sight, asked)).await
+}
+
+/// `secrets.list`, for [`read_seen_here`].
+async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::SecretsListArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let way = with.way.ok_or("secrets are listed on the hub")?;
+    // Settings' Vault, while a Vault password locks it: nothing of
+    // it is told, not even how much there is, until this very
+    // screen unlocked it (VP-1). A thread is told what each item is
+    // (never its value) and that it is locked, so it can ask for
+    // the one it needs; a member picking one for an ask, their
+    // names, as he answers it.
+    let vault_locked = way.keys.vault_lock_on();
+    if sight.thread.is_some() && asked.settings_token.is_some() {
+        return Err("`settings_token` is the owner's own screen's".into());
+    }
+    if vault_locked && sight.thread.is_none() && asked.ask.is_none() && asked.part.is_none() && way.vault_settings_needed(actor, asked.settings_token.as_ref()).is_err() {
+        return Ok(json!({ "vault_locked": true, "secrets": [], "items": [], "total": 0, "values": "never given: a secret's value is the member's to give, through his own form" }));
+    }
+    // An ask's `secret` part named: what each may be picked for it,
+    // read as an answer to it is checked (`way_in::secret_ask_reach`),
+    // for a member alone: no thread is told another ask's reach.
+    let at = match (asked.ask, asked.part) {
+        (None, None) => None,
+        (Some(ask), Some(part)) => {
+            if sight.thread.is_some() || !matches!(actor, Actor::Member { .. }) {
+                return Err("`ask` and `part` on `secrets.list` are for members alone".into());
+            }
+            Some(secret_part_reach(record, ask, part).await?)
+        }
+        _ => return Err("`ask` and `part` go together on `secrets.list`: give both, or neither".into()),
+    };
+    let owners = way.keys.secret_owners();
+    // What a thread is told of: a member is told of every name, so
+    // its list needs no reach read.
+    let uses = if sight.thread.is_some() { secret_uses(record, &sight, &owners).await? } else { HashMap::new() };
+    // What each side of the ask reaches, read once per side; never
+    // a secret's value.
+    let reach = match &at {
+        Some((reach, _)) => Some((reach, reach.side_uses(record, &way.keys).await?)),
+        None => None,
+    };
+    // As an answer picking it is checked (`SecretAskReach::may_pick_kept`),
+    // with whether the hub keeps it read once by the caller.
+    // Picked from by a member whose screen is not unlocked: each is
+    // told by its name and kind alone (no last four, username,
+    // source or policy), as much as an answer needs.
+    let names_alone = vault_locked && at.is_some() && way.vault_settings_needed(actor, asked.settings_token.as_ref()).is_err();
+    let reachable = |name: &str, hub_owned: bool| match &reach {
+        Some((reach, side_uses)) => reach.may_pick_kept(hub_owned, owners.get(name), side_uses, name),
+        None => false,
+    };
+    let kept = way.keys.secret_names();
+    // Which items the Vault password locks, for the owner's own
+    // unlocked screen: one it does not (the hub signs in with it
+    // itself) is told so, never taken for a locked one.
+    let sealed = if vault_locked && sight.thread.is_none() && !names_alone { Some(way.keys.vault_sealed_names()) } else { None };
+    // Typed vault secrets (VC-1): their kind, label and safe
+    // metadata (a card's brand and last four, never its number),
+    // and who may use each without asking; a plain one is told as
+    // before, by its name and version alone.
+    let typed = way.keys.secrets_typed();
+    // Synced items' provenance (VS-1): never a value.
+    let provenances = way.keys.provenances();
+    let sources = if provenances.is_empty() {
+        Vec::new()
+    } else {
+        record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| ws.vault_sources).unwrap_or_default()
+    };
+    let policies = if typed.is_empty() {
+        Vec::new()
+    } else {
+        record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| ws.vault_policies).unwrap_or_default()
+    };
+    let assistant = match &sight.thread {
+        Some(row) => record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.and_then(|ws| ws.assistant_thread).is_some_and(|own| own == row.id),
+        None => false,
+    };
+    let own_project = sight.own_project();
+    let policy_of = |name: &str| policies.iter().find(|p| p.secret == name);
+    // Names alone, never a value; the hub's own sign-in flows and
+    // pill-router's key are not secrets anyone names. A thread is told only of a secret
+    // a row that reaches it names, or, outside every sealed
+    // compartment, of one no row with a reach names.
+    let names: Vec<Value> = kept
+        .iter()
+        .filter(|(name, _)| !crate::oauth::reserved(name) && !crate::way_in::pill_router_reserved(name) && !crate::sandbox_links::reserved_secret(name) && !crate::remote_mcp::reserved(name) && !crate::way_in::key_staging_reserved(name))
+        // A password manager source's own key (VS-1): never told.
+        .filter(|(name, _)| !pill_proto::vault::source_secret_reserved(name))
+        // An item gone upstream is told to the member alone (fail
+        // closed for every thread at once).
+        .filter(|(name, _)| sight.thread.is_none() || !provenances.get(name.as_str()).is_some_and(|prov| prov.tombstoned()))
+        // A profile's secret staged for an ask is never told to a
+        // thread; the member sees its name, as the hub's own.
+        .filter(|(name, _)| sight.thread.is_none() || !crate::way_in::staged_setup_secret(name))
+        .filter(|(name, _)| match uses.get(name) {
+            _ if sight.thread.is_none() => true,
+            Some(reached) => *reached,
+            None => sight.sees_unowned(),
+        })
+        // A card the owner keeps from projects' lists is told to the
+        // member and the assistant alone.
+        .filter(|(name, _)| sight.thread.is_none() || assistant || policy_of(name).is_none_or(|p| p.allow_projects_list))
+        .map(|(name, version)| {
+            // One the hub keeps for itself (a channel's, Git's, a
+            // sign-in held): never handed to an ask, so never offered.
+            // Told by its name and what was noted of it, never by
+            // opening every secret kept.
+            let hub_owned = way.hub_keeps(name);
+            let mut listed = json!({ "name": name, "version": version });
+            if hub_owned {
+                listed["hub_owned"] = json!(true);
+            }
+            // The owner's own that stays outside the lock, as the
+            // count told when it was turned on has it.
+            if let Some(sealed) = sealed.as_ref().filter(|_| !hub_owned || crate::keys::vault_lock::named_as_a_lease(name)) {
+                listed["lock_exempt"] = json!(!sealed.contains(name));
+            }
+            if reach.is_some() {
+                listed["reachable"] = json!(reachable(name, hub_owned));
+            }
+            if let Some(prov) = provenances.get(name.as_str()).filter(|prov| !prov.source_id.is_empty()) {
+                listed["source_id"] = json!(prov.source_id);
+                if let Some(source) = sources.iter().find(|source| source.id == prov.source_id) {
+                    listed["provider"] = json!(source.provider);
+                }
+                listed["sync_state"] = json!(prov.sync_state);
+                listed["read_only"] = json!(prov.read_only);
+                if let Some(at) = prov.synced_at {
+                    listed["synced_at"] = json!(at);
+                }
+                if let Some(at) = prov.external_updated_at {
+                    listed["external_updated_at"] = json!(at);
+                }
+                // Edited here while deleted there: told so for the
+                // owner to settle (VS-1R); or gone upstream (out of
+                // its source's scope), kept for the grace (VS-1R2).
+                // Never one deleted here, owed upstream as a delete.
+                let gone_conflict = prov.sync_state == pill_proto::vault::SyncState::Conflict && prov.external_hash.is_none();
+                if gone_conflict || prov.sync_state == pill_proto::vault::SyncState::Tombstoned {
+                    listed["upstream_deleted"] = json!(true);
+                }
+            }
+            if let Some(typed) = typed.get(name.as_str()) {
+                listed["kind"] = json!(typed.kind);
+                if let Some(label) = &typed.label {
+                    listed["label"] = json!(label);
+                }
+                if let Some(meta) = &typed.meta {
+                    listed["meta"] = meta.clone();
+                }
+                // The member is told the whole policy; a thread, its
+                // own grant alone.
+                match (policy_of(name), &sight.thread) {
+                    (Some(policy), None) => listed["policy"] = json!(policy),
+                    (policy, Some(_)) if matches!(typed.kind, pill_proto::vault::SecretKind::Card | pill_proto::vault::SecretKind::Password) || provenances.get(name.as_str()).is_some_and(|prov| !prov.source_id.is_empty()) || vault_locked => {
+                        let mut grant = policy.and_then(|p| p.grant_for(own_project.as_ref(), assistant)).cloned().unwrap_or_default();
+                        // With no policy of its own, a synced item's
+                        // source may grant the assistant its use.
+                        let source_blanket = policy.is_none()
+                            && assistant
+                            && provenances.get(name.as_str()).is_some_and(|prov| sources.iter().any(|source| source.id == prov.source_id && source.default_policy == pill_proto::vault::GrantMode::Blanket));
+                        if source_blanket {
+                            grant.mode = pill_proto::vault::GrantMode::Blanket;
+                        }
+                        // No grant uses it while the vault is locked.
+                        if vault_locked {
+                            grant = pill_proto::vault::GrantRule::default();
+                        }
+                        listed["policy"] = json!(pill_proto::vault::PolicySeen {
+                            mode: grant.mode,
+                            channels_may_approve: assistant && policy.is_some_and(|p| p.channels_may_approve),
+                            max_amount_minor: grant.max_amount_minor,
+                            currency: grant.currency,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            // In conflict, upstream's side as safe metadata alone
+            // (`label`, `username`, `urls`; never a value), for the
+            // owner to compare before settling it (VS-1R3).
+            if let Some(upstream) = provenances
+                .get(name.as_str())
+                .filter(|prov| !prov.source_id.is_empty() && prov.sync_state == pill_proto::vault::SyncState::Conflict)
+                .and_then(|prov| prov.upstream_meta.as_deref())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            {
+                if !listed["meta"].is_object() {
+                    listed["meta"] = json!({});
+                }
+                listed["meta"]["upstream"] = upstream;
+            }
+            if names_alone {
+                if let Some(listed) = listed.as_object_mut() {
+                    listed.retain(|field, _| matches!(field.as_str(), "name" | "version" | "kind" | "label" | "hub_owned" | "reachable"));
+                }
+            }
+            listed
+        })
+        .collect();
+    // Narrowed (VS-1): by words, domain, source or kind, a page at a
+    // time, so a vault of synced logins stays small to read.
+    // A thread is given a page of 50 unless it asks for more (500
+    // synced logins in one bare call is no agent's context).
+    let limit = asked.limit.or(sight.thread.is_some().then_some(SECRETS_THREAD_PAGE));
+    let (names, next_cursor) = secrets_narrowed(names, &asked.query, &asked.domain, &asked.source_id, asked.kind, limit, &asked.cursor)?;
+    let mut answer = json!({ "secrets": names, "values": "never given: a secret's value is the member's to give, through his own form" });
+    // Said only where a Vault password is on: a thread is told the
+    // vault is locked, the owner's unlocked screen that it is not.
+    if vault_locked {
+        answer["vault_locked"] = json!(sight.thread.is_some() || names_alone);
+        if sight.thread.is_some() {
+            answer["next"] = json!("Each use needs the owner's Vault password: raise `ask_raise` with a part {kind: \"vault_unlock\", secret, action: card_fill|login_fill|totp|secret_env, reason, target?}, or for a purchase a `spend` with `card`; then use it once within 4 hours, passing the ask's id as `ask`. On a channel, send the owner `secret_intake_link` with `mode: vault_unlock`, `ask` and `part`.");
+        }
+    }
+    if let Some(next) = next_cursor {
+        answer["next_cursor"] = json!(next);
+    }
+    if let Some((reach, name)) = &at {
+        // Saving or picking under the part's own name is refused
+        // where the name is not one a secret is kept under, the hub
+        // keeps it, or one kept under it may not be picked here.
+        let exists = kept.iter().any(|(kept, _)| kept == name);
+        let hub_owned = way.hub_keeps(name);
+        // No owner (sealed, no project of its own known): nothing
+        // new is kept, so the name is blocked; the wire keeps its
+        // shape (`workspace`, with `sealed` and `name_blocked`).
+        let name_blocked = !pill_proto::ask::secret_name_ok(name) || hub_owned || (exists && !reachable(name, hub_owned)) || reach.owner.is_none();
+        let owner = match &reach.owner {
+            None | Some(crate::keys::SecretOwner::Workspace) => json!({ "kind": "workspace" }),
+            Some(crate::keys::SecretOwner::Project(project)) => json!({ "kind": "project", "project": project }),
+        };
+        answer["target"] = json!({ "name": name, "owner": owner, "sealed": reach.sealed, "name_blocked": name_blocked });
+    }
+    Ok(answer)
+}
+
+/// `hub.status`, for [`read_seen_here`].
+async fn answer_hub_status(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
+    hub_status(record, with.way, &sight).await
+}
+
+/// `device.pairing_requests`, for [`read_seen_here`].
+async fn answer_device_pairing_requests(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
+    // The workspace by its key: on the fast readers.
+    let workspace = record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?;
+    pairing_requests_answer(sight.thread.as_ref(), actor, workspace, with.now)
+}
+
+/// `job.output`, for [`read_seen_here`].
+async fn answer_job_output(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::JobOutputArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    // Checked before any job is looked up: a read asked wrong is
+    // refused alike whether the job is there or not.
+    // A thread reads a bounded piece (its newest bytes by default);
+    // the member and a client read as they always did.
+    let query = crate::job_output::OutputQuery::from_args_for(&asked, sight.thread.is_some())?;
+    let way = with.way.ok_or("a job's output is read on the hub")?;
+    let jobs = way.files.get().and_then(|files| files.jobs());
+    job_output_read(record, &sight, &asked, query, jobs).await
+}
+
+/// `job.find_verified`, for [`read_seen_here`].
+async fn answer_job_find_verified(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::JobFindVerifiedArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let way = with.way.ok_or("receipts are read on the hub")?;
+    let jobs = way.files.get().and_then(|files| files.jobs()).cloned().ok_or("this hub keeps no receipts")?;
+    let now = crate::job_output::now_ms();
+    if let Some(job_id) = asked.job.clone() {
+        // A job's receipt: read where its output may be read.
+        let of = job_id.clone();
+        let job = record.read_fast(move |store| store.find::<pill_proto::Job>(of.as_str())).await.map_err(store_err)?;
+        let Some(job) = job else { return Err(format!("job {job_id} does not exist")) };
+        may_read_job(record, &sight, &job.thread, &job_id).await?;
+        return job_receipt_answer(&jobs, job_id, job, now).await;
+    }
+    receipts_found(&jobs, sight.thread.as_ref(), &asked, now).await
+}
+
+/// `reply.formats`, for [`read_seen_here`].
+async fn answer_reply_formats(name: &str, args: Value) -> Result<Value, String> {
+    let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
+    Ok(pill_proto::attach::reply_formats())
+}
+
+/// `thread.changes`, for [`read_seen_here`].
+async fn answer_thread_changes(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: ThreadChangesArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    held_from_vm(record, actor, name).await?;
+    let way = with.way.ok_or("a thread's changes are read on the hub")?;
+    let thread = sight.thread_or_own(asked.thread)?;
+    seen_thread(record, &sight, &thread).await?;
+    if let Some(base) = &asked.base {
+        pill_proto::reads::check_base_ref(base)?;
+    }
+    let node = way.transcripts.view(&thread).and_then(|view| view.runner()).ok_or_else(|| format!("thread {thread} is on no machine yet"))?;
+    let files = way.files.get().ok_or("this hub reads no files yet")?;
+    let changes = files.changes_at(&node, thread.clone(), asked.scope, asked.base, asked.turn_seq).await?;
+    if let Some(folder) = &changes.not_git {
+        return Ok(not_a_checkout(&thread, folder));
+    }
+    let of = thread.clone();
+    // A thread is given the notes of only the ties it sees, as
+    // `pr.link` and `pr.unlink` judge one: never a tie whose Git
+    // account is kept for a sealed compartment it is outside, one
+    // left pinned across a sealed wall by a move, nor one naming a
+    // thread or item it may not see. The member sees them all.
+    let reader = sight.thread.as_ref().map(|row| row.id.clone());
+    let now = with.now;
+    let links = record
+        .read(move |store| {
+            let tied = pr_links_tied_to(store, &of)?;
+            match &reader {
+                Some(reader) => store.pr_links_seen_by(reader, tied, now),
+                None => Ok(tied),
+            }
+        })
+        .await
+        .map_err(store_err)?;
+    let notes = crate::git::notes(&links, &changes.files);
+    Ok(json!({
+        "thread": thread,
+        "branch": changes.branch,
+        "files": changes.files,
+        "additions": changes.additions,
+        "deletions": changes.deletions,
+        "truncated": changes.truncated,
+        "notes": notes,
+    }))
+}
+
+/// `thread.rewind_preview`, for [`read_seen_here`].
+async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: ThreadRewindPreviewArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    held_from_vm(record, actor, name).await?;
+    let way = with.way.ok_or("a thread's rewind is previewed on the hub")?;
+    let thread = sight.thread_or_own(asked.thread)?;
+    seen_thread(record, &sight, &thread).await?;
+    let of = thread.clone();
+    let row = record.read(move |store| store.find::<pill_proto::Thread>(of.as_str())).await.map_err(store_err)?.ok_or_else(|| format!("thread {thread} is not there"))?;
+    let (transcripts, of, seq, versions) = (way.transcripts.clone(), thread.clone(), asked.message_seq, row.versions.clone());
+    let target = tokio::task::spawn_blocking(move || rewind_target(&transcripts, &of, seq, &versions, None)).await.map_err(|err| err.to_string())??;
+    // A steer's files cannot be put back on their own; a thread on no
+    // machine (a Home thread, one never run) has no folder: either
+    // way its conversation alone is rewound.
+    let runner = way.transcripts.view(&thread).and_then(|view| view.runner());
+    let (files, unavailable) = match runner {
+        _ if target.steer => (pill_proto::wire::RewindFrame::to(String::new(), thread.clone()), Some("steer")),
+        Some(node) => {
+            let files = way.files.get().ok_or("this hub reads no files yet")?;
+            (files.rewind_preview(&node, thread.clone(), asked.message_seq, row.versions.clone(), Some(target.version)).await?, None)
+        }
+        None => (pill_proto::wire::RewindFrame::to(String::new(), thread.clone()), Some("no_machine")),
+    };
+    let unavailable = unavailable.or(files.rests_on_undone.then_some("undone_turns")).or((!files.has_git_checkpoints).then_some("no_checkpoints"));
+    Ok(json!({
+        "thread": thread,
+        "message_seq": asked.message_seq,
+        "version": target.version,
+        "turns_to_drop": target.turns_to_drop,
+        "has_git_checkpoints": files.has_git_checkpoints,
+        "restore_unavailable": unavailable,
+        "checkpoint_turns": files.checkpoint_turns,
+        "turns_without_checkpoints": turns_without_checkpoints(&target, files.has_git_checkpoints, files.checkpoint_turns, files.undone_after),
+        "affected_files": files.affected_files,
+        "skipped_large_files": files.skipped_large_files,
+        "harness_rewind_mode": REWIND_HARNESS_MODE,
+    }))
+}
+
+/// `items.closed`, for [`read_seen_here`].
+async fn answer_items_closed(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: ItemsClosedArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    items_closed(record, &sight, asked).await
+}
+
+/// `page.read`, for [`read_seen_here`].
+async fn answer_page_read(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: PageReadArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let way = with.way.ok_or("a page's content is read on the hub")?;
+    let id = asked.page.clone();
+    // The page, whether it is seen, and its notes, in one read of the
+    // record: its revision is theirs, and the notes of a page not
+    // seen are never read. Each by its key (the page, its thread,
+    // its notes), so on the fast readers: a page opened is never
+    // left waiting behind the shared queue's long reads.
+    let looking = sight.clone();
+    let (rev, row, notes) = record.read_fast(move |store| page_seen_in(store, id.as_str(), |_| Ok(&*looking))).await.map_err(store_err)?;
+    page_read_answer(way, sight.thread.is_some(), &asked, rev, row, notes).await
+}
+
+/// `channel.location`, for [`read_seen_here`].
+async fn answer_channel_location(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::ChannelLocationArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    channel_location(record, with, actor, asked).await
+}
+
+/// The Inbox's past (`INBOX_HISTORY_READ`), for [`read_seen_here`].
+async fn answer_inbox_history(record: &Record, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    held_from_thread(record, actor, name, Held::Contacts).await?;
+    let asked: pill_proto::reads::InboxHistoryArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    built_on_heap(|| crate::inbox_history::read(record, &sight, actor, asked)).await
+}
+
+/// `channel.in_app_feed`, for [`read_seen_here`].
+async fn answer_channel_in_app_feed(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let way = with.way;
+    let asked: pill_proto::reads::ChannelInAppFeedArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let uploads = way.and_then(|way| way.stores.get()).map(|stores| stores.uploads.clone());
+    let (member, caller) = (sight.member.clone(), sight.thread.clone());
+    let mut feed = record.read(move |store| Ok(crate::in_app::feed(store, member.as_ref(), caller.as_ref(), asked, uploads.as_deref()))).await.map_err(store_err)??;
+    // The cards in it, each as it is now (PC-3).
+    if let Some(way) = way {
+        built_on_heap(|| crate::cards::app::dress_feed(way, &mut feed)).await;
+    }
+    Ok(feed)
+}
+
+/// `channel.sent`, for [`read_seen_here`].
+async fn answer_channel_sent(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: ChannelSentArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let seer = sight.clone();
+    record.read(move |store| Ok(channel_sent(store, &seer, asked))).await.map_err(store_err)?
+}
+
+/// `project.since_seen`, for [`read_seen_here`].
+async fn answer_project_since_seen(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: OnProjectRead = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let way = with.way.ok_or("what moved is read on the hub")?;
+    let project = sight.project_or_own(asked.project)?;
+    let member = sight.member.clone().ok_or("no member looks at this workspace yet")?;
+    let (since, lines) = way.since.lines(record, &member, &project).await?;
+    Ok(json!({ "project": project, "since": since, "lines": lines }))
+}
+
+/// `project.check_in_state`, for [`read_seen_here`].
+async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let way = with.way;
+    // No arguments at all reads as `{}`: its own project, every ready item.
+    let args = if args.is_null() { json!({}) } else { args };
+    let asked: pill_proto::reads::CheckInStateArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    // Held to the projects the caller may see, never past a sealed
+    // compartment either way.
+    let project = sight.project_or_own(asked.project.clone())?;
+    let sandbox_queue = match way.and_then(|w| w.files.get()).and_then(|f| f.jobs()).cloned() {
+        Some(jobs) => jobs.sandbox_queue_digest().await,
+        None => None,
+    };
+    // Its asks, and the asks its ledger tracks
+    // (`ledger.pending_asks`), as `check_in::AskSight` tells them:
+    // only those the project's own work sees (the thread that asked
+    // and each merged draft's, the items they name and the live
+    // threads that owe them, none of the assistant's conversations,
+    // never across a sealed wall, nor what a setting or sign-in
+    // part names across one, `ask_sealed_for`), and of those only
+    // the ones whose threads the caller sees too. Stricter than
+    // `Seer::ask_seen`, which weighs the caller's sight alone. Its
+    // holds (`ledger.holds`), its item lists, each role's ready
+    // count, the delta's items and item events, and the due
+    // wakes on items (`check_in::BehindSight`) alike: only items
+    // the project's own work sees and whose owing thread the
+    // caller sees too, one whose owing thread is gone left to the
+    // work as `Seer::item` leaves it; stricter than `Seer::item`,
+    // which weighs the caller alone. Due wakes on threads go by
+    // `AskSight`'s thread sight, and so do the delta's failed
+    // turns. What a ready item conflicts with, and what fills a
+    // lane, is only what is under way that the caller sees too
+    // (`hub::Busy::seen_by`); its routines, due or failing, only
+    // those the work sees and `sees_routine_in` tells the caller;
+    // what settled under an outcome ready to close, by its items.
+    // Told whole, as bare numbers that name nothing: each role's
+    // active threads and free slots, the room every start is
+    // weighed against (`check_in::role_rooms`). And work the caller
+    // does not see that is still owed under an outcome keeps it
+    // from being said ready to close (`check_in::ready_outcomes`).
+    // What it says of the board is held to the caller's read gate
+    // (its grants): a caller refused the board is told nothing of
+    // it, neither its recent posts nor its threads marked ready.
+    let (of, now, seer, reader) = (project.clone(), with.now, sight.clone(), actor.clone());
+    let (digest, text) = record
+        .read_bulk("project_check_in_state", move |store| {
+            let sees = |thread: &ThreadId| seer.sees_thread_id(thread);
+            // Its connections, as a read of connections: only those
+            // whose reach reaches the caller (`Sight::reached`).
+            let reaches = |reach: &Reach| seer.reached(reach);
+            // Its routines, as a read of routines: one that cannot
+            // be weighed is left out.
+            let sees_routine = |routine: &pill_proto::Routine| sees_routine_in(store, &seer, routine).unwrap_or(false);
+            let gate = match store.board_read_gate(&of, &reader) {
+                Ok(gate) => Some(gate),
+                Err(pill_record::StoreError::Refused(_)) => None,
+                Err(other) => return Err(other),
+            };
+            let caller = seer.thread.is_some();
+            // The project's `rules` page inlined only for a caller
+            // `wiki_read` would give it to: never another project's
+            // Hive nor a Home thread.
+            let sees_rules = store.can_read_project_wiki(&reader, &of);
+            // The ready items paged after the digest's own sight
+            // weighs each: a role names only the project's own or
+            // the workspace's shared ones, never a built-in's.
+            store.check_in_digest_filtered(&of, now, caller.then_some(&sees as &dyn Fn(&ThreadId) -> bool), gate.as_ref(), caller.then_some(&reaches as &dyn Fn(&Reach) -> bool), caller.then_some(&sees_routine as &dyn Fn(&pill_proto::Routine) -> bool), &asked, sees_rules)
+        })
+        .await
+        .map_err(store_err)?;
+    // The project's token use over the last day, said only past the
+    // bar (`usage::token_signal`): nothing while healthy.
+    let token_signal = match way {
+        Some(way) => {
+            let (usage, of) = (way.usage.clone(), project.clone());
+            tokio::task::spawn_blocking(move || usage.project_token_signal(&of, now)).await.ok().flatten()
+        }
+        None => None,
+    };
+    // The hub's live lines fit within the digest's bytes: its
+    // sections gave up entries first, so a line is never cut.
+    let queue_line = sandbox_queue.as_ref().map(|queue| queue.line());
+    let hub_lines: Vec<&str> = queue_line.iter().chain(token_signal.iter()).map(String::as_str).collect();
+    let markdown = if hub_lines.is_empty() { text } else { pill_record::with_hub_lines(&digest, &hub_lines) };
+    let mut state = json!({
+        "project": project,
+        "digest_markdown": markdown,
+        "ledger": &digest.ledger,
+        "scorecards": &digest.scorecards,
+        "digest": &digest,
+        "sandbox_queue": sandbox_queue,
+    });
+    // Where the page of ready items stands among those that match:
+    // said only for a read that asked for a page (none for `{}`).
+    if let Some(page) = &digest.ready_page {
+        for (key, value) in [
+            ("ready_total_matching", json!(page.ready_total_matching)),
+            ("ready_offset", json!(page.ready_offset)),
+            ("ready_limit", json!(page.ready_limit)),
+            ("ready_has_more", json!(page.ready_has_more)),
+        ] {
+            state[key] = value;
+        }
+    }
+    // Said only past the bar: a healthy project's state is not a byte longer.
+    if let Some(signal) = token_signal {
+        state["token_signal"] = json!(signal);
+    }
+    Ok(state)
+}
+
+/// `lifecycle.preflight`, for [`read_seen_here`].
+async fn answer_lifecycle_preflight(record: &Record, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    use pill_proto::reads::{LifecyclePreflight, LifecycleTarget};
+    let asked: LifecyclePreflight = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let sees = match &asked.target {
+        LifecycleTarget::Project { project } => sight.sees_project(project),
+        LifecycleTarget::Thread { thread } => sight.sees_thread_id(thread),
+        // Removing a connection is a member's alone, and the
+        // routines reading through it may sit in projects the
+        // thread may not see: a thread is told nothing of it.
+        LifecycleTarget::Connection { .. } => sight.thread.is_none(),
+    };
+    if !sees {
+        return Err("that is not there".into());
+    }
+    let seer = sight.clone();
+    // Settling a thread withdraws only the asks the caller may
+    // withdraw: a thread is told just those.
+    let by = actor.clone();
+    let stops = record
+        .read(move |store| {
+            store.what_stops_as(&asked, &|r: &pill_proto::Routine| sees_routine_in(store, &seer, r).unwrap_or(false), &|t: &ThreadId| seer.sees_thread_id(t), &by)
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    serde_json::to_value(stops).map_err(|err| err.to_string())
+}
+
+/// `plugin.validate`, for [`read_seen_here`].
+async fn answer_plugin_validate(with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::PluginValidateArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    if sight.thread.is_some() {
+        return Err("checking a plugin to attach is the member's".into());
+    }
+    let way = with.way.ok_or("plugins are checked on the hub")?;
+    let validation = match asked.kind {
+        pill_proto::places::PluginAttachKind::Sandbox => way.places.sandboxes.validate(asked.path.trim(), asked.credential.as_deref()).await.0,
+        pill_proto::places::PluginAttachKind::Channel => crate::channels::validate_plugin(asked.path.trim()).await.0,
+    };
+    serde_json::to_value(validation).map_err(|err| err.to_string())
+}
+
+/// `channels.catalog`, for [`read_seen_here`].
+async fn answer_channels_catalog(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let (plugins, mut channels) = record
+        .read(|store| Ok((store.all::<pill_proto::Plugin>()?, store.all::<pill_proto::Channel>()?)))
+        .await
+        .map_err(|err| err.to_string())?;
+    // A thread is told only of the lines that reach it: a sealed
+    // compartment's line is not named, under its plugin or apart.
+    if sight.thread.is_some() {
+        channels.retain(|c| sight.reached(&c.reach));
+    }
+    Ok(json!({
+        "plugins": crate::channels::catalog(&plugins, &channels),
+        "channels": crate::channels::declared_debounce(&plugins, &channels),
+    }))
+}
+
+/// `entities.resolve`, for [`read_seen_here`].
+async fn answer_entities_resolve(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::EntitiesResolveArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    built_on_heap(|| entities_resolve(record, *sight, actor.clone(), asked, with.transcripts)).await
+}
+
+/// `plugins.available`, for [`read_seen_here`].
+async fn answer_plugins_available(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::PluginsAvailableArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    if sight.thread.is_some() {
+        return Err("listing the plugins to attach is the member's".into());
+    }
+    let way = with.way.ok_or("plugins are listed on the hub")?;
+    let config = &way.places.config;
+    let mut folders: Vec<std::path::PathBuf> = config.plugins.iter().cloned().collect();
+    folders.push(config.data.join("plugins"));
+    let (plugins, workspace) = record
+        .read(|store| Ok((store.all::<pill_proto::Plugin>()?, store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?)))
+        .await
+        .map_err(|err| err.to_string())?;
+    let providers = workspace.map(|w| w.sandbox_providers).unwrap_or_default();
+    Ok(json!({ "plugins": crate::channels::available(&folders, asked.kind, &plugins, &providers) }))
+}
+
+/// `harness.versions`, for [`read_seen_here`].
+async fn answer_harness_versions(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let way = with.way;
+    let asked: pill_proto::reads::HarnessVersionsArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let (harnesses, nodes) = record
+        .read(|store| Ok((store.all::<pill_proto::Harness>()?, store.all::<pill_proto::Node>()?)))
+        .await
+        .map_err(|err| err.to_string())?;
+    let nodes: Vec<pill_proto::Node> = nodes.into_iter().filter(|n| sight.machine(&n.id)).collect();
+    let files = way
+        .and_then(|way| way.places.config.harnesses.clone())
+        .unwrap_or(crate::config::HarnessDefaults::Shipped)
+        .files()
+        .unwrap_or_default();
+    let wanted = asked.harness.as_deref().map(str::trim);
+    // What each machine last said it carries stands over its row,
+    // which keeps none of it; whether it is connected, as now.
+    let live = way.and_then(|way| way.files.get()).map(|files| files.live_carries()).unwrap_or_default();
+    let nodes = crate::versions::harness::on_nodes(&nodes, &live, |id| way.is_some_and(|way| way.outbox.connected(id)));
+    let list: Vec<Value> = harnesses
+        .iter()
+        // Only harnesses the member added: one pill.dev ships but no
+        // one added has no versions to choose.
+        .filter(|h| h.state != pill_proto::HarnessStatus::Available)
+        .filter(|h| wanted.is_none_or(|w| w == h.name))
+        .map(|h| {
+            let pinnable = crate::versions::harness::defaults_of(&files, &h.name).is_some_and(|d| crate::versions::harness::pinnable(&d));
+            let mut entry = crate::versions::harness::available(h, &nodes, pinnable);
+            entry["background_compaction"] = background_compaction_of(&h.name);
+            entry["code_mode"] = code_mode_of(&h.name);
+            entry
+        })
+        .collect();
+    if let (Some(w), true) = (wanted, list.is_empty()) {
+        return Err(format!("no harness `{w}` is added"));
+    }
+    Ok(json!({ "harnesses": list }))
+}
+
+/// `node.capacity`, for [`read_seen_here`].
+async fn answer_node_capacity(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::NodeCapacityArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let nodes = record.read(|store| store.all::<pill_proto::Node>()).await.map_err(|err| err.to_string())?;
+    let list: Vec<Value> = nodes
+        .iter()
+        .filter(|n| n.is_machine() && sight.machine(&n.id))
+        .filter(|n| asked.node.as_ref().is_none_or(|want| want == &n.id))
+        .map(node_capacity)
+        .collect();
+    if let (Some(want), true) = (&asked.node, list.is_empty()) {
+        return Err(format!("node {want} is not a paired machine"));
+    }
+    Ok(json!({ "nodes": list }))
+}
+
+/// `settings.defaults`, for [`read_seen_here`].
+async fn answer_settings_defaults(record: &Record, with: &ReadWith<'_>, name: &str, args: Value) -> Result<Value, String> {
+    let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
+    let (ws, harnesses, models, roles, accounts, runnable, needing) = record
+        .read(|store| {
+            Ok((
+                store.find::<Workspace>(WORKSPACE_KEY)?,
+                store.all::<pill_proto::Harness>()?,
+                store.all::<pill_proto::Model>()?,
+                store.all::<pill_proto::Role>()?,
+                store.all::<pill_proto::Account>()?,
+                // The workspace's default as a project made now
+                // gets it: of the models that run (a chat model in
+                // a harness added), so Auto never names one whose
+                // harness is not added yet.
+                store.workspace_default()?,
+                store.harnesses_needing_a_model()?,
+            ))
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    let default_model = ws.as_ref().and_then(|w| w.default_model.clone());
+    // Auto passes over a small model its harness turned off for
+    // itself, as the hub does when it runs the job
+    // (`asker::choice_for`, `decisions::job_accounts`).
+    let routing = ws.as_ref().map(|w| w.routing.clone()).unwrap_or_default();
+    let pill_router = ws.as_ref().and_then(|w| w.pill_router.as_ref());
+    let allowed = |harness: &str, model: &str| pill_proto::api::harness_allows_model_on_source(harness, model, &routing, &accounts, pill_router);
+    // Naming and Memory: what the member set (or `auto`), what the
+    // hub would pick, and what runs now.
+    let job = |job: pill_proto::SystemJob| {
+        let role = roles.iter().find(|r| r.built_in == Some(job));
+        let set = role.and_then(|r| r.model.clone()).filter(|m| !pill_proto::settings::is_auto_model(Some(m)));
+        json!({
+            "set": set.clone().unwrap_or_else(|| pill_proto::settings::AUTO_MODEL.to_owned()),
+            "is_auto": set.is_none(),
+            "effort_set": role.and_then(|r| r.effort.clone()),
+            "auto": pill_proto::settings::small_model_default_on(job, role.and_then(|r| r.effort.as_deref()), runnable.clone(), &harnesses, &models, &allowed),
+            "in_use": pill_proto::settings::system_job_model_on(job, role, || runnable.clone(), &harnesses, &models, &allowed),
+        })
+    };
+    let small_models: Vec<Value> = pill_proto::settings::SMALL_MODELS.iter().map(|(harness, model)| json!({ "harness": harness, "model": model })).collect();
+    let set_tz = ws.as_ref().map(|w| w.timezone.clone()).unwrap_or_default();
+    use pill_proto::settings as defaults;
+    Ok(json!({
+        "assistant_name": {
+            "default": defaults::DEFAULT_ASSISTANT_NAME,
+            "now": defaults::effective_assistant_name(ws.as_ref()),
+        },
+        // None by default: the app shows its own.
+        "assistant_picture": {
+            "default": Value::Null,
+            "now": ws.as_ref().and_then(|w| w.assistant_picture.clone()),
+        },
+        "timezone": {
+            "auto": defaults::AUTO_TIMEZONE,
+            "set": set_tz,
+            "is_auto": defaults::is_auto_timezone(&set_tz),
+            "system": defaults::system_timezone(),
+            "in_use": defaults::resolved_timezone(&set_tz),
+        },
+        "default_model": default_model,
+        // What new work that names no model runs on now: the default
+        // where one was picked, else the model last used, else the
+        // hub's pick; null where nothing runs.
+        "runs_on": runnable,
+        // Whether the hub was given a harness of its own
+        // (`PILL_HUB_HARNESS`): it runs a thread that names nothing.
+        "own_harness": with.way.is_some_and(|way| way.default_harness.is_some()),
+        // The added harnesses that run nothing with no model named.
+        "harnesses_needing_a_model": needing,
+        "naming_model": job(pill_proto::SystemJob::Titles),
+        "memory_model": job(pill_proto::SystemJob::Recall),
+        "small_models": small_models,
+        "system_jobs": {
+            "shown": pill_proto::SystemJob::SHOWN.iter().map(|j| j.as_str()).collect::<Vec<_>>(),
+            "retired": pill_proto::SystemJob::RETIRED.iter().map(|j| j.as_str()).collect::<Vec<_>>(),
+        },
+    }))
 }
 
 /// `job.output`: what a job printed (from the hub's `jobs`, when it keeps
@@ -7655,6 +7760,43 @@ fn hub_bin_from(exe: std::path::PathBuf) -> Option<String> {
     };
     let exe = std::fs::canonicalize(&exe).ok()?;
     exe.is_file().then(|| exe.display().to_string())
+}
+
+#[cfg(test)]
+mod future_sizes {
+    //! The reads' large futures stay on the heap, and [`read`], which holds
+    //! a caller's sight, stays small. Read off the functions' types, as
+    //! `way_in::future_sizes` is: nothing is called.
+
+    use super::*;
+
+    fn of_read<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a Record, &'a ReadWith<'a>, &'a Actor, &'a str, Value) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    fn of_seen<'a, S, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a Record, &'a ReadWith<'a>, S, &'a Actor, &'a str, Value) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
+    /// Made `async` again, `read_seen` or `read_seen_here` would put every
+    /// arm's future in one poll frame, on every read's stack.
+    #[test]
+    fn the_reads_large_futures_stay_on_the_heap() {
+        let pointer = std::mem::size_of::<OnHeap<'static, ()>>();
+        assert_eq!(of_seen(read_seen), pointer, "`read_seen` keeps each read's work on the heap");
+        assert_eq!(of_seen(read_seen_here), pointer, "`read_seen_here` keeps each arm's work on the heap");
+        let read = of_read(read);
+        assert!(read <= READ_MOST, "`read` is {read} bytes, over {READ_MOST}: await what it grew by through `built_on_heap`");
+    }
+
+    /// [`read`]'s own: its arguments and a pointer to what it awaits.
+    const READ_MOST: usize = 1024;
 }
 
 #[cfg(test)]
