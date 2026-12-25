@@ -237,7 +237,7 @@ test("a second read that fails after the catch-up ended: not caught up again unt
   }
 });
 
-test("a second read that fails lets go of the lists of the kinds read first too: a thread the hub holds no more is in none", async () => {
+test("a second read that fails keeps the lists of the kinds read first until the hub answers: a thread it holds no more is in none then", async () => {
   const { disk, release } = warmDisk(true);
   const w = watched(disk);
   const started = w.engine.start();
@@ -250,7 +250,7 @@ test("a second read that fails lets go of the lists of the kinds read first too:
     assert.deepEqual(threads(), [THREAD], "the device's own, from the first read");
     release();
     await started;
-    assert.deepEqual(threads(), [], "its row was let go, and its key with it");
+    assert.deepEqual([threads(), w.last().caughtUp], [[THREAD], false], "drawn until the hub sends the threads whole");
     // The hub names no row it no longer holds: the threads come whole, and that one is not among them.
     (await w.line(2)).say(welcome(6), ...whole(6, true));
     assert.equal(w.last().caughtUp, true);

@@ -506,7 +506,8 @@ export class Engine {
   private jobsLine = false;
   /**
    * The collections whose rows past a first screen's (`FIRST`) are on the device, not read at the start: a copy too
-   * large to (`start`). Not written over, nor counted, until the hub sends the collection whole.
+   * large to (`start`), or one whose second read failed (`readRest`). Not written over, nor
+   * counted, until the hub sends the collection whole.
    */
   private unread = new Set<Collection>();
   private jobsHydrating = new Map<number, string>();
@@ -1130,19 +1131,24 @@ export class Engine {
         if (this.retiredKinds.size > 0) this.saveSoon();
       }
     } catch {
-      failed = true;
-      // The rest could not be read (or not in time): the copy is let go and caught up whole, as if the device held
-      // nothing. A catch-up that ended meanwhile was built on it, so it is caught up no more: said before its lists go
-      // empty.
-      this.copy.clear();
-      this.emptied();
-      this.held.clear();
-      this.saveWhole = true;
-      this.line.restart("the device's copy could not be read whole");
+      const since = this.sinceStart;
+      // A copy let go or signed out meanwhile was to take nothing of it.
+      if (since && !since.cleared && this.signedOut === null) {
+        failed = true;
+        // The rest could not be read (or not in time): every collection is at nothing, so the hub sends them whole. What
+        // is held is drawn until it does, as a bloated copy's first screen is (`start`): with no network it is never an
+        // empty one. The device keeps its rows until then too (`unread`), but of what the hub sent whole already. A
+        // catch-up that ended meanwhile was built on the rest, so it is caught up no more.
+        Object.assign(this.copy.have, { core: 0, open: 0, threads: 0 });
+        this.unread = new Set((["core", "open"] as const).filter((c) => !since.reset.has(c)));
+        this.emptied();
+        this.held.clear();
+        this.line.restart("the device's copy could not be read whole");
+      }
     }
     this.sinceStart = null;
-    // Lists of the kinds read now are made again (every list, when the copy was let go: the hub names no row it no longer
-    // holds, so a list would keep its key for good); every value is sent again.
+    // Lists of the kinds read now are made again (every list, when the read failed: what the hub's frames changed in
+    // them was `held`, and let go); every value is sent again.
     for (const held of this.lists.values()) {
       if (failed || !FIRST.includes(held.list.spec.kind)) held.list = new List(held.list.spec, this.rowsOf(held.list.spec.kind));
     }
@@ -3897,7 +3903,8 @@ export class Engine {
     const delta: Delta = { wholes: [], emptied: [], rows: new Map(), have: all ? { ...this.copy.have } : taken.have, runs: [], runsGone: [] };
     for (const [kind, rows] of changed) {
       const known = this.deltas.get(kind) ?? new Set<string>();
-      if (wholeKinds.has(kind) || known.size + rows.length > deltaMost(this.copy.kind(kind).size)) {
+      // A kind not read is never folded: the copy holds only what the hub changed of it.
+      if (wholeKinds.has(kind) || (!unread(kind) && known.size + rows.length > deltaMost(this.copy.kind(kind).size))) {
         wholeKinds.add(kind);
         continue;
       }

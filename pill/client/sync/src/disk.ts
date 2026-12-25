@@ -392,15 +392,28 @@ const STORES = ["base", "rows", "meta", "runs", "outbox"];
  * fails, so the start goes on without the copy rather than wait on it ("Connecting…" for good).
  */
 export const OPEN_TIMEOUT_MS = 5_000;
-/** How long the launch's read (`loadFirst`) may take, opening included, before the start goes on without the copy. */
+/**
+ * How long the launch's read (`loadFirst`) may go without getting anywhere (opened, a record or a store read) before the
+ * start goes on without the copy. One that keeps getting somewhere may take longer, to `LOAD_FIRST_MOST_MS` in all.
+ */
 export const LOAD_FIRST_TIMEOUT_MS = 8_000;
 /**
- * How long the second read (`loadRest`) may take, opening included: as long as the first. Past it the engine lets the
- * copy go and takes it whole from the hub, rather than say "Syncing" for good.
+ * The most the launch's read may take in all, however steadily it gets on: the engine is ready only after it, and
+ * `Pill.start` ends a worker whose engine is not ready within `START_TIMEOUT_MS`, which this stays under.
+ */
+export const LOAD_FIRST_MOST_MS = 10_000;
+/**
+ * How long the second read (`loadRest`) may go without getting anywhere: as long as the first. Past it the engine takes
+ * the copy whole from the hub, rather than say "Syncing" for good.
  */
 export const LOAD_REST_TIMEOUT_MS = LOAD_FIRST_TIMEOUT_MS;
-/** How long a read of threads' runs (`loadRuns`) may take, opening included, before they are drawn from the hub alone. */
+/** How long a read of threads' runs (`loadRuns`) may go without getting anywhere before they are drawn from the hub alone. */
 export const LOAD_RUNS_TIMEOUT_MS = 8_000;
+/**
+ * The most a read after the launch's may take in all, however steadily it gets on: this many times what it may go
+ * without. A slow device's copy is read to its end, not taken from the hub again at every launch.
+ */
+export const LOAD_MOST_STALLS = 8;
 
 /** Waits bounded by this disk (`IdbDisk`): left out, the defaults above. Tests make them short. */
 export interface IdbDiskOptions {
@@ -423,22 +436,45 @@ export class DiskTimeout extends Error {
   }
 }
 
-/** `p`, or a `DiskTimeout` once `ms` pass first. No bound when `ms` is not a positive number. */
-function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
-  if (!(ms > 0) || !Number.isFinite(ms)) return p;
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new DiskTimeout(`${what} took longer than ${ms} ms`)), ms);
-    p.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      (e: unknown) => {
-        clearTimeout(timer);
-        reject(e);
-      },
-    );
-  });
+/** A bounded read (`IdbDisk.bounded`): when it last got somewhere, and what to end once it is given up. */
+class Watch {
+  /** Given up: it opens nothing, begins nothing and tries nothing again. */
+  over = false;
+  last = performance.now();
+  private tx: IDBTransaction | null = null;
+
+  readonly progress = (): void => {
+    this.last = performance.now();
+  };
+
+  /** Fails a read given up while it waited. */
+  check(): void {
+    if (this.over) throw new Error("the read was given up");
+  }
+
+  /** The read's transaction, ended with it. */
+  begin(db: IDBDatabase, stores: string | string[]): IDBTransaction {
+    this.tx = db.transaction(stores, "readonly");
+    this.progress();
+    return this.tx;
+  }
+
+  /** What a store read of it answers. */
+  async done(req: IDBRequest): Promise<unknown> {
+    const got = await done(req);
+    this.progress();
+    return got;
+  }
+
+  /** Gives the read up. Its transaction is ended, so no save waits behind it. */
+  giveUp(): void {
+    this.over = true;
+    try {
+      this.tx?.abort();
+    } catch {
+      /* already over */
+    }
+  }
 }
 
 function done(req: IDBRequest): Promise<unknown> {
@@ -523,7 +559,7 @@ export function* chunksOf(rows: Iterable<Row>, most: number): Generator<string> 
 type Bases = Map<string, { whole?: Row[]; chunks: Row[] }>;
 
 /** Reads the bases in `keys` into `into` through a cursor: each record's text is parsed and let go before the next. */
-function readBases(base: IDBObjectStore, keys: IDBKeyRange, into: Bases): Promise<void> {
+function readBases(base: IDBObjectStore, keys: IDBKeyRange, into: Bases, progress: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
     const req = base.openCursor(keys);
     req.onerror = () => reject(req.error);
@@ -540,6 +576,8 @@ function readBases(base: IDBObjectStore, keys: IDBKeyRange, into: Bases): Promis
         if (sep < 0) of.whole = rows;
         else for (const row of rows) of.chunks.push(row);
         at.continue();
+        // Said once it is parsed: a large record's own parsing is not time without progress.
+        progress();
       } catch (e) {
         reject(e);
       }
@@ -730,9 +768,10 @@ export class IdbDisk implements Disk {
    * Runs `fn` on the connection. A connection that failed to open is opened once more. One closed under `fn` (its
    * error says so, or the connection was let go meanwhile) is opened again and `fn` tried once more: every use is one
    * transaction, all or nothing, so trying again is safe. Callers that meet the same closed connection share one new
-   * one. After `close`, every call fails.
+   * one. After `close`, every call fails. A read given up (`watch`) is not begun, nor tried again: a connection that
+   * opens for it later was let go with it (`letGo`).
    */
-  private async withDb<T>(fn: (db: IDBDatabase) => Promise<T>): Promise<T> {
+  private async withDb<T>(fn: (db: IDBDatabase) => Promise<T>, watch?: Watch): Promise<T> {
     let pending = this.open();
     let db: IDBDatabase;
     try {
@@ -740,13 +779,16 @@ export class IdbDisk implements Disk {
     } catch (e) {
       // An open that ran out of time is not tried again at once: it would wait as long again.
       if (e instanceof DiskTimeout) throw e;
+      watch?.check();
       pending = this.open();
       db = await pending;
     }
+    watch?.check();
+    watch?.progress();
     try {
       return await fn(db);
     } catch (e) {
-      if (this.closed) throw e;
+      if (this.closed || watch?.over) throw e;
       if (this.db === pending && !connectionLost(e)) throw e;
       if (this.db === pending) this.db = null;
       try {
@@ -754,26 +796,57 @@ export class IdbDisk implements Disk {
       } catch {
         /* already closed */
       }
-      return fn(await this.open());
+      const again = await this.open();
+      watch?.check();
+      watch?.progress();
+      return fn(again);
     }
   }
 
   /**
-   * Bounded (`LOAD_FIRST_TIMEOUT_MS`, opening included): a database that does not answer in time fails the read, and
+   * Bounded (`LOAD_FIRST_TIMEOUT_MS`, opening included): a database that stops answering fails the read, and
    * its connection is let go so the next use opens afresh. The engine starts without the copy then (`Engine.start`),
    * and dials: the hub's catch-up draws the screen, and the device's outbox is read again later (`tryAdopt`).
    */
   loadFirst(): Promise<First | null> {
-    return this.bounded(this.readFirst(), this.loadFirstTimeoutMs, "reading the device's copy");
+    const ms = this.loadFirstTimeoutMs;
+    const most = Math.max(ms, Math.min(ms * LOAD_MOST_STALLS, LOAD_FIRST_MOST_MS));
+    return this.bounded((watch) => this.readFirst(watch), ms, "reading the device's copy", most);
   }
 
-  /** `read`, failed past `ms`: its connection is let go then, so the next use opens afresh. */
-  private async bounded<T>(read: Promise<T>, ms: number, what: string): Promise<T> {
+  /**
+   * `read`, failed once `ms` pass without its getting anywhere (`Watch.progress`), or `most` in all. It is given up
+   * then: its transaction is ended, it is not tried again, and its connection is let go so the next use opens afresh.
+   * No bound when `ms` is not a positive number.
+   */
+  private async bounded<T>(read: (watch: Watch) => Promise<T>, ms: number, what: string, most = ms * LOAD_MOST_STALLS): Promise<T> {
+    const watch = new Watch();
+    const reading = read(watch);
+    if (!(ms > 0) || !Number.isFinite(ms)) return reading;
+    const end = watch.last + most;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      // One timer at a time, set again for what is left when the read got somewhere since: none is made per record.
+      const look = () => {
+        const at = performance.now();
+        const due = Math.min(watch.last + ms, end);
+        if (at < due) {
+          timer = setTimeout(look, Math.ceil(due - at));
+          return;
+        }
+        reject(new DiskTimeout(at >= end ? `${what} took longer than ${most} ms` : `${what} got nowhere for ${ms} ms`));
+        watch.giveUp();
+      };
+      timer = setTimeout(look, ms);
+    });
     try {
-      return await within(read, ms, what);
+      // The race hears both: a read that fails after it was given up is no rejection nobody hears.
+      return await Promise.race([reading, late]);
     } catch (e) {
       if (e instanceof DiskTimeout) this.letGo();
       throw e;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -794,33 +867,33 @@ export class IdbDisk implements Disk {
     );
   }
 
-  private readFirst(): Promise<First | null> {
+  private readFirst(watch: Watch): Promise<First | null> {
     return this.withDb(async (db) => {
-      const tx = db.transaction(STORES, "readonly");
+      const tx = watch.begin(db, STORES);
       const base = tx.objectStore("base");
       const deltaStore = tx.objectStore("rows");
       const meta = tx.objectStore("meta");
       // Only the `FIRST` kinds' deltas, by key range: the other kinds' are the second read's, and read only there.
       const bases: Bases = new Map();
       const [baseKeys, chunkedKept, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsSeedJobs, jobsKept, outbox, anyDelta, ...read] = (await readAll(tx, [
-        done(base.getAllKeys()),
-        done(meta.get(CHUNKED_HAVE)),
-        done(meta.get("have")),
-        done(meta.get("member")),
-        done(meta.get("tails")),
-        done(meta.get("slim")),
-        done(meta.get("route")),
-        done(meta.get("workingSet")),
-        done(meta.get("partial")),
-        done(meta.get("wsHave")),
-        done(meta.get("wsSeedThreads")),
-        done(meta.get("wsJobsBounded")),
-        done(meta.get("wsSeedJobs")),
-        done(meta.get("jobsKept")),
-        done(tx.objectStore("outbox").getAll()),
-        done(deltaStore.getAllKeys(null, 1)),
-        ...FIRST.flatMap((kind) => [done(deltaStore.getAllKeys(range(kind))), done(deltaStore.getAll(range(kind)))]),
-        ...FIRST.map((kind) => readBases(base, baseRange(kind), bases)),
+        watch.done(base.getAllKeys()),
+        watch.done(meta.get(CHUNKED_HAVE)),
+        watch.done(meta.get("have")),
+        watch.done(meta.get("member")),
+        watch.done(meta.get("tails")),
+        watch.done(meta.get("slim")),
+        watch.done(meta.get("route")),
+        watch.done(meta.get("workingSet")),
+        watch.done(meta.get("partial")),
+        watch.done(meta.get("wsHave")),
+        watch.done(meta.get("wsSeedThreads")),
+        watch.done(meta.get("wsJobsBounded")),
+        watch.done(meta.get("wsSeedJobs")),
+        watch.done(meta.get("jobsKept")),
+        watch.done(tx.objectStore("outbox").getAll()),
+        watch.done(deltaStore.getAllKeys(null, 1)),
+        ...FIRST.flatMap((kind) => [watch.done(deltaStore.getAllKeys(range(kind))), watch.done(deltaStore.getAll(range(kind)))]),
+        ...FIRST.map((kind) => readBases(base, baseRange(kind), bases, watch.progress)),
       ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined, Waiting[], string[], ...unknown[]];
       const chunkedHave = chunkedKept && vouched(chunkedKept, baseKeys);
       const stale = chunksStale(chunkedHave, fullHave, wsHave);
@@ -856,17 +929,17 @@ export class IdbDisk implements Disk {
         ...(typeof wsSeedJobs === "number" && !stale ? { wsSeedJobs } : {}),
         ...(typeof jobsKept === "number" && !stale ? { jobsKept } : {}),
       };
-    });
+    }, watch);
   }
 
   /** Bounded as `loadFirst` is (`LOAD_REST_TIMEOUT_MS`): one that fails has the engine take the copy whole (`Engine.readRest`). */
   loadRest(): Promise<Rest> {
-    return this.bounded(this.readRest(), this.loadRestTimeoutMs, "reading the rest of the device's copy");
+    return this.bounded((watch) => this.readRest(watch), this.loadRestTimeoutMs, "reading the rest of the device's copy");
   }
 
-  private readRest(): Promise<Rest> {
+  private readRest(watch: Watch): Promise<Rest> {
     return this.withDb(async (db) => {
-      const tx = db.transaction(["base", "rows", "meta"], "readonly");
+      const tx = watch.begin(db, ["base", "rows", "meta"]);
       const base = tx.objectStore("base");
       const deltaStore = tx.objectStore("rows");
       const meta = tx.objectStore("meta");
@@ -875,11 +948,11 @@ export class IdbDisk implements Disk {
       const bases: Bases = new Map();
       const ranges = restDeltaRanges();
       const [chunkedHave, fullHave, wsHave, ...read] = await readAll(tx, [
-        done(meta.get(CHUNKED_HAVE)),
-        done(meta.get("have")),
-        done(meta.get("wsHave")),
-        ...ranges.flatMap((r) => [done(deltaStore.getAllKeys(r)), done(deltaStore.getAll(r))]),
-        ...restBaseRanges().map((r) => readBases(base, r, bases)),
+        watch.done(meta.get(CHUNKED_HAVE)),
+        watch.done(meta.get("have")),
+        watch.done(meta.get("wsHave")),
+        ...ranges.flatMap((r) => [watch.done(deltaStore.getAllKeys(r)), watch.done(deltaStore.getAll(r))]),
+        ...restBaseRanges().map((r) => readBases(base, r, bases, watch.progress)),
       ]);
       const stale = chunksStale(chunkedHave, fullHave, wsHave);
       const deltas = new Map<string, Map<string, Row | null>>();
@@ -890,18 +963,19 @@ export class IdbDisk implements Disk {
         bases.delete(kind);
       }
       return { rows, deltas: deltaKeys(deltas) };
-    });
+    }, watch);
   }
 
   /** Bounded as `loadFirst` is (`LOAD_RUNS_TIMEOUT_MS`): a thread is not drawn while its run is being read. */
   async loadRuns(threads: string[]): Promise<Run[]> {
     if (threads.length === 0) return [];
-    const read = this.withDb(async (db) => {
-      const tx = db.transaction("runs", "readonly");
-      const runs = tx.objectStore("runs");
-      const got = (await readAll(tx, threads.map((t) => done(runs.get(t))))) as Array<Run | undefined>;
-      return got.filter((r): r is Run => r !== undefined);
-    });
+    const read = (watch: Watch) =>
+      this.withDb(async (db) => {
+        const tx = watch.begin(db, "runs");
+        const runs = tx.objectStore("runs");
+        const got = (await readAll(tx, threads.map((t) => watch.done(runs.get(t))))) as Array<Run | undefined>;
+        return got.filter((r): r is Run => r !== undefined);
+      }, watch);
     return this.bounded(read, this.loadRunsTimeoutMs, "reading threads from the device");
   }
 

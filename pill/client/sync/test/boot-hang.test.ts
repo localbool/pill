@@ -1,8 +1,8 @@
 // A start that never waits for good ("Connecting…" for good, itm_01MACRDDR8JYGK0AKM3ZZND03Z): the device's database
 // that is blocked by another tab, never opens, or whose launch read aborts or never answers fails in bounded time (and
 // lets its connection go), and the engine starts without the copy then, ready and dialling, so the hub's catch-up draws
-// the screen. The second read (`loadRest`) is bounded alike: one that never answers has the copy let go and taken whole
-// from the hub, never "Syncing" for good. `Pill.start` fails, and ends its worker, when the worker would not load or threw, sent what cannot be
+// the screen. The second read (`loadRest`) is bounded alike: one that never answers has the copy taken whole from the
+// hub, never "Syncing" for good. `Pill.start` fails, and ends its worker, when the worker would not load or threw, sent what cannot be
 // read, said its engine could not start (`boot_error`), or was not ready in time; one that starts lets go of all of it.
 
 import "fake-indexeddb/auto";
