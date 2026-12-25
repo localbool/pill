@@ -23,7 +23,8 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 };
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionDoc, SessionMessageEntry};
+use zeron_engine::chat2_host::CHAT2_DOC_EPOCH;
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Origin, Tools, Zeron};
@@ -214,31 +215,38 @@ fn config() -> zeron_proto::ChatConfig {
     .unwrap()
 }
 
+/// The transcript on disk, before the host first opens the chat: a long chat
+/// is an old one. Written through the open chat, its 20,000 commits left the
+/// host a pass over them and a save of all 40 MiB still to do, and the export
+/// holds the chat's lock: whichever read it fell on took over a second more.
 fn seed(core: &EngineCore) {
-    let handle = core.doc_host.open(CHAT).expect("open chat");
+    let doc = SessionDoc::init(CHAT).expect("a doc");
     let text = "x".repeat(MESSAGE_BYTES);
     for i in 0..MESSAGES {
-        handle
-            .doc()
-            .push_message(&SessionMessageEntry {
-                id: format!("m-{i}"),
-                role: if i % 2 == 0 {
-                    MessageRole::User
-                } else {
-                    MessageRole::Assistant
-                },
-                parts: vec![MessagePart::Text {
-                    id: "t".into(),
-                    text: text.clone(),
-                }],
-                created_at: i as i64,
-                device_id: "device-b".into(),
-                status: Some(MessageStatus::Complete),
-                continuation_of: None,
-                duration_ms: None,
-            })
-            .expect("seed message");
+        doc.push_message(&SessionMessageEntry {
+            id: format!("m-{i}"),
+            role: if i % 2 == 0 {
+                MessageRole::User
+            } else {
+                MessageRole::Assistant
+            },
+            parts: vec![MessagePart::Text {
+                id: "t".into(),
+                text: text.clone(),
+            }],
+            created_at: i as i64,
+            device_id: "device-b".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .expect("seed message");
     }
+    let bytes = doc.export_snapshot().expect("export the chat");
+    core.doc_host
+        .store()
+        .save_snapshot_with_cursor(CHAT, &bytes, 0, CHAT2_DOC_EPOCH)
+        .expect("save the chat");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -275,7 +283,7 @@ async fn agents_reach_a_huge_chat_on_another_device() {
 
     // read_chat limit 1 asks for one message, however long the chat. The
     // first read opens the doc and builds the host's mirror; the second is
-    // what a repeat costs.
+    // what a repeat costs while the host has the chat open.
     let read_one = || tools.call("read_chat", json!({"chat": CHAT, "limit": 1}));
     let started = Instant::now();
     let first = loop {
@@ -295,9 +303,22 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     assert_eq!(first["returned"], 1);
     assert_eq!(first["olderRemaining"], MESSAGES - 1);
     assert_eq!(first["messages"][0]["id"], format!("m-{}", MESSAGES - 1));
+    // Shown on its host, as a chat in a window is: this long a chat is over
+    // the host's memory budget for chats nobody is showing, which closes it
+    // as soon as a read is done, and the repeat would time opening it again.
+    let shown = host.doc_host.open(CHAT).unwrap();
+    let showing = shown.watch_messages();
+    let read_once = shown.doc().entries_read();
     let started = Instant::now();
     read_one().await.expect("a second read");
     let warm = started.elapsed();
+    assert!(Arc::ptr_eq(&shown, &host.doc_host.open(CHAT).unwrap()));
+    assert_eq!(
+        shown.doc().entries_read(),
+        read_once,
+        "a repeat read the transcript again"
+    );
+    drop((showing, shown));
     eprintln!("read_chat limit 1 of {MESSAGES} messages: cold {cold:?}, warm {warm:?}");
     assert!(warm < Duration::from_secs(2), "took {warm:?}");
     let window_message = counters.largest_host_message.load(Ordering::SeqCst);

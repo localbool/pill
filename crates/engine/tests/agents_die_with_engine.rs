@@ -137,8 +137,24 @@ fn controls() -> RunControls {
     }
 }
 
+/// The agents the ledgers in `data` name, by pid.
+fn recorded(data: &Path) -> Vec<i32> {
+    let Ok(ledgers) = std::fs::read_dir(data.join(zeron_harness::process::registry::LEDGER_DIR))
+    else {
+        return Vec::new();
+    };
+    ledgers
+        .flatten()
+        .filter_map(|file| std::fs::read(file.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .flat_map(|ledger| ledger["agents"].as_array().cloned().unwrap_or_default())
+        .filter_map(|agent| agent["pid"].as_i64().map(|pid| pid as i32))
+        .collect()
+}
+
 /// The engine that gets killed: it opens the data dir, starts both agents
-/// through the Claude harness, reports, and waits to be killed.
+/// through the Claude harness, reports once it has recorded them, and waits
+/// to be killed.
 fn engine(data: PathBuf, work: PathBuf) -> ! {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -172,6 +188,15 @@ fn engine(data: PathBuf, work: PathBuf) -> ! {
             "shim.pid",
         ] {
             while read_pid(&work.join(file)).is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        // An agent writes its pid file as it starts, which can be before the
+        // engine has recorded it: killed in between, the engine leaves an
+        // agent the next one has never heard of.
+        for file in ["polite.pid", "stubborn.pid"] {
+            let pid = read_pid(&work.join(file)).unwrap();
+            while !recorded(&data).contains(&pid) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -256,7 +281,7 @@ fn agents_a_killed_engine_left_running_are_ended_by_the_next() {
     });
     ready
         .recv_timeout(Duration::from_secs(60))
-        .expect("the first engine never started its agents");
+        .expect("the first engine never started and recorded its agents");
     let polite = read_pid(&work.join("polite.pid")).unwrap();
     let stubborn = read_pid(&work.join("stubborn.pid")).unwrap();
     let shell = read_pid(&work.join("stubborn-shell.pid")).unwrap();

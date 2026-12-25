@@ -1817,36 +1817,76 @@ impl SessionsEngine {
     /// It ends the run with [`Self::terminate`], the Stop's teardown, so held
     /// questions and subagent bookkeeping settle as they do there.
     ///
-    /// Only a row seen and then gone counts: a run may start before its row
-    /// syncs in, and that is not a deletion. Archiving keeps the row, so an
+    /// Only a row seen and then gone, or one marked deleted, counts: a run may
+    /// start before its row syncs in, and that is not a deletion. The mark is
+    /// checked on every registry change, not on published lists alone: a chat
+    /// created and deleted between two publishes is in neither list, and its
+    /// run went on until the idle reaper. Archiving keeps the row, so an
     /// archived chat's run goes on (a send revives an archived chat).
-    pub fn follow_chat_deletions(&self, mut chats: watch::Receiver<Vec<Arc<zeron_proto::Chat>>>) {
+    pub fn follow_chat_deletions(&self, workspace: &crate::workspace_host::WorkspaceHost) {
         let weak = Arc::downgrade(&self.inner);
+        let mut chats = workspace.watch_chats();
+        let mut changes = workspace.watch_changes();
         let mut known: std::collections::HashSet<String> =
             chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
+        // The runs already being ended, by run id: a deletion is seen twice,
+        // as its mark and as the row gone from the list.
+        let mut ending: std::collections::HashSet<String> = Default::default();
         tokio::spawn(async move {
-            while chats.changed().await.is_ok() {
-                let now: std::collections::HashSet<String> =
-                    chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
+            loop {
+                let listed = tokio::select! {
+                    changed = chats.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        true
+                    }
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        false
+                    }
+                };
                 let Some(inner) = weak.upgrade() else { return };
                 let sessions = SessionsEngine { inner };
-                for gone in known.difference(&now) {
+                let mut gone: std::collections::HashSet<String> = Default::default();
+                if listed {
+                    let now: std::collections::HashSet<String> =
+                        chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
+                    gone.extend(known.difference(&now).cloned());
+                    known = now;
+                }
+                // (The registry is read with the run lock released.)
+                let runs: Vec<(String, String)> = lock(&sessions.inner.runs)
+                    .iter()
+                    .map(|(chat, run)| (chat.clone(), run.run_id.clone()))
+                    .collect();
+                if let Some(workspace) = sessions.inner.workspace() {
+                    gone.extend(
+                        runs.iter()
+                            .filter(|(chat, _)| workspace.chat_deleted(chat))
+                            .map(|(chat, _)| chat.clone()),
+                    );
+                }
+                for chat_id in &gone {
                     // What its host said of its history goes with it.
-                    sessions.set_skip_history_replay(gone, false);
-                    sessions.set_draining(gone, false);
-                    if !sessions.has_run(gone) {
+                    sessions.set_skip_history_replay(chat_id, false);
+                    sessions.set_draining(chat_id, false);
+                }
+                ending.retain(|ended| runs.iter().any(|(_, run_id)| run_id == ended));
+                for (chat_id, run_id) in runs {
+                    if !gone.contains(&chat_id) || !ending.insert(run_id) {
                         continue;
                     }
-                    tracing::info!(chat = %gone, "chat deleted; ending its run");
+                    tracing::info!(chat = %chat_id, "chat deleted; ending its run");
                     let sessions = sessions.clone();
-                    let chat_id = gone.clone();
                     tokio::spawn(async move {
                         if let Err(err) = sessions.terminate(&chat_id).await {
                             tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
                         }
                     });
                 }
-                known = now;
             }
         });
     }
@@ -18473,6 +18513,31 @@ mod tests {
         discard().await.expect("a run elsewhere stops no discard");
         assert_eq!(file(), "one");
         drop(held);
+        core.sessions.shutdown().await;
+    }
+
+    /// A chat created and deleted between two publishes of the chat list is in
+    /// neither list; its run ends all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_chat_deleted_before_it_was_ever_published_has_its_run_ended() {
+        let (core, runs, _run_id, _dir) = held_rig("chat-published").await;
+        let chat = "chat-never-published";
+        let published = core.workspace.watch_chats();
+        let listed = || published.borrow().iter().any(|c| c.id == chat);
+        // Held from before the send, which makes the chat's row.
+        let held = core.workspace.hold_publishes();
+        core.sessions.dispatch(chat, HarnessId::Mock, request(), None).await.unwrap();
+        eventually("the second run", || lock(&runs).len() == 2).await;
+        let harness = answer_interrupt(&runs, 1, Teardown::HarnessDone);
+        assert!(core.workspace.chat(chat).unwrap().is_some(), "no row to delete: this proves nothing");
+        assert!(core.sessions.has_run(chat));
+        assert!(core.workspace.delete_chat(chat).unwrap());
+        assert!(!listed(), "the chat was published: this proves nothing");
+        drop(held);
+        eventually("the deleted chat's run ends", || !core.sessions.has_run(chat)).await;
+        assert!(!listed());
+        assert!(core.sessions.has_run("chat-published"), "a chat that stays keeps its run");
+        harness.await.unwrap();
         core.sessions.shutdown().await;
     }
 

@@ -324,7 +324,7 @@ impl EngineCore {
             workspace.clone(),
         );
         doc_host.set_sessions(sessions.clone());
-        sessions.follow_chat_deletions(workspace.watch_chats());
+        sessions.follow_chat_deletions(&workspace);
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());
         // A service's `zeron.folders()`: where this device's chats and

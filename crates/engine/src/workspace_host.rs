@@ -901,6 +901,12 @@ impl WorkspaceHost {
         self.inner.chats_tx.subscribe()
     }
 
+    /// Wakes on every registry change, local or applied from the server,
+    /// before it is published: read what is wanted from the registry then.
+    pub(crate) fn watch_changes(&self) -> watch::Receiver<u64> {
+        self.inner.changed_tx.subscribe()
+    }
+
     pub fn watch_devices(&self) -> watch::Receiver<Vec<Device>> {
         self.inner.devices_tx.subscribe()
     }
