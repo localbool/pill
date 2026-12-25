@@ -79,7 +79,7 @@ const XLSX_OPS: [&str; 20] = [
     "xlsx_delete_sheet",
     "expect_hash",
 ];
-const DOCX_OPS: [&str; 21] = [
+const DOCX_OPS: [&str; 28] = [
     "docx_replace_paragraph",
     "docx_replace_paragraph_text",
     "docx_replace_text_range",
@@ -100,6 +100,13 @@ const DOCX_OPS: [&str; 21] = [
     "docx_insert_image",
     "docx_update_image",
     "docx_delete_image",
+    "docx_accept_revisions",
+    "docx_reject_revisions",
+    "docx_set_track_revisions",
+    "docx_add_comment",
+    "docx_reply_comment",
+    "docx_resolve_comment",
+    "docx_delete_comment",
     "expect_hash",
 ];
 const PPTX_OPS: [&str; 18] = [
@@ -622,19 +629,13 @@ fn docx_features(pkg: &OfficePackage, c: &mut Collect) -> Result<(), OfficeError
             None,
         );
     }
-    let tracked = docx::tracked_changes_of(doc);
+    let tracked = docx::redline_of(pkg, main, doc)?.changes;
     let n = tracked.insertions_count
         + tracked.deletions_count
         + tracked.moves_count
         + tracked.formatting_changes_count;
     for _ in 0..n {
-        c.add(
-            "tracked_changes",
-            PreviewOnly,
-            Some("Tracked changes are kept; accept or reject them in Word."),
-            Some(main),
-            None,
-        );
+        c.add("tracked_changes", Editable, None, Some(main), None);
     }
     for chunk in docx::alt_chunks_of(pkg, main, doc)? {
         c.add(
@@ -690,13 +691,7 @@ fn docx_features(pkg: &OfficePackage, c: &mut Collect) -> Result<(), OfficeError
     }
     let comments = docx::comments_of(pkg, main)?;
     for _ in &comments {
-        c.add(
-            "comments",
-            PreviewOnly,
-            Some("Comments are shown and kept."),
-            None,
-            None,
-        );
+        c.add("comments", Editable, None, None, None);
     }
     c.parts(
         pkg,

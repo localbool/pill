@@ -163,7 +163,7 @@ pub fn check_ops(kind: ProviderDocKind, pending: &[Pending]) -> Result<(), Block
                 (kind, patch),
                 (_, OfficePatch::ExpectHash { .. })
                     | (ProviderDocKind::Spreadsheet, OfficePatch::XlsxSetCell { .. } | OfficePatch::XlsxSetCellValue { .. } | OfficePatch::XlsxSetCellFormula { .. } | OfficePatch::XlsxClearCell { .. })
-                    | (ProviderDocKind::Document, OfficePatch::DocxReplaceParagraph { .. })
+                    | (ProviderDocKind::Document, OfficePatch::DocxReplaceParagraph { track_changes: false, .. })
                     | (ProviderDocKind::Presentation, OfficePatch::PptxReplaceText { .. })
             );
             if !ok {
@@ -583,6 +583,9 @@ mod tests {
         // A Doc's op on a Sheet is no Sheet's edit.
         let wrong = pending(json!([{ "op": "docx_replace_paragraph", "block_index": 0, "expect_text": "a", "new_text": "b" }]));
         assert!(check_ops(ProviderDocKind::Spreadsheet, &wrong).is_err() && check_ops(ProviderDocKind::Document, &wrong).is_ok());
+        // Written as a tracked change, it would reach Google as a plain edit.
+        let tracked = pending(json!([{ "op": "docx_replace_paragraph", "block_index": 0, "expect_text": "a", "new_text": "b", "track_changes": true }]));
+        assert!(check_ops(ProviderDocKind::Document, &tracked).is_err());
     }
 
     #[test]

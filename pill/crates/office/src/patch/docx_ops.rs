@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use crate::docx;
 use crate::xml::{escape_attr, Document, Element, Splice};
 
+use super::docx_track_ops::Tracking;
 use super::util::{self, check_hash, rebuild_children, sha256_str};
 use super::{
     check_text, invalid, precondition, t_element, unsupported, Alignment, ListNumbering,
@@ -99,7 +100,7 @@ pub(crate) const PPR_ORDER: [&str; 36] = [
 
 /// Zero-width paragraph children carried over when text around them is
 /// rewritten.
-const MARKERS: [&str; 7] = [
+pub(super) const MARKERS: [&str; 7] = [
     "bookmarkStart",
     "bookmarkEnd",
     "commentRangeStart",
@@ -124,24 +125,24 @@ fn is_plain_run(r: &Element) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PieceKind {
+pub(super) enum PieceKind {
     Run,
     Marker,
     Other,
 }
 
 #[derive(Debug)]
-struct Piece<'d> {
-    el: &'d Element,
-    start: usize,
-    text: Vec<char>,
-    kind: PieceKind,
+pub(super) struct Piece<'d> {
+    pub el: &'d Element,
+    pub start: usize,
+    pub text: Vec<char>,
+    pub kind: PieceKind,
     /// Inside a complex field's result.
-    opened: bool,
+    pub opened: bool,
 }
 
 impl Piece<'_> {
-    fn end(&self) -> usize {
+    pub fn end(&self) -> usize {
         self.start + self.text.len()
     }
 }
@@ -152,7 +153,7 @@ impl Piece<'_> {
 /// A complex field's result (the runs between its `separate` and `end`,
 /// which the next field update rewrites) is never plain text: `depth` is how
 /// many fields are open where the paragraph starts ([`field_depth_before`]).
-fn pieces(p: &Element, mut depth: i32) -> Vec<Piece<'_>> {
+pub(super) fn pieces(p: &Element, mut depth: i32) -> Vec<Piece<'_>> {
     let mut out = Vec::new();
     let mut at = 0;
     for c in p.elements() {
@@ -205,14 +206,14 @@ pub(super) fn field_depth_before(doc: &Document, p: &Element) -> i32 {
     depth
 }
 
-/// A run's content for text: `w:t` (space-preserved when needed), tabs,
-/// breaks and non-breaking hyphens.
-pub(super) fn run_content(w: &str, text: &str) -> String {
+/// A run's content for text: `w:t` or, struck, `w:delText` (`t` names it;
+/// space-preserved when needed), tabs, breaks and non-breaking hyphens.
+pub(super) fn run_content(w: &str, t: &str, text: &str) -> String {
     let mut out = String::new();
     let mut buf = String::new();
     let flush = |buf: &mut String, out: &mut String| {
         if !buf.is_empty() {
-            out.push_str(&t_element(&format!("{w}:t"), buf));
+            out.push_str(&t_element(&format!("{w}:{t}"), buf));
             buf.clear();
         }
     };
@@ -237,14 +238,14 @@ pub(super) fn run_content(w: &str, text: &str) -> String {
 
 /// A run like `like` (its attributes) with this formatting and text, or
 /// nothing for no text.
-fn run_xml(like: &Element, w: &str, rpr: &str, text: &str) -> String {
+pub(super) fn run_xml(like: &Element, w: &str, t: &str, rpr: &str, text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
     format!(
         "{}{rpr}{}</{}>",
         like.rebuild_start_tag(&[], &[], false),
-        run_content(w, text),
+        run_content(w, t, text),
         like.name
     )
 }
@@ -467,6 +468,25 @@ impl Patcher {
         para_id: Option<&str>,
         expected_hash: Option<&str>,
     ) -> Result<&'d Element, PatchError> {
+        let p = self.any_paragraph(i, doc, k, para_id, expected_hash)?;
+        if docx::has_tracked_paragraph_mark(p) {
+            return Err(unsupported(
+                i,
+                format!("block {k} holds a tracked paragraph mark"),
+            ));
+        }
+        Ok(p)
+    }
+
+    /// [`Self::paragraph`], its mark tracked or not.
+    pub(super) fn any_paragraph<'d>(
+        &self,
+        i: usize,
+        doc: &'d Document,
+        k: usize,
+        para_id: Option<&str>,
+        expected_hash: Option<&str>,
+    ) -> Result<&'d Element, PatchError> {
         let blocks = docx::body_blocks_guarded(docx::body(doc)?);
         let (p, guard) = blocks
             .get(k)
@@ -492,12 +512,6 @@ impl Patcher {
             return Err(unsupported(
                 i,
                 format!("block {k} is inside {why}; edit it in the full editor"),
-            ));
-        }
-        if docx::has_tracked_paragraph_mark(p) {
-            return Err(unsupported(
-                i,
-                format!("block {k} holds a tracked paragraph mark"),
             ));
         }
         Ok(p)
@@ -535,12 +549,28 @@ impl Patcher {
         expect_text: &str,
         new_text: &str,
         expected_hash: Option<&str>,
+        tracking: Tracking,
     ) -> Result<(), PatchError> {
         check_text(i, "new text", new_text, 1_000_000)?;
         let loaded = docx::load_document(&self.work)?;
         let doc = &loaded.doc;
-        let p = self.paragraph(i, doc, k, para_id, expected_hash)?;
         let what = format!("block {k}");
+        if let Some(mut t) = self.track(i, doc, tracking)? {
+            let p = self.any_paragraph(i, doc, k, para_id, expected_hash)?;
+            let range = (start, end);
+            return self.docx_track_range(
+                i,
+                k,
+                &what,
+                &loaded,
+                p,
+                range,
+                expect_text,
+                new_text,
+                &mut t,
+            );
+        }
+        let p = self.paragraph(i, doc, k, para_id, expected_hash)?;
         let Some(edit) = range_splice(i, &what, doc, p, (start, end), expect_text, new_text)?
         else {
             return Ok(());
@@ -634,9 +664,9 @@ impl Patcher {
                 let part = |from: usize, to: usize| -> String { x.text[from..to].iter().collect() };
                 let out = format!(
                     "{}{}{}",
-                    run_xml(x.el, &w, &keep, &part(0, a)),
-                    run_xml(x.el, &w, &new_rpr, &part(a, b)),
-                    run_xml(x.el, &w, &keep, &part(b, x.text.len()))
+                    run_xml(x.el, &w, "t", &keep, &part(0, a)),
+                    run_xml(x.el, &w, "t", &new_rpr, &part(a, b)),
+                    run_xml(x.el, &w, "t", &keep, &part(b, x.text.len()))
                 );
                 edits.push(Splice::replace(x.el.start, x.el.end, out));
             }
@@ -771,10 +801,12 @@ impl Patcher {
         style_id: Option<&str>,
         bidi: Option<bool>,
         expected_hash: Option<&str>,
+        tracking: Tracking,
     ) -> Result<(), PatchError> {
         check_text(i, "text", text, 1_000_000)?;
         let (loaded, at, w) = self.insertion_point(i, after, expected_hash)?;
         let doc = &loaded.doc;
+        let mut track = self.track(i, doc, tracking)?;
         if let Some(id) = style_id.filter(|s| !s.is_empty()) {
             self.require_style(i, &loaded.main, id)?;
         }
@@ -785,6 +817,9 @@ impl Patcher {
         }
         if rtl {
             ppr.push_str(&format!("<{w}:bidi/>"));
+        }
+        if let Some(t) = &mut track {
+            ppr.push_str(&format!("<{w}:rPr>{}</{w}:rPr>", t.mark("ins")));
         }
         let ppr = if ppr.is_empty() {
             String::new()
@@ -799,7 +834,11 @@ impl Patcher {
             } else {
                 String::new()
             };
-            format!("<{w}:r>{rpr}{}</{w}:r>", run_content(&w, text))
+            format!("<{w}:r>{rpr}{}</{w}:r>", run_content(&w, "t", text))
+        };
+        let run = match &mut track {
+            Some(t) => t.insert(&run),
+            None => run,
         };
         let xml = format!("<{w}:p>{ppr}{run}</{w}:p>");
         let bytes = doc.splice(vec![Splice::insert(at, xml)])?;
@@ -883,6 +922,7 @@ impl Patcher {
         para_id: Option<&str>,
         expect_text: Option<&str>,
         expected_hash: Option<&str>,
+        tracking: Tracking,
     ) -> Result<(), PatchError> {
         if expect_text.is_none() && expected_hash.is_none() {
             return Err(invalid(i, "give expect_text or expected_hash"));
@@ -891,7 +931,12 @@ impl Patcher {
         let loaded = docx::load_document(&self.work)?;
         let doc = &loaded.doc;
         let body = docx::body(doc)?;
-        let p = self.paragraph(i, doc, k, para_id, expected_hash)?;
+        let track = self.track(i, doc, tracking)?;
+        let p = if track.is_some() {
+            self.any_paragraph(i, doc, k, para_id, expected_hash)?
+        } else {
+            self.paragraph(i, doc, k, para_id, expected_hash)?
+        };
         if let Some(want) = expect_text {
             let have = docx::paragraph_text(p);
             if have != want {
@@ -900,6 +945,9 @@ impl Patcher {
                     format!("block {k} reads {have:?}, expected {want:?}"),
                 ));
             }
+        }
+        if let Some(mut t) = track {
+            return self.docx_track_delete(i, k, &loaded, p, &mut t);
         }
         let refuse =
             |why: &str| unsupported(i, format!("block {k} {why}; delete it in the full editor"));
@@ -940,6 +988,7 @@ impl Patcher {
         expect_text: Option<&str>,
         new_text: &str,
         expected_hash: Option<&str>,
+        tracking: Tracking,
     ) -> Result<(), PatchError> {
         check_text(i, "new text", new_text, 1_000_000)?;
         if expect_text.is_none() && expected_hash.is_none() {
@@ -948,9 +997,10 @@ impl Patcher {
         let loaded = docx::load_document(&self.work)?;
         let doc = &loaded.doc;
         let src = &doc.src;
-        let (tbl, tc) = table_cell(i, doc, k, (row, col), expected_hash)?;
+        let track = self.track(i, doc, tracking)?;
+        let (tbl, tc) = table_cell(i, doc, k, (row, col), expected_hash, track.is_some())?;
         let paras: Vec<&Element> = tc.children_named("p").collect();
-        for p in &paras {
+        for p in paras.iter().filter(|_| track.is_none()) {
             for c in p.elements() {
                 let ok = match c.local_name() {
                     "pPr" => true,
@@ -981,6 +1031,20 @@ impl Patcher {
                 ));
             }
         }
+        // Every line copies the paragraph's properties: bound the result
+        // as it is built, not after the memory is spent.
+        const MAX_CELL_LINES: usize = 10_000;
+        let lines: Vec<&str> = new_text.split('\n').collect();
+        if lines.len() > MAX_CELL_LINES {
+            return Err(invalid(
+                i,
+                format!("a cell takes at most {MAX_CELL_LINES} lines"),
+            ));
+        }
+        if let Some(mut t) = track {
+            let what = format!("cell {row}/{col}");
+            return self.docx_track_cell(i, k, &what, &loaded, tc, new_text, &mut t);
+        }
         let first = paras.first().copied();
         let w = w_prefix(i, tbl)?;
         let ppr = first
@@ -992,16 +1056,6 @@ impl Patcher {
             .and_then(|r| r.child("rPr"))
             .map(|e| e.outer(src).to_string())
             .unwrap_or_default();
-        // Every line copies the paragraph's properties: bound the result
-        // as it is built, not after the memory is spent.
-        const MAX_CELL_LINES: usize = 10_000;
-        let lines: Vec<&str> = new_text.split('\n').collect();
-        if lines.len() > MAX_CELL_LINES {
-            return Err(invalid(
-                i,
-                format!("a cell takes at most {MAX_CELL_LINES} lines"),
-            ));
-        }
         // What comes before the cell's properties is left in place.
         let from = tc.child("tcPr").map_or(tc.open_end, |x| x.end);
         let slots = cell_marker_slots(tc, src, from, lines.len());
@@ -1031,7 +1085,7 @@ impl Patcher {
             let run = if line.is_empty() {
                 String::new()
             } else {
-                format!("<{w}:r>{rpr}{}</{w}:r>", run_content(&w, line))
+                format!("<{w}:r>{rpr}{}</{w}:r>", run_content(&w, "t", line))
             };
             body.push_str(&slots.before[n]);
             body.push_str(&format!(
@@ -1074,11 +1128,13 @@ impl Patcher {
         expect_text: &str,
         new_text: &str,
         expected_hash: Option<&str>,
+        tracking: Tracking,
     ) -> Result<(), PatchError> {
         check_text(i, "new text", new_text, 1_000_000)?;
         let loaded = docx::load_document(&self.work)?;
         let doc = &loaded.doc;
-        let (_, tc) = table_cell(i, doc, k, (row, col), expected_hash)?;
+        // Only the range is rewritten: revisions elsewhere in the cell stay.
+        let (_, tc) = table_cell(i, doc, k, (row, col), expected_hash, true)?;
         let count = tc.children_named("p").count();
         let p = tc.children_named("p").nth(para_index).ok_or_else(|| {
             precondition(
@@ -1087,6 +1143,26 @@ impl Patcher {
             )
         })?;
         let what = format!("cell {row}/{col} paragraph {para_index}");
+        if let Some(mut t) = self.track(i, doc, tracking)? {
+            let range = (start, end);
+            return self.docx_track_range(
+                i,
+                k,
+                &what,
+                &loaded,
+                p,
+                range,
+                expect_text,
+                new_text,
+                &mut t,
+            );
+        }
+        if docx::has_tracked_paragraph_mark(p) {
+            return Err(unsupported(
+                i,
+                format!("{what} holds a tracked paragraph mark; give track_changes: true"),
+            ));
+        }
         let Some(edit) = range_splice(i, &what, doc, p, (start, end), expect_text, new_text)?
         else {
             return Ok(());
@@ -1243,6 +1319,40 @@ pub(super) fn removal_hazard(el: &Element) -> Option<&'static str> {
     None
 }
 
+/// Check that `start..end` of the pieces of `what` reads `expect_text`; how
+/// many characters they have in all.
+pub(super) fn check_range(
+    i: usize,
+    what: &str,
+    ps: &[Piece],
+    (start, end): (usize, usize),
+    expect_text: &str,
+) -> Result<usize, PatchError> {
+    let total = ps.iter().map(|x| x.text.len()).sum();
+    if start > end {
+        return Err(invalid(i, format!("range {start}..{end} runs backwards")));
+    }
+    if end > total {
+        return Err(precondition(
+            i,
+            format!("range {start}..{end} is outside {what}'s {total} characters"),
+        ));
+    }
+    let have: String = ps
+        .iter()
+        .flat_map(|x| x.text.iter().copied())
+        .skip(start)
+        .take(end - start)
+        .collect();
+    if have != expect_text {
+        return Err(precondition(
+            i,
+            format!("{what} reads {have:?} at {start}..{end}, expected {expect_text:?}"),
+        ));
+    }
+    Ok(total)
+}
+
 /// The edit replacing the characters `start..end` of paragraph `p` (what
 /// error messages call `what`) with `new_text`, keeping every other run,
 /// its formatting and the markers between them; `None` when it changes
@@ -1258,31 +1368,12 @@ fn range_splice(
 ) -> Result<Option<Splice>, PatchError> {
     let w = w_prefix(i, p)?;
     let ps = pieces(p, field_depth_before(doc, p));
-    let text: Vec<char> = ps.iter().flat_map(|x| x.text.iter().copied()).collect();
-    if start > end {
-        return Err(invalid(i, format!("range {start}..{end} runs backwards")));
-    }
-    if end > text.len() {
-        return Err(precondition(
-            i,
-            format!(
-                "range {start}..{end} is outside {what}'s {} characters",
-                text.len()
-            ),
-        ));
-    }
-    let have: String = text[start..end].iter().collect();
-    if have != expect_text {
-        return Err(precondition(
-            i,
-            format!("{what} reads {have:?} at {start}..{end}, expected {expect_text:?}"),
-        ));
-    }
+    let total = check_range(i, what, &ps, (start, end), expect_text)?;
     if start == end && new_text.is_empty() {
         return Ok(None);
     }
     let src = &doc.src;
-    if text.is_empty() {
+    if total == 0 {
         // An empty paragraph: a new run, formatted like the paragraph mark.
         let rpr = p
             .path(&["pPr", "rPr"])
@@ -1290,7 +1381,7 @@ fn range_splice(
             // mark, not to new text.
             .map(|r| super::outer_without(r, src, &["rPrChange"]))
             .unwrap_or_default();
-        let run = format!("<{w}:r>{rpr}{}</{w}:r>", run_content(&w, new_text));
+        let run = format!("<{w}:r>{rpr}{}</{w}:r>", run_content(&w, "t", new_text));
         return Ok(Some(insert_into_paragraph(p, run)));
     }
     let affected = affected_range(&ps, start, end).ok_or_else(|| {
@@ -1331,14 +1422,21 @@ fn range_splice(
         run_xml(
             first.el,
             &w,
+            "t",
             &rpr(first),
             &format!("{prefix}{new_text}{suffix}"),
         )
     } else {
         format!(
             "{}{markers}{}",
-            run_xml(first.el, &w, &rpr(first), &format!("{prefix}{new_text}")),
-            run_xml(last.el, &w, &rpr(last), &suffix)
+            run_xml(
+                first.el,
+                &w,
+                "t",
+                &rpr(first),
+                &format!("{prefix}{new_text}")
+            ),
+            run_xml(last.el, &w, "t", &rpr(last), &suffix)
         )
     };
     Ok(Some(Splice::replace(first.el.start, last.el.end, out)))
@@ -1347,14 +1445,16 @@ fn range_splice(
 /// Table `k`'s cell `row`/`col`, as `(table, cell)`, checked against the
 /// cell's hash. Refused when the table sits in a guarded content control,
 /// rows or cells are wrapped (content controls, custom XML), the cell or
-/// its row holds tracked changes, the cell continues a vertical merge, or
-/// the cell holds anything but paragraphs and zero-width markers.
-fn table_cell<'d>(
+/// its row holds tracked changes (unless `tracked` says the edit leaves
+/// them be), the cell continues a vertical merge, or the cell holds
+/// anything but paragraphs and zero-width markers.
+pub(super) fn table_cell<'d>(
     i: usize,
     doc: &'d Document,
     k: usize,
     (row, col): (usize, usize),
     expected_hash: Option<&str>,
+    tracked: bool,
 ) -> Result<(&'d Element, &'d Element), PatchError> {
     let src = &doc.src;
     let blocks = docx::body_blocks_guarded(docx::body(doc)?);
@@ -1395,29 +1495,30 @@ fn table_cell<'d>(
     check_hash(i, expected_hash, &sha256_str(tc.outer(src)))?;
     // Tracked revisions on the cell, its row or its paragraphs would be
     // copied onto every new line (duplicate revision ids) or dropped.
-    let tracked = tr
-        .child("trPr")
-        .into_iter()
-        .chain(tc.child("tcPr"))
-        .chain(std::iter::once(tc))
-        .flat_map(|e| e.descendants())
-        .any(|e| {
-            matches!(
-                e.local_name(),
-                "ins"
-                    | "del"
-                    | "moveFrom"
-                    | "moveTo"
-                    | "pPrChange"
-                    | "rPrChange"
-                    | "tcPrChange"
-                    | "trPrChange"
-                    | "cellIns"
-                    | "cellDel"
-                    | "cellMerge"
-            )
-        });
-    if tracked {
+    let holds = !tracked
+        && tr
+            .child("trPr")
+            .into_iter()
+            .chain(tc.child("tcPr"))
+            .chain(std::iter::once(tc))
+            .flat_map(|e| e.descendants())
+            .any(|e| {
+                matches!(
+                    e.local_name(),
+                    "ins"
+                        | "del"
+                        | "moveFrom"
+                        | "moveTo"
+                        | "pPrChange"
+                        | "rPrChange"
+                        | "tcPrChange"
+                        | "trPrChange"
+                        | "cellIns"
+                        | "cellDel"
+                        | "cellMerge"
+                )
+            });
+    if holds {
         return Err(refuse("the cell holds tracked changes".into()));
     }
     // A vertically merged continuation shows the merge's first cell: text
@@ -1436,17 +1537,12 @@ fn table_cell<'d>(
     {
         return Err(refuse(format!("the cell holds {}", e.name)));
     }
-    for p in tc.children_named("p") {
-        if docx::has_tracked_paragraph_mark(p) {
-            return Err(refuse("the cell holds a tracked paragraph mark".into()));
-        }
-    }
     Ok((tbl, tc))
 }
 
 /// The pieces a range touches, as (first, last) indexes: every piece with
 /// text inside it, or for an insertion the run it continues.
-fn affected_range(ps: &[Piece], start: usize, end: usize) -> Option<(usize, usize)> {
+pub(super) fn affected_range(ps: &[Piece], start: usize, end: usize) -> Option<(usize, usize)> {
     if start == end {
         // Continue the run that ends at (or holds) the position, else start
         // the one that begins there.
@@ -1766,9 +1862,9 @@ impl Patcher {
             let lo = start.saturating_sub(x.start).min(x.text.len());
             let hi = end.saturating_sub(x.start).min(x.text.len());
             let part = |from: usize, to: usize| -> String { x.text[from..to].iter().collect() };
-            before.push_str(&run_xml(x.el, &w, &keep(x), &part(0, lo)));
-            inner.push_str(&run_xml(x.el, &w, &linked(x), &part(lo, hi)));
-            after.push_str(&run_xml(x.el, &w, &keep(x), &part(hi, x.text.len())));
+            before.push_str(&run_xml(x.el, &w, "t", &keep(x), &part(0, lo)));
+            inner.push_str(&run_xml(x.el, &w, "t", &linked(x), &part(lo, hi)));
+            after.push_str(&run_xml(x.el, &w, "t", &keep(x), &part(hi, x.text.len())));
         }
         let (r, ns_edit) = match prefix {
             RelPrefix::Bound(r) => (r, None),

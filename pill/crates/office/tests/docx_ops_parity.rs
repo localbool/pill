@@ -364,13 +364,23 @@ fn cell_ranges_check_hashes_and_refuse_what_they_cannot_keep() {
     // Cells it may not touch.
     for cell in [
         r#"<w:tcPr><w:vMerge w:val="continue"/></w:tcPr><w:p><w:r><w:t>Gulf: 120</w:t></w:r></w:p>"#,
-        r#"<w:p><w:r><w:t>Gulf: 120</w:t></w:r><w:ins w:id="1" w:author="A"><w:r><w:t>!</w:t></w:r></w:ins></w:p>"#,
         r#"<w:sdt><w:sdtContent><w:p><w:r><w:t>Gulf: 120</w:t></w:r></w:p></w:sdtContent></w:sdt>"#,
     ] {
         let (kind, why) =
             refusal(apply_patches(&doc_with(&table(&[cell])), &op(json!({}))).unwrap_err());
         assert_eq!(kind, "unsupported", "{cell}: {why}");
     }
+    // A tracked change beside the range stays; one inside it refuses.
+    let ins = r#"<w:ins w:id="1" w:author="A"><w:r><w:t>!</w:t></w:r></w:ins>"#;
+    let b = doc_with(&table(&[&format!(
+        "<w:p><w:r><w:t>Gulf: 120</w:t></w:r>{ins}</w:p>"
+    )]));
+    let out = apply_patches(&b, &op(json!({}))).unwrap();
+    assert!(table_xml(&out.bytes).contains(&format!("<w:t>Gulf: 140</w:t></w:r>{ins}")));
+    let over = op(json!({ "end": 10, "expect_text": "120!" }));
+    let (kind, why) = refusal(apply_patches(&b, &over).unwrap_err());
+    assert_eq!(kind, "unsupported");
+    assert!(why.contains("w:ins"), "{why}");
     // A non-plain run outside the range stays; inside it, it refuses.
     let drawing = r#"<w:p><w:r><w:t xml:space="preserve">Gulf: 120 </w:t></w:r><w:r><w:drawing/></w:r><w:r><w:t>!</w:t></w:r></w:p>"#;
     let b = doc_with(&table(&[drawing]));

@@ -454,6 +454,9 @@ fn invalid_patches_are_refused() {
         para_id: None,
         expect_text: String::new(),
         new_text: String::new(),
+        track_changes: false,
+        author: None,
+        date: None,
     };
     assert!(matches!(
         apply_patches(&b, &[docx_patch]),
@@ -603,6 +606,9 @@ fn docx_replace_paragraph_keeps_formatting_and_anchors() {
             para_id: Some("2B3C4D5E".into()),
             expect_text: "Revenue grew 12%.".into(),
             new_text: "Revenue grew 15%\tyear on year.\nSee appendix.".into(),
+            track_changes: false,
+            author: None,
+            date: None,
         }],
     )
     .unwrap();
@@ -628,6 +634,9 @@ fn docx_replace_paragraph_keeps_formatting_and_anchors() {
             para_id: None,
             expect_text: "Supply is tight.".into(),
             new_text: "Supply is easing.".into(),
+            track_changes: false,
+            author: None,
+            date: None,
         }],
     )
     .unwrap();
@@ -644,6 +653,9 @@ fn docx_preconditions_and_refusals() {
         para_id: para_id.map(str::to_string),
         expect_text: expect.into(),
         new_text: "x".into(),
+        track_changes: false,
+        author: None,
+        date: None,
     };
     for (p, want_precondition) in [
         (rp(1, None, "Revenue grew 11%."), true),
@@ -1056,6 +1068,9 @@ fn docx_refuses_content_it_cannot_carry_over() {
         para_id: None,
         expect_text: d.blocks[k].text.clone(),
         new_text: "changed".into(),
+        track_changes: false,
+        author: None,
+        date: None,
     };
     for (k, want) in [
         (6, "page or column break"),
@@ -1087,6 +1102,9 @@ fn docx_style_comes_from_a_text_run_not_the_comment_reference() {
             para_id: None,
             expect_text: String::new(),
             new_text: "Now with text".into(),
+            track_changes: false,
+            author: None,
+            date: None,
         }],
     )
     .unwrap();
@@ -1228,6 +1246,9 @@ fn verify_preservation_catches_untargeted_cells_blocks_and_shapes() {
             para_id: None,
             expect_text: "Revenue grew 12%.".into(),
             new_text: "x".into(),
+            track_changes: false,
+            author: None,
+            date: None,
         }],
     )
     .unwrap();
@@ -1336,6 +1357,9 @@ fn docx_refuses_paragraphs_whose_mark_is_a_tracked_change() {
         para_id: None,
         expect_text: d.blocks[k].text.clone(),
         new_text: "changed".into(),
+        track_changes: false,
+        author: None,
+        date: None,
     };
     for k in [6, 7, 8] {
         let err = apply_patches(&b, &[rp(k)]).unwrap_err();
@@ -1371,6 +1395,9 @@ fn docx_refuses_paragraphs_whose_runs_carry_tracked_formatting() {
         para_id: None,
         expect_text: d.blocks[k].text.clone(),
         new_text: "changed".into(),
+        track_changes: false,
+        author: None,
+        date: None,
     };
     for k in [6, 7, 9] {
         let err = apply_patches(&b, &[rp(k)]).unwrap_err();

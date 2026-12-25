@@ -112,7 +112,7 @@ export interface CellExpectation {
 export type OfficePatch =
   | { op: "expect_hash"; target: HashTarget; hash: string }
   | { op: "xlsx_set_cell"; sheet: SheetSelector; cell: string; value?: CellValue; formula?: string; expect?: CellExpectation }
-  | { op: "docx_replace_paragraph"; block_index: number; para_id?: string; expect_text: string; new_text: string }
+  | { op: "docx_replace_paragraph"; block_index: number; para_id?: string; expect_text: string; new_text: string; track_changes?: boolean; author?: string; date?: string }
   | { op: "pptx_replace_text"; slide_index: number; shape_index: number; expect_text: string; new_text: string }
   | { op: "pptx_replace_text_range"; slide_index: number; slide_id?: number; shape: ShapeSelector; paragraph_index: number; start: number; end: number; expect_text: string; new_text: string; expected_hash?: string }
   | { op: "xlsx_set_cell_value"; sheet: SheetSelector; cell: string; value: CellValue; expected_hash?: string }
@@ -131,12 +131,12 @@ export type OfficePatch =
   | { op: "xlsx_set_freeze_panes"; sheet: SheetSelector; rows: number; cols: number; expected_hash?: string }
   | { op: "xlsx_delete_sheet"; sheet: SheetSelector; expected_hash?: string }
   | { op: "docx_replace_paragraph_text"; block_index: number; expect_text?: string; new_text: string; expected_hash?: string }
-  | { op: "docx_replace_text_range"; block_index: number; start: number; end: number; expect_text: string; new_text: string; expected_hash?: string }
+  | { op: "docx_replace_text_range"; block_index: number; start: number; end: number; expect_text: string; new_text: string; expected_hash?: string; track_changes?: boolean; author?: string; date?: string }
   | { op: "docx_set_run_format"; block_index: number; start?: number; end?: number; expect_text?: string; format: RunFormat; expected_hash?: string }
   | { op: "docx_set_paragraph_style"; block_index: number; style_id?: string; alignment?: ParagraphAlignment; bidi?: boolean; numbering?: { num_id: number; level?: number }; line_spacing?: number; indent_left_pt?: number; expected_hash?: string }
-  | { op: "docx_insert_paragraph_after"; block_index?: number; text: string; style_id?: string; bidi?: boolean; expected_hash?: string }
-  | { op: "docx_delete_paragraph"; block_index: number; expect_text?: string; expected_hash?: string }
-  | { op: "docx_set_table_cell_text"; block_index: number; row: number; col: number; expect_text?: string; new_text: string; expected_hash?: string }
+  | { op: "docx_insert_paragraph_after"; block_index?: number; text: string; style_id?: string; bidi?: boolean; expected_hash?: string; track_changes?: boolean; author?: string; date?: string }
+  | { op: "docx_delete_paragraph"; block_index: number; expect_text?: string; expected_hash?: string; track_changes?: boolean; author?: string; date?: string }
+  | { op: "docx_set_table_cell_text"; block_index: number; row: number; col: number; expect_text?: string; new_text: string; expected_hash?: string; track_changes?: boolean; author?: string; date?: string }
   | { op: "docx_insert_table"; after_block?: number; rows: number; cols: number; headers?: string[]; expected_hash?: string }
   | { op: "docx_insert_table_row"; block_index: number; at_row: number; expected_hash?: string }
   | { op: "docx_delete_table_row"; block_index: number; row: number; expected_hash?: string }
@@ -149,9 +149,18 @@ export type OfficePatch =
   | { op: "docx_update_image"; block_index: number; image_index?: number; width_emu?: number; height_emu?: number; alt_text?: string; expect_part?: string; para_id?: string; expected_hash?: string }
   /** That picture, and its paragraph with it when it holds nothing else and may be deleted. */
   | { op: "docx_delete_image"; block_index: number; image_index?: number; expect_part?: string; para_id?: string; expected_hash?: string }
-  | { op: "docx_replace_table_cell_text_range"; block_index: number; row: number; col: number; para_index: number; start: number; end: number; expect_text: string; new_text: string; expected_hash?: string }
+  | { op: "docx_replace_table_cell_text_range"; block_index: number; row: number; col: number; para_index: number; start: number; end: number; expect_text: string; new_text: string; expected_hash?: string; track_changes?: boolean; author?: string; date?: string }
   | { op: "docx_set_hyperlink"; block_index: number; para_id?: string; start: number; end: number; expect_text: string; url: string; expected_hash?: string }
   | { op: "docx_remove_hyperlink"; block_index: number; para_id?: string; start: number; end: number; expect_text?: string; expected_hash?: string }
+  /** The body's changes `revision_ids` names, or an `author`'s or `all` (headers, footers and notes too). */
+  | { op: "docx_accept_revisions" | "docx_reject_revisions"; revision_ids?: string[]; author?: string; all?: boolean }
+  | { op: "docx_set_track_revisions"; enabled: boolean }
+  /** On characters `start..end` (code points) of a paragraph, or all of it; in a table, of cell `row`/`col`'s paragraph `para_index` (the first when left out). */
+  | { op: "docx_add_comment"; block_index: number; para_id?: string; row?: number; col?: number; para_index?: number; start?: number; end?: number; expect_text?: string; author: string; initials?: string; date?: string; text: string }
+  | { op: "docx_reply_comment"; parent_comment_id: string; author: string; initials?: string; date?: string; text: string }
+  | { op: "docx_resolve_comment"; comment_id: string; resolved: boolean }
+  /** `cascade` deletes its replies too; without it, a comment with replies is refused. */
+  | { op: "docx_delete_comment"; comment_id: string; cascade?: boolean }
   | { op: "pptx_replace_shape_text"; slide_index: number; slide_id?: number; shape: ShapeSelector; expect_text?: string; new_text: string; expected_hash?: string }
   | { op: "pptx_set_shape_transform"; slide_index: number; slide_id?: number; shape: ShapeSelector; x?: number; y?: number; cx?: number; cy?: number; rot?: number; expected_hash?: string }
   | { op: "pptx_set_shape_style"; slide_index: number; slide_id?: number; shape: ShapeSelector; style: ShapeStyle; expected_hash?: string }
@@ -194,7 +203,7 @@ export interface OperationBatch {
   ops: OfficePatch[];
 }
 
-export type RefusalCode = "stale_hash" | "precondition_failed" | "unsupported" | "invalid" | "protected" | "kind_mismatch" | "preservation_failed" | "unreadable" | "write_failed" | "limit_exceeded";
+export type RefusalCode = "stale_hash" | "precondition_failed" | "target_not_found" | "unsupported" | "invalid" | "protected" | "kind_mismatch" | "preservation_failed" | "unreadable" | "write_failed" | "limit_exceeded";
 
 /** Why the engine refused: nothing was changed. */
 export interface RefusalShape {
@@ -339,6 +348,75 @@ export interface ParagraphFormat {
   links?: LinkSpan[];
 }
 
+export type RevisionKind =
+  | "insertion"
+  | "deletion"
+  | "move_from"
+  | "move_to"
+  | "run_format_change"
+  | "paragraph_format_change"
+  | "table_format_change"
+  | "table_row_format_change"
+  | "table_cell_format_change"
+  | "section_format_change"
+  | "table_grid_change"
+  | "cell_insertion"
+  | "cell_deletion"
+  | "cell_merge"
+  | "paragraph_mark_insertion"
+  | "paragraph_mark_deletion"
+  | "paragraph_mark_move_to"
+  | "paragraph_mark_move_from";
+
+/** One tracked change (`crates/office` `TrackedRevision`). */
+export interface TrackedRevision {
+  id: string;
+  kind: RevisionKind;
+  author?: string;
+  date?: string;
+  /** What was inserted, deleted or moved; empty for formatting, marks, rows and cells. */
+  text: string;
+  location: {
+    block_index?: number;
+    para_id?: string;
+    row?: number;
+    col?: number;
+    para_index?: number;
+    /** Code points of the paragraph's current text before it. */
+    char_offset?: number;
+    /** A header, footer or notes part; left out for the body. */
+    part?: string;
+  };
+  move_name?: string;
+}
+
+export interface TrackedChanges {
+  insertions_count: number;
+  deletions_count: number;
+  moves_count: number;
+  formatting_changes_count: number;
+  authors: string[];
+  track_revisions_enabled?: boolean;
+  /** At most 2,000 (`revisions_truncated`); the counts cover all. */
+  revisions?: TrackedRevision[];
+  revisions_truncated?: boolean;
+}
+
+/** One margin comment (`crates/office` `Comment`). */
+export interface DocComment {
+  id: string;
+  author?: string | null;
+  initials?: string | null;
+  date?: string | null;
+  text: string;
+  para_id?: string;
+  /** The comment it replies to. */
+  parent_id?: string;
+  resolved?: boolean;
+  /** Code points `start..end` of a paragraph's current text; `end` is in block `end_block_index`'s when given. */
+  anchor?: { block_index: number; para_id?: string; row?: number; col?: number; para_index?: number; start: number; end: number; end_block_index?: number; quoted_text: string };
+}
+
 export interface DocBlock {
   block_index: number;
   kind: "paragraph" | "table" | (string & {});
@@ -439,7 +517,7 @@ export interface DocumentInspection {
   audit: { kind: OfficeKind; is_encrypted?: boolean; has_digital_signatures?: boolean; has_macros?: boolean; [k: string]: unknown };
   capabilities: CapabilityMap;
   workbook?: { sheets: SheetSummary[]; full_calc_on_load?: boolean; total_formula_count?: number } | null;
-  document?: { blocks: DocBlock[]; tables: DocTable[]; outline: { level: number; text: string; block_index: number }[] } | null;
+  document?: { blocks: DocBlock[]; tables: DocTable[]; outline: { level: number; text: string; block_index: number }[]; comments?: DocComment[]; tracked_changes?: TrackedChanges } | null;
   deck?: { slide_width?: number | null; slide_height?: number | null; slides: SlideSummary[] } | null;
   targets: {
     sheets: { sheet_id: number; name: string; index: number; hash: string }[];
@@ -457,6 +535,7 @@ export type OfficeChange =
   | { type: "paragraph_added" | "paragraph_removed"; block_index: number; text: string }
   | { type: "table_changed"; block_index: number; before: string; after: string }
   | { type: "comment_added" | "comment_removed"; id: string; author?: string | null; text: string }
+  | { type: "comment_updated"; id: string; author?: string | null; resolved: boolean }
   | { type: "tracked_changes_delta"; insertions_before: number; insertions_after: number; deletions_before: number; deletions_after: number }
   | { type: "slide_added" | "slide_removed"; slide_id: number; slide_index: number; title?: string | null }
   | { type: "slide_moved"; slide_id: number; before_index: number; after_index: number }

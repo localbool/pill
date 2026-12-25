@@ -45,6 +45,8 @@ export function changeLine(c: OfficeChange): { where: string; what: string } {
       return { where: "Comment", what: `added ${quoted(x.text as string)}` };
     case "comment_removed":
       return { where: "Comment", what: `removed ${quoted(x.text as string)}` };
+    case "comment_updated":
+      return { where: "Comment", what: x.resolved ? "resolved" : "reopened" };
     case "tracked_changes_delta":
       return { where: "Tracked changes", what: "changed" };
     case "slide_added":
@@ -65,7 +67,7 @@ export function changeLine(c: OfficeChange): { where: string; what: string } {
 /** One change as a step of Compare's stepper: where, and what happened there in a word ("Q3!B2 changed"). */
 export function compareChangeOf(c: OfficeChange): CompareChange {
   const x = c as Record<string, unknown> & { type: string };
-  const how = x.type.endsWith("_added") ? "added" : x.type.endsWith("_removed") ? "removed" : x.type === "slide_moved" ? "moved" : x.type === "sheet_renamed" ? "renamed" : "changed";
+  const how = x.type.endsWith("_added") ? "added" : x.type.endsWith("_removed") ? "removed" : x.type === "slide_moved" ? "moved" : x.type === "sheet_renamed" ? "renamed" : x.type === "comment_updated" ? (x.resolved ? "resolved" : "reopened") : "changed";
   const selector = x.type === "cell_changed" && x.sheet_name && x.cell ? { kind: "cells" as const, sheet_name: String(x.sheet_name), range: String(x.cell) } : null;
   return { selector, where: changeLine(c).where, how };
 }

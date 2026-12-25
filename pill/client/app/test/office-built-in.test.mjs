@@ -1580,6 +1580,17 @@ describe("the operations the editors stage", () => {
     assert.equal(O.disclosureItems({ ...map, features: [map.features[0]] }).length, 0, "nothing to disclose: nothing shown");
     assert.equal(O.featureWords("custom_xml_parts"), "Custom xml parts");
   });
+
+  test("tracked changes and comments the engine edits are still disclosed while the editor has no controls for them", () => {
+    const editable = (feature) => ({ feature, level: "editable", count: 2, parts: [], targets: [] });
+    const features = ["paragraphs", "tracked_changes", "comments"].map(editable);
+    const items = O.disclosureItems({ kind: "docx", level: "editable", operations: [], features });
+    assert.deepEqual(items.map((i) => [i.label, i.level, i.count, i.reason]), [
+      ["Comments", "preview_only", 2, "Comments are shown and kept."],
+      ["Tracked changes", "preview_only", 2, "Tracked changes are kept; accept or reject them in Word."],
+    ]);
+    assert.equal(features[1].level, "editable", "the engine's map is not changed");
+  });
 });
 
 // ------------------------------------------------------------------------------------------------- words

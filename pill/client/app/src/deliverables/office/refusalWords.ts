@@ -6,6 +6,7 @@ import { isEngineUnavailable, isRefusal, isWasmCrash } from "./wasmClient";
 export const REFUSAL_WORDS: Readonly<Record<RefusalCode, string>> = {
   stale_hash: "This part changed meanwhile. Try the edit again.",
   precondition_failed: "This part no longer reads as it did. Try the edit again.",
+  target_not_found: "That change or comment isn't there anymore.",
   unsupported: "This part can't be edited here. It's kept as it is.",
   invalid: "That edit isn't possible here.",
   protected: "This file is protected, so it opens read-only.",

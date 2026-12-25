@@ -84,7 +84,7 @@ fn dxa_width(e: &Element) -> Option<i64> {
 
 /// A row's cells with the grid column each starts at (after `gridBefore`,
 /// counting `gridSpan`s).
-fn grid_cells(tr: &Element) -> Vec<(u64, &Element)> {
+pub(super) fn grid_cells(tr: &Element) -> Vec<(u64, &Element)> {
     let num = |e: Option<&Element>| {
         e.and_then(|e| e.attr_prefixed("val"))
             .and_then(|v| v.parse::<u64>().ok())
@@ -249,7 +249,7 @@ impl Patcher {
                     };
                     format!(
                         "<{w}:p>{ppr}<{w}:r><{w}:rPr><{w}:b/><{w}:bCs/>{rtl_mark}</{w}:rPr>{}</{w}:r></{w}:p>",
-                        run_content(&w, text)
+                        run_content(&w, "t", text)
                     )
                 };
                 xml.push_str(&format!("<{w}:tc>{cell_pr}{para}</{w}:tc>"));

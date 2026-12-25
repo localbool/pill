@@ -43,9 +43,10 @@ pub const ACCEL_BYTES_MOST: u64 = 64 << 20;
 /// How long one preview may take to draw.
 pub const THUMBNAIL_WITHIN: Duration = Duration::from_secs(15);
 /// The asset key a cached inspection is kept under: its version bumped
-/// whenever the inspection gains fields (v2: shape style readback), so an
+/// whenever the inspection gains fields (v2: shape style readback; v3:
+/// tracked changes and comments with their places), so an
 /// older cached answer is read again rather than served without them.
-pub const INSPECT_KEY: &str = "office-inspect-v2.json";
+pub const INSPECT_KEY: &str = "office-inspect-v3.json";
 /// The highest slide, page or sheet index a preview key names, plus one.
 pub const INDEX_MOST: u32 = 500;
 /// The largest cached inspection kept: a larger one is made again.

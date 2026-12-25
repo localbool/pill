@@ -1,7 +1,9 @@
 //! Document inspector: heading outline, indexed blocks (with `w14:paraId`
 //! when present), tables, comments and tracked changes.
 
-use std::collections::{BTreeSet, HashMap};
+mod redline;
+
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +11,14 @@ use crate::package::{OfficeKind, OfficePackage};
 use crate::patch::{Alignment, RunFormat};
 use crate::xml::{Document, Element};
 use crate::OfficeError;
+
+pub(crate) use redline::{
+    comment_key, is_history, is_on, redline_of, related, revision_kind, story_parts, MAX_OPEN_MOVES,
+};
+pub use redline::{
+    CommentAnchor, RevisionKind, RevisionLocation, TrackedChangesSummary, TrackedRevision,
+    MAX_QUOTED_CHARS, MAX_TRACKED_REVISIONS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +157,17 @@ pub struct Comment {
     pub initials: Option<String>,
     pub date: Option<String>,
     pub text: String,
+    /// The `w14:paraId` of its last paragraph, which replies name it by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub para_id: Option<String>,
+    /// The comment it replies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub resolved: bool,
+    /// What it is on, when that is in the document's body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<CommentAnchor>,
 }
 
 /// An alternative-format chunk (`w:altChunk`) in the document body: content
@@ -161,15 +182,6 @@ pub struct AltChunk {
     /// package.
     pub part: Option<String>,
     pub content_type: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct TrackedChangesSummary {
-    pub insertions_count: usize,
-    pub deletions_count: usize,
-    pub moves_count: usize,
-    pub formatting_changes_count: usize,
-    pub authors: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,6 +201,9 @@ pub struct DocumentSummary {
 const PREVIEW_ROWS: usize = 5;
 const PREVIEW_COLS: usize = 6;
 const PREVIEW_CHARS: usize = 80;
+
+/// The (transitional) WordprocessingML namespace.
+pub(crate) const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
 /// Text of a paragraph (or any run container): `w:t`, tabs and breaks;
 /// deleted text, text boxes and fallback content left out.
@@ -260,7 +275,7 @@ pub(crate) fn body_blocks_guarded(body: &Element) -> Vec<(&Element, Option<&'sta
     out
 }
 
-fn sdt_guard(sdt: &Element) -> Option<&'static str> {
+pub(crate) fn sdt_guard(sdt: &Element) -> Option<&'static str> {
     let pr = sdt.child("sdtPr")?;
     if pr.child("lock").is_some() {
         Some("a locked content control")
@@ -577,18 +592,17 @@ fn run_format(rpr: &Element) -> Option<RunFormat> {
     (!f.is_empty()).then_some(f)
 }
 
+/// The document's comments with their threads; [`redline_of`] finds where
+/// they are.
 pub(crate) fn comments_of(pkg: &OfficePackage, main: &str) -> Result<Vec<Comment>, OfficeError> {
     let rels = pkg.rels_for(main)?;
-    let Some(r) = rels
-        .iter()
-        .find(|r| r.rel_type.ends_with("/comments") && !r.external)
-    else {
+    let Some(part) = related(&rels, "comments") else {
         return Ok(Vec::new());
     };
-    let Some(doc) = pkg.xml_opt(&r.target)? else {
+    let Some(doc) = pkg.xml_opt(&part)? else {
         return Ok(Vec::new());
     };
-    Ok(doc
+    let mut comments: Vec<Comment> = doc
         .root
         .children_named("comment")
         .map(|c| Comment {
@@ -601,8 +615,14 @@ pub(crate) fn comments_of(pkg: &OfficePackage, main: &str) -> Result<Vec<Comment
                 .map(paragraph_text)
                 .collect::<Vec<_>>()
                 .join("\n"),
+            para_id: comment_key(c).and_then(para_id),
+            parent_id: None,
+            resolved: false,
+            anchor: None,
         })
-        .collect())
+        .collect();
+    redline::thread_comments(pkg, &rels, &mut comments);
+    Ok(comments)
 }
 
 /// The main document's altChunks, with the parts they point at.
@@ -632,40 +652,6 @@ pub(crate) fn alt_chunks_of(
             }
         })
         .collect())
-}
-
-pub(crate) fn tracked_changes_of(doc: &Document) -> TrackedChangesSummary {
-    let mut t = TrackedChangesSummary::default();
-    let mut authors = BTreeSet::new();
-    for e in doc.root.descendants() {
-        let counted = match e.local_name() {
-            "ins" => {
-                t.insertions_count += 1;
-                true
-            }
-            "del" => {
-                t.deletions_count += 1;
-                true
-            }
-            "moveFrom" | "moveTo" => {
-                t.moves_count += 1;
-                true
-            }
-            "rPrChange" | "pPrChange" | "tblPrChange" | "sectPrChange" | "tcPrChange"
-            | "trPrChange" => {
-                t.formatting_changes_count += 1;
-                true
-            }
-            _ => false,
-        };
-        if counted {
-            if let Some(a) = e.attr_prefixed("author") {
-                authors.insert(a.to_string());
-            }
-        }
-    }
-    t.authors = authors.into_iter().collect();
-    t
 }
 
 /// Inspect a document.
@@ -798,11 +784,16 @@ pub fn inspect_document_with_options(
         .iter()
         .map(|b| b.text.split_whitespace().count())
         .sum();
+    let redline = redline_of(pkg, &main, &doc)?;
+    let mut comments = comments_of(pkg, &main)?;
+    for c in &mut comments {
+        c.anchor = redline.anchors.get(&c.id).cloned();
+    }
     Ok(DocumentSummary {
         outline,
         tables,
-        comments: comments_of(pkg, &main)?,
-        tracked_changes: tracked_changes_of(&doc),
+        comments,
+        tracked_changes: redline.changes,
         paragraph_count,
         word_count,
         alt_chunks: alt_chunks_of(pkg, &main, &doc)?,

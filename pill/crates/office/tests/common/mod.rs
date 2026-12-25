@@ -79,11 +79,11 @@ pub fn forge(mut bytes: Vec<u8>, from: &[u8], to: &[u8]) -> Vec<u8> {
 
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89fake-image-bytes";
 
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PKG_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const XML_DECL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 
-fn rels(items: &[(&str, &str, &str)]) -> String {
+pub fn rels(items: &[(&str, &str, &str)]) -> String {
     let mut s = format!("{XML_DECL}\n<Relationships xmlns=\"{PKG_REL}\">");
     for (id, ty, target) in items {
         s.push_str(&format!(
@@ -94,7 +94,7 @@ fn rels(items: &[(&str, &str, &str)]) -> String {
     s
 }
 
-fn content_types(overrides: &[(&str, &str)]) -> String {
+pub fn content_types(overrides: &[(&str, &str)]) -> String {
     let mut s = format!(
         "{XML_DECL}\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"bin\" ContentType=\"application/vnd.ms-office.vbaProject\"/>"
     );

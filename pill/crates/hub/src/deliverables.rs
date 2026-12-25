@@ -1865,33 +1865,66 @@ fn id_field(prefix: &str, description: &str) -> Value {
     json!({ "type": "string", "pattern": format!("^{prefix}[0-9A-HJKMNP-TV-Z]{{26}}$"), "description": description })
 }
 
+/// The patches a thread may send. Two tools carry it, each held to 2 KB as
+/// sent, so a field of a few operations is named in `op`'s words alone, and
+/// one an operation does not take is answered with those it does
+/// ([`normalized_patches`]).
 fn patches_field() -> Value {
     json!({
         "type": "array",
         "minItems": 1,
         "maxItems": PATCHES_MOST,
-        "description": "Typed edits, applied together or not at all. `expect`/`expect_text` must match the current content.",
+        "description": "All or none. `expect`/`expect_text` must match what is there. A wrong field is refused with those its `op` takes.",
         "items": {
             "type": "object",
             "required": ["op"],
             "properties": {
-                "op": { "enum": ["xlsx_set_cell", "xlsx_clear_cell", "xlsx_rename_sheet", "docx_replace_paragraph", "pptx_replace_text", "pptx_set_speaker_notes"] },
-                "sheet": { "description": "Sheet name, or 0-based index." },
-                "cell": text("A1 reference."),
-                "value": { "description": "Number, text or boolean." },
+                "op": {
+                    "enum": PATCH_OPS,
+                    "description": "Word: text edits take `track_changes`, `author`; accept/reject `revision_ids`, `author` or `all`; comments `text`, `author`, `comment_id`; cells `row`, `col`.",
+                },
+                "sheet": { "description": "Name, or 0-based index." },
+                "cell": { "type": "string" },
+                "value": {},
                 "formula": text("Without `=`."),
-                "expect": { "type": "object", "description": "For `xlsx_*` only: `{value?, formula?}` the cell must currently hold (use `value`, never `text`)." },
+                "expect": { "type": "object", "description": "`xlsx_*`: `{value?, formula?}` held now." },
                 "new_name": { "type": "string" },
-                "block_index": { "type": "integer", "minimum": 0 },
+                "block_index": { "type": "integer" },
                 "para_id": { "type": "string" },
-                "slide_index": { "type": "integer", "minimum": 0 },
-                "shape_index": { "type": "integer", "minimum": 0 },
+                "start": { "type": "integer" },
+                "end": { "type": "integer" },
+                "slide_index": { "type": "integer" },
+                "shape_index": { "type": "integer" },
                 "expect_text": { "type": "string" },
                 "new_text": { "type": "string" },
+                "track_changes": { "type": "boolean" },
             },
         },
     })
 }
+
+/// The operations a thread is offered, each with its fields in
+/// [`patch_fields`].
+const PATCH_OPS: [&str; 18] = [
+    "xlsx_set_cell",
+    "xlsx_clear_cell",
+    "xlsx_rename_sheet",
+    "docx_replace_paragraph",
+    "docx_replace_text_range",
+    "docx_insert_paragraph_after",
+    "docx_delete_paragraph",
+    "docx_set_table_cell_text",
+    "docx_replace_table_cell_text_range",
+    "docx_accept_revisions",
+    "docx_reject_revisions",
+    "docx_set_track_revisions",
+    "docx_add_comment",
+    "docx_reply_comment",
+    "docx_resolve_comment",
+    "docx_delete_comment",
+    "pptx_replace_text",
+    "pptx_set_speaker_notes",
+];
 
 fn deliverable_field() -> Value {
     id_field("del_", "The deliverable.")
@@ -1922,15 +1955,15 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PATCH.to_owned(),
-            description: "Edit an Office deliverable with typed patches. Pass `base_revision` and, whenever `deliverable_inspect` reports `writable: false`, MUST pass `propose_only: true` (else `write_refused`). Verified before writing; active human edits also propose. Moved head: `stale_revision`.".to_owned(),
+            description: "Edit an Office deliverable with typed patches, verified before writing. `writable: false` in `deliverable_inspect`: MUST pass `propose_only: true` (else `write_refused`). Active human edits also propose. Moved head: `stale_revision`.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
-                    "deliverable": deliverable_field(),
-                    "base_revision": id_field("rev_", "The head you read and built on."),
+                    "deliverable": id_field("del_", ""),
+                    "base_revision": id_field("rev_", "The head you read."),
                     "patches": patches_field(),
-                    "summary": text("What it changes, in a line."),
-                    "propose_only": { "type": "boolean", "description": "Required (`true`) when `deliverable_inspect` reports `writable: false` or `must_propose: true` (else `write_refused`); proposes for review without writing." },
+                    "summary": text("One line."),
+                    "propose_only": { "type": "boolean" },
                 },
                 "required": ["deliverable", "base_revision", "patches", "summary"],
             })),
@@ -1943,10 +1976,10 @@ pub fn specs() -> Vec<ToolSpec> {
             input: compact(json!({
                 "type": "object",
                 "properties": {
-                    "deliverable": deliverable_field(),
-                    "base_revision": id_field("rev_", "The head you read and built on."),
+                    "deliverable": id_field("del_", ""),
+                    "base_revision": id_field("rev_", "The head you read."),
                     "patches": patches_field(),
-                    "summary": text("What it changes, in a line."),
+                    "summary": text("One line."),
                 },
                 "required": ["deliverable", "base_revision", "patches", "summary"],
             })),
@@ -2142,7 +2175,18 @@ fn patch_fields(op: &str) -> Option<&'static [&'static str]> {
         "xlsx_set_cell" => &["sheet", "cell", "value", "formula", "expect"],
         "xlsx_clear_cell" => &["sheet", "cell", "expect"],
         "xlsx_rename_sheet" => &["sheet", "new_name"],
-        "docx_replace_paragraph" => &["block_index", "para_id", "expect_text", "new_text"],
+        "docx_replace_paragraph" => &["block_index", "para_id", "expect_text", "new_text", "track_changes", "author", "date"],
+        "docx_replace_text_range" => &["block_index", "para_id", "start", "end", "expect_text", "new_text", "expected_hash", "track_changes", "author", "date"],
+        "docx_insert_paragraph_after" => &["block_index", "text", "style_id", "bidi", "expected_hash", "track_changes", "author", "date"],
+        "docx_delete_paragraph" => &["block_index", "para_id", "expect_text", "expected_hash", "track_changes", "author", "date"],
+        "docx_set_table_cell_text" => &["block_index", "row", "col", "expect_text", "new_text", "expected_hash", "track_changes", "author", "date"],
+        "docx_replace_table_cell_text_range" => &["block_index", "row", "col", "para_index", "start", "end", "expect_text", "new_text", "expected_hash", "track_changes", "author", "date"],
+        "docx_accept_revisions" | "docx_reject_revisions" => &["revision_ids", "author", "all"],
+        "docx_set_track_revisions" => &["enabled"],
+        "docx_add_comment" => &["block_index", "para_id", "row", "col", "para_index", "start", "end", "expect_text", "author", "initials", "date", "text"],
+        "docx_reply_comment" => &["parent_comment_id", "author", "initials", "date", "text"],
+        "docx_resolve_comment" => &["comment_id", "resolved"],
+        "docx_delete_comment" => &["comment_id", "cascade"],
         "pptx_replace_text" => &["slide_index", "shape_index", "expect_text", "new_text"],
         "pptx_set_speaker_notes" => &["slide_index", "expect_text", "new_text"],
         _ => return None,
@@ -2153,7 +2197,11 @@ fn patch_fields(op: &str) -> Option<&'static [&'static str]> {
 /// index alone, a value bare. A field the patch's `op` does not take (or an
 /// `expect` field other than `value` and `formula`) is refused, naming it;
 /// an unknown `op` is left for serde to say.
-pub fn normalized_patches(patches: &mut Value) -> Result<(), String> {
+///
+/// A comment or tracked change with no `date` is given `now` (the engine
+/// reads no clock): before the patches are kept, so a revision replayed from
+/// them has the same bytes.
+pub fn normalized_patches(patches: &mut Value, now: pill_proto::Millis) -> Result<(), String> {
     let Some(list) = patches.as_array_mut() else { return Ok(()) };
     for (index, patch) in list.iter_mut().enumerate() {
         let Some(patch) = patch.as_object_mut() else { continue };
@@ -2177,6 +2225,13 @@ pub fn normalized_patches(patches: &mut Value) -> Result<(), String> {
                 }
             }
         }
+        let dated = match patch.get("op").and_then(Value::as_str) {
+            Some("docx_add_comment" | "docx_reply_comment") => true,
+            _ => patch.get("track_changes") == Some(&json!(true)),
+        };
+        if dated && patch.get("date").is_none_or(Value::is_null) {
+            patch.insert("date".to_owned(), json!(utc_seconds(now)));
+        }
         if let Some(sheet) = patch.get_mut("sheet") {
             let typed = match sheet {
                 Value::String(name) => Some(json!({ "name": name })),
@@ -2199,6 +2254,11 @@ pub fn normalized_patches(patches: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// A time as Word dates a revision or comment (`2026-01-31T09:30:00Z`).
+fn utc_seconds(at: pill_proto::Millis) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_default()
+}
+
 /// `deliverable_save`'s arguments.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2214,7 +2274,7 @@ fn parse<T: serde::de::DeserializeOwned>(tool: &str, mut args: Value) -> Result<
         args = json!({});
     }
     if let Some(patches) = args.get_mut("patches") {
-        normalized_patches(patches).map_err(|why| ToolError::new("invalid_arguments", format!("the arguments of `{tool}` at `patches`: {why}")))?;
+        normalized_patches(patches, crate::now_ms()).map_err(|why| ToolError::new("invalid_arguments", format!("the arguments of `{tool}` at `patches`: {why}")))?;
     }
     serde_path_to_error::deserialize(args).map_err(|err| {
         let at = err.path().to_string();
@@ -5053,6 +5113,7 @@ fn gate(before: &[u8], patches: &[OfficePatch]) -> Result<Gated, ToolError> {
 fn patch_error(err: PatchError) -> ToolError {
     match err {
         PatchError::PreconditionFailed { patch_index, reason } => ToolError::new("precondition_failed", format!("patch {patch_index}: {reason}")).with("patch_index", patch_index),
+        PatchError::TargetNotFound { patch_index, reason } => ToolError::new("target_not_found", format!("patch {patch_index}: {reason}")).with("patch_index", patch_index),
         PatchError::Unsupported { patch_index, reason } => ToolError::new("unsupported_patch", format!("patch {patch_index}: {reason}")).with("patch_index", patch_index),
         PatchError::InvalidPatch { patch_index, reason } => ToolError::new("invalid_arguments", format!("patch {patch_index}: {reason}")).with("patch_index", patch_index),
         PatchError::KindMismatch { patch_index, expected, found } => ToolError::new("invalid_arguments", format!("patch {patch_index} is for a {} but the deliverable is a {}", kind_word(expected), kind_word(found))).with("patch_index", patch_index),
@@ -5984,7 +6045,7 @@ mod tests {
             { "op": "xlsx_set_cell", "sheet": 0, "cell": "A1", "value": "Hi" },
             { "op": "xlsx_set_cell", "sheet": { "id": 4 }, "cell": "A2", "value": true },
         ]);
-        normalized_patches(&mut patches).unwrap();
+        normalized_patches(&mut patches, 0).unwrap();
         let read: Vec<OfficePatch> = serde_json::from_value(patches).unwrap();
         match &read[0] {
             OfficePatch::XlsxSetCell { sheet, value, expect, .. } => {
@@ -6127,20 +6188,63 @@ mod tests {
     #[test]
     fn a_misspelled_patch_field_is_refused_by_name() {
         let mut patches = json!([{ "op": "xlsx_set_cell", "sheet": "Sales", "cell": "B2", "value": 5, "expected": { "value": 100 } }]);
-        let why = normalized_patches(&mut patches).unwrap_err();
+        let why = normalized_patches(&mut patches, 0).unwrap_err();
         assert!(why.contains("patch 0 has no field `expected`"), "{why}");
         let mut patches = json!([{ "op": "xlsx_set_cell", "sheet": "Sales", "cell": "B2", "value": 5, "expect": { "valu": 100 } }]);
-        assert!(normalized_patches(&mut patches).unwrap_err().contains("`expect` has no field `valu`"));
+        assert!(normalized_patches(&mut patches, 0).unwrap_err().contains("`expect` has no field `valu`"));
         let mut patches = json!([{ "op": "docx_replace_paragraph", "block_index": 0, "para_id": "1", "expect_text": "a", "new_text": "b" }]);
-        normalized_patches(&mut patches).unwrap();
+        normalized_patches(&mut patches, 0).unwrap();
         let err = parse::<PatchArgs>(PATCH, json!({ "deliverable": "del_00000000000000000000000000", "base_revision": "rev_00000000000000000000000000", "patches": [{ "op": "pptx_replace_text", "slide": 0 }], "summary": "s" })).err().unwrap();
         assert!(err.arguments_wrong() && err.message.contains("no field `slide`"), "{err:?}");
+    }
+
+    /// Each operation offered reads with every field it is said to take, and
+    /// none is offered without its fields.
+    #[test]
+    fn every_offered_patch_takes_exactly_its_fields() {
+        let sample = |field: &str| match field {
+            "sheet" => json!("Sales"),
+            "value" => json!(5),
+            "expect" => json!({ "value": 1 }),
+            "track_changes" | "bidi" | "all" | "enabled" | "resolved" | "cascade" => json!(true),
+            "revision_ids" => json!(["1"]),
+            "block_index" | "row" | "col" | "para_index" | "start" | "end" | "slide_index" | "shape_index" => json!(0),
+            _ => json!("x"),
+        };
+        for op in PATCH_OPS {
+            let fields = patch_fields(op).unwrap_or_else(|| panic!("`{op}` has no fields"));
+            let mut patch: serde_json::Map<String, Value> = fields.iter().map(|field| (field.to_string(), sample(field))).collect();
+            patch.insert("op".into(), json!(op));
+            let mut patches = json!([patch]);
+            normalized_patches(&mut patches, 0).unwrap();
+            serde_json::from_value::<Vec<OfficePatch>>(patches.clone()).unwrap_or_else(|err| panic!("`{op}`: {err}"));
+            patches[0]["expected_text"] = json!("x");
+            let why = normalized_patches(&mut patches, 0).unwrap_err();
+            assert!(why.contains("no field `expected_text`: it takes ") && why.ends_with(&fields.join(", ")), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_comment_or_tracked_change_with_no_date_is_dated_now() {
+        let now = 1_798_200_000_999;
+        let mut patches = json!([
+            { "op": "docx_add_comment", "block_index": 0, "author": "A", "text": "x" },
+            { "op": "docx_reply_comment", "parent_comment_id": "1", "author": "A", "text": "x", "date": null },
+            { "op": "docx_delete_paragraph", "block_index": 0, "expect_text": "x", "track_changes": true },
+            { "op": "docx_delete_paragraph", "block_index": 0, "expect_text": "x", "track_changes": true, "date": "2026-01-01T00:00:00Z" },
+            { "op": "docx_delete_paragraph", "block_index": 0, "expect_text": "x", "track_changes": false },
+            { "op": "docx_resolve_comment", "comment_id": "1", "resolved": true },
+        ]);
+        normalized_patches(&mut patches, now).unwrap();
+        let dates: Vec<Option<&str>> = patches.as_array().unwrap().iter().map(|p| p.get("date").and_then(Value::as_str)).collect();
+        let today = Some("2026-12-25T12:00:00Z");
+        assert_eq!(dates, [today, today, today, Some("2026-01-01T00:00:00Z"), None, None]);
     }
 
     #[test]
     fn a_typed_cell_expect_is_normalized() {
         let mut patches = json!([{ "op": "xlsx_set_cell", "sheet": "Sales", "cell": "B2", "value": "new", "expect": { "type": "text", "value": "old" } }]);
-        normalized_patches(&mut patches).unwrap();
+        normalized_patches(&mut patches, 0).unwrap();
         assert_eq!(patches[0]["expect"], json!({ "value": { "type": "text", "value": "old" } }));
     }
 

@@ -58,8 +58,9 @@ pub use diff::{
     OfficeChangeSet,
 };
 pub use docx::{
-    inspect_docx, AltChunk, DocumentSummary, InspectOptions, LinkSpan, ParagraphFormat, RunSpan,
-    TableSummary,
+    inspect_docx, AltChunk, Comment, CommentAnchor, DocumentSummary, InspectOptions, LinkSpan,
+    ParagraphFormat, RevisionKind, RevisionLocation, RunSpan, TableSummary, TrackedChangesSummary,
+    TrackedRevision, MAX_TRACKED_REVISIONS,
 };
 pub use engine::{
     apply_operations, apply_operations_with_limits, inspect_accelerated, inspect_document,

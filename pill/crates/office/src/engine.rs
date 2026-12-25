@@ -81,6 +81,8 @@ pub enum RefusalCode {
     StaleHash,
     /// The content no longer reads as the operation expected.
     PreconditionFailed,
+    /// The tracked change or comment the operation names is not there.
+    TargetNotFound,
     /// The target holds content this engine will not rewrite safely.
     Unsupported,
     /// The operation itself is malformed.
@@ -136,6 +138,9 @@ impl Refusal {
                 },
                 Some(*patch_index),
             ),
+            PatchError::TargetNotFound { patch_index, .. } => {
+                (RefusalCode::TargetNotFound, Some(*patch_index))
+            }
             PatchError::Unsupported { patch_index, .. } => {
                 (RefusalCode::Unsupported, Some(*patch_index))
             }

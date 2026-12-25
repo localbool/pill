@@ -522,11 +522,21 @@ export interface DisclosureItem {
 }
 
 /**
+ * What the engine edits (for agents) and the editor here has no controls for yet: still said to be kept, until the
+ * redline review and comments ship in `DocumentEditor`.
+ */
+const NOT_HERE_YET: Readonly<Record<string, string>> = {
+  tracked_changes: "Tracked changes are kept; accept or reject them in Word.",
+  comments: "Comments are shown and kept.",
+};
+
+/**
  * What the disclosure lists: each feature kept but not editable here, view-only first. Empty when everything in the
  * file is editable (then nothing is shown).
  */
 export function disclosureItems(map: CapabilityMap | null | undefined): DisclosureItem[] {
   const items = (map?.features ?? [])
+    .map((f): Capability => (f.level === "editable" && Object.hasOwn(NOT_HERE_YET, f.feature) ? { ...f, level: "preview_only", reason: NOT_HERE_YET[f.feature] } : f))
     .filter((f) => f.level !== "editable")
     .map((f) => ({ feature: f.feature, label: featureWords(f.feature), level: f.level, count: f.count, reason: f.reason?.trim() || null }));
   return items.sort((a, b) => (a.level === b.level ? a.label.localeCompare(b.label) : a.level === "preview_only" ? -1 : 1));

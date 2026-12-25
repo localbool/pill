@@ -304,6 +304,51 @@ for (const kind of ["xlsx", "docx", "pptx"]) {
   writeFileSync(`${out}/fields.pptx`, edited);
   console.log("pptx field_spans: ok");
 }
+// Redlines and margin comments: written, read back with their places, settled.
+{
+  const by = { track_changes: true, author: "Counsel", date: "2026-01-31T09:30:00Z" };
+  const noted = office.apply_operations(office.create_blank("docx"), JSON.stringify([
+    { op: "docx_insert_paragraph_after", text: "Pay within 30 days." },
+    { op: "docx_insert_paragraph_after", block_index: 0, text: "Old clause." },
+    { op: "docx_insert_table", after_block: 1, rows: 2, cols: 2, headers: ["Item", "Fee"] },
+    { op: "docx_replace_text_range", block_index: 0, start: 11, end: 13, expect_text: "30", new_text: "45", ...by },
+    { op: "docx_delete_paragraph", block_index: 1, expect_text: "Old clause.", ...by },
+    { op: "docx_insert_paragraph_after", block_index: 0, text: "New clause.", ...by },
+    { op: "docx_set_table_cell_text", block_index: 3, row: 1, col: 1, expect_text: "", new_text: "10\n20", ...by },
+    { op: "docx_add_comment", block_index: 0, start: 0, end: 3, expect_text: "Pay", author: "Counsel", initials: "C", date: by.date, text: "By wire?" },
+  ]));
+  const { id } = office.inspect_document(noted).document.comments[0];
+  const made = office.apply_operations(noted, JSON.stringify([
+    { op: "docx_reply_comment", parent_comment_id: id, author: "Client", date: by.date, text: "Yes.\nمرحبا" },
+    { op: "docx_resolve_comment", comment_id: id, resolved: true },
+    { op: "docx_set_track_revisions", enabled: true },
+  ]));
+  const { document } = office.inspect_document(made);
+  assert.equal(document.blocks[0].text, "Pay within 45 days.");
+  assert.equal(document.tracked_changes.track_revisions_enabled, true);
+  assert.deepEqual(document.tracked_changes.revisions.slice(0, 2).map((r) => [r.kind, r.text, r.location.char_offset]), [["deletion", "30", 11], ["insertion", "45", 11]]);
+  assert.deepEqual(document.comments.map((c) => [c.parent_id, c.resolved]), [[undefined, true], [id, false]]);
+  assert.equal(document.comments[0].anchor.quoted_text, "Pay");
+  writeFileSync(`${out}/redline.docx`, made);
+  for (const [name, op, want] of [
+    ["accepted", "docx_accept_revisions", ["Pay within 45 days.", "New clause."]],
+    ["rejected", "docx_reject_revisions", ["Pay within 30 days.", "Old clause."]],
+  ]) {
+    const settled = office.apply_operations(made, JSON.stringify([{ op, all: true }]));
+    const back = office.inspect_document(settled).document;
+    assert.deepEqual(back.blocks.slice(0, 2).map((b) => b.text), want, name);
+    assert.deepEqual(back.tracked_changes.revisions, [], name);
+    writeFileSync(`${out}/${name}.docx`, settled);
+  }
+  try {
+    office.apply_operations(made, JSON.stringify([{ op: "docx_accept_revisions", revision_ids: ["999"] }]));
+    assert.fail("a tracked change that is not there");
+  } catch (e) {
+    assert.equal(e.code, "target_not_found");
+  }
+  console.log("docx tracked changes and comments: ok");
+}
+
 try {
   office.create_blank("odt");
   assert.fail("odt");

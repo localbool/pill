@@ -515,6 +515,9 @@ fn replace_closing_line() -> OfficePatch {
         para_id: None,
         expect_text: "Closing line".into(),
         new_text: "Edited".into(),
+        track_changes: false,
+        author: None,
+        date: None,
     }
 }
 

@@ -172,12 +172,9 @@ fn capability_maps_classify_features() {
     assert_eq!(feature(&caps, "tables").level, CapabilityLevel::Editable);
     assert_eq!(
         feature(&caps, "tracked_changes").level,
-        CapabilityLevel::PreviewOnly
+        CapabilityLevel::Editable
     );
-    assert_eq!(
-        feature(&caps, "comments").level,
-        CapabilityLevel::PreviewOnly
-    );
+    assert_eq!(feature(&caps, "comments").level, CapabilityLevel::Editable);
 
     let caps = inspect_capabilities(&pptx()).unwrap();
     assert_eq!(feature(&caps, "slides").count, 2);

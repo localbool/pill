@@ -140,6 +140,9 @@ fn document_paragraphs_and_comments() {
             para_id: None,
             expect_text: "Revenue grew 12%.".into(),
             new_text: "Revenue grew 15%.".into(),
+            track_changes: false,
+            author: None,
+            date: None,
         }],
     )
     .unwrap()

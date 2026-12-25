@@ -73,6 +73,14 @@ pub enum OfficeChange {
         author: Option<String>,
         text: String,
     },
+    /// A comment was resolved or reopened.
+    CommentUpdated {
+        id: String,
+        author: Option<String>,
+        resolved: bool,
+    },
+    /// Tracked changes were made or settled; the counts of insertions and
+    /// deletions may match where only moves or formatting changed.
     TrackedChangesDelta {
         insertions_before: usize,
         insertions_after: usize,
@@ -137,6 +145,12 @@ pub struct ChangeStats {
     pub tables_changed: usize,
     pub comments_added: usize,
     pub comments_removed: usize,
+    #[serde(default)]
+    pub comments_resolved: usize,
+    #[serde(default)]
+    pub comments_reopened: usize,
+    #[serde(default)]
+    pub tracked_changes_changed: bool,
     pub slides_added: usize,
     pub slides_removed: usize,
     pub slides_moved: usize,
@@ -407,6 +421,21 @@ fn diff_docx(
             });
         }
     }
+    let states: BTreeMap<&str, bool> = bc.iter().map(|c| (c.id.as_str(), c.resolved)).collect();
+    for c in &ac {
+        if states.get(c.id.as_str()).is_some_and(|r| *r != c.resolved) {
+            *if c.resolved {
+                &mut stats.comments_resolved
+            } else {
+                &mut stats.comments_reopened
+            } += 1;
+            col.push(OfficeChange::CommentUpdated {
+                id: c.id.clone(),
+                author: c.author.clone(),
+                resolved: c.resolved,
+            });
+        }
+    }
     // AltChunks are opaque: name every chunk part whose bytes differ, or
     // whose references in the document were added, removed or reordered.
     let refs = |chunks: Vec<docx::AltChunk>| -> Vec<(String, String)> {
@@ -438,9 +467,18 @@ fn diff_docx(
         });
     }
 
-    let bt = docx::tracked_changes_of(&bd.doc);
-    let at = docx::tracked_changes_of(&ad.doc);
-    if bt.insertions_count != at.insertions_count || bt.deletions_count != at.deletions_count {
+    let bt = docx::redline_of(b, &bd.main, &bd.doc)?.changes;
+    let at = docx::redline_of(a, &ad.main, &ad.doc)?.changes;
+    let counts = |t: &docx::TrackedChangesSummary| {
+        (
+            t.insertions_count,
+            t.deletions_count,
+            t.moves_count,
+            t.formatting_changes_count,
+        )
+    };
+    if counts(&bt) != counts(&at) {
+        stats.tracked_changes_changed = true;
         col.push(OfficeChange::TrackedChangesDelta {
             insertions_before: bt.insertions_count,
             insertions_after: at.insertions_count,
@@ -768,6 +806,8 @@ fn summarize(kind: OfficeKind, s: &ChangeStats, parts: &PartChanges) -> String {
                 (s.tables_changed, "table", "tables", "changed"),
                 (s.comments_added, "comment", "comments", "added"),
                 (s.comments_removed, "comment", "comments", "removed"),
+                (s.comments_resolved, "comment", "comments", "resolved"),
+                (s.comments_reopened, "comment", "comments", "reopened"),
                 (
                     s.alt_chunks_changed,
                     "merged chunk",
@@ -778,6 +818,9 @@ fn summarize(kind: OfficeKind, s: &ChangeStats, parts: &PartChanges) -> String {
                 if n > 0 {
                     bits.push(format!("{} {verb}", plural(n, one, many)));
                 }
+            }
+            if bits.is_empty() && s.tracked_changes_changed {
+                bits.push("Tracked changes updated".to_string());
             }
         }
         OfficeKind::Pptx => {

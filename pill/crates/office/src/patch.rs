@@ -26,8 +26,10 @@
 //! paragraphs, shapes or slides) keep the collateral checks exact by mapping
 //! every result block, slide, shape and cell back to its origin.
 
+mod docx_comment_ops;
 mod docx_ops;
 mod docx_table_ops;
+mod docx_track_ops;
 mod image_ops;
 mod pptx_ops;
 mod pptx_shape_ops;
@@ -44,6 +46,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use docx_comment_ops::{Place, Said};
+use docx_track_ops::{Chosen, Tracking};
 
 use crate::a1::{CellRef, RangeRef};
 use crate::docx;
@@ -108,12 +113,23 @@ pub enum OfficePatch {
     },
     /// Replace a paragraph's text, keeping its paragraph properties, the
     /// first run's formatting, bookmarks and comment anchors.
+    ///
+    /// Here and in the other text edits below, `track_changes: true` writes
+    /// the edit as tracked changes by `author` (`Pill` when left out) at
+    /// `date` (`2026-01-31T09:30:00Z`; left out, they carry none): the text
+    /// it replaces stays, struck, until it is accepted.
     DocxReplaceParagraph {
         block_index: usize,
         #[serde(default)]
         para_id: Option<String>,
         expect_text: String,
         new_text: String,
+        #[serde(default, skip_serializing_if = "xlsx::is_false")]
+        track_changes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// Replace a shape's text (paragraphs split on `\n`), keeping the text
     /// body's properties and the first paragraph's and run's formatting.
@@ -133,7 +149,10 @@ pub enum OfficePatch {
 
     // -- every format -------------------------------------------------------
     /// A precondition only: the target's hash ([`Target`]) must be `hash`.
-    ExpectHash { target: Target, hash: String },
+    ExpectHash {
+        target: Target,
+        hash: String,
+    },
 
     // -- xlsx ---------------------------------------------------------------
     /// Set a cell to a plain value (any formula is removed). Strings are
@@ -224,7 +243,9 @@ pub enum OfficePatch {
     /// byte stay, a cell already holding the value is left alone, and the
     /// workbook's `fullCalcOnLoad` flag is kept. A target that is missing or
     /// holds no formula refuses the batch.
-    XlsxSetFormulaCaches { entries: Vec<FormulaCacheEntry> },
+    XlsxSetFormulaCaches {
+        entries: Vec<FormulaCacheEntry>,
+    },
     /// Merge a range (at least two cells). A range that overlaps merged
     /// cells already there, or a table, is refused. Every cell keeps its
     /// value: Excel shows the first one's.
@@ -305,6 +326,12 @@ pub enum OfficePatch {
         new_text: String,
         #[serde(default)]
         expected_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "xlsx::is_false")]
+        track_changes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// Format the characters `start..end` of a paragraph (all of it when
     /// left out), splitting runs at the edges.
@@ -359,6 +386,12 @@ pub enum OfficePatch {
         /// Hash of the block it goes after.
         #[serde(default)]
         expected_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "xlsx::is_false")]
+        track_changes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     DocxDeleteParagraph {
         block_index: usize,
@@ -368,6 +401,12 @@ pub enum OfficePatch {
         expect_text: Option<String>,
         #[serde(default)]
         expected_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "xlsx::is_false")]
+        track_changes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// Replace one table cell's text (`\n` separates paragraphs), keeping
     /// the cell's and table's properties. `col` counts the row's cells.
@@ -380,6 +419,12 @@ pub enum OfficePatch {
         new_text: String,
         #[serde(default)]
         expected_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "xlsx::is_false")]
+        track_changes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// Insert an empty `rows` × `cols` table with single borders after
     /// block `after_block` (or at the start), its first row holding
@@ -510,6 +555,12 @@ pub enum OfficePatch {
         new_text: String,
         #[serde(default)]
         expected_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "xlsx::is_false")]
+        track_changes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// Link the characters `start..end` of a paragraph to `url` (`https://`,
     /// `http://` or `mailto:`), keeping the runs' formatting.
@@ -523,6 +574,76 @@ pub enum OfficePatch {
         url: String,
         #[serde(default)]
         expected_hash: Option<String>,
+    },
+    /// Accept tracked changes: those `revision_ids` names (in the body), an
+    /// `author`'s, both narrowing each other, or `all`. By author and for
+    /// all, headers, footers and notes are included.
+    DocxAcceptRevisions {
+        #[serde(default)]
+        revision_ids: Option<Vec<String>>,
+        #[serde(default)]
+        author: Option<String>,
+        #[serde(default)]
+        all: bool,
+    },
+    /// Reject tracked changes, chosen as `docx_accept_revisions` does.
+    DocxRejectRevisions {
+        #[serde(default)]
+        revision_ids: Option<Vec<String>>,
+        #[serde(default)]
+        author: Option<String>,
+        #[serde(default)]
+        all: bool,
+    },
+    /// Turn on or off Word's recording of new edits as tracked changes.
+    DocxSetTrackRevisions {
+        enabled: bool,
+    },
+    /// Comment on characters `start..end` of a paragraph, or on all of it:
+    /// a body paragraph, or paragraph `para_index` (the first when left
+    /// out) of the table cell `row`/`col`.
+    DocxAddComment {
+        block_index: usize,
+        #[serde(default)]
+        para_id: Option<String>,
+        #[serde(default)]
+        row: Option<usize>,
+        #[serde(default)]
+        col: Option<usize>,
+        #[serde(default)]
+        para_index: Option<usize>,
+        #[serde(default)]
+        start: Option<usize>,
+        #[serde(default)]
+        end: Option<usize>,
+        #[serde(default)]
+        expect_text: Option<String>,
+        author: String,
+        #[serde(default)]
+        initials: Option<String>,
+        #[serde(default)]
+        date: Option<String>,
+        text: String,
+    },
+    DocxReplyComment {
+        parent_comment_id: String,
+        author: String,
+        #[serde(default)]
+        initials: Option<String>,
+        #[serde(default)]
+        date: Option<String>,
+        text: String,
+    },
+    DocxResolveComment {
+        comment_id: String,
+        resolved: bool,
+    },
+    /// Delete a comment and its anchor; one with replies only with
+    /// `cascade`, which deletes them too.
+    DocxDeleteComment {
+        comment_id: String,
+        #[serde(default)]
+        cascade: bool,
     },
     /// Remove the link `start..end` touches (the one holding the caret when
     /// `start == end`), keeping its text and formatting.
@@ -1020,6 +1141,13 @@ impl OfficePatch {
             | P::DocxReplaceTableCellTextRange { .. }
             | P::DocxSetHyperlink { .. }
             | P::DocxRemoveHyperlink { .. }
+            | P::DocxAcceptRevisions { .. }
+            | P::DocxRejectRevisions { .. }
+            | P::DocxSetTrackRevisions { .. }
+            | P::DocxAddComment { .. }
+            | P::DocxReplyComment { .. }
+            | P::DocxResolveComment { .. }
+            | P::DocxDeleteComment { .. }
             | P::DocxInsertImage { .. }
             | P::DocxUpdateImage { .. }
             | P::DocxDeleteImage { .. } => OfficeKind::Docx,
@@ -1071,6 +1199,9 @@ pub enum PatchError {
     /// changed.
     #[error("patch {patch_index}: precondition failed: {reason}")]
     PreconditionFailed { patch_index: usize, reason: String },
+    /// The tracked change or comment the patch names is not there.
+    #[error("patch {patch_index}: not found: {reason}")]
+    TargetNotFound { patch_index: usize, reason: String },
     /// The target holds content this patcher will not rewrite safely.
     #[error("patch {patch_index}: unsupported: {reason}")]
     Unsupported { patch_index: usize, reason: String },
@@ -2037,7 +2168,25 @@ impl Patcher {
                 para_id,
                 expect_text,
                 new_text,
+                track_changes,
+                author,
+                date,
             } => {
+                let tracking = Tracking {
+                    on: *track_changes,
+                    author: author.as_deref(),
+                    date: date.as_deref(),
+                };
+                if tracking.on || author.is_some() || date.is_some() {
+                    return self.docx_track_paragraph(
+                        i,
+                        *block_index,
+                        para_id.as_deref(),
+                        expect_text,
+                        new_text,
+                        tracking,
+                    );
+                }
                 self.mark_block(*block_index);
                 self.replace_paragraph(i, *block_index, para_id.as_deref(), expect_text, new_text)
             }
@@ -2225,6 +2374,9 @@ impl Patcher {
                 expect_text,
                 new_text,
                 expected_hash,
+                track_changes,
+                author,
+                date,
             } => self.docx_replace_range(
                 i,
                 *block_index,
@@ -2233,6 +2385,11 @@ impl Patcher {
                 expect_text,
                 new_text,
                 expected_hash.as_deref(),
+                Tracking {
+                    on: *track_changes,
+                    author: author.as_deref(),
+                    date: date.as_deref(),
+                },
             ),
             OfficePatch::DocxSetRunFormat {
                 block_index,
@@ -2281,6 +2438,9 @@ impl Patcher {
                 style_id,
                 bidi,
                 expected_hash,
+                track_changes,
+                author,
+                date,
             } => self.docx_insert_paragraph(
                 i,
                 *block_index,
@@ -2288,18 +2448,31 @@ impl Patcher {
                 style_id.as_deref(),
                 *bidi,
                 expected_hash.as_deref(),
+                Tracking {
+                    on: *track_changes,
+                    author: author.as_deref(),
+                    date: date.as_deref(),
+                },
             ),
             OfficePatch::DocxDeleteParagraph {
                 block_index,
                 para_id,
                 expect_text,
                 expected_hash,
+                track_changes,
+                author,
+                date,
             } => self.docx_delete_paragraph(
                 i,
                 *block_index,
                 para_id.as_deref(),
                 expect_text.as_deref(),
                 expected_hash.as_deref(),
+                Tracking {
+                    on: *track_changes,
+                    author: author.as_deref(),
+                    date: date.as_deref(),
+                },
             ),
             OfficePatch::DocxSetTableCellText {
                 block_index,
@@ -2308,6 +2481,9 @@ impl Patcher {
                 expect_text,
                 new_text,
                 expected_hash,
+                track_changes,
+                author,
+                date,
             } => self.docx_set_table_cell_text(
                 i,
                 *block_index,
@@ -2315,6 +2491,11 @@ impl Patcher {
                 expect_text.as_deref(),
                 new_text,
                 expected_hash.as_deref(),
+                Tracking {
+                    on: *track_changes,
+                    author: author.as_deref(),
+                    date: date.as_deref(),
+                },
             ),
             OfficePatch::DocxInsertTable {
                 after_block,
@@ -2363,6 +2544,9 @@ impl Patcher {
                 expect_text,
                 new_text,
                 expected_hash,
+                track_changes,
+                author,
+                date,
             } => self.docx_replace_table_cell_range(
                 i,
                 *block_index,
@@ -2372,6 +2556,11 @@ impl Patcher {
                 expect_text,
                 new_text,
                 expected_hash.as_deref(),
+                Tracking {
+                    on: *track_changes,
+                    author: author.as_deref(),
+                    date: date.as_deref(),
+                },
             ),
             OfficePatch::DocxInsertImage {
                 after_block,
@@ -2460,6 +2649,89 @@ impl Patcher {
                 url,
                 expected_hash.as_deref(),
             ),
+            OfficePatch::DocxAcceptRevisions {
+                revision_ids,
+                author,
+                all,
+            } => self.docx_settle_revisions(
+                i,
+                true,
+                Chosen {
+                    ids: revision_ids.as_deref(),
+                    author: author.as_deref(),
+                    all: *all,
+                },
+            ),
+            OfficePatch::DocxRejectRevisions {
+                revision_ids,
+                author,
+                all,
+            } => self.docx_settle_revisions(
+                i,
+                false,
+                Chosen {
+                    ids: revision_ids.as_deref(),
+                    author: author.as_deref(),
+                    all: *all,
+                },
+            ),
+            OfficePatch::DocxSetTrackRevisions { enabled } => {
+                self.docx_set_track_revisions(i, *enabled)
+            }
+            OfficePatch::DocxAddComment {
+                block_index,
+                para_id,
+                row,
+                col,
+                para_index,
+                start,
+                end,
+                expect_text,
+                author,
+                initials,
+                date,
+                text,
+            } => self.docx_add_comment(
+                i,
+                Place {
+                    block: *block_index,
+                    para_id: para_id.as_deref(),
+                    cell: (*row, *col),
+                    para_index: *para_index,
+                    range: (*start, *end),
+                    expect_text: expect_text.as_deref(),
+                },
+                Said {
+                    author,
+                    initials: initials.as_deref(),
+                    date: date.as_deref(),
+                    text,
+                },
+            ),
+            OfficePatch::DocxReplyComment {
+                parent_comment_id,
+                author,
+                initials,
+                date,
+                text,
+            } => self.docx_reply_comment(
+                i,
+                parent_comment_id,
+                Said {
+                    author,
+                    initials: initials.as_deref(),
+                    date: date.as_deref(),
+                    text,
+                },
+            ),
+            OfficePatch::DocxResolveComment {
+                comment_id,
+                resolved,
+            } => self.docx_resolve_comment(i, comment_id, *resolved),
+            OfficePatch::DocxDeleteComment {
+                comment_id,
+                cascade,
+            } => self.docx_delete_comment(i, comment_id, *cascade),
             OfficePatch::DocxRemoveHyperlink {
                 block_index,
                 para_id,

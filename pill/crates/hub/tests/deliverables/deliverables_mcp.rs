@@ -405,6 +405,85 @@ async fn an_agent_inspects_patches_and_proposes_through_the_preservation_gate() 
     w.hub.stop().await;
 }
 
+/// A contract redlined end to end: an edit written as tracked changes, a
+/// comment and its thread, read back with their places, then settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_redlines_and_comments_on_a_word_document() {
+    let mut w = world("docx-redline").await;
+    let writer = w.writer.clone();
+    w.bytes.set_writable(true);
+    let first = pill_office::apply_patches(
+        &pill_office::blank_docx(),
+        &serde_json::from_value::<Vec<pill_office::OfficePatch>>(json!([{ "op": "docx_insert_paragraph_after", "text": "Pay within 30 days." }])).unwrap(),
+    )
+    .unwrap()
+    .bytes;
+    let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    let (deal, r1) = w.register("Deal.docx", docx, "/work/deal.docx", Some(&writer), first).await;
+
+    let marked = w
+        .call(
+            &writer,
+            "deliverable_patch",
+            json!({ "deliverable": deal, "base_revision": r1, "summary": "45 days", "patches": [
+                { "op": "docx_replace_text_range", "block_index": 0, "start": 11, "end": 13, "expect_text": "30", "new_text": "45", "track_changes": true, "author": "Counsel" },
+                { "op": "docx_add_comment", "block_index": 0, "start": 0, "end": 3, "expect_text": "Pay", "author": "Counsel", "text": "By wire?" },
+            ] }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(marked["outcome"], "committed", "{marked}");
+    let r2 = marked["revision_id"].clone();
+    let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": deal })).await.unwrap();
+    let doc = &seen["summary"];
+    assert_eq!(doc["blocks"][0]["text"], "Pay within 45 days.", "{seen}");
+    let said: Vec<_> = doc["tracked_changes"]["revisions"].as_array().unwrap().iter().map(|r| (r["kind"].as_str().unwrap(), r["text"].as_str().unwrap(), r["author"].as_str().unwrap(), r["location"]["char_offset"].as_u64().unwrap())).collect();
+    assert_eq!(said, [("deletion", "30", "Counsel", 11), ("insertion", "45", "Counsel", 11)], "{seen}");
+    // Dated by the hub, as neither patch was.
+    for date in [&doc["tracked_changes"]["revisions"][0]["date"], &doc["comments"][0]["date"]] {
+        let date = date.as_str().unwrap_or_default();
+        assert!(date.len() == 20 && date.ends_with('Z'), "{seen}");
+    }
+    assert_eq!(doc["comments"][0]["anchor"]["quoted_text"], "Pay", "{seen}");
+
+    // Refusals say what is wrong: a field, a change that is not there.
+    let comment = doc["comments"][0]["id"].clone();
+    let change = |patches: Value| json!({ "deliverable": deal, "base_revision": r2, "summary": "x", "patches": patches });
+    let typo = w.call(&writer, "deliverable_patch", change(json!([{ "op": "docx_accept_revisions", "ids": ["1"] }]))).await.unwrap_err();
+    assert!(typo.to_string().contains("it takes revision_ids, author, all"), "{typo}");
+    let gone = w.call(&writer, "deliverable_patch", change(json!([{ "op": "docx_accept_revisions", "revision_ids": ["99"] }]))).await.unwrap_err();
+    assert_eq!((&gone["code"], &gone["patch_index"]), (&json!("target_not_found"), &json!(0)), "{gone}");
+
+    let proposed = w.call(&writer, "deliverable_propose", change(json!([{ "op": "docx_reject_revisions", "all": true }]))).await.unwrap();
+    assert_eq!(proposed["outcome"], "proposed", "{proposed}");
+    let settled = w
+        .call(
+            &writer,
+            "deliverable_patch",
+            change(json!([
+                { "op": "docx_accept_revisions", "author": "Counsel" },
+                { "op": "docx_reply_comment", "parent_comment_id": comment, "author": "Client", "text": "Yes." },
+                { "op": "docx_resolve_comment", "comment_id": comment, "resolved": true },
+                { "op": "docx_set_track_revisions", "enabled": true },
+            ])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settled["outcome"], "committed", "{settled}");
+    let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": deal })).await.unwrap();
+    let doc = &seen["summary"];
+    assert_eq!((&doc["tracked_changes"]["revisions"], &doc["tracked_changes"]["track_revisions_enabled"]), (&json!([]), &json!(true)), "{seen}");
+    assert_eq!((&doc["comments"][0]["resolved"], &doc["comments"][1]["parent_id"]), (&json!(true), &comment), "{seen}");
+    let diff = w.call(&writer, "deliverable_diff", json!({ "deliverable": deal, "from_revision": r2 })).await.unwrap();
+    assert_eq!(diff["summary"], "1 comment added, 1 comment resolved", "{diff}");
+    let kinds: Vec<_> = diff["change_set"]["changes"].as_array().unwrap().iter().map(|c| c["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["comment_added", "comment_updated", "tracked_changes_delta"], "{diff}");
+    // The proposal rebuilds from its patches alone: the text from before.
+    let back = w.call(&writer, "deliverable_diff", json!({ "deliverable": deal, "from_revision": r1, "to_revision": proposed["revision_id"] })).await.unwrap();
+    assert_eq!(back["summary"], "1 comment added", "{back}");
+    w.hub.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_text_deliverable_is_previewed_and_compared_by_lines_and_never_patched() {
     let mut w = world("dl3a-text").await;
