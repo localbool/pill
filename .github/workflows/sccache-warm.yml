@@ -1,0 +1,137 @@
+# Fills the shared sccache bucket (Pill's own, private, on Cloudflare R2)
+# from main, so a cloud sandbox that builds pill/ finds its dependencies
+# compiled. Nothing waits on it: it is no required check, a build that fails
+# here fails in ci.yml too and leaves this run green, and with no write keys
+# set (a fork, or before the bucket's are added) it skips.
+#
+# Who may write. The write keys (SCCACHE_R2_WRITE_KEY and
+# SCCACHE_R2_WRITE_SECRET, Actions secrets) are for this workflow alone, and
+# for main alone: a push to it, or a run by hand on it. Whoever can write
+# here decides what a sandbox's build links, so no pull request ever gets
+# them; sandboxes hold a token that can only read. Within the job only two
+# steps see them: the check that they are set, and the one that starts
+# sccache's server, which keeps them to itself (pill/scripts/boat-rust-env.sh).
+# The builds, with every build script and proc macro of every dependency,
+# run after it and without them.
+#
+# Release builds use none of this: release.yml never runs sccache.
+#
+# What makes a key match a sandbox's. The heavy-job sandboxes are Ubuntu
+# 24.04 on x86_64 with its gcc 13, and rust-toolchain.toml's rustc: so is
+# this job. The checkout's path and CARGO_HOME differ, and
+# boat-rust-env.sh takes both out of the key. But sccache hashes nearly every
+# CARGO_* variable a compile sees, so set none here: ci.yml's
+# CARGO_TERM_COLOR or CARGO_NET_RETRY would make every key one no sandbox
+# asks for. The builds source boat-rust-env.sh, as a sandbox's do, for the
+# two that count (CARGO_INCREMENTAL, CARGO_PROFILE_TEST_DEBUG).
+# pill/e2e/test/boat-rust.test.mjs holds this file to all of it.
+#
+# A newer push cancels the run before it: what that one had compiled is
+# already in the bucket, and the next run starts from there.
+
+name: sccache-warm
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sccache-warm-main
+  cancel-in-progress: true
+
+env:
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  # rust-toolchain.toml's (pill/scripts/tests/rust-toolchain.sh compares).
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
+jobs:
+  warm:
+    name: Warm the shared sccache bucket
+    # A run by hand can name any branch; only main's code may write.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: pill
+    steps:
+      - name: Are the write keys set
+        id: keys
+        working-directory: .
+        env:
+          SCCACHE_R2_WRITE_KEY: ${{ secrets.SCCACHE_R2_WRITE_KEY }}
+          SCCACHE_R2_WRITE_SECRET: ${{ secrets.SCCACHE_R2_WRITE_SECRET }}
+        run: |
+          if [ -n "$SCCACHE_R2_WRITE_KEY" ] && [ -n "$SCCACHE_R2_WRITE_SECRET" ]; then
+            echo "set=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "set=false" >>"$GITHUB_OUTPUT"
+            echo "::notice::SCCACHE_R2_WRITE_KEY and SCCACHE_R2_WRITE_SECRET are not set: nothing to warm"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ steps.keys.outputs.set == 'true' }}
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        if: ${{ steps.keys.outputs.set == 'true' }}
+        run: bash scripts/ci/setup-rust.sh
+      - name: sccache and mold
+        if: ${{ steps.keys.outputs.set == 'true' }}
+        run: |
+          set -euo pipefail
+          bash scripts/boat-rust-tools.sh
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      # The server outlives the step, as the runner ends what a job leaves
+      # running only when the job ends. Later steps get what sccache's client
+      # reads, none of it secret.
+      - name: Start sccache's server
+        id: server
+        if: ${{ steps.keys.outputs.set == 'true' }}
+        env:
+          PILL_SCCACHE_WRITE: "1"
+          SCCACHE_R2_WRITE_KEY: ${{ secrets.SCCACHE_R2_WRITE_KEY }}
+          SCCACHE_R2_WRITE_SECRET: ${{ secrets.SCCACHE_R2_WRITE_SECRET }}
+        run: |
+          set -euo pipefail
+          . scripts/boat-rust-env.sh
+          if [ "${RUSTC_WRAPPER:-}" != sccache ]; then
+            echo "::warning::sccache's server did not start: nothing warmed"
+            exit 0
+          fi
+          for v in RUSTC_WRAPPER SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS SCCACHE_IDLE_TIMEOUT SCCACHE_IGNORE_SERVER_IO_ERROR; do
+            printf '%s=%s\n' "$v" "${!v}" >>"$GITHUB_ENV"
+          done
+          echo "up=true" >>"$GITHUB_OUTPUT"
+      # What cargo check and cargo clippy ask for. --keep-going: one crate that
+      # does not compile stops only what needs it.
+      - name: Check (every target)
+        if: ${{ steps.server.outputs.up == 'true' }}
+        env:
+          PILL_CARGO_BUILD_MODE: check
+        run: |
+          set -euo pipefail
+          . scripts/boat-rust-env.sh
+          cargo check --locked --workspace --all-targets --keep-going
+      # What cargo test and cargo nextest ask for: the dependencies, optimised
+      # for tests, and each crate's library. Not the integration tests'
+      # binaries: sccache caches no link, and they outgrow this runner's disk.
+      - name: Test build (libraries)
+        if: ${{ !cancelled() && steps.server.outputs.up == 'true' }}
+        env:
+          PILL_CARGO_BUILD_MODE: test
+        run: |
+          set -euo pipefail
+          . scripts/boat-rust-env.sh
+          cargo test --locked --workspace --lib --no-run
+      # Stopping it gives the uploads still under way up to 10 seconds.
+      - name: What it hit and wrote
+        if: ${{ !cancelled() && steps.server.outputs.up == 'true' }}
+        run: |
+          sccache --show-stats
+          sccache --stop-server

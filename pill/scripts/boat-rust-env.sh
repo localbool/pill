@@ -11,18 +11,46 @@
 #
 # sccache (RUSTC_WRAPPER) is shared across sandboxes through one S3 bucket,
 # Cloudflare R2 or any S3-compatible store, and only then is it on by
-# itself: PILL_SCCACHE unset (or `auto`) turns it on when sccache is on PATH,
-# SCCACHE_BUCKET is set and so are credentials (AWS_ACCESS_KEY_ID and
-# AWS_SECRET_ACCESS_KEY, or SCCACHE_S3_NO_CREDENTIALS true, 1 or on, in any
-# case, as sccache reads it, for a public read-only bucket). For R2 set SCCACHE_ENDPOINT too
-# (https://<account>.r2.cloudflarestorage.com); its region is then `auto`
-# unless SCCACHE_REGION says otherwise. Keys go under SCCACHE_S3_KEY_PREFIX,
-# by default `pill-rust`. A hit needs the same checkout path and CARGO_HOME
-# (sccache keys on them): every home-rust VM has /workspace/pill-src, and
-# every job_start sandbox on one provider its own work folder (a boat.dev
-# one, /home/user/work), so hits are shared within each, not across them.
-# PILL_SCCACHE=0 keeps it off whatever is set; PILL_SCCACHE=1 turns it on
-# without a bucket too, cached on the sandbox's disk (SCCACHE_DIR).
+# itself: PILL_SCCACHE unset (or `auto`) turns it on when sccache is on PATH
+# and either of these is there:
+#
+# 1. Pill's own R2 bucket's keys. SCCACHE_R2_READ_KEY and
+#    SCCACHE_R2_READ_SECRET (a token that can only read) are what a sandbox
+#    is given: sccache runs READ_ONLY (SCCACHE_S3_RW_MODE), so a miss is
+#    compiled here and never uploaded. SCCACHE_R2_WRITE_KEY and
+#    SCCACHE_R2_WRITE_SECRET are looked at only under PILL_SCCACHE_WRITE=1,
+#    which .github/workflows/sccache-warm.yml alone sets, on main. The
+#    bucket, endpoint, region and prefix have defaults below
+#    (SCCACHE_BUCKET, SCCACHE_ENDPOINT, SCCACHE_REGION and
+#    SCCACHE_S3_KEY_PREFIX name others). The keys and the bucket reach
+#    sccache's server alone: the shell's own AWS_* are neither set nor read,
+#    and SCCACHE_R2_* are unset once the server has been started, so no build
+#    script or test sees them.
+# 2. SCCACHE_BUCKET with credentials of the caller's own (AWS_ACCESS_KEY_ID
+#    and AWS_SECRET_ACCESS_KEY, or SCCACHE_S3_NO_CREDENTIALS true, 1 or on,
+#    in any case, as sccache reads it, for a public read-only bucket). For R2
+#    set SCCACHE_ENDPOINT too (https://<account>.r2.cloudflarestorage.com);
+#    its region is then `auto` unless SCCACHE_REGION says otherwise. Keys go
+#    under SCCACHE_S3_KEY_PREFIX, by default `pill-rust`.
+#
+# What a hit needs: the same rustc, the same arguments, and the same value of
+# every CARGO_* variable but CARGO_TARGET_DIR and CARGO_BUILD_* (sccache 0.21
+# hashes them all: CARGO_TERM_COLOR set on one side alone is a miss for every
+# crate). It hashes paths too, the checkout's in every crate (cargo passes
+# scripts/fast-link by its full path). With Pill's R2 keys (1) the checkout
+# and CARGO_HOME are taken out of the key (SCCACHE_BASEDIRS), so a hit does
+# not depend on where either is; a crate that reads its own
+# CARGO_MANIFEST_DIR with env!() is still keyed by it
+# (SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS), so none carries another machine's
+# path. With a bucket of the caller's own (2) a hit needs the same checkout
+# path and CARGO_HOME, unless SCCACHE_BASEDIRS is set.
+#
+# PILL_SCCACHE=0 keeps it off whatever is set, and so does PILL_RELEASE_CLEAN
+# (anything but empty or 0), for a release built from source alone, over
+# PILL_SCCACHE=1 too: no server is started, and a RUSTC_WRAPPER (or
+# CARGO_BUILD_RUSTC_WRAPPER) that is sccache, by name or by path, is unset.
+# PILL_SCCACHE=1 turns it on without a bucket too, cached on the sandbox's
+# disk (SCCACHE_DIR).
 # A RUSTC_WRAPPER the caller set beforehand to anything but `sccache` (a
 # wrapper of its own, or sccache by a path) is the caller's: it is kept and
 # sccache is neither started nor set up here, said once on stderr only when
@@ -212,10 +240,27 @@ if [ -z "${PILL_TEST_SCRATCH_DIR+x}" ] && [ "$(uname -s 2>/dev/null)" = Linux ];
 fi
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 _pbe_sc=${PILL_SCCACHE:-auto}
+case "${PILL_RELEASE_CLEAN:-0}" in 0) ;; *) _pbe_sc=0 ;; esac
+if [ "$_pbe_sc" = 0 ]; then
+  case "${RUSTC_WRAPPER:-}" in sccache | */sccache) unset RUSTC_WRAPPER ;; esac
+  case "${CARGO_BUILD_RUSTC_WRAPPER:-}" in sccache | */sccache) unset CARGO_BUILD_RUSTC_WRAPPER ;; esac
+fi
+# Which of Pill's R2 keys, if any. ${VAR:+x} here and below: a caller's
+# `set -x` prints what a test is given, which must never be a secret.
+_pbe_r2=
+if [ "$_pbe_sc" = auto ] || [ "$_pbe_sc" = 1 ]; then
+  if [ "${PILL_SCCACHE_WRITE:-}" = 1 ] && [ -n "${SCCACHE_R2_WRITE_KEY:+x}" ] && [ -n "${SCCACHE_R2_WRITE_SECRET:+x}" ]; then
+    _pbe_r2=write
+  elif [ -n "${SCCACHE_R2_READ_KEY:+x}" ] && [ -n "${SCCACHE_R2_READ_SECRET:+x}" ]; then
+    _pbe_r2=read
+  fi
+fi
 if [ "$_pbe_sc" = auto ]; then
   _pbe_sc=0
-  if [ -n "${SCCACHE_BUCKET:-}" ]; then
-    if [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then _pbe_sc=1; fi
+  if [ -n "$_pbe_r2" ]; then
+    _pbe_sc=1
+  elif [ -n "${SCCACHE_BUCKET:-}" ]; then
+    if [ -n "${AWS_ACCESS_KEY_ID:+x}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:+x}" ]; then _pbe_sc=1; fi
     case "${SCCACHE_S3_NO_CREDENTIALS:-}" in [Tt][Rr][Uu][Ee] | 1 | [Oo][Nn]) _pbe_sc=1 ;; esac
   fi
 fi
@@ -229,13 +274,35 @@ case "${RUSTC_WRAPPER:-}" in
     ;;
 esac
 if [ "$_pbe_sc" = 1 ] && command -v sccache >/dev/null 2>&1; then
-  if [ -n "${SCCACHE_BUCKET:-}" ]; then
+  _pbe_bucket=${SCCACHE_BUCKET:-none}
+  if [ -n "$_pbe_r2" ]; then
+    _pbe_bucket=${SCCACHE_BUCKET:-pill-sccache}
+    if [ "$_pbe_r2" = read ] && [ "${PILL_SCCACHE_WRITE:-}" = 1 ]; then
+      echo "boat-rust-env: PILL_SCCACHE_WRITE=1 without SCCACHE_R2_WRITE_KEY and SCCACHE_R2_WRITE_SECRET: sccache only reads" >&2
+    fi
+    if [ -z "${SCCACHE_BASEDIRS+x}" ]; then
+      # The checkout (up from here to the folder that holds
+      # pill/scripts/fast-link; physical, as cargo sees it) and CARGO_HOME.
+      # Absolute and with no `:` (the list's separator), or left out: sccache's
+      # server refuses to start on a relative one.
+      _pbe_dir=$(pwd -P)
+      while [ -n "$_pbe_dir" ] && [ ! -f "$_pbe_dir/pill/scripts/fast-link" ]; do _pbe_dir=${_pbe_dir%/*}; done
+      case "$_pbe_dir" in *:*) _pbe_dir= ;; esac
+      _pbe_f=${CARGO_HOME:-$HOME/.cargo}
+      case "$_pbe_f" in *:*) ;; /*) _pbe_dir=${_pbe_dir:+$_pbe_dir:}$_pbe_f ;; esac
+      if [ -n "$_pbe_dir" ]; then export SCCACHE_BASEDIRS="$_pbe_dir"; fi
+      unset _pbe_dir _pbe_f
+    fi
+    export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS="${SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS-CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH}"
+  elif [ -n "${SCCACHE_BUCKET:-}" ]; then
     export SCCACHE_S3_KEY_PREFIX="${SCCACHE_S3_KEY_PREFIX:-pill-rust}"
     if [ -n "${SCCACHE_ENDPOINT:-}" ] && [ -z "${SCCACHE_REGION:-}" ]; then export SCCACHE_REGION=auto; fi
   else
     export SCCACHE_DIR="${SCCACHE_DIR:-$HOME/.cache/sccache}"
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-40G}"
   fi
+  # Exported, for sccache as cargo runs it (the client) reads the first: it
+  # is the client that passes over a server that is gone.
   export SCCACHE_IGNORE_SERVER_IO_ERROR=1
   export SCCACHE_IDLE_TIMEOUT=0
   # The server checks its storage as it starts: sccache 0.21's
@@ -244,19 +311,39 @@ if [ "$_pbe_sc" = 1 ] && command -v sccache >/dev/null 2>&1; then
   # (sourced a second time), which is up. `--show-stats` cannot tell: it
   # exits 0 with no server at all. Held to 30 seconds where `timeout` is
   # there, so a bucket that never answers costs no more than that.
+  #
+  # Pill's R2 keys are set inside $(...), a shell of its own: only the
+  # server gets them, by its environment (never an argument, which `ps`
+  # shows), with `set -x` off so none is traced, and without whatever else
+  # of the caller's AWS_* would sign its requests as somebody else (a session
+  # token, a profile, a role) or refuse the keys (SCCACHE_S3_NO_CREDENTIALS).
   _pbe_up=0
-  if command -v timeout >/dev/null 2>&1; then
-    if _pbe_out=$(timeout 30 sccache --start-server 2>&1); then _pbe_up=1; fi
-  elif _pbe_out=$(sccache --start-server 2>&1); then
-    _pbe_up=1
-  fi
+  if _pbe_out=$(
+    { set +x; } 2>/dev/null
+    if [ -n "$_pbe_r2" ]; then
+      if [ "$_pbe_r2" = write ]; then
+        AWS_ACCESS_KEY_ID=$SCCACHE_R2_WRITE_KEY AWS_SECRET_ACCESS_KEY=$SCCACHE_R2_WRITE_SECRET SCCACHE_S3_RW_MODE=READ_WRITE
+      else
+        AWS_ACCESS_KEY_ID=$SCCACHE_R2_READ_KEY AWS_SECRET_ACCESS_KEY=$SCCACHE_R2_READ_SECRET SCCACHE_S3_RW_MODE=READ_ONLY
+      fi
+      SCCACHE_BUCKET=$_pbe_bucket
+      SCCACHE_ENDPOINT=${SCCACHE_ENDPOINT:-https://cdb61729213cc0188d1c39fd210fce1b.r2.cloudflarestorage.com}
+      SCCACHE_REGION=${SCCACHE_REGION:-auto}
+      SCCACHE_S3_KEY_PREFIX=${SCCACHE_S3_KEY_PREFIX:-pill-rust}
+      export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SCCACHE_S3_RW_MODE SCCACHE_BUCKET SCCACHE_ENDPOINT SCCACHE_REGION SCCACHE_S3_KEY_PREFIX
+      unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_PROFILE AWS_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE SCCACHE_S3_NO_CREDENTIALS
+      unset SCCACHE_R2_READ_KEY SCCACHE_R2_READ_SECRET SCCACHE_R2_WRITE_KEY SCCACHE_R2_WRITE_SECRET
+    fi
+    if command -v timeout >/dev/null 2>&1; then timeout 30 sccache --start-server 2>&1; else sccache --start-server 2>&1; fi
+  ); then _pbe_up=1; fi
+  if [ -n "$_pbe_r2" ]; then unset SCCACHE_R2_READ_KEY SCCACHE_R2_READ_SECRET SCCACHE_R2_WRITE_KEY SCCACHE_R2_WRITE_SECRET; fi
   case "$_pbe_out" in *"Address in use"*) _pbe_up=1 ;; esac
   if [ "$_pbe_up" = 1 ]; then
     export RUSTC_WRAPPER=sccache
     export CARGO_INCREMENTAL=0
   else
-    echo "boat-rust-env: sccache's server would not start (bucket ${SCCACHE_BUCKET:-none}); building without it" >&2
+    echo "boat-rust-env: sccache's server would not start (bucket $_pbe_bucket); building without it" >&2
     if [ "${RUSTC_WRAPPER:-}" = sccache ]; then unset RUSTC_WRAPPER; fi
   fi
 fi
-unset _pbe_sc _pbe_up _pbe_out
+unset _pbe_sc _pbe_r2 _pbe_bucket _pbe_up _pbe_out

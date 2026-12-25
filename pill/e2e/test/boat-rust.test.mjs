@@ -14,17 +14,21 @@
 // for, from sh, dash and bash under `set -eu` and pipefail, leaving none of
 // its own variables behind. It turns sccache on by itself only with a
 // bucket, its credentials (or
-// SCCACHE_S3_NO_CREDENTIALS true, 1 or on) and sccache there, leaves it off,
-// saying so once, when its server will not start, and leaves a RUSTC_WRAPPER
-// of the caller's own to the caller. On Linux it points the hub tests'
+// SCCACHE_S3_NO_CREDENTIALS true, 1 or on) and sccache there, or with Pill's
+// own R2 keys (SCCACHE_R2_READ_*: only ever read; SCCACHE_R2_WRITE_* only
+// under PILL_SCCACHE_WRITE=1), which reach sccache's server alone; leaves it
+// off, saying so once, when its server will not start, and whatever is set
+// under PILL_RELEASE_CLEAN=1; and leaves a RUSTC_WRAPPER of the caller's own
+// to the caller. Where sccache 0.21.0 and cargo are installed, real builds
+// against a stand-in bucket (../lib/mock-s3.mjs) hold it to that. On Linux it points the hub tests'
 // scratch (PILL_TEST_SCRATCH_DIR) at a folder of its own in /dev/shm when
 // that is a tmpfs, not noexec, with 1 GiB free, and never moves TMPDIR.
 // Both stop before any work with under 5 GiB of disk free and warn under 20;
 // boat-rust-env.sh warns outside pill/.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -147,7 +151,7 @@ test("boat-rust-tools.sh stops first thing with under 5 GiB of disk free, and wa
 const GiB = 1024 * 1024; // in KiB, as MemTotal is
 const DASH = which("dash");
 const SHELLS = [["sh", "/bin/sh"], ["dash", DASH], ["bash", BASH]];
-const OWN = ["_pbe_mem_kib", "_pbe_f", "_pbe_cg", "_pbe_cpus", "_pbe_jobs", "_pbe_first", "_pbe_each", "_pbe_shm", "_pbe_fs", "_pbe_free", "_pbe_dir", "_pbe_sc", "_pbe_up", "_pbe_out"];
+const OWN = ["_pbe_mem_kib", "_pbe_f", "_pbe_cg", "_pbe_cpus", "_pbe_jobs", "_pbe_first", "_pbe_each", "_pbe_shm", "_pbe_fs", "_pbe_free", "_pbe_dir", "_pbe_sc", "_pbe_r2", "_pbe_bucket", "_pbe_up", "_pbe_out"];
 function envJobs(shell, { meminfo = null, cgroup = null, cpus = "4", getconf, uname = "Linux", bare = false, sccache, shm, disk = 100 * GiB, cwd = PILL_ROOT, before = "", env: extra = {} } = {}) {
   const run = mkdtempSync(join(dir, "env-"));
   const shims = join(run, "shims");
@@ -186,7 +190,7 @@ function envJobs(shell, { meminfo = null, cgroup = null, cpus = "4", getconf, un
   // server would start with, to $HOME/sccache.log first), null for none;
   // left out, one that works when PILL_SCCACHE=1.
   const sc = sccache !== undefined ? sccache : extra.PILL_SCCACHE === "1" ? "exit 0" : null;
-  if (sc !== null) fake("sccache", `echo "$* idle=$SCCACHE_IDLE_TIMEOUT prefix=\${SCCACHE_S3_KEY_PREFIX-} region=\${SCCACHE_REGION-}" >> "$HOME/sccache.log"\n${sc}`);
+  if (sc !== null) fake("sccache", `echo "$* idle=$SCCACHE_IDLE_TIMEOUT prefix=\${SCCACHE_S3_KEY_PREFIX-} region=\${SCCACHE_REGION-}" >> "$HOME/sccache.log"\nenv > "$HOME/sccache.env"\n${sc}`);
   const body = `_f=keep _jobs=keep _mem_kib=keep
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail
@@ -202,11 +206,18 @@ echo "region=\${SCCACHE_REGION-unset}"
 echo "dir=\${SCCACHE_DIR-unset}"
 echo "scratch=\${PILL_TEST_SCRATCH_DIR-unset}"
 echo "tmpdir=\${TMPDIR-unset}"
+env > "$HOME/caller.env" 2>/dev/null || true
 echo "callers=$_f,$_jobs,$_mem_kib"
 for v in ${OWN.join(" ")}; do eval "[ -z \\"\\\${$v+x}\\" ]" || echo "leaked=$v"; done
 echo done`;
   const r = spawnSync(shell, ["-c", body, "sh", ENV_SH], { encoding: "utf8", env, cwd });
   const lines = r.stdout.split("\n");
+  // The AWS_*, SCCACHE_* and wrapper variables in an environment written above.
+  const vars = (file) => {
+    if (!existsSync(join(run, file))) return null;
+    const all = readFileSync(join(run, file), "utf8").split("\n").map((l) => /^((?:AWS|SCCACHE)_\w+|(?:CARGO_BUILD_)?RUSTC_WRAPPER)=(.*)$/.exec(l));
+    return Object.fromEntries(all.filter(Boolean).map((m) => [m[1], m[2]]));
+  };
   const said = (key) => lines.find((l) => l.startsWith(`${key}=`))?.slice(key.length + 1);
   return {
     r,
@@ -222,6 +233,9 @@ echo done`;
     tmpdir: said("tmpdir"),
     shmDir,
     scLog: existsSync(join(run, "sccache.log")) ? readFileSync(join(run, "sccache.log"), "utf8") : "",
+    home: run,
+    server: vars("sccache.env"),
+    shell: vars("caller.env"),
     callers: said("callers"),
     leaked: lines.filter((l) => l.startsWith("leaked=")).map((l) => l.slice(7)),
     done: lines.includes("done"),
@@ -561,7 +575,339 @@ for (const [name, shell] of SHELLS) {
       assert.equal(r.stdout, "ran\n", `${sccache}: ${r.stderr}`);
     }
   });
+
+  // Pill's own R2 keys, as a sandbox is given them, and the ones main's
+  // cache-warming run has.
+  const READ = { SCCACHE_R2_READ_KEY: "read-id", SCCACHE_R2_READ_SECRET: "read-secret" };
+  const WRITE = { SCCACHE_R2_WRITE_KEY: "write-id", SCCACHE_R2_WRITE_SECRET: "write-secret" };
+  const SECRET = /(read|write)-(id|secret)/;
+
+  test(`boat-rust-env.sh (${name}): Pill's R2 read keys turn sccache on, read-only, and reach its server alone`, { skip }, () => {
+    for (const env of [READ, { ...READ, PILL_SCCACHE: "1" }, { ...READ, PILL_SCCACHE: "auto" }]) {
+      const got = sc({ sccache: "exit 0", env }, JSON.stringify(env));
+      assert.equal(got.r.stderr, "");
+      assert.equal(got.wrapper, "sccache");
+      assert.equal(got.inc, "0");
+      assert.match(got.scLog, /^--start-server idle=0 prefix=pill-rust region=auto\n$/);
+      const { SCCACHE_BASEDIRS: serverDirs, ...server } = got.server;
+      assert.deepEqual(server, {
+        AWS_ACCESS_KEY_ID: "read-id",
+        AWS_SECRET_ACCESS_KEY: "read-secret",
+        SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS: "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH",
+        SCCACHE_BUCKET: "pill-sccache",
+        SCCACHE_ENDPOINT: "https://cdb61729213cc0188d1c39fd210fce1b.r2.cloudflarestorage.com",
+        SCCACHE_IDLE_TIMEOUT: "0",
+        SCCACHE_IGNORE_SERVER_IO_ERROR: "1",
+        SCCACHE_REGION: "auto",
+        SCCACHE_S3_KEY_PREFIX: "pill-rust",
+        SCCACHE_S3_RW_MODE: "READ_ONLY",
+      });
+      // The shell keeps what sccache's client reads, and no key or bucket.
+      const { SCCACHE_BASEDIRS: dirs, ...shellVars } = got.shell;
+      assert.deepEqual(shellVars, {
+        RUSTC_WRAPPER: "sccache",
+        SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS: "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH",
+        SCCACHE_IDLE_TIMEOUT: "0",
+        SCCACHE_IGNORE_SERVER_IO_ERROR: "1",
+      });
+      assert.equal(dirs, serverDirs);
+      assert.equal(dirs, `${realpathSync(REPO)}:${got.home}/.cargo`, "the checkout and CARGO_HOME");
+    }
+    // Other names for the bucket and the rest are kept.
+    const mine = { SCCACHE_BUCKET: "b", SCCACHE_ENDPOINT: "http://127.0.0.1:9", SCCACHE_REGION: "eu", SCCACHE_S3_KEY_PREFIX: "p", SCCACHE_BASEDIRS: "/x", CARGO_HOME: "/ch" };
+    let got = sc({ sccache: "exit 0", env: { ...READ, ...mine } }, "named");
+    for (const k of ["SCCACHE_BUCKET", "SCCACHE_ENDPOINT", "SCCACHE_REGION", "SCCACHE_S3_KEY_PREFIX", "SCCACHE_BASEDIRS"]) {
+      assert.equal(got.server[k], mine[k], k);
+      assert.equal(got.shell[k], mine[k], `${k}: the caller's own, still there`);
+    }
+    // Read-only whatever the caller's mode says.
+    assert.equal(sc({ sccache: "exit 0", env: { ...READ, SCCACHE_S3_RW_MODE: "READ_WRITE" } }, "mode").server.SCCACHE_S3_RW_MODE, "READ_ONLY");
+    // A list sccache's server would refuse is never made: a relative CARGO_HOME, or one with the separator in it.
+    for (const CARGO_HOME of ["rel/cargo", "/a:b"]) {
+      got = sc({ sccache: "exit 0", env: { ...READ, CARGO_HOME } }, CARGO_HOME);
+      assert.equal(got.server.SCCACHE_BASEDIRS, realpathSync(REPO), CARGO_HOME);
+    }
+    // Half of them is none; none starts nothing.
+    for (const k of Object.keys(READ)) {
+      got = sc({ sccache: "exit 0", env: { [k]: "x" } }, `only ${k}`);
+      assert.equal(got.wrapper, "unset");
+      assert.equal(got.scLog, "");
+      assert.equal(got.r.stderr, "");
+    }
+  });
+
+  test(`boat-rust-env.sh (${name}): the caller's own AWS_* are untouched by Pill's R2 keys, and not used with them`, { skip }, () => {
+    const own = { AWS_ACCESS_KEY_ID: "own-id", AWS_SECRET_ACCESS_KEY: "own-secret", AWS_SESSION_TOKEN: "own-token", AWS_PROFILE: "own-profile", AWS_ROLE_ARN: "own-role", AWS_WEB_IDENTITY_TOKEN_FILE: "/own", AWS_REGION: "us-east-1" };
+    for (const [keys, id] of [[READ, "read-id"], [{ ...WRITE, PILL_SCCACHE_WRITE: "1" }, "write-id"]]) {
+      const got = sc({ sccache: "exit 0", env: { ...own, ...keys, SCCACHE_S3_NO_CREDENTIALS: "true" } }, id);
+      assert.equal(got.server.AWS_ACCESS_KEY_ID, id);
+      for (const k of ["AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "SCCACHE_S3_NO_CREDENTIALS"]) assert.equal(got.server[k], undefined, k);
+      for (const [k, v] of Object.entries(own)) assert.equal(got.shell[k], v, k);
+      assert.equal(got.shell.SCCACHE_S3_NO_CREDENTIALS, "true");
+    }
+  });
+
+  test(`boat-rust-env.sh (${name}): Pill's R2 write keys are used under PILL_SCCACHE_WRITE=1 alone`, { skip }, () => {
+    let got = sc({ sccache: "exit 0", env: { ...READ, ...WRITE, PILL_SCCACHE_WRITE: "1" } }, "write");
+    assert.equal(got.r.stderr, "");
+    assert.equal(got.wrapper, "sccache");
+    assert.equal(got.server.AWS_ACCESS_KEY_ID, "write-id");
+    assert.equal(got.server.AWS_SECRET_ACCESS_KEY, "write-secret");
+    assert.equal(got.server.SCCACHE_S3_RW_MODE, "READ_WRITE");
+    for (const PILL_SCCACHE_WRITE of [undefined, "", "0", "true", "yes"]) {
+      const asked = PILL_SCCACHE_WRITE === undefined ? {} : { PILL_SCCACHE_WRITE };
+      const what = `PILL_SCCACHE_WRITE=${PILL_SCCACHE_WRITE}`;
+      got = sc({ sccache: "exit 0", env: { ...READ, ...WRITE, ...asked } }, what);
+      assert.equal(got.server.AWS_ACCESS_KEY_ID, "read-id", what);
+      assert.equal(got.server.SCCACHE_S3_RW_MODE, "READ_ONLY", what);
+      assert.doesNotMatch(JSON.stringify(got.server), /write-/, `${what}: sccache never sees the write keys`);
+      // With them alone: off, nothing started, nothing said.
+      got = sc({ sccache: "exit 0", env: { ...WRITE, ...asked } }, `${what}, write keys alone`);
+      assert.equal(got.wrapper, "unset", what);
+      assert.equal(got.scLog, "", what);
+      assert.equal(got.r.stderr, "", what);
+    }
+    // Asked to write with nothing to write with: it reads, and says so.
+    for (const half of [{}, { SCCACHE_R2_WRITE_KEY: "write-id" }]) {
+      got = sc({ sccache: "exit 0", env: { ...READ, ...half, PILL_SCCACHE_WRITE: "1" } }, "no write keys");
+      assert.equal(got.server.SCCACHE_S3_RW_MODE, "READ_ONLY");
+      assert.equal(got.r.stderr, "boat-rust-env: PILL_SCCACHE_WRITE=1 without SCCACHE_R2_WRITE_KEY and SCCACHE_R2_WRITE_SECRET: sccache only reads\n");
+    }
+    assert.equal(sc({ sccache: "exit 0", env: { PILL_SCCACHE_WRITE: "1" } }, "no keys").wrapper, "unset");
+  });
+
+  test(`boat-rust-env.sh (${name}): no R2 key is printed, passed as an argument or left in the shell, under set -x too`, { skip }, () => {
+    for (const sccache of ["exit 0", "echo 'sccache: error: Server startup failed: cache storage failed to read' >&2; exit 2"]) {
+      for (const env of [{ ...READ, ...WRITE }, { ...READ, ...WRITE, PILL_SCCACHE_WRITE: "1" }]) {
+        const got = sc({ sccache, env, before: "set -x" }, sccache);
+        assert.match(got.r.stderr, /_pbe_r2/, "traced");
+        assert.doesNotMatch(got.r.stderr + got.r.stdout + got.scLog, SECRET);
+        assert.doesNotMatch(JSON.stringify(got.shell), SECRET, "the shell's environment");
+      }
+    }
+    // The caller's own bucket's keys, tested the same way.
+    assert.doesNotMatch(sc({ sccache: "exit 0", env: { ...BUCKET, AWS_SECRET_ACCESS_KEY: "own-secret" }, before: "set -x" }, "own").r.stderr, /own-secret/);
+    // Sourced again without them, sccache stays on.
+    const again = sc({ sccache: "exit 0", env: READ, before: '. "$1"' }, "twice");
+    assert.equal(again.wrapper, "sccache");
+    assert.equal(again.scLog.trim().split("\n").length, 1, "one server");
+    assert.equal(again.r.stderr, "");
+  });
+
+  test(`boat-rust-env.sh (${name}): with Pill's R2 keys, a server that will not start leaves the build to rustc`, { skip }, () => {
+    for (const env of [READ, { ...READ, PILL_SCCACHE: "1" }, { ...READ, RUSTC_WRAPPER: "sccache" }, { ...WRITE, PILL_SCCACHE_WRITE: "1" }]) {
+      const got = sc({ sccache: "echo 'sccache: error: Server startup failed: cache storage failed to read' >&2; exit 2", env }, JSON.stringify(env));
+      assert.equal(got.wrapper, "unset");
+      assert.equal(got.r.stderr, "boat-rust-env: sccache's server would not start (bucket pill-sccache); building without it\n");
+    }
+    assert.equal(sc({ sccache: "echo 'sccache: error: Server startup failed: Address in use' >&2; exit 2", env: READ }, "already up").wrapper, "sccache");
+    // Not installed, or a wrapper of the caller's own: nothing is started.
+    assert.equal(sc({ sccache: null, bare: true, env: READ }, "no sccache").wrapper, "unset");
+    const mine = sc({ sccache: "exit 0", env: { ...READ, RUSTC_WRAPPER: "mine" } }, "own wrapper");
+    assert.equal(mine.wrapper, "mine");
+    assert.equal(mine.scLog, "");
+  });
+
+  test(`boat-rust-env.sh (${name}): PILL_RELEASE_CLEAN=1 and PILL_SCCACHE=0 keep sccache off, whatever is set`, { skip }, () => {
+    const all = { ...BUCKET, ...READ, ...WRITE, PILL_SCCACHE_WRITE: "1" };
+    for (const off of [{ PILL_RELEASE_CLEAN: "1" }, { PILL_RELEASE_CLEAN: "1", PILL_SCCACHE: "1" }, { PILL_RELEASE_CLEAN: "true", PILL_SCCACHE: "auto" }, { PILL_SCCACHE: "0" }]) {
+      for (const wrapper of [undefined, "sccache", "/opt/bin/sccache"]) {
+        const what = JSON.stringify({ ...off, wrapper });
+        const got = sc({ sccache: "exit 0", env: { ...all, ...off, ...(wrapper ? { RUSTC_WRAPPER: wrapper, CARGO_BUILD_RUSTC_WRAPPER: wrapper } : {}) } }, what);
+        assert.equal(got.wrapper, "unset", what);
+        assert.equal(got.shell.CARGO_BUILD_RUSTC_WRAPPER, undefined, what);
+        assert.equal(got.shell.SCCACHE_BASEDIRS, undefined, what);
+        assert.equal(got.scLog, "", `${what}: sccache not run`);
+        assert.equal(got.r.stderr, "", what);
+      }
+      // A wrapper that is not sccache is the caller's.
+      assert.equal(sc({ sccache: "exit 0", env: { ...all, ...off, RUSTC_WRAPPER: "/opt/remap" } }, "own").wrapper, "/opt/remap");
+    }
+    for (const v of ["", "0"]) assert.equal(sc({ sccache: "exit 0", env: { ...READ, PILL_RELEASE_CLEAN: v } }, `clean='${v}'`).wrapper, "sccache");
+  });
 }
+
+// --- real sccache, a stand-in bucket ---
+
+// Real builds, where cargo and the pinned sccache are installed (CI's
+// scripts-and-lint has no sccache; a sandbox has after boat-rust-tools.sh).
+// Two checkouts of one little workspace, at two paths with two CARGO_HOMEs, as
+// a sandbox and sccache-warm.yml's runner have: `leaf`, `mid` (on leaf) and
+// `where` (which reads its own CARGO_MANIFEST_DIR) are cached; `app`, a
+// program, is not, as nothing that links is.
+const SCCACHE = which("sccache");
+const CAN_BUILD = !!BASH && !!which("cargo") && !!which("cc") && SCCACHE && spawnSync(SCCACHE, ["--version"], { encoding: "utf8" }).stdout.trim() === "sccache 0.21.0";
+const real = { skip: !CAN_BUILD && "cargo, cc and sccache 0.21.0 are not all installed" };
+
+function checkout(at) {
+  const put = (rel, body) => {
+    mkdirSync(dirname(join(at, rel)), { recursive: true });
+    writeFileSync(join(at, rel), body);
+  };
+  const crate = (name, src, deps = "") => {
+    put(`pill/${name}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${deps}`);
+    put(`pill/${name}/src/${name === "app" ? "main" : "lib"}.rs`, src);
+  };
+  put("pill/Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["leaf", "mid", "where", "app"]\n');
+  crate("leaf", "pub fn leaf() -> u32 { 40 }\n");
+  crate("mid", "pub fn mid() -> u32 { leaf::leaf() + 2 }\n", 'leaf = { path = "../leaf" }\n');
+  crate("where", 'pub fn at() -> &\'static str { env!("CARGO_MANIFEST_DIR") }\n');
+  crate("app", 'fn main() { println!("{} {}", mid::mid(), r#where::at()); }\n', 'mid = { path = "../mid" }\nwhere = { path = "../where" }\n');
+  for (const f of [".cargo/config.toml", "scripts/fast-link"]) cpSync(join(PILL_ROOT, f), join(at, "pill", f), { recursive: true });
+  return at;
+}
+
+// Runs `f` with a stand-in bucket and a sandbox maker, and stops every server after.
+async function withBucket(f) {
+  const s3 = spawn(process.execPath, [join(PILL_ROOT, "e2e/lib/mock-s3.mjs")], { stdio: ["ignore", "pipe", "inherit"] });
+  const boxes = [];
+  try {
+    const url = `http://127.0.0.1:${await new Promise((ok, no) => {
+      s3.stdout.once("data", (d) => ok(String(d).trim()));
+      s3.once("exit", () => no(new Error("mock-s3.mjs ended")));
+    })}`;
+    const box = (what, env) => {
+      const home = realpathSync(mkdtempSync(join(dir, `${what}-`)));
+      const root = checkout(join(home, "work"));
+      // A port of its own: a sccache server may already be up here.
+      const vars = { PATH: process.env.PATH, HOME: home, CARGO_HOME: join(home, ".cargo"), RUSTUP_HOME: process.env.RUSTUP_HOME || join(process.env.HOME, ".rustup"), ...(process.env.RUSTUP_TOOLCHAIN ? { RUSTUP_TOOLCHAIN: process.env.RUSTUP_TOOLCHAIN } : {}), PILL_PREFLIGHT: "0", SCCACHE_SERVER_PORT: String(20000 + Math.floor(Math.random() * 20000)), SCCACHE_ENDPOINT: url, ...env };
+      const run = (cmd) => spawnSync(BASH, ["-c", cmd], { encoding: "utf8", cwd: join(root, "pill"), env: vars });
+      boxes.push(run);
+      const STATS = "sccache --show-stats --stats-format json > stats.json";
+      return {
+        root,
+        run,
+        // Builds after `. boat-rust-env.sh`; its counts, and what `app` prints.
+        build(before = "true", after = "true") {
+          const r = run(`set -e; . "${ENV_SH}"; ${before}; cargo build --offline; ${after}; if [ -n "\${RUSTC_WRAPPER-}" ]; then sleep 1; ${STATS}; fi; target/debug/app`);
+          const file = join(root, "pill/stats.json");
+          const s = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).stats : null;
+          const sum = (o) => Object.values(o?.counts ?? {}).reduce((a, b) => a + b, 0);
+          return { r, said: r.stdout.trim(), stats: s && { hits: sum(s.cache_hits), misses: sum(s.cache_misses), writes: s.cache_writes, writeErrors: s.cache_write_errors } };
+        },
+      };
+    };
+    const s3stats = async () => (await fetch(`${url}/_stats`)).json();
+    const s3mode = (q) => fetch(`${url}/_mode?${q}`, { method: "POST" });
+    await f({ box, s3stats, s3mode, url });
+  } finally {
+    for (const run of boxes) run("sccache --stop-server >/dev/null 2>&1");
+    s3.kill();
+  }
+}
+
+const R2_READ = { SCCACHE_R2_READ_KEY: "read-id", SCCACHE_R2_READ_SECRET: "read-secret" };
+const R2_WRITE = { SCCACHE_R2_WRITE_KEY: "write-id", SCCACHE_R2_WRITE_SECRET: "write-secret", PILL_SCCACHE_WRITE: "1" };
+
+test("real sccache: what main's run wrote is a sandbox's hits, at another path, with a token that can only read", real, async () => {
+  await withBucket(async ({ box, s3stats, s3mode }) => {
+    const main = box("main", R2_WRITE);
+    let got = main.build();
+    assert.equal(got.r.status, 0, got.r.stderr);
+    assert.equal(got.said, `42 ${main.root}/pill/where`);
+    assert.deepEqual(got.stats, { hits: 0, misses: 3, writes: 3, writeErrors: 0 });
+    let s3 = await s3stats();
+    assert.deepEqual(s3.keys, ["write-id"]);
+    assert.equal(s3.objects, 4, "three crates and .sccache_check");
+
+    await s3mode("put=403");
+    const sandbox = box("sandbox", { ...R2_READ, AWS_ACCESS_KEY_ID: "own-id", AWS_SECRET_ACCESS_KEY: "own-secret", AWS_SESSION_TOKEN: "own-token" });
+    got = sandbox.build();
+    assert.equal(got.r.status, 0, got.r.stderr);
+    // `leaf` and `mid` hit. `where` reads its own path: compiled here, and says here.
+    assert.equal(got.stats.hits, 2);
+    assert.equal(got.stats.misses, 1);
+    assert.equal(got.said, `42 ${sandbox.root}/pill/where`);
+    // A miss is never sent: no PUT to be refused.
+    writeFileSync(join(sandbox.root, "pill/leaf/src/lib.rs"), "pub fn leaf() -> u32 { 41 }\n");
+    got = sandbox.build();
+    assert.equal(got.r.status, 0, got.r.stderr);
+    assert.match(got.said, /^43 /);
+    assert.equal(got.stats.writes, 0);
+    s3 = await s3stats();
+    assert.equal(s3.requests["PUT 403"], undefined, JSON.stringify(s3));
+    assert.ok(s3.requests["GET 200"] >= 2 && s3.requests["GET 404"] >= 1, JSON.stringify(s3));
+    assert.deepEqual(s3.keys, ["read-id"], "never the caller's own");
+    assert.equal(s3.tokens, 0, "nor their session token");
+    // Cargo takes what came from the cache as built: nothing to do again.
+    const again = sandbox.run(`. "${ENV_SH}"; cargo build --offline`);
+    assert.doesNotMatch(again.stderr, /Compiling/);
+  });
+});
+
+test("real sccache: a PUT answered 403 never fails a build, at the server's start or in the middle", real, async () => {
+  await withBucket(async ({ box, s3stats, s3mode }) => {
+    await s3mode("put=403");
+    // Not told it may only read (the caller's own bucket): it finds out at the start.
+    const own = { SCCACHE_BUCKET: "b", AWS_ACCESS_KEY_ID: "own-id", AWS_SECRET_ACCESS_KEY: "own-secret" };
+    let got = box("told", own).build();
+    assert.equal(got.r.status, 0, got.r.stderr);
+    assert.equal(got.stats.misses, 3);
+    assert.deepEqual((await s3stats()).requests["PUT 403"], 1, ".sccache_check alone");
+    // It could write when it started and cannot any more: each upload is refused once, and the build goes on.
+    await s3mode("put=200");
+    const b = box("revoked", own);
+    assert.equal(b.run(`. "${ENV_SH}"`).status, 0);
+    await s3mode("put=403");
+    got = b.build();
+    assert.equal(got.r.status, 0, got.r.stderr);
+    assert.match(got.said, /^42 /);
+    assert.equal(got.stats.writes, 0);
+    assert.equal(got.stats.writeErrors, 3);
+    assert.equal((await s3stats()).requests["PUT 403"], 3, "not tried again");
+  });
+});
+
+test("real sccache: no bucket, a refused key, a server gone or a clean release all build with rustc", real, async () => {
+  await withBucket(async ({ box, s3stats, s3mode }) => {
+    const plain = (got) => {
+      assert.equal(got.r.status, 0, got.r.stderr);
+      assert.match(got.said, /^42 /);
+    };
+    let got = box("nowhere", { ...R2_READ, SCCACHE_ENDPOINT: "http://127.0.0.1:1" }).build();
+    plain(got);
+    assert.equal(got.stats, null);
+    assert.match(got.r.stderr, /sccache's server would not start \(bucket pill-sccache\); building without it/);
+
+    await s3mode("get=403");
+    got = box("refused", R2_READ).build();
+    plain(got);
+    assert.equal(got.stats, null);
+
+    await s3mode("get=200");
+    got = box("clean", { ...R2_READ, ...R2_WRITE, PILL_RELEASE_CLEAN: "1", RUSTC_WRAPPER: "sccache" }).build();
+    plain(got);
+    assert.equal(got.stats, null);
+    assert.deepEqual((await s3stats()).requests, {}, "the bucket is never asked");
+
+    // The server gone after the shell was set up, and the bucket refusing from then on.
+    plain(box("gone", R2_READ).build("sccache --stop-server >/dev/null"));
+    const late = box("late", R2_READ);
+    assert.equal(late.run(`. "${ENV_SH}"`).status, 0);
+    await s3mode("get=403");
+    plain(late.build());
+  });
+});
+
+// --- sccache-warm.yml ---
+
+test("sccache-warm.yml writes from main alone, keeps the keys to two steps, and sets nothing that changes a key", () => {
+  const text = readFileSync(join(REPO, ".github/workflows/sccache-warm.yml"), "utf8").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  assert.match(text, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:\n\n/m, "no pull request, no other branch");
+  assert.match(text, /^ {4}if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}$/m, "nor another branch by hand");
+  assert.match(text, /^permissions:\n {2}contents: read\n\n/m);
+  assert.match(text, /^ {4}continue-on-error: true$/m);
+  assert.match(text, /group: sccache-warm-main\n {2}cancel-in-progress: true/);
+  // sccache hashes CARGO_* but these.
+  assert.deepEqual(text.match(/\bCARGO_(?!TARGET_DIR\b|BUILD_)\w+/g), null, "no CARGO_* a sandbox would not have");
+  const steps = text.split(/^ {6}- /m).slice(1);
+  const withKeys = steps.filter((s) => s.includes("secrets."));
+  assert.deepEqual(withKeys.map((s) => /^name: (.*)/.exec(s)?.[1]), ["Are the write keys set", "Start sccache's server"]);
+  assert.ok(withKeys.every((s) => !/\bcargo\b/.test(s)), "no build with them");
+  assert.ok(!text.split(/^ {4}steps:/m)[0].includes("secrets."), "nor for the whole job");
+  // Every other step waits for the check that they are set.
+  assert.ok(steps.slice(1).every((s) => /if: .*steps\.(keys\.outputs\.set|server\.outputs\.up) == 'true'/.test(s)));
+});
 
 // --- offbox-verify.sh build ---
 
