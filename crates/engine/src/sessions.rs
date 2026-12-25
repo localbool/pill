@@ -6115,10 +6115,13 @@ impl Inner {
     /// refusing the session's own history), with none of its turns
     /// completing since
     /// ([`crate::run_journal::RunJournal::is_session_poisoned_retired`]).
-    /// On Antigravity one turn-end since its last completed turn is enough
-    /// when it was one of the known bad-session errors (B96 follow-up 8,
-    /// [`zeron_proto::is_first_strike_poisoned_error`]): the hub's resume a
-    /// second or so later only meets the same broken checkpoint again.
+    /// One turn-end since its last completed turn is enough when it was a
+    /// known bad-session error
+    /// ([`zeron_proto::is_first_strike_poisoned_error`], which says whose
+    /// each is): on any harness, media the model or route cannot take, which
+    /// the session's history sends again every turn; on Antigravity, a
+    /// broken checkpoint the hub's resume a second or so later only meets
+    /// again (B96 follow-up 8).
     /// The number of failed turns that retired it, if it is. An unreadable
     /// journal retires nothing, and is warned about once.
     fn poisoned_retired(&self, harness_id: HarnessId, chat_id: &str, session_id: &str) -> Option<usize> {
@@ -6126,16 +6129,14 @@ impl Inner {
             tracing::warn!(chat = %chat_id, error = %err, "journal scan for a failing session failed");
             None
         };
-        if harness_id == HarnessId::Antigravity {
-            match self
-                .journal
-                .is_session_first_strike_poisoned_retired(harness_id, chat_id, session_id)
-            {
-                Ok(true) => return Some(1),
-                Ok(false) => {}
-                // The two-strike scan reads the same journal.
-                Err(err) => return unreadable(err),
-            }
+        match self
+            .journal
+            .is_session_first_strike_poisoned_retired(harness_id, chat_id, session_id)
+        {
+            Ok(true) => return Some(1),
+            Ok(false) => {}
+            // The two-strike scan reads the same journal.
+            Err(err) => return unreadable(err),
         }
         match self
             .journal
@@ -6155,6 +6156,20 @@ impl Inner {
             .is_session_file_decode_failed(chat_id, session_id)
             .unwrap_or_else(|err| {
                 tracing::warn!(chat = %chat_id, error = %err, "journal scan for a file-decode failure failed");
+                false
+            })
+    }
+
+    /// Whether a refusal of media the model or route cannot take is among
+    /// the failures of the session `session_id` in `chat_id` since its last
+    /// completed turn
+    /// ([`crate::run_journal::RunJournal::is_session_unsupported_modality_failed`]).
+    /// An unreadable journal says no: the general replay intro still goes.
+    fn unsupported_modality_failed(&self, chat_id: &str, session_id: &str) -> bool {
+        self.journal
+            .is_session_unsupported_modality_failed(chat_id, session_id)
+            .unwrap_or_else(|err| {
+                tracing::warn!(chat = %chat_id, error = %err, "journal scan for an unsupported-modality failure failed");
                 false
             })
     }
@@ -6210,11 +6225,12 @@ impl Inner {
         if self.silence_retired(harness_id, chat_id, session_id) {
             Some(Retired::Silence)
         } else if harness_id == HarnessId::Antigravity && self.stale_replay_retired(chat_id, session_id) {
-            Some(Retired::Poisoned { turns: 1, file_decode: false })
+            Some(Retired::Poisoned { turns: 1, file_decode: false, unsupported_modality: false })
         } else if let Some(turns) = self.poisoned_retired(harness_id, chat_id, session_id) {
             Some(Retired::Poisoned {
                 turns,
                 file_decode: self.file_decode_failed(chat_id, session_id),
+                unsupported_modality: self.unsupported_modality_failed(chat_id, session_id),
             })
         } else if harness_id == HarnessId::Antigravity && self.mcp_init_retired(chat_id, session_id) {
             Some(Retired::McpInit)
@@ -6258,20 +6274,22 @@ impl Inner {
                 turns = MCP_INIT_RETIRES_AFTER,
                 "session's MCP servers failed to start turn after turn; retiring it and starting a fresh one"
             ),
-            Retired::Poisoned { turns: 1, file_decode } => tracing::warn!(
+            Retired::Poisoned { turns: 1, file_decode, unsupported_modality } => tracing::warn!(
                 chat = %chat_id,
                 session = %session_id,
                 harness = ?harness_id,
                 turns = 1,
                 file_decode,
+                unsupported_modality,
                 "session's request failed on a known bad-session error; retiring it and starting a fresh one"
             ),
-            Retired::Poisoned { turns, file_decode } => tracing::warn!(
+            Retired::Poisoned { turns, file_decode, unsupported_modality } => tracing::warn!(
                 chat = %chat_id,
                 session = %session_id,
                 harness = ?harness_id,
                 turns,
                 file_decode,
+                unsupported_modality,
                 "session's requests failed turn after turn; retiring it and starting a fresh one"
             ),
             // Unreachable: a restore timeout is never retired from the
@@ -6479,7 +6497,7 @@ impl Inner {
                 chat_id,
                 id,
                 doc,
-                Retired::Poisoned { turns: 1, file_decode: false },
+                Retired::Poisoned { turns: 1, file_decode: false, unsupported_modality: false },
             );
             lock(&self.rejected_resumes)
                 .entry(chat_id.to_string())
@@ -6497,7 +6515,7 @@ impl Inner {
         lock(&self.restore_timeout_fallbacks)
             .insert(
                 chat_id.to_string(),
-                (harness, cwd.to_string(), Retired::Poisoned { turns: 1, file_decode: false }),
+                (harness, cwd.to_string(), Retired::Poisoned { turns: 1, file_decode: false, unsupported_modality: false }),
             );
     }
 
@@ -8390,6 +8408,12 @@ const POISONED_SESSION_NOTICE: &str = "Requests in the earlier session kept fail
 /// else it reopens the same damaged file and fails the same way.
 const FILE_DECODE_REPLAY_INTRO: &str = "This conversation's earlier session failed because the provider could not decode a file or image it opened (it was malformed or corrupted), and it was replaced with a fresh one. Don't reopen that file unless you've first checked it is intact or converted it to a format that decodes. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.";
 
+/// What a fresh session's replay opens with when the session it replaces
+/// was retired after pill-router refused media its model or route cannot
+/// take ([`Retired::Poisoned`] with `unsupported_modality`): else it passes
+/// the same media inline again and fails the same way.
+const UNSUPPORTED_MODALITY_REPLAY_INTRO: &str = "This conversation's earlier session failed because its history held a kind of media (such as an image, audio, video, a PDF or another file) that the model or its route does not accept, and it was replaced with a fresh one. Don't pass that kind of media inline to the model again, from a tool or otherwise: keep it on disk and work from its metadata or from text that tools extract from it. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.";
+
 /// The note a reply opens with when restoring the chat's session timed out
 /// and the run started a new one instead
 /// ([`Inner::fallback_after_restore_timeout`]).
@@ -8449,17 +8473,25 @@ enum Retired {
     /// It went silent turn after turn (B76).
     Silence,
     /// Its requests kept failing or being refused turn after turn (B96,
-    /// any harness), after `turns` of them: one for Antigravity's known
-    /// bad-session errors (B96 follow-up 8) or a stale replay, else
+    /// any harness), after `turns` of them: one for a known bad-session
+    /// error ([`zeron_proto::is_first_strike_poisoned_error`]) or a stale
+    /// replay, else
     /// [`POISONED_RETIRES_AFTER`]. `file_decode` when one of those was the
     /// provider refusing a file or image it could not decode (B96 follow-up
     /// 9, [`zeron_proto::is_file_decode_error`]): the fresh session is told
     /// not to reopen it unchecked ([`FILE_DECODE_REPLAY_INTRO`]).
+    /// `unsupported_modality` when one was pill-router refusing media the
+    /// model or route cannot take
+    /// ([`zeron_proto::is_unsupported_input_modality_error`]): the fresh
+    /// session is told not to pass it inline again
+    /// ([`UNSUPPORTED_MODALITY_REPLAY_INTRO`]).
     Poisoned {
         #[serde(default)]
         turns: usize,
         #[serde(default)]
         file_decode: bool,
+        #[serde(default)]
+        unsupported_modality: bool,
     },
     /// Antigravity failed to start an MCP server turn after turn, each time
     /// for a passing reason (B97).
@@ -8487,6 +8519,9 @@ impl Retired {
     fn replay_intro(self) -> &'static str {
         match self {
             Self::McpInit => "This conversation's earlier session kept failing to start its tool servers and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
+            // Over a file that did not decode, where both were among its
+            // failures: a sound file of that kind is refused all the same.
+            Self::Poisoned { unsupported_modality: true, .. } => UNSUPPORTED_MODALITY_REPLAY_INTRO,
             Self::Poisoned { file_decode: true, .. } => FILE_DECODE_REPLAY_INTRO,
             Self::Poisoned { .. } => "This conversation's earlier session kept failing its requests and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
             Self::RestoreTimeout => "This conversation's earlier session could not be restored in time and was replaced with a fresh one. The earlier messages are below as context; answer the final request as the continuation of that conversation. Tool calls listed below ran in the earlier session — do not assume their state is still live.",
@@ -8513,9 +8548,9 @@ impl Retired {
 
 /// Failed or refused requests in a row on one session that retire it
 /// (B96, any harness; [`zeron_proto::is_poisoned_session_error`]).
-/// Antigravity's known bad-session errors retire its session after one
-/// instead (B96 follow-up 8, [`zeron_proto::is_first_strike_poisoned_error`],
-/// logged as `turns = 1`).
+/// The known bad-session errors ([`zeron_proto::is_first_strike_poisoned_error`]:
+/// refused media on any harness, the rest Antigravity's, B96 follow-up 8)
+/// retire a session after one instead, logged as `turns = 1`.
 const POISONED_RETIRES_AFTER: usize = 2;
 
 /// The note a reply opens with when the chat's Antigravity session was
@@ -15541,18 +15576,31 @@ mod tests {
         assert!(!tail_of(vec![started(), compacted], false).finished);
     }
 
+    /// A session retired after pill-router refused media its model or route
+    /// cannot take replays into the fresh one with its own intro, over the
+    /// file-decode one where both are said.
+    #[test]
+    fn an_unsupported_modality_retirement_replays_with_its_own_intro() {
+        for file_decode in [false, true] {
+            let intro = Retired::Poisoned { turns: 1, file_decode, unsupported_modality: true }.replay_intro();
+            assert_eq!(intro, UNSUPPORTED_MODALITY_REPLAY_INTRO);
+            assert!(intro.contains("Don't pass that kind of media inline to the model again"), "{intro}");
+            assert!(intro.ends_with("do not assume their state is still live."), "{intro}");
+        }
+    }
+
     /// B96 follow-up 9 (Step 3 M2): a session retired after the provider
     /// could not decode a file or image it opened replays into the fresh
     /// one with its own intro, saying not to reopen the file unchecked;
     /// every other poisoned retirement keeps the general one.
     #[test]
     fn a_file_decode_retirement_replays_with_its_own_intro() {
-        let decode = Retired::Poisoned { turns: 1, file_decode: true }.replay_intro();
+        let decode = Retired::Poisoned { turns: 1, file_decode: true, unsupported_modality: false }.replay_intro();
         assert_eq!(decode, FILE_DECODE_REPLAY_INTRO);
         assert!(decode.contains("could not decode a file or image it opened"), "{decode}");
         assert!(decode.contains("Don't reopen that file"), "{decode}");
         for turns in [1, POISONED_RETIRES_AFTER] {
-            let general = Retired::Poisoned { turns, file_decode: false }.replay_intro();
+            let general = Retired::Poisoned { turns, file_decode: false, unsupported_modality: false }.replay_intro();
             assert!(general.contains("kept failing its requests"), "{general}");
             assert!(!general.contains("decode"), "{general}");
         }
@@ -25779,7 +25827,8 @@ mod crash_loop_tests {
         assert_eq!(serde_json::to_string(&read(&wire).unwrap()).unwrap(), wire);
         for cause in [
             Retired::Silence,
-            Retired::Poisoned { turns: 2, file_decode: true },
+            Retired::Poisoned { turns: 2, file_decode: true, unsupported_modality: false },
+            Retired::Poisoned { turns: 1, file_decode: false, unsupported_modality: true },
             Retired::McpInit,
             Retired::RestoreTimeout,
             Retired::CrashLoop,
@@ -25788,6 +25837,12 @@ mod crash_loop_tests {
             let wire = serde_json::to_string(&cause).unwrap();
             assert_eq!(serde_json::from_str::<Retired>(&wire).unwrap(), cause, "{wire}");
         }
+        // A mark made before `unsupported_modality` was there.
+        let before = read(r#"{"chat":"c","harness":"codex","cause":{"why":"poisoned","turns":1,"file_decode":true}}"#).unwrap();
+        assert_eq!(
+            before.cause,
+            Some(Retired::Poisoned { turns: 1, file_decode: true, unsupported_modality: false })
+        );
         let bare = read(r#"{"chat":"c","harness":"mock"}"#).unwrap();
         assert!(bare.cwd.is_empty() && bare.rejected.is_empty() && bare.cause.is_none());
         assert!(bare.after.is_none() && bare.aside.is_empty());
@@ -25879,6 +25934,191 @@ mod crash_loop_tests {
         rig.send("first", 1).await;
         assert_native_command_keeps_what_is_owed(&rig, 1, 3, &["\"first\""], "could not be restored in time").await;
         rig.core.sessions.shutdown().await;
+    }
+
+    /// A turn of `hs-1` that ends on `error`.
+    fn refused(error: &str) -> Vec<AgentEvent> {
+        vec![
+            started("hs-1"),
+            AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some(error.into()),
+                session_id: Some("hs-1".into()),
+            },
+        ]
+    }
+
+    /// pill-router's refusal of audio a tool left in the session's history.
+    const MODALITY: &str = r#"{"error":{"message":"model gpt-6.3-astra cannot take audio input on this route","type":"invalid_request_error","code":"unsupported_input_modality"}}"#;
+    /// A provider refusing the session's own history.
+    const HISTORY: &str = "No tool output found for function call call_abc.";
+
+    /// One refusal of media the model or route cannot take, and the next
+    /// message starts a fresh session with the conversation so far, told not
+    /// to pass such media inline again; the one after goes on there.
+    #[tokio::test]
+    async fn a_session_refused_for_its_media_once_starts_fresh_at_the_next_message() {
+        let rig = rig(vec![completed("hs-1"), refused(MODALITY), completed("hs-2")]);
+        rig.send("first", 1).await;
+        rig.send("second", 2).await;
+        assert_eq!(rig.request(1).resume.as_deref(), Some("hs-1"));
+        rig.send("third", 3).await;
+        let third = rig.request(2);
+        assert_eq!(third.resume, None, "never the session that holds the media");
+        assert!(third.prompt.contains(UNSUPPORTED_MODALITY_REPLAY_INTRO), "{}", third.prompt);
+        for said in ["\"first\"", "\"second\""] {
+            assert_eq!(third.prompt.matches(said).count(), 1, "{said}: {}", third.prompt);
+        }
+        assert!(third.prompt.ends_with("\n\nthird"), "{}", third.prompt);
+        rig.send("fourth", 4).await;
+        let fourth = rig.request(3);
+        assert_eq!((fourth.resume.as_deref(), fourth.prompt.as_str()), (Some("hs-2"), "fourth"));
+        rig.core.sessions.shutdown().await;
+    }
+
+    /// The same through Claude Code's own driver, which ends the turn with no
+    /// error on its `Done` once the CLI's words were shown, and whose CLI
+    /// prints pill-router's message without its code: a stub CLI plays the
+    /// frames, the engine restarts in between, and the message after the
+    /// refusal starts a fresh session told why.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claude_session_refused_for_its_media_starts_fresh_at_the_next_message() {
+        use std::os::unix::fs::PermissionsExt;
+        const REFUSAL: &str = "API Error: 400 model claude-opus-5-6 cannot take pdf input on this route";
+        // One run a process: what it was started with and sent goes to
+        // `log`, and the message picks the turn it plays.
+        const CLI: &str = r#"#!/bin/sh
+[ -z "$STUB_PROBE" ] || exit 0
+case "$*" in *--system-prompt-file*) exit 1 ;; esac
+while read -r line; do
+  case "$line" in
+    *zeron_initialize*)
+      printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"zeron_initialize","response":{}}}' ;;
+    *CHARLIE*) id=hs-2; break ;;
+    *BRAVO* | *ALPHA*) id=hs-1; break ;;
+  esac
+done
+[ -n "$id" ] || exit 1
+run=$(printf '%s' "$* $line" | tr '\n' ' ')
+printf '%s\n' "$run" >> '@LOG@'
+printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-6\",\"tools\":[],\"cwd\":\"/tmp\",\"session_id\":\"$id\"}"
+case "$line" in
+  *CHARLIE* | *ALPHA*)
+    printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}}'
+    printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"session_id\":\"$id\"}" ;;
+  *)
+    printf '%s\n' '{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"@REFUSAL@"}]},"error":"invalid_request"}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"api_error_status":400,"result":"@REFUSAL@","terminal_reason":"api_error","session_id":"hs-1"}' ;;
+esac
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("data")).unwrap();
+        let (cli, log) = (dir.path().join("claude-stub"), dir.path().join("runs.log"));
+        std::fs::write(&cli, CLI.replace("@LOG@", log.to_str().unwrap()).replace("@REFUSAL@", REFUSAL)).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another test's fork may still hold it open for writing (wiki
+        // `engineering/test-fixture-exec-safety`).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(err) = std::process::Command::new(&cli).env("STUB_PROBE", "1").status() {
+            assert!(err.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline, "{err}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let runs = || -> Vec<String> {
+            std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_owned).collect()
+        };
+        let assemble = || {
+            let registry = HarnessRegistry::new();
+            registry.register(Arc::new(zeron_harness::ClaudeHarness::new().with_executable(&cli)));
+            let core = crate::EngineCore::assemble(&dir.path().join("data"), Arc::new(registry), HarnessId::ClaudeCode, None)
+                .unwrap();
+            core.sessions.set_ipc_port(27699);
+            core
+        };
+        let send = async |core: &crate::EngineCore, prompt: &str, count: usize| {
+            let mut request = request(prompt);
+            request.cwd = dir.path().display().to_string();
+            request.env = [("CLAUDE_CONFIG_DIR".to_owned(), dir.path().join("claude").display().to_string())].into();
+            core.sessions
+                .dispatch(CHAT, HarnessId::ClaudeCode, request, Some(format!("msg-{prompt}")))
+                .await
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while runs().len() != count || core.sessions.turn_in_flight(CHAT) {
+                assert!(Instant::now() < deadline, "{prompt}: {:?}", runs());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+
+        let core = assemble();
+        send(&core, "ALPHA", 1).await;
+        core.shutdown().await;
+        drop(core);
+        let core = assemble();
+        send(&core, "BRAVO", 2).await;
+        assert!(runs()[1].contains("--resume=hs-1"), "{:?}", runs());
+
+        // The turn as the driver ends it: why is in what it showed alone.
+        let journal = &core.sessions.inner.journal;
+        let (_, end) = journal.last_event(CHAT).unwrap().unwrap();
+        let AgentEvent::Done { status: DoneStatus::Errored, error: None, session_id: Some(session), .. } = &end else {
+            panic!("{end:?}");
+        };
+        assert_eq!(session, "hs-1");
+        assert_eq!(
+            core.sessions.inner.retired_by(HarnessId::ClaudeCode, CHAT, "hs-1"),
+            Some(Retired::Poisoned { turns: 1, file_decode: false, unsupported_modality: true })
+        );
+
+        send(&core, "CHARLIE", 3).await;
+        let third = runs().remove(2);
+        assert!(!third.contains("--resume"), "never the session that holds the media: {third}");
+        assert!(third.contains(UNSUPPORTED_MODALITY_REPLAY_INTRO), "{third}");
+        assert!(third.contains("ALPHA") && third.contains("BRAVO"), "{third}");
+        core.shutdown().await;
+    }
+
+    /// On every harness one refused media part retires the session, and says
+    /// so in the cause; a refused history still takes two, and neither an
+    /// Antigravity checkpoint's error nor a limit beside the code retires
+    /// another harness's after one.
+    #[test]
+    fn refused_media_retires_every_harnesss_session_after_one_and_a_refused_history_after_two() {
+        let done = |error: &str| refused(error).pop().unwrap();
+        for harness in [
+            HarnessId::Codex,
+            HarnessId::ClaudeCode,
+            HarnessId::Antigravity,
+            HarnessId::Pi,
+            HarnessId::Opencode,
+            HarnessId::Muse,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let journal = Arc::new(RunJournal::open(dir.path()).unwrap());
+            let sessions = SessionsEngine::new("dev".into(), journal.clone(), Arc::new(HarnessRegistry::new()));
+            let retired = |chat: &str| sessions.inner.retired_by(harness, chat, "hs-1");
+            let general = |turns| Some(Retired::Poisoned { turns, file_decode: false, unsupported_modality: false });
+
+            journal.append("media", &done(MODALITY)).unwrap();
+            assert_eq!(
+                retired("media"),
+                Some(Retired::Poisoned { turns: 1, file_decode: false, unsupported_modality: true }),
+                "{harness:?}"
+            );
+            journal.append("limit", &done("429 Too Many Requests\n{\"code\":\"unsupported_input_modality\"}")).unwrap();
+            assert_eq!(retired("limit"), None, "{harness:?}");
+
+            journal.append("history", &done(HISTORY)).unwrap();
+            assert_eq!(retired("history"), None, "{harness:?}: one is kept");
+            journal.append("history", &done(HISTORY)).unwrap();
+            assert_eq!(retired("history"), general(POISONED_RETIRES_AFTER), "{harness:?}");
+
+            journal.append("argument", &done("Request contains an invalid argument.")).unwrap();
+            let first = if harness == HarnessId::Antigravity { general(1) } else { None };
+            assert_eq!(retired("argument"), first, "{harness:?}");
+        }
     }
 
     /// And for an edit's fresh start still pending (its own run failed to

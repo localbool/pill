@@ -2028,6 +2028,74 @@ pub fn is_file_decode_error(error: &str) -> bool {
             .any(|code| names_status_code(&rest, code))
 }
 
+/// The code, lowercase, pill-router refuses a request with (`400`) when a
+/// part of it is media the model or route cannot take: `{"error":{"message":
+/// "model … cannot take audio input on this route","type":
+/// "invalid_request_error","code":"unsupported_input_modality"}}`. The part
+/// may be one a tool put in the session's own history (Codex's `audio(...)`
+/// helper leaves an `input_audio` in a tool call's output), and then every
+/// later turn of that session, plain text too, meets the same refusal; a
+/// fresh session, handed the conversation as text alone, gets past it.
+pub const UNSUPPORTED_INPUT_MODALITY_CODE: &str = "unsupported_input_modality";
+
+/// pill-router's own words, lowercase, for the media it refuses with
+/// [`UNSUPPORTED_INPUT_MODALITY_CODE`] (`model … cannot take pdf input on
+/// this route`): every kind it names, and a file given by its id. Some
+/// harnesses keep only an error's message: Claude Code prints `API Error:
+/// 400 model … cannot take pdf input on this route`, with no code.
+pub const UNSUPPORTED_MEDIA_SAID: &[&str] = &[
+    "cannot take audio input on this route",
+    "cannot take video input on this route",
+    "cannot take pdf input on this route",
+    "cannot take image input on this route",
+    "cannot take file input on this route",
+    "cannot take media input on this route",
+    "cannot take file references on this route",
+];
+
+/// Words, lowercase, of what else pill-router refuses with
+/// [`UNSUPPORTED_INPUT_MODALITY_CODE`]: tools, input items or content parts
+/// only one wire carries (`Responses-only tools`, `Anthropic-only content
+/// parts and tools`), and a stored prompt or conversation state. No media
+/// is in the way, only a target that is off for now (disabled, or paused by
+/// a cap): a fresh session is refused the same way, and the session goes on
+/// once the target is back.
+const UNSUPPORTED_WITHOUT_MEDIA_SAID: &[&str] = &[
+    "-only tools",
+    "-only input items",
+    "-only content parts",
+    "a stored prompt",
+    "conversation state",
+];
+
+/// Whether a turn's error is pill-router's refusal of a media part the
+/// model or route cannot take ([`UNSUPPORTED_INPUT_MODALITY_CODE`], or its
+/// words alone, [`UNSUPPORTED_MEDIA_SAID`], any case and envelope) and
+/// nothing a fresh session would meet too: not the same code for something
+/// that is no media ([`UNSUPPORTED_WITHOUT_MEDIA_SAID`]), and with the code
+/// and those words taken out (the code holds the permanent word
+/// `unsupported`), none of the hub `transient_resume`'s permanent words
+/// ([`INVALID_ARGUMENT_PERMANENT`]) and statuses
+/// ([`INVALID_ARGUMENT_PERMANENT_STATUSES`]), no limit a wait gets past, no
+/// lapsed sign-in, and no `429`, `503` or `529`.
+pub fn is_unsupported_input_modality_error(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    let refusal = || std::iter::once(&UNSUPPORTED_INPUT_MODALITY_CODE).chain(UNSUPPORTED_MEDIA_SAID);
+    if !refusal().any(|said| lower.contains(said))
+        || UNSUPPORTED_WITHOUT_MEDIA_SAID.iter().any(|said| lower.contains(said))
+    {
+        return false;
+    }
+    // A space, so the words either side of the refusal never run together.
+    let rest = refusal().fold(lower, |rest, said| rest.replace(said, " "));
+    !is_permanent_refusal(&rest)
+        && !LIMIT_SAID.iter().any(|said| rest.contains(said))
+        && !SIGNIN_SAID.iter().any(|said| rest.contains(said))
+        && !["429", "503", "529"]
+            .iter()
+            .any(|code| names_status_code(&rest, code))
+}
+
 /// Google's words, lowercase, for a reply its content safety filters
 /// blocked. agy streams only `The response was blocked by content safety
 /// filters.` as the reply and settles the turn `end_turn`.
@@ -3031,9 +3099,11 @@ pub const POISONED_HISTORY_SAID: &[&str] = &[
 /// Whether a turn's error is a refusal that resuming the same session can
 /// only meet again, and a fresh session (carrying the conversation as text)
 /// would not: Google's passing `400 INVALID_ARGUMENT`
-/// ([`is_invalid_argument_error`]) or a provider refusing the session's own
-/// tool-call or signed-reasoning history ([`POISONED_HISTORY_SAID`]). The
-/// same permanent words and statuses rule both out: a bad key, a model the
+/// ([`is_invalid_argument_error`]), pill-router refusing media the session
+/// holds ([`is_unsupported_input_modality_error`]) or a provider refusing
+/// the session's own tool-call or signed-reasoning history
+/// ([`POISONED_HISTORY_SAID`]). The same permanent words and statuses rule
+/// each out: a bad key, a model the
 /// account lacks, an overflowing context or a policy refusal follows the
 /// conversation into any session.
 pub fn is_poisoned_session_error(error: &str) -> bool {
@@ -3041,13 +3111,19 @@ pub fn is_poisoned_session_error(error: &str) -> bool {
 }
 
 /// Like [`is_poisoned_session_error`], scoped to `harness_id`: Google's
-/// passing `400 INVALID_ARGUMENT` and poisoned-history refusals retire any
-/// harness's session, while agy's bare execution errors and its passing
+/// passing `400 INVALID_ARGUMENT`, a refused media part
+/// ([`is_unsupported_input_modality_error`]) and poisoned-history refusals
+/// retire any harness's session, while agy's bare execution errors and its passing
 /// `404 NOT_FOUND` ([`is_entity_not_found_error`], B96 follow-up 6) and
 /// its file-decode refusal ([`is_file_decode_error`], B96 follow-up 9)
 /// retire only Antigravity's.
 pub fn is_poisoned_session_error_for(harness_id: HarnessId, error: &str) -> bool {
     if is_invalid_argument_error(error) {
+        return true;
+    }
+    // Ahead of the permanent words: the code holds `unsupported`. The media
+    // stays in the session's history, whichever harness keeps it.
+    if is_unsupported_input_modality_error(error) {
         return true;
     }
     // Ahead of the permanent words: Google's phrase holds `not found`.
@@ -3087,26 +3163,32 @@ pub fn is_poisoned_session_error_for(harness_id: HarnessId, error: &str) -> bool
 /// follow-up 4).
 pub const DONE_CH_SAID: &str = "could not find donech for checkpoint";
 
-/// Whether a turn's error is one of Antigravity's known bad-session errors
-/// that retire its session on the first strike, not the second (B96
-/// follow-up 8): Google's passing `400 INVALID_ARGUMENT`
+/// Whether a turn's error is a known bad-session error that retires its
+/// session on the first strike, not the second. On any harness, one:
+/// pill-router refusing media the model or route cannot take
+/// ([`is_unsupported_input_modality_error`]), which the session's history
+/// keeps and every resume sends again. The others are Antigravity's alone
+/// (B96 follow-up 8): Google's passing `400 INVALID_ARGUMENT`
 /// ([`is_invalid_argument_error`]), agy losing a checkpoint's channel
 /// ([`DONE_CH_SAID`] in an [`is_agent_execution_error`]), Google's
 /// passing `404 NOT_FOUND` ([`is_entity_not_found_error`]), or Google
 /// refusing a file part in the session's history it could not decode
-/// ([`is_file_decode_error`], B96 follow-up 9). Each one is
+/// ([`is_file_decode_error`], B96 follow-up 9). Each of those is
 /// the session's own checkpoint failing: resuming it again (the hub's B69
 /// retry, a second or so later) only fails the same way and burns a whole
 /// turn. Always a subset of
-/// [`is_poisoned_session_error_for`]`(Antigravity, …)`, so the permanent,
+/// [`is_poisoned_session_error_for`]`(harness_id, …)`, so the permanent,
 /// limit and sign-in words that keep a session there keep it here too.
-/// Never another harness's: theirs keep the two-strike rule. Other
+/// Another harness's other errors keep the two-strike rule. Other
 /// Antigravity execution errors and history refusals keep it too: those
 /// can be a passing fault a resume gets past. So does a `400` that also
 /// names a limit, a lapsed sign-in or a 429/503/529, as the 404 and the
 /// execution error never count here at all: a wait or the hub's sign-in
 /// renewal may get past it, so it is no proof the checkpoint is broken.
 pub fn is_first_strike_poisoned_error(harness_id: HarnessId, error: &str) -> bool {
+    if is_unsupported_input_modality_error(error) {
+        return true;
+    }
     if harness_id != HarnessId::Antigravity || !is_poisoned_session_error_for(harness_id, error) {
         return false;
     }
@@ -5968,6 +6050,128 @@ mod turn_silence_tests {
         ] {
             assert!(!is_first_strike_poisoned_error(HarnessId::Antigravity, kept), "{kept}");
             assert!(!is_poisoned_session_error_for(HarnessId::Antigravity, kept), "{kept}");
+        }
+    }
+
+    /// pill-router's refusal of a media part, as it answers it and as the
+    /// harnesses wrap it.
+    const MODALITY_REFUSED: &[&str] = &[
+        r#"{"error":{"message":"model gpt-6.3-astra cannot take audio input on this route","type":"invalid_request_error","code":"unsupported_input_modality"}}"#,
+        r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","code":"unsupported_input_modality","message":"model gemini-4-neon cannot take audio input on this route"}}"#,
+        r#"unexpected status 400 Bad Request: {"error":{"code":"unsupported_input_modality"}}"#,
+        r#"unexpected status 400 Bad Request: {"error":{"code":"unsupported_input_modality"}}, url: http://127.0.0.1:4100/v1/responses"#,
+        "UNSUPPORTED_INPUT_MODALITY",
+        // The message alone, as Claude Code prints it and Pill words it.
+        "model gpt-6.3-astra cannot take audio input on this route",
+        "API Error: 400 model claude-opus-5-6 cannot take pdf input on this route",
+        "The request was rejected as invalid. API Error: 400 model claude-opus-5-6 cannot take pdf input on this route",
+        "API Error: 400 model m Cannot Take Video Input On This Route",
+        "model m cannot take image input on this route",
+        "model m cannot take file input on this route",
+        "model m cannot take media input on this route",
+        "model m cannot take file references on this route",
+    ];
+
+    /// The same code beside what a fresh session would meet too, or a wait
+    /// or a sign-in gets past; and words that are not the code.
+    const NO_MODALITY_REFUSAL: &[&str] = &[
+        "429 Too Many Requests\n{\"code\":\"unsupported_input_modality\"}",
+        "HTTP 429\n{\"code\":\"unsupported_input_modality\"}",
+        "503 Service Unavailable\n{\"code\":\"unsupported_input_modality\"}",
+        "HTTP 529: unsupported_input_modality",
+        "401 Unauthorized: unsupported_input_modality",
+        "HTTP 403: unsupported_input_modality",
+        "413 Payload Too Large: unsupported_input_modality",
+        "unsupported_input_modality: billing hard limit reached",
+        "unsupported_input_modality: context_length_exceeded",
+        "unsupported_input_modality: quota exceeded",
+        "unsupported_input_modality\nYour refresh token has expired.",
+        // The word the code holds still counts anywhere else.
+        "unsupported_input_modality: unsupported model",
+        "unsupported input modality",
+        "model m cannot take text input on this route",
+        "model m cannot take audio input",
+        // The words alone beside what rules the code out.
+        "429 Too Many Requests: model m cannot take pdf input on this route",
+        "403 Forbidden: model m cannot take pdf input on this route",
+        "model m cannot take pdf input on this route: quota exceeded",
+        "",
+    ];
+
+    /// What else pill-router refuses with the same code: every noun of its
+    /// `Uncarried` that is no media (`crates/proxy/src/media.rs`).
+    const REFUSED_WITHOUT_MEDIA: &[&str] = &[
+        "Responses-only tools",
+        "Responses-only input items",
+        "Responses-only input items and tools",
+        "Anthropic-only tools",
+        "Anthropic-only content parts",
+        "Anthropic-only content parts and tools",
+        "Chat-only tools",
+        "Chat-only content parts",
+        "Chat-only content parts and tools",
+        "a stored prompt",
+        "conversation state",
+        "a stored prompt and conversation state",
+    ];
+
+    /// pill-router's refusal of a request's tools, items or stored state is
+    /// no refused media, with the code or without it: a target off for now
+    /// never costs a sound session.
+    #[test]
+    fn a_refusal_of_no_media_with_the_modality_code_poisons_nothing() {
+        for what in REFUSED_WITHOUT_MEDIA {
+            let message = format!("model gpt-6.3-astra cannot take {what} on this route");
+            for error in [
+                format!(r#"{{"error":{{"message":"{message}","type":"invalid_request_error","code":"unsupported_input_modality"}}}}"#),
+                format!(r#"unexpected status 400 Bad Request: {{"error":{{"message":"{message}","code":"unsupported_input_modality"}}}}, url: http://127.0.0.1:4100/v1/responses"#),
+                format!("API Error: 400 {message}"),
+            ] {
+                assert!(!is_unsupported_input_modality_error(&error), "{error}");
+                for harness in [HarnessId::Codex, HarnessId::ClaudeCode, HarnessId::Antigravity, HarnessId::Opencode] {
+                    assert!(!is_poisoned_session_error_for(harness, &error), "{harness:?}: {error}");
+                    assert!(!is_first_strike_poisoned_error(harness, &error), "{harness:?}: {error}");
+                }
+            }
+        }
+    }
+
+    /// A refused media part poisons any harness's session on the first
+    /// strike, though its code holds the permanent word `unsupported`; a
+    /// permanent, limited or signed-out error naming it does neither.
+    #[test]
+    fn an_unsupported_modality_poisons_any_harnesss_session_on_the_first_strike() {
+        let harnesses = [
+            HarnessId::Antigravity,
+            HarnessId::ClaudeCode,
+            HarnessId::Codex,
+            HarnessId::Grok,
+            HarnessId::Pi,
+            HarnessId::Opencode,
+            HarnessId::Muse,
+            HarnessId::Mock,
+        ];
+        assert!(is_permanent_refusal(UNSUPPORTED_INPUT_MODALITY_CODE), "why the code is taken out first");
+        for error in MODALITY_REFUSED {
+            assert!(is_unsupported_input_modality_error(error), "{error}");
+            assert!(is_poisoned_session_error(error), "{error}");
+            for harness in harnesses {
+                assert!(is_poisoned_session_error_for(harness, error), "{harness:?}: {error}");
+                assert!(is_first_strike_poisoned_error(harness, error), "{harness:?}: {error}");
+            }
+        }
+        for error in NO_MODALITY_REFUSAL {
+            assert!(!is_unsupported_input_modality_error(error), "{error}");
+            for harness in harnesses {
+                assert!(!is_poisoned_session_error_for(harness, error), "{harness:?}: {error}");
+                assert!(!is_first_strike_poisoned_error(harness, error), "{harness:?}: {error}");
+            }
+        }
+        // A refused history still poisons them all, on the second strike.
+        let history = "No tool output found for function call call_abc.";
+        for harness in harnesses {
+            assert!(is_poisoned_session_error_for(harness, history), "{harness:?}");
+            assert!(!is_first_strike_poisoned_error(harness, history), "{harness:?}");
         }
     }
 

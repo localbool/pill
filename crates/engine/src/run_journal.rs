@@ -598,11 +598,13 @@ impl RunJournal {
     /// with none of its turns completing since (B76). Only that session's
     /// own turn-ends count: a stop or any other error of it is passed over,
     /// and so is every other session's turn, so switching provider and back
-    /// never makes a stalled session look healthy. Read newest-first, and on
-    /// disk only lines naming both the session and a `done` are parsed, so a
-    /// long journal costs a byte scan; it stops at the session's last
-    /// completed turn. Holds only while journals are whole files: they are
-    /// never compacted (see this module's head).
+    /// never makes a stalled session look healthy. A turn that failed with
+    /// no error on its end is read by the last one it showed
+    /// ([`TurnEndScan`]). Read newest-first, and on disk only lines naming
+    /// both the session and a `done` are parsed, and those that may show
+    /// such a turn's error, so a long journal costs a byte scan; it stops at
+    /// the session's last completed turn. Holds only while journals are whole
+    /// files: they are never compacted (see this module's head).
     pub fn is_session_silence_retired(
         &self,
         chat_id: &str,
@@ -616,8 +618,9 @@ impl RunJournal {
     /// were all errors that say the session may be poisoned
     /// ([`zeron_proto::is_poisoned_session_error`]: Google's passing
     /// `400 INVALID_ARGUMENT`, an execution error agy gave up on such as
-    /// `could not find doneCh for checkpoint`, or any provider refusing the
-    /// session's own tool-call or signed-reasoning history), in any mix,
+    /// `could not find doneCh for checkpoint`, media the model or route
+    /// cannot take, or any provider refusing the session's own tool-call or
+    /// signed-reasoning history), in any mix,
     /// with none of its turns completing since (B96, any harness). Read
     /// exactly as
     /// [`Self::is_session_silence_retired`] reads silences.
@@ -653,13 +656,14 @@ impl RunJournal {
 
     /// Whether one of `session_id`'s turn-ends in `chat_id`'s journal was
     /// one of `harness_id`'s known bad-session errors that retire it on the
-    /// first strike ([`zeron_proto::is_first_strike_poisoned_error`]:
-    /// Antigravity's passing `400 INVALID_ARGUMENT`, a lost `doneCh` for a
-    /// checkpoint, a passing `404 NOT_FOUND`, or Google's file-decode `400`
-    /// for a malformed or corrupted file or image, B96 follow-up 9), with
-    /// none of its turns completing since (B96 follow-up 8). Never any other
-    /// harness's. Read exactly as [`Self::is_session_silence_retired`] reads
-    /// silences: the session's stops and other errors are passed over.
+    /// first strike ([`zeron_proto::is_first_strike_poisoned_error`]: on any
+    /// harness, media the model or route cannot take; on Antigravity alone, a
+    /// passing `400 INVALID_ARGUMENT`, a lost `doneCh` for a checkpoint, a
+    /// passing `404 NOT_FOUND`, or Google's file-decode `400` for a malformed
+    /// or corrupted file or image, B96 follow-up 9), with none of its turns
+    /// completing since (B96 follow-up 8). Read exactly as
+    /// [`Self::is_session_silence_retired`] reads silences: the session's
+    /// stops and other errors are passed over.
     pub fn is_session_first_strike_poisoned_retired(
         &self,
         harness_id: zeron_proto::HarnessId,
@@ -683,6 +687,21 @@ impl RunJournal {
         session_id: &str,
     ) -> Result<bool, JournalError> {
         self.is_session_retired_by(chat_id, session_id, 1, zeron_proto::is_file_decode_error)
+    }
+
+    /// Whether one of `session_id`'s turn-ends in `chat_id`'s journal since
+    /// its last completed turn was pill-router refusing media the model or
+    /// route cannot take
+    /// ([`zeron_proto::is_unsupported_input_modality_error`]): a session
+    /// retired with that among its failures tells the fresh one not to pass
+    /// such media inline again. Read as
+    /// [`Self::is_session_first_strike_poisoned_retired`] reads.
+    pub fn is_session_unsupported_modality_failed(
+        &self,
+        chat_id: &str,
+        session_id: &str,
+    ) -> Result<bool, JournalError> {
+        self.is_session_retired_by(chat_id, session_id, 1, zeron_proto::is_unsupported_input_modality_error)
     }
 
     /// Whether `session_id`'s last `limit` turn-ends in `chat_id`'s journal
@@ -786,7 +805,7 @@ impl RunJournal {
     /// Whether `session_id`'s last `limit` turn-ends were all errors
     /// `retires` matches, with none of its turns completing since; every
     /// other turn-end of it (a stop, another error) and every other
-    /// session's are passed over.
+    /// session's are passed over ([`TurnEndScan`]).
     fn is_session_retired_by(
         &self,
         chat_id: &str,
@@ -797,30 +816,13 @@ impl RunJournal {
         if session_id.is_empty() || limit == 0 {
             return Ok(false);
         }
-        let mut matched = 0;
-        // `Some(retired)` once the session's turn-ends settle it.
-        let mut count = |event: &AgentEvent| -> Option<bool> {
-            let AgentEvent::Done { status, error, session_id: Some(id), .. } = event else {
-                return None;
-            };
-            if id != session_id {
-                return None;
-            }
-            match status {
-                DoneStatus::Completed => Some(false),
-                DoneStatus::Errored if error.as_deref().is_some_and(&retires) => {
-                    matched += 1;
-                    (matched >= limit).then_some(true)
-                }
-                _ => None,
-            }
-        };
+        let mut scan = TurnEndScan { session_id, limit, retires, matched: 0, unsaid: false };
         if let Some(chat) = self.memory().get(chat_id) {
             for (seq, event) in chat.events.iter().rev() {
                 if *seq == 0 {
                     continue;
                 }
-                if let Some(retired) = count(event) {
+                if let Some(retired) = scan.read(event) {
                     return Ok(retired);
                 }
             }
@@ -833,7 +835,14 @@ impl RunJournal {
         // The id and the event's type as a line writes them: JSON strings.
         let needle = serde_json::to_string(session_id)?;
         while let Some(raw) = lines.next_line()? {
-            if !contains(&raw, needle.as_bytes()) || !contains(&raw, b"\"done\"") {
+            // Only while a failed turn's error is looked for does any line
+            // but the session's own turn-ends matter.
+            let read = if scan.unsaid {
+                [&b"\"error\""[..], b"\"done\"", b"\"sessionStarted\""].iter().any(|kind| contains(&raw, kind))
+            } else {
+                contains(&raw, needle.as_bytes()) && contains(&raw, b"\"done\"")
+            };
+            if !read {
                 continue;
             }
             let Ok(line) = std::str::from_utf8(&raw) else {
@@ -845,7 +854,7 @@ impl RunJournal {
             if seq == 0 {
                 continue;
             }
-            if let Some(retired) = count(&event) {
+            if let Some(retired) = scan.read(&event) {
                 return Ok(retired);
             }
         }
@@ -978,6 +987,65 @@ pub struct ToolResultRecord {
     pub output: Option<String>,
     pub exit_code: Option<i32>,
     pub is_error: bool,
+}
+
+/// A session's turn-ends as [`RunJournal::is_session_retired_by`] reads them,
+/// newest first: how many of its last ones were errors `retires` matches.
+///
+/// A harness that showed a turn's error ends the turn with none on its `Done`
+/// (Claude Code: `Error { message }`, then an errored `Done` with no `error`),
+/// so such a turn is read by the last error it showed. Only that turn's own,
+/// at its top level: any turn's end or a session's start before one is found
+/// ends the look, and a subagent's error is the subagent's.
+struct TurnEndScan<'a, F> {
+    session_id: &'a str,
+    limit: usize,
+    retires: F,
+    matched: usize,
+    /// The turn being read failed and has not said why yet.
+    unsaid: bool,
+}
+
+impl<F: Fn(&str) -> bool> TurnEndScan<'_, F> {
+    /// Reads the event before the last one read: `Some(retired)` once the
+    /// session's turn-ends settle it.
+    fn read(&mut self, event: &AgentEvent) -> Option<bool> {
+        match event {
+            AgentEvent::Done { status, error, session_id, .. } => {
+                self.unsaid = false;
+                if session_id.as_deref() != Some(self.session_id) {
+                    return None;
+                }
+                match (status, error.as_deref().filter(|error| !error.trim().is_empty())) {
+                    (DoneStatus::Completed, _) => Some(false),
+                    (DoneStatus::Errored, Some(error)) => self.strike(error),
+                    (DoneStatus::Errored, None) => {
+                        self.unsaid = true;
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            AgentEvent::Error { message } if self.unsaid => {
+                self.unsaid = false;
+                self.strike(message)
+            }
+            AgentEvent::SessionStarted { .. } => {
+                self.unsaid = false;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Counts a failed turn's `error`, if it is one that retires.
+    fn strike(&mut self, error: &str) -> Option<bool> {
+        if !(self.retires)(error) {
+            return None;
+        }
+        self.matched += 1;
+        (self.matched >= self.limit).then_some(true)
+    }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -1984,6 +2052,162 @@ mod tests {
             journal.append(chat, &completed("s1")).unwrap();
             assert!(!failed("s1"), "a completed turn ends it");
         }
+    }
+
+    /// One refusal of media the model or route cannot take retires any
+    /// harness's session until a turn of it completes, found behind its
+    /// later errors and stops; the same code beside a limit retires none,
+    /// and a refused history keeps the two-strike rule.
+    #[test]
+    fn an_unsupported_modality_retires_any_harnesss_session_on_the_first_strike() {
+        use zeron_proto::HarnessId;
+        const MODALITY: &str = r#"{"error":{"message":"model gpt-6.3-astra cannot take audio input on this route","type":"invalid_request_error","code":"unsupported_input_modality"}}"#;
+        const LIMITED: &str = "429 Too Many Requests\n{\"code\":\"unsupported_input_modality\"}";
+        const HISTORY: &str = "No tool output found for function call call_abc.";
+        let errored = |session: &str, error: &str| turn_end(DoneStatus::Errored, Some(error), session);
+        let completed = |session: &str| turn_end(DoneStatus::Completed, None, session);
+        for harness in [
+            HarnessId::Codex,
+            HarnessId::ClaudeCode,
+            HarnessId::Antigravity,
+            HarnessId::Pi,
+            HarnessId::Opencode,
+            HarnessId::Muse,
+        ] {
+            for in_memory in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let journal = RunJournal::open(dir.path()).unwrap();
+                let chat = "chat";
+                if in_memory {
+                    journal.keep_in_memory(chat);
+                }
+                let first = |session: &str| {
+                    journal.is_session_first_strike_poisoned_retired(harness, chat, session).unwrap()
+                };
+                let failed = |session: &str| journal.is_session_unsupported_modality_failed(chat, session).unwrap();
+                let twice = || journal.is_session_poisoned_retired_for(harness, chat, "s1", 2).unwrap();
+                journal.append(chat, &completed("s1")).unwrap();
+                journal.append(chat, &errored("s1", LIMITED)).unwrap();
+                assert!(!first("s1") && !failed("s1"), "{harness:?}: a limit retires nothing");
+                journal.append(chat, &errored("s1", MODALITY)).unwrap();
+                assert!(first("s1") && failed("s1"), "{harness:?}: in_memory={in_memory}");
+                assert!(!first("s2") && !failed("s2"), "{harness:?}: another session's");
+                journal.append(chat, &errored("s1", LIMITED)).unwrap();
+                journal.append(chat, &turn_end(DoneStatus::Interrupted, None, "s1")).unwrap();
+                assert!(first("s1") && failed("s1"), "{harness:?}: behind later errors and stops");
+                journal.append(chat, &completed("s1")).unwrap();
+                assert!(!first("s1") && !failed("s1"), "{harness:?}: a completed turn ends it");
+                // A refused history: still two in a row, on every harness.
+                journal.append(chat, &errored("s1", HISTORY)).unwrap();
+                assert!(!first("s1") && !failed("s1") && !twice(), "{harness:?}: one is kept");
+                journal.append(chat, &errored("s1", HISTORY)).unwrap();
+                assert!(!first("s1") && !failed("s1") && twice(), "{harness:?}: two retire it");
+            }
+        }
+    }
+
+    /// A turn that failed with no error on its `Done` (Claude Code's, once
+    /// the error was shown) is read by the last error it showed at its top
+    /// level, in memory, on disk and after a restart alike: never by another
+    /// turn's, a subagent's, or more than one of its own.
+    #[test]
+    fn a_failed_turn_with_no_error_of_its_own_is_read_by_the_one_it_showed() {
+        use zeron_proto::HarnessId;
+        const CLAUDE: HarnessId = HarnessId::ClaudeCode;
+        const MEDIA: &str = "The request was rejected as invalid. API Error: 400 model claude-opus-5-6 cannot take pdf input on this route";
+        const HISTORY: &str = "API Error: 400 messages.4: `tool_use` ids were found without `tool_result` blocks immediately after";
+        let shown = |message: &str| AgentEvent::Error { message: message.into() };
+        let subagents = |message: &str| AgentEvent::Subagent {
+            parent_tool_use_id: "toolu_1".into(),
+            event: Box::new(shown(message)),
+        };
+        let started = |session: &str| AgentEvent::SessionStarted {
+            harness: CLAUDE,
+            model: "claude-opus-5-6".into(),
+            tools: vec![],
+            cwd: "/tmp".into(),
+            session_id: session.into(),
+            assistant_message_id: "a1".into(),
+        };
+        let text = AgentEvent::TextDelta { text: "an \"error\" is \"done\"".into() };
+        let failed = |session: &str| turn_end(DoneStatus::Errored, None, session);
+        let nameless = AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        // What a journal of `events` says of `session`: retired on the first
+        // strike, for its media, and after two.
+        let said = |events: &[AgentEvent], session: &str| {
+            let read = |journal: &RunJournal| {
+                (
+                    journal.is_session_first_strike_poisoned_retired(CLAUDE, "chat", session).unwrap(),
+                    journal.is_session_unsupported_modality_failed("chat", session).unwrap(),
+                    journal.is_session_poisoned_retired_for(CLAUDE, "chat", session, 2).unwrap(),
+                )
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let journal = RunJournal::open(dir.path()).unwrap();
+            journal.keep_in_memory("chat");
+            for event in events {
+                journal.append("chat", event).unwrap();
+            }
+            let in_memory = read(&journal);
+
+            let dir = tempfile::tempdir().unwrap();
+            let journal = RunJournal::open(dir.path()).unwrap();
+            for event in events {
+                journal.append("chat", event).unwrap();
+            }
+            assert_eq!(read(&journal), in_memory, "on disk: {events:?}");
+            drop(journal);
+            let reopened = RunJournal::open(dir.path()).unwrap();
+            assert_eq!(read(&reopened), in_memory, "reopened: {events:?}");
+            in_memory
+        };
+        const KEPT: (bool, bool, bool) = (false, false, false);
+        const REFUSED: (bool, bool, bool) = (true, true, false);
+        const TWICE: (bool, bool, bool) = (false, false, true);
+
+        let turn = [started("s1"), text.clone(), shown(MEDIA), text.clone(), failed("s1")];
+        assert_eq!(said(&turn, "s1"), REFUSED);
+        assert_eq!(said(&turn, "s2"), KEPT, "another session's");
+        let blank = [shown(MEDIA), turn_end(DoneStatus::Errored, Some(" "), "s1")];
+        assert_eq!(said(&blank, "s1"), REFUSED, "a blank error is none");
+        let stopped = [turn.to_vec(), vec![turn_end(DoneStatus::Interrupted, None, "s1")]].concat();
+        assert_eq!(said(&stopped, "s1"), REFUSED, "behind a stop");
+        let completed = [turn.to_vec(), vec![turn_end(DoneStatus::Completed, None, "s1")]].concat();
+        assert_eq!(said(&completed, "s1"), KEPT, "a completed turn ends it");
+
+        // Its own words win, and of several shown the last.
+        assert_eq!(said(&[shown(MEDIA), turn_end(DoneStatus::Errored, Some("overloaded"), "s1")], "s1"), KEPT);
+        assert_eq!(said(&[shown(MEDIA), shown("overloaded"), failed("s1")], "s1"), KEPT);
+        assert_eq!(said(&[shown("overloaded"), shown(MEDIA), failed("s1")], "s1"), REFUSED);
+        // A subagent's is not the turn's, nor hides it.
+        assert_eq!(said(&[subagents(MEDIA), failed("s1")], "s1"), KEPT);
+        assert_eq!(said(&[shown(MEDIA), subagents("overloaded"), failed("s1")], "s1"), REFUSED);
+
+        // Never the turn before's: one that ended, whosever it was and
+        // however, or one that died before its end.
+        for before in [
+            failed("s2"),
+            nameless,
+            turn_end(DoneStatus::Interrupted, None, "s1"),
+            turn_end(DoneStatus::Completed, None, "s2"),
+            started("s1"),
+        ] {
+            let events = [shown(MEDIA), before.clone(), text.clone(), failed("s1")];
+            assert_eq!(said(&events, "s1"), KEPT, "{before:?}");
+        }
+        assert_eq!(said(&[shown(MEDIA), failed("s2"), failed("s1")], "s2"), REFUSED, "its own turn's");
+
+        // One turn is one strike, however often it said so; two are two.
+        let once = [started("s1"), shown(HISTORY), shown(HISTORY), failed("s1")];
+        assert_eq!(said(&once, "s1"), KEPT);
+        assert_eq!(said(&[&once[..], &once[..]].concat(), "s1"), TWICE);
+        let mixed = [&once[..], &[turn_end(DoneStatus::Errored, Some(HISTORY), "s1")]].concat();
+        assert_eq!(said(&mixed, "s1"), TWICE, "said on its end or shown");
     }
 
     /// B97: two passing MCP init failures of a session in a row retire it;
