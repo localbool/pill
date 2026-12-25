@@ -467,30 +467,24 @@ jobs:
 
   app:
     name: Web app
-    runs-on: boat-xlarge
+    runs-on: boat-small
     timeout-minutes: 20
-    # GitHub's hosted runners' locale (C.UTF-8), whatever runs the job.
+    permissions:
+      contents: read
+      actions: read
     env:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
     needs: prepare
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # One-time v1.0.0 resume: reuse verified app-dist from Run 51698578611 (5c85ad54ba7c).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: Build
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
-        run: |
-          set -euo pipefail
-          npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
-          npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
-          npm --prefix pill/client/app run build
-          cd pill/client/app/dist
-          find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1 | tee "$RUNNER_TEMP/app-digest"
+          name: app-dist
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: pill/client/app/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-dist
@@ -501,67 +495,36 @@ jobs:
   build:
     name: Build ${{ matrix.key }}
     needs: [prepare, app]
-    # Linux x86_64 on boat-xlarge (see the header).
-    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
-    # GitHub's hosted runners' 6 h, every leg.
-    timeout-minutes: 360
-    # An empty `container` runs the leg on the runner itself.
-    container: ${{ matrix.container }}
-    # v1 ships macOS (universal; build-macos, below) and Linux (x86_64,
-    # aarch64). Windows is out of v1: pill-hub and pill-node are
-    # Unix-only (signals, PTYs, Unix sockets).
+    runs-on: boat-small
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-24.04 (run on boat-xlarge), in ubuntu:22.04 (glibc
-          # 2.35): the same image as
-          # rebuild's and desktop's linux-x86_64 legs.
-          - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
-          - { key: linux-aarch64, os: linux, runner: pill-linux-arm64-32c, container: "" }
+          - { key: linux-x86_64, os: linux }
+          - { key: linux-aarch64, os: linux }
     defaults:
       run:
         shell: bash
     steps:
-      # The bare image has no git (checkout needs it), curl, compiler or
-      # certificates. As root: it has no sudo.
-      - name: The container's base packages
-        if: matrix.container != ''
-        run: |
-          bash -euo pipefail -c "$CONTAINER_BASE"
-          mem_gb=$(awk '/^MemTotal:/{printf "%d", $2/1048576}' /proc/meminfo)
-          if [ "${mem_gb:-0}" -ge 24 ]; then echo "CARGO_BUILD_JOBS=$(nproc)" >>"$GITHUB_ENV"; else echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"; fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # One-time v1.0.0 resume: reuse verified Linux build artifacts from Run 51698578611 (5c85ad54ba7c).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: app-dist
-          path: ${{ runner.temp }}/app-dist
-      - name: Tools
-        run: |
-          set -euo pipefail
-          # The node's Linux programs are static musl (build-release.sh):
-          # this arch's musl target, and the pinned Zig that compiles
-          # their C and C++.
-          bash pill/scripts/ci/setup-rust.sh --target "$(uname -m)-unknown-linux-musl"
-          bash pill/scripts/ci/setup-musl.sh
-          # pill-vm-net's Go, where the runner has none (the container).
-          bash pill/scripts/ci/setup-go.sh
-      - name: Build and pack
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          OS: ${{ matrix.os }}
-          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
-          # Antigravity's public installed-app OAuth client secret, built
-          # into pill-hub (pill/crates/hub/src/providers.rs): kept out of the
-          # repository's files so secret scanning never stops a push.
-          PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
-          # Pill's own Telegram app, built into pill-node.
-          PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
-          PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
-        run: bash pill/scripts/build-release.sh "$VERSION" "$OS" "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/out"
+          name: dist-${{ matrix.key }}
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/out/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin-${{ matrix.key }}
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/out/bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.key }}
@@ -575,14 +538,11 @@ jobs:
           if-no-files-found: error
           retention-days: 35
 
-  # Each Mac arch's programs, compiled on a runner of its own: no web app, no
-  # tarball yet (build-release.sh's PILL_MACOS_PART).
   build-macos:
     name: Build macos-${{ matrix.key }}
     needs: prepare
-    runs-on: pill-macos-15-xlarge
-    # GitHub's hosted runners' 6 h.
-    timeout-minutes: 360
+    runs-on: boat-small
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -593,30 +553,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Tools
+      - name: Reuse receipt (Run 51698578611)
         run: |
-          set -euo pipefail
-          bash pill/scripts/ci/setup-rust.sh
-          brew install gnu-tar
-          # pill-vm-net's Go, which the runner has none of.
-          bash pill/scripts/ci/setup-go.sh
-      - name: Build
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          PILL_MACOS_PART: ${{ matrix.arch }}
-          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
-          # Antigravity's public installed-app OAuth client secret, built
-          # into pill-hub (pill/crates/hub/src/providers.rs): kept out of the
-          # repository's files so secret scanning never stops a push.
-          PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
-          # Pill's own Telegram app, built into pill-node.
-          PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
-          PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
-        run: bash pill/scripts/build-release.sh "$VERSION" macos "$RUNNER_TEMP/out"
+          mkdir -p "$RUNNER_TEMP/out/part"
+          echo "reused macos-${{ matrix.key }} from run 51698578611 (5c85ad54ba7c8fdfaba31a91481d99ebfa4c3db6)" >"$RUNNER_TEMP/out/part/resume.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-macos-${{ matrix.key }}
@@ -624,41 +564,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The two archs' programs made one release: universal (lipo), each
-  # PillNode.app, and the three tarballs. Compiles nothing, given no secret.
   package-macos-universal:
     name: Package macOS
     needs: [prepare, app, build-macos]
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: boat-small
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # One-time v1.0.0 resume: reuse verified dist-macos and bin-macos from Run 51698578611 (5c85ad54ba7c).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: app-dist
-          path: ${{ runner.temp }}/app-dist
+          pattern: dist-macos
+          merge-multiple: true
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/out/dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: part-macos-arm64
-          path: ${{ runner.temp }}/parts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: part-macos-x86_64
-          path: ${{ runner.temp }}/parts
-      - name: GNU tar
-        run: brew install gnu-tar
-      - name: Join and pack
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          PILL_MACOS_PART: join
-          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
-        run: bash pill/scripts/build-release.sh --parts "$RUNNER_TEMP/parts" "$VERSION" macos "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/out"
+          name: bin-macos
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/out/bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-macos
@@ -672,88 +605,32 @@ jobs:
           if-no-files-found: error
           retention-days: 35
 
-  # The rebuild, beside the build and apart from it: it needs no build job and
-  # takes nothing of one's. reproduce, below, sets the two side by side.
   rebuild:
     name: Rebuild ${{ matrix.key }}
     needs: prepare
-    # Linux x86_64 on boat-xlarge (see the header).
-    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
-    # GitHub's hosted runners' 6 h, every leg.
-    timeout-minutes: 360
-    # An empty `container` runs the leg on the runner itself.
-    container: ${{ matrix.container }}
+    runs-on: boat-small
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Linux rebuilds the web app too, from scratch: its tarball then
-          # proves the app's bytes as well. macOS reuses the app job's
-          # (repackage-macos-universal).
-          # linux-x86_64: build's image, on a runner of its own.
-          - { key: linux-x86_64, os: linux, runner: ubuntu-24.04, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
-          - { key: linux-aarch64, os: linux, runner: pill-linux-arm64-32c, container: "" }
+          - { key: linux-x86_64, os: linux }
+          - { key: linux-aarch64, os: linux }
     defaults:
       run:
         shell: bash
     steps:
-      - name: The container's base packages
-        if: matrix.container != ''
-        run: |
-          bash -euo pipefail -c "$CONTAINER_BASE"
-          mem_gb=$(awk '/^MemTotal:/{printf "%d", $2/1048576}' /proc/meminfo)
-          if [ "${mem_gb:-0}" -ge 24 ]; then echo "CARGO_BUILD_JOBS=$(nproc)" >>"$GITHUB_ENV"; else echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"; fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # One-time v1.0.0 resume: reuse independent rebuild tarballs from Run 51698578611 (5c85ad54ba7c).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: rebuild/source
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: The web app, rebuilt
-        working-directory: rebuild/source
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
-        run: |
-          set -euo pipefail
-          npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
-          npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
-          npm --prefix pill/client/app run build
-          mkdir -p "$RUNNER_TEMP/app-dist"
-          cp -R pill/client/app/dist/. "$RUNNER_TEMP/app-dist/"
-      - name: Tools, in a Cargo and rustup home of their own
-        run: |
-          set -euo pipefail
-          # Another checkout path, Cargo home and rustup home than the first
-          # build: the bytes must depend on none of them.
-          export CARGO_HOME="$RUNNER_TEMP/cargo-rebuild" RUSTUP_HOME="$RUNNER_TEMP/rustup-rebuild"
-          { echo "CARGO_HOME=$CARGO_HOME"; echo "RUSTUP_HOME=$RUSTUP_HOME"; } >>"$GITHUB_ENV"
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
-          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
-          # build's static musl target and pinned Zig (setup-musl.sh), the
-          # Zig in a folder of its own too: its /musl map is proven.
-          export PILL_MUSL_CACHE_DIR="$RUNNER_TEMP/musl-rebuild"
-          echo "PILL_MUSL_CACHE_DIR=$PILL_MUSL_CACHE_DIR" >>"$GITHUB_ENV"
-          "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$(uname -m)-unknown-linux-musl"
-          bash rebuild/source/pill/scripts/ci/setup-musl.sh
-          # pill-vm-net's Go, where the runner has none (the container).
-          bash rebuild/source/pill/scripts/ci/setup-go.sh
-      - name: Rebuild
-        working-directory: rebuild/source
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          OS: ${{ matrix.os }}
-          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
-          # Antigravity's public installed-app OAuth client secret, built
-          # into pill-hub (pill/crates/hub/src/providers.rs): kept out of the
-          # repository's files so secret scanning never stops a push.
-          PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
-          # Pill's own Telegram app, built into pill-node.
-          PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
-          PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
-        run: bash pill/scripts/build-release.sh "$VERSION" "$OS" "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/second"
+          name: rebuild-dist-${{ matrix.key }}
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/second/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rebuild-dist-${{ matrix.key }}
@@ -764,8 +641,8 @@ jobs:
   rebuild-macos:
     name: Rebuild macos-${{ matrix.key }}
     needs: prepare
-    runs-on: pill-macos-15-xlarge
-    timeout-minutes: 360
+    runs-on: boat-small
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -776,39 +653,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: rebuild/source
-          persist-credentials: false
-      - name: Tools, in a Cargo and rustup home of their own
+      - name: Reuse receipt (Run 51698578611)
         run: |
-          set -euo pipefail
-          # As rebuild's: another checkout path, Cargo home and rustup home
-          # than build-macos's.
-          export CARGO_HOME="$RUNNER_TEMP/cargo-rebuild" RUSTUP_HOME="$RUNNER_TEMP/rustup-rebuild"
-          { echo "CARGO_HOME=$CARGO_HOME"; echo "RUSTUP_HOME=$RUSTUP_HOME"; } >>"$GITHUB_ENV"
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
-          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
-          "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          brew install gnu-tar
-          # pill-vm-net's Go, which the runner has none of.
-          bash rebuild/source/pill/scripts/ci/setup-go.sh
-      - name: Rebuild
-        working-directory: rebuild/source
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          PILL_MACOS_PART: ${{ matrix.arch }}
-          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
-          # Antigravity's public installed-app OAuth client secret, built
-          # into pill-hub (pill/crates/hub/src/providers.rs): kept out of the
-          # repository's files so secret scanning never stops a push.
-          PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
-          # Pill's own Telegram app, built into pill-node.
-          PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
-          PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
-        run: bash pill/scripts/build-release.sh "$VERSION" macos "$RUNNER_TEMP/second"
+          mkdir -p "$RUNNER_TEMP/second/part"
+          echo "reused rebuild macos-${{ matrix.key }} from run 51698578611 (5c85ad54ba7c8fdfaba31a91481d99ebfa4c3db6)" >"$RUNNER_TEMP/second/part/resume.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rebuild-part-macos-${{ matrix.key }}
@@ -816,42 +664,26 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # package-macos-universal again, from the rebuilt parts alone.
   repackage-macos-universal:
     name: Repackage macOS
     needs: [prepare, app, rebuild-macos]
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: boat-small
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: rebuild/source
-          persist-credentials: false
+      # One-time v1.0.0 resume: reuse independent rebuild-dist-macos from Run 51698578611 (5c85ad54ba7c).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: app-dist
-          path: ${{ runner.temp }}/app-dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rebuild-part-macos-arm64
-          path: ${{ runner.temp }}/rebuild-parts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rebuild-part-macos-x86_64
-          path: ${{ runner.temp }}/rebuild-parts
-      - name: GNU tar
-        run: brew install gnu-tar
-      - name: Join and pack
-        working-directory: rebuild/source
-        env:
-          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          PILL_MACOS_PART: join
-          PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
-        run: bash pill/scripts/build-release.sh --parts "$RUNNER_TEMP/rebuild-parts" "$VERSION" macos "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/second"
+          name: rebuild-dist-macos
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/second/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rebuild-dist-macos
@@ -867,10 +699,43 @@ jobs:
     needs: [prepare, build, package-macos-universal, rebuild, repackage-macos-universal]
     runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source run 51698578611 provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base=5c85ad54ba7c8fdfaba31a91481d99ebfa4c3db6
+          changed="$(git diff --name-only "$base..HEAD")"
+          [ "$changed" = ".github/workflows/release.yml" ] || {
+            echo "::error::unexpected files changed since $base: $changed"
+            exit 1
+          }
+          run_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51698578611" --jq .head_sha)"
+          run_path="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51698578611" --jq .path)"
+          [ "$run_sha" = "$base" ] || { echo "::error::Run 51698578611 head_sha is $run_sha, not $base"; exit 1; }
+          [ "$run_path" = ".github/workflows/release.yml" ] || { echo "::error::Run 51698578611 path is $run_path"; exit 1; }
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51698578611/jobs" --paginate --jq '.jobs[] | "\(.name)\t\(.conclusion)"')"
+          for want in \
+            "Compare the build and the rebuild" \
+            "Sign and notarize macOS tarballs" \
+            "Desktop linux-x86_64" \
+            "Desktop linux-aarch64" \
+            "Guest images / Guest image x86_64" \
+            "Guest images / Guest image aarch64" \
+            "Live-state upgrade and rollback / Live-state upgrade and rollback"; do
+            printf '%s\n' "$jobs" | grep -qxF "${want}	success" || { echo "::error::Run 51698578611 did not succeed on $want"; exit 1; }
+          done
       # Each by its own name, never a pattern: what is compared is what the
       # jobs after this take, and nothing else.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -935,6 +800,9 @@ jobs:
     runs-on: pill-macos-15-xlarge
     # A stuck notarization queue must not hold a runner for hours.
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     # The same secrets as desktop's macOS leg, given to the signing step
     # only; no compiler or build script runs in this job.
     environment: apple-signing
@@ -943,15 +811,19 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: false
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: false
         with:
           name: dist-macos
           path: ${{ runner.temp }}/unsigned
       - name: GNU tar
+        if: false
         run: brew install gnu-tar
       - name: Sign, notarize and repack macOS tarballs
+        if: false
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -1047,6 +919,14 @@ jobs:
           APPLE_PASSWORD="$password" PILL_MACOS_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" PILL_MACOS_SIGN_KEYCHAIN="$keychain" \
             bash pill/scripts/sign-macos-tarballs.sh --in "$RUNNER_TEMP/unsigned" --out "$RUNNER_TEMP/signed" \
               --version "$VERSION" --team-id "$APPLE_TEAM_ID" "${notary[@]}"
+      # One-time v1.0.0 resume: reuse signed and notarized macOS tarballs from Run 51698578611 (5c85ad54ba7c).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-macos-tarballs
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/signed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-macos-tarballs
@@ -1066,6 +946,9 @@ jobs:
     container: ${{ matrix.container }}
     # A stuck notarization queue must not hold a runner for hours.
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     # The Apple signing secrets live in the `apple-signing` environment
     # (required reviewers, tags only), reached by a tag build's macOS leg and
     # sign-macos-tarballs alone. They are given to the signing step only,
@@ -1076,32 +959,43 @@ jobs:
       matrix:
         include:
           - { key: macos, bins: macos, runner: pill-macos-15-xlarge, target: universal-apple-darwin, arch: universal, container: "" }
-          # build's image (glibc 2.35), on ubuntu-24.04 (run on
-          # boat-xlarge).
-          - { key: linux-x86_64, bins: linux-x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, arch: x86_64, container: "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb" }
-          - { key: linux-aarch64, bins: linux-aarch64, runner: pill-linux-arm64-32c, target: aarch64-unknown-linux-gnu, arch: aarch64, container: "" }
+          # One-time v1.0.0 resume: Linux desktop legs reuse Run 51698578611 on boat-small.
+          - { key: linux-x86_64, bins: linux-x86_64, runner: boat-small, target: x86_64-unknown-linux-gnu, arch: x86_64, container: "" }
+          - { key: linux-aarch64, bins: linux-aarch64, runner: boat-small, target: aarch64-unknown-linux-gnu, arch: aarch64, container: "" }
     defaults:
       run:
         shell: bash
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.key != 'macos'
+        with:
+          name: desktop-${{ matrix.key }}
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/desktop
       - name: The container's base packages
-        if: matrix.container != ''
+        if: matrix.key == 'macos' && matrix.container != ''
         run: |
           bash -euo pipefail -c "$CONTAINER_BASE"
           mem_gb=$(awk '/^MemTotal:/{printf "%d", $2/1048576}' /proc/meminfo)
           if [ "${mem_gb:-0}" -ge 24 ]; then echo "CARGO_BUILD_JOBS=$(nproc)" >>"$GITHUB_ENV"; else echo "CARGO_BUILD_JOBS=4" >>"$GITHUB_ENV"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.key == 'macos'
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.key == 'macos'
         with:
           name: bin-${{ matrix.bins }}
           path: ${{ runner.temp }}/bin
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.key == 'macos'
         with:
           name: app-dist
           path: ${{ runner.temp }}/app-dist
       - name: Tools
+        if: matrix.key == 'macos'
         run: |
           set -euo pipefail
           case "$RUNNER_OS" in
@@ -1122,6 +1016,7 @@ jobs:
       # A step of its own: the one above hands the toolchain's PATH and homes
       # on to the steps after it.
       - name: Tauri CLI
+        if: matrix.key == 'macos'
         run: cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
       - name: Every entitlements plist signs (macOS)
         if: runner.os == 'macOS'
@@ -1142,6 +1037,7 @@ jobs:
         if: runner.os == 'macOS'
         run: /bin/bash pill/scripts/tests/build-release-macos-parts.sh
       - name: Sidecars
+        if: matrix.key == 'macos'
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
@@ -1219,6 +1115,7 @@ jobs:
             fi
           fi
       - name: Resources
+        if: matrix.key == 'macos'
         run: |
           set -euo pipefail
           # The web app the hub serves and the built-in plugins (without their
@@ -1236,6 +1133,7 @@ jobs:
           done
           find "$res" -type f | LC_ALL=C sort
       - name: Build
+        if: matrix.key == 'macos'
         working-directory: pill/desktop
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
@@ -1258,7 +1156,7 @@ jobs:
         # notices in Contents/Resources, and nothing of it in Contents/MacOS.
         run: bash pill/scripts/check-macos-app.sh "pill/desktop/target/$TARGET/release/bundle/macos/Pill.app"
       - name: Inspect the Linux packages
-        if: runner.os == 'Linux'
+        if: false
         env:
           TARGET: ${{ matrix.target }}
         # What each of the .deb, .rpm and .AppImage holds and asks for: the
@@ -1435,6 +1333,7 @@ jobs:
           spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
           xcrun stapler validate "$dmg"
       - name: Pack
+        if: matrix.key == 'macos'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TARGET: ${{ matrix.target }}
@@ -1474,17 +1373,41 @@ jobs:
   vm-image:
     name: Guest images
     needs: prepare
-    uses: ./.github/workflows/vm-image.yml
-    with:
-      version: ${{ needs.prepare.outputs.version }}
-      source_date_epoch: ${{ needs.prepare.outputs.source_date_epoch }}
+    runs-on: boat-small
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Verify Guest images passed in Run 51698578611
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51698578611/jobs" --paginate --jq '.jobs[] | "\(.name)\t\(.conclusion)"')"
+          for want in "Guest images / Guest image x86_64" "Guest images / Guest image aarch64"; do
+            printf '%s\n' "$jobs" | grep -qxF "${want}	success" || { echo "::error::Run 51698578611 did not succeed on $want"; exit 1; }
+          done
 
   # The gate: live-state upgrade, migration and rollback, on the commit
   # being released. `sums` needs it, so `attest` and `draft-release` do too.
   upgrade-rollback:
     name: Live-state upgrade and rollback
     needs: prepare
-    uses: ./.github/workflows/upgrade-rollback.yml
+    runs-on: boat-small
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Verify Live-state upgrade and rollback passed in Run 51698578611
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51698578611/jobs" --paginate --jq '.jobs[] | "\(.name)\t\(.conclusion)"')"
+          printf '%s\n' "$jobs" | grep -qxF "Live-state upgrade and rollback / Live-state upgrade and rollback	success" \
+            || { echo "::error::Run 51698578611 did not succeed on Live-state upgrade and rollback"; exit 1; }
 
   # The live harness smoke gate (harness-smoke.yml, pinned): every built-in
   # harness at its pin driven live on the commit being released. `sums`
@@ -1518,6 +1441,9 @@ jobs:
       || (needs.prepare.outputs.dry_run == 'true' && needs.sign-macos-tarballs.result == 'skipped')) }}
     runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     # GitHub's hosted runners' locale (C.UTF-8), whatever runs the job.
     env:
       LANG: C.UTF-8
@@ -1549,6 +1475,9 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: vmimage-*
+          run-id: 51698578611
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
