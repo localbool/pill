@@ -232,6 +232,17 @@ fn said_schema(tool: &ToolSpec, tier: Core) -> Option<(String, bool)> {
     Some(if slim.len() < served.len() { (slim, true) } else { (served, false) })
 }
 
+/// A tool whose schema an opening may say.
+struct Candidate<'a> {
+    /// Its place in the server's list.
+    at: usize,
+    name: &'a str,
+    /// Its input schema, as [`said_schema`] says it.
+    input: String,
+    slim: bool,
+    rank: (u8, usize),
+}
+
 /// What an opening says of the thread's tools for a harness that loads them
 /// lazily: the input schemas of the tools a thread of its [`tier`] reaches
 /// for first (`in_project`: the turn names its project), read from the
@@ -249,20 +260,20 @@ pub fn note(harness: &str, server: &str, in_project: bool, tools: &[ToolSpec]) -
         return None;
     }
     let tier = tier(in_project, tools);
-    let mut schemas: Vec<(usize, &str, String, bool, (u8, usize))> = Vec::new();
+    let mut schemas: Vec<Candidate> = Vec::new();
     for (at, tool) in tools.iter().enumerate() {
         let Some(rank) = rank(&tool.name, tier) else { continue };
         let (input, slim) = said_schema(tool, tier)?;
         if input.len() <= PER_TOOL_MAX {
-            schemas.push((at, tool.name.as_str(), input, slim, rank));
+            schemas.push(Candidate { at, name: &tool.name, input, slim, rank });
         }
     }
     let mut order: Vec<usize> = (0..schemas.len()).collect();
-    order.sort_by_key(|&i| (schemas[i].4, schemas[i].2.len(), schemas[i].0));
+    order.sort_by_key(|&i| (schemas[i].rank, schemas[i].input.len(), schemas[i].at));
     let mut used = 0usize;
     let mut picked: Vec<usize> = Vec::new();
     for i in order {
-        let size = schemas[i].2.len();
+        let size = schemas[i].input.len();
         if used + size > BUDGET {
             continue;
         }
@@ -270,8 +281,8 @@ pub fn note(harness: &str, server: &str, in_project: bool, tools: &[ToolSpec]) -
         picked.push(i);
     }
     picked.sort_unstable();
-    let lines: Vec<String> = picked.iter().map(|&i| format!("- `{}`: {}", schemas[i].1, schemas[i].2)).collect();
-    let slim = picked.iter().any(|&i| schemas[i].3);
+    let lines: Vec<String> = picked.iter().map(|&i| format!("- `{}`: {}", schemas[i].name, schemas[i].input)).collect();
+    let slim = picked.iter().any(|&i| schemas[i].slim);
     let index = tools.iter().find(|tool| tool.name == "tool_find").map(|find| find.description.trim()).filter(|said| !said.is_empty());
     let mut said = Vec::new();
     if !lines.is_empty() {
