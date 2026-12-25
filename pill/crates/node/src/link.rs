@@ -1712,11 +1712,22 @@ async fn dial_local(path: &std::path::Path) -> anyhow::Result<tokio::net::UnixSt
     Ok(stream)
 }
 
+/// The same on Windows, where a hub's local socket is a named pipe and the
+/// file at `path` only names it (`pill_platform::transport::hub_pipe`). The
+/// system says who listens there too: the pipe must be this user's and open
+/// to this user alone, checked before a word is said to it. The hub's end is
+/// closed to everyone else by that same list, and the hub then checks this
+/// node's key like any node's.
+#[cfg(windows)]
+async fn dial_local(path: &std::path::Path) -> anyhow::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    pill_platform::transport::hub_pipe::connect(path, Duration::from_secs(10)).await.map_err(|err| anyhow::anyhow!("{}: {err}", path.display()))
+}
+
 /// One connection, from dial to drop.
 async fn connected(node: &Arc<Node>) -> anyhow::Result<()> {
     let config = &node.shared.config;
     if let Some(path) = local_socket(&config.hub) {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let stream = dial_local(path).await?;
             let (stream, progress) = Tracked::new(stream);
@@ -1726,7 +1737,7 @@ async fn connected(node: &Arc<Node>) -> anyhow::Result<()> {
                 .map_err(|_| anyhow::anyhow!("no answer at {}", path.display()))??;
             return over(node, socket, progress, Session::default()).await;
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         anyhow::bail!("{}: a hub's local socket cannot be dialled on this system", path.display());
     }
     let (socket, progress) = tokio::time::timeout(Duration::from_secs(10), dial_remote(&config.hub))
@@ -3434,6 +3445,49 @@ fn welcome_mcp(mcp: &crate::mcp_proxy::McpProxy, hub_mcp: bool, clear_cooldowns:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On Windows a hub's local socket is a named pipe the file at its path
+    /// names: the node dials it and speaks its WebSocket over it, both ways,
+    /// as over a Unix socket. A hub not there yet is an error that names the
+    /// path, so the node tries again.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_hubs_local_socket_is_dialled_through_the_pipe_its_file_names() {
+        use pill_platform::transport::{Endpoint, windows::bind};
+        let dir = std::env::temp_dir().join(format!("pill-node-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("node.sock");
+        let hub = format!("unix:{}", socket.display());
+        let path = local_socket(&hub).expect("a local address, drive letter and all");
+        assert_eq!(path, socket);
+        let early = dial_local(path).await.unwrap_err().to_string();
+        assert!(early.contains("node.sock"), "{early}");
+
+        let name = format!(r"\\.\pipe\pill-hub-test-link-{}", std::process::id());
+        let listener = bind(&Endpoint::from(name.clone())).unwrap();
+        std::fs::write(&socket, &name).unwrap();
+        let served = std::thread::spawn(move || {
+            let mut line = tokio_tungstenite::tungstenite::accept(listener.accept().unwrap()).unwrap();
+            let asked = line.read().unwrap();
+            // Longer than a pipe's buffer: read as it is written.
+            line.send(Message::Binary(vec![7u8; 300_000])).unwrap();
+            // Until the node's end goes.
+            while line.read().is_ok() {}
+            asked
+        });
+        let (stream, progress) = Tracked::new(dial_local(path).await.unwrap());
+        let (mut line, _) = tokio_tungstenite::client_async("ws://localhost/", stream).await.unwrap();
+        futures::SinkExt::send(&mut line, Message::Text("hello".into())).await.unwrap();
+        let answer = futures::StreamExt::next(&mut line).await.unwrap().unwrap();
+        assert_eq!(answer.into_data(), vec![7u8; 300_000]);
+        drop((line, progress));
+        // Waited for off this runtime's thread: a dropped pipe closes only
+        // once its runtime has run again.
+        let asked = tokio::task::spawn_blocking(move || served.join().unwrap()).await.unwrap();
+        assert_eq!(asked, Message::Text("hello".into()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// #36562 R1-N2 (#36848): a welcome from a hub that carries MCP
     /// servers says so, takes the servers whose `initialize` went

@@ -20,8 +20,13 @@
 //!   (`false` while it runs none: standalone, a shadow, demoted, revoked or
 //!   no `pill-node` beside it), so the desktop app offers a page the
 //!   proof that it is on this machine only while there is a node to check
-//!   it (Ruling 44). `runner` is whether the hub's runner still moves, one
-//!   word (`starting`, `healthy`, `stalled`, `disabled`;
+//!   it (Ruling 44). `local_node_connected` is whether that node has its
+//!   line to the hub now: `false` with `local_node: true` is a node that
+//!   runs and has not connected (yet, just after a start, or at all). It
+//!   never decides `ok`: a hub whose node is away still serves every
+//!   client, and the node connects only once the hub does. `runner` is
+//!   whether the hub's runner still moves, one word (`starting`,
+//!   `healthy`, `stalled`, `disabled`;
 //!   [`crate::runner::health::RunnerState`]), with `runner_lag_ms` and
 //!   `runner_rev_lag`, numbers alone, never its stage or a thread: a hub
 //!   whose runner is stalled answers 503 with `ok: false` though its phase
@@ -434,6 +439,37 @@ impl GzipCache {
     }
 }
 
+/// The line this machine's node keeps to the hub that runs it, once the hub
+/// started one: read as it is now, never kept as a word that could go stale.
+#[derive(Default)]
+pub struct LocalLink(std::sync::OnceLock<(crate::outbox::Outbox, pill_proto::NodeId)>);
+
+impl LocalLink {
+    /// The hub started `node`, whose line is kept in `outbox`.
+    pub(crate) fn follow(&self, outbox: crate::outbox::Outbox, node: pill_proto::NodeId) {
+        let _ = self.0.set((outbox, node));
+    }
+
+    /// Whether the node the hub started is connected now; `false` with none.
+    pub fn connected(&self) -> bool {
+        self.0.get().is_some_and(|(outbox, node)| outbox.connected(node))
+    }
+}
+
+impl std::fmt::Debug for LocalLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalLink").field("connected", &self.connected()).finish()
+    }
+}
+
+/// What `/healthz` says of this machine's node: whether it runs under the
+/// hub now, and whether it is connected to it (never when it does not run).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LocalNodeNow {
+    runs: bool,
+    connected: bool,
+}
+
 /// Which hub this is: what `/pill.json` and every welcome say of it
 /// (public keys alone), and what `/healthz` reads of it now (whether its
 /// node runs, whether its runner moves), never a secret.
@@ -457,6 +493,9 @@ pub struct HubIds {
     /// read by the desktop app before it offers a page this machine's host
     /// proof (Ruling 44).
     pub local_node: Arc<AtomicBool>,
+    /// Whether that node has its line to the hub now: `/healthz`'s
+    /// `local_node_connected`.
+    pub local_link: Arc<LocalLink>,
     /// Whether the hub's runner still moves: `/healthz`'s `runner`,
     /// `runner_lag_ms` and `runner_rev_lag`, and a stalled one fails it.
     /// None (a front with no runner beside it): `disabled`.
@@ -467,6 +506,12 @@ impl HubIds {
     /// What `/healthz` says of the runner now: a word and two numbers.
     pub fn runner(&self) -> crate::runner::health::RunnerPublic {
         self.runner_health.as_ref().map(|health| health.public()).unwrap_or(crate::runner::health::RunnerPublic::DISABLED)
+    }
+
+    /// What `/healthz` says of this machine's node now.
+    fn local_node_now(&self) -> LocalNodeNow {
+        let runs = self.local_node.load(Ordering::Acquire);
+        LocalNodeNow { runs, connected: runs && self.local_link.connected() }
     }
 
     /// `/pill.json`'s body: where the feed is, and the keys there are.
@@ -933,7 +978,7 @@ impl Front {
                     Some(dir) => tokio::fs::read(dir.join(BUILD_STAMP)).await.ok().and_then(|bytes| AppBuild::parse(&bytes).app_version),
                     None => None,
                 };
-                let (healthy, body) = healthz_body(&crate::phase::status(), &self.version, app_version, crate::gateway::upgrade_now(), self.ids.local_node.load(Ordering::Relaxed), self.ids.runner());
+                let (healthy, body) = healthz_body(&crate::phase::status(), &self.version, app_version, crate::gateway::upgrade_now(), self.ids.local_node_now(), self.ids.runner());
                 let body = body.to_string();
                 write_response(stream, if healthy { 200 } else { 503 }, "application/json", &[("cache-control", "no-store"), ANY_ORIGIN], body.as_bytes(), head_only, keep_alive).await
             }
@@ -1182,11 +1227,12 @@ fn guards_framing(extra: &[(&str, &str)]) {
 /// held in one part shows which, and for how long. Never the last tick's
 /// detail, which is the watchdog's to say. `gateway` is where the
 /// gateway's replacement after an update is, as a word alone;
-/// `local_node`, whether this machine's node runs under the hub now.
+/// `local_node`, whether this machine's node runs under the hub now, and
+/// `local_node_connected` whether it is connected: said, never failed on.
 /// `runner`, whether its runner still moves, in a word and two numbers
 /// alone (never its stage, a thread, a node or an error): a healthy hub
 /// whose runner is stalled fails, so whatever supervises it sees the stall.
-fn healthz_body(status: &crate::phase::Status, version: &str, app_version: Option<String>, gateway: crate::gateway::Upgrade, local_node: bool, runner: crate::runner::health::RunnerPublic) -> (bool, serde_json::Value) {
+fn healthz_body(status: &crate::phase::Status, version: &str, app_version: Option<String>, gateway: crate::gateway::Upgrade, local_node: LocalNodeNow, runner: crate::runner::health::RunnerPublic) -> (bool, serde_json::Value) {
     let runner_ok = runner.state != crate::runner::health::RunnerState::Stalled;
     let healthy = status.phase == crate::phase::Phase::Healthy && runner_ok;
     let mut body = serde_json::json!({
@@ -1196,7 +1242,8 @@ fn healthz_body(status: &crate::phase::Status, version: &str, app_version: Optio
         "app_version": app_version,
         "phase_elapsed_ms": u64::try_from(status.elapsed.as_millis()).unwrap_or(u64::MAX),
         "gateway_upgrade": gateway.name(),
-        "local_node": local_node,
+        "local_node": local_node.runs,
+        "local_node_connected": local_node.connected,
         "runner": runner.state.name(),
         "runner_lag_ms": runner.lag_ms,
         "runner_rev_lag": runner.rev_lag,
@@ -1210,6 +1257,9 @@ fn healthz_body(status: &crate::phase::Status, version: &str, app_version: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NO_NODE: LocalNodeNow = LocalNodeNow { runs: false, connected: false };
+    const LINKED: LocalNodeNow = LocalNodeNow { runs: true, connected: true };
 
     #[test]
     fn a_policy_says_frame_ancestors_only_as_a_directive_of_its_own_in_any_case() {
@@ -1372,7 +1422,7 @@ mod tests {
 
     #[tokio::test]
     async fn pill_json_says_which_hub_this_is_by_its_public_keys_alone() {
-        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), local_node: Arc::new(AtomicBool::new(true)), runner_health: None };
+        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None };
         let relay_on = ids.relay_on.clone();
         let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids, streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
         let (head, body) = asked(&front, &get("GET", "/pill.json")).await;
@@ -1401,18 +1451,18 @@ mod tests {
         let none = crate::gateway::Upgrade::None;
         let starting = RunnerPublic { state: RunnerState::Starting, lag_ms: 0, rev_lag: 0 };
         let runs = RunnerPublic { state: RunnerState::Healthy, lag_ms: 3, rev_lag: 1 };
-        let (ok, body) = healthz_body(&status(Phase::Booting { part: "channels_start" }, 2_345), "0.4.0", None, none, false, starting);
+        let (ok, body) = healthz_body(&status(Phase::Booting { part: "channels_start" }, 2_345), "0.4.0", None, none, NO_NODE, starting);
         assert!(!ok);
-        assert_eq!(body, serde_json::json!({ "ok": false, "phase": "booting", "part": "channels_start", "phase_elapsed_ms": 2_345, "version": "0.4.0", "app_version": null, "gateway_upgrade": "none", "local_node": false, "runner": "starting", "runner_lag_ms": 0, "runner_rev_lag": 0 }));
-        assert_eq!(body.as_object().unwrap().len(), 11, "{body}");
-        let (_, body) = healthz_body(&status(Phase::Binding { part: "nodes" }, 7), "0.4.0", None, none, false, starting);
+        assert_eq!(body, serde_json::json!({ "ok": false, "phase": "booting", "part": "channels_start", "phase_elapsed_ms": 2_345, "version": "0.4.0", "app_version": null, "gateway_upgrade": "none", "local_node": false, "local_node_connected": false, "runner": "starting", "runner_lag_ms": 0, "runner_rev_lag": 0 }));
+        assert_eq!(body.as_object().unwrap().len(), 12, "{body}");
+        let (_, body) = healthz_body(&status(Phase::Binding { part: "nodes" }, 7), "0.4.0", None, none, NO_NODE, starting);
         assert_eq!((body["phase"].as_str(), body["part"].as_str(), body["phase_elapsed_ms"].as_u64()), (Some("binding"), Some("nodes"), Some(7)), "{body}");
-        let (_, body) = healthz_body(&status(Phase::MigratingSchema { step: 2, total: 5 }, 40), "0.4.0", None, none, false, starting);
+        let (_, body) = healthz_body(&status(Phase::MigratingSchema { step: 2, total: 5 }, 40), "0.4.0", None, none, NO_NODE, starting);
         assert_eq!((body["phase"].as_str(), body.get("part"), body["phase_elapsed_ms"].as_u64()), (Some("migrating_schema"), None, Some(40)), "{body}");
-        let (ok, body) = healthz_body(&status(Phase::Healthy, 9_000), "0.4.0", Some("0.4.0+1a2b".into()), none, true, runs);
+        let (ok, body) = healthz_body(&status(Phase::Healthy, 9_000), "0.4.0", Some("0.4.0+1a2b".into()), none, LINKED, runs);
         assert!(ok);
-        assert_eq!(body, serde_json::json!({ "ok": true, "phase": "healthy", "phase_elapsed_ms": 9_000, "version": "0.4.0", "app_version": "0.4.0+1a2b", "gateway_upgrade": "none", "local_node": true, "runner": "healthy", "runner_lag_ms": 3, "runner_rev_lag": 1 }));
-        assert_eq!(body.as_object().unwrap().len(), 10, "{body}");
+        assert_eq!(body, serde_json::json!({ "ok": true, "phase": "healthy", "phase_elapsed_ms": 9_000, "version": "0.4.0", "app_version": "0.4.0+1a2b", "gateway_upgrade": "none", "local_node": true, "local_node_connected": true, "runner": "healthy", "runner_lag_ms": 3, "runner_rev_lag": 1 }));
+        assert_eq!(body.as_object().unwrap().len(), 11, "{body}");
         assert!(body.get("detail").is_none(), "the tick's detail is never said here: {body}");
     }
 
@@ -1432,12 +1482,12 @@ mod tests {
             (Upgrade::Ready, "ready"),
             (Upgrade::Degraded, "degraded"),
         ] {
-            let (ok, body) = healthz_body(&healthy, "0.4.0", None, state, false, crate::runner::health::RunnerPublic::DISABLED);
+            let (ok, body) = healthz_body(&healthy, "0.4.0", None, state, NO_NODE, crate::runner::health::RunnerPublic::DISABLED);
             assert!(ok, "the hub serves whatever the gateway does: {body}");
             assert_eq!(body["gateway_upgrade"], word, "{body}");
             assert_eq!(serde_json::to_value(state).unwrap(), word, "the view says it as /healthz does");
             let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys.len(), 10, "only ok, phase, version, app_version, phase_elapsed_ms, gateway_upgrade, local_node, runner, runner_lag_ms and runner_rev_lag: {body}");
+            assert_eq!(keys.len(), 11, "only ok, phase, version, app_version, phase_elapsed_ms, gateway_upgrade, local_node, local_node_connected, runner, runner_lag_ms and runner_rev_lag: {body}");
             let text = body.to_string();
             for never in ["pid", "process", "/", "error", "recycle", "stale"] {
                 assert!(!text.contains(never), "`{never}` in {text}");
@@ -1457,12 +1507,12 @@ mod tests {
         use crate::runner::health::{RunnerPublic, RunnerState};
         let status = |phase| Status { phase, elapsed: std::time::Duration::from_millis(5), detail: Some("thread thr_01MACTW60X99Q0EPR2FB75GQP4 /tmp/x error pid 7".into()) };
         let stalled = RunnerPublic { state: RunnerState::Stalled, lag_ms: 1_653_000, rev_lag: 42 };
-        let (ok, body) = healthz_body(&status(Phase::Healthy), "0.4.0", None, Upgrade::None, true, stalled);
+        let (ok, body) = healthz_body(&status(Phase::Healthy), "0.4.0", None, Upgrade::None, LINKED, stalled);
         assert!(!ok, "a stalled runner fails a healthy hub: {body}");
         assert_eq!((body["ok"].as_bool(), body["phase"].as_str(), body["runner"].as_str()), (Some(false), Some("healthy"), Some("stalled")), "{body}");
         assert_eq!((body["runner_lag_ms"].as_u64(), body["runner_rev_lag"].as_u64()), (Some(1_653_000), Some(42)), "{body}");
         for state in [RunnerState::Starting, RunnerState::Healthy, RunnerState::Disabled] {
-            let (ok, body) = healthz_body(&status(Phase::Healthy), "0.4.0", None, Upgrade::None, false, RunnerPublic { state, lag_ms: 10, rev_lag: 0 });
+            let (ok, body) = healthz_body(&status(Phase::Healthy), "0.4.0", None, Upgrade::None, NO_NODE, RunnerPublic { state, lag_ms: 10, rev_lag: 0 });
             assert!(ok, "{state:?}: {body}");
             assert_eq!(body["runner"], state.name(), "{body}");
         }
@@ -1472,11 +1522,11 @@ mod tests {
         for phase in &phases {
             for upgrade in upgrades {
                 for state in states {
-                    let (ok, body) = healthz_body(&status(phase.clone()), "0.4.0", None, upgrade, false, RunnerPublic { state, lag_ms: 7, rev_lag: 3 });
+                    let (ok, body) = healthz_body(&status(phase.clone()), "0.4.0", None, upgrade, NO_NODE, RunnerPublic { state, lag_ms: 7, rev_lag: 3 });
                     assert_eq!(ok, *phase == Phase::Healthy && state != RunnerState::Stalled, "{body}");
                     assert_eq!(body["runner"], state.name(), "{body}");
                     let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).filter(|key| *key != "part").collect();
-                    assert_eq!(keys.len(), 10, "{body}");
+                    assert_eq!(keys.len(), 11, "{body}");
                     let text = body.to_string();
                     for never in ["pid", "process", "/", "error", "recycle", "stale", "thr_", "nod_", "msg:", "startup:", "tid", "detail", "stage"] {
                         assert!(!text.contains(never), "`{never}` in {text}");
@@ -1564,6 +1614,41 @@ mod tests {
         flag.store(true, Ordering::Relaxed);
         let (_, body) = asked(&front, &get("GET", "/pill.json")).await;
         assert!(!body.contains("local_node"), "{body}");
+    }
+
+    /// A node that runs under the hub and is not connected to it is said so,
+    /// as it is now (never hidden behind `local_node: true`), and fails
+    /// nothing: the hub serves, and the node connects after it does.
+    #[tokio::test]
+    async fn healthz_says_whether_this_machines_node_is_connected_now_and_never_fails_on_it() {
+        use crate::phase::{Phase, Status};
+        let node: pill_proto::NodeId = pill_proto::IdGen::new().id(1);
+        let outbox = crate::outbox::Outbox::default();
+        let ids = HubIds::default();
+        let (runs, link) = (ids.local_node.clone(), ids.local_link.clone());
+        let front = Front { app: None, version: "0.4.0".into(), fleet: None, ids: ids.clone(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
+        let said = async || {
+            let (_, body) = asked(&front, &get("GET", "/healthz")).await;
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(!body.contains("nod_"), "a word, never which node: {body}");
+            (json["local_node"].clone(), json["local_node_connected"].clone())
+        };
+        assert_eq!(said().await, (false.into(), false.into()), "none started yet");
+        link.follow(outbox.clone(), node.clone());
+        runs.store(true, Ordering::Relaxed);
+        assert_eq!(said().await, (true.into(), false.into()), "it runs, and has not connected");
+        let healthy = Status { phase: Phase::Healthy, elapsed: std::time::Duration::from_millis(1), detail: None };
+        let (ok, body) = healthz_body(&healthy, "0.4.0", None, crate::gateway::Upgrade::None, ids.local_node_now(), crate::runner::health::RunnerPublic::DISABLED);
+        assert!(ok && body["ok"] == true, "the hub serves without it: {body}");
+        let (line, frames) = outbox.line();
+        outbox.put(&node, 1, line);
+        assert_eq!(said().await, (true.into(), true.into()), "connected");
+        runs.store(false, Ordering::Relaxed);
+        assert_eq!(said().await, (false.into(), false.into()), "stopped or revoked: no node of the hub's is connected");
+        runs.store(true, Ordering::Relaxed);
+        outbox.take(&node, 1);
+        assert_eq!(said().await, (true.into(), false.into()), "its line went: said at once");
+        drop(frames);
     }
 
     /// An app folder whose stamp says `text`.

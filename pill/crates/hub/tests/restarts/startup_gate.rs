@@ -549,7 +549,9 @@ fn a_standalone_hub_says_it_runs_no_local_node() {
 /// A hub that runs this machine's node says `local_node: true` once
 /// healthy; revoking another machine's node leaves it, and revoking this
 /// one's clears it at once (no restart), so the desktop app stops offering
-/// pages this machine's host proof (Ruling 44).
+/// pages this machine's host proof (Ruling 44). `local_node_connected` is
+/// said beside it as that node's line is now: not while the program only
+/// runs, while a line of its own is up, and not once that ends.
 #[test]
 fn revoking_this_machines_node_clears_local_node() {
     let _one = one_at_a_time();
@@ -569,7 +571,26 @@ fn revoking_this_machines_node_clears_local_node() {
     let address = std::fs::read_to_string(data.join(pill_hub::CLIENTS_ADDRESS_FILE)).expect("the feed is up");
     let (_, up) = healthz(&address);
     assert_eq!(up["local_node"], json!(true), "this machine's node runs under the hub: {up}\n{}", log_of(&log));
-    let node = std::fs::read_to_string(data.join("local-node").join("id")).expect("the local node's id").trim().to_owned();
+    assert_eq!((&up["ok"], &up["local_node_connected"]), (&json!(true), &json!(false)), "it runs and never dialled: said, and no failure: {up}");
+    let kept = |name: &str| std::fs::read_to_string(data.join("local-node").join(name)).unwrap_or_else(|err| panic!("the local node's {name}: {err}")).trim().to_owned();
+    let node = kept("id");
+
+    // Its line up, then gone, as this machine's node by its id and key.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let line = match runtime.block_on(StandIn::hello(&format!("ws://127.0.0.1:{port}"), &node, &kept("key"))) {
+        Greeted::Welcomed(line, _) => line,
+        Greeted::Refused(why) => panic!("this machine's node is not welcomed: {why}\n{}", log_of(&log)),
+    };
+    let connected = |is: bool| {
+        wait(&format!("local_node_connected: {is}"), QUICK, || {
+            let (_, body) = healthz(&address);
+            assert_eq!((&body["ok"], &body["local_node"]), (&json!(true), &json!(true)), "{body}");
+            (body["local_node_connected"] == json!(is)).then_some(())
+        })
+    };
+    connected(true);
+    runtime.block_on(async move { drop(line) });
+    connected(false);
 
     // Another machine's node revoked first: this one's still runs, so the
     // word stays (an unconditional clear fails here). The command's answer
@@ -590,7 +611,7 @@ fn revoking_this_machines_node_clears_local_node() {
         let (code, body) = healthz(&address);
         (body["local_node"] == json!(false)).then_some((code, body))
     });
-    assert_eq!((code, &after["ok"]), (200, &json!(true)), "still healthy, with no local node: {after}");
+    assert_eq!((code, &after["ok"], &after["local_node_connected"]), (200, &json!(true), &json!(false)), "still healthy, with no local node: {after}");
     drop(hub);
 }
 

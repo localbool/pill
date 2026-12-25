@@ -1553,10 +1553,12 @@ impl Hub {
         // `/healthz`: set once it is started below, cleared by a demotion
         // or by that node's revoke (`Places::local_node_on`).
         let local_node_on = places.local_node_on.clone();
+        // And whether that node is connected, once there is one to follow.
+        let local_link = Arc::new(front::LocalLink::default());
         let clients = match &config.clients {
             Some(listen) => {
                 let needs = clients::needs(record.clone(), transcripts.clone(), keys.clone(), way.clone(), files.clone(), setup.clone(), usage_store.clone(), config.clients_room);
-                let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), local_node: local_node_on.clone(), runner_health: Some(runner_health.clone()) };
+                let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), local_node: local_node_on.clone(), local_link: local_link.clone(), runner_health: Some(runner_health.clone()) };
                 // An app of another release than this hub's (an update that
                 // put the new app where this hub does not read it) is said.
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
@@ -2141,7 +2143,11 @@ impl Hub {
             }
             None => None,
         };
-        local_node_on.store(local.is_some(), std::sync::atomic::Ordering::Relaxed);
+        if let Some(local) = &local {
+            local_link.follow(outbox.clone(), local.id.clone());
+        }
+        // After what it follows is set: who reads `true` finds it.
+        local_node_on.store(local.is_some(), std::sync::atomic::Ordering::Release);
         // A revoke of this node that landed between `local::paired`'s look
         // and the store above cleared the flag before it was set, so it is
         // read again now: a revoke in the record by then is seen here, and
@@ -2152,7 +2158,7 @@ impl Hub {
             let id = local.id.clone();
             let gone = record.read_fast(move |store| store.find::<pill_proto::Node>(id.as_str())).await.map_or(true, |row| row.is_none_or(|node| node.revoked));
             if gone {
-                local_node_on.store(false, std::sync::atomic::Ordering::Relaxed);
+                local_node_on.store(false, std::sync::atomic::Ordering::Release);
             }
         }
 
@@ -2240,7 +2246,7 @@ impl Hub {
             // cleared before anything below that may take a while (this
             // machine's node stop and the channels' stop are both awaited),
             // not after them.
-            on_local_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+            on_local_flag.store(false, std::sync::atomic::Ordering::Release);
             on_sweeps.abort_all();
             for task in &stop_on_demotion {
                 task.abort();

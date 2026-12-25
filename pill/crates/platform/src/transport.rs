@@ -13,6 +13,8 @@
 //!   by its pipe's owner and DACL before a byte is sent to it. An `AF_UNIX`
 //!   stream adapter only where a peer speaks nothing else (libkrun's exec and
 //!   network sockets).
+//! - The hub's own local sockets are pipes too, named by a pointer file:
+//!   [`hub_pipe`].
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -20,6 +22,7 @@ use std::path::PathBuf;
 
 use crate::PlatformCapability;
 
+pub mod hub_pipe;
 #[cfg(windows)]
 pub mod windows;
 

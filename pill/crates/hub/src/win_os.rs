@@ -14,7 +14,7 @@
 //! default DACL.
 //!
 //! A caller reads the pointer (a regular file, never a link or junction,
-//! naming a `\\.\pipe\pill-` pipe), opens the pipe, and refuses it before
+//! naming a `\\.\pipe\pill-hub-` pipe), opens the pipe, and refuses it before
 //! it writes a word (a key, a token, a command) unless the pipe is this
 //! user's alone ([`check_server`]): a hub that ended leaves its name free
 //! for another account to take.
@@ -27,7 +27,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
@@ -36,20 +36,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use pill_platform::storage::{OsStorage, PrivateStorage};
-use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
+use pill_platform::transport::hub_pipe::refuse_link;
+// What a caller does is the same for the hub's command line and its node.
+pub use pill_platform::transport::hub_pipe::{check_server, connect as connect_pipe_from_file, read_pointer, PIPE_PREFIX};
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_PIPE_BUSY, HANDLE_FLAG_INHERIT, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
+    CloseHandle, GetHandleInformation, GetLastError, LocalFree, SetHandleInformation, ERROR_PIPE_BUSY, HANDLE_FLAG_INHERIT, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
     INVALID_HANDLE_VALUE, STILL_ACTIVE,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER,
-    ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, OPEN_EXISTING, SECURITY_IDENTIFICATION,
@@ -91,11 +91,6 @@ pub fn child_creation_flags() -> u32 {
     }
 }
 
-/// What every pipe the hub serves is named first; what a caller admits.
-pub const PIPE_PREFIX: &str = r"\\.\pipe\pill-";
-/// The hub's own pipes.
-const HUB_PIPE_PREFIX: &str = r"\\.\pipe\pill-hub-";
-
 fn last_error(what: &str) -> io::Error {
     // SAFETY: GetLastError only reads this thread's last error code.
     let code = unsafe { GetLastError() };
@@ -109,7 +104,7 @@ impl Drop for Local {
     fn drop(&mut self) {
         if !self.0.is_null() {
             // SAFETY: the pointer came from a call that allocates with
-            // LocalAlloc (ConvertSidToStringSidW, GetSecurityInfo,
+            // LocalAlloc (ConvertSidToStringSidW,
             // ConvertStringSecurityDescriptorToSecurityDescriptorW) and is
             // freed here once.
             unsafe { LocalFree(self.0) };
@@ -212,73 +207,6 @@ impl OwnerOnly {
     }
 }
 
-/// An ACE that allows (`ACCESS_ALLOWED_ACE_TYPE`).
-const ACCESS_ALLOWED: u8 = 0;
-
-/// Refuses the server end of a pipe unless it is this user's and closed to
-/// everyone else: owned by this process's user, with a DACL (a missing one
-/// lets everyone in) every entry of which allows that user alone. Anything
-/// it cannot read, and any other entry (another account's, a group's, a
-/// deny, an audit), is refused: so is a pipe made with the default DACL,
-/// which lets SYSTEM and the Administrators in.
-pub fn check_server(pipe: &impl AsRawHandle) -> io::Result<()> {
-    check_server_raw(pipe.as_raw_handle())
-}
-
-fn check_server_raw(handle: RawHandle) -> io::Result<()> {
-    let user = User::current()?;
-    let refused = |why: &str| io::Error::new(io::ErrorKind::PermissionDenied, format!("the hub's pipe is not this user's alone: {why}"));
-    let mut owner: PSID = null_mut();
-    let mut dacl: *mut ACL = null_mut();
-    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: the handle is the pipe's, open for the call; the owner and
-    // DACL it gives point inside the descriptor, LocalAlloc'd and freed by
-    // `_sd` after the last use of either.
-    let error = unsafe {
-        GetSecurityInfo(handle, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, null_mut(), &mut dacl, null_mut(), &mut sd)
-    };
-    let _sd = Local(sd);
-    if error != ERROR_SUCCESS {
-        return Err(io::Error::new(io::Error::from_raw_os_error(error as i32).kind(), format!("the hub's pipe: its security could not be read (Windows error {error})")));
-    }
-    // SAFETY: both SIDs are valid while `_sd` and `user` live.
-    if owner.is_null() || unsafe { EqualSid(owner, user.sid()) } == 0 {
-        return Err(refused("another account owns it"));
-    }
-    if dacl.is_null() {
-        return Err(refused("it has no access list, so everyone may open it"));
-    }
-    let mut size = ACL_SIZE_INFORMATION { AceCount: 0, AclBytesInUse: 0, AclBytesFree: 0 };
-    // SAFETY: the DACL is valid while `_sd` lives; the structure is as long
-    // as the length passed.
-    let ok = unsafe {
-        GetAclInformation(dacl, (&mut size as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation)
-    };
-    if ok == 0 {
-        return Err(last_error("GetAclInformation"));
-    }
-    for index in 0..size.AceCount {
-        let mut ace: *mut std::ffi::c_void = null_mut();
-        // SAFETY: the index is below the DACL's count; the entry points
-        // inside the DACL, valid while `_sd` lives. An allowing entry is an
-        // ACCESS_ALLOWED_ACE, its SID starting at `SidStart`, inside it.
-        let theirs = unsafe {
-            if GetAce(dacl, index, &mut ace) == 0 || ace.is_null() {
-                return Err(last_error("GetAce"));
-            }
-            if (*(ace as *const ACE_HEADER)).AceType != ACCESS_ALLOWED {
-                return Err(refused("its access list has an entry that is not an allow"));
-            }
-            let sid = std::ptr::addr_of!((*(ace as *const ACCESS_ALLOWED_ACE)).SidStart);
-            EqualSid(sid as PSID, user.sid()) == 0
-        };
-        if theirs {
-            return Err(refused("its access list lets another account in"));
-        }
-    }
-    Ok(())
-}
-
 // ----------------------------------------------------------- pipe & pointer
 
 /// A name for one of the hub's pipes that no other has: this process, a
@@ -289,17 +217,7 @@ pub fn pipe_name() -> io::Result<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|err| io::Error::other(format!("no random bytes: {err}")))?;
     let hex: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("{HUB_PIPE_PREFIX}{}-{}-{hex}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)))
-}
-
-/// Refuses a link (a symbolic link or a junction) or anything but a file at
-/// `path`.
-fn refuse_link(path: &Path) -> io::Result<std::fs::Metadata> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a plain file (a link or a junction is refused)", path.display())));
-    }
-    Ok(meta)
+    Ok(format!("{PIPE_PREFIX}{}-{}-{hex}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)))
 }
 
 /// Puts the pipe's `name` in the pointer file at `path`, whole and
@@ -337,20 +255,6 @@ pub fn write_pointer(path: &Path, name: &str) -> io::Result<()> {
 /// it, then put in its place; a link or junction at `path` is refused.
 pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
     write_pointer(path, text)
-}
-
-/// The pipe the pointer at `path` names: a plain file (never a link or a
-/// junction) holding one `\\.\pipe\pill-` name.
-pub fn read_pointer(path: &Path) -> io::Result<String> {
-    refuse_link(path)?;
-    let mut text = String::new();
-    File::open(path)?.take(512).read_to_string(&mut text)?;
-    let name = text.trim();
-    let rest = name.strip_prefix(PIPE_PREFIX).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{}: names no pipe of Pill's", path.display())))?;
-    if rest.is_empty() || rest.len() > 200 || !rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: names no pipe of Pill's", path.display())));
-    }
-    Ok(name.to_owned())
 }
 
 /// One instance of a hub pipe, owner-only, local clients alone. The first
@@ -456,25 +360,6 @@ impl Drop for PipeListener {
             let _ = std::fs::remove_file(&self.path);
         }
     }
-}
-
-/// Opens the pipe named in the pointer at `path` and checks it is this
-/// user's alone ([`check_server`]) before anything is written to it. A pipe
-/// whose every instance is taken is tried again a moment later, for at
-/// most `within`.
-pub async fn connect_pipe_from_file(path: &Path, within: Duration) -> io::Result<NamedPipeClient> {
-    let name = read_pointer(path)?;
-    let until = std::time::Instant::now() + within;
-    let pipe = loop {
-        match ClientOptions::new().open(&name) {
-            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && std::time::Instant::now() < until => {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            opened => break opened?,
-        }
-    };
-    check_server(&pipe)?;
-    Ok(pipe)
 }
 
 /// The blocking twin of [`connect_pipe_from_file`], for the command line:
@@ -829,17 +714,26 @@ mod tests {
         let err = PipeListener::bind(&path).err().expect("a live pipe is not taken over");
         assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
         let served = tokio::spawn(async move {
-            let mut pipe = listener.accept().await.unwrap();
-            let mut got = [0u8; 4];
-            pipe.read_exact(&mut got).await.unwrap();
-            pipe.write_all(&got).await.unwrap();
-            listener
+            loop {
+                let mut pipe = listener.accept().await.unwrap();
+                let mut got = [0u8; 4];
+                // The bind refused above opened the pipe to see that it
+                // answers, and went without a word: a caller of its own.
+                if pipe.read_exact(&mut got).await.is_err() {
+                    continue;
+                }
+                pipe.write_all(&got).await.unwrap();
+                // Held until the caller has read it and gone.
+                let _ = pipe.read(&mut got).await;
+                return listener;
+            }
         });
         let mut client = connect_pipe_from_file(&path, Duration::from_secs(5)).await.unwrap();
         client.write_all(b"ping").await.unwrap();
         let mut back = [0u8; 4];
         client.read_exact(&mut back).await.unwrap();
         assert_eq!(&back, b"ping");
+        drop(client);
         drop(served.await.unwrap());
         assert!(!path.exists(), "the pointer left with its pipe");
         let _ = std::fs::remove_dir_all(dir);
@@ -852,7 +746,8 @@ mod tests {
         let dir = room("theirs");
         let path = dir.join("hub.sock");
         let name = pipe_name().unwrap();
-        let _theirs = ServerOptions::new().first_pipe_instance(true).create(&name).unwrap();
+        // An instance for each of the two callers below.
+        let _theirs = [ServerOptions::new().first_pipe_instance(true).create(&name).unwrap(), ServerOptions::new().create(&name).unwrap()];
         write_pointer(&path, &name).unwrap();
         let refused = connect_pipe_from_file(&path, Duration::from_secs(1)).await.unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");

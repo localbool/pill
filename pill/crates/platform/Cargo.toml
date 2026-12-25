@@ -20,7 +20,7 @@ async = ["dep:tokio"]
 
 [dependencies]
 pill-proto.workspace = true
-tokio = { version = "1", features = ["process", "signal", "time"], optional = true }
+tokio = { version = "1", features = ["net", "process", "signal", "time"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

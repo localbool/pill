@@ -464,7 +464,13 @@ fn main() -> anyhow::Result<()> {
     let shared = Arc::new(node::Shared::open(config, store, settings)?);
     lifeline::watch()?;
     let runtime = tokio::runtime::Runtime::new()?;
-    let result = runtime.block_on(run(shared, engine_dir, orphans.len(), trial, sandbox));
+    // Never let go of: a stop asked again while this one is under way, up to
+    // the process's last moment, finds them still there ([`StopSignals`]).
+    let stop = Box::leak(Box::new({
+        let _entered = runtime.enter();
+        StopSignals::listen()
+    }));
+    let result = runtime.block_on(run(shared, engine_dir, orphans.len(), trial, sandbox, stop));
     // The engine has stopped: spawns go direct again, and the workers end
     // the agents they still have, before the node exits or restarts.
     stop_watchdog::stage("coalition");
@@ -518,7 +524,7 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans: usize, trial: Option<update::Pending>, sandbox: Option<sandbox_server::Options>) -> anyhow::Result<()> {
+async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans: usize, trial: Option<update::Pending>, sandbox: Option<sandbox_server::Options>, stop: &mut StopSignals) -> anyhow::Result<()> {
     // A sandbox server listens before anything starts (a port taken fails
     // the start), and its gateway tunnel is in place before the engine
     // brings back any run: no run is ever given the hub's gateway address.
@@ -773,7 +779,7 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
     // (DUR-1, `stop_watchdog`).
     stop_watchdog::enable(node.shared.config.data.clone(), stop_watchdog::DEADLINE);
     tokio::select! {
-        _ = stop_signal() => tracing::info!("node stopping: told by a signal"),
+        _ = stop.told() => tracing::info!("node stopping: told by a signal"),
         _ = node.stop_asked.notified() => tracing::info!("node stopping: told by the hub"),
         _ = lifeline::parted() => tracing::info!("node stopping: the process that started it is gone"),
     }
@@ -1005,31 +1011,160 @@ fn remove_folder(data: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn stop_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut terminate) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = terminate.recv() => {}
+/// What tells the node to stop from outside it: Ctrl-C, and SIGTERM on Unix.
+///
+/// On Windows what SIGTERM is there: the console's CTRL_BREAK_EVENT (what
+/// the hub that started this node sends its process group), and its close
+/// and shutdown events. There a listener only counts while it is held: with
+/// none for an event, Windows ends the process there and then (0xC000013A).
+/// So they are held from before the node's work starts until the process is
+/// gone: a hub that asks again during a slow stop never cuts it short, as a
+/// second SIGTERM does not on Unix. Each is its own: one that cannot be had
+/// takes no other with it.
+struct StopSignals {
+    #[cfg(windows)]
+    interrupt: Option<tokio::signal::windows::CtrlC>,
+    #[cfg(windows)]
+    brk: Option<tokio::signal::windows::CtrlBreak>,
+    #[cfg(windows)]
+    close: Option<tokio::signal::windows::CtrlClose>,
+    #[cfg(windows)]
+    shutdown: Option<tokio::signal::windows::CtrlShutdown>,
+}
+
+impl StopSignals {
+    /// In a runtime's context. On Windows an event from here on is kept for
+    /// [`StopSignals::told`]. On Unix nothing is listened for before that: a
+    /// SIGTERM while the node still starts ends it at once, as it always has.
+    fn listen() -> StopSignals {
+        #[cfg(windows)]
+        {
+            use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+            fn held<T>(event: &str, listener: std::io::Result<T>) -> Option<T> {
+                listener.inspect_err(|err| tracing::warn!(event, error = %err, "a console event cannot be listened for: it would end the node with no stop")).ok()
+            }
+            StopSignals { interrupt: held("Ctrl+C", ctrl_c()), brk: held("Ctrl+Break", ctrl_break()), close: held("close", ctrl_close()), shutdown: held("shutdown", ctrl_shutdown()) }
+        }
+        #[cfg(not(windows))]
+        StopSignals {}
+    }
+
+    /// Resolves once the node is told to stop.
+    async fn told(&mut self) {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            match signal(SignalKind::terminate()) {
+                Ok(mut terminate) => {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = terminate.recv() => {}
+                    }
+                }
+                Err(_) => {
+                    let _ = tokio::signal::ctrl_c().await;
                 }
             }
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
+        }
+        #[cfg(windows)]
+        {
+            // One that could not be had never tells.
+            macro_rules! event {
+                ($listener:expr) => {
+                    async {
+                        match $listener.as_mut() {
+                            Some(listener) => listener.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    }
+                };
+            }
+            let StopSignals { interrupt, brk, close, shutdown } = self;
+            tokio::select! {
+                _ = event!(interrupt) => {}
+                _ = event!(brk) => {}
+                _ = event!(close) => {}
+                _ = event!(shutdown) => {}
             }
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The other side of
+    /// [`the_signal_a_hub_stops_its_node_with_ends_the_wait_and_exits_0`],
+    /// run by it alone: says when it waits for a stop, takes a while to stop
+    /// once told, as a node with work does, and ends.
+    #[tokio::test]
+    #[ignore = "started by the test of the stop signal, as a process of its own"]
+    async fn waits_until_told_to_stop() {
+        let mut stop = StopSignals::listen();
+        {
+            let mut told = Box::pin(stop.told());
+            assert!(futures::poll!(told.as_mut()).is_pending(), "nothing told it to stop yet");
+            eprintln!("waiting to be told");
+            told.await;
+        }
+        eprintln!("stopping");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        eprintln!("stopped");
+    }
+
+    /// What a hub sends the node it started (SIGTERM; on Windows
+    /// CTRL_BREAK_EVENT to the node's own process group) is a stop the node
+    /// takes and ends well from, not the system ending it (on Windows
+    /// 0xC000013A); and so it is when the hub sends it again while the node
+    /// is still stopping. A process of its own is told, as this one runs
+    /// others.
+    #[test]
+    fn the_signal_a_hub_stops_its_node_with_ends_the_wait_and_exits_0() {
+        use std::io::BufRead as _;
+        #[cfg(windows)]
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+            fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        }
+        #[cfg(windows)]
+        // SAFETY: one id is written at most, into the one there is room for.
+        if unsafe { GetConsoleProcessList(&mut 0, 1) } == 0 {
+            eprintln!("skipped: no console, so no console event can be sent");
+            return;
+        }
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::waits_until_told_to_stop", "--ignored", "--nocapture"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0000_0200); // CREATE_NEW_PROCESS_GROUP
+        let mut child = command.spawn().unwrap();
+        let mut said = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut hear = |word: &str| {
+            let heard = said.by_ref().map_while(Result::ok).any(|line| line == word);
+            assert!(heard, "it ended before it said `{word}`");
+        };
+        let pid = child.id();
+        let tell = || {
+            #[cfg(unix)]
+            // SAFETY: a signal to the child started above, not yet waited for.
+            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+            #[cfg(windows)]
+            // SAFETY: CTRL_BREAK_EVENT (1) to the group the child started above leads.
+            assert_ne!(unsafe { GenerateConsoleCtrlEvent(1, pid) }, 0, "{}", std::io::Error::last_os_error());
+        };
+        hear("waiting to be told");
+        tell();
+        hear("stopping");
+        tell();
+        hear("stopped");
+        let ended = child.wait().unwrap();
+        assert_eq!(ended.code(), Some(0), "{ended:?}");
+    }
 
     /// LaunchServices' Process Serial Number argument is a relaunch for
     /// launchd to own; every command and anything else is not.

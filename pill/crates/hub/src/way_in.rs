@@ -5832,7 +5832,7 @@ impl WayIn {
                     Err(_) => true,
                 };
                 if ours {
-                    self.places.local_node_on.store(false, std::sync::atomic::Ordering::Relaxed);
+                    self.places.local_node_on.store(false, std::sync::atomic::Ordering::Release);
                 }
                 let _ = crate::mirror(&self.record, &self.keys).await;
                 // Its line, and the tokens of the threads it ran.
