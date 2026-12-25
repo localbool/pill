@@ -395,7 +395,7 @@ pub(crate) fn senders_notice_to(ctx: &Ctx, member: &MemberId, written_on: &str, 
         .list::<Channel>("1", &[])?
         .into_iter()
         .filter(|line| line.assistant && !line.line.paused && !line.setting_up && !line.is_in_app())
-        .filter(|line| line.member_address.as_ref().is_some_and(|member| !line_own_addresses(line).iter().any(|own| same_handle(own, member))))
+        .filter(|line| line.member_address.as_ref().is_some_and(|member| !is_lines_own(line, member)))
         .filter(|line| line.member.as_ref().map_or(owners, |own| own == member))
         .filter(|line| !sealed || line.name == written_on)
         .collect();
@@ -1368,7 +1368,7 @@ fn owner_moved(ctx: &mut Ctx, line: &str, old: Option<&ChannelAddress>, new: &Ch
     let taken = contacts
         .iter()
         .filter(|c| c.tier() != pill_proto::Tier::Owner)
-        .any(|c| c.addresses.iter().any(|at| at.channel == line && same_handle(&handle(at), new)));
+        .any(|c| c.addresses.iter().any(|at| at.channel == line && same_handle_text(&at.address, &new.address)));
     for mut owner in contacts.iter().filter(|c| c.tier() == pill_proto::Tier::Owner).cloned() {
         let there: Vec<usize> = owner.addresses.iter().enumerate().filter(|(_, at)| at.channel == line).map(|(i, _)| i).collect();
         let was = |at: &Address| old.is_some_and(|old| same_handle(&handle(at), old));
@@ -1428,8 +1428,9 @@ pub(crate) fn received(ctx: &mut Ctx, a: &ChannelReceived) -> R<Output> {
                     ctx.put(&mut contact)?;
                 }
             }
-            // Who the channel answers: a rule for them, by address or by name.
-            let rule = rule_for(ctx, &channel.name, &a.from.address, &contact.name)?;
+            // Who the channel answers: a rule for them (a group by its key),
+            // by address or by name.
+            let rule = rule_for_received(ctx, &channel.name, &a.conversation, &a.from, &contact.name)?;
             if rule.as_ref().is_some_and(|rule| !rule.on) {
                 return Ok(Output::Skipped {
                     reason: format!("{} does not answer {}", channel.name, contact.name),
@@ -1521,18 +1522,29 @@ pub(crate) fn deliver_owner(ctx: &mut Ctx, channel: &Channel, a: &ChannelReceive
     Ok(out)
 }
 
-/// Where what a contact sent from `from` goes by the channel's rule for
-/// them, as their next message would: nowhere where the channel does not
-/// answer them, else their own conversation (the open one, else a new
-/// one made in the rule's project), tagged with them and pinned to where
-/// they run.
-pub(crate) fn ruled_conversation(ctx: &mut Ctx, channel: &Channel, contact: &Contact, from: &str) -> R<Option<ThreadId>> {
-    let rule = rule_for(ctx, &channel.name, from, &contact.name)?;
+/// Where what came in a contact's `conversation` goes by the channel's rule
+/// for it (a 1:1's is its sender's, a group's the group's own): nowhere
+/// where the channel does not answer it, else their own conversation (the
+/// open one, else a new one made in the rule's project), tagged with them
+/// and pinned to where they run. Whether one of a group's people is
+/// answered in it is asked of each message ([`answers`]).
+pub(crate) fn ruled_conversation(ctx: &mut Ctx, channel: &Channel, contact: &Contact, conversation: &Conversation, from: &ChannelAddress) -> R<Option<ThreadId>> {
+    let at = match conversation {
+        Conversation::Group { key, .. } => ChannelAddress { kind: "group_id".into(), address: key.clone() },
+        Conversation::Direct => from.clone(),
+    };
+    let rule = rule_for(ctx, &channel.name, &at, &contact.name)?;
     if rule.as_ref().is_some_and(|rule| !rule.on) {
         return Ok(None);
     }
     let project = rule_project(ctx, rule.as_ref())?;
     conversation_in(ctx, channel, contact, false, project).map(Some)
+}
+
+/// Whether the channel answers what `from` said in a contact's
+/// conversation, as [`received`] asks of a message as it comes.
+pub(crate) fn answers(ctx: &Ctx, channel: &Channel, contact: &Contact, conversation: &Conversation, from: &ChannelAddress) -> R<bool> {
+    Ok(rule_for_received(ctx, &channel.name, conversation, from, &contact.name)?.is_none_or(|rule| rule.on))
 }
 
 /// The project a rule sends someone's messages to, while it can take
@@ -2305,13 +2317,16 @@ pub(crate) fn reply_sent(ctx: &mut Ctx, a: &ReplySent) -> R<Output> {
     Ok(Output::Done)
 }
 
-/// The member's rule for someone on a channel, by their address or their
-/// name, if there is one.
-fn rule_for(ctx: &Ctx, channel: &str, address: &str, name: &str) -> R<Option<ChannelRule>> {
-    Ok(ctx.list::<ChannelRule>("1", &[])?.into_iter().find(|rule| {
-        rule.channel == channel
-            && (rule.matches.trim() == address.trim() || rule.matches.trim() == name.trim())
-    }))
+/// The member's rule for whoever is at an address on a channel, a group by
+/// its key, if there is one ([`channel_rule_for`]).
+fn rule_for(ctx: &Ctx, channel: &str, at: &ChannelAddress, name: &str) -> R<Option<ChannelRule>> {
+    Ok(channel_rule_for(&ctx.list::<ChannelRule>("1", &[])?, channel, at, name).cloned())
+}
+
+/// The member's rule for a message that came in, if there is one: a
+/// group's is the group's own ([`channel_rule_for_received`]).
+fn rule_for_received(ctx: &Ctx, channel: &str, conversation: &Conversation, from: &ChannelAddress, name: &str) -> R<Option<ChannelRule>> {
+    Ok(channel_rule_for_received(&ctx.list::<ChannelRule>("1", &[])?, channel, conversation, from, name).cloned())
 }
 
 // --------------------------------------------------------------------- send
@@ -3133,7 +3148,7 @@ fn guarded_as(ctx: &Ctx, channel: Option<&str>, to: Option<&str>, writes: bool) 
                 channel.name, contact.name
             ));
         }
-        let rule = rule_for(ctx, &channel.name, &to.address, &contact.name)?;
+        let rule = rule_for(ctx, &channel.name, &to, &contact.name)?;
         if rule.is_some_and(|rule| !rule.on) {
             return not_allowed(format!(
                 "the member switched {} off for {}: nothing is sent to them there",
@@ -3594,8 +3609,11 @@ fn note_sent_ids(ctx: &mut Ctx, thread: Option<&ThreadId>, channel: &str, to: Op
 
 /// A message a thread sent that went out, as the caller names it: the
 /// thread's own (`Thread::sent`), never one it names where to find; the
-/// member's any thread's. Its line still on, the thread's reach over it,
-/// and nothing to someone blocked since. Where it went, from the record.
+/// member's any thread's. Changing it writes on the line, so a thread is
+/// held to what a send of it is ([`guarded_as`]): a contact's helper and a
+/// turn a peer's question started write nowhere, and sealed work never on
+/// the In-app chat. Its line still on, the thread's reach over it, and
+/// nothing to someone blocked since. Where it went, from the record.
 struct OwnSent {
     thread: Option<Thread>,
     channel: Channel,
@@ -3615,6 +3633,8 @@ fn own_sent(ctx: &mut Ctx, message_id: &str, what: &str) -> R<OwnSent> {
                 return conflict("the thread is archived");
             }
             no_workspace_routine(ctx, &row)?;
+            super::assistant::contact_helper_writes_nowhere(&row)?;
+            super::assistant::peer_turn_writes_nowhere(ctx.conn, &row)?;
             let Some(sent) = row.sent_message(id).cloned() else {
                 return invalid(format!("`message_id` names no message this thread sent that it can {what}: give an id `channel.send` answered with"));
             };
@@ -3641,6 +3661,7 @@ fn own_sent(ctx: &mut Ctx, message_id: &str, what: &str) -> R<OwnSent> {
         return conflict(format!("{} is disabled: nothing goes out on it until the member turns it back on", channel.name));
     }
     if let Some(thread) = &thread {
+        super::in_app::sealed_wall(ctx, &channel, thread)?;
         let own = pill_proto::line_of(thread).as_deref() == Some(channel.name.as_str()) && !super::reach::reaching(ctx, thread)?.sealed();
         if !own {
             super::reach::used_by(ctx, &ReachTarget::Channel { channel: channel.name.clone() }, thread)?;
@@ -3649,9 +3670,10 @@ fn own_sent(ctx: &mut Ctx, message_id: &str, what: &str) -> R<OwnSent> {
     let Some(plugin) = plugin_of(ctx, &channel)? else {
         return invalid(format!("{} has no installed plugin to send with", channel.name));
     };
+    // Whatever kind a blocked one's address was kept as.
     let blocked = ctx.list::<Contact>("1", &[])?.into_iter().find(|contact| {
         contact.tier() == Tier::Blocked
-            && contact.addresses.iter().any(|at| at.channel == channel.name && same_handle(&ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() }, &sent.to))
+            && contact.addresses.iter().any(|at| at.channel == channel.name && same_handle_text(&at.address, &sent.to.address))
     });
     if let Some(contact) = blocked {
         return not_allowed(format!("{} is blocked: nothing goes to them", contact.name));
@@ -3660,13 +3682,14 @@ fn own_sent(ctx: &mut Ctx, message_id: &str, what: &str) -> R<OwnSent> {
 }
 
 /// The contact an address on a line is, if it is one: never the member
-/// (his own address there, or the owner contact).
+/// (his own address there, or the owner contact). By their address whatever
+/// kind it was kept as, so an edit never slips past the outward checks.
 fn contact_edited(ctx: &Ctx, channel: &Channel, to: &ChannelAddress) -> R<Option<Contact>> {
     if channel.member_address.as_ref().is_some_and(|member| same_handle(member, to)) {
         return Ok(None);
     }
     Ok(ctx.list::<Contact>("1", &[])?.into_iter().filter(|c| c.tier() != Tier::Owner).find(|c| {
-        c.addresses.iter().any(|at| at.channel == channel.name && same_handle(&ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() }, to))
+        c.addresses.iter().any(|at| at.channel == channel.name && same_handle_text(&at.address, &to.address))
     }))
 }
 
@@ -3689,7 +3712,7 @@ pub(crate) fn channel_edit(ctx: &mut Ctx, a: &ChannelEdit) -> R<Output> {
     // conversation, the outward checks (the role, private rules, the
     // project's `outside` gate) on exactly these words and choices.
     if let (Some(thread), Some(contact)) = (&thread, contact_edited(ctx, &channel, &to)?) {
-        if rule_for(ctx, &channel.name, &to.address, &contact.name)?.is_some_and(|rule| !rule.on) {
+        if rule_for(ctx, &channel.name, &to, &contact.name)?.is_some_and(|rule| !rule.on) {
             return not_allowed(format!("the member switched {} off for {}: nothing is sent to them there", channel.name, contact.name));
         }
         let theirs = thread.assistant.as_ref().is_some_and(|tag| tag.contact_id == contact.id);

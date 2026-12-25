@@ -1469,7 +1469,7 @@ pub(crate) fn owner_contact(ctx: &mut Ctx) -> R<Contact> {
 /// was kept as.
 fn holds(contact: &Contact, line: &str, handle: &ChannelAddress) -> bool {
     contact.addresses.iter().any(|at| {
-        at.channel == line && same_handle(&ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() }, handle)
+        at.channel == line && same_handle_text(&at.address, &handle.address)
     })
 }
 
@@ -1612,13 +1612,10 @@ fn settle_waiting(ctx: &mut Ctx, contact: &Contact, added: &[Address]) -> R<Sett
                 settled.blocked += messages;
                 continue;
             }
-            let (thread, parts, delivered) = release(ctx, &line, &mut request, contact)?;
+            let Released { thread, parts, delivered, unanswered } = release(ctx, &line, &mut request, contact)?;
             settled.delivered += delivered;
-            if thread.is_none() {
-                settled.unanswered += messages;
-            } else {
-                settled.empty += messages - delivered;
-            }
+            settled.unanswered += unanswered;
+            settled.empty += messages - delivered - unanswered;
             settled.released.push((request, line.name.clone(), thread, parts));
         }
     }
@@ -2003,7 +2000,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
         }
         return Ok(Gate::Contact(contact.clone(), false));
     }
-    if let Some(contact) = contacts.iter().find(|c| c.agent_at(&line.name, &a.from.address)) {
+    if let Some(contact) = contacts.iter().find(|c| c.agent_at(&line.name, &a.from)) {
         if contact.tier() == Tier::Blocked {
             return Ok(Gate::Stop(Output::Skipped { reason: "blocked".into() }));
         }
@@ -2042,7 +2039,16 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
         .into_iter()
         .filter(|p| p.live(ctx.now))
         .collect();
-    let mut found = preapprovals.iter().find(|p| p.handle.as_ref().is_some_and(|h| same_handle(h, &a.from))).cloned();
+    // One the owner gave on a line of no known form is kept as a plain
+    // `handle` (`normal_handle`): it is of the one kind the line's people
+    // have. Where they have several, a name someone picks could be another's
+    // id, so they are held for the owner to approve.
+    let only = only_kind(super::channel::plugin_of(ctx, line)?.as_ref());
+    let given = |h: &ChannelAddress| match &only {
+        Some(kind) if h.kind == "handle" => ChannelAddress { kind: kind.clone(), address: h.address.clone() },
+        _ => h.clone(),
+    };
+    let mut found = preapprovals.iter().find(|p| p.handle.as_ref().is_some_and(|h| same_handle(&given(h), &a.from))).cloned();
     if found.is_none() {
         found = by_username(&preapprovals, a.from_handle.as_deref(), || blocked_request(ctx, &line.name, &a.from))?.cloned();
     }
@@ -2064,12 +2070,23 @@ fn by_username<'p>(waiting: &'p [Preapproval], from_handle: Option<&str>, blocke
     Ok(if blocked()? { None } else { Some(pre) })
 }
 
+/// The one kind of address a line's people write from (a group's id aside),
+/// where its plugin names only one.
+fn only_kind(plugin: Option<&Plugin>) -> Option<String> {
+    let mut kinds = plugin?.offers.addresses.iter().filter(|kind| *kind != "group_id");
+    let only = kinds.next()?;
+    kinds.next().is_none().then(|| only.clone())
+}
+
+/// Whether a request is a 1:1 the owner blocked from this address, whatever
+/// kind it was written from.
+fn blocks(request: &AssistantRequest, from: &ChannelAddress) -> bool {
+    request.state == RequestState::Blocked && matches!(request.conversation, Conversation::Direct) && same_handle_text(&request.from.address, &from.address)
+}
+
 /// Whether the owner blocked a 1:1 request from this address on the line.
 fn blocked_request(ctx: &Ctx, line: &str, from: &ChannelAddress) -> R<bool> {
-    Ok(ctx
-        .list::<AssistantRequest>("line = ?", &[Sql::Text(line.to_owned())])?
-        .iter()
-        .any(|r| r.state == RequestState::Blocked && matches!(r.conversation, Conversation::Direct) && same_handle(&r.from, from)))
+    Ok(ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(line.to_owned())])?.iter().any(|r| blocks(r, from)))
 }
 
 /// Makes the contact a pre-approval names, now that they wrote. A request
@@ -2114,7 +2131,7 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
     let mut released = Vec::new();
     for mut request in waiting {
         changed.push(snap(&request));
-        let (thread, parts, _) = release(ctx, line, &mut request, &contact)?;
+        let Released { thread, parts, .. } = release(ctx, line, &mut request, &contact)?;
         released.push((request, thread, parts));
     }
     let summary = format!("{} wrote first and was approved as {} (pre-approved)", contact.name, contact.tier().label());
@@ -2149,8 +2166,7 @@ fn group_named(name: Option<&str>) -> Option<String> {
 /// own address): whether any changed. `from` is who wrote, with the name
 /// the line showed for them.
 pub(crate) fn seen_in_group(contact: &mut Contact, line: &Channel, from: Option<(&ChannelAddress, Option<&str>)>, participants: &[ChannelAddress]) -> bool {
-    let own = line_own_addresses(line);
-    let mine = |at: &ChannelAddress| own.iter().any(|o| same_handle(o, at));
+    let mine = |at: &ChannelAddress| is_lines_own(line, at);
     let mut changed = false;
     if let Some((from, name)) = from {
         if !mine(from) {
@@ -2175,6 +2191,9 @@ fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
     let mode = unknown_mode(ctx, line)?;
     let group = is_group(a);
     let requests = ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(line.name.clone())])?;
+    if group.is_none() && requests.iter().any(|r| blocks(r, &a.from)) {
+        return Ok(Gate::Stop(Output::Skipped { reason: "blocked".into() }));
+    }
     let found = requests.into_iter().find(|r| match (group, &r.conversation) {
         (Some((key, _, _)), Conversation::Group { key: k, .. }) => k == key,
         (None, Conversation::Direct) => same_handle(&r.from, &a.from),
@@ -2556,7 +2575,7 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
     // What they have, which for another line of someone known may be what
     // they had already.
     let tier = contact.tier();
-    let (thread, parts, _) = release(ctx, &line, &mut request, &contact)?;
+    let Released { thread, parts, .. } = release(ctx, &line, &mut request, &contact)?;
     // Where they run now: yours where you do, as when a handle added under
     // You takes them; someone kept as they were, where they ran.
     let runs_at = contact.access.as_ref().and_then(|x| x.runs_at.clone());
@@ -2584,23 +2603,38 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
 /// conversation, made in the project the line's rule for them names; the
 /// owner's assistant thread when the contact is You; nowhere when the
 /// line's rule says it does not answer them, as it skips what they send
-/// next. The conversation, if any, the held files named for fetching
-/// where they run, and how many held messages were delivered (an empty
-/// one, of which nothing was kept, never is). A delivered message names
-/// each of its files as not opened yet, a line each, until the hub fetches
-/// it and it joins the message (`attached`); one never fetched stays named.
-fn release(ctx: &mut Ctx, line: &Channel, request: &mut AssistantRequest, contact: &Contact) -> R<(Option<ThreadId>, Vec<Value>, usize)> {
+/// next. In a group each message goes by who wrote it, as it would live:
+/// one from someone the line is switched off for is left out, its files
+/// too, whoever wrote first. A delivered message names each of its files
+/// as not opened yet, a line each, until the hub fetches it and it joins
+/// the message (`attached`); one never fetched stays named.
+fn release(ctx: &mut Ctx, line: &Channel, request: &mut AssistantRequest, contact: &Contact) -> R<Released> {
     request.state = RequestState::Approved;
     request.contact = Some(contact.id.clone());
-    let held = std::mem::take(&mut request.held);
+    let mut held = std::mem::take(&mut request.held);
     ctx.put(request)?;
     let owner = contact.tier() == Tier::Owner;
+    let messages = held.len();
+    if !owner {
+        let mut answered = Vec::with_capacity(messages);
+        for message in held {
+            if super::channel::answers(ctx, line, contact, &request.conversation, &message.from)? {
+                answered.push(message);
+            }
+        }
+        held = answered;
+    }
+    let unanswered = messages - held.len();
+    let nowhere = Released { thread: None, parts: Vec::new(), delivered: 0, unanswered: messages };
+    if messages > 0 && held.is_empty() {
+        return Ok(nowhere);
+    }
     let thread = if owner {
         Some(super::channel::owners_conversation(ctx, line)?.0)
     } else {
-        super::channel::ruled_conversation(ctx, line, contact, &request.from.address)?
+        super::channel::ruled_conversation(ctx, line, contact, &request.conversation, &request.from)?
     };
-    let Some(thread) = thread else { return Ok((None, Vec::new(), 0)) };
+    let Some(thread) = thread else { return Ok(nowhere) };
     let mut parts = Vec::new();
     let mut delivered = 0;
     for message in &held {
@@ -2642,7 +2676,20 @@ fn release(ctx: &mut Ctx, line: &Channel, request: &mut AssistantRequest, contac
             parts.push(json!({ "message": message.id, "part": i, "media_ref": part.media_ref, "mime": part.mime, "name": part.name }));
         }
     }
-    Ok((Some(thread), parts, delivered))
+    Ok(Released { thread: Some(thread), parts, delivered, unanswered })
+}
+
+/// What became of a request's held messages as it was released.
+struct Released {
+    /// The conversation they went to, if any.
+    thread: Option<ThreadId>,
+    /// The held files, named for the hub to fetch where the contact runs.
+    parts: Vec<Value>,
+    /// How many were delivered: an empty one, of which nothing was kept,
+    /// never is.
+    delivered: usize,
+    /// How many were not, the line not answering who wrote them.
+    unanswered: usize,
 }
 
 /// The id a released held message is queued under in its conversation,
@@ -2878,7 +2925,7 @@ fn name_members(ctx: &Ctx, contact: &mut Contact, names: &[GroupMemberName]) -> 
         let handle = ChannelAddress { kind: asked.kind.clone().unwrap_or_default(), address: asked.address.trim().to_owned() };
         // The line's own number is the line, never one of the group's people.
         if let Some(line) = ctx.get::<Channel>(&asked.channel)? {
-            if line_own_addresses(&line).iter().any(|own| same_handle(own, &handle)) {
+            if is_lines_own(&line, &handle) {
                 return invalid(format!("{} is {}'s own number, not someone in the group", handle.address, line_label(&line.name)));
             }
         }
@@ -3070,7 +3117,7 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
         let (thread, member) = super::channel::owners_conversation(ctx, &line)?;
         (thread, Actor::Member { member }, format!("[A file you sent before this handle was yours has been opened: {}]", a.attachment.name))
     } else {
-        let Some(thread) = super::channel::ruled_conversation(ctx, &line, &contact, &request.from.address)? else {
+        let Some(thread) = super::channel::ruled_conversation(ctx, &line, &contact, &request.conversation, &request.from)? else {
             return Ok(Output::Skipped { reason: format!("{} does not answer {}", line.name, contact.name) });
         };
         let name = contact.name.clone();

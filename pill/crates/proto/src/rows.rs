@@ -1292,15 +1292,12 @@ impl Contact {
         matches!(self.tier(), crate::assistant::Tier::ReadOnly | crate::assistant::Tier::Blocked) || self.is_private_from_contacts()
     }
 
-    /// Whether an address on a line is their linked agent's.
-    pub fn agent_at(&self, channel: &str, address: &str) -> bool {
+    /// Whether an address on a line is their linked agent's: of the kind it
+    /// was linked as, so a username spelled as its number is never it.
+    pub fn agent_at(&self, channel: &str, address: &ChannelAddress) -> bool {
         self.access.as_ref().and_then(|a| a.agent.as_ref()).is_some_and(|agent| {
             agent.addresses.iter().any(|at| {
-                at.channel == channel
-                    && crate::assistant::same_handle(
-                        &ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() },
-                        &ChannelAddress { kind: String::new(), address: address.to_string() },
-                    )
+                at.channel == channel && crate::assistant::same_handle(&ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() }, address)
             })
         })
     }

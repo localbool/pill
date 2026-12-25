@@ -94,6 +94,33 @@ async fn a_webhook_for_a_channel_not_running_yet_is_asked_for_again() {
     serving.abort();
 }
 
+/// Anyone may reach the webhook address: a caller who sends a head or a
+/// body slowly, or nothing at all, is let go once their time is up, and
+/// holds a place meanwhile, so the next is answered then and never before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_webhook_caller_is_let_go_and_the_next_one_answered() {
+    let host = Host::new(Arc::new(StandInBook::default()), quick());
+    let (listener, addr) = pill_plugin::hooks::listen("127.0.0.1:0").await.unwrap();
+    let wait = Duration::from_millis(400);
+    let limits = pill_plugin::hooks::Limits { connections: 1, head: wait, body: wait, answer: Duration::from_secs(5) };
+    let serving = tokio::spawn(pill_plugin::hooks::serve_within(listener, host, limits));
+
+    for (sent, answered) in [("", ""), ("POST /hooks/line HTTP/1.1\r\nhost: h", ""), ("POST /hooks/line HTTP/1.1\r\nhost: hub\r\ncontent-length: 9\r\n\r\n{", "HTTP/1.1 408 ")] {
+        let mut slow = tokio::net::TcpStream::connect(addr).await.unwrap();
+        slow.write_all(sent.as_bytes()).await.unwrap();
+        // Taken first: the only place is theirs.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let began = std::time::Instant::now();
+        let next = tokio::time::timeout(Duration::from_secs(5), post(addr, "/hooks/nobody", &[], "{}")).await.expect("the next is answered");
+        assert_eq!(next.0, 404, "{sent:?}");
+        assert!(began.elapsed() >= Duration::from_millis(200), "not while the place was taken: {sent:?}, {:?}", began.elapsed());
+        let mut said = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), slow.read_to_end(&mut said)).await.expect("the slow one was closed").unwrap();
+        assert!(String::from_utf8_lossy(&said).starts_with(answered), "{sent:?}: {}", String::from_utf8_lossy(&said));
+    }
+    serving.abort();
+}
+
 /// Sendblue takes no webhooks: it keeps its own outbound stream open, so
 /// the hub's webhook address answers nothing for its channel, with a proof
 /// or without, and nothing posted there reaches the plugin.

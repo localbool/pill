@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ids::*;
-use crate::rows::{Actor, Address, Channel, ChannelAddress, Contact, Revision, RowRef, RoutineWhen};
+use crate::rows::{Actor, Address, Channel, ChannelAddress, ChannelRule, Contact, Revision, RowRef, RoutineWhen};
 
 /// The session context every message-assistant session is tagged with.
 pub const MESSAGE_ASSISTANT: &str = "message_assistant";
@@ -831,13 +831,59 @@ pub fn normal_handle(kind: HandleKind, text: &str) -> Result<ChannelAddress, Str
     })
 }
 
-/// Whether two addresses are the same person's on a line: phone numbers
-/// by their digits, emails and usernames case-folded.
+/// Whether two addresses are the same person's on a line: of one kind,
+/// phone numbers by their digits, emails and usernames case-folded. A
+/// username spelled as someone's number is never theirs. An address kept
+/// with no kind (an empty one) never said what it is, and matches by its
+/// words alone: a contact kept so before kinds were, blocked or not, is
+/// still known. Who writes always has a kind: the line's plugin says it.
+/// What only ever refuses or finds someone taken asks [`same_handle_text`].
 pub fn same_handle(a: &ChannelAddress, b: &ChannelAddress) -> bool {
-    if let (Some(x), Some(y)) = (normal_phone(&a.address), normal_phone(&b.address)) {
+    if !a.kind.is_empty() && !b.kind.is_empty() && a.kind != b.kind {
+        return false;
+    }
+    same_handle_text(&a.address, &b.address)
+}
+
+/// Whether two addresses are written alike, whatever their kinds: phone
+/// numbers by their digits, else case aside. For a check that keeps someone
+/// out (blocked, taken, the line's own) or finds a member's rule, never for
+/// one that lets someone in ([`same_handle`]).
+pub fn same_handle_text(a: &str, b: &str) -> bool {
+    if let (Some(x), Some(y)) = (normal_phone(a), normal_phone(b)) {
         return x == y;
     }
-    a.address.trim().eq_ignore_ascii_case(b.address.trim())
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// The member's rule on a line (`channel.rule_set`) for whoever is at `at`
+/// there (a group by its key, `group_id`), by that address as a handle is
+/// matched ([`same_handle`]) or by the name they are kept under, case
+/// aside. Where several match, one that is off wins, so writing a number
+/// another way never answers someone the member switched off; else the
+/// first.
+pub fn channel_rule_for<'a>(rules: &'a [ChannelRule], channel: &str, at: &ChannelAddress, name: &str) -> Option<&'a ChannelRule> {
+    let is_for = |rule: &&ChannelRule| {
+        rule.channel == channel
+            && (same_handle_text(&rule.matches, &at.address) || rule.matches.trim().eq_ignore_ascii_case(name.trim()))
+    };
+    rules.iter().filter(is_for).find(|rule| !rule.on).or_else(|| rules.iter().find(is_for))
+}
+
+/// The rule for a message that came in `conversation` from `from`: a 1:1's
+/// is its sender's. A group's is the group's own, as for what is sent to
+/// it, so none of its people decides where the group's messages go; but
+/// someone in it the member switched off by their address is still not
+/// answered there.
+pub fn channel_rule_for_received<'a>(rules: &'a [ChannelRule], channel: &str, conversation: &Conversation, from: &ChannelAddress, name: &str) -> Option<&'a ChannelRule> {
+    let Conversation::Group { key, .. } = conversation else {
+        return channel_rule_for(rules, channel, from, name);
+    };
+    let group = channel_rule_for(rules, channel, &ChannelAddress { kind: "group_id".into(), address: key.clone() }, name);
+    if group.is_some_and(|rule| !rule.on) {
+        return group;
+    }
+    channel_rule_for(rules, channel, from, name).filter(|rule| !rule.on).or(group)
 }
 
 /// Whether a `@username` handle names who wrote, by the handle the line
@@ -1108,6 +1154,13 @@ pub fn line_own_addresses(line: &Channel) -> Vec<ChannelAddress> {
         own.push(ChannelAddress { kind: "phone".into(), address: number.to_owned() });
     }
     own
+}
+
+/// Whether an address is the line's own ([`line_own_addresses`]), whatever
+/// kind either was kept as: its `from_number` is always kept as a phone,
+/// and a line that took its own words for someone else's would answer them.
+pub fn is_lines_own(line: &Channel, at: &ChannelAddress) -> bool {
+    line_own_addresses(line).iter().any(|own| same_handle_text(&own.address, &at.address))
 }
 
 // ------------------------------------------------- inbound conversations
@@ -3557,6 +3610,72 @@ mod tests {
             &ChannelAddress { kind: "phone".into(), address: "+1 202 555 0100".into() },
             &ChannelAddress { kind: "phone".into(), address: "+12025550100".into() }
         ));
+    }
+
+    fn addressed(kind: &str, address: &str) -> ChannelAddress {
+        ChannelAddress { kind: kind.into(), address: address.into() }
+    }
+
+    /// Two kinds that are both said never match, however alike the words;
+    /// one kept with no kind matches by its words.
+    #[test]
+    fn a_handle_of_another_kind_is_someone_else() {
+        assert!(!same_handle(&addressed("username", "+12025550100"), &addressed("phone", "+1 202 555 0100")));
+        assert!(!same_handle(&addressed("user_id", "100001"), &addressed("group_id", "100001")));
+        assert!(!same_handle(&addressed("username", "maya@example.com"), &addressed("email", "maya@example.com")));
+        assert!(same_handle(&addressed("email", " Maya@Example.com "), &addressed("email", "maya@example.com")));
+        for (a, b) in [("", "phone"), ("phone", ""), ("", "")] {
+            assert!(same_handle(&addressed(a, "+1 (202) 555-0100"), &addressed(b, "+12025550100")), "{a:?} / {b:?}");
+        }
+    }
+
+    /// A line knows its own number whatever kind it is written as.
+    #[test]
+    fn a_line_knows_its_own_number_whatever_its_kind() {
+        let line: Channel = serde_json::from_value(serde_json::json!({
+            "name": "Line", "kind": "channel", "settings": { "from_number": "+1 (202) 555-0100" }, "rev": 1, "created_rev": 1
+        }))
+        .unwrap();
+        for kind in ["phone", "handle", ""] {
+            assert!(is_lines_own(&line, &addressed(kind, "+12025550100")), "{kind:?}");
+            assert!(!is_lines_own(&line, &addressed(kind, "+12025550101")), "{kind:?}");
+        }
+    }
+
+    fn ruled(matches: &str, on: bool) -> ChannelRule {
+        ChannelRule { channel: "Line".into(), matches: matches.into(), project: None, place: None, on, reply: String::new(), rev: Revision(1), created_rev: Revision(1) }
+    }
+
+    /// A rule is found however the number, address or name is written, on
+    /// its own line alone, and one that is off wins over one that is on.
+    #[test]
+    fn a_rule_is_found_however_its_handle_is_written() {
+        let phone = addressed("phone", "+12025550100");
+        for matches in ["+12025550100", "+1 (202) 555-0100", " +1.202.555.0100 ", "maya", " MAYA "] {
+            assert!(channel_rule_for(&[ruled(matches, false)], "Line", &phone, "Maya").is_some(), "{matches:?}");
+            assert!(channel_rule_for(&[ruled(matches, false)], "Other", &phone, "Maya").is_none(), "{matches:?} on another line");
+        }
+        assert!(channel_rule_for(&[ruled("Maya@Example.com", false)], "Line", &addressed("email", "maya@example.com"), "M").is_some());
+        assert!(channel_rule_for(&[ruled("+12025550101", false), ruled("May", false)], "Line", &phone, "Maya").is_none());
+        for rules in [[ruled("+12025550100", true), ruled("+1 202 555 0100", false)], [ruled("+1 202 555 0100", false), ruled("Maya", true)]] {
+            assert!(!channel_rule_for(&rules, "Line", &phone, "Maya").unwrap().on, "off wins: {rules:?}");
+        }
+    }
+
+    /// A group's messages go by the group's own rule, never by one for
+    /// someone in it, but for one that switches them off.
+    #[test]
+    fn a_groups_messages_go_by_the_groups_rule() {
+        let group = Conversation::Group { key: "grp-1".into(), name: None, participants: Vec::new() };
+        let from = addressed("phone", "+12025550100");
+        let of = |rules: &[ChannelRule], conversation: &Conversation| channel_rule_for_received(rules, "Line", conversation, &from, "Weekend").map(|rule| (rule.matches.clone(), rule.on));
+        assert_eq!(of(&[ruled("GRP-1", false)], &group), Some(("GRP-1".into(), false)), "by its key");
+        assert_eq!(of(&[ruled("weekend", true)], &group), Some(("weekend".into(), true)), "by its name");
+        assert_eq!(of(&[ruled("+12025550100", true)], &group), None, "one of its people routes nothing");
+        assert_eq!(of(&[ruled("grp-1", true), ruled("+1 202 555 0100", false)], &group), Some(("+1 202 555 0100".into(), false)), "one switched off is not answered in it");
+        assert_eq!(of(&[ruled("grp-1", false), ruled("+12025550100", true)], &group), Some(("grp-1".into(), false)));
+        assert_eq!(of(&[ruled("grp-1", false)], &Conversation::Direct), None, "nor does the group's reach their 1:1");
+        assert_eq!(of(&[ruled("+1 202 555 0100", true)], &Conversation::Direct), Some(("+1 202 555 0100".into(), true)));
     }
 
     #[test]

@@ -1660,7 +1660,7 @@ impl ConversationFacts {
 /// one of the agent's.
 pub(crate) fn contact_answers(contact: &pill_proto::Contact, agent: bool, on: &pill_proto::ReplyOn) -> bool {
     if agent {
-        return contact.agent_at(&on.channel, &on.to.address);
+        return contact.agent_at(&on.channel, &on.to);
     }
     contact.addresses.iter().any(|at| {
         at.channel == on.channel
@@ -1995,7 +1995,7 @@ fn contact_sent(store: &SqliteStore, channel: &pill_proto::Channel, from: &pill_
         let address = pill_proto::ChannelAddress { kind: "group_id".into(), address: key.to_owned() };
         return Ok(answered(contacts.iter().find(|contact| on(contact, &address))));
     }
-    Ok(answered(contacts.iter().find(|contact| on(contact, from) || contact.agent_at(&channel.name, &from.address))))
+    Ok(answered(contacts.iter().find(|contact| on(contact, from) || contact.agent_at(&channel.name, from))))
 }
 
 /// What a turn starting (`starts`) or steered with a message tells the

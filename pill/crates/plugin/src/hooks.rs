@@ -6,20 +6,49 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{HeaderValue, RETRY_AFTER};
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use crate::host::Host;
 use crate::manifest::{Verify, VerifyScheme};
 
 /// The largest webhook body taken.
 pub const BODY_MOST: usize = 8 << 20;
+
+/// How much the webhook address takes on at once, and how long it waits on
+/// a caller: anyone may reach it, and nothing is known of them until their
+/// whole request is in.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Connections answered at once. The next waits, unaccepted, for one to
+    /// end.
+    pub connections: usize,
+    /// For a request's head to come in whole.
+    pub head: Duration,
+    /// For its body to, from its head.
+    pub body: Duration,
+    /// For the answer, from the body: the plugin's own wait
+    /// (`Options::call_wait`, 30 s) and the time to write it back.
+    pub answer: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { connections: 64, head: Duration::from_secs(10), body: Duration::from_secs(30), answer: Duration::from_secs(45) }
+    }
+}
+
+/// How long accepting pauses once it fails (no descriptors left, or a
+/// caller gone before it was taken), before it is tried again.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 
 /// How long a provider is asked to wait before it posts again to a channel
 /// that is not running, in seconds.
@@ -58,15 +87,44 @@ pub fn verified(verify: &Verify, secret: &str, headers: &[(String, String)], bod
 
 /// Serves `/hooks/<channel id>` on the listener until the task is dropped.
 pub async fn serve(listener: TcpListener, host: Arc<Host>) {
+    serve_within(listener, host, Limits::default()).await;
+}
+
+/// [`serve`], within `limits`. One request a connection, and the connection
+/// closed once its time is up, so none holds its place for longer.
+pub async fn serve_within(listener: TcpListener, host: Arc<Host>, limits: Limits) {
+    let places = Arc::new(Semaphore::new(limits.connections));
+    let mut failing = false;
     loop {
-        let Ok((stream, _)) = listener.accept().await else { return };
+        let Ok(place) = places.clone().acquire_owned().await else { return };
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => {
+                failing = false;
+                stream
+            }
+            // One caller's failure never ends the address for the rest.
+            // Said once, until one is taken again.
+            Err(err) => {
+                if !std::mem::replace(&mut failing, true) {
+                    eprintln!("pill-hub: the webhook address took no connection, trying again: {err}");
+                }
+                tokio::time::sleep(ACCEPT_AGAIN).await;
+                continue;
+            }
+        };
         let host = host.clone();
         tokio::spawn(async move {
+            let _place = place;
             let service = hyper::service::service_fn(move |request| {
                 let host = host.clone();
-                async move { Ok::<_, Infallible>(answer(&host, request).await) }
+                async move { Ok::<_, Infallible>(answer(&host, request, limits.body).await) }
             });
-            let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
+            let connection = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(limits.head)
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), service);
+            let _ = tokio::time::timeout(limits.head + limits.body + limits.answer, connection).await;
         });
     }
 }
@@ -103,7 +161,7 @@ pub fn unescape(part: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-async fn answer(host: &Host, request: Request<Incoming>) -> Response<Full<Bytes>> {
+async fn answer(host: &Host, request: Request<Incoming>, body_wait: Duration) -> Response<Full<Bytes>> {
     let path = request.uri().path().to_owned();
     let Some(channel) = path.strip_prefix("/hooks/").filter(|id| !id.is_empty() && !id.contains('/')).and_then(unescape) else {
         return reply(StatusCode::NOT_FOUND, "not a webhook address");
@@ -114,9 +172,10 @@ async fn answer(host: &Host, request: Request<Incoming>) -> Response<Full<Bytes>
     }
     let headers: Vec<(String, String)> =
         request.headers().iter().filter_map(|(name, value)| value.to_str().ok().map(|value| (name.as_str().to_owned(), value.to_owned()))).collect();
-    let body = match Limited::new(request.into_body(), BODY_MOST).collect().await {
-        Ok(body) => body.to_bytes(),
-        Err(_) => return reply(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
+    let body = match tokio::time::timeout(body_wait, Limited::new(request.into_body(), BODY_MOST).collect()).await {
+        Ok(Ok(body)) => body.to_bytes(),
+        Ok(Err(_)) => return reply(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
+        Err(_) => return reply(StatusCode::REQUEST_TIMEOUT, "the body took too long"),
     };
     match host.webhook(channel, headers, &body).await {
         Ok(answer) => {

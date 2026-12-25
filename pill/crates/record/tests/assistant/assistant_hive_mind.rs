@@ -763,6 +763,27 @@ fn hi_tara() -> Command {
     Command::ChannelSend(ChannelSend { channel: None, to: None, messages: vec!["Got it, 8pm.".into()], attachments: Vec::new(), reply_to: None, choices: Vec::new() })
 }
 
+/// A peer-asked turn changes nothing on her line either: a message her
+/// conversation sent before is neither edited nor taken back in it, and is
+/// once a turn of her own runs.
+#[test]
+fn a_peer_asked_turn_edits_and_takes_back_nothing_on_the_line() {
+    let mut s = setup();
+    let (tara, mine) = (talk(&s.w, &s.tara), owners_assistant(&s.w));
+    s.w.hub(Command::HubChannelDelivered(ChannelDelivered { channel: "imessage".into(), thread: Some(tara.clone()), send: "t-send".into(), sent: 1, to: Some(at(TARA)), ids: vec!["out-1".into()], previews: Vec::new() })).unwrap();
+    let changes = || [Command::ChannelEdit(ChannelEdit { message_id: "out-1".into(), text: "Friday is off".into(), choices: Vec::new() }), Command::ChannelUnsend(ChannelUnsend { message_id: "out-1".into() })];
+    let walled = |refused: &Rejected| matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("answers another thread's question");
+    for change in changes() {
+        let refused = s.w.refused(World::agent(&tara), change);
+        assert!(!walled(&refused), "the premise: no wall outside that turn: {refused:?}");
+    }
+    peer_asked_turn(&mut s.w, &tara, &mine);
+    for change in changes() {
+        let refused = s.w.refused(World::agent(&tara), change);
+        assert!(walled(&refused), "{refused:?}");
+    }
+}
+
 /// P2-R2b-1 (a): Tara writing on her line while a peer's question runs on
 /// her conversation is never put into that turn: her words wait for a turn
 /// of their own, bound to her line, which answers her there.

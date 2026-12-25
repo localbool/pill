@@ -772,14 +772,11 @@ fn address_is(at: &Address, line: &str, address: &ChannelAddress) -> bool {
         && pill_proto::same_handle(&ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() }, address)
 }
 
-/// Whether the member's rule for someone on a line says it does not answer
-/// them, by their address or their name: the record's own check
-/// (`reduce::channel::rule_for`), which skips what they send.
-fn rule_blocks(rules: &[ChannelRule], channel: &str, address: &str, name: &str) -> bool {
-    rules
-        .iter()
-        .find(|rule| rule.channel == channel && (rule.matches.trim() == address.trim() || rule.matches.trim() == name.trim()))
-        .is_some_and(|rule| !rule.on)
+/// Whether the member's rule for who sent this on a line says it does not
+/// answer them: the record's own check (`reduce::channel::received`), which
+/// skips what they send.
+fn rule_blocks(rules: &[ChannelRule], channel: &str, received: &ChannelReceived, name: &str) -> bool {
+    pill_proto::channel_rule_for_received(rules, channel, &received.conversation, &received.from, name).is_some_and(|rule| !rule.on)
 }
 
 /// Whether two addresses are the very same on a line: kind and address,
@@ -823,7 +820,7 @@ fn whose_files(received: &ChannelReceived, line: &Channel, contacts: &[Contact],
     };
     let answered = |contact: &Contact| {
         let tier = contact.tier();
-        tier != Tier::Blocked && (tier == Tier::Owner || contact.caps().auto_reply) && !rule_blocks(rules, name, &received.from.address, &contact.name)
+        tier != Tier::Blocked && (tier == Tier::Owner || contact.caps().auto_reply) && !rule_blocks(rules, name, received, &contact.name)
     };
     match &received.conversation {
         Conversation::Group { key, .. } => {
@@ -855,7 +852,7 @@ fn whose_files(received: &ChannelReceived, line: &Channel, contacts: &[Contact],
             if line.setting_up {
                 return None;
             }
-            let contact = contacts.iter().find(|contact| contact.agent_at(name, &received.from.address))?;
+            let contact = contacts.iter().find(|contact| contact.agent_at(name, &received.from))?;
             if !contact.caps().a2a_enabled || !answered(contact) {
                 return None;
             }
@@ -3534,6 +3531,7 @@ mod whose_files_tests {
 
         // The line's rules, by address or by name.
         assert_eq!(whose(&direct("+15550000003"), &line, &[rule("+15550000003", false)]), None, "not answered, by address");
+        assert_eq!(whose(&direct("+15550000003"), &line, &[rule("+1 (555) 000-0003", false)]), None, "not answered, by address written otherwise");
         assert_eq!(whose(&direct("+15550000003"), &line, &[rule(" Eve ", false)]), None, "not answered, by name");
         assert_eq!(whose(&direct("+15550000003"), &line, &[rule("Eve", true)]), Some((Some(vm()), eve.id.to_string())), "a rule that answers her");
         let mut other_line_rule = rule("Eve", false);
@@ -3605,6 +3603,7 @@ mod whose_files_tests {
         assert_eq!(whose_files(&in_group("+15550000003", GROUP_KEY), &line, &[blocked], &[], false), None, "blocked");
         assert_eq!(whose_files(&in_group("+15550000003", GROUP_KEY), &line, &contacts, &[rule("Fam", false)], false), None, "not answered, by its name");
         assert_eq!(whose_files(&in_group("+15550000003", GROUP_KEY), &line, &contacts, &[rule("+15550000003", false)], false), None, "not answered, by who wrote");
+        assert_eq!(whose_files(&in_group("+15550000003", GROUP_KEY), &line, &contacts, &[rule(GROUP_KEY, false)], false), None, "not answered, by its key");
         assert_eq!(whose_files(&in_group("+15550000003", GROUP_KEY), &line_row(json!({ "setting_up": true })), &contacts, &[], false), None, "set up");
         assert_eq!(whose_files(&in_group("+15550000001", GROUP_KEY), &line_row(json!({ "line": { "paused": true } })), &contacts, &[], false), None, "paused");
         let as_phone = person("ctc_01JD00000000000000000000G2", "Fam", at(Some("phone"), GROUP_KEY), Tier::Trusted, None);

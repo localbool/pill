@@ -5267,6 +5267,183 @@ fn a_released_request_follows_the_lines_rule_for_them() {
     assert_eq!(talk.queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["hello"]);
 }
 
+/// A rule for a number holds however either is written: what they send is
+/// skipped, and nothing is sent to them.
+#[test]
+fn a_rule_holds_however_the_number_is_written() {
+    let mut s = setup();
+    let omar = contact(&mut s, "Omar", "+12025550100", Tier::Trusted);
+    let talk = conversation(&s.w, &omar).id;
+    s.w.ok(s.w.member(), Command::ChannelRuleSet(ChannelRuleSet { channel: "imessage".into(), matches: "+1 (202) 555-0100".into(), project: None, place: None, on: false, reply: String::new() }));
+    let applied = s.w.ok(Actor::Hub, received("imessage", at("phone", "+12025550100"), "still there?"));
+    assert!(matches!(&applied.output, Output::Skipped { reason } if reason.contains("does not answer Omar")), "{:?}", applied.output);
+    let send = Command::ChannelSend(serde_json::from_value(serde_json::json!({ "messages": ["Yes"] })).unwrap());
+    let refused = s.w.refused(World::agent(&talk), send);
+    assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("switched imessage off for Omar"), "{refused:?}");
+}
+
+/// A group is ruled by its own key both ways: a rule for one of its people
+/// never sends its conversation to a project; the group's own does, as its
+/// conversation is made; and once that one is off, nothing comes in from it
+/// or goes out to it.
+#[test]
+fn a_groups_rule_is_its_own_both_ways() {
+    let mut s = setup();
+    let (theirs, clients) = (s.w.project("Theirs"), s.w.project("Clients"));
+    let rule = |matches: &str, project: Option<&ProjectId>, on: bool| {
+        Command::ChannelRuleSet(ChannelRuleSet { channel: "imessage".into(), matches: matches.into(), project: project.cloned(), place: None, on, reply: String::new() })
+    };
+    let says = |key: &str, text: &str| group("imessage", at("phone", "+15550120"), key, &["+15550120", "+15550121"], text);
+    s.w.ok(s.w.member(), rule("+15550120", Some(&theirs), true));
+    s.w.ok(s.w.member(), rule("GRP-2", Some(&clients), true));
+    let mut approved = |key: &str, name: &str| {
+        s.w.ok(Actor::Hub, says(key, "hey all"));
+        let req = requests(&s.w).into_iter().find(|r| r.group_key() == Some(key)).unwrap().id;
+        let id = approve(&mut s, &req, Tier::Trusted, name);
+        s.w.ok(Actor::Hub, says(key, "dinner?"));
+        conversation(&s.w, &id)
+    };
+    assert_eq!(approved("grp-1", "Weekend").project, None, "never where one of its people is sent");
+    let ruled = approved("grp-2", "Work");
+    assert_eq!(ruled.project.as_ref(), Some(&clients), "where the group's own rule sends it");
+
+    s.w.ok(s.w.member(), rule("GRP-2", Some(&clients), false));
+    let applied = s.w.ok(Actor::Hub, says("grp-2", "anyone?"));
+    assert!(matches!(&applied.output, Output::Skipped { reason } if reason.contains("does not answer Work")), "{:?}", applied.output);
+    let send = Command::ChannelSend(serde_json::from_value(serde_json::json!({ "messages": ["At 8"] })).unwrap());
+    let refused = s.w.refused(World::agent(&ruled.id), send);
+    assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("switched imessage off for Work"), "{refused:?}");
+}
+
+/// A rule set again by another spelling of the same number replaces it, off
+/// or on: someone switched off is switched on again however it is written.
+#[test]
+fn a_rule_set_by_another_spelling_replaces_it() {
+    let mut s = setup();
+    contact(&mut s, "Omar", "+12025550100", Tier::Trusted);
+    let rule = |matches: &str, on: bool| Command::ChannelRuleSet(ChannelRuleSet { channel: "imessage".into(), matches: matches.into(), project: None, place: None, on, reply: String::new() });
+    let kept = |w: &World| w.store.all::<ChannelRule>().unwrap().into_iter().map(|r| (r.matches, r.on)).collect::<Vec<_>>();
+    s.w.ok(s.w.member(), rule("+12025550199", false));
+    s.w.ok(s.w.member(), rule("+1 (202) 555-0100", false));
+    let applied = s.w.ok(Actor::Hub, received("imessage", at("phone", "+12025550100"), "there?"));
+    assert!(matches!(applied.output, Output::Skipped { .. }), "the premise: switched off: {:?}", applied.output);
+    s.w.ok(s.w.member(), rule("+12025550100", true));
+    let mut now = kept(&s.w);
+    now.sort();
+    assert_eq!(now, [("+12025550100".to_owned(), true), ("+12025550199".to_owned(), false)], "the one rule for him, and no one else's touched");
+    let applied = s.w.ok(Actor::Hub, received("imessage", at("phone", "+12025550100"), "and now?"));
+    assert!(matches!(applied.output, Output::Done), "answered again: {:?}", applied.output);
+    // By name too, case aside.
+    s.w.ok(s.w.member(), rule("omar", false));
+    s.w.ok(s.w.member(), rule("Omar", true));
+    assert!(matches!(s.w.ok(Actor::Hub, received("imessage", at("phone", "+12025550100"), "hello?")).output, Output::Done));
+}
+
+/// A held group's messages are released by who wrote each: one from someone
+/// the line is switched off for is left out with its files, whoever wrote
+/// first, and the others' are never lost for it.
+#[test]
+fn a_held_groups_messages_are_released_by_who_wrote_each() {
+    const OFF: &str = "+15550121";
+    const ON: &str = "+15550120";
+    for first in [ON, OFF] {
+        let mut s = setup();
+        s.w.ok(s.w.member(), Command::ChannelRuleSet(ChannelRuleSet { channel: "imessage".into(), matches: "+1 555-0121".into(), project: None, place: None, on: false, reply: String::new() }));
+        let mut says = |from: &str| {
+            let Command::HubChannelReceived(mut r) = group("imessage", at("phone", from), "grp-1", &[ON, OFF], &format!("from {from}")) else { unreachable!() };
+            r.id = Some(format!("m{from}"));
+            r.parts = vec![InboundPart { kind: "image".into(), media_ref: format!("https://cdn.example/{from}"), mime: Some("image/jpeg".into()), name: None, size: Some(10), expires_at: None, unstored: false }];
+            s.w.ok(Actor::Hub, Command::HubChannelReceived(r));
+        };
+        says(first);
+        says(if first == ON { OFF } else { ON });
+        let req = requests(&s.w).into_iter().find(|r| r.group_key() == Some("grp-1")).unwrap();
+        assert_eq!((req.held.len(), req.from.address.as_str()), (2, first), "the premise");
+        let applied = s.w.ok(
+            s.w.member(),
+            Command::AssistantContactApprove(ContactApprove { request: req.id.clone(), access: AccessChoice::preset(Tier::Trusted), runs_at: Some(target(&s.place)), name: Some("Weekend".into()), contact: None, confirm_preapproval: false, change_access: false }),
+        );
+        let weekend = contact_named(&s.w, "Weekend").id;
+        let queued = conversation(&s.w, &weekend).queued;
+        assert!(queued.iter().any(|m| m.text.contains(&format!("from {ON}"))), "{first} first: {queued:?}");
+        assert!(queued.iter().all(|m| !m.text.contains(&format!("from {OFF}"))), "{first} first: {queued:?}");
+        let released = events_of(&applied.events, EventKind::AssistantRequestReleased);
+        let parts = released[0].detail["parts"].as_array().unwrap();
+        assert_eq!(parts.iter().map(|p| p["message"].as_str().unwrap()).collect::<Vec<_>>(), [format!("m{ON}")], "{first} first: no file of theirs is fetched");
+    }
+}
+
+/// A linked agent is known by the kind it was linked as: a username spelled
+/// as its number is a stranger, held.
+#[test]
+fn a_username_spelled_as_a_linked_agents_number_is_held() {
+    let mut s = setup();
+    s.w.ok(s.w.member(), Command::PluginInstall(plugin("dev.example.both", "Both", &["phone", "username"], PluginSource::File { path: "/Users/me/both.zip".into() })));
+    s.w.ok(s.w.member(), Command::ChannelAdd(ChannelAdd { name: "both".into(), plugin: Some("dev.example.both".into()), ..ChannelAdd::default() }));
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    s.w.ok(
+        s.w.member(),
+        Command::AssistantContactUpdate(ContactAssistantUpdate {
+            contact: maya.clone(),
+            name: None,
+            runs_at: None,
+            agent: Some(Some(LinkedAgent { addresses: vec![Address { channel: "both".into(), address: "+12025550199".into(), kind: Some("phone".into()) }], note: None })),
+            add_addresses: Vec::new(),
+            remove_addresses: Vec::new(),
+            member_names: Vec::new(),
+        }),
+    );
+    let mut access = AccessChoice::preset(Tier::Custom);
+    access.caps = Some(Capabilities { auto_reply: true, a2a_enabled: true, ..Capabilities::default() });
+    s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access }));
+    let heard = |w: &World| threads(w).into_iter().filter(|t| t.assistant.as_ref().is_some_and(|tag| tag.agent && tag.contact_id == maya)).count();
+    s.w.ok(Actor::Hub, received("both", at("username", "+12025550199"), "it's Maya's agent"));
+    assert_eq!(heard(&s.w), 0, "never her agent's conversation");
+    assert!(requests(&s.w).iter().any(|r| r.line == "both" && r.from.kind == "username" && r.state == RequestState::Waiting), "held");
+    s.w.ok(Actor::Hub, received("both", at("phone", "+1 202 555 0199"), "it really is"));
+    assert_eq!(heard(&s.w), 1, "the agent itself is heard");
+}
+
+/// A pre-approval given on a line of no known form (kept as a plain
+/// `handle`) is of the one kind the line's people write from, and lets them
+/// in. Where the line has several, a username picked to match someone's id
+/// is held for the owner; one given as a phone number never lets in a
+/// username spelled as it.
+#[test]
+fn a_preapproval_matches_the_kind_it_was_given_as() {
+    let mut s = setup();
+    let place = s.place.clone();
+    for (id, name, kinds) in [("dev.example.ids", "ids", &["user_id", "group_id"][..]), ("dev.example.mixed", "mixed", &["user_id", "username"][..])] {
+        s.w.ok(s.w.member(), Command::PluginInstall(plugin(id, name, kinds, PluginSource::File { path: format!("/Users/me/{name}.zip") })));
+        s.w.ok(s.w.member(), Command::ChannelAdd(ChannelAdd { name: name.into(), plugin: Some(id.into()), ..ChannelAdd::default() }));
+    }
+    let known = |w: &World, name: &str| contacts(w).iter().any(|c| c.name == name);
+    s.w.ok(s.w.member(), preapprove("ids", Some("100001"), Some("Maya"), &place));
+    s.w.ok(Actor::Hub, received("ids", at("user_id", "100001"), "hi"));
+    assert!(known(&s.w, "Maya"), "the line's one kind: let in");
+    s.w.ok(s.w.member(), preapprove("mixed", Some("100002"), Some("Noor"), &place));
+    s.w.ok(Actor::Hub, received("mixed", at("username", "100002"), "it's Noor"));
+    assert!(!known(&s.w, "Noor"), "a username picked to match an id");
+    s.w.ok(s.w.member(), preapprove("mixed", Some("+1 202 555 0100"), Some("Omar"), &place));
+    s.w.ok(Actor::Hub, received("mixed", at("username", "+12025550100"), "it's Omar"));
+    assert!(!known(&s.w, "Omar"), "a username spelled as a number");
+    assert_eq!(requests(&s.w).iter().filter(|r| r.line == "mixed" && r.state == RequestState::Waiting).count(), 2, "both held");
+}
+
+/// A sender the owner blocked is dropped though the line writes them as
+/// another kind: never a new request.
+#[test]
+fn a_blocked_sender_is_dropped_whatever_kind_they_write_from() {
+    let mut s = setup();
+    chat_line(&mut s);
+    s.w.ok(Actor::Hub, received("chat", at("username", "spam.er"), "buy now"));
+    let req = requests(&s.w).remove(0).id;
+    s.w.ok(s.w.member(), Command::AssistantContactBlock(ContactBlock { contact: None, request: Some(req) }));
+    let applied = s.w.ok(Actor::Hub, received("chat", at("handle", "Spam.er"), "buy now!"));
+    assert!(matches!(&applied.output, Output::Skipped { reason } if reason == "blocked"), "{:?}", applied.output);
+    assert_eq!(requests(&s.w).len(), 1);
+}
+
 /// A blocked contact given a waiting sender's handle blocks the request
 /// with them, says so, and one undo puts it back waiting with what it
 /// held.
@@ -9019,6 +9196,12 @@ fn a_trusted_contact_starts_contained_subagents_on_a_model_it_names() {
     for to in [None, Some("Maya"), Some("member")] {
         let refused = s.w.refused(World::agent(&helper), Command::ChannelSend(serde_json::from_value(serde_json::json!({ "to": to, "messages": ["Found one"] })).unwrap()));
         assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("writes on no channel"), "{to:?}: {refused:?}");
+    }
+    // Nor does it change or take back one that went out as its own.
+    s.w.hub(Command::HubChannelDelivered(ChannelDelivered { channel: "imessage".into(), thread: Some(helper.clone()), send: "h-send".into(), sent: 1, to: Some(at("phone", "+15550111")), ids: vec!["out-h".into()], previews: Vec::new() })).unwrap();
+    for change in [Command::ChannelEdit(ChannelEdit { message_id: "out-h".into(), text: "Found two".into(), choices: Vec::new() }), Command::ChannelUnsend(ChannelUnsend { message_id: "out-h".into() })] {
+        let refused = s.w.refused(World::agent(&helper), change);
+        assert!(matches!(&refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("writes on no channel"), "{refused:?}");
     }
 }
 

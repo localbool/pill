@@ -432,27 +432,35 @@ async fn still_reached(way: &WayIn, channel: &str, to: &ChannelAddress) -> bool 
             if line.line.paused {
                 return Ok(false);
             }
-            if line.member_address.as_ref().is_some_and(|member| member.address.trim() == to.address.trim()) {
-                return Ok(true);
-            }
-            // A contact there, not blocked, and not one the member switched
-            // the line off for (`channel.rule_set` with `on: false`).
-            let rules = store.all::<pill_proto::ChannelRule>()?;
-            Ok(store.all::<pill_proto::Contact>()?.into_iter().any(|contact| contact.tier() != pill_proto::Tier::Blocked && reached_at(&contact, &channel, &to) && !switched_off(&rules, &channel, &to, &contact.name)))
+            Ok(may_reach(&line, &store.all::<pill_proto::Contact>()?, &store.all::<pill_proto::ChannelRule>()?, &to))
         })
         .await
         .unwrap_or(false)
 }
 
+/// Whether `to` on a line is the member's own address, or a contact's there
+/// who is not blocked (by an address of any kind) and whom the member did
+/// not switch the line off for (`channel.rule_set` with `on: false`).
+fn may_reach(line: &pill_proto::Channel, contacts: &[pill_proto::Contact], rules: &[pill_proto::ChannelRule], to: &ChannelAddress) -> bool {
+    if line.member_address.as_ref().is_some_and(|member| pill_proto::same_handle(member, to)) {
+        return true;
+    }
+    let blocked = |contact: &pill_proto::Contact| {
+        contact.tier() == pill_proto::Tier::Blocked && contact.addresses.iter().any(|at| at.channel == line.name && pill_proto::same_handle_text(&at.address, &to.address))
+    };
+    !contacts.iter().any(blocked) && contacts.iter().any(|contact| reached_at(contact, &line.name, to) && !switched_off(rules, &line.name, to, &contact.name))
+}
+
 /// Whether the member switched `channel` off for whoever is at `to` (by
 /// their address or their name), as the record holds a send to them.
 fn switched_off(rules: &[pill_proto::ChannelRule], channel: &str, to: &ChannelAddress, name: &str) -> bool {
-    rules.iter().any(|rule| rule.channel == channel && !rule.on && (rule.matches.trim() == to.address.trim() || rule.matches.trim() == name.trim()))
+    pill_proto::channel_rule_for(rules, channel, to, name).is_some_and(|rule| !rule.on)
 }
 
-/// Whether a contact has `to` as an address on `channel`.
+/// Whether a contact has `to` as an address on `channel`, however it is
+/// written.
 fn reached_at(contact: &pill_proto::Contact, channel: &str, to: &ChannelAddress) -> bool {
-    contact.addresses.iter().any(|at| at.channel == channel && at.address.trim() == to.address.trim())
+    contact.addresses.iter().any(|at| at.channel == channel && pill_proto::same_handle(&ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() }, to))
 }
 
 #[cfg(test)]
@@ -524,7 +532,33 @@ mod tests {
         let at = ChannelAddress { kind: "phone".into(), address: "+15550001".into() };
         assert!(switched_off(&[rule(false, "Noor")], "iMessage", &at, "Noor"), "by name");
         assert!(switched_off(&[rule(false, "+15550001")], "iMessage", &at, "Noor"), "by address");
+        assert!(switched_off(&[rule(false, "+1 555-0001")], "iMessage", &at, "Noor"), "by address, written otherwise");
         assert!(!switched_off(&[rule(true, "Noor")], "iMessage", &at, "Noor"), "on");
         assert!(!switched_off(&[rule(false, "Noor")], "Telegram", &at, "Noor"), "another line");
+    }
+
+    /// A card is updated only for the member or a contact the line still
+    /// reaches, their address matched as a handle is: never one blocked or
+    /// switched off, nor a username spelled as the member's number.
+    #[test]
+    fn a_live_update_reaches_only_whom_the_line_does() {
+        let line: pill_proto::Channel = serde_json::from_value(serde_json::json!({ "name": "Line", "kind": "channel", "member_address": { "kind": "phone", "address": "+15550000001" }, "rev": 1, "created_rev": 1 })).unwrap();
+        let contact = |kind: &str, address: &str, tier: &str| -> pill_proto::Contact {
+            serde_json::from_value(serde_json::json!({
+                "id": "ctc_01JD00000000000000000000E1", "name": "Noor", "addresses": [{ "channel": "Line", "address": address, "kind": kind }],
+                "access": { "tier": tier, "caps": pill_proto::Capabilities::default() }, "rev": 1, "created_rev": 1
+            }))
+            .unwrap()
+        };
+        let off: pill_proto::ChannelRule = serde_json::from_value(serde_json::json!({ "channel": "Line", "matches": "+1 555 000 0002", "on": false, "rev": 1, "created_rev": 1 })).unwrap();
+        let to = |kind: &str, address: &str| ChannelAddress { kind: kind.into(), address: address.into() };
+        let noor = [contact("phone", "+1 (555) 000-0002", "trusted")];
+        assert!(may_reach(&line, &[], &[], &to("phone", "+1 555 000 0001")), "the member, however it is written");
+        assert!(!may_reach(&line, &[], &[], &to("username", "+15550000001")), "a username spelled as the member's number");
+        assert!(may_reach(&line, &noor, &[], &to("phone", "+15550000002")), "a contact, however it is written");
+        assert!(!may_reach(&line, &noor, &[off], &to("phone", "+15550000002")), "switched off");
+        assert!(!may_reach(&line, &[contact("phone", "+15550000002", "blocked")], &[], &to("phone", "+15550000002")), "blocked");
+        assert!(!may_reach(&line, &[contact("username", "+15550000002", "blocked"), noor[0].clone()], &[], &to("phone", "+15550000002")), "blocked under another kind");
+        assert!(!may_reach(&line, &noor, &[], &to("phone", "+15550000003")), "no one there");
     }
 }
