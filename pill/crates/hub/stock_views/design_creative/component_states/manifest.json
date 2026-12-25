@@ -1,7 +1,7 @@
 {
   "spec": 2,
   "template_id": "design_creative.component_states",
-  "template_version": "1.0.0",
+  "template_version": "1.0.1",
   "niche": "design_creative",
   "title": "Component States",
   "icon": "layout-dashboard",

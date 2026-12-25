@@ -122,8 +122,11 @@ html[data-mode="light"] .cs { --cs-light: 17%; --cs-dark: 62%; }
 .cs-row > td { height: 34px; padding: 2px; text-align: center; }
 .cs-row > td:first-child { padding-inline-start: 14px; text-align: start; border-start-start-radius: 12px; border-end-start-radius: 12px; overflow-wrap: break-word; }
 .cs-row > td:last-child, .cs-row > td:nth-last-child(2) { border-start-end-radius: 12px; border-end-end-radius: 12px; }
-.cs-row:hover > td, .cs-row:focus-visible > td { background: var(--u-step); }
+.cs-row:hover > td { background: var(--u-step); }
 .cs-row[aria-selected="true"] > td { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.cs-row:focus-visible > td { background: var(--_lit, var(--u-step)); }
+.cs-row:focus-visible :is(.cs-c[data-k="absent"], .dv-tok[data-tone="fault"]) { color: var(--_fault-lit, var(--u-fault)); }
 .cs-row[aria-selected="true"] > td:first-child { font-weight: 600; }
 .cs-c { display: flex; align-items: center; justify-content: center; height: 28px; color: var(--u-text-2); font: 400 12px/16px var(--u-sans); white-space: nowrap; }
 .cs-c[data-k="outdated"] { color: var(--u-text); font: 600 12px/16px var(--u-mono); }

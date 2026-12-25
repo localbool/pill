@@ -175,10 +175,14 @@ html:has(.iv[data-narrow][data-detail]) body { display: grid; grid-template-colu
 .iv-co-s > .u-mono { font-size: 11.5px; }
 .iv-cell { position: relative; display: flex; align-items: center; justify-content: flex-end; width: 100%; min-height: 36px; padding: 0 14px 0 4px; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text); font: 400 12.5px/1 var(--u-mono); cursor: pointer; }
 .iv-cell:hover { background: var(--u-step); }
-.iv-cell:focus-visible { background: var(--u-step); }
 .iv-cell[data-state="none"] { color: var(--u-text-2); }
 .iv-cell[data-state="late"] { font: 600 12px/1 var(--u-sans); }
 .iv-cell[data-on] { background: var(--u-step); font-weight: 600; }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.iv-cell:focus-visible { background: var(--_lit, var(--u-step)); color: var(--u-text); }
+html[data-mode="light"] .iv-cell:focus-visible { background: color-mix(in srgb, var(--u-text) 10%, var(--u-step)); }
+.iv-cell[data-state="reviewed"]:focus-visible > .iv-fn { color: var(--u-text); }
+.iv-cell[data-state="disputed"]:focus-visible > .iv-fn { color: var(--_fault-lit, var(--u-fault)); }
 .iv-fn { position: absolute; inset-inline-start: calc(100% - 12px); top: 50%; margin-top: -11px; color: var(--u-text); font: 600 10px/10px var(--u-sans); }
 .iv-cell[data-state="disputed"] > .iv-fn { color: var(--u-fault); }
 .iv-cell[data-state="reviewed"] > .iv-fn { color: var(--u-text-2); font-weight: 400; }

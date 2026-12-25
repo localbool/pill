@@ -111,7 +111,9 @@
 /* The pack being built, laid out as a strip: each slot's frame, the staged one in full ink, a blocked one empty over
    a hairline. */
 .sh-tray { display: grid; grid-template-columns: minmax(212px, 1fr) minmax(0, 2fr) auto; align-items: center; gap: 2px 20px; width: 100%; min-height: var(--u-tap); margin: 0 0 8px; padding: 14px 16px; border: 0; border-radius: 16px; background: var(--u-panel); color: var(--u-text); text-align: start; cursor: pointer; }
-.sh-tray:hover, .sh-tray:focus-visible, .sh-tray[aria-current="true"] { background: color-mix(in srgb, var(--u-step) 62%, var(--u-panel)); }
+.sh-tray:hover, .sh-tray[aria-current="true"] { background: color-mix(in srgb, var(--u-step) 62%, var(--u-panel)); }
+.sh-tray:focus-visible { background: var(--_lit, var(--u-step)); }
+.sh-tray:focus-visible > .sh-tray-s > [data-tone="fault"] { color: var(--_fault-lit, var(--u-fault)); }
 .sh-tray-t { font: 600 14px/20px var(--u-sans); }
 .sh-tray-s { grid-column: 1; display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .sh-tray-s > [data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
@@ -124,8 +126,11 @@
 /* The shelf: every family's formats stand on one ledge, side by side at one scale. */
 .sh-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(206px, 1fr)); gap: 8px 0; }
 .sh-tile { display: flex; flex-direction: column; min-width: 0; padding: 16px 0 12px; border-radius: 12px; cursor: pointer; }
-.sh-tile:hover, .sh-tile:focus-visible { background: var(--u-step); }
+.sh-tile:hover { background: var(--u-step); }
 .sh-tile[aria-selected="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.sh-tile:focus-visible { background: var(--_lit, var(--u-step)); }
+.sh-tile:focus-visible .dv-tok[data-tone="fault"] { color: var(--_fault-lit, var(--u-fault)); }
 .sh-well { --sh-h: 38px; display: flex; align-items: flex-end; gap: 4px; height: 72px; padding: 0 14px; border-bottom: 2px solid color-mix(in srgb, var(--u-text) 24%, transparent); }
 .sh-well[data-tape] { flex-direction: column; align-items: flex-start; justify-content: flex-end; }
 .sh-well[data-tape] > .sh-th { flex: none; height: 11px; max-width: 100%; }

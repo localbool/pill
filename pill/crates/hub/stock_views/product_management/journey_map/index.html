@@ -36,14 +36,18 @@ html:not([data-pointer="coarse"]) .jm-segs > button { min-height: 28px; }
 .jm-board td { padding: 6px 0; }
 .jm-cell { display: flex; flex-direction: column; gap: 2px; }
 .jm-ob { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 8px 10px; border: 0; border-radius: 12px; background: none; color: var(--u-text); font: 400 12.5px/1.4 var(--u-sans); text-align: start; cursor: pointer; overflow-wrap: break-word; }
-.jm-ob:hover, .jm-ob:focus-visible { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
+.jm-ob:hover { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
 .jm-ob[aria-current="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.jm-ob:focus-visible { background: var(--_lit, var(--u-step)); }
 .jm-src { color: var(--u-text-2); font: 400 11.5px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
 .jm-nil { display: block; padding: 8px 10px; color: var(--u-text-2); font-weight: 300; font-size: 12.5px; line-height: 17.5px; }
 /* A stage no interview reached: said in words where the words would be, and as open to a question as any other. */
 .jm-gap { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font: 400 12.5px/1.4 var(--u-sans); text-align: start; cursor: pointer; }
-.jm-gap:hover, .jm-gap:focus-visible { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); color: var(--u-text); }
+.jm-gap:hover { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); color: var(--u-text); }
 .jm-gap[aria-current="true"] { background: var(--u-panel); color: var(--u-text); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.jm-gap:focus-visible { background: var(--_lit, var(--u-step)); color: var(--u-text); }
 html[data-pointer="coarse"] .jm-gap { min-height: 44px; }
 .jm-key { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 14px 4px 20px; border-top: 1px solid var(--u-rule); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .jm-key > span { white-space: nowrap; }
@@ -60,8 +64,10 @@ html[data-pointer="coarse"] .jm-gap { min-height: 44px; }
 .jm-lab { display: block; margin: 12px 0 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .jm-obs { list-style: none; margin: 0 -12px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .jm-orow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; min-height: 52px; padding: 8px 12px; border-radius: 12px; font-weight: 400; cursor: pointer; }
-.jm-orow:hover, .jm-orow:focus-visible { background: var(--u-step); }
+.jm-orow:hover { background: var(--u-step); }
 .jm-orow[aria-selected="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.jm-orow:focus-visible { background: var(--_lit, var(--u-step)); }
 .jm-orow > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .jm-side { display: inline-flex; align-items: center; gap: 10px; }
 .jm-chev { margin-top: -4px; color: var(--u-text-2); font-size: 18px; line-height: 1; }

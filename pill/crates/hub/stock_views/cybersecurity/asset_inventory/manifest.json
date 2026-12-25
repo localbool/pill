@@ -1,7 +1,7 @@
 {
   "spec": 2,
   "template_id": "cybersecurity.asset_inventory",
-  "template_version": "1.0.0",
+  "template_version": "1.0.1",
   "niche": "cybersecurity",
   "title": "Asset Inventory",
   "icon": "database",

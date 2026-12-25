@@ -50,7 +50,11 @@
 .pc-day { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 98px; padding: 6px 2px 8px; border-top: 1px solid var(--u-rule); cursor: pointer; container-type: inline-size; }
 .pc-day[data-weekend] { background: color-mix(in srgb, var(--u-panel) 55%, var(--u-ground)); }
 .pc-day[data-out] .pc-dn { color: var(--u-text-2); font-weight: 400; }
-.pc-day:hover, .pc-day:focus-visible, .pc-day[aria-selected="true"] { background: var(--u-panel); }
+/* Its tone is a soft shape inside the day, so the week's line and the weekend's band stay whole. */
+.pc-day { position: relative; isolation: isolate; }
+.pc-day::before { content: ""; position: absolute; inset: 3px 0; z-index: -1; border-radius: 12px; }
+.pc-day:hover::before, .pc-day[aria-selected="true"]::before { background: var(--u-panel); }
+.pc-day:focus-visible::before { background: var(--_lit, var(--u-step)); }
 .pc-dh { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 22px; padding-inline: 8px; }
 .pc-dn { font: 600 12px/16px var(--u-sans); color: var(--u-text); }
 .pc-day[data-today] .pc-dn { margin-inline-start: -8px; padding: 3px 8px; border-radius: var(--u-r-pill); background: var(--u-text); color: var(--u-ground); }
@@ -65,14 +69,20 @@
 .pc-chip > .pc-ct { color: var(--u-text-2); font: 400 11px/16px var(--u-mono); }
 .pc-chip > .pc-cl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pc-chip[data-group] { background: var(--u-step); }
-.pc-chip:hover, .pc-chip:focus-visible { background: color-mix(in srgb, var(--u-text) 18%, var(--u-ground)); }
+.pc-chip:hover { background: color-mix(in srgb, var(--u-text) 18%, var(--u-ground)); }
 .pc-chip[data-clash] > .pc-cl { text-decoration: underline; text-decoration-color: var(--u-fault); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 .pc-chip[data-moved] { background: color-mix(in srgb, var(--u-text) 20%, var(--u-ground)); }
 .pc-chip[data-moved] > .pc-ct { color: var(--u-text); }
 .pc-chip[data-ghost] { background: transparent; color: var(--u-text-2); font-weight: 400; }
 .pc-chip[data-ghost] > .pc-cl { text-decoration: line-through; }
+.pc-day:focus-visible > .pc-chip[data-group]:not([aria-pressed="true"], [data-moved], :hover) { background: var(--u-panel); }
 .pc-chip[data-dim] { opacity: 0.38; }
+/* The keyboard's focus comes last, so it shows on one that moves and on where it was. */
+.pc-chip:focus-visible { background: color-mix(in srgb, var(--u-text) 18%, var(--u-ground)); color: var(--u-text); }
+.pc-chip[data-moved]:focus-visible { background: color-mix(in srgb, var(--u-text) 30%, var(--u-ground)); }
+.pc-chip:focus-visible > .pc-ct { color: inherit; }
 .pc-chip[aria-pressed="true"] { background: var(--u-text); color: var(--u-ground); }
+.pc-chip[aria-pressed="true"]:focus-visible { background: color-mix(in srgb, var(--u-text) 80%, var(--u-ground)); }
 .pc-chip[aria-pressed="true"] > .pc-ct { color: inherit; }
 /* Where a day is too narrow for both, the title takes the line: the day keeps its order, the time is one press away. */
 @container (max-width: 149px) {
@@ -88,8 +98,11 @@
 .pc-date > b { color: var(--u-text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .pc-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .pc-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; padding: 10px 12px; border-radius: 12px; cursor: pointer; }
-.pc-row:hover, .pc-row:focus-visible { background: var(--u-step); }
+.pc-row:hover { background: var(--u-step); }
 .pc-row[aria-selected="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.pc-row:focus-visible { background: var(--_lit, var(--u-step)); }
+.pc-row:focus-visible :is(.pc-tok[data-tok="Clash"], .pc-tok[data-tok="Rights"]) { color: var(--_fault-lit, var(--u-fault)); }
 .pc-row[data-dim] { opacity: 0.45; }
 .pc-rt-time { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
 .pc-rm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -175,7 +188,7 @@
 .pc[data-narrow] .pc-pfoot > .u-btn { flex: 0 0 auto; }
 .pc[data-narrow] .pc-pfoot > .u-btn.pri { flex: 1 1 auto; }
 .pc[data-narrow][data-detail] .pc-top, .pc[data-narrow][data-detail] .pc-slip { display: none; }
-@media (prefers-reduced-motion: no-preference) { .pc-chip, .pc-row, .pc-day { transition: background-color 150ms ease-out, border-color 150ms ease-out; } }
+@media (prefers-reduced-motion: no-preference) { .pc-chip, .pc-row, .pc-day::before { transition: background-color 150ms ease-out, border-color 150ms ease-out; } }
 </style><script>(function () {
 "use strict";
 /* The sample it shows until a source fills its `plan` slot (storage.table@1): sample.json, word for word. */

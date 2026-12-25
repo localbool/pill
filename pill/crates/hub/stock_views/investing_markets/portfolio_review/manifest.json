@@ -1,7 +1,7 @@
 {
   "spec": 2,
   "template_id": "investing_markets.portfolio_review",
-  "template_version": "1.0.0",
+  "template_version": "1.0.1",
   "niche": "investing_markets",
   "title": "Portfolio Review",
   "icon": "table",

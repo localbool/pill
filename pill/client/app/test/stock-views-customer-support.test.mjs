@@ -65,7 +65,8 @@ test("each manifest is the closed spec-2 shape: project scope, kit 2, frozen con
     assert.equal(m.spec, 2);
     assert.equal(m.kit, 2);
     assert.equal(m.template_id, `customer_support.${slug}`);
-    assert.equal(m.template_version, "1.0.0");
+    // A changed bundle is a new version, or a View already made of it is never offered the change.
+    assert.equal(m.template_version, "1.0.1");
     assert.equal(m.niche, "customer_support");
     assert.equal(m.title, want.title);
     assert.equal(m.scope, "project");

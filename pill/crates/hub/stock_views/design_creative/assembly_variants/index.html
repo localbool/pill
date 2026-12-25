@@ -110,8 +110,11 @@
 .av-head > .av-b { color: var(--u-text); font-weight: 600; }
 .av-head > .av-b > .u-mono { margin-inline-start: 6px; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); }
 .av-row { min-height: 36px; border-radius: 12px; cursor: pointer; }
-.av-row:hover, .av-row:focus-visible { background: var(--u-step); }
+.av-row:hover { background: var(--u-step); }
 .av-row[aria-selected="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.av-row:focus-visible { background: var(--_lit, var(--u-step)); }
+.av-row:focus-visible .dv-tok[data-tone="fault"] { color: var(--_fault-lit, var(--u-fault)); }
 .av-row > *, .av-v > * { align-self: center; }
 .av-row[data-lvl="0"]:not(:first-child) { margin-top: 14px; }
 /* The branch each part hangs from. */

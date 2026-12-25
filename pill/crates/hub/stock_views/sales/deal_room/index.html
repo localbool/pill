@@ -157,8 +157,10 @@ html:has(.sv[data-narrow][data-detail]), html:has(.sv[data-narrow][data-detail])
 .sv:not([data-narrow]) .sv-grp:first-child { padding-top: calc(2px + var(--u-tap) / 2 - 8px); } /* level with Everyone */
 .dr-side { display: flex; flex-direction: column; gap: 1px; }
 .dr-who { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: var(--u-tap); padding: 6px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); font: inherit; text-align: start; cursor: pointer; }
-.dr-who:hover, .dr-who:focus-visible { background: var(--u-step); }
+.dr-who:hover { background: var(--u-step); }
 .dr-who[aria-pressed="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.dr-who:focus-visible { background: var(--_lit, var(--u-step)); }
 .dr-who-w { display: flex; flex-direction: column; min-width: 0; }
 .dr-who-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; }
 .dr-side > .dr-who:first-child .dr-who-n, .dr-roster > .dr-who .dr-who-n { font-weight: 600; }

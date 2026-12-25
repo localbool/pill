@@ -104,8 +104,11 @@
 
 /* Rows: two lines, the title wraps and is never cut mid-word. */
 .dv-row { display: grid; align-items: center; column-gap: 16px; padding: 10px 14px; border-radius: 12px; cursor: pointer; }
-.dv-row:hover, .dv-row:focus-visible { background: var(--u-step); }
+.dv-row:hover { background: var(--u-step); }
 .dv-row[aria-selected="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.dv-row:focus-visible { background: var(--_lit, var(--u-step)); }
+.dv-row:focus-visible .dv-tok[data-tone="fault"] { color: var(--_fault-lit, var(--u-fault)); }
 .dv-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .dv-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; }
 .dv-rs { display: flex; flex-wrap: wrap; column-gap: 10px; row-gap: 2px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }

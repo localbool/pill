@@ -48,7 +48,7 @@ for (const slug of SLUGS) {
     assert.equal(m.niche, "marketing");
     assert.equal(m.template_id, `marketing.${slug}`);
     // A changed bundle is a new version, or a View already made of it is never offered the change.
-    assert.equal(m.template_version, slug === "creative_matrix" ? "1.0.1" : "1.0.0");
+    assert.equal(m.template_version, slug === "search_map" ? "1.0.0" : "1.0.1");
     assert.equal(m.title, WANT[slug].title);
     assert.ok(m.title.length <= 24, "a sidebar label holds 24 characters");
     assert.ok(ICON_NAMES.includes(m.icon), `icon ${m.icon} is a page icon`);

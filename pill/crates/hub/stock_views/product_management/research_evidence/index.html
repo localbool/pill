@@ -69,8 +69,11 @@
 .re-cell { display: inline-flex; align-items: center; justify-content: center; width: 100%; max-width: 48px; height: 32px; padding: 0; border: 0; border-radius: var(--u-r-pill); background: none; color: color-mix(in srgb, var(--u-text) 70%, var(--u-text-2)); font: 400 13.5px/1 var(--u-mono); font-variant-numeric: tabular-nums; cursor: pointer; }
 .re-cell[data-k="against"], .re-cell[data-k="mixed"] { color: var(--u-text); font-weight: 700; }
 .re-cell[data-k="none"] { color: var(--u-text-2); font-weight: 300; }
-.re-cell:hover, .re-cell:focus-visible { background: var(--u-step); }
+.re-cell:hover { background: var(--u-step); }
 .re-cell[aria-current="true"] { background: var(--u-step); color: var(--u-text); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.re-cell:focus-visible { background: var(--_lit, var(--u-step)); color: var(--u-text); }
+html[data-mode="light"] .re-cell:focus-visible { background: color-mix(in srgb, var(--u-text) 10%, var(--u-step)); }
 html[data-pointer="coarse"] .re-cell { height: 44px; }
 .re-key { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 14px 12px 20px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .re-key > span { white-space: nowrap; }
@@ -81,8 +84,10 @@ html[data-pointer="coarse"] .re-cell { height: 44px; }
 /* Phone, or more interviews than the pane has room for: claims as two-line rows, their standing in plain words. */
 .re-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .re-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-height: 64px; padding: 12px; border-radius: 12px; cursor: pointer; }
-.re-row:hover, .re-row:focus-visible { background: var(--u-step); }
+.re-row:hover { background: var(--u-step); }
 .re-row[aria-selected="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.re-row:focus-visible { background: var(--_lit, var(--u-step)); }
 .re-side { display: flex; align-items: center; gap: 10px; }
 .re:not([data-narrow]) .re-chev { display: none; }
 .re-chev { margin-top: -4px; color: var(--u-text-2); font-size: 18px; line-height: 1; }
@@ -107,8 +112,10 @@ html[data-pointer="coarse"] .re-cell { height: 44px; }
 .re-call-a > .u-btn:hover { text-decoration-color: transparent; }
 .re-ivs { list-style: none; margin: 0 -12px; padding: 0; display: flex; flex-direction: column; }
 .re-iv { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; width: 100%; min-height: max(36px, var(--u-tap)); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
-.re-iv:hover, .re-iv:focus-visible { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
+.re-iv:hover { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
 .re-iv[aria-pressed="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.re-iv:focus-visible { background: var(--_lit, var(--u-step)); }
 .re-iv-id { font: 400 11.5px/16px var(--u-mono); color: var(--u-text-2); }
 .re-iv-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .re-iv-n > span { margin-inline-start: 6px; color: var(--u-text-2); font-size: 12px; font-weight: 400; }

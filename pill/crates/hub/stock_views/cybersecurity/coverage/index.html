@@ -75,7 +75,7 @@
 .cv-tn { color: var(--u-text); font: 600 13.5px/18px var(--u-sans); overflow-wrap: anywhere; }
 .cv-team { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; }
 .cv-cell { box-sizing: border-box; position: relative; display: flex; flex-direction: column; justify-content: center; gap: 2px; width: 100%; min-height: 56px; padding: 8px 12px; border: 0; border-radius: 12px; background: transparent; color: var(--u-text-2); font: inherit; text-align: start; cursor: pointer; }
-.cv-cell:hover, .cv-cell:focus-visible { background: var(--u-step); }
+.cv-cell:hover { background: var(--u-step); }
 .cv-w { font-size: 13px; line-height: 18px; font-weight: 500; white-space: nowrap; }
 .cv-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-cell[data-state="Gap"] .cv-w { color: var(--u-text); font-weight: 600; }
@@ -85,6 +85,9 @@
 .cv-cell[aria-pressed="true"]:not([data-state="Expired"]) .cv-w { color: var(--u-text); }
 .cv-cell[aria-pressed="true"]::before { content: ""; position: absolute; inset-inline-start: 0; top: 12px; bottom: 12px; width: 2px; background: var(--u-text); }
 .cv-cell[data-state="Expired"][aria-pressed="true"]::before { width: 2px; background: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.cv-cell:focus-visible { background: var(--_lit, var(--u-step)); }
+.cv-cell[data-state="Expired"]:focus-visible .cv-w { color: var(--_fault-lit, var(--u-fault)); }
 .cv-cell[data-state="N/A"], .cv-cell[data-state="N/A"]:hover { background: transparent; cursor: default; }
 /* Filtered: what matches is in ink, the rest keeps its place, quiet. */
 .cv-mx[data-filtered] .cv-cell:not([data-dim]):not([data-state="Expired"]):not([data-state="N/A"]) .cv-w { color: var(--u-text); }
@@ -97,8 +100,11 @@
 .cv-g-n { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
 .cv-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .cv-row { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 12px; border-radius: 12px; color: var(--u-text); text-align: start; cursor: pointer; }
-.cv-row:hover, .cv-row:active, .cv-row:focus-visible { background: var(--u-step); }
+.cv-row:hover, .cv-row:active { background: var(--u-step); }
 .cv-row[aria-selected="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.cv-row:focus-visible { background: var(--_lit, var(--u-step)); }
+.cv-row:focus-visible .cv-tok[data-state="Expired"] { color: var(--_fault-lit, var(--u-fault)); }
 .cv-rl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cv-row .cv-s > span + span { margin-inline-start: 6px; }
 .cv-rn { font-weight: 500; line-height: 20px; }
@@ -143,7 +149,7 @@
 .cv[data-narrow] .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
 .cv[data-narrow] .u-filterbar-tab { gap: 4px; font-size: 13px; }
 .cv[data-narrow] .cv-list { padding-inline-end: 0; }
-.cv[data-narrow] .cv-row[aria-selected="true"]:not(:active) { background: transparent; }
+.cv[data-narrow] .cv-row[aria-selected="true"]:not(:active, :focus-visible) { background: transparent; }
 .cv[data-narrow] .cv-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
 .u-page.cv[data-narrow][data-detail] { padding-top: 0; }
 .cv[data-narrow][data-detail] .cv-top, .cv[data-narrow][data-detail] .cv-attn { display: none; }

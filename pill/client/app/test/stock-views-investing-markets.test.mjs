@@ -53,7 +53,8 @@ for (const v of VIEWS) {
     assert.equal(m.kit, 2);
     assert.equal(m.template_id, `investing_markets.${v.slug}`);
     assert.match(m.template_id, /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/);
-    assert.equal(m.template_version, "1.0.0");
+    // A changed bundle is a new version, or a View already made of it is never offered the change.
+    assert.equal(m.template_version, v.slug === "portfolio_review" ? "1.0.1" : "1.0.0");
     assert.equal(m.niche, "investing_markets");
     assert.equal(m.title, v.title);
     assert.ok(m.title.length <= 24 && !/dashboard$/i.test(m.title), "a sidebar label of at most 24 characters, no Dashboard");

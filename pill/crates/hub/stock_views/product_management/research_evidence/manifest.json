@@ -1,7 +1,7 @@
 {
   "spec": 2,
   "template_id": "product_management.research_evidence",
-  "template_version": "1.0.0",
+  "template_version": "1.0.1",
   "niche": "product_management",
   "title": "Research Evidence",
   "icon": "book-open",

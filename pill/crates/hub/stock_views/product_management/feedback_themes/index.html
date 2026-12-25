@@ -60,8 +60,10 @@
 .ft-head > span[data-on="true"] { color: var(--u-text); }
 .ft-rows { list-style: none; margin: 0; padding: 0 0 20px; display: flex; flex-direction: column; gap: 2px; }
 .ft-row { padding: 11px 12px; border-radius: 12px; cursor: pointer; }
-.ft-row:hover, .ft-row:focus-visible { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
+.ft-row:hover { background: color-mix(in srgb, var(--u-panel) 50%, var(--u-ground)); }
 .ft-row[aria-selected="true"] { background: var(--u-panel); }
+/* The keyboard's focus comes last, so it shows on the one chosen too. */
+.ft-row:focus-visible { background: var(--_lit, var(--u-step)); }
 .ft-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .ft-rt { font: 600 13.5px/1.35 var(--u-sans); color: var(--u-text); overflow-wrap: break-word; text-wrap: pretty; }
 .ft-rs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }

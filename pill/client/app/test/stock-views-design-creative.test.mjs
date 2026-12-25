@@ -57,7 +57,8 @@ for (const [slug, want] of Object.entries(VIEWS)) {
   test(`${slug}: the manifest has exactly its closed keys, a starter contract per slot and the Project store to fall back to`, () => {
     const { manifest: m } = pkg(slug);
     assert.deepEqual(Object.keys(m).sort(), KEYS);
-    assert.deepEqual([m.spec, m.kit, m.template_version, m.niche, m.scope, m.layout], [2, 2, "1.0.0", "design_creative", "project", "full"]);
+    // A changed bundle is a new version, or a View already made of it is never offered the change.
+    assert.deepEqual([m.spec, m.kit, m.template_version, m.niche, m.scope, m.layout], [2, 2, "1.0.1", "design_creative", "project", "full"]);
     assert.equal(m.template_id, `design_creative.${slug}`);
     assert.equal(m.title, want.title);
     assert.equal(m.icon, want.icon);

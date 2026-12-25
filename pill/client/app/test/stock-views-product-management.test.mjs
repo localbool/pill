@@ -45,7 +45,8 @@ for (const [slug, want] of Object.entries(VIEWS)) {
     assert.equal(m.spec, 2);
     assert.equal(m.kit, 2);
     assert.equal(m.template_id, `product_management.${slug}`);
-    assert.equal(m.template_version, "1.0.0");
+    // A changed bundle is a new version, or a View already made of it is never offered the change.
+    assert.equal(m.template_version, "1.0.1");
     assert.equal(m.niche, "product_management");
     assert.equal(m.title, want.title);
     assert.ok(m.title.length <= 24, "a sidebar label holds at most 24 characters");
