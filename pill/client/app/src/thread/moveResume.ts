@@ -132,6 +132,30 @@ export interface ResendCommand {
   args: Record<string, Json>;
 }
 
+/** What a send answers with, as `sendResume` reads it. */
+interface Sent {
+  id: string;
+  answer: Promise<{ ok: boolean }>;
+}
+
+/**
+ * Sends what the question asked for. Refused, its copy in the device's queue (drawn as sent from the moment it goes) is
+ * let go of by the command's id (`droppedHere`), so it is never taken for one handed to a turn and left as a ghost
+ * bubble: whatever became of the question meanwhile. Answers whether it was taken and, if not, what was said.
+ */
+export async function sendResume(cmd: ResendCommand, io: { send: (name: string, args: Record<string, Json>) => Sent; droppedHere: (id: string) => void }): Promise<{ ok: boolean; reason: unknown }> {
+  const sent = io.send(cmd.name, cmd.args);
+  try {
+    const a = await sent.answer;
+    if (a.ok) return { ok: true, reason: "" };
+    io.droppedHere(sent.id);
+    return { ok: false, reason: (a as { reason?: unknown }).reason };
+  } catch (e) {
+    io.droppedHere(sent.id);
+    return { ok: false, reason: e };
+  }
+}
+
 /** A reference's kind as the hub resolved it (`render_with`), as `thread.send_attached` names it again. */
 const WIRE_REF_KIND: Record<string, string> = { task: "item", discussion: "thread" };
 

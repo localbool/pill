@@ -32,6 +32,13 @@ article.me:has(>.me-b){display:flex;flex-direction:column;align-items:flex-end;p
 .me-b:has(>div>.chip:first-child){padding-inline:24px}
 .phn .me-b:has(>div>.chip:first-child){padding-inline:20px}
 .phn .me-b>div>.chip:first-child{margin-left:-10px}
+/* What a message carries stands over its words (Thread.tsx `carried`): flush with the bubble's inset, clear of the words. */
+.me-b>:is(.acs.sent:not(.brs-c),.anl):first-child{margin-top:0}
+.me-b>.acs.sent:not(.brs-c):has(+:not(.acs,.anl)){margin-bottom:6px}
+.me-b>.anl:has(+:not(.acs,.anl)){margin-bottom:8px}
+/* The place and the comment on one baseline, whatever the mark beside the place. */
+.me-b .anw{align-items:baseline}
+.me-b .anw>.ic{align-self:center}
 article.me:has(>.me-b)>.me-tl{margin:0 -7px -8px 0}
 @media (any-hover:none){.msgs>article.me:has(>.me-b)+:is(.me,.ag,.frm){margin-top:0}}
 .msgs>article.me:has(>.me-b):has(>.me-tl .vsw)+:is(.me,.ag,.frm){margin-top:0}

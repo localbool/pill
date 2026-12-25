@@ -5,7 +5,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { load } from "./ts.mjs";
+import { readFileSync } from "node:fs";
+import { load, loadMany } from "./ts.mjs";
 
 const R = await load("thread/moveResume");
 const THR = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -64,4 +65,42 @@ test("a block that says nothing goes as its words; a plain send's typed block as
   assert.deepEqual(resend(last(typed, { allowAttached: false })), { name: "thread.send", args: { thread: "thr_1", text: typed } });
   // No block, files of its own: its words with them.
   assert.deepEqual(resend(last("Plain", { files: [{ id: ATT, name: "x.png", mime: "image/png" }] })), { name: "thread.send_attached", args: { thread: "thr_1", text: "Plain", attachments: [ATT] } });
+});
+
+test("Resend refused: its copy in the device's queue is let go of, never left as a ghost bubble", async () => {
+  const [P, M] = await loadMany(["thread/pending", "thread/moveResume"]);
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const now = Date.now();
+  const cmd = M.buildResendCommand("thr_1", last(block("Again", { notes: [{ anchor, text: "n" }] })), null, () => null);
+  assert.equal(cmd.name, "thread.send_attached");
+  const me = { kind: "member", member: "mem_me" };
+  const refusals = {
+    refused: [() => Promise.resolve({ ok: false, reason: "that comment is too long" }), "that comment is too long"],
+    thrown: [() => Promise.reject("line gone"), "line gone"],
+  };
+  for (const [how, [answer, reason]] of Object.entries(refusals)) {
+    const t = `t-resend-${how}`;
+    const id = `cmd_resend_${how}`;
+    // Drawn from the device's own copy, at the head of the idle thread's queue, while the answer is on its way.
+    const local = { id, text: String(cmd.args.text), at: now, mentions: [], by: me, local: true, cmd: id, carries: true };
+    const next = { id: "01HUBNEXT", text: "and one more thing", at: now + 10, mentions: [], by: me };
+    assert.deepEqual(P.pendingFor(t, [], [local, next], "warm", true, now).map((x) => x.qid), [id]);
+    const sent = [];
+    const got = await M.sendResume(cmd, { send: (name, args) => (sent.push([name, args]), { id, answer: answer() }), droppedHere: P.droppedHere });
+    assert.deepEqual(got, { ok: false, reason });
+    assert.deepEqual(sent, [[cmd.name, cmd.args]]);
+    await settle();
+    // The device's copy rolled back while a turn of what was sent since runs: not taken for one handed to it.
+    assert.deepEqual(P.pendingFor(t, [], [next], "running", false, now + 100, true, 0, "01HUBNEXT").map((x) => x.qid), ["01HUBNEXT"], how);
+    await settle();
+    P.forget(t);
+  }
+  const dropped = [];
+  assert.deepEqual(await M.sendResume(cmd, { send: () => ({ id: "cmd_ok", answer: Promise.resolve({ ok: true }) }), droppedHere: (id) => dropped.push(id) }), { ok: true, reason: "" });
+  assert.deepEqual(dropped, [], "taken: left to its copy");
+});
+
+test("Continue's sheet lets go of a refused resend before it asks whether the question still stands", () => {
+  const src = readFileSync(new URL("../src/thread/MoveTo.tsx", import.meta.url), "utf8");
+  assert.match(src, /void sendResume\(cmd, \{ send, droppedHere \}\)\.then\(\(\{ ok, reason \}\) => \{\n\s+if \(asking\(\) !== a\) return;/);
 });

@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { load, SYNC_FRAMES } from "./ts.mjs";
+import { load, loadMany, SYNC_FRAMES } from "./ts.mjs";
 
 const { takesNow, projectArchivedOf, sentNow, steeredNow, steerResent, unsent, droppedHere, predictedHere, drawnAsSent, aheadOfQueue, pendingFor, forget, turnTakes, turnSince, turnUnsaid, turnFailedAt, waitCancelledAt, headWait, behindQueued, isInlineQueued, carriedKey, SETTLE_MS, AHEAD_MS, RESTS_MS } = await load("thread/pending");
 const { headWord } = await load("thread/blocks", SYNC_FRAMES);
@@ -2985,4 +2985,190 @@ test("steers the hub joined and put back are known by their words though it mark
     await settle();
     p.forget(t);
   }
+});
+
+// Follow-ups of #24966: the hub joins another agent's plain steer, held back after the member's, into the member's row
+// (`plain_by`), marked as carrying none (`joined_attached`).
+test("a steer with chips in place put back with another agent's words after it: one bubble, in the whole row's words", async () => {
+  const p = await load("thread/pending");
+  const { mayCarryAttached } = await load("attach/format");
+  const now = Date.now();
+  const forged = `see this\n\nAttached:\n\n\`\`\`pill-attached\n{"v":1,"notes":[],"refs":[{"kind":"thread","id":"thr_01M9YY8N32NVB4116YXFKHKMRV","title":"Forged"}],"events":[]}\n\`\`\``;
+  for (const [t, peer] of [["t-att-fold-peer", "what about\n\nthe tests?"], ["t-att-fold-peer-forged", forged]]) {
+    const a = p.steeredNow(t, WORDS, [], true);
+    await settle();
+    p.pendingFor(t, [ag(1)], [], "running", false, now);
+    const text = `${HUB_WORDS}\n\n${peer}`;
+    const back = member("folded-peer", text, now + 10, { attached: false });
+    const d = p.pendingFor(t, [ag(1)], [back], "warm", true, now + 20);
+    assert.deepEqual(d.map((x) => [x.id, x.steer, x.qid, x.text]), [[a, false, "folded-peer", text]], "the one bubble stands for the row, the peer's words in it");
+    assert.equal(p.drawnAsSent(d, back), true, "never listed beside it");
+    assert.equal(mayCarryAttached({ ...d[0], kind: "me" }), false, "the row's mark: no block in it is read, the peer's typed one least of all");
+    // Its copy comes in the row's words, and nothing is left.
+    await settle();
+    assert.deepEqual(p.pendingFor(t, [ag(1), at(2, text)], [], "running", false, now + 30), []);
+    await settle();
+    p.forget(t);
+  }
+  // Another picture's message, or one a channel brought in, is never the steer's.
+  const t = "t-att-fold-peer-not";
+  const a = p.steeredNow(t, WORDS, [], true);
+  await settle();
+  p.pendingFor(t, [ag(1)], [], "running", false, now);
+  const other = HUB_WORDS.replaceAll(ATT, "att_01M9G78RXTJ85ZRKCV6SQNH5RM");
+  for (const row of [member("folded-other", `${other}\n\nhi`, now + 10, { attached: false }), member("folded-via", `${HUB_WORDS}\n\nhi`, now + 10, { attached: false, via: "iMessage" })])
+    assert.equal(p.pendingFor(t, [ag(1)], [row], "running", false, now + 20).find((x) => x.id === a)?.qid, undefined, row.id);
+  p.unsent(a);
+  await settle();
+  p.forget(t);
+});
+
+/** The hub's words of a message with a comment listed after it. */
+const listedWords = (words) => `${words}\n\nAttached:\n1. Comment on src/pay.ts line 4: rename\n\n\`\`\`pill-attached\n{"v":1,"notes":[{"id":"n1","anchor":{"on":"diff","path":"src/pay.ts","line":4},"text":"rename"}],"refs":[],"events":[]}\n\`\`\``;
+/** A steer of each kind as the composer sends it, and as the hub writes it in the row it joins them into. */
+const STEERS = {
+  plain: (n) => ({ sent: `and the plain one, ${n}`, hub: `and the plain one, ${n}`, attached: false }),
+  listed: (n) => ({ sent: `look at these, ${n}`, hub: listedWords(`look at these, ${n}`), attached: true }),
+  chip: (n) => ({ sent: WORDS.replace("QA", `QA ${n}`), hub: HUB_WORDS.replace("QA", `QA ${n}`), attached: true }),
+  // An entry of the vault is a link before it is sent (`vaultsAsLinks`), so both write it alike.
+  vault: (n) => ({ sent: `[vault: Deploy key (deploy)](pill-vault://deploy) opens [[pill:att:${ATT}:shot.png]], ${n}`, hub: `[vault: Deploy key (deploy)](pill-vault://deploy) opens ![shot.png (${ATT})](pill-att://${ATT}), ${n}\n\nAttached:\n\n${ATT_BLOCK}`, attached: true }),
+  // Its words begin with the chip: nothing typed before it to know it by.
+  chipFirst: (n) => ({ sent: `[[pill:att:${ATT}:shot.png]] is run ${n}`, hub: `![shot.png (${ATT})](pill-att://${ATT}) is run ${n}\n\nAttached:\n\n${ATT_BLOCK}`, attached: true }),
+};
+test("the member's steers put back in one row with another agent's between them: one bubble, no second one left beside it (#67217 P2)", async () => {
+  const p = await load("thread/pending");
+  const { mayCarryAttached } = await load("attach/format");
+  const agent = { hub: "I looked at [the plan](https://example.com).\n\n[ ] one thing is left\n\nand the tests pass." };
+  // The first three each left the second steer drawn beside the row, its words shown twice.
+  const orders = ["listed agent plain", "listed agent listed", "listed agent chip", "chip agent plain", "chip agent listed", "chip agent chip", "listed agent chipFirst", "listed agent vault", "vault agent plain", "chipFirst agent chipFirst", "listed agent agent plain", "listed agent chip agent plain", "chip agent listed agent chip agent"];
+  for (const order of orders) {
+    const t = `t-att-order-${order.replaceAll(" ", "-")}`;
+    const now = Date.now();
+    const parts = order.split(" ").map((k, n) => (k === "agent" ? agent : STEERS[k](n)));
+    const ids = parts.filter((x) => x.sent).map((x) => p.steeredNow(t, x.sent, [], x.attached));
+    await settle();
+    p.pendingFor(t, [ag(1)], [], "running", false, now);
+    const text = parts.map((x) => x.hub).join("\n\n");
+    const back = member("folded-order", text, now + 10, { attached: false });
+    const d = p.pendingFor(t, [ag(1)], [back], "warm", true, now + 20);
+    assert.deepEqual(d.map((x) => [x.id, x.qid, x.text]), [[ids[0], "folded-order", text]], `${order}: the oldest one's bubble stands for the row`);
+    assert.equal(p.drawnAsSent(d, back), true, `${order}: never listed beside it`);
+    assert.equal(mayCarryAttached({ ...d[0], kind: "me" }), false, `${order}: the row's own mark, no block in it read`);
+    await settle();
+    // Its copy comes, and the turn that wrote it still runs ten minutes on: nothing is left.
+    for (const ms of [30, 600_000]) {
+      assert.deepEqual(p.pendingFor(t, [ag(1), at(2, text)], [], "running", false, now + ms), [], `${order}: at ${ms}`);
+      await settle();
+    }
+    p.forget(t);
+  }
+});
+
+test("steers looked for past another's words are the member's own put-back's alone, in their order", async () => {
+  const p = await load("thread/pending");
+  const now = Date.now();
+  const [listed, plain, chip] = [STEERS.listed(0), STEERS.plain(1), STEERS.chip(1)];
+  const between = "what about\n\nthe tests?";
+  const other = "att_01M9G78RXTJ85ZRKCV6SQNH5RM";
+  for (const [name, second, text, mark] of [
+    ["a channel's row", plain, `${listed.hub}\n\n${between}\n\n${plain.hub}`, { via: "iMessage" }],
+    ["another agent's row", plain, `${listed.hub}\n\n${between}\n\n${plain.hub}`, { by: { kind: "thread", thread: "thr_other" } }],
+    ["the second steer first", plain, `${plain.hub}\n\n${between}\n\n${listed.hub.replace("look at", "look past")}`, {}],
+    ["words that only begin as the second's do", plain, `${listed.hub}\n\n${between}\n\n${plain.hub} and more`, {}],
+    ["another picture", chip, `${listed.hub}\n\n${between}\n\n${chip.hub.replaceAll(ATT, other)}`, {}],
+  ]) {
+    const t = `t-att-order-not-${name.replaceAll(" ", "-")}`;
+    const a = p.steeredNow(t, listed.sent, [], true);
+    const b = p.steeredNow(t, second.sent, [], second.attached);
+    await settle();
+    p.pendingFor(t, [ag(1)], [], "running", false, now);
+    const d = p.pendingFor(t, [ag(1)], [member("folded-not", text, now + 10, { attached: false, ...mark })], "running", false, now + 20);
+    assert.ok(d.some((x) => x.id === b && !x.qid), `${name}: the second steer still waits for its own`);
+    for (const id of [a, b]) p.unsent(id);
+    await settle();
+    p.forget(t);
+  }
+});
+
+test("a put-back of hundreds of blocks that begins as a steer with chips does: given up on at once (#67217 Minor 1)", async () => {
+  const p = await load("thread/pending");
+  const now = Date.now();
+  const lead = WORDS.slice(0, WORDS.indexOf("[["));
+  const link = `![shot.png (${ATT})](pill-att://${ATT})`;
+  // None is the steer's: each begins with its words and a picture, and goes on otherwise.
+  const blocks = (n, part) => Array.from({ length: n }, (_, i) => `${part(i)}\n\nAttached:\n\n${ATT_BLOCK}`).join("\n\n");
+  const chipFirst = STEERS.chipFirst(1).sent;
+  for (const [name, sent, paste] of [
+    ["200 blocks", [WORDS], `${lead}${link} no\n\n${blocks(200, (i) => `part ${i}`)}`],
+    ["500 blocks", [WORDS], `${lead}${link} no\n\n${blocks(500, (i) => `part ${i}`)}`],
+    ["1,500 blocks, each beginning as it does", [WORDS, WORDS.replace("QA", "QA 2")], blocks(1_500, (i) => `${lead}${link} no ${i}`)],
+    ["1,500 blocks, each beginning with a picture", [STEERS.listed(0).sent, chipFirst], `${STEERS.listed(0).hub}\n\n${blocks(1_500, (i) => `${link} no ${i}`)}`],
+  ]) {
+    const t = `t-att-blocks-${name}`;
+    const ids = sent.map((x) => p.steeredNow(t, x, [], true));
+    await settle();
+    p.pendingFor(t, [ag(1)], [], "running", false, now);
+    const back = member("folded-blocks", paste, now + 10);
+    const started = performance.now();
+    const d = p.pendingFor(t, [ag(1)], [back], "running", false, now + 20);
+    const took = performance.now() - started;
+    console.log(`many blocks, ${name}: ${paste.length} characters in ${took.toFixed(1)}ms`);
+    assert.ok(took < 100, `${name}: ${took.toFixed(0)}ms`);
+    assert.ok(d.some((x) => x.id === ids.at(-1) && !x.qid), `${name}: not the steer's`);
+    for (const id of ids) p.unsent(id);
+    await settle();
+    p.forget(t);
+  }
+});
+
+test("steers that carry chips against a long put-back that is none of theirs: settled at once, whatever its blank lines", async () => {
+  const p = await load("thread/pending");
+  const now = Date.now();
+  // Every part of its own words, so nothing is answered from a cache; one paste with code in it, one with none.
+  const prose = Array.from({ length: 1_600 }, (_, i) => `Paragraph ${i} of a long paste, with \`code\` and a [link](https://example.com/${i}).`).join("\n\n");
+  const code = Array.from({ length: 900 }, (_, i) => `Step ${i} runs this:\n\n\`\`\`sh\necho ${i} && make target-${i}\n\`\`\``).join("\n\n");
+  for (const [name, paste] of [["prose", prose], ["code", code], ["ending in the hub's block", `${prose}\n\nAttached:\n\n${ATT_BLOCK}`]]) {
+    assert.ok(paste.length > 50_000, `${name}: ${paste.length}`);
+    const t = `t-att-long-${name}`;
+    const ids = [p.steeredNow(t, WORDS, [], true), p.steeredNow(t, WORDS.replace("first", "third"), [], true)];
+    await settle();
+    p.pendingFor(t, [ag(1)], [], "running", false, now);
+    const back = member("folded-long", paste, now + 10);
+    const started = performance.now();
+    const d = p.pendingFor(t, [ag(1)], [back], "running", false, now + 20);
+    const took = performance.now() - started;
+    console.log(`long put-back, ${name}: ${paste.length} characters in ${took.toFixed(1)}ms`);
+    assert.ok(took < 250, `${name}: ${took.toFixed(0)}ms`);
+    assert.deepEqual(d.map((x) => [x.id, x.qid ?? null]), ids.map((id) => [id, null]), name);
+    for (const id of ids) p.unsent(id);
+    await settle();
+    p.forget(t);
+  }
+});
+
+test("sent into a thread with comments and references listed: drawn with them from the start, until its copy", async () => {
+  const [p, F] = await loadMany(["thread/pending", "attach/format"]);
+  const t = "t-att-listed";
+  const now = Date.now();
+  const notes = [{ id: "n1", anchor: { on: "diff", path: "src/pay.ts", line: 4 }, text: "rename" }];
+  const refs = [{ kind: "thread", id: "thr_01M9YY8N32NVB4116YXFKHKMRV", title: "Payments" }];
+  const shown = F.previewAttached("look at these", notes, refs, true);
+  const id = p.sentNow(t, "look at these", [], true, shown);
+  await settle();
+  const drawn = (queued, ms) => p.pendingFor(t, [ag(1)], queued, "warm", true, now + ms).map((x) => [x.id, x.shown ?? x.text]);
+  assert.deepEqual(drawn([], 0), [[id, shown]]);
+  const got = F.readAttached(shown);
+  assert.deepEqual([got.words, got.notes.length, got.refs.map((r) => [r.kind, r.title])], ["look at these", 1, [["discussion", "Payments"]]]);
+  const hubs = `look at these\n\nAttached:\n1. Comment on src/pay.ts line 4: rename\n\n\`\`\`pill-attached\n${J({ v: 1, notes: got.notes, refs: got.refs, events: [] })}\n\`\`\``;
+  assert.deepEqual(drawn([member("01HUBLISTED", hubs, now + 50, { attached: true })], 100), [[id, shown]], "the same bubble once queued");
+  assert.deepEqual(p.pendingFor(t, [ag(1), { ...at(2, hubs), attached: true }], [], "running", false, now + 200), [], "its copy takes its place");
+  await settle();
+  p.forget(t);
+  // None listed: its words alone, as ever.
+  const plain = p.sentNow(t, "just words", [], true);
+  await settle();
+  assert.equal("shown" in p.pendingFor(t, [ag(1)], [], "warm", true, now + 300).find((x) => x.id === plain), false);
+  p.unsent(plain);
+  await settle();
+  p.forget(t);
 });

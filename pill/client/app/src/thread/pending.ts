@@ -14,7 +14,7 @@
 
 import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
-import { mayCarryAttached, readAttached, splitDescriptors } from "../attach/format";
+import { FENCE, mayCarryAttached, readAttached, splitDescriptors } from "../attach/format";
 import { blocksOf, piecesOf } from "../attach/userText";
 import type { SentFile } from "../attach/format";
 import type { Turn } from "./blocks";
@@ -380,35 +380,82 @@ const sameWords = (t: Extract<Turn, { kind: "me" }>, x: Pending) => inWords(t.te
 const putBack = (id: string) => id.startsWith("folded-") || id.startsWith("failed-");
 /** How the hub joins the words of steers it puts back together (`fold_runs`). */
 const JOIN = "\n\n";
+/** A `pill-attached` block as the hub writes it (its body on one line), ending the words or a joined message's part. */
+const BLOCK = new RegExp(`(?:^|\\n)\`\`\`${FENCE}\\n[^\\n]*\\n\`\`\`(?=\\n\\n|$)`, "g");
+/** How many times `runWords` may read a message's words as what they name (`carriedKey`), for each steer of the run. */
+const READS = 4;
+/** What the composer's token for a chip begins with, and what the hub's link in its place does (`chip_words`). */
+const TOKEN = "[[pill:";
+const LINKS = ["[", "!["];
 /**
- * Whether a put-back message is in the words of a run of steers, in order: one steer alone is its words (`inWords`);
- * steers held back unsent one after another are put back as one message, their words joined by a blank line. A steer
- * sent with what it carries is its words with a list after them, which runs to whichever blank line the rest begins at.
+ * Whether a message with chips placed among its words may begin at `off` in the hub's: its words up to the first chip
+ * are there as they were typed, then that chip's link. Asked before the words are read as what they name.
+ */
+function mayBegin(text: string, off: number, words: string): boolean {
+  const chip = words.indexOf(TOKEN);
+  if (chip < 0) return text.startsWith(words, off);
+  return text.startsWith(words.slice(0, chip), off) && LINKS.some((l) => text.startsWith(l, off + chip));
+}
+/**
+ * Whether a put-back message is in the words of a run of steers, in order: one steer alone is its words; steers held
+ * back unsent one after another are put back as one message, their words joined by a blank line. A steer sent with what
+ * it carries ends with the block the hub always writes after it, so where it ends is only ever looked for there, never
+ * at each blank line of a long paste (each reading the words again, for seconds on the page's one thread). One listed
+ * after its words with no block runs to whichever blank line the rest begins at.
+ *
+ * Another's words may follow one sent with what it carries: the hub joins a peer's steer held back after it into the
+ * same message. The run's last is known all the same, where its block ends, and the next of the run is looked for at each
+ * later blank line, by its first words before anything more is read (`mayBegin`).
+ *
+ * Words are read as what they name `READS` times for each steer of the run at most: a message of hundreds of blocks
+ * that begins as a steer does is given up on, never read again to the end of each.
  *
  * Each (steer, place in the words) that cannot begin the rest of the run is noted once it fails, and never tried again:
  * many steers alike, each sent with what it carries, could otherwise try every way of splitting the words between
  * their lists, without end on the page's one thread (#5465 m1, probe P6).
  *
- * Asked only of what the hub put back of the member's own from the app (`backs`), so the lists in it are the hub's. The
- * row's own mark does not say so: the hub marks steers it joined `attached` only when each was (`joined_attached`).
+ * Asked only of what the hub put back as the member's own from the app (`backs`). That does not make every list in it the
+ * hub's: another agent's plain steer joined to the member's comes in a row marked the member's too (`plain_by`, the
+ * hub's `steer.rs`), with whatever block that agent typed. So a match here says only which bubble stands for the row,
+ * never that a block in it may be read: that is the row's own mark (`provenanceOf`, `joined_attached`: `attached` only
+ * where each steer joined was), which the bubble takes with the words.
  */
 function runWords(text: string, run: Pending[]): boolean {
   const failed = new Set<number>();
+  let reads = READS * run.length;
+  let blocks: number[] | undefined;
+  /** Where each block in the words ends. */
+  const ends = () => (blocks ??= [...text.matchAll(BLOCK)].map((m) => m.index + m[0].length));
+  /** For each steer, the first place it was looked for from and found nowhere after. */
+  const nowhere: number[] = [];
+  /** Whether the run goes on from steer `i` at a blank line at `at` or after it, another's words before that skipped. */
+  const later = (i: number, at: number): boolean => {
+    const until = nowhere[i] ?? Infinity;
+    for (let b = text.indexOf(JOIN, at); b >= 0 && b < until; b = text.indexOf(JOIN, b + 1)) if (from(i, b + JOIN.length)) return true;
+    nowhere[i] = Math.min(until, at);
+    return false;
+  };
   const from = (i: number, off: number): boolean => {
     const x = run[i];
     if (!x) return false;
-    if (i === run.length - 1) return inWords(text.slice(off), x, true);
+    const last = i === run.length - 1;
+    if (last && text.slice(off) === x.text) return true;
     const key = i * (text.length + 1) + off;
     if (failed.has(key)) return false;
-    if (text.startsWith(x.text + JOIN, off) && from(i + 1, off + x.text.length + JOIN.length)) return true;
-    const head = `${x.text.trim()}\n\nAttached:\n`;
-    if (x.attached && text.startsWith(head, off))
-      for (let at = text.indexOf(JOIN, off + head.length); at >= 0; at = text.indexOf(JOIN, at + 1)) if (from(i + 1, at + JOIN.length)) return true;
-    // One with chips placed among its words is in the hub's words (`carriedKey`): it runs to whichever blank line its
-    // words, read as what they name, end at.
-    if (x.attached && x.text.trim())
-      for (let at = text.indexOf(JOIN, off); at >= 0; at = text.indexOf(JOIN, at + 1))
-        if (sameCarried(text.slice(off, at), x.text) && from(i + 1, at + JOIN.length)) return true;
+    const next = off + x.text.length;
+    if (!last && text.startsWith(x.text, off) && text.startsWith(JOIN, next) && from(i + 1, next + JOIN.length)) return true;
+    if (x.attached) {
+      /** Whether the rest of the run comes after this steer, were it to end at `at`. */
+      const then = (at: number) => last || later(i + 1, at);
+      const words = x.text.trim();
+      const head = `${words}\n\nAttached:\n`;
+      if (text.startsWith(head, off)) {
+        const list = off + head.length;
+        if (then(ends().find((at) => at > list) ?? list)) return true;
+      }
+      // One with chips placed among its words is in the hub's words (`carriedKey`), read as what they name.
+      if (reads > 0 && mayBegin(text, off, words) && ends().some((at) => at > off && reads-- > 0 && sameCarried(text.slice(off, at), x.text) && then(at))) return true;
+    }
     failed.add(key);
     return false;
   };
@@ -490,13 +537,14 @@ export function awayOf(row: Row | null | undefined, place: Row | null | undefine
 /**
  * A message just sent to `thread`, while no turn of it runs: drawn as sent from now. `attached`: sent with what it
  * carries (`thread.send_attached`), in place among the words or listed after them: drawn in the composer's words, its
- * chips as chips, and known in the hub's (`carriedKey`).
+ * chips as chips, and known in the hub's (`carriedKey`). `shown`: its words with what is listed after them
+ * (`previewAttached`), drawn until its copy comes, so the bubble is as tall as the copy from the start.
  */
-export function sentNow(thread: string, text: string, mentions: Row[], attached = false): string {
+export function sentNow(thread: string, text: string, mentions: Row[], attached = false, shown?: string): string {
   const id = `pnd${++n}`;
   // Counted by the thread when it first draws it (-1 until then): the composer does not hold the transcript.
   // A plain `thread.send` says so (`attached: false`), as its copy will: a block typed in it is words from the start.
-  setAll((xs) => [...xs, { id, thread, text, mentions, at: Date.now(), since: -1, attached }]);
+  setAll((xs) => [...xs, { id, thread, text, mentions, at: Date.now(), since: -1, attached, ...(shown ? { shown } : {}) }]);
   return id;
 }
 

@@ -222,7 +222,7 @@ test("Composer: every explicit refusal rolls back to the draft, whole, and a thr
   assert.equal(composer.match(/p\.send\("thread\.remove"/g)?.length, 1, "removed nowhere else");
   // Send while uploading (d021788): its refused first message takes the same guard, named by its command; only a thread
   // that went has the lane start a fresh one.
-  assert.match(composer, /const sent = p\.send\("thread\.send_attached", sendArgs\(id, body, x\.notes, x\.refs, false, tagged, inline\)\);\n\s+heldUntilAnswered\(sent\);\n\s+const s = await sent\.answer\.catch\(\(\) => null\);/);
+  assert.match(composer, /const sent = p\.send\("thread\.send_attached", sendArgs\(id, body, x\.notes, x\.refs, false, tagged, inline\)\);\n\s+heldUntilAnswered\(sent, gone\);\n\s+const s = await sent\.answer\.catch\(\(\) => null\);/);
   assert.match(composer, /if \(makes && removeEmptyThread\(id, \{ cmd: sent\.id \}\)\) \{\n\s+lane\.id = p\.newId\("thr_"\);\n\s+lane\.setMade\(false\);\n\s+\}/);
   // Refused, its copy in the queue goes with its bubble (#24966 P2-A, both answers above), and where nothing had opened yet.
   assert.match(composer, /droppedHere\(sent\.id\);\n\s+removeEmpty\(\{ cmd: sent\.id \}\);/);
@@ -243,7 +243,7 @@ test("Composer: the project is read once, at Send; nothing answered later reads 
     assert.ok(after.includes(use), use);
   assert.equal(after.match(/inProject: !!project, isAssistant, receiver: id/g)?.length, 2, "both refusals, optimistic and waited for");
   // Send while uploading takes its own snapshot: its dispatch creates the thread and never reads the prop.
-  const uploadDispatch = composer.slice(composer.indexOf("dispatch = async (text, inline) => {"), composer.indexOf("const { value, handles, caret } = field.detachForSend();"));
+  const uploadDispatch = composer.slice(composer.indexOf("dispatch = async (text, inline, gone) => {"), composer.indexOf("const { value, handles, caret } = field.detachForSend();"));
   assert.ok(uploadDispatch.includes('p.send("thread.create", createArgs(id))'), "send-while-uploading dispatch creates the thread");
   assert.doesNotMatch(uploadDispatch, /props\.project/, "send-while-uploading dispatch never reads props.project");
 });

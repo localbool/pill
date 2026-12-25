@@ -30,6 +30,7 @@ import type { Candidate, Mention } from "./mentions";
 import { attached, brief, go, phone, place, setAttached, setBrief } from "../route";
 import type { Brief } from "../route";
 import { HELD_AS_SECRET, editBackFor, leadFor, newThread, outgoing, sendWhenUploaded, takeEditBack, waitsBehind } from "./uploadSend";
+import type { OutgoingInput } from "./uploadSend";
 import { UploadStrip } from "./UploadSend";
 import { accountsKnownOf, byPath, turnInput } from "./turnInput";
 import type { CarriedFile } from "./turnInput";
@@ -1982,18 +1983,16 @@ export function Composer(props: {
   /**
    * A message that waited on its files, just sent (`thread.send_attached`): queued in the device's copy under the
    * command's id until the hub's row holds it (`predict.ts`), its entry there never listed as queued nor drawn as sent
-   * while the upload's own bubble or strip row still draws it (`sentForUpload`), which goes once the answer is in.
+   * while the upload's own bubble or strip row still draws it (`sentForUpload`), which goes once the answer is in: taken,
+   * the queue's entry is drawn in the same beat (`gone`, `dispatchNow`), never a frame after it with neither drawn.
    * Refused, it was never on its way to a turn.
    */
-  const heldUntilAnswered = (sent: { id: string; answer: Promise<{ ok: boolean }> }) => {
+  const heldUntilAnswered = (sent: { id: string; answer: Promise<{ ok: boolean }> }, gone: (run: () => void) => void) => {
     predictedHere(sent.id);
     const release = sentForUpload(sent.id);
-    // After the answer's own callers: the upload's bubble goes (`dispatchNow`) before the queue's entry is drawn.
-    const later = () => void setTimeout(release, 0);
-    sent.answer.then(
-      (a) => (a.ok || droppedHere(sent.id), later()),
-      () => (droppedHere(sent.id), later()),
-    );
+    // The upload's own keeps drawing one refused: let go once the answer's callers are done.
+    const refused = () => (droppedHere(sent.id), void setTimeout(release, 0));
+    sent.answer.then((a) => (a.ok ? gone(release) : refused()), refused);
   };
   /**
    * Send while a file uploads (`uploadSend.ts`): the field's words and chips, its uploads and what goes with them are
@@ -2017,7 +2016,7 @@ export function Composer(props: {
     // Each long paste's words in place of its chip, from the pastes as they were at Send.
     // Each vault chip as the link a message carries, before the pastes: a token in a pasted text is that text's own.
     const compose = (text: string) => withCitations(citedNow, signedIf(expandInlinePastes(vaultsAsLinks(text.trim()), pasted).text, spoken));
-    let dispatch: (text: string, inline: InlineCarried) => Promise<string | null>;
+    let dispatch: OutgoingInput["dispatch"];
     let placement: "bubble" | "strip";
     // A new discussion's: the thread its first waiting message makes (`leadFor`), else one of its own.
     let lead: ReturnType<typeof newThread> | null = null;
@@ -2030,7 +2029,7 @@ export function Composer(props: {
       const pinOnOk = pinOnReply(thread, props.row);
       const inProj = inProject();
       const reason = (a: unknown) => attachReason(a, { inProject: inProj, isAssistant, receiver: thread });
-      dispatch = (text, inline) => {
+      dispatch = (text, inline, gone) => {
         // A secret asked for in this thread since Send (its words were still being written down then): words that look
         // like one are held, never sent as a message; the bubble offers Edit, so they can go where the secret is asked.
         // Read with each long paste's words in place of its chip, as they would go.
@@ -2044,7 +2043,7 @@ export function Composer(props: {
         // Sent as a message (never a steer, which is queued nowhere): drawn by the upload's own until answered.
         const go = (steer: boolean) => {
           const sent = attached(steer);
-          if (!steer) heldUntilAnswered(sent);
+          if (!steer) heldUntilAnswered(sent, gone);
           return sent;
         };
         return new Promise<string | null>((done) => {
@@ -2080,7 +2079,7 @@ export function Composer(props: {
       const inProj = !!props.project;
       /** Said by this draft's composer while it shows; elsewhere the message's own failed state says it. */
       const here = () => mounted && draftKey() === key;
-      dispatch = async (text, inline) => {
+      dispatch = async (text, inline, gone) => {
         const words = compose(text);
         const body = about ? [words, askContext(about)].filter(Boolean).join("\n\n") : b ? withBrief(words, b) : words;
         // Sent behind a message that already made the thread: into it, never a second one. Opened once, by the first of
@@ -2119,7 +2118,7 @@ export function Composer(props: {
           lane.setMade(true);
         } else sentHere(id);
         const sent = p.send("thread.send_attached", sendArgs(id, body, x.notes, x.refs, false, tagged, inline));
-        heldUntilAnswered(sent);
+        heldUntilAnswered(sent, gone);
         const s = await sent.answer.catch(() => null);
         // Thrown by the page, not refused by the hub: the thread may hold the message, so it stays.
         if (!s) return null;
@@ -2697,7 +2696,8 @@ export function Composer(props: {
         const now = takesHere(thread) && !behindQueued(waiting, props.ahead?.(waiting) ?? null);
         let shown: string | null = null;
         if (steered) (steerResent(steered, now), (shown = now ? steered : null));
-        else if (now && words.trim()) shown = sentNow(thread, words, tagged as unknown as Row[], true);
+        // Its comments and references listed under the words from the start, as its copy will list them.
+        else if (now && words.trim()) shown = sentNow(thread, words, tagged as unknown as Row[], true, x.notes.length + x.refs.length ? previewAttached(words, x.notes, x.refs, inProject()) : undefined);
         // Queued in the device's copy under this command's id until the hub's row holds it; refused, it was never on its
         // way to a turn.
         const sent = attached(false);

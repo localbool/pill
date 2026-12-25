@@ -159,9 +159,12 @@ test("pending, Copy, the dictated mark and the history read a block only where i
   assert.equal(p.match(/carriedKey\(/g)?.length, 3, "read by sameCarried alone");
   assert.match(p, /!!x\.attached && may && \(text\.startsWith\([^\n]*\) \|\| sameCarried\(text, x\.text\)\)/);
   assert.match(p, /inWords\(t\.text, x, mayCarryAttached\(t\)\)/);
-  assert.match(p, /inWords\(text\.slice\(off\), x, true\)/);
+  // A put-back run is read where a block ends in it, and what follows the last steer's is taken as another's words.
+  assert.match(p, /if \(x\.attached\) \{[\s\S]*?ends\(\)\.some\(\(at\) => at > off && reads-- > 0 && sameCarried\(text\.slice\(off, at\), x\.text\) && then\(at\)\)/);
+  // Whether a block in the row may be read is the row's own mark, taken with its words: never that they matched.
+  assert.match(p, /\{ text: textOf\(q\), attached: false, mentions: [^\n]*, \.\.\.provenanceOf\(q\) \} : \{\};/);
   assert.match(p, /putBack\(id\) && byMember\(q\) && !q\.via &&/);
-  assert.equal(p.match(/inWords\(/g)?.length, 2, "a transcript message's words, and a put-back run's");
+  assert.equal(p.match(/inWords\(/g)?.length, 1, "a transcript message's words alone");
   assert.equal(p.match(/mayCarryAttached\((?:q|t|n)\) && sameCarried\(/g)?.length, 3, "the queue's row, a queued message's copy, the hub's entry for the device's copy");
   assert.equal(p.match(/sameCarried\(/g)?.length, 5, "those three, inWords and runWords");
   assert.match(code(src("thread/copyAndFork.ts")), /export function messageWords\(text: string, opts\?: \{ stripBrief\?: boolean; stripAttached\?: boolean \}\): string \{\s*const words = opts\?\.stripBrief !== false \? stripBriefContext\(text\)\.shown : text;\s*const a = opts\?\.stripAttached !== false \? readAttached\(words\) : null;/);

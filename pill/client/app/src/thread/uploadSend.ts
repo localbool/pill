@@ -417,9 +417,10 @@ export interface OutgoingInput {
   carriesMore: boolean;
   /**
    * Sends it, its files kept: `text` the field's words with every chip's token in place, `inline` what they carry.
-   * Resolves with why it was not taken, or null once it was.
+   * Resolves with why it was not taken, or null once it was. `gone`: runs what it is given in the same beat as the
+   * message leaves its bubble or strip row, so what draws it next takes its place with no frame between them.
    */
-  dispatch: (text: string, inline: InlineCarried) => Promise<string | null>;
+  dispatch: (text: string, inline: InlineCarried, gone: (run: () => void) => void) => Promise<string | null>;
 }
 
 export interface OutgoingSend extends OutgoingInput {
@@ -619,12 +620,15 @@ async function dispatchNow(id: string): Promise<void> {
   st.setError(null);
   if (!st.release) st.release = holdReload();
   let why: string | null;
+  const then: Array<() => void> = [];
   try {
-    why = await item.dispatch(s.text, { refs: s.refs, attachments: s.attachments, files: s.files });
+    why = await item.dispatch(s.text, { refs: s.refs, attachments: s.attachments, files: s.files }, (run) => void then.push(run));
   } catch (err) {
     console.error("a message sent while its files uploaded", err);
     why = "Not sent";
   }
+  // One task with what follows (the bubble gone, or failed): drawn together.
+  for (const run of then) run();
   // Gone while it went: nothing more of it.
   if (!inner.has(id)) return pump(laneOf(item));
   if (why !== null) return fail(id, why, true);

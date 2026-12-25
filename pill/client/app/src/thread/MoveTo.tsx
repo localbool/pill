@@ -31,8 +31,9 @@ import { Ic, ProjectIcon, str } from "../ui";
 import { RAW_ID, plainWords } from "../shell/refusals";
 import { MOVE_FIND_AT, findMoveRows, moveRefusedLead, moveRows } from "./blocks";
 import type { MoveRow, Turn } from "./blocks";
-import { RESUME_PROMPT, buildResendCommand, interruptedMoveContext } from "./moveResume";
-import type { LastMessage, MoveResume } from "./moveResume";
+import { RESUME_PROMPT, buildResendCommand, interruptedMoveContext, sendResume } from "./moveResume";
+import type { LastMessage, MoveResume, ResendCommand } from "./moveResume";
+import { droppedHere } from "./pending";
 import "./move-resume.css";
 
 let made = 0;
@@ -188,17 +189,14 @@ export function MoveTo(props: {
     if (!a || sending()) return;
     setWhy("");
     setSending(how);
-    const cmd = how === "resend" && a.lastMessage ? buildResendCommand(a.thread, a.lastMessage, a.project, roleOf) : { name: "thread.send", args: { thread: a.thread, text: RESUME_PROMPT } };
-    void send(cmd.name, cmd.args)
-      .answer.then((r) => ({ ok: !!r.ok, reason: r.ok ? "" : plainWords((r as { reason?: unknown }).reason, "Not sent") }))
-      .catch((e: unknown) => ({ ok: false, reason: plainWords(e, "Not sent") }))
-      .then(({ ok, reason }) => {
-        if (asking() !== a) return;
-        setSending(null);
-        if (!ok) return void setWhy(reason);
-        props.onResent?.();
-        putAway();
-      });
+    const cmd: ResendCommand = how === "resend" && a.lastMessage ? buildResendCommand(a.thread, a.lastMessage, a.project, roleOf) : { name: "thread.send", args: { thread: a.thread, text: RESUME_PROMPT } };
+    void sendResume(cmd, { send, droppedHere }).then(({ ok, reason }) => {
+      if (asking() !== a) return;
+      setSending(null);
+      if (!ok) return void setWhy(plainWords(reason, "Not sent"));
+      props.onResent?.();
+      putAway();
+    });
   };
   const rows = createMemo(() => moveRows(props.projects, props.current));
   const finds = () => rows().length > MOVE_FIND_AT;

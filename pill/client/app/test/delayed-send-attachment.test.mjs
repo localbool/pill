@@ -3,7 +3,9 @@
 // chip in place, through the wait for the hub (its answer and its rows held back a second, a 500 ms line each way), the
 // hop to the hub's queue in the hub's own words, the turn that takes it, and its copy: never nothing in the thread with
 // the draft gone, never listed as queued, never two. Refused after the wait, the bubble goes and the words, the
-// formatting and the chip come back to the composer. A real hub and the stand-in node, the page's feed through a proxy
+// formatting and the chip come back to the composer. A new thread's first message refused while a follow-up keeps the
+// thread leaves no ghost of it there, and one sent with a comment and a reference listed is as tall while it is drawn as
+// sent as its copy is. A real hub and the stand-in node, the page's feed through a proxy
 // of the test's own (latency-proxy.mjs).
 
 import { after, before, test } from "node:test";
@@ -218,4 +220,84 @@ test("a PNG sent alone, its chip the only words: one pending bubble, then its co
   const most = await app.run(`(window.__alone.stop = true, window.__alone.most)`);
   assert.equal(left, 0, `no bubble left drawn as sent once its copy came: ${await diagnose(thread)}`);
   assert.equal(most, 1, `never two: ${await diagnose(thread)}`);
+});
+
+test("a new thread's first message carrying a PNG, refused after a follow-up was sent there: the thread stays, with no ghost of it (#24966 P2-A)", async () => {
+  const marker = "QA refused first";
+  const next = "And one more thing";
+  await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
+  await app.until(`!location.hash.includes('/t/') && !!document.querySelector('#msg')`, 15_000);
+  const NEW = `document.querySelector('#msg')`;
+  const onNew = (js) => js.replaceAll(FIELD, NEW);
+  await app.run(onNew(setMsg("")));
+  await app.run(onNew(caretEnd));
+  await app.run(onNew(PNG));
+  const token = await app.until(`!document.querySelector('#msg .ich[data-pending]') && (/\\[\\[pill:att:att_[0-9A-Z]{26}:shot\\.png\\]\\]/.exec(${NEW}.value) ?? [false])[0]`, 20_000);
+  await app.run(onNew(setMsg(`${marker}\n\n${token}`)));
+  await app.until(`document.querySelectorAll('#msg .ich[data-token-type=att]').length === 1`);
+
+  step("Send: the thread opens at once, the message drawn as sent, its answer held");
+  proxy.hold("thread.send_attached", { delayMs: 4_000, refuse: { reason: "Held by the test" } });
+  await app.run(`(document.querySelector('.comp').requestSubmit(), true)`);
+  const PENDING = `[...document.querySelectorAll('.th article.me-snt')].filter((e) => e.textContent.includes(${J(marker)}))`;
+  await app.until(`location.hash.includes('/t/') && ${PENDING}.length === 1`, 3_000);
+  const refused = await proxy.seen("thread.send_attached");
+  const thread = await app.run(`location.hash.split('/t/')[1].split(/[/?]/)[0]`);
+
+  step("a follow-up in the thread keeps it");
+  await app.until(`!!${FIELD}`, 5_000);
+  await app.run(setMsg(next));
+  await app.run(`(document.querySelector('.th .comp').requestSubmit(), true)`);
+  await app.until(`(__pill.the().row('thread', ${J(thread)})?.queued ?? []).some((q) => q.text === ${J(next)}) || [...document.querySelectorAll('.th article.me')].some((e) => e.textContent.includes(${J(next)}))`, 5_000);
+
+  step("refused: its words back in the thread's own composer, and never again a bubble or a queued row of it");
+  await app.until(`${FIELD}?.value.includes(${J(marker)})`, 15_000).catch(async (e) => {
+    throw new Error(`${e.message}: refused at ${refused.refusedAt}: ${J(await app.run(`({ hash: location.hash, msg: ${FIELD}?.value })`))} ${await diagnose(thread)}`);
+  });
+  const ghosts = `(() => ([...document.querySelectorAll('.th article.me')].filter((e) => e.textContent.includes(${J(marker)})).length + [...document.querySelectorAll('.qs .qt')].filter((e) => e.textContent.includes(${J(marker)})).length))()`;
+  await app.until(`${ghosts} === 0`, 3_000);
+  await app.run(`(() => { const g = (window.__g = { looks: 0, most: 0, stop: false }); const f = () => { if (g.stop) return; g.looks++; g.most = Math.max(g.most, ${ghosts}); requestAnimationFrame(f); }; requestAnimationFrame(f); return true; })()`);
+  // Through the follow-up's turn, start to end: the moment a message gone from the queue is taken for one handed over.
+  await app.until(`[...document.querySelectorAll('.th article.me[data-k]')].some((e) => e.textContent.includes(${J(next)}))`, 60_000).catch(async (e) => {
+    throw new Error(`${e.message}: the follow-up never landed: ${await diagnose(thread)}`);
+  });
+  await sleep(3_000);
+  const g = await app.run(`(window.__g.stop = true, window.__g)`);
+  console.log(`refused first send: ${J(g)}`);
+  assert.ok(g.looks > 10, J(g));
+  assert.equal(g.most, 0, `a ghost of the refused message: ${J(g)} ${await diagnose(thread)}`);
+  assert.ok(await app.run(`location.hash.includes(${J(thread)})`), "still in the thread the follow-up kept");
+  assert.ok(rows(app.hub, "thread").some((t) => t.id === thread), "which the hub still has");
+  await app.run(setMsg(""));
+});
+
+test("sent into a thread with a comment and a reference listed: drawn with both from the start, as tall as its copy", async () => {
+  const marker = "QA listed preview";
+  const thread = await freshThread("Listed preview");
+  await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(thread)} } })`);
+  await app.until(`!!${FIELD} && location.hash.includes(${J(thread)})`, 15_000);
+  const other = rows(app.hub, "thread").find((t) => t.id !== thread && !t.project && t.state !== "archived" && !t.origin?.hidden && !t.assistant);
+  assert.ok(other, "a Home thread to refer to");
+  await app.run(`__pill.drafts.ref(${J(thread)}, { kind: 'thread', id: ${J(other.id)}, title: ${J(other.title || "Referred")} })`);
+  await app.run(`__pill.drafts.note(${J(thread)}, 'Keep the retry window under a minute', { path: 'src/billing/retry.ts', line: 42 })`);
+  await app.run(setMsg(marker));
+  proxy.hold("thread.send_attached", { delayMs: 1_500 });
+  await tap(app, ".th .comp .snd");
+  await proxy.seen("thread.send_attached");
+  const LOOK = `(() => {
+    const mes = [...document.querySelectorAll('.th article.me')].filter((e) => e.textContent.includes(${J(marker)}));
+    const m = mes[0];
+    return m && { n: mes.length, pending: m.hasAttribute('data-pending'), refs: m.querySelectorAll('.acs.sent[aria-label=References] li').length, notes: m.querySelectorAll('.anl[aria-label=Comments] li').length, h: Math.round(m.querySelector('.me-b').getBoundingClientRect().height), raw: /Attached:|pill-attached/.test(m.textContent) };
+  })()`;
+  await sleep(600);
+  const drawn = await app.run(LOOK);
+  assert.deepEqual({ ...drawn, h: 0 }, { n: 1, pending: true, refs: 1, notes: 1, h: 0, raw: false }, J(drawn));
+  await app.until(`${LOOK}?.pending === false`, 60_000).catch(async (e) => {
+    throw new Error(`${e.message}: never its copy: ${await diagnose(thread)}`);
+  });
+  await sleep(600);
+  const copy = await app.run(LOOK);
+  console.log(`listed preview: ${J({ drawn, copy })}`);
+  assert.deepEqual({ ...copy, h: 0 }, { n: 1, pending: false, refs: 1, notes: 1, h: 0, raw: false }, J(copy));
+  assert.ok(Math.abs(copy.h - drawn.h) <= 1, `no jump as its copy lands: ${J({ drawn, copy })}`);
 });

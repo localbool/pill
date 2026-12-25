@@ -199,6 +199,29 @@ test("messages from one draft go in the order sent; a failed file is sent again 
   assert.deepEqual(sent.filter((s) => s.label === "E"), [], "an edited message is never sent by itself");
 });
 
+test("what draws a message next is let in the same beat its bubble goes: no task between them; failed, as it fails", async () => {
+  const fake = fakeUploads();
+  const U = await load("thread/uploadSend", STUBS);
+  const M = await load("thread/composerModel");
+  const base = { thread: "thr_G", key: "thr_G", placement: "bubble", how: "send", cites: [], notes: [], refs: [], tagPicks: [], dictated: false, brief: null, about: null, carriesMore: false };
+  for (const why of [null, "That thread is gone"]) {
+    const h = new U.UploadHandle(new File([bytes(10)], "g.png", { type: "image/png" }));
+    const seen = [];
+    const look = () => seen.push([U.outgoing().length, U.outgoing()[0]?.phase() ?? null]);
+    const item = U.sendWhenUploaded({
+      ...base,
+      value: ["go ", { ...M.attChip(h.id, "g.png", "image/png"), status: "pending" }],
+      handles: [h],
+      // Read in a microtask of the run's own: anything a later task did would not be in yet.
+      dispatch: async (_text, _inline, gone) => (gone(() => queueMicrotask(look)), look(), why),
+    });
+    fake.finish("g.png");
+    for (let i = 0; i < 5; i++) await tick();
+    assert.deepEqual(seen, [[1, "sending"], why ? [1, "error"] : [0, null]], String(why));
+    if (why) U.cancelOutgoing(item.id);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------------------- the app
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -405,6 +428,54 @@ test("in a thread: sent at once as a bubble while its file uploads; behind it, E
     await app.run(submit);
     await app.until(`${sends}.some((s) => s.text.startsWith('late claim') && s.attachments.length === 1)`, 15_000);
   } finally {
+    await app.close();
+  }
+});
+
+test("sent once its file is kept: its bubble gives way to the sent one with nothing between them, never neither, never both", async (t) => {
+  // Room for its turn to start: behind the demo's own turns it waits for a slot, the queue's to show (`SlotWait`).
+  const app = await openApp({ signal: t.signal });
+  try {
+    const id = await app.run(`__pill.the().newId("thr_")`);
+    assert.equal((await app.run(`__pill.the().send("thread.create", { id: ${J(id)}, project: null, title: "Upload hand-off", model: "Sonnet 5.5", harness: "claude-code" }).answer`)).ok, true);
+    await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
+    await app.until(`!!document.querySelector('.th #msg') && !!__pill.the().row('thread', ${J(id)})`, 20_000);
+    await app.run(gate);
+    await app.run(setMsg("hand this over"));
+    await app.run(paste("hand.png"));
+    await app.until(`${pendingChip} && window.__ups.length === 1`, 10_000);
+    await app.run(submit);
+    await app.until(`!!${bubble}`, 5_000);
+    // Read after every change to the thread, before the page can paint it: a gap of one flush is seen for sure.
+    await app.run(`(() => {
+      const w = (window.__hand = { looks: 0, none: 0, most: 0, seen: [], rows: [] });
+      const look = () => {
+        const mes = [...document.querySelectorAll('.th article.me')].filter((e) => e.textContent.includes('hand this over'));
+        const strip = [...document.querySelectorAll('.qs .qt')].filter((e) => e.textContent.includes('hand this over')).length;
+        w.looks++;
+        if (!mes.length) w.none++;
+        w.most = Math.max(w.most, mes.length + strip);
+        const as = mes.map((e) => (e.matches('.me-up') ? 'upload' : e.hasAttribute('data-pending') ? 'sent' : 'copy')).join('+') + (strip ? '+strip' : '');
+        if (w.seen.at(-1) === as) return;
+        w.seen.push(as);
+        // What the row said as each came, for a failure's message.
+        const r = __pill.the().row('thread', location.hash.split('/t/')[1]?.split(/[/?]/)[0]);
+        w.rows.push([as, Math.round(performance.now()), r?.state, r?.turn_message ?? null, (r?.queued ?? []).map((q) => [q.id, !!q.local])]);
+      };
+      look();
+      new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+      return true;
+    })()`);
+    await app.run(releaseUp("hand.png"));
+    await app.until(`[...document.querySelectorAll('.th article.me:not(.me-snt)')].some((e) => e.textContent.includes('hand this over'))`, 60_000);
+    const w = await app.run(`window.__hand`);
+    console.log(`upload hand-off: ${J(w)}`);
+    assert.equal(w.none, 0, `never neither: ${J(w)}`);
+    assert.equal(w.most, 1, `never both: ${J(w)}`);
+    assert.equal(w.seen[0], "upload", J(w));
+    assert.equal(w.seen.at(-1), "copy", J(w));
+  } finally {
+    await app.run(ungate).catch(() => {});
     await app.close();
   }
 });
