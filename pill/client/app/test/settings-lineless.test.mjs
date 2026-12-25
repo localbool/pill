@@ -355,18 +355,35 @@ test("General on a cold load (Paper, then Ink; the desktop and the phone; then w
   }
 });
 
+/** Run in a new document before the app: a wait as long as General's own limit (`GENERAL_WAIT_MS`) never ends. What
+ *  General draws is then its gate's answer alone, however slow this machine: never the limit's, run out before the test
+ *  let its held answers go. A gate that never opens draws no row, and fails the test. `window.__limits`: how many were
+ *  held, General's among them. */
+const NO_LIMIT = `(() => {
+  const later = window.setTimeout;
+  window.__limits = 0;
+  window.setTimeout = function (fn, ms, ...rest) {
+    if (ms !== 2500) return later.call(window, fn, ms, ...rest);
+    window.__limits++;
+    return later.call(window, () => {}, 2 ** 31 - 1);
+  };
+})();`;
+
 /** Run in a new document before the app: the worker's messages to the page put in the order of a cold load that loses the
  *  race, whatever this machine's own is. Resources' list is answered empty and what it holds is kept back, with the
- *  status that says so (`disk`: the device's copy not read whole; `core`: the catch-up in its first part), while every
- *  other message goes on. Once `settings`, `settings.defaults` and the member's row have reached the page and the real
- *  copy is past both, 12 more frames are counted (what General draws on them is kept), then the list and the status are
- *  told as the worker tells them, the list first. */
+ *  status that says so (`disk`: the device's copy not read whole; `core`: the catch-up in its first part; `drop`: that
+ *  part, then the line dropped in it before the frames are counted), while every other message goes on. `workspace`: the
+ *  workspace's list instead, the status as it is. Once `settings`, `settings.defaults` and the member's row have reached
+ *  the page and the real copy is past both, 12 more frames are counted (what General draws on them is kept), then the
+ *  list and the status are told as the worker tells them, the list first. */
 const RACE = (stage) => `(() => {
   const got = (window.__race = { answered: [], emptied: 0, frames: 0, rows: 0, bars: 0, released: false });
   const lists = new Set(), members = new Set();
   const asks = new Map(), kept = new Map();
   let status = null, hear = null, open = false, member = false, counting = false;
-  const cut = (s) => (${J(stage)} === 'disk' ? { ...s, whole: false } : { ...s, caughtUp: false, sync: { ...s.sync, phase: 'core' } });
+  const inCore = (s) => ({ ...s, caughtUp: false, first: false, sync: { ...s.sync, phase: 'core' } });
+  const down = (s) => ({ ...s, line: 'dialling', caughtUp: false, first: false, sync: { ...s.sync, phase: 'reconnecting' } });
+  const cut = (s) => (${J(stage)} === 'workspace' ? s : ${J(stage)} === 'disk' ? { ...s, whole: false } : ${J(stage)} === 'drop' && counting ? down(s) : inCore(s));
   const give = (data) => hear(new MessageEvent('message', { data }));
   const count = () => {
     got.frames++;
@@ -380,6 +397,8 @@ const RACE = (stage) => `(() => {
   const ready = () => {
     if (counting || new Set(got.answered).size < 2 || !member || !status?.whole || !status.caughtUp || ![...kept.values()].some((v) => v.value.length)) return;
     counting = true;
+    if (${J(stage)} === 'drop') give({ op: 'status', status: cut(status) });
+    got.phase = __pill.the().status.sync?.phase;
     requestAnimationFrame(count);
   };
   const take = (m) => {
@@ -398,7 +417,7 @@ const RACE = (stage) => `(() => {
   const post = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (m, ...rest) {
     for (const s of m?.op === 'sub' ? [m] : m?.op === 'subs' ? m.subs : []) {
-      if (s.what.list?.kind === 'resource') lists.add(s.sub);
+      if (s.what.list?.kind === ${J(stage === "workspace" ? "workspace" : "resource")}) lists.add(s.sub);
       if (s.what.row?.kind === 'member') members.add(s.sub);
     }
     if (m?.op === 'get' && (m.ask.what === 'settings' || (m.ask.what === 'read' && m.ask.name === 'settings.defaults'))) asks.set(m.req, m.ask.name ?? m.ask.what);
@@ -412,7 +431,7 @@ const RACE = (stage) => `(() => {
   };
 })();`;
 
-test("General on a cold load whose settings are answered before its resources are in (the device's copy still read, or the catch-up's first part still coming): its flat bars until then, GPU box on the first frame of rows, and none moves", async (t) => {
+test("General on a cold load whose settings are answered before its resources are in (the device's copy still read, the catch-up's first part still coming, or the line dropped in it), or before the workspace's row: its flat bars until then, GPU box on the first frame of rows, and none moves", async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
@@ -421,18 +440,19 @@ test("General on a cold load whose settings are answered before its resources ar
     const bad = [];
     const check = async (width, stage) => {
       const at = `[${width} ${stage}]`;
-      const g = await coldGeneral(app, "ink", RACE(stage));
-      const race = await app.run(`window.__race`);
-      if (!race.released || !race.emptied) bad.push(`${at} the race was not run: ${J(race)}`);
-      if (race.rows || race.bars !== race.frames) bad.push(`${at} drawn before its resources were in: ${J(race)}`);
+      const g = await coldGeneral(app, "ink", `${NO_LIMIT}\n${RACE(stage)}`);
+      const race = await app.run(`({ ...window.__race, limits: window.__limits })`);
+      if (!race.released || !race.emptied || !race.limits) bad.push(`${at} the race was not run: ${J(race)}`);
+      if (stage === "drop" && race.phase !== "reconnecting") bad.push(`${at} the line was not down: ${J(race)}`);
+      if (race.rows || race.bars !== race.frames) bad.push(`${at} drawn before what it waits on was in: ${J(race)}`);
       const missing = [...SYNCED, "GPU box", "Working", "Outcomes", "Appearance"].filter((n) => !g.first.includes(n));
       if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
       if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
     };
-    for (const stage of ["disk", "core"]) await check(1440, stage);
+    for (const stage of ["disk", "core", "drop", "workspace"]) await check(1440, stage);
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    for (const stage of ["disk", "core"]) await check(390, stage);
+    for (const stage of ["disk", "core", "drop", "workspace"]) await check(390, stage);
     assert.deepEqual(bad, [], bad.join("\n"));
   } finally {
     await app.close();
@@ -509,11 +529,128 @@ test("General opened again (Back from Snooze intervals, a resource on the hub): 
   }
 });
 
+/** Run in a new document before the app: the worker's messages to the page go on as they are until `__line.core()` says
+ *  the line dropped and is back in a catch-up's first part, which every status then says until `__line.back()`. With
+ *  `resent`, the copy was emptied to be sent again: the status says so, then Resources' list is empty, as the worker
+ *  tells them; `back()` tells the list, then the status. */
+const LINE = `(() => {
+  const line = (window.__line = {});
+  const lists = new Set(), kept = new Map();
+  let status = null, hear = null, as = null, empty = false;
+  const give = (data) => hear(new MessageEvent('message', { data }));
+  const say = () => give({ op: 'status', status: as ? as(status) : status });
+  const at = (line, phase, resent) => (s) => ({ ...s, line, caughtUp: false, first: false, ...(resent ? { resent: true } : {}), sync: { ...s.sync, phase } });
+  line.core = (resent) => {
+    as = at('dialling', 'reconnecting', resent);
+    say();
+    as = at('open', 'core', resent);
+    say();
+    empty = resent;
+    if (resent) give({ op: 'values', values: [...kept.values()].map((v) => ({ ...v, value: [] })) });
+    return __pill.the().status.sync.phase;
+  };
+  line.back = () => {
+    if (empty) give({ op: 'values', values: [...kept.values()] });
+    as = null;
+    empty = false;
+    say();
+  };
+  const take = (m) => {
+    if (m.op === 'status') return (status = m.status), say();
+    if (m.op !== 'values') return give(m);
+    for (const v of m.values) if (lists.has(v.sub)) kept.set(v.sub, v);
+    give(empty ? { ...m, values: m.values.map((v) => (lists.has(v.sub) ? { ...v, value: [] } : v)) } : m);
+  };
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (m, ...rest) {
+    for (const s of m?.op === 'sub' ? [m] : m?.op === 'subs' ? m.subs : []) if (s.what.list?.kind === 'resource') lists.add(s.sub);
+    for (const u of m?.op === 'unsub' ? [m.sub] : m?.op === 'subs' ? m.unsubs : []) lists.delete(u), kept.delete(u);
+    return post.call(this, m, ...rest);
+  };
+  const on = EventTarget.prototype.addEventListener;
+  Worker.prototype.addEventListener = function (type, fn, ...rest) {
+    if (type !== 'message' || hear) return on.call(this, type, fn, ...rest);
+    hear = fn;
+    return on.call(this, type, (e) => take(e.data), ...rest);
+  };
+})();`;
+
+/** Put in the open page: General opened, and every frame of it read to 1500 ms after its first frame of rows. After 12
+ *  frames of its flat bars the line is `back()`. */
+const RESENT = `(() => {
+  const got = (window.__resent = { bars: 0, early: 0, back: false, frames: [], first: null, done: false });
+  const tick = () => {
+    const now = performance.now();
+    if (document.querySelector('.us-page #us-t')?.textContent.trim() === 'General') {
+      const rows = [...document.querySelectorAll('.main .us-page .us-rows > li > .us-row')].filter((e) => e.getClientRects().length);
+      if (document.querySelector('.main .us-page .us-gen-wait')) got.bars++;
+      if (rows.length) {
+        if (!got.back) got.early++;
+        if (got.first === null) got.first = now;
+        const seen = {};
+        got.frames.push(rows.map((r) => { const n = (r.querySelector('.us-row-n')?.textContent ?? '').trim(); seen[n] = (seen[n] ?? 0) + 1; return [n + '#' + seen[n], Math.round(r.getBoundingClientRect().top * 10) / 10]; }));
+      }
+      if (!got.back && got.bars + got.early >= 12) (got.back = true), __line.back();
+    }
+    if (got.first === null || now - got.first < 1500) requestAnimationFrame(tick);
+    else got.done = true;
+  };
+  requestAnimationFrame(tick);
+  location.hash = '#/settings/general';
+  return true;
+})()`;
+
+test("General opened again while the line is back from a drop, its catch-up in the first part: whole on its first frame over a copy that holds its rows; over a copy emptied to be sent again, its flat bars until Resources are in", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
+    const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
+    assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${NO_LIMIT}\n${LINE}` });
+    const read = (frames) => {
+      const tops = new Map();
+      for (const f of frames) for (const [k, top] of f) tops.set(k, [...(tops.get(k) ?? []), top]);
+      return {
+        missing: [...SYNCED, "GPU box"].filter((n) => !frames[0].some(([k]) => k.replace(/#\d+$/, "") === n)),
+        drift: [...tops].map(([k, v]) => [k, Math.round((Math.max(...v) - Math.min(...v)) * 10) / 10]).filter(([, d]) => d > 1),
+      };
+    };
+    /** General opened in a new document, then left for Snooze intervals on a line caught up. */
+    const visited = async (n) => {
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=ink&line=${n}#/settings/general` });
+      await app.until(`!!window.__line && ${usTitle} === 'General' && [...document.querySelectorAll('.main .us-page .us-row-n')].some((e) => e.textContent.trim() === 'GPU box') && __pill.the().status.sync?.phase === 'ready'`, 30_000);
+      await app.run(`(location.hash = '#/settings/general/snooze', true)`);
+      await app.until(`${usTitle} === 'Snooze intervals'`, 10_000);
+      await wait(600);
+    };
+
+    await visited(1);
+    assert.equal(await app.run(`__line.core(false)`), "core");
+    await app.run(WARM);
+    await app.until(`window.__warm?.done === true`, 20_000);
+    const warm = await app.run(`({ ...window.__warm, phase: __pill.the().status.sync.phase })`);
+    assert.equal(warm.phase, "core", "still in the catch-up's first part at the end");
+    assert.equal(warm.waits, 0, `General's flat bars on ${warm.waits} of ${warm.frames.length} frames`);
+    assert.deepEqual(read(warm.frames), { missing: [], drift: [] });
+
+    await visited(2);
+    assert.equal(await app.run(`__line.core(true)`), "core");
+    await app.run(RESENT);
+    await app.until(`window.__resent?.done === true`, 20_000);
+    const { frames, ...resent } = await app.run(`({ ...window.__resent, limits: window.__limits })`);
+    assert.ok(resent.limits, `General's own limit held: ${J(resent)}`);
+    assert.ok(resent.bars >= 12 && resent.early === 0, `rows drawn before Resources were in: ${J(resent)}`);
+    assert.deepEqual(read(frames), { missing: [], drift: [] });
+  } finally {
+    await app.close();
+  }
+});
+
 test("General waits whole: its list asked again the moment a line opens, its defaults beside it, its flat bars until both are in", () => {
   const settings = source("settings/Settings.tsx");
   const css = source("design/settings2.css");
   // A line that opens asks for a list still unread at once, never after the retry's timer (it was 500 ms idle).
-  assert.match(settings, /createRoot\(\(\) => createEffect\(link, \(\) => ask\(\)\)\)/);
+  assert.match(settings, /createRoot\(\(\) => \{\s*createEffect\(link, \(\) => ask\(\)\);/);
   assert.match(settings, /clearTimeout\(again\);/);
   const page = settings.slice(settings.indexOf("function GeneralPage("), settings.indexOf("\n}\n", settings.indexOf("function GeneralPage(")));
   assert.match(page, /createEffect\(link, \(\) => void \(untrack\(defaultsSettled\) \|\| readDefaults\(\)\)\);/);
@@ -522,12 +659,16 @@ test("General waits whole: its list asked again the moment a line opens, its def
   assert.match(settings, /const GENERAL_WAIT_MS = 2500;/);
   // An older hub's refusal settles the defaults; a line that is down never does.
   assert.match(settings, /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
-  // Resources' list and rows are waited on too, from a copy read whole and past the catch-up's first part (never
-  // `caughtUp`, which a slow copy holds back).
+  // Resources' list and rows are waited on too, from a copy read whole and past a catch-up's first part once (never
+  // `caughtUp`, which a slow copy holds back), unless it was emptied since to be sent again.
+  assert.match(settings, /new Set\(\["first", "history", "ready"\]\)/);
+  assert.match(settings, /coreIn = createMemo\(\(was\?: boolean\) => \{\s*const s = status\(\);\s*return !!s\?\.whole && \(PAST_CORE\.has\(s\.sync\?\.phase\) \|\| \(!!was && !s\.resent\)\);/);
   // Resources' session watch (Settings search's) held from the page, so it is warm when the page is opened again.
   assert.match(page, /\n  resourceNames\(\);\n  const resourceKeys = useListLoaded/);
   assert.match(page, /const resourceKeys = useListLoaded\(\(\) => \(\{ kind: "resource", order: \[\{ field: "name" \}\] \}\)\);/);
-  assert.match(page, /const s = status\(\);\s*const k = resourceKeys\(\);\s*return !!s\?\.whole && s\.sync\?\.phase !== "core" && k !== undefined && resourceRows\(\)\.length >= k\.length;/);
+  assert.match(page, /const k = resourceKeys\(\);\s*return coreIn\(\) && k !== undefined && resourceRows\(\)\.length >= k\.length;/);
+  // The workspace's row too: its rows' values, one of which takes a second line on a phone.
+  assert.match(page, /props\.settings\.length > 0\) && !!ws\(\) && /);
   assert.match(page, /defaultsSettled\(\)\) && resourcesReady\(\)\)\)\);/);
   assert.doesNotMatch(page, /\?\.caughtUp|useRowsLoaded\(/);
   // The bars on the column's start edge.

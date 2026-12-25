@@ -116,11 +116,28 @@ function ask(wait = 500): void {
   );
 }
 
+/**
+ * Whether the copy holds the hub's core rows (Resources among them), so an empty list of them is empty: the device's
+ * copy is read whole and a catch-up came past its first part (`core`). Once so it stays so through a drop and the
+ * catch-up after it, whose phase is `core` again over a copy that holds them. Not when the copy was emptied to be sent
+ * again (`resent`), until it is past that part anew. Watched for the session from `watchLine`, whatever page is open.
+ */
+let coreIn: Accessor<boolean> = () => false;
+const PAST_CORE: ReadonlySet<string | undefined> = new Set(["first", "history", "ready"]);
+
 /** From the first use, once a session: every line that opens asks at once for a list still not read. */
 function watchLine(): void {
   if (watching) return;
   watching = true;
-  runWithOwner(null, () => createRoot(() => createEffect(link, () => ask())));
+  runWithOwner(null, () =>
+    createRoot(() => {
+      createEffect(link, () => ask());
+      coreIn = createMemo((was?: boolean) => {
+        const s = status();
+        return !!s?.whole && (PAST_CORE.has(s.sync?.phase) || (!!was && !s.resent));
+      });
+    }),
+  );
 }
 
 /** The record's settings, asked of the hub once a session. */
@@ -787,30 +804,30 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   // Time zone's defaults asked beside the record's list as the page opens, and again on each line that opens until
   // answered, so its line comes in with the page rather than under it.
   createEffect(link, () => void (untrack(defaultsSettled) || readDefaults()));
-  // Drawn whole or not at all: until the record's list, the member's own row, Time zone's defaults and Resources are
-  // in, the page is its flat bars, so no row comes in above another after the page is drawn (a cold load moved every
-  // row under Your name by some 230). Opened again it has them all at once. A hub that does not answer in time gets the
+  // Drawn whole or not at all: until the record's list, the workspace's row, the member's own, Time zone's defaults and
+  // Resources are in, the page is its flat bars, so no row comes in above another after the page is drawn (a cold load
+  // moved every row under Your name by some 230), nor grows as its value comes (on a phone Merge drafts said "Never" on
+  // one line, then its value on two). Opened again it has them all at once. A hub that does not answer in time gets the
   // page as it is.
   // Resources' list and rows, watched here as the section watches them (the same list), so they are in and held when
   // the section is drawn with the rest: a section that came in after would move every row under it. An empty list
-  // counts only once the copy could hold one: the device's copy is read whole (`whole`; the first read leaves
-  // resources out) and the catch-up is past its first part (`core`, where resources come, a small one). The rest of
-  // the catch-up is not waited on (a slow one would hold the page to its time limit). `resourceNames()` keeps the same
+  // counts only once the copy could hold one (`coreIn`: the device's copy read whole, as the first read leaves
+  // resources out, and a catch-up past its first part, where they come, a small one). The rest of the catch-up is not
+  // waited on (a slow one would hold the page to its time limit), nor is a reconnect's. `resourceNames()` keeps the same
   // list and its rows watched for the session (Settings search's own watch), so opened again (Back from Snooze
   // intervals, another area and back) the page reads them from the copy at once: no ask of the worker, no flat bars.
   resourceNames();
   const resourceKeys = useListLoaded(() => ({ kind: "resource", order: [{ field: "name" }] }));
   const resourceRows = useRowsOf("resource", () => resourceKeys() ?? []);
   const resourcesReady = () => {
-    const s = status();
     const k = resourceKeys();
-    return !!s?.whole && s.sync?.phase !== "core" && k !== undefined && resourceRows().length >= k.length;
+    return coreIn() && k !== undefined && resourceRows().length >= k.length;
   };
   const [late, setLate] = createSignal(false);
   const waited = setTimeout(() => setLate(true), GENERAL_WAIT_MS);
   onCleanup(() => clearTimeout(waited));
   let whole = false;
-  const ready = createMemo(() => (whole ||= late() || ((listed() !== null || props.settings.length > 0) && (!drawn().yourName || !!me()) && (!drawn().timeZone || defaultsSettled()) && resourcesReady())));
+  const ready = createMemo(() => (whole ||= late() || ((listed() !== null || props.settings.length > 0) && !!ws() && (!drawn().yourName || !!me()) && (!drawn().timeZone || defaultsSettled()) && resourcesReady())));
   return (
     <LPage>
       <Show
