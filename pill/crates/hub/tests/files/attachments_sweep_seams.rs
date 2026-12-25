@@ -895,35 +895,50 @@ fn concurrent_keeps_sweeps_and_forgets_leave_no_orphans() {
     }
 }
 
-// ------------------------------------------------------------- a race noted
+// -------------------------------------------------- one content, many ids
 
-/// A keep of bytes already stored (the same content and name) finds the
-/// file in place (`pill_files::ingest` answers the existing path) before it
-/// lists its id under the content (`remember`). A forget of the content's
-/// last id landing between the two finds no other id listed and lets the
-/// bytes go, so the new id is kept with no file: its keep answered Ok and
-/// it never recalls. The steps here are `keep_bytes`'s own, one at a time
-/// (`ingest`, then `remember` and `own`), with the forget between them.
-///
-/// Evidence: `hub/src/attachments.rs` `keep_bytes_sparing` (ingest, then
-/// `remember`) and `let_go_bytes` (`shared` read from `.refs` alone);
-/// `files/src/ingest.rs` `place` (`existing` answers the target without
-/// linking). Kept ignored: `attachments.rs` is outside this wave's scope.
+/// Threads keep and forget the very same bytes under the same name at once,
+/// so a keep keeps finding them in place just as the last other id lets
+/// them go: whole, in pieces and as made files. Every keep answers Ok and
+/// its file is there, whole, for as long as its id is; once every id is
+/// forgotten nothing is left of the bytes.
 #[test]
-#[ignore = "real race (hub/src/attachments.rs keep_bytes_sparing vs let_go_bytes): a forget between ingest and remember drops bytes a new id keeps"]
-fn a_forget_between_ingest_and_remember_keeps_the_new_ids_bytes() {
-    let dir = Dir::new("race", 0);
-    let mut m = Model::new(&dir.0);
-    let a = m.keep_upload(1, "a.txt");
-    m.step();
-    let id: AttachmentId = IdGen::new().id(m.now);
+fn the_same_bytes_kept_and_forgotten_at_once_are_never_lost() {
+    const THREADS: usize = 8;
+    const ROUNDS: usize = 150;
+    let dir = Dir::new("one-content", 0);
+    let stores = Stores::under(&dir.0);
     let bytes = content(1);
-    let options = IngestOptions { uploads: &m.root, max_bytes: 1 << 20, declared_mime: None, name: Some("a.txt"), id, runs_at: None, allow_oversized_images: true };
-    let meta = ingest(&mut &bytes[..], &options).unwrap();
-    assert_eq!(meta.path, m.entries[a].path, "the same bytes and name: the same file");
-    // The content's last id is forgotten now.
-    m.forget(a);
-    att::remember(&m.root, &meta).unwrap();
-    att::own(&m.root, &meta.id, att::OWNER);
-    assert!(att::recall(&m.root, &meta.id).is_some(), "the new id was kept with no file: its bytes went with the forget");
+    let start = std::sync::Barrier::new(THREADS);
+    std::thread::scope(|scope| {
+        for t in 0..THREADS {
+            let (stores, bytes, start) = (&stores, &bytes, &start);
+            scope.spawn(move || {
+                start.wait();
+                for k in 0..ROUNDS {
+                    let now = START + k as Millis;
+                    let who = format!("thread {t} round {k}");
+                    let meta = match (t + k) % 3 {
+                        0 => att::keep_upload(stores, bytes, Some("a.txt"), Some("text/plain"), now),
+                        1 => match att::keep_piece(stores, &format!("same-{t}-{k}"), 0, bytes, true, Some("a.txt"), Some("text/plain"), now) {
+                            Ok(Piece::Kept(meta)) => Ok(*meta),
+                            Ok(other) => panic!("{who}: {other:?}"),
+                            Err(why) => Err(why),
+                        },
+                        _ => att::keep_bytes(stores, bytes, Some("a.txt"), &Sender::Owner, now, 1 << 20),
+                    }
+                    .unwrap_or_else(|why| panic!("{who}: {why}"));
+                    let found = att::recall(&stores.uploads, &meta.id).unwrap_or_else(|| panic!("{who}: kept with no file"));
+                    assert_eq!(&std::fs::read(&found.path).unwrap_or_else(|why| panic!("{who}: {why}")), bytes, "{who}");
+                    if !att::forget_unsent(&stores.uploads, &meta.id) {
+                        att::forget(&stores.uploads, &meta.id);
+                    }
+                    assert!(att::recall(&stores.uploads, &meta.id).is_none(), "{who}");
+                }
+            });
+        }
+    });
+    let sha = pill_proto::sha256_hex(&bytes);
+    assert!(!stores.uploads.join(&sha[..2]).join(&sha).exists(), "the last id let the bytes go");
+    assert!(!stores.uploads.join(".refs").join(&sha).exists(), "and their list");
 }

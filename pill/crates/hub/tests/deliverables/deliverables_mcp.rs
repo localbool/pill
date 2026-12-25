@@ -477,7 +477,7 @@ async fn a_members_revision_of_a_published_card_wakes_nobody_and_a_file_they_edi
             Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable,
             other => panic!("{other:?}"),
         };
-        let content = json!({ "kind": "attachment", "attachment": format!("att_01ARZ3NDEKTSV4RRFFQ69G5F{n:02}") });
+        let content = json!({ "kind": "attachment", "attachment": kept(&w, format!("Version {n}").as_bytes()) });
         let applied = w.done(&member, "deliverable.commit_revision", json!({ "deliverable": id, "content_ref": content, "sha256": "a".repeat(64), "byte_size": 10, "summary": "As its provider says it" })).await;
         match &applied.output {
             Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } => revisions.push((provider, media_type, revision.clone())),
@@ -1310,8 +1310,7 @@ async fn a_note_or_pin_on_a_deliverable_with_no_revision_commits_its_first_and_a
 
     // Another deliverable pinned on a notice at its head while it has none:
     // pinned at the first revision made for it.
-    let kept: pill_proto::AttachmentId = IdGen::new().id(77);
-    let artifact = DeliverableSource::Artifact { attachment: kept };
+    let artifact = DeliverableSource::Artifact { attachment: kept(&w, b"brief bytes") };
     let brief = match w.done(&member, "deliverable.register", json!({ "project": docs, "name": "Launch Brief (DOCX)", "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "source": artifact })).await.output {
         Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, head_revision: None, .. } } => deliverable,
         other => panic!("{other:?}"),
@@ -1680,8 +1679,7 @@ async fn a_machine_that_hangs_fills_its_own_read_lane_and_never_holds_up_another
 
     // The studio's file and a file the hub keeps are read at once all the same: never behind the far machine.
     let (near, _) = registered_bare(&mut w, "Near Book (XLSX)", "/work/near_book.xlsx", workbook()).await;
-    let kept: pill_proto::AttachmentId = IdGen::new().id(6);
-    let artifact = DeliverableSource::Artifact { attachment: kept };
+    let artifact = DeliverableSource::Artifact { attachment: kept(&w, b"a,b\n1,2\n") };
     let brief = match w.done(&member, "deliverable.register", json!({ "project": docs, "name": "Kept Brief (CSV)", "media_type": "text/csv", "source": artifact })).await.output {
         Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, head_revision: None, .. } } => deliverable,
         other => panic!("{other:?}"),
@@ -2418,5 +2416,94 @@ async fn a_squashed_upload_an_outward_draft_attaches_stays() {
     w.done(&member, "ask.withdraw", json!({ "ask": ask })).await;
     clean_up(&w, &squash, &[&older]);
     w.forgotten(&older).await;
+    w.hub.stop().await;
+}
+
+/// A file a squash let go of is refused by whatever names it after, and the
+/// autosave that named it first, told again, is answered as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_squashed_file_is_refused_after_and_its_own_save_told_again_is_not() {
+    let mut w = hub_bytes_world("squash-named-after").await;
+    let member = w.member.clone();
+    let (docs, writer) = (w.docs.clone(), w.writer.clone());
+    let (plan, r1, base) = w.register_kept("Plan.md", b"# Plan\n").await;
+    let gone = kept(&w, b"# Plan\nB\n");
+    let content = json!({ "kind": "attachment", "attachment": gone });
+    let save = json!({ "deliverable": plan, "content_ref": content, "sha256": pill_proto::sha256_hex(b"# Plan\nB\n"), "byte_size": 9, "summary": "Edited in Pill", "hold_wake": true, "expect_head": r1 });
+    let first = Box::pin(w.hub.way.send(member.clone(), Some("the-save".into()), "deliverable.commit_revision", save.clone(), Vec::new())).await.unwrap();
+    let r2 = match &first.output {
+        Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } => revision.clone(),
+        other => panic!("{other:?}"),
+    };
+    let ask = {
+        let args = draft_ask(&w, &base);
+        raised(&w.done(&member, "ask.raise", args).await)
+    };
+    w.autosave(&plan, b"# Plan\nC\n", &r2).await;
+    w.forgotten(&gone).await;
+
+    let again = Box::pin(w.hub.way.send(member.clone(), Some("the-save".into()), "deliverable.commit_revision", save, Vec::new())).await.expect("told again: answered as at first");
+    assert!(again.replayed);
+    assert_eq!(serde_json::to_value(&again.output).unwrap(), serde_json::to_value(&first.output).unwrap());
+
+    let naming = [
+        ("deliverable.register", json!({ "project": docs, "name": "Copy.md", "media_type": "text/markdown", "source": { "kind": "artifact", "attachment": gone } })),
+        ("deliverable.commit_revision", json!({ "deliverable": plan, "content_ref": { "kind": "attachment", "attachment": gone }, "sha256": pill_proto::sha256_hex(b"# Plan\nB\n"), "byte_size": 9, "summary": "Uploaded revised file" })),
+        ("ask.raise", draft_ask(&w, &gone)),
+        ("ask.update", json!({ "ask": ask, "reason": "An earlier plan", "add_parts": [outward_draft(&gone)] })),
+        ("thread.send_attached", json!({ "thread": writer, "text": "The plan", "attachments": [gone] })),
+        ("deliverable.note_add", json!({ "deliverable": plan, "selector": { "kind": "whole" }, "body": "See this", "files": [gone] })),
+    ];
+    for (name, args) in naming {
+        let refused = w.send(&member, name, args).await.expect_err(name).to_string();
+        assert!(refused.contains(&format!("no file `{gone}` is kept on the hub")), "{name}: {refused}");
+    }
+    w.hub.stop().await;
+}
+
+/// The member's upload made a wiki's picture goes once kept as one, but not
+/// while a deliverable's autosave or an open ask keeps it: the picture is
+/// made all the same, and the file stays, whole. So does one refused as no
+/// picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_upload_made_a_wiki_picture_stays_while_something_keeps_it() {
+    let mut w = hub_bytes_world("promoted-kept").await;
+    let member = w.member.clone();
+    let docs = w.docs.clone();
+    let picture = |n: u32| noise_png(8 + n, 8);
+    let upload = |w: &World, bytes: &[u8]| pill_hub::attachments::keep_upload(&uploads_of(w), bytes, Some("chart.png"), Some("image/png"), 1_900_000_000_000).unwrap().id;
+    let promote = |file: &pill_proto::AttachmentId| json!({ "project": docs, "attachment": file, "alt": "The chart" });
+    let (plan, r1, _) = w.register_kept("Plan.md", b"# Plan\n").await;
+
+    // A live autosave's.
+    let saved = upload(&w, &picture(1));
+    w.commit_kept(&plan, &saved, &picture(1), Some(&r1), "Edited in Pill", true).await;
+    // An open ask's, straight to the record: never marked sent.
+    let asked = upload(&w, &picture(2));
+    let command = pill_proto::Command::AskRaise(serde_json::from_value(draft_ask(&w, &asked)).unwrap());
+    let ask = raised(&w.hub.record.apply(pill_proto::Envelope::new("picture-ask", member.clone(), command)).await.unwrap());
+    for (file, bytes, why) in [(&saved, picture(1), "an autosave's"), (&asked, picture(2), "an open ask's")] {
+        assert!(pill_hub::attachments::unsent_upload(&uploads_of(&w).uploads, file), "{why}: the premise, never sent");
+        let made = w.done(&member, "wiki.asset_upload", promote(file)).await;
+        assert!(matches!(made.output, Output::WikiAsset { .. }), "{why}: {:?}", made.output);
+        let meta = recalled(&w, file).unwrap_or_else(|| panic!("{why}: let go of"));
+        assert_eq!(std::fs::read(&meta.path).unwrap(), bytes, "{why}");
+    }
+    // One no picture under any name, an autosave's too: refused, and kept.
+    let (text, _, _) = {
+        let head = w.deliverable(&plan).await.head_revision.unwrap();
+        w.autosave(&plan, b"# Plan\nB\n", &head).await
+    };
+    w.send(&member, "wiki.asset_upload", promote(&text)).await.unwrap_err();
+    assert!(recalled(&w, &text).is_some(), "the head's file stays");
+
+    // Nothing keeps it: gone once a picture; so is the ask's once withdrawn.
+    let alone = upload(&w, &picture(3));
+    let path = recalled(&w, &alone).unwrap().path;
+    w.done(&member, "wiki.asset_upload", promote(&alone)).await;
+    assert!(recalled(&w, &alone).is_none() && !std::path::Path::new(&path).exists(), "uploaded for the wiki alone: gone");
+    w.done(&member, "ask.withdraw", json!({ "ask": ask })).await;
+    w.done(&member, "wiki.asset_upload", promote(&asked)).await;
+    assert!(recalled(&w, &asked).is_none(), "nothing open names it now");
     w.hub.stop().await;
 }

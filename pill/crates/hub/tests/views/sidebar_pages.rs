@@ -878,6 +878,12 @@ async fn a_view_raises_an_ask_as_itself_within_its_walls_s2c() {
     assert!(why.contains("asks the member before commands"), "{why}");
 }
 
+/// A file named `name` the member uploaded, as the hub keeps it.
+fn kept_file(hub: &Hub, name: &str) -> pill_proto::AttachmentId {
+    let stores = pill_hub::attachments::Stores::under(&hub.config.data);
+    pill_hub::attachments::keep_upload(&stores, name.as_bytes(), Some(name), None, 1_900_000_000_000).unwrap().id
+}
+
 /// S7: a worker pins its project's deliverable through the hub (nothing to
 /// lint, stage or smoke check), never with `html`; reads what it pins
 /// (`deliverable_summary`), never a bundle; a thread of another project
@@ -895,7 +901,7 @@ async fn a_worker_pins_a_deliverable_with_nothing_linted_and_reads_what_it_is_s7
         project: Some(launch.clone()),
         name: Some("Q3 forecast.xlsx".into()),
         media_type: Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into()),
-        source: Some(DeliverableSource::Artifact { attachment: "att_01JD0000000000000000000001".parse().unwrap() }),
+        source: Some(DeliverableSource::Artifact { attachment: kept_file(&hub, "Q3 forecast.xlsx") }),
         ..Default::default()
     };
     let forecast = match apply(&hub, "register", me.clone(), Command::DeliverableRegister(register)).await.output {
@@ -964,16 +970,16 @@ async fn a_views_bridge_never_lists_or_reads_a_pinned_deliverable_s7() {
     let me = Actor::Member { member: owner.clone() };
     let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
     let other = ProjectId::parse(&member.created("project.create", json!({ "name": "Autumn launch" }))).unwrap();
-    let register = |project: Option<&ProjectId>, name: &str, n: u32| DeliverableRegister {
+    let register = |project: Option<&ProjectId>, name: &str| DeliverableRegister {
         project: project.cloned(),
         name: Some(name.into()),
         media_type: Some("application/pdf".into()),
-        source: Some(DeliverableSource::Artifact { attachment: format!("att_01JD00000000000000000000{n:02}").parse().unwrap() }),
+        source: Some(DeliverableSource::Artifact { attachment: kept_file(&hub, name) }),
         ..Default::default()
     };
     let mut registered = Vec::new();
-    for (key, project, name, n) in [("own", None, "Salary letter.pdf", 1), ("theirs", Some(&other), "Autumn budget.pdf", 2), ("ours", Some(&launch), "Spring plan.pdf", 3)] {
-        registered.push(match apply(&hub, key, me.clone(), Command::DeliverableRegister(register(project, name, n))).await.output {
+    for (key, project, name) in [("own", None, "Salary letter.pdf"), ("theirs", Some(&other), "Autumn budget.pdf"), ("ours", Some(&launch), "Spring plan.pdf")] {
+        registered.push(match apply(&hub, key, me.clone(), Command::DeliverableRegister(register(project, name))).await.output {
             Output::Deliverable { deliverable: DeliverableOut::Registered { deliverable, .. } } => deliverable,
             other => panic!("{other:?}"),
         });

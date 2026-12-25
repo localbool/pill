@@ -1516,22 +1516,11 @@ impl DeliverableByteSource for HubByteSource {
 
     /// Through [`crate::attachments::forget_unsent`]: a file sent, carried,
     /// made a wiki's picture or not the owner's is kept, and bytes another
-    /// id keeps (the same content) stay. The record is asked under the
-    /// file's lock, held until it is gone ([`KEPT_LOCKS`]): a command that
-    /// names it landed before (and is seen here), or names one already gone.
+    /// id keeps (the same content) stay ([`forget_unreferenced`]).
     fn forget_unsent_attachment<'a>(&'a self, attachment: &'a pill_proto::AttachmentId) -> BoxFut<'a, ()> {
         Box::pin(async move {
             let Ok(way) = self.way() else { return };
-            let alone = KEPT_LOCKS[kept_lock_of(attachment)].write().await;
-            if referenced(&way.record, attachment).await {
-                return;
-            }
-            let (uploads, attachment) = (stores_of(&way).uploads, attachment.clone());
-            let _ = tokio::task::spawn_blocking(move || {
-                crate::attachments::forget_unsent(&uploads, &attachment);
-                drop(alone);
-            })
-            .await;
+            forget_unreferenced(&way.record, stores_of(&way).uploads, attachment).await;
         })
     }
 
@@ -5171,12 +5160,34 @@ async fn referenced(record: &Record, attachment: &pill_proto::AttachmentId) -> b
     record.read(move |store| store.attachment_referenced_by_deliverables(&asked)).await.unwrap_or(true)
 }
 
+/// Lets go of a member's upload never sent ([`crate::attachments::forget_unsent`])
+/// that nothing live in the record keeps ([`referenced`]): a squashed
+/// autosave's, or one made a wiki's picture. The record is asked under the
+/// file's lock, held alone until it is gone ([`KEPT_LOCKS`]): a command that
+/// names it landed before (and is seen here), or finds it gone
+/// (`WayIn::named_still_kept`). Never called holding a file's lock
+/// ([`hold_kept`]).
+pub(crate) async fn forget_unreferenced(record: &Record, uploads: std::path::PathBuf, attachment: &pill_proto::AttachmentId) {
+    let alone = KEPT_LOCKS[kept_lock_of(attachment)].write().await;
+    if referenced(record, attachment).await {
+        return;
+    }
+    let attachment = attachment.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::attachments::forget_unsent(&uploads, &attachment);
+        drop(alone);
+    })
+    .await;
+}
+
 /// The locks between a command naming a file the hub keeps and that file
 /// being let go of, each for the ids that fall to it ([`kept_lock_of`]). A
 /// command holds its files' shared from before the record takes it until
 /// they are marked ([`hold_kept`]); letting one go holds its lock alone from
 /// asking the record to the bytes being gone. Many, so an autosave (always
-/// a new id) hardly ever waits on another file's.
+/// a new id) hardly ever waits on another file's. Always taken before the
+/// locks of the files' contents (`attachments::CONTENT_LOCKS`), never while
+/// one of those is held.
 static KEPT_LOCKS: [tokio::sync::RwLock<()>; 64] = [const { tokio::sync::RwLock::const_new(()) }; 64];
 
 fn kept_lock_of(attachment: &pill_proto::AttachmentId) -> usize {
@@ -7309,5 +7320,98 @@ mod initial_read_lanes {
         }
         assert!(cache.entries.len() <= SNAPSHOT_CACHE_ENTRIES_MOST);
         assert!(!cache.contains(&id, &sha1));
+    }
+}
+
+#[cfg(test)]
+mod named_files {
+    //! A command naming a file the hub keeps against that file being let go
+    //! of ([`KEPT_LOCKS`], `WayIn::named_still_kept`).
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// A file let go of after a command naming it was looked at and before
+    /// it holds the file (its lock held here meanwhile): refused in the
+    /// words of a file not kept, by every command that leaves the record
+    /// naming one. The same command naming a kept file is taken; but an
+    /// outward draft is never written by an update, which the record refuses
+    /// for itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_command_naming_a_file_let_go_of_on_its_way_is_refused() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-named-gone-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let sent = AtomicUsize::new(0);
+        let send = |name: &'static str, args: Value| {
+            let id = format!("named-gone-{}", sent.fetch_add(1, Ordering::Relaxed));
+            let (way, me) = (hub.way.clone(), me.clone());
+            async move { Box::pin(way.send(me, Some(id), name, args, Vec::new())).await }
+        };
+        let row = |applied: pill_proto::Applied| match applied.output {
+            Output::Created { row } => row.id,
+            Output::Raised { ask } => ask.id.to_string(),
+            Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let stores = stores_of(&hub.way);
+        let keep = |bytes: &[u8]| crate::attachments::keep_upload(&stores, bytes, Some("plan.md"), Some("text/markdown"), 1_900_000_000_000).unwrap().id;
+
+        send("harness.add", json!({ "name": "a-harness", "version": "1" })).await.unwrap();
+        let docs = row(send("project.create", json!({ "name": "Docs" })).await.unwrap());
+        let writer = row(send("thread.create", json!({ "project": docs, "title": "Write the plan" })).await.unwrap());
+        let base = keep(b"# Plan\n");
+        let source = |file: &pill_proto::AttachmentId| json!({ "kind": "artifact", "attachment": file });
+        let plan = row(send("deliverable.register", json!({ "project": docs, "name": "Plan.md", "media_type": "text/markdown", "source": source(&base) })).await.unwrap());
+        let draft = |file: &pill_proto::AttachmentId| json!({ "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "The plan", "body": "Hi Alex, the plan is attached.", "attachments": [{ "name": "plan.md", "attachment": file }] });
+        let ask = |part: Value| json!({ "thread": writer, "title": "Approve before it goes out", "blocking": false, "parts": [part], "context": "The plan is ready to go to the supplier; approving sends exactly the version shown here, declining sends nothing at all." });
+        let open = row(send("ask.raise", ask(draft(&base))).await.unwrap());
+        let mut upload_asks = Vec::new();
+        for _ in 0..2 {
+            upload_asks.push(row(send("ask.raise", ask(json!({ "id": "file", "kind": "file", "question": "Upload the plan" }))).await.unwrap()));
+        }
+
+        for (n, what) in ["registered", "committed", "drafted", "redrafted", "messaged", "noted", "answered"].into_iter().enumerate() {
+            for gone in [true, false] {
+                let bytes = format!("# Version {n} {gone}\n").into_bytes();
+                let file = keep(&bytes);
+                let (name, args) = match what {
+                    "registered" => ("deliverable.register", json!({ "project": docs, "name": "Copy.md", "media_type": "text/markdown", "source": source(&file) })),
+                    "committed" => ("deliverable.commit_revision", json!({ "deliverable": plan, "content_ref": { "kind": "attachment", "attachment": file }, "sha256": pill_proto::sha256_hex(&bytes), "byte_size": bytes.len(), "summary": "Uploaded revised file" })),
+                    "drafted" => ("ask.raise", ask(draft(&file))),
+                    "redrafted" => ("ask.update", json!({ "ask": open, "reason": "The plan changed", "add_parts": [draft(&file)] })),
+                    "messaged" => ("thread.send_attached", json!({ "thread": writer, "text": "The plan", "attachments": [file] })),
+                    "noted" => ("deliverable.note_add", json!({ "deliverable": plan, "selector": { "kind": "whole" }, "body": "See this", "files": [file] })),
+                    _ => ("ask.answer", json!({ "ask": upload_asks[usize::from(gone)], "part": "file", "value": { "kind": "files", "files": [file] }, "through": "web" })),
+                };
+                let alone = KEPT_LOCKS[kept_lock_of(&file)].write().await;
+                let on_its_way = tokio::spawn(send(name, args));
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert!(!on_its_way.is_finished(), "{what}: it waits for the file");
+                if gone {
+                    crate::attachments::forget(&stores.uploads, &file);
+                }
+                drop(alone);
+                let applied = on_its_way.await.unwrap();
+                if gone {
+                    let refused = applied.expect_err(what).to_string();
+                    assert!(refused.contains(&format!("no file `{file}` is kept on the hub")), "{what}: {refused}");
+                } else {
+                    if what == "redrafted" {
+                        let refused = applied.expect_err(what).to_string();
+                        assert!(refused.contains("raised in an ask of its own"), "{what}: {refused}");
+                    } else {
+                        applied.unwrap_or_else(|why| panic!("{what}: {why:?}"));
+                    }
+                    assert!(crate::attachments::recall(&stores.uploads, &file).is_some(), "{what}: kept");
+                }
+            }
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

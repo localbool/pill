@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use pill_files::ingest::{ingest, ingest_file, ingest_staged_file, IngestOptions};
+use pill_files::ingest::{ingest, ingest_file, ingest_staged_file, IngestError, IngestOptions};
 use pill_plugin::host::Host;
 use pill_proto::catalog::CatalogModel;
 use pill_proto::{attachment_descriptor, route_attachment_within, Account, AccountState, AttachmentClass, AttachmentId, AttachmentMeta, AttachmentRoute, DocIn, IdGen, ImageIn, MediaIn, Millis, Model, ModelInput, NodeId, PillRouterInput, RunsAt, ThreadId};
@@ -534,44 +534,153 @@ struct FetchedFile<'a> {
 }
 
 /// [`fetch_and_store`] once its file is fetched: its id from `ids` (the
-/// hub's shared generator), stored by content under `root`, a preview made
-/// where one is wanted, then kept ([`keep_fetched`]). The staging file is
-/// left to the caller.
+/// hub's shared generator), stored by content under `root` with a preview
+/// where one is wanted, and kept by id ([`keep_stored`]), off the runtime.
+/// With `pending_origin` noted as made in no thread yet first
+/// ([`note_origin_pending`]). A clip's or recording's smaller copy is the
+/// caller's to ask for, in the background ([`media_preview_later`]). The
+/// staging file is left to the caller.
 #[allow(clippy::too_many_arguments)]
 async fn store_fetched(staged: FetchedFile<'_>, root: &Path, ids: &Mutex<IdGen>, max_bytes: u64, owners: bool, pending_origin: bool, runs_at: Option<RunsAt>, now: Millis) -> Result<AttachmentMeta, String> {
     let id = fresh_attachment_id(ids, now);
-    // The owner's own: an image past the most pixels is kept as a
-    // plain file, never refused.
-    let options = IngestOptions { uploads: root, max_bytes, declared_mime: staged.declared_mime, name: staged.name, id, runs_at, allow_oversized_images: owners };
-    let mut meta = ingest_file(staged.file, &options).map_err(|err| err.to_string())?;
-    // A JPEG preview where a model may not take the original (HEIC,
-    // AVIF, very large images), made on this machine, off the runtime.
-    // A clip's or recording's smaller copy is the caller's to ask for,
-    // in the background ([`media_preview_later`]).
-    let (kept, at) = (meta.clone(), root.to_path_buf());
-    if let Ok(Some(preview)) = tokio::task::spawn_blocking(move || make_preview(&kept, &at)).await {
-        meta.derivatives.push(preview);
+    let (root, file) = (root.to_path_buf(), staged.file.to_path_buf());
+    let (declared, name) = (staged.declared_mime.map(str::to_owned), staged.name.map(str::to_owned));
+    tokio::task::spawn_blocking(move || {
+        // The owner's own: an image past the most pixels is kept as a
+        // plain file, never refused.
+        let options = IngestOptions { uploads: &root, max_bytes, declared_mime: declared.as_deref(), name: name.as_deref(), id, runs_at, allow_oversized_images: owners };
+        let note = |meta: &AttachmentMeta| if pending_origin { note_origin_pending(&root, &meta.id) } else { Ok(()) };
+        keep_stored(&root, true, || ingest_file(&file, &options), note)
+    })
+    .await
+    .map_err(|err| format!("the file could not be stored: {err}"))?
+}
+
+/// The locks between a content's bytes being stored and listed as an id's,
+/// and those bytes being let go of, each for the contents (`sha256`) that
+/// fall to it ([`content_lock_of`]). Bytes are kept once however many ids
+/// keep them, so without these a forget of a content's last id could find
+/// no other listed and let go of bytes a new id had just found in place.
+///
+/// The one order of locks over the hub's kept files: a file's own lock
+/// (its `AttachmentId`, `crate::deliverables::hold_kept`) first, then its
+/// contents', never the other way round. Several contents' are taken at
+/// once, sorted ([`hold_contents`]), and nothing here takes any more while
+/// it holds some. Held for file work alone, never across an await.
+static CONTENT_LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+
+fn content_lock_of(sha: &str) -> usize {
+    sha.bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(usize::from(byte))) % CONTENT_LOCKS.len()
+}
+
+/// The contents whose bytes neither come nor go but by whoever has this:
+/// what [`let_go_contents`] asks for, so none is let go of without it.
+struct ContentsHeld(#[allow(dead_code)] Vec<std::sync::MutexGuard<'static, ()>>);
+
+fn hold_content_locks(locks: impl IntoIterator<Item = usize>) -> ContentsHeld {
+    let sorted: std::collections::BTreeSet<usize> = locks.into_iter().collect();
+    ContentsHeld(sorted.into_iter().map(|lock| CONTENT_LOCKS[lock].lock().unwrap_or_else(std::sync::PoisonError::into_inner)).collect())
+}
+
+/// Holds a file's content and its previews' ([`CONTENT_LOCKS`]) until what
+/// is given back is dropped.
+fn hold_contents(meta: &AttachmentMeta) -> ContentsHeld {
+    hold_content_locks(std::iter::once(&meta.sha256).chain(meta.derivatives.iter().map(|made| &made.sha256)).map(|sha| content_lock_of(sha)))
+}
+
+/// Whether a file is at `path` itself, never through a link.
+fn is_plain_file(path: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_file())
+}
+
+/// How many times [`keep_stored`] makes a file's preview, should the one
+/// it made be let go of before it is held.
+const PREVIEW_TRIES: usize = 3;
+
+/// A file's bytes stored by content (`read`, one of `pill_files::ingest`'s
+/// ways, which must read the same bytes each time it is called), with a
+/// preview where `preview` asks and one is wanted, then noted (`note`) and
+/// kept by id ([`remember`]): every way a file is kept comes through here.
+///
+/// A content is known only once read, so its bytes are stored, and its
+/// preview made (slow), before its lock is taken ([`hold_contents`]). Under
+/// it, whatever a forget of the same content's last id let go of meanwhile
+/// is stored again, and the id is listed before the lock is dropped: from
+/// then on no forget lets those bytes go.
+///
+/// Not noted, or not kept by id: undone whole, its bytes and previews let
+/// go unless another id keeps them.
+fn keep_stored(root: &Path, preview: bool, mut read: impl FnMut() -> Result<AttachmentMeta, IngestError>, note: impl FnOnce(&AttachmentMeta) -> Result<(), String>) -> Result<AttachmentMeta, String> {
+    let mut meta = match read() {
+        // Its content's folder may have been let go of just as the bytes
+        // went into it. Which content is not known: tried once more with
+        // every one held.
+        Err(IngestError::Io(_)) => {
+            let _every = hold_content_locks(0..CONTENT_LOCKS.len());
+            read()
+        }
+        stored => stored,
     }
-    keep_fetched(root, &meta, pending_origin)?;
+    .map_err(|err| err.to_string())?;
+    let mut tries = if preview { PREVIEW_TRIES } else { 0 };
+    let held = loop {
+        if tries > 0 {
+            tries -= 1;
+            meta.derivatives.extend(make_preview(&meta, root));
+        }
+        let held = hold_contents(&meta);
+        let gone = !is_plain_file(&meta.path);
+        if gone {
+            // The same bytes under the same name: the same content, held.
+            match read() {
+                Ok(again) if again.sha256 == meta.sha256 => meta.path = again.path,
+                other => {
+                    let_go_contents(root, &meta, &held);
+                    return Err(other.map_or_else(|err| err.to_string(), |_| "the file changed as it was being kept".into()));
+                }
+            }
+        }
+        let previews_there = meta.derivatives.iter().all(|made| is_plain_file(&made.path));
+        // None made of a file that was gone says nothing of whether it
+        // wants one.
+        if tries == 0 || (previews_there && !(gone && meta.derivatives.is_empty())) {
+            // Never named where it is not.
+            meta.derivatives.retain(|made| is_plain_file(&made.path));
+            break held;
+        }
+        meta.derivatives.clear();
+    };
+    if let Err(why) = note(&meta).and_then(|()| remember(root, &meta)) {
+        unnote_made_in(root, &meta.id);
+        let_go_contents(root, &meta, &held);
+        return Err(why);
+    }
+    drop(held);
     Ok(meta)
 }
 
-/// A fetched file's bytes, stored, kept by id ([`remember`]); with
-/// `pending_origin` noted as made in no thread yet first
-/// ([`note_origin_pending`]). Not noted: its bytes let go, nothing kept.
-/// Not kept by id: its note taken back.
-fn keep_fetched(root: &Path, meta: &AttachmentMeta, pending_origin: bool) -> Result<(), String> {
-    if pending_origin {
-        if let Err(why) = note_origin_pending(root, &meta.id) {
-            let_go_bytes(root, meta);
-            return Err(why);
+/// Reads the file staged at `path` for [`keep_stored`]: moved into place
+/// the first time ([`ingest_staged_file`]), and read again from the handle
+/// opened before it moved should its bytes be wanted once more.
+fn staged_reader<'a>(path: &'a Path, options: &'a IngestOptions<'a>) -> impl FnMut() -> Result<AttachmentMeta, IngestError> + 'a {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = open.open(path);
+    let mut moved = false;
+    move || {
+        if !std::mem::replace(&mut moved, true) {
+            return ingest_staged_file(path, options);
         }
+        let unread = |err: &std::io::Error| IngestError::Io(format!("could not read the file: {err}"));
+        let file = file.as_mut().map_err(|err| unread(err))?;
+        std::io::Seek::rewind(file).map_err(|err| unread(&err))?;
+        ingest(file, options)
     }
-    if let Err(why) = remember(root, meta) {
-        unnote_made_in(root, &meta.id);
-        return Err(why);
-    }
-    Ok(())
 }
 
 /// A JPEG preview of a picture kept under `root` (the hub's `uploads` or
@@ -630,7 +739,8 @@ pub fn media_preview_later(root: &Path, meta: &AttachmentMeta) -> Option<tokio::
 /// node is asked to try again. With no FFmpeg here nothing is marked: a
 /// node may make one, and so may this hub once it has FFmpeg. One
 /// forgotten meanwhile (or kept again under other bytes) is left as it is,
-/// its copy let go. Blocking.
+/// its copy let go; and where the copy itself was let go of before it was
+/// listed (another file's, the same), nothing is marked either. Blocking.
 pub fn media_preview_now(root: &Path, meta: &AttachmentMeta) {
     keep_media_preview(root, meta, |meta| pill_files::ingest::make_media_preview_using(meta, root, &hub_ffmpeg(root)));
 }
@@ -646,34 +756,48 @@ fn keep_media_preview(root: &Path, meta: &AttachmentMeta, make: impl FnOnce(&Att
         MediaPreview::Made(made) => Some(made),
         MediaPreview::NotMade => None,
     };
+    // Held from asking whether it is still kept until its copy is listed: a
+    // forget comes before (and is seen here) or after (and sees the copy).
+    let held = hold_contents(&AttachmentMeta { derivatives: made.iter().cloned().collect(), ..meta.clone() });
     let current = kept_meta(root, &meta.id).filter(|now| now.sha256 == meta.sha256 && now.path == meta.path);
     let Some(mut current) = current.filter(|now| !now.derivatives.iter().any(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT || d.purpose == pill_proto::NO_MEDIA_PREVIEW)) else {
         if let Some(made) = made {
-            let_go_unlisted(root, &made);
+            let_go_unlisted(root, &made, &held);
         }
         return;
     };
+    if made.as_ref().is_some_and(|made| !is_plain_file(&made.path)) {
+        return;
+    }
+    if let Some(made) = &made {
+        add_dref(root, &made.sha256, meta.id.as_str(), &made.path);
+    }
     current.derivatives.push(made.clone().unwrap_or_else(pill_proto::Derivative::no_media_preview));
-    if remember(root, &current).is_err() {
+    // Its index alone, never [`remember`]: the file is kept and listed
+    // already, and stays so whether or not this is written.
+    if write_index(root, &current).is_err() {
         if let Some(made) = made {
-            let_go_unlisted(root, &made);
+            let_go_derivative(root, &meta.id, &made, &held);
         }
     }
 }
 
+/// Lets go of a derivative for the file `id`: its listing goes, and its
+/// bytes too unless something else keeps them ([`let_go_unlisted`]).
+fn let_go_derivative(root: &Path, id: &AttachmentId, made: &pill_proto::Derivative, held: &ContentsHeld) {
+    let Some(dir) = drefs_of(root, &made.sha256) else { return };
+    let _ = std::fs::remove_file(dir.join(id.as_str()));
+    let_go_unlisted(root, made, held);
+    remove_if_empty(&dir);
+}
+
 /// A derivative's file, removed when no kept file lists it as its own
-/// ([`drefs_of`]): a copy made for a file forgotten meanwhile.
-fn let_go_unlisted(root: &Path, made: &pill_proto::Derivative) {
-    let listed = drefs_of(root, &made.sha256).is_some_and(|dir| std::fs::read_dir(dir).ok().is_some_and(|mut list| list.next().is_some()));
-    if listed {
-        return;
-    }
-    let (Ok(file), Ok(root)) = (std::fs::canonicalize(&made.path), std::fs::canonicalize(root)) else { return };
-    if file.starts_with(&root) && std::fs::symlink_metadata(&file).is_ok_and(|found| found.file_type().is_file()) {
-        let _ = std::fs::remove_file(&file);
-        if let Some(held) = file.parent().filter(|dir| *dir != root && dir.starts_with(&root)) {
-            remove_if_empty(held);
-        }
+/// ([`drefs_of`]), nor keeps the same bytes as its own file ([`refs_of`]:
+/// kept by content, they are one). Its content is held.
+fn let_go_unlisted(root: &Path, made: &pill_proto::Derivative, _held: &ContentsHeld) {
+    let (Some(drefs), Some(refs)) = (drefs_of(root, &made.sha256), refs_of(root, &made.sha256)) else { return };
+    if !listed_any(&drefs) && !listed_any(&refs) {
+        remove_inside(root, Path::new(&made.path));
     }
 }
 
@@ -700,7 +824,8 @@ pub fn with_media_previews(uploads: &Path, attachments: &[AttachmentMeta]) -> Ve
 /// Keeps an attachment's metadata by its id beside the files, so a later
 /// `channel.send` can name it by id; its content's list of ids
 /// ([`refs_of`]) first, so no id is ever kept that its content does not
-/// list. Either not written: refused, saying why.
+/// list. Either not written: refused, saying why. [`keep_stored`] does it
+/// with the file's contents held, its bytes certainly there.
 pub fn remember(root: &Path, meta: &AttachmentMeta) -> Result<(), String> {
     add_ref(root, &meta.sha256, meta.id.as_str(), &meta.path)?;
     // Its previews' contents too, apart from the list that keeps bytes
@@ -708,17 +833,7 @@ pub fn remember(root: &Path, meta: &AttachmentMeta) -> Result<(), String> {
     for made in &meta.derivatives {
         add_dref(root, &made.sha256, meta.id.as_str(), &made.path);
     }
-    let indexed = (|| {
-        let index = root.join(".index");
-        std::fs::create_dir_all(&index).map_err(|err| format!("the file's index could not be made: {err}"))?;
-        let json = serde_json::to_vec(meta).map_err(|err| err.to_string())?;
-        let temp = index.join(format!(".{}.{}", meta.id, random_hex()));
-        std::fs::write(&temp, json).map_err(|err| format!("the file could not be indexed: {err}"))?;
-        std::fs::rename(&temp, index.join(format!("{}.json", meta.id))).map_err(|err| {
-            let _ = std::fs::remove_file(&temp);
-            format!("the file could not be indexed: {err}")
-        })
-    })();
+    let indexed = write_index(root, meta);
     // Not indexed: its listing is taken back, so no list names an id the
     // index does not hold.
     if indexed.is_err() {
@@ -735,6 +850,20 @@ pub fn remember(root: &Path, meta: &AttachmentMeta) -> Result<(), String> {
         }
     }
     indexed
+}
+
+/// Writes what the index holds of a file, whole: a temporary file renamed
+/// into place.
+fn write_index(root: &Path, meta: &AttachmentMeta) -> Result<(), String> {
+    let index = root.join(".index");
+    std::fs::create_dir_all(&index).map_err(|err| format!("the file's index could not be made: {err}"))?;
+    let json = serde_json::to_vec(meta).map_err(|err| err.to_string())?;
+    let temp = index.join(format!(".{}.{}", meta.id, random_hex()));
+    std::fs::write(&temp, json).map_err(|err| format!("the file could not be indexed: {err}"))?;
+    std::fs::rename(&temp, index.join(format!("{}.json", meta.id))).map_err(|err| {
+        let _ = std::fs::remove_file(&temp);
+        format!("the file could not be indexed: {err}")
+    })
 }
 
 /// Where the ids that keep one content are listed: `.refs/<sha256>/<id>`,
@@ -1053,17 +1182,8 @@ pub fn keep_bytes_in(stores: &Stores, bytes: &[u8], name: Option<&str>, sender: 
     // The owner's and a thread of work's: an image past the most pixels is
     // kept as a plain file, as the owner's own uploads are.
     let options = IngestOptions { uploads: &stores.uploads, max_bytes: most, declared_mime: None, name, id, runs_at: None, allow_oversized_images: matches!(sender, Sender::Owner | Sender::Work(_)) };
-    let meta = ingest(&mut &bytes[..], &options).map_err(|err| err.to_string())?;
-    if let Some(thread) = made_in {
-        if let Err(why) = note_made_in(&stores.uploads, &meta.id, thread) {
-            let_go_bytes(&stores.uploads, &meta);
-            return Err(why);
-        }
-    }
-    if let Err(why) = remember(&stores.uploads, &meta) {
-        unnote_made_in(&stores.uploads, &meta.id);
-        return Err(why);
-    }
+    let note = |meta: &AttachmentMeta| made_in.map_or(Ok(()), |thread| note_made_in(&stores.uploads, &meta.id, thread));
+    let meta = keep_stored(&stores.uploads, false, || ingest(&mut &bytes[..], &options), note)?;
     // Made for a thread of work in a project: carried there as it is made,
     // before it is its owner's, so no moment passes where it is the
     // owner's and in no project ([`may_send`]).
@@ -1094,13 +1214,17 @@ pub fn keep_upload(stores: &Stores, bytes: &[u8], name: Option<&str>, declared_m
         return Err("the file is empty".into());
     }
     piece_fits(bytes)?;
-    keep_upload_by(stores, name, declared_mime, now, |options| ingest(&mut &bytes[..], options))
+    keep_durably(stores, name, declared_mime, now, UPLOADED, Source::Memory(bytes))
 }
 
-/// [`keep_upload`], its bytes read by `read` (from memory, or from the
-/// file its pieces were put together in).
-fn keep_upload_by(stores: &Stores, name: Option<&str>, declared_mime: Option<&str>, now: Millis, read: impl FnOnce(&IngestOptions) -> Result<AttachmentMeta, pill_files::ingest::IngestError>) -> Result<AttachmentMeta, String> {
-    keep_durably(stores, name, declared_mime, now, Kept { max_bytes: u64::MAX, allow_oversized_images: true, owner: OWNER, unsent: true, carried: None, made_in: None }, read)
+/// How a member's upload is kept ([`keep_upload`], [`keep_piece`]).
+const UPLOADED: Kept<'static> = Kept { max_bytes: u64::MAX, allow_oversized_images: true, owner: OWNER, unsent: true, carried: None, made_in: None };
+
+/// Where [`keep_durably`] reads a file: from memory, or from the file its
+/// pieces were put together in, moved into place.
+enum Source<'a> {
+    Memory(&'a [u8]),
+    Staged(&'a Path),
 }
 
 /// How [`keep_durably`] keeps a file: the most it may be, whether a picture
@@ -1123,30 +1247,15 @@ struct Kept<'a> {
 /// wanted, kept by id ([`remember`]) and as `kept.owner`'s own ([`own`]);
 /// never marked as made, so never pruned ([`prune`]). Undone whole when
 /// its id cannot be kept.
-fn keep_durably(stores: &Stores, name: Option<&str>, declared_mime: Option<&str>, now: Millis, kept: Kept<'_>, read: impl FnOnce(&IngestOptions) -> Result<AttachmentMeta, pill_files::ingest::IngestError>) -> Result<AttachmentMeta, String> {
+fn keep_durably(stores: &Stores, name: Option<&str>, declared_mime: Option<&str>, now: Millis, kept: Kept<'_>, from: Source<'_>) -> Result<AttachmentMeta, String> {
     let declared = declared_mime.map(str::trim).filter(|m| !m.is_empty() && m.len() <= 255 && m.contains('/') && !m.chars().any(|c| c.is_control() || c.is_whitespace()));
     let id = stores.fresh_id(now);
     let options = IngestOptions { uploads: &stores.uploads, max_bytes: kept.max_bytes, declared_mime: declared, name, id, runs_at: None, allow_oversized_images: kept.allow_oversized_images };
-    let mut meta = read(&options).map_err(|err| err.to_string())?;
-    if let Some(preview) = make_preview(&meta, &stores.uploads) {
-        meta.derivatives.push(preview);
-    }
-    let noted = match kept.made_in {
-        Some(thread) => note_made_in(&stores.uploads, &meta.id, thread),
-        None => Ok(()),
+    let note = |meta: &AttachmentMeta| kept.made_in.map_or(Ok(()), |thread| note_made_in(&stores.uploads, &meta.id, thread));
+    let meta = match from {
+        Source::Memory(bytes) => keep_stored(&stores.uploads, true, || ingest(&mut &bytes[..], &options), note)?,
+        Source::Staged(path) => keep_stored(&stores.uploads, true, staged_reader(path, &options), note)?,
     };
-    if let Err(why) = noted.and_then(|()| remember(&stores.uploads, &meta)) {
-        unnote_made_in(&stores.uploads, &meta.id);
-        let_go_bytes(&stores.uploads, &meta);
-        // The preview made just now, when no id keeps this content at all.
-        let unkept = refs_of(&stores.uploads, &meta.sha256).is_none_or(|refs| std::fs::read_dir(refs).ok().is_none_or(|mut list| list.next().is_none()));
-        if unkept {
-            for made in &meta.derivatives {
-                let _ = std::fs::remove_file(&made.path);
-            }
-        }
-        return Err(why);
-    }
     if let Some(project) = kept.carried {
         carry(&stores.uploads, &meta.id, project);
     }
@@ -1182,7 +1291,7 @@ pub fn keep_ask_bytes(stores: &Stores, bytes: &[u8], name: Option<&str>, declare
         return Err(format!("the file is {}, over the {} it may be", size_words(bytes.len() as u64), size_words(most)));
     }
     let kept = Kept { max_bytes: most, allow_oversized_images: matches!(sender, Sender::Owner | Sender::Work(_)), owner: owner_tag(sender), unsent: false, carried: sender.work_project(), made_in };
-    let meta = keep_durably(stores, name, declared_mime, now, kept, |options| ingest(&mut &bytes[..], options))?;
+    let meta = keep_durably(stores, name, declared_mime, now, kept, Source::Memory(bytes))?;
     if let Some(project) = sender.work_project() {
         mark_carried_by_its_ask(&stores.uploads, &meta.id, project);
     }
@@ -1227,7 +1336,7 @@ impl Drop for Fetching {
 #[allow(clippy::too_many_arguments)]
 pub fn keep_fetched_for(stores: &Stores, fetched: &Fetching, name: Option<&str>, declared_mime: Option<&str>, made_in: &pill_proto::ThreadId, project: Option<&pill_proto::ProjectId>, now: Millis, most: u64) -> Result<AttachmentMeta, String> {
     let kept = Kept { max_bytes: most, allow_oversized_images: true, owner: OWNER, unsent: false, carried: project, made_in: Some(made_in) };
-    let meta = keep_durably(stores, name, declared_mime, now, kept, |options| ingest_staged_file(&fetched.staged.path, options))?;
+    let meta = keep_durably(stores, name, declared_mime, now, kept, Source::Staged(&fetched.staged.path))?;
     if !may_send(&stores.uploads, &meta.id, &Sender::Work(project.cloned())) {
         forget(&stores.uploads, &meta.id);
         return Err("the file could not be kept for its thread".into());
@@ -1633,7 +1742,7 @@ pub fn keep_piece(stores: &Stores, upload_id: &str, offset: u64, bytes: &[u8], d
     }
     // The last piece: the whole file is kept where it lies, moved into
     // place and never copied, and its pieces let go whatever came of it.
-    let kept = if end == 0 { Err("the file is empty".to_owned()) } else { keep_upload_by(stores, name, declared_mime, now, |options| ingest_staged_file(&part, options)) };
+    let kept = if end == 0 { Err("the file is empty".to_owned()) } else { keep_durably(stores, name, declared_mime, now, UPLOADED, Source::Staged(&part)) };
     let _ = std::fs::remove_file(&part);
     kept.map(|meta| Piece::Kept(Box::new(meta)))
 }
@@ -2003,24 +2112,10 @@ pub fn forget_unsent(root: &Path, id: &AttachmentId) -> bool {
     if !unsent_upload(root, id) || carried(root, id) || owner_of(root, id).as_deref() != Some(OWNER) || index.join(format!("{id}.made")).exists() {
         return false;
     }
-    let Some(meta) = kept_meta(root, id) else { return false };
-    forget(root, id);
-    // Its previews, once no id keeps its bytes: only files inside the
-    // uploads folder, never through a link.
-    if !Path::new(&meta.path).exists() {
-        let Ok(root) = std::fs::canonicalize(root) else { return true };
-        for made in &meta.derivatives {
-            let made = Path::new(&made.path);
-            if let Ok(file) = std::fs::canonicalize(made) {
-                if file.starts_with(&root) && std::fs::symlink_metadata(made).is_ok_and(|found| found.file_type().is_file()) {
-                    let _ = std::fs::remove_file(&file);
-                    if let Some(held) = file.parent().filter(|dir| *dir != root && dir.starts_with(&root)) {
-                        remove_if_empty(held);
-                    }
-                }
-            }
-        }
+    if kept_meta(root, id).is_none() {
+        return false;
     }
+    forget(root, id);
     true
 }
 
@@ -2042,27 +2137,40 @@ fn remove_if_empty(dir: &Path) {
 /// read ([`refs_of`]), never the whole index. Its id leaves its content's
 /// list even when the bytes are gone already, and the folders left empty
 /// (its content's list, the content's own folder) go too. Whatever cannot
-/// be read keeps the bytes.
+/// be read keeps the bytes. Its contents are held ([`CONTENT_LOCKS`]) from
+/// before its id goes until they are gone, so a preview made for it
+/// meanwhile ([`keep_media_preview`]) never brings it back; whoever holds
+/// the file's own lock too took it before.
 pub fn forget(root: &Path, id: &AttachmentId) {
-    let meta = kept_meta(root, id);
+    let mut meta = kept_meta(root, id);
+    let held = loop {
+        let held = meta.as_ref().map(hold_contents);
+        // As it is now that its contents are held: given a preview since it
+        // was read, that one's content is held too.
+        let now = kept_meta(root, id);
+        if now == meta {
+            break held;
+        }
+        meta = now;
+    };
     let index = root.join(".index");
     for end in ["json", "owner", "made", "upload", "made_in", "ask"] {
         let _ = std::fs::remove_file(index.join(format!("{id}.{end}")));
     }
     let _ = std::fs::remove_dir_all(carried_dir(root, id));
-    let Some(meta) = meta else { return };
-    for made in &meta.derivatives {
-        if let Some(dir) = drefs_of(root, &made.sha256) {
-            let _ = std::fs::remove_file(dir.join(id.as_str()));
-            // No other id's derivative any more, nor any id's own bytes
-            // (kept by content, the same bytes are one file): it goes too.
-            if !listed_any(&dir) && refs_of(root, &made.sha256).is_some_and(|refs| !listed_any(&refs)) {
-                remove_inside(root, Path::new(&made.path));
-            }
-            remove_if_empty(&dir);
-        }
+    if let (Some(meta), Some(held)) = (meta, held) {
+        let_go_contents(root, &meta, &held);
     }
-    let_go_bytes(root, &meta);
+}
+
+/// Lets go of a file's bytes and its previews' for its id, each unless
+/// another id keeps the same content. The file's contents are held
+/// (`held`, [`hold_contents`]): none is stored or listed meanwhile.
+fn let_go_contents(root: &Path, meta: &AttachmentMeta, held: &ContentsHeld) {
+    for made in &meta.derivatives {
+        let_go_derivative(root, &meta.id, made, held);
+    }
+    let_go_bytes(root, meta, held);
 }
 
 /// Whether a content's list ([`drefs_of`]) still lists any id. Anything
@@ -2103,8 +2211,9 @@ fn remove_inside(root: &Path, file: &Path) {
 
 /// Lets go of a kept file's bytes for its id: its listing under its
 /// content goes, and the bytes too unless another id keeps the same path.
-/// Anything that cannot be read keeps them.
-fn let_go_bytes(root: &Path, meta: &AttachmentMeta) {
+/// Anything that cannot be read keeps them. Its content is held
+/// ([`let_go_contents`]).
+fn let_go_bytes(root: &Path, meta: &AttachmentMeta, _held: &ContentsHeld) {
     let id = &meta.id;
     let Some(refs) = refs_of(root, &meta.sha256) else { return };
     let _ = std::fs::remove_file(refs.join(id.as_str()));
@@ -2231,9 +2340,7 @@ pub fn outgoing_as(named: &[String], stores: &Stores, within: &[PathBuf], now: M
             }
             let id = stores.fresh_id(now);
             let options = IngestOptions { uploads: &stores.uploads, max_bytes: MEDIA_MOST, declared_mime: None, name: path.file_name().and_then(|n| n.to_str()), id, runs_at: None, allow_oversized_images: false };
-            let meta = ingest_file(&path, &options).map_err(|err| format!("{name}: {err}"))?;
-            remember(&stores.uploads, &meta).map_err(|why| format!("{name}: {why}"))?;
-            meta
+            keep_stored(&stores.uploads, false, || ingest_file(&path, &options), |_| Ok(())).map_err(|why| format!("{name}: {why}"))?
         };
         let part = part_of(&meta);
         out.push((meta, part));
@@ -2704,8 +2811,8 @@ mod tests {
     /// Q5 M-1: a keep whose origin cannot be noted is refused whole, by
     /// each way a thread's file is kept: nothing kept by id, its bytes let
     /// go. Works as root too (no permissions involved).
-    #[test]
-    fn a_keep_whose_origin_cannot_be_noted_keeps_nothing() {
+    #[tokio::test]
+    async fn a_keep_whose_origin_cannot_be_noted_keeps_nothing() {
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89".to_vec();
         let thread = pill_proto::ThreadId::parse("thr_01JD0000000000000000000009").unwrap();
 
@@ -2720,12 +2827,10 @@ mod tests {
 
         // A channel's file, as `fetch_and_store` keeps it once fetched.
         let stores = unwritable_index("origin-unwritable-fetched");
-        let id: AttachmentId = IdGen::new().id(1);
-        let options = IngestOptions { uploads: &stores.uploads, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("photo.png"), id: id.clone(), runs_at: None, allow_oversized_images: true };
-        let meta = ingest(&mut &png[..], &options).unwrap();
-        assert!(Path::new(&meta.path).is_file(), "the premise: its bytes stored");
-        assert!(keep_fetched(&stores.uploads, &meta, true).is_err(), "a channel's file whose placeholder cannot be written");
-        assert!(recall(&stores.uploads, &id).is_none(), "nothing kept by id");
+        let file = scratch("origin-unwritable-staging").join("media-fetched");
+        std::fs::write(&file, &png).unwrap();
+        let staged = FetchedFile { file: &file, declared_mime: None, name: Some("photo.png") };
+        assert!(store_fetched(staged, &stores.uploads, stores.ids(), UPLOAD_MOST, true, true, None, 1).await.is_err(), "a channel's file whose placeholder cannot be written");
         assert_eq!(bytes_under(&stores.uploads), Vec::<PathBuf>::new(), "fetch_and_store: its bytes let go");
     }
 
@@ -3568,6 +3673,174 @@ mod tests {
         assert!(refs.join(two.id.as_str()).exists());
         forget(&stores.uploads, &two.id);
         assert!(!refs.join(two.id.as_str()).exists() && !refs.exists(), "no stale listing left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bytes of a content's last id let go of just as the same bytes
+    /// are kept again, found in place but not listed yet: they are stored
+    /// again, whichever way they are read, and the new id keeps them.
+    #[test]
+    fn bytes_let_go_of_between_stored_and_listed_are_stored_again() {
+        let dir = scratch("forget-between");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let bytes = b"the same bytes".to_vec();
+        let options = |at: Millis| IngestOptions { uploads: root, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("a.txt"), id: stores.fresh_id(at), runs_at: None, allow_oversized_images: true };
+        let part = root.join(STAGING).join("again.part");
+        for staged in [false, true] {
+            let old = keep_upload(&stores, &bytes, Some("a.txt"), None, 1).unwrap();
+            let options = options(2);
+            let mut read: Box<dyn FnMut() -> Result<AttachmentMeta, IngestError>> = if staged {
+                std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+                std::fs::write(&part, &bytes).unwrap();
+                Box::new(staged_reader(&part, &options))
+            } else {
+                Box::new(|| ingest(&mut &bytes[..], &options))
+            };
+            let mut reads = 0;
+            let racing = || {
+                let meta = read();
+                reads += 1;
+                if reads == 1 {
+                    assert_eq!(meta.as_ref().unwrap().path, old.path, "found in place");
+                    forget(root, &old.id);
+                    assert!(!Path::new(&old.path).exists(), "the premise: its last id let it go");
+                }
+                meta
+            };
+            let kept = keep_stored(root, false, racing, |_| Ok(())).unwrap();
+            assert_eq!(reads, 2, "stored again (staged: {staged})");
+            let found = recall(root, &kept.id).unwrap_or_else(|| panic!("kept with no file (staged: {staged})"));
+            assert_eq!(std::fs::read(&found.path).unwrap(), bytes);
+            assert_eq!(ids_of_content(root, &kept.sha256), std::slice::from_ref(&kept.id));
+            // The last id forgotten: nothing left of it.
+            forget(root, &kept.id);
+            assert!(!Path::new(&found.path).exists() && !root.join(".refs").join(&kept.sha256).exists());
+        }
+        assert!(!part.exists(), "never left where it was staged");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Its content's folder gone from under the bytes as they went in (a
+    /// forget of its last id): tried once more, never a failed upload. What
+    /// fails for good says why.
+    #[test]
+    fn a_store_that_fails_once_is_tried_again() {
+        let dir = scratch("store-again");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let options = IngestOptions { uploads: root, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("a.txt"), id: stores.fresh_id(1), runs_at: None, allow_oversized_images: true };
+        let mut reads = 0;
+        let kept = keep_stored(
+            root,
+            false,
+            || {
+                reads += 1;
+                if reads == 1 { Err(IngestError::Io("its folder went".into())) } else { ingest(&mut &b"in the end"[..], &options) }
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(recall(root, &kept.id).is_some());
+        let why = keep_stored(root, false, || Err(IngestError::Io("no room".into())), |_| Ok(())).unwrap_err();
+        assert!(why.contains("no room"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recording forgotten just as its smaller copy is kept, whichever
+    /// comes first: never brought back, and nothing left of either. A copy
+    /// whose bytes another id keeps as its own file leaves them there.
+    #[test]
+    fn a_copy_kept_as_its_file_is_forgotten_never_brings_it_back() {
+        let dir = scratch("copy-forget");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let copy = |bytes: &[u8]| {
+            let options = IngestOptions { uploads: root, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("copy.ogg"), id: stores.fresh_id(1), runs_at: None, allow_oversized_images: true };
+            let made = ingest(&mut &bytes[..], &options).unwrap();
+            pill_files::ingest::MediaPreview::Made(pill_proto::Derivative { purpose: pill_proto::wire::PREVIEW_VARIANT.into(), mime: made.mime, sha256: made.sha256, path: made.path, size: made.size })
+        };
+        for n in 0..20 {
+            let voice = keep_upload(&stores, format!("OggS\0\x02 recording {n}").as_bytes(), Some("PTT.ogg"), None, 1).unwrap();
+            let small = format!("OggS\0\x02 copy {n}").into_bytes();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    keep_media_preview(root, &voice, |_| copy(&small));
+                });
+                scope.spawn(|| {
+                    start.wait();
+                    forget(root, &voice.id);
+                });
+            });
+            assert!(kept_meta(root, &voice.id).is_none(), "round {n}: brought back");
+            for sha in [voice.sha256.clone(), pill_proto::sha256_hex(&small)] {
+                assert!(!root.join(&sha[..2]).join(&sha).exists(), "round {n}: bytes left");
+                assert!(!root.join(".refs").join(&sha).exists() && !root.join(".drefs").join(&sha).exists(), "round {n}: a list left");
+            }
+        }
+        let gone = |sha: &str| !root.join(&sha[..2]).join(sha).exists() && !root.join(".refs").join(sha).exists() && !root.join(".drefs").join(sha).exists();
+        let waits = std::time::Duration::from_millis(200);
+        // The forget first, holding the recording's content: a copy made
+        // meanwhile waits, then finds its file gone.
+        let voice = keep_upload(&stores, b"OggS\0\x02 forgotten first", Some("PTT.ogg"), None, 2).unwrap();
+        let small = b"OggS\0\x02 a late copy";
+        std::thread::scope(|scope| {
+            let held = hold_contents(&voice);
+            let keeping = scope.spawn(|| keep_media_preview(root, &voice, |_| copy(small)));
+            std::thread::sleep(waits);
+            assert!(!keeping.is_finished() && kept_meta(root, &voice.id).unwrap().derivatives.is_empty(), "the copy waits for the forget");
+            std::fs::remove_file(root.join(".index").join(format!("{}.json", voice.id))).unwrap();
+            let_go_contents(root, &voice, &held);
+        });
+        assert!(kept_meta(root, &voice.id).is_none(), "brought back");
+        assert!(gone(&voice.sha256) && gone(&pill_proto::sha256_hex(small)), "nothing left of either");
+        // The copy first: a forget that read the file before it had one
+        // lets the copy go too.
+        let voice = keep_upload(&stores, b"OggS\0\x02 copied first", Some("PTT.ogg"), None, 2).unwrap();
+        let small = b"OggS\0\x02 an early copy";
+        std::thread::scope(|scope| {
+            let held = hold_contents(&voice);
+            let forgetting = scope.spawn(|| forget(root, &voice.id));
+            std::thread::sleep(waits);
+            assert!(!forgetting.is_finished(), "the forget waits for the copy");
+            let pill_files::ingest::MediaPreview::Made(made) = copy(small) else { unreachable!() };
+            add_dref(root, &made.sha256, voice.id.as_str(), &made.path);
+            write_index(root, &AttachmentMeta { derivatives: vec![made], ..voice.clone() }).unwrap();
+            drop(held);
+        });
+        assert!(kept_meta(root, &voice.id).is_none());
+        assert!(gone(&voice.sha256) && gone(&pill_proto::sha256_hex(small)), "the copy goes with its file");
+        // The copy's bytes are another id's own file: they stay.
+        let own = keep_upload(&stores, b"OggS\0\x02 the same", Some("copy.ogg"), None, 2).unwrap();
+        let voice = keep_upload(&stores, b"OggS\0\x02 forgotten", Some("PTT.ogg"), None, 3).unwrap();
+        keep_media_preview(root, &voice, |_| {
+            let made = copy(b"OggS\0\x02 the same");
+            forget(root, &voice.id);
+            made
+        });
+        assert!(recall(root, &own.id).is_some(), "another id's own bytes: kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While a content is held no forget lets its bytes go; dropped, the
+    /// forget waiting for it does.
+    #[test]
+    fn a_forget_waits_for_its_content() {
+        let dir = scratch("forget-waits");
+        let stores = Stores::under(&dir);
+        let kept = keep_upload(&stores, b"held for now", Some("a.txt"), None, 1).unwrap();
+        let held = hold_contents(&kept);
+        let forgetting = std::thread::spawn({
+            let (root, id) = (stores.uploads.clone(), kept.id.clone());
+            move || forget(&root, &id)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!forgetting.is_finished() && Path::new(&kept.path).exists(), "it waits");
+        drop(held);
+        forgetting.join().unwrap();
+        assert!(!Path::new(&kept.path).exists(), "then lets go");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

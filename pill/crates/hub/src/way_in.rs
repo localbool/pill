@@ -3571,9 +3571,14 @@ impl WayIn {
         let holding = built_on_heap(|| hold_named(&envelope.command)).await;
         let (id, actor, mut command) = (envelope.id.to_string(), envelope.actor.clone(), envelope.command.clone());
         let again = told_again_as.map(|told| Envelope { command: told, ..envelope.clone() });
-        // On the heap: a rewind's is applied with its hold, the files put
-        // back again should the record refuse it.
-        let mut applied = Box::pin(self.apply_rewound(rewinding, envelope)).await;
+        // One of them gone already: refused here, never told to the record,
+        // and what was kept for the command is let go of below.
+        let mut applied = match built_on_heap(|| self.named_still_kept(&id, &command)).await {
+            // On the heap: a rewind's is applied with its hold, the files put
+            // back again should the record refuse it.
+            Ok(()) => Box::pin(self.apply_rewound(rewinding, envelope)).await,
+            Err(gone) => Err(gone),
+        };
         // Refused after all, or answered from an earlier try (its thread
         // another id, or none): the copy no row names is dropped. A
         // `Rejected::Failed` keeps it: the record may have made the thread
@@ -4974,6 +4979,25 @@ impl WayIn {
         })
     }
 
+    /// Refuses a command naming a file the hub no longer keeps
+    /// ([`kept_files_named`]), in the words of one it never kept
+    /// ([`not_kept`]). Asked while they are held ([`hold_named`]), just
+    /// before the record: looked up before that (`fill_stored`), or never,
+    /// one may have been let go of since. A command told again is the
+    /// record's to answer as it first did, whatever became of its files.
+    async fn named_still_kept(&self, id: &str, command: &Command) -> Result<(), Rejected> {
+        let named = kept_files_named(command);
+        if named.is_empty() {
+            return Ok(());
+        }
+        let uploads = crate::deliverables::stores_of(self).uploads;
+        let gone = tokio::task::spawn_blocking(move || named.into_iter().find(|file| crate::attachments::recall(&uploads, file).is_none())).await.map_err(failed)?;
+        match gone {
+            Some(gone) if !self.recorded(id).await? => Err(Rejected::invalid(not_kept(&gone))),
+            _ => Ok(()),
+        }
+    }
+
     /// Marks the kept files a taken command's outward drafts attach
     /// ([`drafted_by`]) sent ([`crate::attachments::sent`]).
     async fn mark_drafted(&self, command: &Command) {
@@ -4985,12 +5009,13 @@ impl WayIn {
 
     /// Forgets a file the member uploaded to make a wiki's picture of, now
     /// kept as one or refused as no picture under any name
-    /// ([`crate::attachments::forget_unsent`]: only one still marked as
-    /// never sent).
+    /// ([`crate::deliverables::forget_unreferenced`]: only one still marked
+    /// as never sent, that no deliverable, revision or open ask keeps).
+    /// Waits for the file's lock, so never called while one is held: a
+    /// `wiki.asset_upload` holds none ([`kept_files_named`]).
     async fn forget_promoted(&self, promoted: Option<pill_proto::AttachmentId>) {
         let (Some(id), Some(stores)) = (promoted, self.stores.get()) else { return };
-        let uploads = stores.uploads.clone();
-        let _ = tokio::task::spawn_blocking(move || crate::attachments::forget_unsent(&uploads, &id)).await;
+        crate::deliverables::forget_unreferenced(&self.record, stores.uploads.clone(), &id).await;
     }
 
     /// Notes the files a message or an answer the record took from the
@@ -9887,11 +9912,10 @@ fn drafted_by(command: &Command) -> Vec<pill_proto::AttachmentId> {
         .collect()
 }
 
-/// Holds every kept file a command leaves the record naming, or marks once
-/// taken, from being let go of ([`crate::deliverables::hold_kept`]): what it
-/// carries ([`carried_by`]), its outward drafts' ([`drafted_by`]), a
+/// Every kept file a command leaves the record naming, or marks once taken:
+/// what it carries ([`carried_by`]), its outward drafts' ([`drafted_by`]), a
 /// deliverable's own file and a revision's bytes.
-async fn hold_named(command: &Command) -> Vec<tokio::sync::RwLockReadGuard<'static, ()>> {
+fn kept_files_named(command: &Command) -> Vec<pill_proto::AttachmentId> {
     let own = match command {
         Command::DeliverableRegister(pill_proto::DeliverableRegister { source: Some(pill_proto::DeliverableSource::Artifact { attachment }), .. }) => Some(attachment),
         Command::DeliverableCommitRevision(pill_proto::DeliverableCommitRevision { content_ref: pill_proto::RevisionContentRef::Attachment { attachment }, .. }) => Some(attachment),
@@ -9900,7 +9924,13 @@ async fn hold_named(command: &Command) -> Vec<tokio::sync::RwLockReadGuard<'stat
     let mut named: Vec<pill_proto::AttachmentId> = carried_by(command).into_iter().flat_map(|(_, ids)| ids).collect();
     named.extend(drafted_by(command));
     named.extend(own.cloned());
-    crate::deliverables::hold_kept(&named).await
+    named
+}
+
+/// Holds the files a command names ([`kept_files_named`]) from being let go
+/// of ([`crate::deliverables::hold_kept`]).
+async fn hold_named(command: &Command) -> Vec<tokio::sync::RwLockReadGuard<'static, ()>> {
+    crate::deliverables::hold_kept(&kept_files_named(command)).await
 }
 
 /// The files the hub read where a thread runs and kept for its message

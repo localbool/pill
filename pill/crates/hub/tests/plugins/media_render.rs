@@ -91,7 +91,9 @@ impl World {
     async fn film(&mut self) -> DeliverableId {
         let member = self.member.clone();
         let studio = self.studio.clone();
-        let args = json!({ "project": studio, "name": "Launch film.mp4", "media_type": "video/mp4", "source": { "kind": "artifact", "attachment": "att_01JD0000000000000000000001" } });
+        let stores = pill_hub::attachments::Stores::under(&self.hub.config.data);
+        let film = pill_hub::attachments::keep_upload(&stores, b"a film's bytes", Some("Launch film.mp4"), Some("video/mp4"), 1_900_000_000_000).unwrap().id;
+        let args = json!({ "project": studio, "name": "Launch film.mp4", "media_type": "video/mp4", "source": { "kind": "artifact", "attachment": film } });
         match self.done(&member, "deliverable.register", args).await.output {
             Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable,
             other => panic!("{other:?}"),
