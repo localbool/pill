@@ -230,9 +230,14 @@ const serverFace = (server) => `(() => {
   probe.remove();
   return [...(s.fontFamily === want ? [] : ['the address is in ' + s.fontFamily + ', not ' + want]), ...(code.scrollWidth > code.clientWidth ? ['the address is cut short'] : [])];
 })()`;
+/**
+ * An expression that presses something, run as a person's own press (`userGesture`): a script's bare `click()` is none,
+ * and the sheet then says the vendor's page is still to be opened, as it would be in a browser that held it back.
+ */
+const press = async (app, expression) => (await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: true })).result?.value;
 /** Clicks the last visible, enabled button in `scope` whose words match. */
 const click = (app, scope, re) =>
-  app.run(`(() => { const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
+  press(app, `(() => { const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
 
 async function open(app, mode) {
   await app.send("Page.navigate", { url: "about:blank" });

@@ -158,8 +158,14 @@ const check = (tag, what, ok, saw) => {
 };
 
 const COPY = "After you approve, the page may not load.";
-const press = (app, re) =>
-  app.until(`(() => { const root = document.querySelector('.u-sheet') ?? document.querySelector('.onb') ?? document.querySelector('.us-page'); const b = [...(root?.querySelectorAll('button, summary, a.btn') ?? [])].filter((b) => b.getClientRects().length && !b.disabled && ${re}.test(b.textContent.trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`, 15_000);
+/** Pressed as a person presses (`userGesture`): after a script's bare click() a sheet says the page is still to be opened. */
+const press = async (app, re) => {
+  const expression = `(() => { const root = document.querySelector('.u-sheet') ?? document.querySelector('.onb') ?? document.querySelector('.us-page'); const b = [...(root?.querySelectorAll('button, summary, a.btn') ?? [])].filter((b) => b.getClientRects().length && !b.disabled && ${re}.test(b.textContent.trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`;
+  for (const by = Date.now() + 15_000; ; await wait(100)) {
+    if ((await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: true })).result?.value) return;
+    if (Date.now() > by) throw new Error(`nothing to press: ${re}`);
+  }
+};
 const open = async (app, mode, hash, q = "") => {
   await app.send("Page.navigate", { url: "about:blank" });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}${q}#/` });

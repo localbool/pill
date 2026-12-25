@@ -2333,7 +2333,8 @@ function Frame(props: FrameProps): JSX.Element {
   const standing = createMemo(() => (nowhere() || stranded() ? "nowhere" : gone() ? "gone" : ""));
   /** Dia there already, or opened to be allowed again: its one press says that, never "Connect" under "already connected". */
   const diaAgain = () => !!uni && e.id !== uni.parent.id && !!again;
-  const renamed = (a: Act | null | undefined) => (a && a.label === "Connect" && diaAgain() ? { ...a, label: "Allow again" } : a);
+  // Dia's alone reads the label here: read as the foot is drawn, one renamed in place draws the foot anew, its focus lost.
+  const renamed = (a: Act | null | undefined) => (a && diaAgain() && a.label === "Connect" ? { ...a, label: "Allow again" } : a);
   /** Dia there already and well: nothing to press, so the foot closes (and checks again while macOS says no). */
   const diaWell = () => !!diaThereSays() && authStateOf(again!) === "ok" && idle();
   const foot = () => {

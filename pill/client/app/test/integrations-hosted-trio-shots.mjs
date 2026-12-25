@@ -81,8 +81,13 @@ const STUB = `(() => {
 
 const SHEET = ".u-sheet";
 const text = (scope) => `(document.querySelector(${J(scope)})?.innerText ?? '')`;
+/**
+ * An expression that presses something, run as a person's own press (`userGesture`): a script's bare `click()` is none,
+ * and the sheet then says the vendor's page is still to be opened, as it would be in a browser that held it back.
+ */
+const press = async (app, expression) => (await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: true })).result?.value;
 const click = (app, scope, words) =>
-  app.run(`(() => { const b = [...document.querySelectorAll(${J(`${scope} button, ${scope} [role=radio], ${scope} [role=tab]`)})].filter((b) => b.getClientRects().length && !b.disabled && (b.textContent || '').trim().startsWith(${J(words)})).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center', inline: 'center' }); b.click(); return true; })()`);
+  press(app, `(() => { const b = [...document.querySelectorAll(${J(`${scope} button, ${scope} [role=radio], ${scope} [role=tab]`)})].filter((b) => b.getClientRects().length && !b.disabled && (b.textContent || '').trim().startsWith(${J(words)})).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center', inline: 'center' }); b.click(); return true; })()`);
 
 /** What is wrong on the page as it stands: words missing or never to be said, anything sideways, and `more`'s own. */
 async function shot(app, name, { ready, scope, must = [], never = [], more = "[]" }) {

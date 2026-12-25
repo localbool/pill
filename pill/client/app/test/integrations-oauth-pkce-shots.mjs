@@ -7,13 +7,17 @@
 //   b-email-outlook   Email's sheet, Outlook chosen: Microsoft's app registration, its secret optional
 //   c-zoho-idle       Zoho Cliq's sheet: the nine-data-center picker, the level (Read-only, Standard), the client
 //   d-zoho-waiting    the wait once Continue is pressed: the program added, the profile made, Zoho's page open,
-//                     "Paste address instead" pressed
+//                     "Paste address instead" pressed; `d-zoho-open`: the page still to be opened, as the
+//                     primary; `d-zoho-opened`: once it was
 //   e-zoho-detail     Zoho Cliq's page: Read-only and Standard, the 30-second "New message" trigger
 //   f-analytics-*     Google Analytics' sheet, `idle`: the steps to the member's own Desktop client, each with its page,
 //                     and no redirect address (Google asks a Desktop client for none); `waiting`: the wait once Continue
 //                     is pressed, its 127.0.0.1 address to paste; `api-off`: signed in, but Google's check answers that
 //                     the API is off, said as what to do under the same steps, and no profile left behind; `again`: a
-//                     profile signed in before, with no steps and no page to make a second client
+//                     profile signed in before, with no steps and no page to make a second client; `open`: its
+//                     install outlasted the press (Chrome keeps one fresh 5s), so the page is still to be opened;
+//                     `opened`: once it was, by a press; `checking`: approved, the program being checked;
+//                     `setup`: the slow install before `open`
 //   g-search-console-*  Google Search Console's, the same
 // A sheet of theirs taller than its screen is taken twice: its top, and `-end`, scrolled to its last line. Beside each,
 // what a picture cannot hold still is measured (`CRAFT`): pill buttons, no outline or shadow at rest, one numbered list,
@@ -26,8 +30,8 @@
 // The four `integration.remote_mcp_oauth_*` calls and the machine's install are answered in the page, on its line to
 // the sync worker: the start says `hub` (Zoho Cliq's is refused, as the hub refuses it, without its client secret), a
 // poll says `pending` (`done` once `__shotsDone` is set, and the check then fails as Google's does with an API off), a
-// cancel is done, the install is had. Nothing reaches a vendor, and no tab opens (`window.open`
-// stood in). The record's own commands (connect, the profile) go to the real hub.
+// cancel is done, the install is had (each held while `__shotsHold` names it). Nothing reaches a vendor, and no tab
+// opens (`window.open` stood in). The record's own commands (connect, the profile) go to the real hub.
 // Not a test: it says what it could not reach or what is not as asked, goes on, and exits 1.
 //
 //   CHROME=… node test/integrations-oauth-pkce-shots.mjs [folder]   (default $SHOTS_DIR or /tmp/oauth-pkce-shots)
@@ -40,6 +44,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { studioOf } from "./integrations-setup-wait-lib.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -99,7 +104,8 @@ const STUB = `(() => {
           const a = answer(m.name, m.args || {});
           if (a) {
             const data = { op: "answer", answer: a.ok ? { id: m.id, ok: true, rev: 0, output: a.output } : { id: m.id, ok: false, reason: a.reason } };
-            setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), 40);
+            const say = () => (globalThis.__shotsHold === m.name ? setTimeout(say, 40) : this.dispatchEvent(new MessageEvent("message", { data })));
+            setTimeout(say, 40);
             return;
           }
         }
@@ -111,11 +117,16 @@ const STUB = `(() => {
 
 const text = (scope) => `(document.querySelector(${J(scope)})?.innerText ?? '')`;
 const SHEET = `!!document.querySelector('.u-sheet')`;
-const click = (app, scope, re) =>
-  app.run(`(() => { const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
 /**
- * Types into the sheet's input for `name`, as a person does: focused, then typed. A secret's sealed field is found by
- * its own `data-k`; any other field by its label (`label`), the kit's Field having no `data-k` of its own.
+ * An expression that presses something, run as a person's own press (`userGesture`): a script's bare `click()` is none,
+ * and the sheet then says the vendor's page is still to be opened, as it would be in a browser that held it back.
+ */
+const press = async (app, expression) => (await app.send("Runtime.evaluate", { expression, returnByValue: true, userGesture: true })).result?.value;
+const click = (app, scope, re) =>
+  press(app, `(() => { const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const b = [...document.querySelectorAll(${J(`${scope} button`)})].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1); if (!b) return false; b.scrollIntoView({ block: 'center' }); b.click(); return true; })()`);
+/**
+ * Types into the sheet's input for `name`, over what it holds, as a person does: focused, then typed. A secret's sealed
+ * field is found by its own `data-k`; any other field by its label (`label`), the kit's Field having no `data-k` of its own.
  */
 const type = async (app, name, value, label) => {
   const found = await app.run(`(() => {
@@ -128,6 +139,7 @@ const type = async (app, name, value, label) => {
     if (!i) return false;
     i.scrollIntoView({ block: 'center' });
     i.focus();
+    i.select?.();
     return true;
   })()`);
   if (found) await app.send("Input.insertText", { text: value });
@@ -272,6 +284,29 @@ const cmd = (app, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, J(ar
 const rows = (app, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", app.hub]).toString()).result.map((r) => r.row);
 const idOf = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.result?.row?.id ?? "";
 
+/** Holds the page's answer to one command until another is named, or none (""). */
+const hold = (app, name) => app.run(`(globalThis.__shotsHold = ${J(name)}, true)`);
+/** Waits until the last press is no longer fresh, as Chrome itself says it. */
+const stale = (app, what) => app.until("!navigator.userActivation.isActive", 15_000).catch(() => missed.push(`${what}: the press never went stale`));
+/** What the sheet says it is at, whether that spins, and the buttons in sight, exactly; what is not so, in words. */
+const waitIs = async (app, what, want) => {
+  const got = await app.run(`(() => { const s = document.querySelector('.u-sheet'); const b = (q) => [...s.querySelectorAll(q)].filter((e) => e.getClientRects().length).map((e) => e.textContent.trim()); return { says: b('.um-int-wait > span:last-child, .um-int-now').join('|'), spins: !!s.querySelector('.um-int-wait'), foot: b('.u-sheet-f .u-btn'), body: b('[data-k=paste] button') }; })()`);
+  for (const k of Object.keys(want)) if (J(got[k]) !== J(want[k])) missed.push(`${what}: ${k} is ${J(got[k])}, not ${J(want[k])}`);
+};
+/** What has the focus: a button by its words, a field by its type, else its tag. */
+const focusIs = async (app, what, want) => {
+  const got = await app.run(`(() => { const e = document.activeElement; return e?.matches('button') ? e.textContent.trim() : e?.matches('input') ? e.type : e?.closest('.um-int-sheet') === e ? 'sheet' : e?.tagName ?? ''; })()`);
+  if (got !== want) missed.push(`${what}: the focus is on ${J(got)}, not ${J(want)}`);
+};
+/** Where the foot's buttons are, by their words. */
+const footAt = (app) => app.run(`Object.fromEntries([...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn')].map((b) => { const r = b.getBoundingClientRect(); return [b.textContent.trim(), { x: r.x, y: r.y, w: r.width, h: r.height }]; }))`);
+/** The part two boxes share, or null. */
+const shared = (a, b) => {
+  const [x, y] = [Math.max(a.x, b.x), Math.max(a.y, b.y)];
+  const [w, h] = [Math.min(a.x + a.w, b.x + b.w) - x, Math.min(a.y + a.h, b.y + b.h) - y];
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+};
+
 /** Google Analytics and Google Search Console: the member's own Desktop client, step by step, and every way it goes on. */
 async function google(app, tag, finger) {
   for (const [id, name, key, api, reuse] of [
@@ -288,14 +323,59 @@ async function google(app, tag, finger) {
       if (!(await type(app, "client_secret", "GOCSPX-shots-0123456789"))) missed.push(`${key}-${state}-${tag}: no client secret field`);
       if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`${key}-${state}-${tag}: no Continue`);
     };
+    // Its install outlasts the press: Google's page is still to be opened.
+    const toOpen = async (state) => {
+      await hold(app, "integration.install");
+      await go(state);
+      if (state === "open") await shot(app, `${key}-setup`, tag, { ready: `!!document.querySelector('.u-sheet .u-setup')`, must: [`Setting up ${name}`, "may take a few minutes", "Stop waiting"], never: ["GOCSPX-shots", "to approve", "Finish"] });
+      await stale(app, `${key}-${state}-${tag}`);
+      await hold(app, "");
+      await app.until(`!!document.querySelector('.u-sheet input[type=url]')`, 15_000).catch(() => missed.push(`${key}-${state}-${tag}: never asked for the address`));
+    };
+    await toOpen("open");
+    await shot(app, `${key}-open`, tag, { ready: `!!document.querySelector('.u-sheet input[type=url]')`, never: ["GOCSPX-shots", "Waiting for", "Open the page again"] });
+    await waitIs(app, `${key}-open-${tag}`, { says: `Open ${name} to approve.`, spins: false, foot: ["Stop waiting", `Open ${name}`], body: [] });
+    await focusIs(app, `${key}-open-${tag}`, `Open ${name}`);
+    const before = await footAt(app);
+    if (!(await click(app, ".u-sheet .u-sheet-f", /^Open /))) missed.push(`${key}-opened-${tag}: nothing to open`);
+    await shot(app, `${key}-opened`, tag, { ready: `${text(".u-sheet")}.includes('Waiting for you to approve')` });
+    await waitIs(app, `${key}-opened-${tag}`, { says: `Waiting for you to approve in ${name}.`, spins: true, foot: ["Stop waiting", "Finish"], body: ["Open the page again"] });
+    await focusIs(app, `${key}-opened-${tag}`, tag.startsWith("phone") ? "Finish" : "url");
+    if (id === "google-search-console") {
+      // A double press on Open, where its second half would be on "Stop waiting" if the foot moves under it.
+      const after = await footAt(app);
+      const under = shared(before[`Open ${name}`], after["Stop waiting"]);
+      notes.push(`${key}-double-${tag}: Open was ${J(before[`Open ${name}`])}; then Stop waiting ${J(after["Stop waiting"])}, Finish ${J(after.Finish)}; shared with Stop waiting ${J(under)}`);
+      await click(app, ".u-sheet", /^Stop waiting$/);
+      await app.until(`${text(".u-sheet")}.includes('OAuth client ID')`, 10_000).catch(() => {});
+      await toOpen("double");
+      await wait(300);
+      const on = under ?? (await footAt(app))[`Open ${name}`];
+      const at = { x: on.x + on.w / 2, y: on.y + on.h / 2, button: "left" };
+      for (const clickCount of [1, 2]) {
+        for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, clickCount });
+        await wait(120);
+      }
+      await wait(600);
+      await waitIs(app, `${key}-double-${tag}`, { says: `Waiting for you to approve in ${name}.`, foot: ["Stop waiting", "Finish"], body: ["Open the page again"] });
+      if (await app.run(`${text(".u-sheet")}.includes('Paste the whole address')`)) missed.push(`${key}-double-${tag}: told off for no address`);
+    }
+    await click(app, ".u-sheet", /^Stop waiting$/);
+    await app.until(`${text(".u-sheet")}.includes('OAuth client ID')`, 10_000).catch(() => {});
     await go("waiting");
     await shot(app, `${key}-waiting`, tag, {
       ready: `!!document.querySelector('.u-sheet input[type=url]')`,
       must: [`Waiting for you to approve in ${name}.`, "Address you were sent to", "After you approve, the page may not load. Copy its address from the address bar.", "Finish", "Stop waiting"],
       never: ["GOCSPX-shots", "Paste address instead"],
     });
-    // Approved at Google, whose own check then answers that the API is off.
+    // Approved at Google: the program is checked, and its own check then answers that the API is off.
+    await hold(app, "integration.profile_test");
     await app.run("(globalThis.__shotsDone = true)");
+    await shot(app, `${key}-checking`, tag, { ready: `${text(".u-sheet")}.includes('Checking')`, never: ["GOCSPX-shots", "Waiting for", "Address you were sent to"] });
+    await waitIs(app, `${key}-checking-${tag}`, { says: `Checking ${name} on ${studioOf(app.hub).name}.`, foot: ["Stop waiting"], body: [] });
+    // The field held the focus and is gone: the sheet has it, never the page behind.
+    if (!(await app.run(`!!document.activeElement?.closest('.u-sheet')`))) missed.push(`${key}-checking-${tag}: the focus left the sheet`);
+    await hold(app, "");
     await setup(app, `${key}-api-off`, tag, finger, 4, {
       ready: `!!document.querySelector('.u-sheet .um-int-fault')`,
       must: [...asked.must, `${api} is off in its Google Cloud project. Turn it on, wait a few minutes, then try again.`, "Try again"],
@@ -354,10 +434,27 @@ async function zoho(app, tag) {
     must: ["Data center", "Client ID", "Client secret", "Read-only", "Standard", "this redirect URI:", "Continue to Zoho Cliq"],
     never: ["so Pill cannot inspect its code", "zohomcp"],
   });
+  const go = async () => {
+    if (!(await type(app, "client_id", "1000.SHOTSCLIENT0123456789ABCD", "Client ID"))) missed.push(`d-${tag}: no Client ID field`);
+    if (!(await type(app, "client_secret", "shots-secret-0123456789"))) missed.push(`d-${tag}: no Client secret field`);
+    if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`d-${tag}: no Continue`);
+  };
+  // d-zoho-open: added slowly, so Zoho's page is still to be opened: the primary opens it, and is then the page again.
+  await hold(app, "integration.install");
+  await go();
+  await stale(app, `d-zoho-open-${tag}`);
+  await hold(app, "");
+  await shot(app, "d-zoho-open", tag, { ready: `${text(".u-sheet")}.includes('Paste address instead')`, never: ["shots-secret", "Waiting for"] });
+  await waitIs(app, `d-zoho-open-${tag}`, { says: "Open Zoho Cliq to approve.", spins: false, foot: ["Stop waiting", "Open Zoho Cliq"], body: ["Paste address instead"] });
+  await focusIs(app, `d-zoho-open-${tag}`, "Open Zoho Cliq");
+  await click(app, ".u-sheet .u-sheet-f", /^Open Zoho Cliq$/);
+  await shot(app, "d-zoho-opened", tag, { ready: `${text(".u-sheet")}.includes('Open the page again')`, never: ["shots-secret"] });
+  await waitIs(app, `d-zoho-opened-${tag}`, { says: "Waiting for you to approve in Zoho Cliq.", spins: true, foot: ["Stop waiting", "Open the page again"] });
+  await focusIs(app, `d-zoho-opened-${tag}`, "Open the page again");
+  await click(app, ".u-sheet", /^Stop waiting$/);
+  await app.until(`${text(".u-sheet")}.includes('Data center')`, 10_000).catch(() => {});
   // d: the wait: the program added, the profile made, Zoho's page open; pasting one press away.
-  if (!(await type(app, "client_id", "1000.SHOTSCLIENT0123456789ABCD", "Client ID"))) missed.push(`d-${tag}: no Client ID field`);
-  if (!(await type(app, "client_secret", "shots-secret-0123456789"))) missed.push(`d-${tag}: no Client secret field`);
-  if (!(await click(app, ".u-sheet", /^Continue to /))) missed.push(`d-${tag}: no Continue`);
+  await go();
   await app.until(`${text(".u-sheet")}.includes('Waiting for you to approve')`, 20_000).catch(() => {});
   await app.until(`${text(".u-sheet")}.includes('Paste address instead')`, 15_000).catch(() => {});
   await click(app, ".u-sheet", /^Paste address instead$/);
