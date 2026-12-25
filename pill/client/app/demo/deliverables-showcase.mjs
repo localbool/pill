@@ -804,7 +804,7 @@ const SIG = {
  * what the engine reads is that the parts are there (crates/office `package.rs`), and a signed file is view only as a
  * whole (`capabilities.rs`: editing would break the signature).
  */
-function signedPackage(bytes) {
+export function signedPackage(bytes) {
   let b = rewritePart(bytes, "[Content_Types].xml", (xml) =>
     xml.replace("</Types>", `<Default Extension="sigs" ContentType="${SIG.origin}"/><Override PartName="/_xmlsignatures/sig1.xml" ContentType="${SIG.xml}"/></Types>`),
   );

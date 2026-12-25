@@ -376,7 +376,7 @@ describe("the Deliverable Surface under a finger", () => {
 
   test("the view-only disclosure says its words beside its icon on a phone, where no tip shows", () => {
     const code = read("deliverables/office/CapabilityDisclosure.tsx");
-    assert.match(code, /<PopoverTrigger class="dlv-tool is-icon dlv-cap-pill" aria-label=\{`\$\{word\(\)\}: what can be edited`\} title=\{word\(\)\}>\s*<Ic i="i-eye" \/>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<span class="dlv-cap-word">\{word\(\)\}<\/span>\s*<\/PopoverTrigger>/);
+    assert.match(code, /<PopoverTrigger class="dlv-tool is-icon dlv-cap-pill" data-cap-scope=\{props\.readOnlyWhy \? "whole" : "partial"\} aria-label=\{`\$\{word\(\)\}: what can be edited`\} title=\{word\(\)\}>\s*<Ic i="i-eye" \/>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<span class="dlv-cap-word">\{word\(\)\}<\/span>\s*<\/PopoverTrigger>/);
     const css = read("deliverables/office/css/office.css");
     assert.match(css, /\n\.dlv-cap-word\{display:none\}/);
     assert.match(css, /\n\.dlv\[data-placement=mobile\] \.dlv-cap-pill\{width:auto;gap:6px;padding:0 12px 0 10px\}/);

@@ -40,7 +40,7 @@ import { svgUrl } from "../../md/imageRef";
 import { Ic } from "../../ui";
 import type { DeliverableSurfaceNote } from "../adapterContract";
 import { commitChain, idleStage } from "./idleStage";
-import { IconTool, ToolGroup, ToolSep } from "../ChromeTools";
+import { IconTool, ToolGroup, ToolSep, watchScrollEnds } from "../ChromeTools";
 import { useDeliverableHost } from "../hostContext";
 import { inertAround } from "../../asks/PinFrame";
 import { noteSelectorFor } from "../types";
@@ -438,6 +438,12 @@ export default function PresentationEditor(props: OfficeEditorProps) {
   const [hasClip, setHasClip] = createSignal(clipboard !== null, { ownedWrite: true });
   /** The slide whose own menu (right click on its tile) is open, by id. */
   const [ctxSlide, setCtxSlide] = createSignal<number | null>(null, { ownedWrite: true });
+  /** The tool row, kept by its ref; the effect marks which of its ends has more past it, as Docs' and Sheets' strips do. */
+  const [toolRowEl, setToolRowEl] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
+  createEffect(
+    () => toolRowEl(),
+    (el) => (el ? watchScrollEnds(el) : undefined),
+  );
   /** The undo and redo depths, read again whenever the deck changes. */
   const history = createMemo(() => {
     props.api.view();
@@ -3619,6 +3625,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
   return (
     <div class="dlv-deck dlv-office-deck" data-kind="pptx" data-compact={props.compact ? "true" : undefined} tabindex={-1} ref={(el) => (rootEl = el)} onKeyDown={onKey} onContextMenu={onContextMenu} onCopy={(e) => onCopy(e, false)} onCut={(e) => onCopy(e, true)} onPaste={onPaste}>
       <Show when={!props.compact}>
+        {/* The menus and the tools on one band of the panel (deck.css): the tools fade at their ends, the band never does. */}
+        <div class="dlv-sp-chrome">
         {/* The menus every slide editor has, in their familiar order: one tab stop, arrows between them. */}
         <Menubar class="dlv-sp-menubar" aria-label="Menu bar" data-scroll-x>
           <Menu onAction={run}>
@@ -3665,7 +3673,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
           </Menu>
         </Menubar>
 
-        <div class="dlv-office-tools dlv-sp-toolbar" role="toolbar" aria-label="Slide tools" data-scroll-x>
+        <div class="dlv-office-tools dlv-sp-toolbar" role="toolbar" aria-label="Slide tools" data-scroll-x ref={(el) => setToolRowEl(el)}>
           {menusButton()}
           <Menu onAction={run}>
             <MenuTrigger class="dlv-tool dlv-sp-zoom" aria-label={`Zoom, ${zoomWord(zoom())}`} title="Zoom">
@@ -3855,6 +3863,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
             <Ic i="i-play" />
             <span>Present</span>
           </button>
+        </div>
         </div>
         {/* Background › Custom color: the system's own picker, out of sight (a menu item opens it). */}
         <input class="dlv-sp-bg-pick" type="color" tabindex={-1} aria-hidden="true" ref={(el) => (bgPickEl = el)} onChange={(e) => setBackground(e.currentTarget.value)} />

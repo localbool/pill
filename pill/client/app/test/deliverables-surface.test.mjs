@@ -1354,10 +1354,11 @@ export function render(props: any) {
     assert.match(css, /\.dlv-tool\.is-icon\{width:var\(--u-tap\);min-width:var\(--u-tap\);padding:0;background-color:transparent;color:var\(--u-text-2\)\}/);
     assert.match(css, /\.dlv-tool\.is-icon\.is-primary,\.dlv-tool\.is-icon\.is-primary:hover:not\(:disabled\)\{background-color:var\(--u-button\);color:var\(--u-on-button\)\}/);
     assert.match(css, /\.dlv-bar-slot\[data-slot=right\]\{[^}]*flex:none;[^}]*margin-inline-start:auto\}/);
-    // Only beside a strip in a phone's bar on its side is the name held, so the strip has room: 112px at the least.
+    // Only beside a strip in a phone's bar on its side is the name held, so the strip has room: 112px at the least, and
+    // 96px on the smallest while a word that needs the member (Save failed, Conflict) stands beside it.
     const held = [...css.matchAll(/([^{}]*\.dlv-title)\{[^}]*max-width:([^;}]*)/g)].map((m) => [m[1].trim(), m[2]]);
     const strip = ".dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]";
-    assert.deepEqual(held, [[`${strip}>.dlv-title`, "max(112px,20cqi)"], [`${strip}:has(>.dlv-head-btn)>.dlv-title`, "max(112px,14cqi)"]], "the name takes what the actions leave it");
+    assert.deepEqual(held, [[`${strip}>.dlv-title`, "max(112px,20cqi)"], [`${strip}:has(>.dlv-head-btn)>.dlv-title`, "max(112px,14cqi)"], [`${strip.replace(">.dlv-bar-slot", ":has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot")}>.dlv-title`, "96px"]], "the name takes what the actions leave it");
     assert.doesNotMatch(css, /\.dlv\[data-placement=mobile\] \.dlv-title\{[^}]*max-width/);
     assert.match(css, /@media \(pointer:coarse\)\{\s*\.dlv-bar\{min-height:calc\(50px \+ 1px\);padding-block:3px\}/);
     assert.match(css, /\.dlv\[data-placement=mobile\]\{[^}]*padding-top:var\(--u-safe-t\)/);

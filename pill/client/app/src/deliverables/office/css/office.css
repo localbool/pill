@@ -17,7 +17,7 @@
 .dlv-cap-lead{margin:0;color:var(--u-text-2)}
 .dlv-cap-list{margin:0;padding:0;list-style:none;display:grid;gap:6px}
 .dlv-cap-list li{display:grid;gap:2px}
-.dlv-cap-n{color:var(--u-text-2);font-variant-numeric:tabular-nums}
+.dlv-cap-n{color:var(--u-text-2);font-weight:400;font-variant-numeric:tabular-nums}
 .dlv-cap-why{color:var(--u-text-2)}
 .dlv-office-conflict,.dlv-office-held{flex:none}
 .dlv-office-diff{flex:none;margin:8px;padding:8px 12px;border-radius:var(--u-r-panel);background:var(--u-panel);max-height:40%;overflow:auto}

@@ -1286,10 +1286,28 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
    says why) is only read out. Conflict and Save failed are always drawn. */
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-head-btn{min-width:44px;padding-inline:8px}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar :is(.dlv-head-word,.dlv-save:not(.is-error,.is-conflict)){position:absolute;width:1px;height:1px;padding:0;margin:-1px;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* On the smallest phones on their side a word that needs the member comes with Undo and Redo, and beside a proposal's pill
+   it left the tools less than one button's room in a 640px bar. While it is there the buttons stand edge to edge, as a strip's do (each one's
+   face is 6px inside its target), and the name is held to 96px: two tools are always in sight, the rest a scroll away.
+   What has no clear edge of its own keeps 8px instead: the word, and a file's only revision, a plain chip. */
+@container dlv (max-width:720px){
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot{gap:0}
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-title{max-width:96px}
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-title+.dlv-rev-btn{margin-inline-start:0}
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-rev:not(.dlv-rev-btn),.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-rev:not(.dlv-rev-btn)+.dlv-proposal-pill{margin-inline-start:8px}
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-save{margin-inline-start:8px}
+}
 /* And Some parts view only is its eye (its words are its name, and head the list it opens). A file that is View only as a
    whole keeps the words: with Read-only read out, they alone say it. */
-.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([aria-label^="View only"]){width:var(--u-tap);gap:0;padding:0}
-.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([aria-label^="View only"])>.dlv-cap-word{display:none}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole]){width:var(--u-tap);gap:0;padding:0}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole])>.dlv-cap-word{display:none}
+/* A save that failed is one 44px row, its Retry beside the words (they take two lines on the smallest), never under
+   them: wrapped, it took 85px of a phone's 360. */
+.dlv[data-short-wide=true] .dlv-office>.dlv-notice.dlv-office-failed{flex-wrap:nowrap;min-height:44px;padding-block:0}
+.dlv[data-short-wide=true] .dlv-office-failed>span:first-child{flex:1 1 auto;min-width:0}
+.dlv[data-short-wide=true] .dlv-office-failed>.dlv-notice-actions{flex:none}
+/* Under a finger Retry is a 32px face in its 44px target, as the bar's buttons are: whole, it filled the row edge to edge. */
+@media (pointer:coarse){.dlv[data-short-wide=true] .dlv-office-failed .dlv-retry{box-sizing:border-box;padding-inline:12px;border:6px solid transparent;background-clip:padding-box}}
 /* The surface's own Find as the whole bar, laid out as an Office file's (office.css `.dlv-mfind`): ✕, the field with its
    count inside it, the previous and next match. The field's face is 32px in the bar's height, a press on all of it. */
 .dlv-bar-find>.dlv-find{flex:1 1 auto;gap:0}

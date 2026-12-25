@@ -26,7 +26,8 @@ export function CapabilityDisclosure(props: CapabilityDisclosureProps) {
     <Show when={label()}>
       {(word) => (
         <Popover>
-          <PopoverTrigger class="dlv-tool is-icon dlv-cap-pill" aria-label={`${word()}: what can be edited`} title={word()}>
+          {/* What it says is view only, for the stylesheet: the file as a whole, or some parts of it. Its words may change. */}
+          <PopoverTrigger class="dlv-tool is-icon dlv-cap-pill" data-cap-scope={props.readOnlyWhy ? "whole" : "partial"} aria-label={`${word()}: what can be edited`} title={word()}>
             <Ic i="i-eye" />
             {/* A finger gets no tip: on a phone the words stand beside the glyph (office.css). */}
             <span class="dlv-cap-word">{word()}</span>
@@ -42,10 +43,13 @@ export function CapabilityDisclosure(props: CapabilityDisclosureProps) {
                 <For each={props.items}>
                   {(item) => (
                     <li data-level={item.level}>
-                      <strong>{item.label}</strong>
-                      <Show when={item.count > 1}>
-                        <span class="dlv-cap-n"> ({item.count})</span>
-                      </Show>
+                      {/* A line of the list is a grid: how many stands in the label, or it takes a row of its own. */}
+                      <strong>
+                        {item.label}
+                        <Show when={item.count > 1}>
+                          <span class="dlv-cap-n"> ({item.count})</span>
+                        </Show>
+                      </strong>
                       <Show when={item.reason}>
                         <span class="dlv-cap-why">{item.reason}</span>
                       </Show>

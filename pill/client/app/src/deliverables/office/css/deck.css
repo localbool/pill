@@ -10,9 +10,18 @@
 .dlv-deck.dlv-office-deck{display:flex;flex-direction:column;flex:1 1 0;height:100%;min-height:0;min-width:0;container:deck/inline-size}
 /* One row at every width: it scrolls sideways (no bar of its own) rather than wrap into a second line. An icon's glyph
    stands 8px inside its box, so the row's 8px of padding puts the first glyph on the bar's gutter. */
-.dlv-office-deck .dlv-office-tools{position:static;display:flex;flex:none;flex-wrap:nowrap;align-items:center;gap:2px;min-height:calc(var(--u-tap) + 12px);box-sizing:border-box;padding:6px 8px;overflow-x:auto;scrollbar-width:none;background:var(--u-panel)}
+.dlv-office-deck .dlv-office-tools{position:static;display:flex;flex:none;flex-wrap:nowrap;align-items:center;gap:2px;min-height:calc(var(--u-tap) + 12px);box-sizing:border-box;padding:6px 8px;overflow-x:auto;scrollbar-width:none;background:transparent}
 .dlv-office-deck .dlv-office-tools::-webkit-scrollbar{display:none}
 .dlv-office-deck .dlv-office-tools>*{flex:none;white-space:nowrap}
+/* The row fades at an end while there is more past it, as every strip of tools does (deliverables.css `[data-strip]`;
+   ChromeTools.tsx `watchScrollEnds` marks the ends), and a tool the keys take is brought in clear of the fade. The panel
+   is its band's, which holds the menus too and is never masked: the fade dims the tools, never cuts a notch in the band. */
+.dlv-office-deck .dlv-sp-chrome{flex:none;min-width:0;background:var(--u-panel)}
+.dlv-office-deck .dlv-office-tools{--_fade-l:0px;--_fade-r:0px;scroll-padding-inline:88px 96px;
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 var(--_fade-l),#000 calc(100% - var(--_fade-r)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--_fade-l),#000 calc(100% - var(--_fade-r)),transparent)}
+.dlv-office-deck .dlv-office-tools[data-more]{--_fade-r:32px}
+.dlv-office-deck .dlv-office-tools[data-scrolled]{--_fade-l:24px}
+.dlv-office-deck .dlv-office-tools:is([dir=rtl],[dir=rtl] *){-webkit-mask-image:linear-gradient(to left,transparent,#000 var(--_fade-l),#000 calc(100% - var(--_fade-r)),transparent);mask-image:linear-gradient(to left,transparent,#000 var(--_fade-l),#000 calc(100% - var(--_fade-r)),transparent)}
 /* Speaker notes is how the deck is looked at, not a change to it: it stands apart, at the row's end. */
 .dlv-office-deck .dlv-od-notes-toggle{margin-inline-start:auto}
 
@@ -24,9 +33,9 @@
 /* The filmstrip: a slide is its number and its own small picture on true paper. The one in view is ringed in the
    text's colour (chrome has no colour of its own); the others rest on a hairline, a step up when pointed at. */
 /* A grid beside the slide, a flex row across the top: the editor reads which (`across`) from this `display`. */
-.dlv-od-film{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:6px;min-height:0;padding:10px 10px 10px 4px;scrollbar-width:thin}
+.dlv-od-film{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:6px;min-height:0;padding-block:10px;padding-inline:4px 10px;scrollbar-width:thin}
 .dlv-od-film>li{position:relative;flex:none;min-width:0}
-.dlv-od-film .dlv-film{display:grid;grid-template-columns:20px minmax(0,1fr);align-items:start;gap:6px;width:100%;min-height:0;padding:4px 4px 4px 0;border-radius:var(--u-r-hover);background:none;text-align:start}
+.dlv-od-film .dlv-film{display:grid;grid-template-columns:20px minmax(0,1fr);align-items:start;gap:6px;width:100%;min-height:0;padding-block:4px;padding-inline:0 4px;border-radius:var(--u-r-hover);background:none;text-align:start}
 .dlv-od-film .dlv-film[aria-current=true]{background:none}
 .dlv-od-film .dlv-film-n{min-width:0;padding-top:2px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:end}
 .dlv-od-film .dlv-film[aria-current=true] .dlv-film-n{color:var(--u-text)}
@@ -170,10 +179,10 @@
 .dlv-film[aria-current=true][data-movable=true]{touch-action:none}
 .dlv-od-film[data-dragging=true] .dlv-film{cursor:grabbing}
 .dlv-od-film>li[data-from=true]{opacity:.5}
-.dlv-od-film>li[data-drop]::after{content:"";position:absolute;left:26px;right:4px;height:2px;border-radius:1px;background:#3A6DB8;pointer-events:none}
+.dlv-od-film>li[data-drop]::after{content:"";position:absolute;inset-inline:26px 4px;height:2px;border-radius:1px;background:#3A6DB8;pointer-events:none}
 .dlv-od-film>li[data-drop=before]::after{top:-4px}
 .dlv-od-film>li[data-drop=after]::after{bottom:-4px}
-.dlv-od-film[data-scroll-x]>li[data-drop]::after{top:0;bottom:0;left:auto;right:auto;width:2px;height:auto}
+.dlv-od-film[data-scroll-x]>li[data-drop]::after{top:0;bottom:0;inset-inline:auto;width:2px;height:auto}
 .dlv-od-film[data-scroll-x]>li[data-drop=before]::after{inset-inline-start:-6px}
 .dlv-od-film[data-scroll-x]>li[data-drop=after]::after{inset-inline-end:-6px}
 

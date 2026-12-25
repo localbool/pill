@@ -14,6 +14,13 @@
 //   - An older revision or a proposal in view (932×430, 844×390 and 667×375, with a notch's insets and without): the name
 //     is whole or 90px and more, and Back, `Rev N ▾`, the proposals' pill and Edit Rev H end before the first tool, for a
 //     document, a workbook and a deck, whose Some parts view only is its eye.
+//   - Save failed on an edited workbook, its Undo and Redo in the bar, a proposal waiting and a long name (640×360 and
+//     up): all of it drawn, the name 90px and more, and two tools' room (88px) kept. Conflict in its place, the same.
+//     A file with one revision keeps 8px either side of its plain `Rev 1`. The line under the bar that says it is one row,
+//     Retry beside the words.
+//   - A signed deck is View only as a whole: its words stay beside the eye in the bar (`data-cap-scope`), and it opens why.
+//   - Slides' tool row fades at an end with more past it, either direction of writing, and its band is never masked. Its
+//     strip of slides runs nowhere sideways right to left, and the ring round the slide in view is clear of its scrollbar.
 //   - A phone turned with a text's, code's or PDF's Find open keeps the field, the keys in it and Escape.
 //   - 390×844 is as it was: the tools at the foot, Find over the Replace row. 1194×834 is no short surface.
 //   - 1280×380 with a mouse (Expanded): Find is the bar too, and Escape gives the keys back.
@@ -24,7 +31,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { HUB } from "./deliverables-seed.mjs";
-import { DEVICES, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
+import { DEVICES, FAILED, FILM, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
 
 const J = JSON.stringify;
 const skip = !(existsSync(HUB) && process.env.CHROME) && "needs target/release/pill-hub and CHROME";
@@ -46,13 +53,14 @@ const SLOT = `(() => {
     held: [...left.children].filter(drawn).map((e) => ({ is: e.className.split(" ").at(-1), press: e.matches("button"), ...box(e) })),
     rev: s.querySelector(".dlv-rev")?.textContent.trim() ?? null, revCut: (() => { const e = s.querySelector(".dlv-rev"); return !!e && e.scrollWidth > e.clientWidth + 1; })(),
     head: head && { label: head.getAttribute("aria-label"), words: head.querySelector(".dlv-head-word").getBoundingClientRect().width > 2 }, save: { said: save.textContent.trim(), drawn: drawn(save) },
-    eye: (() => { const e = center.querySelector(".dlv-cap-pill"); return e && { label: e.getAttribute("aria-label"), words: drawn(e.querySelector(".dlv-cap-word")), ...box(e) }; })(),
+    eye: (() => { const e = center.querySelector(".dlv-cap-pill"); return e && { label: e.getAttribute("aria-label"), words: drawn(e.querySelector(".dlv-cap-word")), scope: e.dataset.capScope ?? null, ...box(e) }; })(),
+    history: [...s.querySelectorAll(".dlv-nav-history button")].filter(drawn).map((e) => ({ is: e.getAttribute("aria-label"), ...box(e) })), saveBox: box(save), saveCut: save.scrollWidth > save.clientWidth + 1,
     right: box(s.querySelector(".dlv-bar-slot[data-slot=right]")), overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, bar.scrollWidth - bar.clientWidth),
   };
 })()`;
 const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 0.6, `${what}: ${a}, not ${b}`);
 
-test("short and wide in the live app: one bar, any Find in it, the file's height given back", { skip, timeout: 900_000 }, async (t) => {
+test("short and wide in the live app: one bar, any Find in it, the file's height given back", { skip, timeout: 1_500_000 }, async (t) => {
   const s = await openShowcase({ signal: t.signal });
   try {
     await t.test("932×430: the tools in the bar, none at the foot", async () => {
@@ -275,8 +283,8 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       await s.closeFind();
     });
 
+    const inset = (v) => s.app.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: v, leftMax: v, right: v, rightMax: v } });
     await t.test("on its side, an older revision or a proposal: the name can be read and nothing beside it is under a tool", async () => {
-      const inset = (v) => s.app.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: v, leftMax: v, right: v, rightMax: v } });
       await s.decks();
       const { docx, xlsx, deck, deckProposed } = s.w.files;
       const VIEWS = [
@@ -301,7 +309,7 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
         assert.equal(m.revCut, false, at("the revision's words whole"));
         // Room to work in: two of the strip's own targets at the least, and the rest a scroll away.
         if (!eye) assert.ok(m.center.w >= 88, at("room for tools"));
-        else assert.ok(m.eye && !m.eye.words && m.eye.w <= 44.1 && m.eye.l >= m.center.l - 0.6 && m.eye.r <= m.center.r + 0.6 && /^Some parts view only/.test(m.eye.label), at("Some parts view only is its eye, whole, and named"));
+        else assert.ok(m.eye && !m.eye.words && m.eye.scope === "partial" && m.eye.w <= 44.1 && m.eye.l >= m.center.l - 0.6 && m.eye.r <= m.center.r + 0.6 && /^Some parts view only/.test(m.eye.label), at("Some parts view only is its eye, whole, and named"));
         assert.ok(m.right.l >= m.center.r - 0.6 && m.right.r <= m.bar.r + 0.5 && m.overflowX <= 1, at("the file's actions whole, nothing sideways"));
       };
       try {
@@ -347,6 +355,177 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       } finally {
         await inset(0);
       }
+    });
+
+    const SMALL = { ...DEVICES.small, name: "640×360, no insets", inset: 0 };
+
+    await t.test("on its side, a save that failed with its Undo and Redo, a proposal and a long name: every one seen, and room for the tools", async () => {
+      try {
+        for (const d of [...SIDES, SMALL]) {
+          await inset(d.inset);
+          await s.device(d);
+          await s.saveFailed();
+          const f = await s.app.run(FAILED), line = (what) => `${d.name}, the failed save's line: ${what} (${J(f)})`;
+          console.log(`# notice ${d.name} ${J(f)}`);
+          assert.ok(f && f.row.h <= 48.5, line("one row"));
+          assert.ok(f.retry.h >= 43.9 && f.retry.w >= 43.9, line("Retry is a finger's"));
+          near(f.face, 32, line("its face as tall as the bar's"));
+          assert.ok(f.retry.l >= f.words.r && f.retry.t >= f.row.t - 0.6 && f.retry.b <= f.row.b + 0.6 && f.retry.r <= f.row.r, line("beside the words, in the row"));
+          assert.ok(f.words.t >= f.row.t - 0.6 && f.words.b <= f.row.b + 0.6 && f.over <= 1, line("the words in it whole, nothing sideways"));
+          for (const word of ["Save failed", "Conflict"]) {
+            // (In a conflict Undo and Redo are gone, so its word beside them is the bar at its fullest.)
+            if (word === "Conflict") await s.app.run(`((e) => { e.className = "dlv-save is-conflict"; e.textContent = "Conflict"; return true; })(document.querySelector(".dlv-save"))`);
+            const m = await s.app.run(SLOT), at = (what) => `${d.name} · ${word}: ${what} (${J(m)})`;
+            console.log(`# failed ${d.name} · ${word} ${J(m)}`);
+            assert.equal(m.shortWide, "true", at("short and wide"));
+            assert.deepEqual(m.history.map((h) => h.is), ["Undo", "Redo"], at("Undo and Redo in the bar"));
+            assert.equal(m.held.length, 5, at("Back, the name, the revision, the proposal and the word"));
+            assert.ok(m.held.some((h) => h.is === "dlv-proposal-pill"), at("the proposal's pill"));
+            assert.deepEqual(m.save, { said: word, drawn: true }, at("the word drawn"));
+            assert.equal(m.saveCut, false, at("and whole"));
+            assert.ok(m.center.w >= 88, at("room for two tools"));
+            assert.ok(m.cut && m.title.w >= 90, at("the name cut, and read"));
+            assert.equal(m.revCut, false, at("the revision's words whole"));
+            m.held.forEach((h, i) => i && assert.ok(h.l >= m.held[i - 1].r - 0.6, at(`${h.is} clear of ${m.held[i - 1].is}`)));
+            assert.ok(m.held.at(-1).r <= m.center.l && m.held.at(-1).r < m.first.l, at("the word ends before the first tool"));
+            for (const h of [...m.held.filter((x) => x.press), ...m.history]) assert.ok(Math.min(h.w, h.h) >= 43.9, at(`${h.is} is a finger's`));
+            assert.ok(m.history[1].l >= m.history[0].r - 0.6 && m.history[0].l >= m.center.r - 0.6, at("Undo and Redo clear of the tools and of each other"));
+            assert.ok(m.right.l >= m.center.r - 0.6 && m.right.r <= m.bar.r + 0.5 && m.overflowX <= 1, at("the file's actions whole, nothing sideways"));
+          }
+        }
+      } finally {
+        await inset(0);
+        // Loaded again elsewhere, so no edit of this one is taken up.
+        await s.app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
+        await new Promise((r) => setTimeout(r, 800));
+        await s.device(DEVICES.side);
+      }
+    });
+
+    await t.test("on its side, a save that failed on a file with one revision: its plain Rev 1 stands clear of the name and of the word", async () => {
+      try {
+        for (const d of [DEVICES.low, DEVICES.small]) {
+          await s.device(d);
+          await s.saveFailed({ one: true });
+          for (const word of ["Save failed", "Conflict"]) {
+            if (word === "Conflict") await s.app.run(`((e) => { e.className = "dlv-save is-conflict"; e.textContent = "Conflict"; return true; })(document.querySelector(".dlv-save"))`);
+            const m = await s.app.run(SLOT), at = (what) => `${d.name} · one revision, ${word}: ${what} (${J(m)})`;
+            console.log(`# one ${d.name} · ${word} ${J(m)}`);
+            assert.equal(m.rev, "Rev 1", at("the revision said"));
+            assert.equal(m.held.length, 4, at("Back, the name, the revision and the word"));
+            const [, title, rev, said] = m.held;
+            assert.deepEqual([rev.is, rev.press], ["dlv-rev", false], at("a plain chip, no button"));
+            assert.ok(rev.l - title.r >= 7.9, at("8px from the name to the chip"));
+            assert.ok(said.l - rev.r >= 7.9, at("8px from the chip to the word"));
+            assert.deepEqual(m.save, { said: word, drawn: true }, at("the word drawn"));
+            assert.ok(m.cut && m.title.w >= 90 && !m.revCut && !m.saveCut, at("the name read, the rest whole"));
+            assert.ok(m.center.w >= 88, at("room for two tools"));
+            assert.ok(said.r <= m.center.l && said.r < m.first.l && m.right.l >= m.center.r - 0.6 && m.right.r <= m.bar.r + 0.5 && m.overflowX <= 1, at("nothing under a tool, nothing sideways"));
+          }
+        }
+      } finally {
+        await s.app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
+        await new Promise((r) => setTimeout(r, 800));
+        await s.device(DEVICES.side);
+      }
+    });
+
+    await t.test("on its side, a signed deck: View only says so in words, whole, and opens why", async () => {
+      await s.decks();
+      try {
+        for (const d of [...SIDES, SMALL]) {
+          await inset(d.inset);
+          await s.device(d);
+          await s.open("signed");
+          for (const long of [false, true]) {
+            if (long) await s.app.run(`((e) => { e.firstChild.data = "Regional launch review, the second draft for the board ".repeat(4).trim(); return true; })(document.querySelector(".dlv-title-stem"))`);
+            const m = await s.app.run(SLOT), at = (what) => `${d.name}, ${long ? "a long name" : "its own name"}: ${what} (${J(m)})`;
+            console.log(`# signed ${d.name} ${long ? "long" : "short"} ${J(m)}`);
+            assert.equal(m.shortWide, "true", at("short and wide"));
+            assert.ok(m.eye && m.eye.scope === "whole" && /^View only/.test(m.eye.label), at("the file as a whole"));
+            assert.equal(m.eye.words, true, at("in words"));
+            assert.ok(m.eye.l >= m.center.l - 0.6 && m.eye.r <= m.center.r + 0.6 && m.eye.h >= 43.9, at("whole, a finger's"));
+            assert.ok(!m.cut || m.title.w >= 90, at("the name whole, or 90px and more"));
+            m.held.forEach((h, i) => i && assert.ok(h.l >= m.held[i - 1].r - 0.6, at(`${h.is} clear of ${m.held[i - 1].is}`)));
+            assert.ok(m.held.at(-1).r <= m.eye.l + 0.6 && m.right.l >= m.eye.r - 0.6 && m.right.r <= m.bar.r + 0.5 && m.overflowX <= 1, at("clear of what is beside it, nothing sideways"));
+          }
+          await s.press(`document.querySelector(".dlv-bar .dlv-cap-pill")`);
+          await s.app.until(`!!document.querySelector(".dlv-cap-pop")?.getClientRects().length`, 5_000);
+          await new Promise((r) => setTimeout(r, 400));
+          const p = await s.app.run(`(() => { const e = document.querySelector(".dlv-cap-pop"), b = e.getBoundingClientRect(); return { head: e.querySelector(".dlv-cap-head").textContent.trim(), why: e.querySelector(".dlv-cap-lead").textContent.trim(), kept: e.querySelector(".dlv-cap-list")?.textContent ?? "", counts: [...e.querySelectorAll(".dlv-cap-n")].map((n) => { const r = document.createRange(); r.selectNodeContents(n.parentElement); r.setEndBefore(n); const w = [...r.getClientRects()].at(-1), c = n.getBoundingClientRect(); return { says: n.textContent.trim(), down: c.top - w.top, on: c.left - w.right }; }), l: b.left, t: b.top, r: b.right, b: b.bottom }; })()`);
+          assert.equal(p.head, "View only", J(p));
+          assert.equal(p.why, "This file is protected, so it opens read-only.", J(p));
+          assert.match(p.kept, /Signed: editing would invalidate the signature/, `and what protects it (${J(p)})`);
+          assert.ok(p.counts.length > 0 && p.counts.every((c) => /^\(\d+\)$/.test(c.says) && Math.abs(c.down) <= 2 && c.on >= -0.6 && c.on < 12), `${d.name}: how many, on its label's own line (${J(p.counts)})`);
+          assert.ok(p.l >= 0 && p.t >= 0 && p.r <= d.width + 0.5 && p.b <= d.height + 0.5, `${d.name}: on the screen (${J(p)})`);
+          await s.key("Escape", "Escape", 27);
+          await s.app.until(`!document.querySelector(".dlv-cap-pop")?.getClientRects().length`, 5_000);
+        }
+      } finally {
+        await inset(0);
+      }
+    });
+
+    await t.test("Slides' tools fade at an end with more past it, left to right and right to left, and their band never does", async () => {
+      const ROW = `document.querySelector(".dlv-office-deck .dlv-office-tools")`;
+      const held = (f, at) => {
+        assert.deepEqual([f.scrolled, f.more], [f.at > 1, f.run - f.at > 1], at("the ends marked as they are"));
+        assert.equal(f.mask.includes("32px"), f.more, at("the far end's fade"));
+        assert.equal(f.mask.includes("24px"), f.scrolled, at("the near end's"));
+        assert.equal(f.bandMask, "none", at("the band is never masked"));
+        assert.ok(f.bandGround === f.panel && f.ground === "rgba(0, 0, 0, 0)", at("the panel is the band's, the row has none"));
+        assert.ok(f.band.l <= f.row.l && f.band.r >= f.row.r && f.band.t <= f.row.t && f.band.b >= f.row.b, at("and stands behind all of it"));
+      };
+      for (const d of [DEVICES.low, DEVICES.small]) {
+        await s.device(d);
+        await s.open("pptx");
+        try {
+          for (const dir of ["ltr", "rtl"]) {
+            if (dir === "rtl") await s.app.run(`(document.documentElement.dir = "rtl", true)`);
+            for (const [where, to] of [["at rest", 0], ["part way", 0.5], ["at its end", 1]]) {
+              await s.slideTools(to);
+              const f = await s.fade(), at = (what) => `${d.name}, ${dir}, ${where}: ${what} (${J(f)})`;
+              console.log(`# fade ${d.name} ${dir} ${where} ${J(f)}`);
+              assert.ok(f.run > 40, at("more tools than room"));
+              assert.deepEqual([f.scrolled, f.more], [to > 0, to < 1], at("which ends have more"));
+              assert.match(f.mask, dir === "rtl" ? /to left/ : /to right/, at("mirrored with the page"));
+              held(f, at);
+            }
+            const film = await s.app.run(FILM), strip = (what) => `${d.name}, ${dir}, the strip of slides: ${what} (${J(film)})`;
+            console.log(`# film ${d.name} ${dir} ${J(film)}`);
+            assert.equal(film.as, "grid", strip("beside the slide"));
+            assert.ok(film.over <= 0, strip("nothing sideways, so no bar at its foot"));
+            assert.ok(film.ring >= 8, strip("the ring round the slide in view is clear of the scrollbar"));
+            assert.deepEqual(film.line, { start: 26, end: 4 }, strip("a dragged slide's line under the pictures, past the numbers"));
+            // A tool the keys take is brought in clear of the fade, first to last and back.
+            await s.slideTools(0);
+            const under = await s.app.run(`(() => {
+              const row = ${ROW}, rtl = getComputedStyle(row).direction === "rtl", out = [], all = [...row.querySelectorAll("button:not(:disabled)")].filter((b) => b.getClientRects().length);
+              for (const b of [...all, ...all.toReversed()]) {
+                b.focus();
+                const r = row.getBoundingClientRect(), t = b.getBoundingClientRect(), run = row.scrollWidth - row.clientWidth, at = Math.abs(row.scrollLeft);
+                const near = at > 1 ? 24 : 0, far = run - at > 1 ? 32 : 0, start = rtl ? r.right - t.right : t.left - r.left, end = rtl ? t.left - r.left : r.right - t.right;
+                if (start < near - 1 || end < far - 1) out.push([b.getAttribute("aria-label") ?? b.textContent.trim(), start, end]);
+              }
+              document.activeElement.blur();
+              return { of: all.length, out };
+            })()`);
+            assert.ok(under.of > 3, J(under));
+            assert.deepEqual(under.out, [], `${d.name}, ${dir}: every tool the keys take is clear of the fades`);
+          }
+        } finally {
+          await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+        }
+      }
+      // Where every tool fits, nothing fades: a phone on its longer side, a desktop.
+      for (const d of [DEVICES.side, DEVICES.desk]) {
+        await s.device(d);
+        await s.open("pptx");
+        const f = await s.fade();
+        console.log(`# fade ${d.name} ${J(f)}`);
+        held(f, (what) => `${d.name}: ${what} (${J(f)})`);
+      }
+      await s.device(DEVICES.side);
     });
 
     await t.test("932×430: a deck's eye opens its list, its words at the head", async () => {

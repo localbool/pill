@@ -10,8 +10,11 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const MAIN = "section.dlv:not([data-placement=inline])";
 export const DEVICES = {
   side: { name: "932×430", width: 932, height: 430, touch: true, mobile: true },
+  small: { name: "640×360", width: 640, height: 360, touch: true, mobile: true },
   low: { name: "667×375", width: 667, height: 375, touch: true, mobile: true },
   phone: { name: "390×844", width: 390, height: 844, touch: true, mobile: true },
+  upright: { name: "834×1194", width: 834, height: 1194, touch: true, mobile: false },
+  desk: { name: "1440×900", width: 1440, height: 900, touch: false, mobile: false },
   tablet: { name: "1194×834", width: 1194, height: 834, touch: true, mobile: false },
   split: { name: "1280×380", width: 1280, height: 380, touch: false, mobile: false },
 };
@@ -26,10 +29,12 @@ export const READY = {
   mp4: ".dla-media",
 };
 /** The decks `seedDecks` makes are drawn, and measured, as the showcase's own is. */
-READY.deck = READY.deckProposed = READY.pptx;
+READY.deck = READY.deckProposed = READY.signed = READY.pptx;
+READY.sheet = READY.xlsx;
 /** The file itself, what no Find may lie over: a slide's stage, a document's paper, a grid, a text, a page. */
 export const PAPER = { pptx: ".dlv-od-stage", docx: ".dlv-office-doc", xlsx: ".dlv-grid-wrap", md: ".dla-md-body", ts: ".dla-code-a", pdf: ".dla-pdf-view" };
-PAPER.deck = PAPER.deckProposed = PAPER.pptx;
+PAPER.deck = PAPER.deckProposed = PAPER.signed = PAPER.pptx;
+PAPER.sheet = PAPER.xlsx;
 /** Words each file holds. */
 export const QUERY = { pptx: "launch", docx: "region", xlsx: "Gulf", md: "launch", ts: "seats", pdf: "launch" };
 /** Any Find's field: an editor's own (each names its own), or the surface's. */
@@ -89,6 +94,53 @@ export const LINES = `(() => {
   }));
 })()`;
 
+/**
+ * In the page: Slides' tool row, which of its ends has more past it (as marked, and as it is), the fade drawn there, and
+ * the band it stands on.
+ */
+export const FADE = `(() => {
+  const s = document.querySelector(${J(MAIN)}), row = s.querySelector(".dlv-office-deck .dlv-office-tools"), band = row.parentElement, c = getComputedStyle(row), b = getComputedStyle(band);
+  const run = row.scrollWidth - row.clientWidth, at = Math.min(run, Math.max(0, c.direction === "rtl" ? -row.scrollLeft : row.scrollLeft));
+  const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+  return { more: row.hasAttribute("data-more"), scrolled: row.hasAttribute("data-scrolled"), run, at, mask: c.maskImage, ground: c.backgroundColor, bandMask: b.maskImage, bandGround: b.backgroundColor, panel: (() => { const p = document.createElement("i"); p.style.background = "var(--u-panel)"; s.append(p); const v = getComputedStyle(p).backgroundColor; p.remove(); return v; })(), row: box(row), band: box(band) };
+})()`;
+
+/** In the page: the line that says a save failed, its words and its Retry. */
+export const FAILED = `(() => {
+  const n = document.querySelector(${J(`${MAIN} .dlv-office-failed`)}), box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
+  return n && { row: box(n), words: box(n.querySelector(":scope > span")), retry: box(n.querySelector(".dlv-retry")), face: ((e) => { const c = getComputedStyle(e); return e.getBoundingClientRect().height - (c.backgroundClip === "padding-box" ? parseFloat(c.borderTopWidth) + parseFloat(c.borderBottomWidth) : 0); })(n.querySelector(".dlv-retry")), over: n.scrollWidth - n.clientWidth };
+})()`;
+
+/**
+ * In the page: Slides' strip beside the slide. How far it runs sideways, how far the ring round the slide in view (4px
+ * past its picture) is from the edge its scrollbar is on, and where a dragged slide's line would stand in a line of it.
+ */
+export const FILM = `(() => {
+  const f = document.querySelector(${J(`${MAIN} .dlv-od-film`)}), rtl = getComputedStyle(f).direction === "rtl", b = f.getBoundingClientRect(), t = f.querySelector(".dlv-film[aria-current=true] .dlv-film-thumb").getBoundingClientRect();
+  const li = f.querySelector(":scope > li"), was = li.getAttribute("data-drop");
+  li.setAttribute("data-drop", "before");
+  const c = getComputedStyle(li, "::after"), line = { l: parseFloat(c.left), r: parseFloat(c.right) };
+  if (was === null) li.removeAttribute("data-drop"); else li.setAttribute("data-drop", was);
+  const inner = { l: b.left + f.clientLeft, r: b.left + f.clientLeft + f.clientWidth };
+  return { as: getComputedStyle(f).display, over: f.scrollWidth - f.clientWidth, ring: rtl ? t.left - 4 - inner.l : inner.r - t.right - 4, line: rtl ? { start: line.r, end: line.l } : { start: line.l, end: line.r } };
+})()`;
+
+/**
+ * In the page: every save it sends from here on goes wrong, until it is loaded again. Its upload goes to the line's worker
+ * as a command the hub does not know, so the hub refuses it before anything is committed (instant-autosave-shots.mjs
+ * does so once).
+ */
+const REFUSE_SAVES = `(() => {
+  const P = Worker.prototype, post = P.postMessage;
+  const walk = (o, seen, depth) => {
+    if (!o || typeof o !== "object" || depth > 8 || seen.has(o) || ArrayBuffer.isView(o) || o instanceof ArrayBuffer || o instanceof Blob) return;
+    seen.add(o);
+    for (const k of Object.keys(o)) { if (o[k] === "attachment.upload") o[k] = "attachment.upload_refused"; else walk(o[k], seen, depth + 1); }
+  };
+  P.postMessage = function (m, ...rest) { try { walk(m, new WeakSet(), 0); } catch {} return post.call(this, m, ...rest); };
+  return true;
+})()`;
+
 /** `bytes` (a zip) with `words` as its own comment: the same file, other bytes. */
 const commented = (bytes, words) => {
   const b = Buffer.concat([bytes, Buffer.from(words, "utf8")]);
@@ -97,10 +149,11 @@ const commented = (bytes, words) => {
 };
 /**
  * Two more of the showcase's deck, which has one revision there: `deck` with an older one, `deckProposed` with an older
- * one and a proposal waiting. Put beside the showcase's own files in `w.files`, as they are.
+ * one and a proposal waiting. And `signed`, the deck with a digital signature: view only as a whole. Put beside the
+ * showcase's own files in `w.files`, as they are.
  */
 async function seedDecks(hub, w) {
-  const { showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
+  const { showcaseFiles, signedPackage } = await import("../demo/deliverables-showcase.mjs");
   const { name, mime, revisions } = (await showcaseFiles()).find((f) => f.key === "pptx");
   const bytes = revisions[0].bytes;
   for (const [key, proposed] of [["deck", false], ["deckProposed", true]]) {
@@ -115,6 +168,29 @@ async function seedDecks(hub, w) {
     }
     w.files[key] = { deliverable, name, revs, head: revs[1], proposal: proposed ? revs[2] : null };
   }
+  const signed = "Launch Review Deck, signed.pptx";
+  const deliverable = registerKept(hub, { project: w.project, thread: w.thread, name: signed, mime, bytes: signedPackage(bytes) });
+  const head = hubRead(hub, "deliverables.get", { deliverable }).head.id;
+  w.files.signed = { deliverable, name: signed, revs: [head], head, proposal: null };
+}
+
+/**
+ * A workbook of its own with a long name, new each time: `w.files.sheet`. Two revisions and a proposal waiting, or
+ * (`one`) its first revision alone, whose `Rev 1` is a plain chip and no button.
+ */
+let sheets = 0;
+async function seedSheet(hub, w, one) {
+  const { showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
+  const { mime, revisions } = (await showcaseFiles()).find((f) => f.key === "xlsx");
+  const name = "Regional launch budget, the second draft for the board.xlsx", at = ++sheets;
+  const deliverable = registerKept(hub, { project: w.project, thread: w.thread, name, mime, bytes: commented(revisions[0].bytes, `sheet ${at}`) });
+  const read = () => hubRead(hub, "deliverables.get", { deliverable });
+  for (const state of one ? [] : ["committed", "proposed"]) {
+    const next = commented(revisions[1].bytes, `sheet ${at} ${state}`);
+    const content_ref = { kind: "attachment", attachment: uploadKept(hub, name, mime, next) };
+    cmd(hub, "deliverable.commit_revision", { deliverable, state, content_ref, sha256: createHash("sha256").update(next).digest("hex"), byte_size: next.length, summary: `The budget, ${state}`, expect_head: read().head.id }, w.thread);
+  }
+  w.files.sheet = { deliverable, name, head: read().head.id };
 }
 
 /** The app on the demo hub with the showcase seeded, and what a person does with it. `dist`: another build of the app. */
@@ -200,6 +276,35 @@ export async function openShowcase({ dist = "", signal = null } = {}) {
     await sleep(200);
     await drawn();
   };
+  /**
+   * `sheet` (`seedSheet`) edited, and its save refused by the hub: Save failed in the bar, and the file's Undo and Redo.
+   * `one`: a file with one revision. The page refuses saves until it is loaded again (`device`).
+   */
+  const saveFailed = async ({ one = false } = {}) => {
+    await seedSheet(app.hub, w, one);
+    await app.run(REFUSE_SAVES);
+    await open("sheet");
+    await press(`document.querySelectorAll(${J(`${MAIN} .dlv-grid td`)})[6]`);
+    const cell = `document.querySelector(${J(`${MAIN} .dlv-formula input`)})`;
+    await app.until(`!!${cell} && !${cell}.disabled && !${cell}.readOnly`, 8_000);
+    await app.run(`(${cell}.focus(), ${cell}.select(), true)`);
+    await app.send("Input.insertText", { text: "4321" });
+    await key("Enter", "Enter", 13);
+    await app.until(`!!document.querySelector(${J(`${MAIN} .dlv-save.is-error`)}) && !!document.querySelector(${J(`${MAIN} .dlv-nav-history`)})`, 20_000);
+    await app.run(`(document.activeElement?.blur?.(), true)`);
+    await sleep(500);
+    await drawn();
+  };
+  /** Slides' tool row pulled along: 0 its start, 1 its far end, whichever way the page reads. */
+  const slideTools = async (to) => {
+    await app.run(`((e) => { e.scrollLeft = (getComputedStyle(e).direction === "rtl" ? -1 : 1) * ${to} * (e.scrollWidth - e.clientWidth); e.dispatchEvent(new Event("scroll")); return true; })(document.querySelector(${J(`${MAIN} .dlv-office-deck .dlv-office-tools`)}))`);
+    await sleep(200);
+    await drawn();
+  };
+  const fade = async () => {
+    await drawn();
+    return app.run(FADE);
+  };
   const closeFind = async () => {
     await app.run(`((${field})?.focus(), true)`);
     await key("Escape", "Escape", 27);
@@ -231,7 +336,7 @@ export async function openShowcase({ dist = "", signal = null } = {}) {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
     await app.close();
   };
-  /** `w.files.deck` and `w.files.deckProposed` (`seedDecks`), once. */
+  /** `w.files.deck`, `w.files.deckProposed` and `w.files.signed` (`seedDecks`), once. */
   const decks = async () => void (w.files.deck || (await seedDecks(app.hub, w)));
-  return { app, w, decks, key, turn, device, open, press, find, closeFind, editPdf, pull, waiting, measure, lines, drawn, close };
+  return { app, w, decks, key, turn, device, open, press, find, closeFind, editPdf, pull, saveFailed, slideTools, fade, waiting, measure, lines, drawn, close };
 }
