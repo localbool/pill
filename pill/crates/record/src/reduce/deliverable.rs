@@ -701,9 +701,6 @@ pub(crate) fn commit_revision(ctx: &mut Ctx, a: &DeliverableCommitRevision) -> R
             return conflict(format!("the head is {head}: read it and name the head you built on in `expect_head` (or `parents`), or propose this revision"));
         }
     }
-    if deliverable.revision_count >= REVISIONS_MOST {
-        return invalid(format!("a deliverable keeps at most {REVISIONS_MOST} revisions"));
-    }
     if a.byte_size > JS_MAX_SAFE_INT {
         return invalid(format!("`byte_size` is at most {JS_MAX_SAFE_INT}"));
     }
@@ -748,10 +745,28 @@ pub(crate) fn commit_revision(ctx: &mut Ctx, a: &DeliverableCommitRevision) -> R
         change_set.check().or_else(invalid)?;
     }
     let external_version = a.external_version.as_deref().map(deliverable_external_version).transpose().or_else(invalid)?;
-    let seq = deliverable.revision_count + 1;
     // A person's save kept for their next send: the thread hears of it then,
     // with their notes, in one wake (`note_send_batch` with `edits_from`).
     let held = a.hold_wake && state == RevisionState::Committed && matches!(ctx.actor, Actor::Member { .. });
+    // An autosave over their own autosave just before it replaces it
+    // (`squash_target`): no new slot, so the cap counts slots alone.
+    // Never a patch: it is a change against the revision it replaces, so moved onto that one's parents it would replay
+    // against the wrong base.
+    let plain = held && a.change_set_summary.is_none() && external_version.is_none() && !matches!(a.content_ref, RevisionContentRef::InlinePatch { .. });
+    let squashed = if plain { squash_target(ctx.conn, &deliverable, &parents, &summary, &ctx.actor)? } else { None };
+    if squashed.is_none() && deliverable.revision_count >= REVISIONS_MOST {
+        return invalid(format!("a deliverable keeps at most {REVISIONS_MOST} revisions"));
+    }
+    let (seq, parents) = match &squashed {
+        // A fresh id in the slot it held, on the parents it built on: a
+        // stale client still naming it as its head is refused (`expect_head`),
+        // and bytes kept by revision id never change under it.
+        Some(prev) => {
+            ctx.remove(RowKind::DeliverableRevision, prev.id.as_str())?;
+            (prev.seq, prev.parents.clone())
+        }
+        None => (deliverable.revision_count + 1, parents),
+    };
     let mut revision = DeliverableRevision {
         id: ctx.id(),
         deliverable: deliverable.id.clone(),
@@ -790,8 +805,95 @@ pub(crate) fn commit_revision(ctx: &mut Ctx, a: &DeliverableCommitRevision) -> R
     if held {
         detail["held"] = json!(true);
     }
+    if let Some(prev) = &squashed {
+        detail["squashed"] = json!(prev.id);
+        // The replaced save's own file, for the hub to let go of once
+        // nothing else keeps it (`attachment_referenced_by_deliverables`).
+        if let RevisionContentRef::Attachment { attachment } = &prev.content_ref {
+            if prev.content_ref != revision.content_ref {
+                detail["squashed_attachment"] = json!(attachment);
+            }
+        }
+    }
     ctx.emit(kind, ctx::row_ref(&revision), detail);
     Ok(out(DeliverableOut::Revision { deliverable: deliverable.id, revision: revision.id, seq, state, head_revision: deliverable.head_revision }))
+}
+
+/// What a revision's summary says of a person's file uploaded over the
+/// deliverable: a save of its own, never folded into an autosave.
+const UPLOADED_REVISED_FILE: &str = "Uploaded revised file";
+
+/// The head a person's held autosave replaces rather than follows, if it
+/// may: their own held save of the same summary just before it, on one
+/// parent, in the newest slot, not the deliverable's first revision, not
+/// returned to its thread yet, and named by nothing else live in the record
+/// (a note, a revision, a pin, an ask). Anything else keeps its own slot. The
+/// caller has checked the commit itself is a held one with no change set
+/// and no external version.
+fn squash_target(conn: &Connection, deliverable: &Deliverable, parents: &[DeliverableRevisionId], summary: &str, actor: &Actor) -> R<Option<DeliverableRevision>> {
+    if summary == UPLOADED_REVISED_FILE {
+        return Ok(None);
+    }
+    let Some(head) = &deliverable.head_revision else { return Ok(None) };
+    if parents != std::slice::from_ref(head) {
+        return Ok(None);
+    }
+    let prev = revision_of(conn, &deliverable.id, head)?;
+    let squashable = prev.state == RevisionState::Committed
+        && prev.held
+        && &prev.actor == actor
+        && prev.seq == deliverable.revision_count
+        && !prev.parents.is_empty()
+        && prev.summary == summary
+        && prev.change_set_summary.is_none()
+        && deliverable.edits_returned_through.as_ref() != Some(&prev.id);
+    if !squashable || revision_is_referenced(conn, deliverable, &prev)? {
+        return Ok(None);
+    }
+    Ok(Some(prev))
+}
+
+/// Whether anything live names `revision` besides its deliverable's head:
+/// a note anchored on it or carried onto it, another revision built on or
+/// superseded by it, a notice's or an ask's pin showing, comparing
+/// against or answering with it, or an ask naming it or its kept file
+/// itself (a pre-flight approval's document, an outward draft's
+/// attachment). Each match looks for the id in the row's text first
+/// (`instr`), so a row that never names it is not parsed as JSON.
+fn revision_is_referenced(conn: &Connection, deliverable: &Deliverable, revision: &DeliverableRevision) -> R<bool> {
+    let (of, rev) = (Sql::Text(deliverable.id.to_string()), Sql::Text(revision.id.to_string()));
+    let notes = ctx::count(conn, RowKind::DeliverableNote, "deliverable = ?1 AND (revision = ?2 OR (instr(body, ?2) > 0 AND json_extract(body, '$.remapped_revision') = ?2))", &[of.clone(), rev.clone()])?;
+    if notes > 0 {
+        return Ok(true);
+    }
+    let revisions = ctx::count(
+        conn,
+        RowKind::DeliverableRevision,
+        "deliverable = ?1 AND id != ?2 AND instr(body, ?2) > 0 AND (EXISTS (SELECT 1 FROM json_each(body, '$.parents') p WHERE p.value = ?2) OR json_extract(body, '$.superseded_by') = ?2)",
+        &[of, rev.clone()],
+    )?;
+    if revisions > 0 {
+        return Ok(true);
+    }
+    let pinned = "instr(body, ?1) > 0 AND (EXISTS (SELECT 1 FROM json_each(body, '$.deliverables') d WHERE json_extract(d.value, '$.revision') = ?1 OR json_extract(d.value, '$.compare_from') = ?1) \
+                  OR json_extract(body, '$.answer.edited_revision') = ?1)";
+    let pins = match &deliverable.project {
+        Some(project) => ctx::count(conn, RowKind::DeliverablePin, &format!("project = ?2 AND {pinned}"), &[rev.clone(), Sql::Text(project.to_string())])?,
+        None => ctx::count(conn, RowKind::DeliverablePin, &format!("project IS NULL AND {pinned}"), std::slice::from_ref(&rev))?,
+    };
+    if pins > 0 {
+        return Ok(true);
+    }
+    // An ask names a revision only once it is there, so only the asks
+    // written since are read (by their `rev` index), never every ask. Any
+    // mention keeps it, whichever part or field it is in.
+    let since = Sql::Integer(i64::try_from(revision.created_rev.0).unwrap_or(0));
+    let file = match &revision.content_ref {
+        RevisionContentRef::Attachment { attachment } => Sql::Text(attachment.to_string()),
+        _ => Sql::Null,
+    };
+    let asks = ctx::count(conn, RowKind::Ask, "rev >= ?1 AND (instr(body, ?2) > 0 OR instr(body, ?3) > 0)", &[since, rev, file])?;
+    Ok(asks > 0)
 }
 
 pub(crate) fn resolve_proposal(ctx: &mut Ctx, a: &DeliverableResolveProposal) -> R<Output> {

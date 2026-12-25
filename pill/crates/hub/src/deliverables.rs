@@ -318,6 +318,13 @@ pub trait DeliverableByteSource: Send + Sync {
     fn observe_snapshot<'a>(&'a self, _actor: &'a Actor, _deliverable: &'a Deliverable) -> BoxFut<'a, ()> {
         Box::pin(async {})
     }
+    /// Lets go of a member's upload a squashed autosave kept, only when
+    /// nothing in the record keeps it (asked again here, with no command
+    /// naming it under way: [`hold_kept`]) and it was never sent, carried or
+    /// made anything of. By default nothing is let go.
+    fn forget_unsent_attachment<'a>(&'a self, _attachment: &'a pill_proto::AttachmentId) -> BoxFut<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// A person editing a deliverable now (an open editor's lease).
@@ -1505,6 +1512,27 @@ impl DeliverableByteSource for HubByteSource {
     /// from the bytes beneath the base.
     fn needs_undo_bytes(&self) -> bool {
         false
+    }
+
+    /// Through [`crate::attachments::forget_unsent`]: a file sent, carried,
+    /// made a wiki's picture or not the owner's is kept, and bytes another
+    /// id keeps (the same content) stay. The record is asked under the
+    /// file's lock, held until it is gone ([`KEPT_LOCKS`]): a command that
+    /// names it landed before (and is seen here), or names one already gone.
+    fn forget_unsent_attachment<'a>(&'a self, attachment: &'a pill_proto::AttachmentId) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            let Ok(way) = self.way() else { return };
+            let alone = KEPT_LOCKS[kept_lock_of(attachment)].write().await;
+            if referenced(&way.record, attachment).await {
+                return;
+            }
+            let (uploads, attachment) = (stores_of(&way).uploads, attachment.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::attachments::forget_unsent(&uploads, &attachment);
+                drop(alone);
+            })
+            .await;
+        })
     }
 
     fn can_write(&self, deliverable: &Deliverable) -> bool {
@@ -5079,6 +5107,17 @@ pub fn wake_on_events(record: &Record, deliverables: &Arc<Deliverables>, events:
     // watching its path, debounced and off this task; a registration
     // writes nothing and flags nothing (`crate::stale_work`).
     deliverables.watch_paths.note_events(record, events);
+    // A held autosave that replaced the one before it (`squashed`): that
+    // one's upload goes once nothing keeps it, held or not.
+    let squashed: Vec<pill_proto::AttachmentId> = events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::DeliverableRevisionCommitted))
+        .filter_map(|event| id_in(&event.detail, "squashed_attachment"))
+        .collect();
+    if !squashed.is_empty() {
+        let (record, deliverables) = (record.clone(), deliverables.clone());
+        tokio::spawn(async move { forget_squashed(&record, &deliverables, squashed).await });
+    }
     let wanted: Vec<Event> = events
         .iter()
         .filter(|event| match event.kind {
@@ -5111,6 +5150,49 @@ pub fn wake_on_events(record: &Record, deliverables: &Arc<Deliverables>, events:
             }
         }
     });
+}
+
+/// Lets go of each squashed autosave's upload nothing in the record keeps
+/// ([`referenced`]). Asked first with no lock, so a file still in use holds
+/// up no command; the byte source asks again under its lock.
+async fn forget_squashed(record: &Record, deliverables: &Deliverables, attachments: Vec<pill_proto::AttachmentId>) {
+    for attachment in attachments {
+        if !referenced(record, &attachment).await {
+            deliverables.bytes().forget_unsent_attachment(&attachment).await;
+        }
+    }
+}
+
+/// Whether anything live in the record keeps the hub's file `attachment`
+/// (`attachment_referenced_by_deliverables`); one the record cannot answer
+/// for is kept.
+async fn referenced(record: &Record, attachment: &pill_proto::AttachmentId) -> bool {
+    let asked = attachment.clone();
+    record.read(move |store| store.attachment_referenced_by_deliverables(&asked)).await.unwrap_or(true)
+}
+
+/// The locks between a command naming a file the hub keeps and that file
+/// being let go of, each for the ids that fall to it ([`kept_lock_of`]). A
+/// command holds its files' shared from before the record takes it until
+/// they are marked ([`hold_kept`]); letting one go holds its lock alone from
+/// asking the record to the bytes being gone. Many, so an autosave (always
+/// a new id) hardly ever waits on another file's.
+static KEPT_LOCKS: [tokio::sync::RwLock<()>; 64] = [const { tokio::sync::RwLock::const_new(()) }; 64];
+
+fn kept_lock_of(attachment: &pill_proto::AttachmentId) -> usize {
+    attachment.as_str().bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(usize::from(byte))) % KEPT_LOCKS.len()
+}
+
+/// Holds `attachments` from being let go of ([`KEPT_LOCKS`]) until what is
+/// given back is dropped. Taken in one order, and whoever lets a file go
+/// holds only one, so no two wait on each other.
+pub(crate) async fn hold_kept(attachments: &[pill_proto::AttachmentId]) -> Vec<tokio::sync::RwLockReadGuard<'static, ()>> {
+    let locks: std::collections::BTreeSet<usize> = attachments.iter().map(kept_lock_of).collect();
+    let mut held = Vec::with_capacity(locks.len());
+    for lock in locks {
+        held.push(KEPT_LOCKS[lock].read().await);
+    }
+    held
 }
 
 fn id_in<T: std::str::FromStr>(detail: &Value, key: &str) -> Option<T> {

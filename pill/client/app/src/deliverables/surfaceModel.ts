@@ -347,11 +347,20 @@ export interface OwnSave {
   sha256: string | null;
 }
 
+/** A revision id the hub minted: a ULID, so a later one sorts after an earlier one. */
+const ULID_REV = /^rev_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/** Whether the hub minted revision `a` after `b`. Only real ids say so; any other is never taken for newer. */
+export function mintedAfter(a: string, b: string): boolean {
+  return ULID_REV.test(a) && ULID_REV.test(b) && a > b;
+}
+
 /**
  * Whether `next` is a revision a save on the current mount made (so the mount takes it in place, never remounting): a
  * committed revision that is now the head, other than the one in view, named by one of `own`'s ids, or (while a save's
- * answer has not come back) holding exactly its bytes. An older revision picked from the switcher, a proposal, or
- * anyone else's commit is never taken.
+ * answer has not come back) holding exactly its bytes. At the number in view too: the hub replaces a held autosave with
+ * the next in its slot (a new id, the same `seq`). An older revision (a lower number, or the save the one in view
+ * replaced, from a late read), one picked from the switcher, a proposal, or anyone else's commit is never taken.
  */
 export function ownSaveMatches(
   own: readonly OwnSave[],
@@ -362,7 +371,7 @@ export function ownSaveMatches(
   if (!next || own.length === 0 || next.state !== "committed") return false;
   if (cur && next.id === cur.id) return false;
   if (deliverable.head_revision !== undefined && deliverable.head_revision !== next.id) return false;
-  if (cur && next.seq <= cur.seq) return false;
+  if (cur && (next.seq < cur.seq || (next.seq === cur.seq && mintedAfter(cur.id, next.id)))) return false;
   return own.some((o) => (o.version ? o.version === next.id : !!o.sha256 && o.sha256 === next.sha256));
 }
 

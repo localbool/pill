@@ -201,6 +201,68 @@ propTest(
 );
 
 propTest(
+  "returnedEdits with squashed autosaves: a save after a dismissal is offered again, at the same number (a new id in its slot) or higher, and a dismissal hides exactly the run up to it",
+  // The hub replaces a held autosave with the next in its slot (`squash`: a new id, the same seq) or gives it the next
+  // (`append`); the member dismisses what the tray offers; a tab reloads. A save since the last dismissal is offered,
+  // none otherwise, before and after a reload, and the mark is never lowered.
+  property(
+    gen.array(
+      gen.frequency([
+        [4, gen.constant("squash")],
+        [2, gen.constant("append")],
+        [3, gen.constant("dismiss")],
+        [1, gen.constant("reload")],
+      ]),
+      { minLength: 1, maxLength: 16 },
+    ),
+    async (steps, cx) => {
+      const origin = new Origin();
+      globalThis.localStorage = origin;
+      try {
+        let tab = await openTab();
+        origin.tabs = [tab];
+        const d = "dsq";
+        // The run starts after rev_b (seq 1); the member's first held save is rev_h1 at seq 2.
+        let n = 1;
+        let head = { id: "rev_h1", seq: 2 };
+        let savedSinceDismiss = true;
+        let squashedOffered = false;
+        let lastMarkSeq = -1;
+        const held = () => ({ from: "rev_b", from_seq: 1, to: head.id, to_seq: head.seq, revisions: [head.id] });
+        for (const op of steps) {
+          if (op === "squash" || op === "append") {
+            head = { id: `rev_h${++n}`, seq: op === "squash" ? head.seq : head.seq + 1 };
+            savedSinceDismiss = true;
+          } else if (op === "dismiss") {
+            origin.writer = tab;
+            tab.mod.markEditsReturned(d, head.id, head.seq);
+            origin.writer = null;
+            savedSinceDismiss = false;
+          } else {
+            tab = await openTab();
+            origin.tabs = [tab];
+          }
+          const mark = tab.mod.returnedRevision(d);
+          const offered = heldEditsSummary(held(), [], mark);
+          if (savedSinceDismiss) {
+            assert.ok(offered, `squash-reoffered: a save after the dismissal (${JSON.stringify(mark)}) is hidden at ${JSON.stringify(head)}`);
+            assert.equal(offered.toRevision, head.id);
+            if (mark && mark.seq === head.seq) squashedOffered = true;
+          } else assert.equal(offered, null, `dismissed: ${JSON.stringify(head)} offered again under ${JSON.stringify(mark)}`);
+          if (mark) {
+            assert.ok(mark.seq >= lastMarkSeq, `dismissal-monotonic: the mark went down to ${mark.seq} from ${lastMarkSeq}`);
+            lastMarkSeq = mark.seq;
+          }
+        }
+        if (squashedOffered) cx.collect("a squashed save offered again at the dismissed number");
+      } finally {
+        delete globalThis.localStorage;
+      }
+    },
+  ),
+);
+
+propTest(
   "returnedEdits with a full store: a dismissal storage refused stays for the session, through other tabs' writes and a back-forward restore, and none is lowered",
   property(
     gen.array(

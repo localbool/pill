@@ -3472,6 +3472,11 @@ impl WayIn {
         // before it: what it no longer shows after is noted to be let go.
         // On the heap, as `keep_ask_media` is (`future_sizes`).
         let ask_shown_before = Box::pin(self.ask_shown_before(&envelope.command)).await;
+        // The kept files it names are not let go of from here until they are
+        // marked below (a squashed autosave's upload, `forget_squashed`).
+        // Before the copies below are made: one kept across this wait and
+        // the record's too would be held for good (`future_sizes`).
+        let holding = built_on_heap(|| hold_named(&envelope.command)).await;
         let (id, actor, mut command) = (envelope.id.to_string(), envelope.actor.clone(), envelope.command.clone());
         let again = told_again_as.map(|told| Envelope { command: told, ..envelope.clone() });
         // On the heap: a rewind's is applied with its hold, the files put
@@ -3551,6 +3556,12 @@ impl WayIn {
         if promotion.is_some() || !carried.is_empty() {
             self.after_files(&id, &actor, &applied, carried, promoted_by(&command), promotion).await;
         }
+        // An outward draft's files are sent once its ask is answered: marked
+        // so as the record takes the ask, so none is let go of before.
+        if applied.is_ok() {
+            built_on_heap(|| self.mark_drafted(&command)).await;
+        }
+        drop(holding);
         // A file kept for an upload the record did not take as new (two
         // tries under one id raced past `recorded`, and this one was
         // answered with the first's file; or it was refused): let go, so
@@ -4794,6 +4805,15 @@ impl WayIn {
                 self.forget_promoted(Some(promotion.attachment)).await;
             }
         })
+    }
+
+    /// Marks the kept files a taken command's outward drafts attach
+    /// ([`drafted_by`]) sent ([`crate::attachments::sent`]).
+    async fn mark_drafted(&self, command: &Command) {
+        let drafted = drafted_by(command);
+        let (false, Some(stores)) = (drafted.is_empty(), self.stores.get()) else { return };
+        let uploads = stores.uploads.clone();
+        let _ = tokio::task::spawn_blocking(move || drafted.iter().for_each(|id| crate::attachments::sent(&uploads, id))).await;
     }
 
     /// Forgets a file the member uploaded to make a wiki's picture of, now
@@ -9674,6 +9694,41 @@ fn carried_by(command: &Command) -> Vec<(Carried, Vec<pill_proto::AttachmentId>)
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The kept files the outward drafts of an `ask.raise` or an `ask.update`
+/// attach by their ids. None for any other command.
+fn drafted_by(command: &Command) -> Vec<pill_proto::AttachmentId> {
+    let parts: Vec<&pill_proto::NewPart> = match command {
+        Command::AskRaise(raise) => raise.parts.iter().collect(),
+        Command::AskUpdate(update) => update.add_parts.iter().chain(&update.replace_parts).collect(),
+        _ => return Vec::new(),
+    };
+    parts
+        .into_iter()
+        .filter_map(|part| match &part.spec {
+            pill_proto::PartSpec::OutwardDraft { attachments, .. } => Some(attachments),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|file| file.attachment.clone())
+        .collect()
+}
+
+/// Holds every kept file a command leaves the record naming, or marks once
+/// taken, from being let go of ([`crate::deliverables::hold_kept`]): what it
+/// carries ([`carried_by`]), its outward drafts' ([`drafted_by`]), a
+/// deliverable's own file and a revision's bytes.
+async fn hold_named(command: &Command) -> Vec<tokio::sync::RwLockReadGuard<'static, ()>> {
+    let own = match command {
+        Command::DeliverableRegister(pill_proto::DeliverableRegister { source: Some(pill_proto::DeliverableSource::Artifact { attachment }), .. }) => Some(attachment),
+        Command::DeliverableCommitRevision(pill_proto::DeliverableCommitRevision { content_ref: pill_proto::RevisionContentRef::Attachment { attachment }, .. }) => Some(attachment),
+        _ => None,
+    };
+    let mut named: Vec<pill_proto::AttachmentId> = carried_by(command).into_iter().flat_map(|(_, ids)| ids).collect();
+    named.extend(drafted_by(command));
+    named.extend(own.cloned());
+    crate::deliverables::hold_kept(&named).await
 }
 
 /// The files the hub read where a thread runs and kept for its message

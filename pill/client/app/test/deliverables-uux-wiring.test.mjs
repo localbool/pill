@@ -983,6 +983,66 @@ describe("instant auto-save: the surface takes its own save's revision in place"
     assert.equal(surface.ownSaveMatches(own, null, cur, d), false);
   });
 
+  test("ownSaveMatches: a squashed autosave (a new id at the same number) is taken in place, by its id or its bytes", () => {
+    // The hub replaced rev_2 with rev_3 in its slot: seq 2 → seq 2.
+    const d2 = deliverable({ head_revision: "rev_3" });
+    const was = revision({ id: "rev_2", seq: 2, sha256: "a".repeat(64) });
+    const now = revision({ id: "rev_3", seq: 2, sha256: "b".repeat(64) });
+    assert.equal(surface.ownSaveMatches([{ version: "rev_2", sha256: "a".repeat(64) }, { version: "rev_3", sha256: "b".repeat(64) }], now, was, d2), true, "by its id");
+    assert.equal(surface.ownSaveMatches([{ version: "rev_2", sha256: "a".repeat(64) }, { version: null, sha256: "b".repeat(64) }], now, was, d2), true, "in flight: by its bytes");
+    assert.equal(surface.ownSaveMatches([{ version: "rev_2", sha256: "a".repeat(64) }], now, was, d2), false, "another tab's save at the same number");
+    assert.equal(surface.ownSaveMatches([{ version: "rev_3", sha256: null }], now, was, deliverable({ head_revision: "rev_4" })), false, "not the head");
+    // A lower number is refused still, this mount's own save or not.
+    const back = revision({ id: "rev_1", seq: 1, sha256: "a".repeat(64) });
+    assert.equal(surface.ownSaveMatches([{ version: "rev_1", sha256: null }], back, now, deliverable({ head_revision: "rev_1" })), false);
+    assert.equal(surface.ownSaveMatches([{ version: null, sha256: "a".repeat(64) }], back, now, deliverable({ head_revision: "rev_1" })), false);
+  });
+
+  test("ownSaveMatches: a late read of the save the one in view replaced never takes the mount back", () => {
+    const older = `rev_${"01MAD7".padEnd(26, "0")}`;
+    const newer = `rev_${"01MAD8".padEnd(26, "0")}`;
+    const own = [{ version: older, sha256: null }, { version: newer, sha256: null }];
+    const at = (id) => revision({ id, seq: 2 });
+    assert.equal(surface.ownSaveMatches(own, at(newer), at(older), deliverable({ head_revision: newer })), true);
+    assert.equal(surface.ownSaveMatches(own, at(older), at(newer), deliverable({ head_revision: older })), false);
+  });
+
+  test("a dismissal is never laid back to the save a squash replaced, stored or not", async () => {
+    const older = `rev_${"01MAD7".padEnd(26, "0")}`;
+    const newer = `rev_${"01MAD8".padEnd(26, "0")}`;
+    const kept = new Map();
+    let full = false;
+    const before = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k) => kept.get(k) ?? null,
+      setItem: (k, v) => {
+        if (full) throw new Error("full");
+        kept.set(k, String(v));
+      },
+    };
+    try {
+      const [a] = await loadMany(["deliverables/returnedEdits"]);
+      const [b] = await loadMany(["deliverables/returnedEdits"]);
+      // This tab's dismissal of the older save was refused by a full store; another tab then dismissed the newer one.
+      full = true;
+      a.markEditsReturned("del_1", older, 2);
+      full = false;
+      b.markEditsReturned("del_1", newer, 2);
+      a.markEditsReturned("del_2", "rev_1", 1);
+      assert.deepEqual(a.returnedRevision("del_1"), { revision: newer, seq: 2 });
+      assert.deepEqual(new Map(JSON.parse(kept.get("pill.dlv.returned"))).get("del_1"), { revision: newer, seq: 2 });
+      // Dismissed late in a tab still on the older save: the newer one's stands. The other way round, it moves on.
+      a.markEditsReturned("del_1", older, 2);
+      assert.deepEqual(a.returnedRevision("del_1"), { revision: newer, seq: 2 });
+      b.markEditsReturned("del_3", older, 2);
+      b.markEditsReturned("del_3", newer, 2);
+      assert.deepEqual(b.returnedRevision("del_3"), { revision: newer, seq: 2 });
+    } finally {
+      if (before === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = before;
+    }
+  });
+
   test("the surface adopts without a remount: the canvas key stays, the revision and address move", () => {
     const s = code(read("deliverables/DeliverableSurface.tsx"));
     assert.match(s, /type Mounted = \{ key: string; at: string; adapter: DeliverableAdapter;/);

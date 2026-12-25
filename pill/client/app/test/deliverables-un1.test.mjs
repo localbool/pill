@@ -514,3 +514,61 @@ describe("in the source (#19158)", () => {
     assert.match(code(read("deliverables/adapters/ImageAdapter.tsx")), /"--dla-zoom": String\(zoom\(\)\)/);
   });
 });
+
+const [pins, facts] = await loadMany(["asks/askPin", "deliverables/startFacts"]);
+
+describe("a held autosave the hub squashed into its slot (a new id at the same seq)", () => {
+  /** A revision id as the hub mints them (a ULID): one minted later sorts after. */
+  const minted = (t) => `rev_${t.padEnd(26, "0")}`;
+  const R1 = minted("01MAD6");
+  const OLD = minted("01MAD7");
+  const NEW = minted("01MAD8");
+  const NEWER = minted("01MAD9");
+
+  test("held edits: a dismissal of the replaced save offers the newer one again; the newer one's own, or a higher number, hides it", () => {
+    const held = { from: R1, from_seq: 1, to: NEW, to_seq: 2, revisions: [NEW] };
+    assert.equal(notes.heldEditsSummary(held, [], { revision: OLD, seq: 2 })?.toRevision, NEW, "same number, another id: a later save");
+    assert.equal(notes.heldEditsSummary(held, [], { revision: NEW, seq: 2 }), null);
+    assert.equal(notes.heldEditsSummary(held, [], { revision: minted("01MADA"), seq: 3 }), null);
+    assert.equal(notes.heldEditsSummary(held, [], { revision: OLD, seq: 1 })?.toRevision, NEW);
+  });
+
+  test("livePinOf: the hub judged the pin against a head since squashed: the newer head here stands, the member's edit", () => {
+    const pin = { revision: R1, is_stale: true, moved_by: ME, pinned_state: "committed", head_revision: OLD };
+    const head = rev(2, ME, { id: NEW, parents: [R1] });
+    // The replaced head is gone from the list, or still listed at the head's number (read just before the squash).
+    for (const revisions of [[rev(1, AGENT, { id: R1 }), head], [rev(1, AGENT, { id: R1 }), rev(2, ME, { id: OLD, parents: [R1] }), head]]) {
+      const live = pins.livePinOf(pin, { head, revisions }, ME);
+      assert.equal(live.pin.head_revision, NEW, "never the replaced id, which an answer would name and the hub no longer has");
+      assert.equal(live.pin.is_stale, true);
+      assert.deepEqual(live.pin.moved_by, ME);
+      assert.ok(live.edits >= 1);
+    }
+  });
+
+  test("livePinOf: a head newer than the one read here (another tab's save) still stands as the hub said", () => {
+    const pin = { revision: R1, is_stale: true, moved_by: ME, pinned_state: "committed", head_revision: NEWER };
+    const head = rev(2, ME, { id: NEW, parents: [R1] });
+    const live = pins.livePinOf(pin, { head, revisions: [rev(1, AGENT, { id: R1 }), head] }, ME);
+    assert.equal(live.pin, pin, "the very same object: never laid back to the older head read here");
+    // Listed higher than the head here: the hub's word, whatever the ids.
+    const above = pins.livePinOf({ ...pin, head_revision: OLD }, { head, revisions: [rev(1, AGENT, { id: R1 }), head, rev(3, ME, { id: OLD })] }, ME);
+    assert.equal(above.pin.head_revision, OLD);
+  });
+
+  test("livePinOf: ids the hub never minted are never taken for newer", () => {
+    const pin = { revision: "rev_1", is_stale: true, moved_by: ME, pinned_state: "committed", head_revision: "rev_4" };
+    const head = rev(5, ME);
+    assert.equal(pins.livePinOf(pin, { head, revisions: [rev(1, AGENT), head] }, ME).pin, pin);
+  });
+
+  test("mergeRevisions: a committed revision at the head's number that is not the head (replaced between two reads) is left out", () => {
+    const head = rev(2, ME, { id: NEW, parents: [R1] });
+    const proposal = rev(3, AGENT, { id: minted("01MADB"), state: "proposed", parents: [NEW] });
+    const merged = facts.mergeRevisions({ head, proposed: [proposal] }, [rev(1, AGENT, { id: R1 }), rev(2, ME, { id: OLD, parents: [R1] })]);
+    assert.deepEqual(merged.map((r) => r.id), [proposal.id, NEW, R1]);
+    // Compare's summaries laid over the list never bring it back.
+    const patched = facts.mergeRevisions({ head, proposed: [] }, [rev(2, ME, { id: OLD })], [rev(2, ME, { id: OLD, change_set_summary: { headline: "x", changed_count: 1, conflict_count: 0 } })]);
+    assert.deepEqual(patched.map((r) => r.id), [NEW]);
+  });
+});

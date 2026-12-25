@@ -39,7 +39,8 @@ export function withOwnDrafts(notes: readonly DeliverableNoteRecord[], drafts: r
 
 /**
  * Newest first, as Revisions lists them: the list read, the proposals waiting and the head, each once. Where Compare
- * read the change sets (`patched`), each one's summary is laid over its revision.
+ * read the change sets (`patched`), each one's summary is laid over its revision. A committed revision at the head's
+ * number that is not the head was replaced by it (the hub squashed a held autosave between the two reads): left out.
  */
 export function mergeRevisions(
   detail: Pick<DeliverableDetail, "head" | "proposed">,
@@ -52,6 +53,8 @@ export function mergeRevisions(
     const was = all.get(v.id);
     all.set(v.id, was ? { ...was, change_set_summary: v.change_set_summary ?? was.change_set_summary } : v);
   }
+  const head = detail.head;
+  if (head) for (const [id, v] of all) if (id !== head.id && v.state === "committed" && v.seq === head.seq) all.delete(id);
   return [...all.values()].sort((a, b) => b.seq - a.seq);
 }
 

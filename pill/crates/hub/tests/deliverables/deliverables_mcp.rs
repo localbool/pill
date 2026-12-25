@@ -2107,3 +2107,316 @@ async fn an_inspected_picture_too_large_to_send_says_how_to_see_it() {
     assert!(!warning.contains("max_px") && warning.contains("deliverable_save"), "{warning}");
     w.hub.stop().await;
 }
+
+// ------------------------------------------------- autosave squash cleanup
+
+/// The member's uploads, kept as the hub keeps them (`attachments::keep_upload`).
+fn uploads_of(w: &World) -> pill_hub::attachments::Stores {
+    pill_hub::attachments::Stores::under(&w.hub.config.data)
+}
+
+fn kept(w: &World, bytes: &[u8]) -> pill_proto::AttachmentId {
+    pill_hub::attachments::keep_upload(&uploads_of(w), bytes, Some("plan.md"), Some("text/markdown"), 1_900_000_000_000).unwrap().id
+}
+
+fn recalled(w: &World, attachment: &pill_proto::AttachmentId) -> Option<pill_proto::AttachmentMeta> {
+    pill_hub::attachments::recall(&uploads_of(w).uploads, attachment)
+}
+
+/// A world reading and keeping a deliverable's bytes through the hub's own
+/// byte source, so a squashed autosave's upload is let go of for real.
+async fn hub_bytes_world(name: &str) -> World {
+    let w = world(name).await;
+    w.hub.tools.deliverables().set_byte_source(Arc::new(pill_hub::deliverables::HubByteSource::new(Arc::downgrade(&w.hub.way))));
+    w
+}
+
+impl World {
+    /// A kept-file deliverable of `docs` told to the writer, its first
+    /// revision committed by the member on `bytes` (`att_1`).
+    async fn register_kept(&mut self, name: &str, bytes: &[u8]) -> (DeliverableId, DeliverableRevisionId, pill_proto::AttachmentId) {
+        let attachment = kept(self, bytes);
+        let (member, docs, writer) = (self.member.clone(), self.docs.clone(), self.writer.clone());
+        let args = json!({ "project": docs, "thread": writer, "name": name, "media_type": "text/markdown", "source": { "kind": "artifact", "attachment": attachment } });
+        let id = match self.done(&member, "deliverable.register", args).await.output {
+            Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable,
+            other => panic!("{other:?}"),
+        };
+        let (_, first) = self.commit_kept(&id, &attachment, bytes, None, "Uploaded", false).await;
+        (id, first, attachment)
+    }
+
+    async fn commit_kept(&mut self, id: &DeliverableId, attachment: &pill_proto::AttachmentId, bytes: &[u8], head: Option<&DeliverableRevisionId>, summary: &str, hold: bool) -> (Applied, DeliverableRevisionId) {
+        let mut args = json!({ "deliverable": id, "content_ref": { "kind": "attachment", "attachment": attachment }, "sha256": pill_proto::sha256_hex(bytes), "byte_size": bytes.len(), "summary": summary });
+        if let Some(head) = head {
+            args["expect_head"] = json!(head);
+        }
+        if hold {
+            args["hold_wake"] = json!(true);
+        }
+        let member = self.member.clone();
+        let applied = self.done(&member, "deliverable.commit_revision", args).await;
+        let revision = match &applied.output {
+            Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } => revision.clone(),
+            other => panic!("{other:?}"),
+        };
+        (applied, revision)
+    }
+
+    /// Pill's autosave: the bytes uploaded, then committed held over `head`.
+    async fn autosave(&mut self, id: &DeliverableId, bytes: &[u8], head: &DeliverableRevisionId) -> (pill_proto::AttachmentId, Applied, DeliverableRevisionId) {
+        let attachment = kept(self, bytes);
+        let (applied, revision) = self.commit_kept(id, &attachment, bytes, Some(head), "Edited in Pill", true).await;
+        (attachment, applied, revision)
+    }
+
+    /// Waits (within ten seconds) for `attachment` to be let go of.
+    async fn forgotten(&self, attachment: &pill_proto::AttachmentId) {
+        for _ in 0..200 {
+            if recalled(self, attachment).is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{attachment} is still kept");
+    }
+}
+
+fn squashed_of(applied: &Applied) -> (Option<String>, Option<String>) {
+    let event = applied.events.iter().find(|event| event.kind == pill_proto::EventKind::DeliverableRevisionCommitted).expect("a commit");
+    (event.detail["squashed"].as_str().map(str::to_owned), event.detail["squashed_attachment"].as_str().map(str::to_owned))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn squashed_autosaves_let_go_of_their_uploads_and_one_send_tells_the_whole_run() {
+    let mut w = hub_bytes_world("squash-cleanup").await;
+    let writer = w.writer.clone();
+    let member = w.member.clone();
+    let (plan, r1, att1) = w.register_kept("Plan.md", b"# Plan\n").await;
+    w.told(&writer, r1.as_str(), 1).await;
+    let (att2, saved, r2) = w.autosave(&plan, b"# Plan\nB\n", &r1).await;
+    assert_eq!(squashed_of(&saved), (None, None), "over the first revision: a slot of its own");
+    let path2 = recalled(&w, &att2).expect("kept").path;
+    let (att3, saved, r3) = w.autosave(&plan, b"# Plan\nC\n", &r2).await;
+    assert_eq!(squashed_of(&saved), (Some(r2.to_string()), Some(att2.to_string())));
+    let path3 = recalled(&w, &att3).expect("kept").path;
+    let (att4, saved, r4) = w.autosave(&plan, b"# Plan\nD\n", &r3).await;
+    assert_eq!(squashed_of(&saved), (Some(r3.to_string()), Some(att3.to_string())));
+    w.forgotten(&att2).await;
+    w.forgotten(&att3).await;
+    assert!(!std::path::Path::new(&path2).exists() && !std::path::Path::new(&path3).exists(), "their bytes are gone from disk");
+    let latest = recalled(&w, &att4).expect("the head's upload stays");
+    assert_eq!(std::fs::read(&latest.path).unwrap(), b"# Plan\nD\n");
+    assert!(recalled(&w, &att1).is_some(), "the baseline's stays");
+    let row = w.revision(r4.as_str()).await;
+    assert_eq!((row.seq, row.parents.clone()), (2, vec![r1.clone()]));
+
+    // One send: r1 → the latest, in one wake.
+    w.done(&member, "deliverable.note_send_batch", json!({ "deliverable": plan, "notes": [], "edits_from": r1 })).await;
+    let told = w.told(&writer, &format!("{r1} (seq 1) → {r4} (seq 2)"), 1).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    w.hub.stop().await;
+}
+
+/// Undo back to the baseline: the squashed upload holds the baseline's very
+/// bytes (one content, two ids). Letting it go never lets go of the
+/// baseline's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_squashed_upload_sharing_the_baselines_bytes_leaves_them_kept() {
+    let mut w = hub_bytes_world("squash-undo").await;
+    let baseline = b"# Plan\nA\n";
+    let (plan, r1, att1) = w.register_kept("Plan.md", baseline).await;
+    let (att2, _, r2) = w.autosave(&plan, b"# Plan\nB\n", &r1).await;
+    let (att3, _, r3) = w.autosave(&plan, baseline, &r2).await;
+    assert_eq!(recalled(&w, &att3).unwrap().sha256, recalled(&w, &att1).unwrap().sha256, "the same bytes");
+    let (att4, saved, _) = w.autosave(&plan, b"# Plan\nC\n", &r3).await;
+    assert_eq!(squashed_of(&saved).1, Some(att3.to_string()));
+    w.forgotten(&att2).await;
+    w.forgotten(&att3).await;
+    let first = recalled(&w, &att1).expect("the baseline is kept");
+    assert_eq!(std::fs::read(&first.path).unwrap(), baseline, "its bytes too");
+    assert!(recalled(&w, &att4).is_some());
+    w.hub.stop().await;
+}
+
+/// A squashed save's upload another deliverable keeps (as its file, or as a
+/// revision's), or one sent already, is never let go of. Checked for certain:
+/// the three squashes are handed to one cleanup with a sentinel upload after
+/// them that nothing keeps, and that cleanup looks at each in turn, so once
+/// the sentinel is gone, the three were looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_squashed_upload_kept_elsewhere_or_sent_stays() {
+    let mut w = hub_bytes_world("squash-kept").await;
+    let member = w.member.clone();
+    let docs = w.docs.clone();
+    let (plan, r1, _) = w.register_kept("Plan.md", b"# Plan\n").await;
+    // att2: another deliverable's own file.
+    let (att2, _, r2) = w.autosave(&plan, b"# Plan\nB\n", &r1).await;
+    w.done(&member, "deliverable.register", json!({ "project": docs, "name": "Copy.md", "media_type": "text/markdown", "source": { "kind": "artifact", "attachment": att2 } })).await;
+    let (att3, over_att2, r3) = w.autosave(&plan, b"# Plan\nC\n", &r2).await;
+    assert_eq!(squashed_of(&over_att2).1, Some(att2.to_string()));
+    // att3: another deliverable's revision.
+    let (other, o1, _) = w.register_kept("Other.md", b"# Other\n").await;
+    w.commit_kept(&other, &att3, b"# Plan\nC\n", Some(&o1), "Uploaded revised file", false).await;
+    let (att4, over_att3, r4) = w.autosave(&plan, b"# Plan\nD\n", &r3).await;
+    assert_eq!(squashed_of(&over_att3).1, Some(att3.to_string()));
+    // att4: sent already.
+    pill_hub::attachments::sent(&uploads_of(&w).uploads, &att4);
+    let (_, over_att4, _) = w.autosave(&plan, b"# Plan\nE\n", &r4).await;
+    assert_eq!(squashed_of(&over_att4).1, Some(att4.to_string()));
+
+    // One cleanup: the three squashes, then a sentinel nothing keeps.
+    let commits = |applied: &Applied| applied.events.iter().filter(|event| event.kind == pill_proto::EventKind::DeliverableRevisionCommitted).cloned().collect::<Vec<_>>();
+    let mut batch: Vec<pill_proto::Event> = [&over_att2, &over_att3, &over_att4].into_iter().flat_map(commits).collect();
+    let sentinel = kept(&w, b"# Sentinel\n");
+    let mut last = batch.last().expect("a squash").clone();
+    last.detail["squashed_attachment"] = json!(sentinel);
+    batch.push(last);
+    pill_hub::deliverables::wake_on_events(&w.hub.record, w.hub.tools.deliverables(), &batch);
+    w.forgotten(&sentinel).await;
+    for (attachment, why) in [(&att2, "another deliverable's file"), (&att3, "another deliverable's revision"), (&att4, "sent")] {
+        assert!(recalled(&w, attachment).is_some(), "{why}: kept");
+    }
+    w.hub.stop().await;
+}
+
+/// One cleanup of `attachments`, each as a squash that let it go (`like`: a
+/// squash's own event). It looks at each in turn.
+fn clean_up(w: &World, like: &Applied, attachments: &[&pill_proto::AttachmentId]) {
+    let squash = like.events.iter().find(|event| event.kind == pill_proto::EventKind::DeliverableRevisionCommitted).expect("a squash");
+    let batch: Vec<pill_proto::Event> = attachments
+        .iter()
+        .map(|attachment| {
+            let mut event = squash.clone();
+            event.detail["squashed_attachment"] = json!(attachment);
+            event
+        })
+        .collect();
+    pill_hub::deliverables::wake_on_events(&w.hub.record, w.hub.tools.deliverables(), &batch);
+}
+
+/// Cleans `attachment` up, and waits until it was looked at: a sentinel
+/// nothing keeps goes after it, in the same cleanup.
+async fn cleaned_up(w: &World, like: &Applied, attachment: &pill_proto::AttachmentId) {
+    let sentinel = kept(w, b"# Sentinel\n");
+    clean_up(w, like, &[attachment, &sentinel]);
+    w.forgotten(&sentinel).await;
+}
+
+/// A squash's event, for [`clean_up`].
+async fn a_squash(w: &mut World) -> Applied {
+    let (plan, r1, _) = w.register_kept("Plan.md", b"# Plan\n").await;
+    let (_, _, r2) = w.autosave(&plan, b"# Plan\nB\n", &r1).await;
+    w.autosave(&plan, b"# Plan\nC\n", &r2).await.1
+}
+
+fn outward_draft(attachment: &pill_proto::AttachmentId) -> Value {
+    json!({ "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "The plan", "body": "Hi Alex, the plan is attached.", "attachments": [{ "name": "plan.md", "attachment": attachment }] })
+}
+
+fn draft_ask(w: &World, attachment: &pill_proto::AttachmentId) -> Value {
+    json!({
+        "thread": w.writer, "title": "Approve before it goes out", "blocking": false, "parts": [outward_draft(attachment)],
+        "context": "The plan is ready to go to the supplier; approving sends exactly the version shown here, declining sends nothing at all.",
+    })
+}
+
+fn raised(applied: &Applied) -> pill_proto::AskId {
+    match &applied.output {
+        Output::Raised { ask } => ask.id.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A cleanup that comes while a command naming the file is on its way to the
+/// record (the writer held here, so the record does not say so yet) waits
+/// for it, then finds the file in use: a registration outside projects and
+/// in one, a revision committed directly, and an outward draft.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleanup_never_races_a_command_naming_the_file() {
+    let mut w = hub_bytes_world("squash-race").await;
+    let squash = a_squash(&mut w).await;
+    let (other, o1, _) = w.register_kept("Other.md", b"# Other\n").await;
+    let docs = w.docs.clone();
+    for (n, what) in ["registered outside projects", "registered in a project", "committed", "drafted"].into_iter().enumerate() {
+        let bytes = format!("# Shared {n}\n").into_bytes();
+        let file = kept(&w, &bytes);
+        let source = json!({ "kind": "artifact", "attachment": file });
+        let (name, args) = match n {
+            0 => ("deliverable.register", json!({ "name": "Mine.md", "media_type": "text/markdown", "source": source })),
+            1 => ("deliverable.register", json!({ "project": docs, "name": "Copy.md", "media_type": "text/markdown", "source": source })),
+            2 => {
+                let content = json!({ "kind": "attachment", "attachment": file });
+                ("deliverable.commit_revision", json!({ "deliverable": other, "content_ref": content, "sha256": pill_proto::sha256_hex(&bytes), "byte_size": bytes.len(), "summary": "Uploaded revised file", "expect_head": o1 }))
+            }
+            _ => ("ask.raise", draft_ask(&w, &file)),
+        };
+
+        // The writer held: the command reaches its queue and waits there.
+        let (go, held) = std::sync::mpsc::channel::<()>();
+        let (holding, held_now) = tokio::sync::oneshot::channel();
+        let record = w.hub.record.clone();
+        let writer = tokio::spawn(async move {
+            record
+                .maintain(move |_| {
+                    let _ = holding.send(());
+                    let _ = held.recv_timeout(Duration::from_secs(30));
+                    Ok(())
+                })
+                .await
+        });
+        held_now.await.unwrap();
+        let (way, member) = (w.hub.way.clone(), w.member.clone());
+        let sent = tokio::spawn(async move { Box::pin(way.send(member, Some(format!("race-{n}")), name, args, Vec::new())).await });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while w.hub.record.write_queue_depth() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the command waits for the writer");
+
+        clean_up(&w, &squash, &[&file]);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(recalled(&w, &file).is_some(), "{what}: let go of while the command was on its way");
+        go.send(()).unwrap();
+        writer.await.unwrap().unwrap();
+        sent.await.unwrap().unwrap_or_else(|why| panic!("{what}: {why:?}"));
+        cleaned_up(&w, &squash, &file).await;
+        let meta = recalled(&w, &file).unwrap_or_else(|| panic!("{what}: kept"));
+        assert_eq!(std::fs::read(&meta.path).unwrap(), bytes, "{what}: its bytes too");
+    }
+    w.hub.stop().await;
+}
+
+/// An outward draft's file is sent as its ask is taken, so it stays once
+/// answered; one of an ask raised before that was noted stays while the
+/// ask is open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_squashed_upload_an_outward_draft_attaches_stays() {
+    let mut w = hub_bytes_world("squash-draft").await;
+    let squash = a_squash(&mut w).await;
+    let member = w.member.clone();
+    let uploads = uploads_of(&w).uploads;
+
+    let file = kept(&w, b"# Drafted\n");
+    assert!(pill_hub::attachments::unsent_upload(&uploads, &file));
+    let args = draft_ask(&w, &file);
+    let ask = raised(&w.done(&member, "ask.raise", args).await);
+    assert!(!pill_hub::attachments::unsent_upload(&uploads, &file), "sent, as its ask was raised");
+    w.done(&member, "ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "web" })).await;
+    cleaned_up(&w, &squash, &file).await;
+    assert!(recalled(&w, &file).is_some(), "approved, not sent yet: kept");
+
+    // Straight to the record, as one raised before the hub marked them.
+    let older = kept(&w, b"# Drafted before\n");
+    let command = pill_proto::Command::AskRaise(serde_json::from_value(draft_ask(&w, &older)).unwrap());
+    let ask = raised(&w.hub.record.apply(pill_proto::Envelope::new("older-ask", member.clone(), command)).await.unwrap());
+    assert!(pill_hub::attachments::unsent_upload(&uploads, &older));
+    cleaned_up(&w, &squash, &older).await;
+    assert!(recalled(&w, &older).is_some(), "the ask is open: kept");
+    w.done(&member, "ask.withdraw", json!({ "ask": ask })).await;
+    clean_up(&w, &squash, &[&older]);
+    w.forgotten(&older).await;
+    w.hub.stop().await;
+}

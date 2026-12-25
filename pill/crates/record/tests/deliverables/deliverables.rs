@@ -3807,3 +3807,478 @@ fn deliverable_promote_lists_a_working_asset_and_is_idempotent() {
 fn deliverable_roles_need_no_schema_change() {
     assert_eq!(CURRENT_SCHEMA_VERSION, 18);
 }
+
+// ------------------------------------------------------- autosave squashing
+
+/// What the app's autosave says of a person's edit in Pill.
+const EDITED_IN_PILL: &str = "Edited in Pill";
+
+/// A person's held autosave on the head as it is read now, under `summary`.
+fn autosave(w: &World, d: &DeliverableId, n: u8, summary: &str) -> DeliverableCommitRevision {
+    DeliverableCommitRevision { hold_wake: true, summary: summary.into(), ..on_head(w, d, n) }
+}
+
+fn revision_row(w: &World, r: &DeliverableRevisionId) -> Option<DeliverableRevision> {
+    w.store.find::<DeliverableRevision>(r.as_str()).unwrap()
+}
+
+fn committed_detail(applied: &Applied) -> Value {
+    events_of(&applied.events, EventKind::DeliverableRevisionCommitted)[0].detail.clone()
+}
+
+fn attachment_of(w: &World, r: &DeliverableRevisionId) -> AttachmentId {
+    match revision_row(w, r).expect("the revision is there").content_ref {
+        RevisionContentRef::Attachment { attachment } => attachment,
+        other => panic!("not an attachment: {other:?}"),
+    }
+}
+
+fn lineage(w: &World, who: &Actor, d: &DeliverableId) -> Vec<String> {
+    ids(&read(w, who, "deliverables.revisions", json!({ "deliverable": d })), "revisions")
+}
+
+/// A project's file a worker committed first (`r1`), and a person's first
+/// held autosave on it (`r2`, seq 2): where every squash case starts.
+struct Squash {
+    w: World,
+    human: Actor,
+    worker_thread: ThreadId,
+    worker: Actor,
+    d: DeliverableId,
+    r1: DeliverableRevisionId,
+    r2: DeliverableRevisionId,
+}
+
+fn squash_setup(path: Option<&Path>) -> Squash {
+    let mut w = match path {
+        Some(path) => World::with(SqliteStore::open(path).unwrap()),
+        None => World::new(),
+    };
+    let p = w.project("Finance");
+    let human = w.member();
+    let worker_thread = w.thread(Some(&p), "Forecast agent");
+    let worker = World::agent(&worker_thread);
+    let d = register(&mut w, Some(&p), "Q3 forecast.xlsx");
+    let r1 = commit(&mut w, worker.clone(), &d, 1);
+    let first = w.ok(human.clone(), Command::DeliverableCommitRevision(autosave(&w, &d, 2, EDITED_IN_PILL)));
+    assert!(committed_detail(&first).get("squashed").is_none(), "the worker's commit is never squashed");
+    let r2 = revision_of(&first).0;
+    Squash { w, human, worker_thread, worker, d, r1, r2 }
+}
+
+/// A person's next autosave kept its own slot: `prev` stays, the new one is
+/// the next seq, and nothing is said squashed.
+fn kept_own_slot(s: &mut Squash, make: impl FnOnce(&World, &DeliverableId) -> DeliverableCommitRevision, prev: &DeliverableRevisionId) -> DeliverableRevisionId {
+    let command = make(&s.w, &s.d);
+    let before = find(&s.w, &s.d).revision_count;
+    let saved = s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(command));
+    let (r, seq, ..) = revision_of(&saved);
+    assert_eq!(seq, before + 1, "a slot of its own");
+    let detail = committed_detail(&saved);
+    assert!(detail.get("squashed").is_none() && detail.get("squashed_attachment").is_none(), "{detail}");
+    assert!(revision_row(&s.w, prev).is_some(), "the revision before it stays");
+    assert_eq!(find(&s.w, &s.d).revision_count, before + 1);
+    r
+}
+
+/// Consecutive held autosaves of one summary replace the head each time: a
+/// fresh id in the same slot on the same parents, the count unchanged, the
+/// replaced save's upload named once for the hub to let go of.
+#[test]
+fn consecutive_held_autosaves_replace_the_head_in_one_slot() {
+    let Squash { mut w, human, d, r1, r2, worker, .. } = squash_setup(None);
+    let mut prev = r2.clone();
+    for n in 3..=8 {
+        let old_attachment = attachment_of(&w, &prev);
+        let saved = w.ok(human.clone(), Command::DeliverableCommitRevision(autosave(&w, &d, n, EDITED_IN_PILL)));
+        let (r, seq, state, head) = revision_of(&saved);
+        assert_ne!(r, prev, "a fresh id each time");
+        assert_eq!((seq, state, head.as_ref()), (2, RevisionState::Committed, Some(&r)));
+        let row = revision_row(&w, &r).unwrap();
+        assert_eq!((row.parents.clone(), row.held, row.sha256.clone()), (vec![r1.clone()], true, sha(n)), "on the parents it replaced, its own bytes");
+        assert!(revision_row(&w, &prev).is_none(), "the replaced save is gone");
+        let detail = committed_detail(&saved);
+        assert_eq!(detail["squashed"], prev.as_str());
+        assert_eq!(detail["squashed_attachment"], old_attachment.as_str());
+        assert_eq!(detail["held"], true);
+        assert_eq!(detail["seq"], 2);
+        let row = find(&w, &d);
+        assert_eq!((row.revision_count, row.head_revision.as_ref()), (2, Some(&r)));
+        prev = r;
+    }
+    assert_eq!(lineage(&w, &human, &d), vec![r1.to_string(), prev.to_string()]);
+    let held = read(&w, &human, "deliverables.get", json!({ "deliverable": d }))["held_edits"].clone();
+    assert_eq!(held, json!({ "from": r1, "from_seq": 1, "to": prev, "to_seq": 2, "revisions": [prev] }));
+
+    // The same bytes saved again (no change to keep): squashed, no upload to let go of.
+    let same = DeliverableCommitRevision { content_ref: revision_row(&w, &prev).unwrap().content_ref, ..autosave(&w, &d, 8, EDITED_IN_PILL) };
+    let saved = w.ok(human.clone(), Command::DeliverableCommitRevision(same));
+    let detail = committed_detail(&saved);
+    assert_eq!(detail["squashed"], prev.as_str());
+    assert!(detail.get("squashed_attachment").is_none(), "{detail}");
+    let latest = revision_of(&saved).0;
+
+    // One send returns the whole run, r1 to the latest, in one wake.
+    let sent = w.ok(human.clone(), Command::DeliverableNoteSendBatch(DeliverableNoteSendBatch { deliverable: d.clone(), notes: Some(Vec::new()), thread: None, edits_from: Some(r1.clone()), text: None, replies: Vec::new() }));
+    let event = &events_of(&sent.events, EventKind::DeliverableNotesSent)[0];
+    assert_eq!((event.detail["edits_from"].as_str(), event.detail["edits_to"].as_str()), (Some(r1.as_str()), Some(latest.as_str())));
+    assert_eq!(event.detail["edits"], json!([latest]));
+    let _ = worker;
+}
+
+/// A craft editor's autosave (`Edited in <Label>`) squashes the same way,
+/// and a save under another summary keeps its own slot.
+#[test]
+fn a_craft_editors_autosaves_squash_under_their_own_summary() {
+    let mut s = squash_setup(None);
+    let craft = "Edited in Excalidraw";
+    let r2 = s.r2.clone();
+    let c1 = kept_own_slot(&mut s, |w, d| autosave(w, d, 3, craft), &r2);
+    let saved = s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(autosave(&s.w, &s.d, 4, craft)));
+    let (c2, seq, ..) = revision_of(&saved);
+    assert_eq!((seq, committed_detail(&saved)["squashed"].as_str()), (3, Some(c1.as_str())));
+    assert_eq!(revision_row(&s.w, &c2).unwrap().parents, vec![s.r2.clone()]);
+    assert_eq!(lineage(&s.w, &s.human, &s.d), vec![s.r1.to_string(), s.r2.to_string(), c2.to_string()]);
+}
+
+/// A squash takes no new slot, so it lands at the cap; any other commit
+/// there is refused as before.
+#[test]
+fn a_squash_lands_at_the_revision_cap_and_an_append_there_is_refused() {
+    let dir = folder("squash-cap");
+    let path = dir.join("record.db");
+    let mut s = squash_setup(Some(&path));
+    // The file at its cap, its head in the last slot: set in the store,
+    // rather than ten thousand commits.
+    let conn = raw(&path);
+    let most = REVISIONS_MOST as i64;
+    assert_eq!(conn.execute("UPDATE r_deliverable SET body = json_set(body, '$.revision_count', ?) WHERE id = ?", rusqlite::params![most, s.d.as_str()]).unwrap(), 1);
+    assert_eq!(conn.execute("UPDATE r_deliverable_revision SET seq = ?1, body = json_set(body, '$.seq', ?1) WHERE id = ?2", rusqlite::params![most, s.r2.as_str()]).unwrap(), 1);
+    drop(conn);
+    assert_eq!(find(&s.w, &s.d).revision_count, REVISIONS_MOST);
+    let saved = s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(autosave(&s.w, &s.d, 3, EDITED_IN_PILL)));
+    let (r3, seq, ..) = revision_of(&saved);
+    assert_eq!(seq, REVISIONS_MOST);
+    assert_eq!(committed_detail(&saved)["squashed"], s.r2.as_str());
+    assert_eq!(find(&s.w, &s.d).revision_count, REVISIONS_MOST);
+    // A named checkpoint, a worker's commit: each would take a new slot.
+    let checkpoint = s.w.refused(s.human.clone(), Command::DeliverableCommitRevision(autosave(&s.w, &s.d, 4, "Checkpoint")));
+    assert!(matches!(&checkpoint, Rejected::Invalid { .. }) && checkpoint.to_string().contains("at most"), "{checkpoint:?}");
+    let theirs = s.w.refused(s.worker.clone(), Command::DeliverableCommitRevision(on_head(&s.w, &s.d, 5)));
+    assert!(matches!(theirs, Rejected::Invalid { .. }), "{theirs:?}");
+    assert_eq!(find(&s.w, &s.d).head_revision.as_ref(), Some(&r3));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The replaced head's id is never reused: a tab still holding it is
+/// refused, never silently written over (no ABA), and a worker's commit
+/// landing first refuses the person's save as any race does.
+#[test]
+fn a_squash_mints_a_fresh_head_so_a_stale_tab_is_refused() {
+    let mut s = squash_setup(None);
+    let stale = s.r2.clone();
+    let saved = s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(autosave(&s.w, &s.d, 3, EDITED_IN_PILL)));
+    let r3 = revision_of(&saved).0;
+    assert_ne!(r3, stale);
+    let from_stale_tab = DeliverableCommitRevision { expect_head: Some(stale.clone()), ..autosave(&s.w, &s.d, 4, EDITED_IN_PILL) };
+    assert!(matches!(s.w.refused(s.human.clone(), Command::DeliverableCommitRevision(from_stale_tab)), Rejected::Conflict { .. }));
+    let on_stale_parent = DeliverableCommitRevision { expect_head: None, parents: Some(vec![stale]), ..autosave(&s.w, &s.d, 4, EDITED_IN_PILL) };
+    assert!(s.w.send(s.human.clone(), Command::DeliverableCommitRevision(on_stale_parent)).is_err(), "the replaced id is no parent");
+    // The worker commits first; the person's save built on r3 is refused.
+    let person_saw = autosave(&s.w, &s.d, 5, EDITED_IN_PILL);
+    let r4 = commit(&mut s.w, s.worker.clone(), &s.d, 6);
+    assert!(matches!(s.w.refused(s.human.clone(), Command::DeliverableCommitRevision(person_saw)), Rejected::Conflict { .. }));
+    assert_eq!(find(&s.w, &s.d).head_revision.as_ref(), Some(&r4));
+    assert!(revision_row(&s.w, &r3).is_some(), "the worker built on it: it stays");
+}
+
+/// Returned to the thread (a send with the edits, or an answer returning
+/// them): the next autosave starts a new slot.
+#[test]
+fn returned_edits_are_never_squashed() {
+    let mut s = squash_setup(None);
+    let send = Command::DeliverableNoteSendBatch(DeliverableNoteSendBatch { deliverable: s.d.clone(), notes: Some(Vec::new()), thread: None, edits_from: Some(s.r1.clone()), text: None, replies: Vec::new() });
+    s.w.ok(s.human.clone(), send);
+    assert_eq!(find(&s.w, &s.d).edits_returned_through.as_ref(), Some(&s.r2));
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 3, EDITED_IN_PILL), &r2);
+
+    let mut s = squash_setup(None);
+    let ask = raise(&mut s.w, &s.worker_thread);
+    let pin = DeliverableRefBlock { deliverable: s.d.clone(), revision: Some(s.r1.clone()), compare_from: None, title: None, summary: None };
+    s.w.ok(s.worker.clone(), Command::DeliverablePinRefs(DeliverablePinRefs { notice: None, ask: Some(ask.clone()), deliverables: vec![pin] }));
+    let answered = s.w.ok(s.human.clone(), Command::DeliverableAnswerReview(DeliverableAnswerReview { ask, part: None, edited_revision: None, attached_note_ids: Vec::new(), return_edits: true, replies: Vec::new() }));
+    assert_eq!(events_of(&answered.events, EventKind::DeliverableNotesSent).len(), 1);
+    assert_eq!(find(&s.w, &s.d).edits_returned_through.as_ref(), Some(&s.r2));
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 3, EDITED_IN_PILL), &r2);
+}
+
+/// A note anchored on the head (a draft or a sent one), or carried onto it,
+/// keeps it: the next autosave starts a new slot.
+#[test]
+fn a_note_on_the_head_keeps_it_from_a_squash() {
+    for send in [false, true] {
+        let mut s = squash_setup(None);
+        let n = note_of(&s.w.ok(s.human.clone(), note_add(&s.d, DeliverableSelector::Whole, "Check the totals", send)));
+        assert_eq!(note(&s.w, &n).revision, s.r2);
+        let r2 = s.r2.clone();
+        kept_own_slot(&mut s, |w, d| autosave(w, d, 3, EDITED_IN_PILL), &r2);
+    }
+    let mut s = squash_setup(None);
+    let on_r1 = note_of(&s.w.ok(s.human.clone(), Command::DeliverableNoteAdd(DeliverableNoteAdd { revision: Some(s.r1.clone()), ..note_add_args(&s.d, "On the first") })));
+    let remap = NoteRemap { state: AnchorRemapState::Mapped, revision: Some(s.r2.clone()), selector: Some(DeliverableSelector::Whole) };
+    s.w.ok(s.worker.clone(), Command::DeliverableNoteUpdate(DeliverableNoteUpdate { remap: Some(remap), ..update(&on_r1) }));
+    assert_eq!(note(&s.w, &on_r1).remapped_revision.as_ref(), Some(&s.r2));
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 3, EDITED_IN_PILL), &r2);
+}
+
+fn note_add_args(d: &DeliverableId, body: &str) -> DeliverableNoteAdd {
+    DeliverableNoteAdd { deliverable: d.clone(), revision: None, selector: DeliverableSelector::Whole, body: body.into(), send: true, thread: None, voice: false, files: Vec::new(), stored: Vec::new(), refs: Vec::new() }
+}
+
+/// A notice's or an ask's pin showing the head, comparing against it, or
+/// an answer naming it as the edited revision keeps it.
+#[test]
+fn a_pin_naming_the_head_keeps_it_from_a_squash() {
+    let block = |s: &Squash, revision: &DeliverableRevisionId, compare_from: Option<&DeliverableRevisionId>| DeliverableRefBlock { deliverable: s.d.clone(), revision: Some(revision.clone()), compare_from: compare_from.cloned(), title: None, summary: None };
+    // Shown.
+    let mut s = squash_setup(None);
+    let ask = raise(&mut s.w, &s.worker_thread);
+    let shown = block(&s, &s.r2, None);
+    s.w.ok(s.worker.clone(), Command::DeliverablePinRefs(DeliverablePinRefs { notice: None, ask: Some(ask), deliverables: vec![shown] }));
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 3, EDITED_IN_PILL), &r2);
+    // Compared against.
+    let mut s = squash_setup(None);
+    let ask = raise(&mut s.w, &s.worker_thread);
+    let compared = block(&s, &s.r1, Some(&s.r2));
+    s.w.ok(s.worker.clone(), Command::DeliverablePinRefs(DeliverablePinRefs { notice: None, ask: Some(ask), deliverables: vec![compared] }));
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 3, EDITED_IN_PILL), &r2);
+    // Answered with.
+    let mut s = squash_setup(None);
+    let ask = raise(&mut s.w, &s.worker_thread);
+    let on_r1 = block(&s, &s.r1, None);
+    s.w.ok(s.worker.clone(), Command::DeliverablePinRefs(DeliverablePinRefs { notice: None, ask: Some(ask.clone()), deliverables: vec![on_r1] }));
+    s.w.ok(s.human.clone(), Command::DeliverableAnswerReview(DeliverableAnswerReview { ask, part: None, edited_revision: Some(s.r2.clone()), attached_note_ids: Vec::new(), return_edits: false, replies: Vec::new() }));
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 3, EDITED_IN_PILL), &r2);
+}
+
+/// A proposal built on the head, or any later slot taken, keeps it.
+#[test]
+fn a_later_slot_keeps_the_head_from_a_squash() {
+    let mut s = squash_setup(None);
+    let proposal = propose(&mut s.w, s.worker.clone(), &s.d, 3);
+    assert_eq!(revision_row(&s.w, &proposal).unwrap().parents, vec![s.r2.clone()]);
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 4, EDITED_IN_PILL), &r2);
+
+    let mut s = squash_setup(None);
+    let elsewhere = commit_args(&s.d, 3, Some(RevisionState::Proposed), Some(vec![s.r1.clone()]));
+    s.w.ok(s.worker.clone(), Command::DeliverableCommitRevision(elsewhere));
+    assert_eq!(find(&s.w, &s.d).revision_count, 3);
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 4, EDITED_IN_PILL), &r2);
+}
+
+/// An uploaded file, a named checkpoint, a change set, an external version
+/// or a save that wakes its thread is a save of its own, and so is one over
+/// any of them.
+#[test]
+fn a_save_that_is_not_a_plain_autosave_keeps_its_own_slot() {
+    // An uploaded file, over an uploaded file.
+    let mut s = squash_setup(None);
+    let r2 = s.r2.clone();
+    let up = kept_own_slot(&mut s, |w, d| autosave(w, d, 3, "Uploaded revised file"), &r2);
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 4, "Uploaded revised file"), &up);
+    // Another summary.
+    let mut s = squash_setup(None);
+    let r2 = s.r2.clone();
+    let named = kept_own_slot(&mut s, |w, d| autosave(w, d, 3, "Checkpoint"), &r2);
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 4, EDITED_IN_PILL), &named);
+    // A change set, on the commit or on the head.
+    let mut s = squash_setup(None);
+    let r2 = s.r2.clone();
+    let change_set = Some(ChangeSetSummary { headline: "14 cells".into(), changed_count: 14, conflict_count: 0, selectors: Vec::new() });
+    let with_set = kept_own_slot(&mut s, |w, d| DeliverableCommitRevision { change_set_summary: change_set, ..autosave(w, d, 3, EDITED_IN_PILL) }, &r2);
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 4, EDITED_IN_PILL), &with_set);
+    // An external version.
+    let mut s = squash_setup(None);
+    let r2 = s.r2.clone();
+    kept_own_slot(&mut s, |w, d| DeliverableCommitRevision { external_version: Some("v7".into()), ..autosave(w, d, 3, EDITED_IN_PILL) }, &r2);
+    // Not held: it wakes the thread now, and the next held one starts anew.
+    let mut s = squash_setup(None);
+    let r2 = s.r2.clone();
+    let woke = kept_own_slot(&mut s, |w, d| DeliverableCommitRevision { hold_wake: false, ..autosave(w, d, 3, EDITED_IN_PILL) }, &r2);
+    assert!(!revision_row(&s.w, &woke).unwrap().held);
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 4, EDITED_IN_PILL), &woke);
+}
+
+/// A file's first revision is its baseline: a person's autosave over it,
+/// held or not, never replaces it.
+#[test]
+fn a_files_first_revision_is_never_squashed() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let human = w.member();
+    let d = register(&mut w, Some(&p), "Notes.md");
+    let first = w.ok(human.clone(), Command::DeliverableCommitRevision(autosave(&w, &d, 1, EDITED_IN_PILL)));
+    let (root, seq, ..) = revision_of(&first);
+    assert_eq!(seq, 1);
+    assert!(revision_row(&w, &root).unwrap().held);
+    let second = w.ok(human.clone(), Command::DeliverableCommitRevision(autosave(&w, &d, 2, EDITED_IN_PILL)));
+    assert_eq!(revision_of(&second).1, 2);
+    assert!(committed_detail(&second).get("squashed").is_none());
+    assert!(revision_row(&w, &root).is_some());
+    // From there on the person's autosaves replace the second.
+    let third = w.ok(human.clone(), Command::DeliverableCommitRevision(autosave(&w, &d, 3, EDITED_IN_PILL)));
+    assert_eq!((revision_of(&third).1, committed_detail(&third)["squashed"].as_str()), (2, Some(revision_of(&second).0.as_str())));
+}
+
+/// A held autosave sent as an inline patch is a change against the head it
+/// replaces: moved onto that head's parents it would replay against the
+/// wrong base, so it keeps its own slot.
+#[test]
+fn an_inline_patch_is_never_squashed() {
+    let mut s = squash_setup(None);
+    let r2 = s.r2.clone();
+    let patch = RevisionContentRef::InlinePatch { patch_json: r#"{"ops":[]}"#.into() };
+    let p3 = kept_own_slot(&mut s, |w, d| DeliverableCommitRevision { content_ref: patch, ..autosave(w, d, 3, EDITED_IN_PILL) }, &r2);
+    assert_eq!(revision_row(&s.w, &p3).unwrap().parents, vec![r2]);
+}
+
+/// A proposal the person set aside for their own held head ("Keep mine":
+/// superseded by it, unmerged) names that head: the next autosave keeps it.
+#[test]
+fn a_head_that_superseded_a_proposal_is_never_squashed() {
+    let mut s = squash_setup(None);
+    let p3 = propose(&mut s.w, s.worker.clone(), &s.d, 3);
+    let r4 = revision_of(&s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(autosave(&s.w, &s.d, 4, EDITED_IN_PILL)))).0;
+    assert_eq!(revision_row(&s.w, &r4).unwrap().seq, 4, "a later slot taken: its own");
+    s.w.ok(s.human.clone(), Command::DeliverableResolveProposal(DeliverableResolveProposal { revision: p3.clone(), decision: ProposalDecision::Supersede, superseded_by: Some(r4.clone()) }));
+    let row = revision_row(&s.w, &p3).unwrap();
+    assert_eq!((row.state, row.superseded_by.as_ref(), row.parents.contains(&r4)), (RevisionState::Superseded, Some(&r4), false), "named by `superseded_by` alone");
+    assert_eq!(find(&s.w, &s.d).revision_count, 4);
+    kept_own_slot(&mut s, |w, d| autosave(w, d, 5, EDITED_IN_PILL), &r4);
+}
+
+/// A deliverable outside projects is pinned by an ask outside projects
+/// (`project IS NULL`): that pin keeps the head it shows too.
+#[test]
+fn a_pin_outside_projects_keeps_the_head_from_a_squash() {
+    let mut w = World::new();
+    let human = w.member();
+    let home_thread = w.thread(None, "Weekend plans");
+    let home = World::agent(&home_thread);
+    let d = deliverable_of(&register_in(&mut w, home.clone(), None, "Garden plan", artifact()).unwrap()).0;
+    assert_eq!(find(&w, &d).project, None);
+    commit(&mut w, home.clone(), &d, 1);
+    let r2 = revision_of(&w.ok(human.clone(), Command::DeliverableCommitRevision(autosave(&w, &d, 2, EDITED_IN_PILL)))).0;
+    let ask = raise(&mut w, &home_thread);
+    let block = DeliverableRefBlock { deliverable: d.clone(), revision: Some(r2.clone()), compare_from: None, title: None, summary: None };
+    w.ok(home.clone(), Command::DeliverablePinRefs(DeliverablePinRefs { notice: None, ask: Some(ask.clone()), deliverables: vec![block] }));
+    let pin = w.store.find::<DeliverablePin>(ask.as_str()).unwrap().expect("the pin is there");
+    assert_eq!(pin.project, None, "a pin outside projects");
+    let saved = w.ok(human.clone(), Command::DeliverableCommitRevision(autosave(&w, &d, 3, EDITED_IN_PILL)));
+    assert_eq!(revision_of(&saved).1, 3, "a slot of its own");
+    assert!(committed_detail(&saved).get("squashed").is_none());
+    assert!(revision_row(&w, &r2).is_some());
+    // Past the pinned save, the run squashes again: the pin was what kept it.
+    let r3 = revision_of(&saved).0;
+    let again = w.ok(human, Command::DeliverableCommitRevision(autosave(&w, &d, 4, EDITED_IN_PILL)));
+    assert_eq!(committed_detail(&again)["squashed"], r3.as_str());
+}
+
+/// An ask that shows the head itself (a pre-flight approval's document) or
+/// its kept file (an outward draft's attachment) is answered on those very
+/// bytes: the next autosave keeps it, once the ask is answered too. One that
+/// names the deliverable alone keeps nothing.
+#[test]
+fn an_ask_showing_the_head_or_its_file_keeps_it_from_a_squash() {
+    let raise_with = |s: &mut Squash, part: Value| -> AskId {
+        // A role that drafts what goes outside, in the file's own project.
+        let project = find(&s.w, &s.d).project.unwrap();
+        let role = s.w.role("drafter", |r| {
+            r.scope = Scope::Project { project: project.clone() };
+            r.drafts_outward = true;
+        });
+        let drafter = s.w.thread_in(&project, &role, "Send the forecast");
+        let args = json!({
+            "thread": drafter, "title": "Approve before it goes out", "blocking": false, "parts": [part],
+            "context": "The forecast is ready to go to finance; approving sends exactly the version shown here, declining sends nothing at all.",
+        });
+        made(&s.w.ok(World::agent(&drafter), Command::AskRaise(serde_json::from_value(args).unwrap())))
+    };
+    let preflight = |s: &Squash, revision: Option<&DeliverableRevisionId>| {
+        json!({
+            "kind": "preflight_approval", "category": "signature", "action": "Send the forecast to sign", "target": "Alex", "undo": "Void it",
+            "deliverables": [{ "deliverable": s.d, "title": "Q3 forecast", "revision": revision }],
+        })
+    };
+    let outward = |s: &Squash, attachment: Option<&AttachmentId>| {
+        json!({
+            "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "Q3 forecast", "body": "Hi Alex, the forecast is attached.",
+            "attachments": [{ "name": "Q3 forecast.xlsx", "deliverable": s.d, "attachment": attachment }],
+        })
+    };
+    for (file, answered) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut s = squash_setup(None);
+        let r2 = s.r2.clone();
+        let part = if file { outward(&s, Some(&attachment_of(&s.w, &r2))) } else { preflight(&s, Some(&r2)) };
+        let ask = raise_with(&mut s, part);
+        if answered {
+            let yes = json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "web" });
+            s.w.ok(s.human.clone(), Command::AskAnswer(serde_json::from_value(yes).unwrap()));
+        }
+        let r3 = kept_own_slot(&mut s, |w, d| autosave(w, d, 3, EDITED_IN_PILL), &r2);
+        // Past the revision shown, the run squashes again.
+        let again = s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(autosave(&s.w, &s.d, 4, EDITED_IN_PILL)));
+        assert_eq!(committed_detail(&again)["squashed"], r3.as_str());
+        assert!(revision_row(&s.w, &r2).is_some());
+    }
+    for file in [false, true] {
+        let mut s = squash_setup(None);
+        let part = if file { outward(&s, None) } else { preflight(&s, None) };
+        raise_with(&mut s, part);
+        let saved = s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(autosave(&s.w, &s.d, 3, EDITED_IN_PILL)));
+        assert_eq!(committed_detail(&saved)["squashed"], s.r2.as_str());
+    }
+}
+
+/// An outward draft raised before the revision that reuses its file is not
+/// among the asks a squash reads, so the squash lands and names the file;
+/// the file is still kept while that ask is open, and no longer after.
+#[test]
+fn an_open_outward_draft_keeps_its_file_whenever_it_was_raised() {
+    let mut s = squash_setup(None);
+    let project = find(&s.w, &s.d).project.unwrap();
+    let role = s.w.role("drafter", |r| {
+        r.scope = Scope::Project { project: project.clone() };
+        r.drafts_outward = true;
+    });
+    let drafter = s.w.thread_in(&project, &role, "Send the forecast");
+    let file = AttachmentId::from_ulid(ulid::Ulid::new());
+    assert!(!s.w.store.attachment_referenced_by_deliverables(&file).unwrap());
+    let args = json!({
+        "thread": drafter, "title": "Approve before it goes out", "blocking": false,
+        "context": "The forecast is ready to go to finance; approving sends exactly the version shown here, declining sends nothing at all.",
+        "parts": [{
+            "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "Q3 forecast", "body": "Hi Alex, the forecast is attached.",
+            "attachments": [{ "name": "Q3 forecast.xlsx", "attachment": file }],
+        }],
+    });
+    let ask: AskId = made(&s.w.ok(World::agent(&drafter), Command::AskRaise(serde_json::from_value(args).unwrap())));
+    assert!(s.w.store.attachment_referenced_by_deliverables(&file).unwrap(), "the open ask alone");
+
+    let reuse = DeliverableCommitRevision { content_ref: RevisionContentRef::Attachment { attachment: file.clone() }, ..autosave(&s.w, &s.d, 3, EDITED_IN_PILL) };
+    s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(reuse));
+    let over = s.w.ok(s.human.clone(), Command::DeliverableCommitRevision(autosave(&s.w, &s.d, 4, EDITED_IN_PILL)));
+    assert_eq!(committed_detail(&over)["squashed_attachment"], file.as_str(), "the ask is older than the save it squashed");
+    assert!(s.w.store.attachment_referenced_by_deliverables(&file).unwrap(), "kept for the ask");
+
+    s.w.ok(s.human.clone(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask, note: String::new() }));
+    assert!(!s.w.store.attachment_referenced_by_deliverables(&file).unwrap(), "nothing open names it");
+}

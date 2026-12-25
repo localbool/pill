@@ -6,12 +6,16 @@
 // Only revision ids and numbers are kept (never a body, a token or a file), at most `MOST` deliverables, newest kept.
 
 import { createSignal } from "solid-js";
+import { mintedAfter } from "./surfaceModel";
 import type { DeliverableId, DeliverableRevisionId } from "./types";
 
 const KEY = "pill.dlv.returned";
 const MOST = 300;
 
-/** Where a dismissal reaches: a revision and its number (a later save, numbered higher, is offered again). */
+/**
+ * Where a dismissal reaches: a revision and its number. A later save is offered again: one numbered higher, or another
+ * revision at the same number (the hub replaces a held autosave with the next in its slot, a new id at the same seq).
+ */
 export interface Dismissed {
   revision: DeliverableRevisionId;
   seq: number;
@@ -65,8 +69,16 @@ function store(marks: Marks): boolean {
 const unstored = new Set<DeliverableId>();
 
 /**
- * Storage's marks with this session's unstored ones laid over them, the one reaching further (a higher `seq`) kept: a
- * mark storage never took is not lost when the marks are read from storage again, and none is ever lowered. Only those:
+ * Whether `a` reaches further than `b`: a higher number or, at the same one, the save that replaced the other in its
+ * slot (a squashed autosave's newer id).
+ */
+function further(a: Dismissed, b: Dismissed): boolean {
+  return a.seq > b.seq || (a.seq === b.seq && mintedAfter(a.revision, b.revision));
+}
+
+/**
+ * Storage's marks with this session's unstored ones laid over them, the one reaching further (`further`) kept: a mark
+ * storage never took is not lost when the marks are read from storage again, and none is ever lowered. Only those:
  * a mark storage let go past `MOST` (another tab's newer ones) is not brought back from this tab's memory.
  */
 function withUnstored(base: Marks, all: Marks): Marks {
@@ -74,7 +86,7 @@ function withUnstored(base: Marks, all: Marks): Marks {
   for (const d of unstored) {
     const mine = all.get(d);
     const theirs = base.get(d);
-    if (!mine || (theirs && theirs.seq >= mine.seq)) continue;
+    if (!mine || (theirs && further(theirs, mine))) continue;
     out ??= new Map(base);
     out.delete(d);
     out.set(d, mine);
@@ -116,7 +128,8 @@ export function markEditsReturned(deliverable: DeliverableId, revision: Delivera
     // marks, and a dismissal reaching less far than one kept (a tab that had not heard it) never lowers it.
     const base = fresh(all);
     const was = base.get(deliverable);
-    const mark = was && was.seq > seq ? was : { revision, seq };
+    const asked = { revision, seq };
+    const mark = was && further(was, asked) ? was : asked;
     if (base === all && was && was.revision === mark.revision && was.seq === mark.seq) return all;
     const grown = new Map(base);
     // Newest last, so the oldest are the ones let go past `MOST`: here as in storage, so this tab reads what the others do.

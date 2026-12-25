@@ -4542,6 +4542,39 @@ impl SqliteStore {
         self.reading_as(actor, |ctx| crate::reduce::deliverable::pins(ctx, args))
     }
 
+    /// Whether a live deliverable, a revision or an open ask keeps the hub's
+    /// file `id`: a deliverable's own kept file (`source`), a revision's
+    /// bytes (`content_ref`), or any mention in an ask still waiting (an
+    /// outward draft's attachment above all, whenever it was raised). The
+    /// hub lets go of a squashed autosave's file only when nothing does. An
+    /// ask answered since is not read: its draft's files were marked sent as
+    /// it was raised. A row whose text never names the id (`instr`) is not
+    /// parsed as JSON.
+    pub fn attachment_referenced_by_deliverables(&self, id: &AttachmentId) -> Result<bool, StoreError> {
+        let id = Sql::Text(id.to_string());
+        let sources = ctx::count(
+            &self.conn,
+            RowKind::Deliverable,
+            "instr(body, ?1) > 0 AND json_extract(body, '$.source.kind') = 'artifact' AND json_extract(body, '$.source.attachment') = ?1",
+            std::slice::from_ref(&id),
+        )?;
+        if sources > 0 {
+            return Ok(true);
+        }
+        let revisions = ctx::count(
+            &self.conn,
+            RowKind::DeliverableRevision,
+            "instr(body, ?1) > 0 AND json_extract(body, '$.content_ref.kind') = 'attachment' AND json_extract(body, '$.content_ref.attachment') = ?1",
+            std::slice::from_ref(&id),
+        )?;
+        if revisions > 0 {
+            return Ok(true);
+        }
+        // By `state`, which leads an index: never every ask.
+        let asks = ctx::count(&self.conn, RowKind::Ask, "state = 'open' AND instr(body, ?1) > 0", std::slice::from_ref(&id))?;
+        Ok(asks > 0)
+    }
+
     /// Any `deliverables.*` read by its name, with its arguments as JSON.
     pub fn deliverables_read(&self, actor: &Actor, name: &str, args: serde_json::Value) -> Result<serde_json::Value, StoreError> {
         fn parsed<T: serde::de::DeserializeOwned>(name: &str, args: serde_json::Value) -> Result<T, StoreError> {

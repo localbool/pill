@@ -196,7 +196,9 @@ export function heldEditsSummary(
   dismissed?: { revision: DeliverableRevisionId; seq: number } | null,
 ): UnreturnedEditsSummary | null {
   if (!held || !held.revisions?.length) return null;
-  if (dismissed && (dismissed.revision === held.to || dismissed.seq >= held.to_seq)) return null;
+  // A save after the dismissed one at the same number (the hub replaced the held head with a newer autosave in its
+  // slot) is a later save: only one numbered higher, or the very revision dismissed, stays dismissed.
+  if (dismissed && (dismissed.revision === held.to || dismissed.seq > held.to_seq)) return null;
   const range = `(rev ${held.from_seq} → ${held.to_seq})`;
   const only = held.revisions.length === 1 ? revisions.find((r) => r.id === held.revisions[0]) : undefined;
   const headline = only?.summary === UPLOADED_REVISION_SUMMARY ? `Revised file ${range}` : only?.change_set_summary?.headline ? `${only.change_set_summary.headline} ${range}` : `Your edits ${range}`;

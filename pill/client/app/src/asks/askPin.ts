@@ -74,6 +74,19 @@ export interface PinLoaded {
 
 type PinFacts = Pick<DeliverablePinRecord, "revision" | "is_stale" | "moved_by" | "pinned_state" | "head_revision">;
 
+/** A revision id the hub minted: a ULID, so a later one sorts after an earlier one. */
+const ULID_REV = /^rev_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/**
+ * Whether `head` replaced `judged` in its slot: the hub squashed a held autosave into a newer one at the same number, so
+ * the head the hub judged against is gone (`judgedRow` not listed) or listed at the head's number, and `head` was
+ * minted after it. Only real ids say so; any other is never taken for newer.
+ */
+function squashedInto(judged: string, judgedRow: { seq: number } | undefined, head: { id: string; seq: number }): boolean {
+  if (judgedRow && judgedRow.seq !== head.seq) return false;
+  return ULID_REV.test(judged) && ULID_REV.test(head.id) && head.id > judged;
+}
+
 /**
  * The pin as the file now is, not as the hub last said: once the surface has read a head that is not the
  * one the hub judged the pin against (`head_revision`, the head when it was read: the member saved an edit here,
@@ -98,7 +111,8 @@ export function livePinOf<P extends PinFacts>(pin: P, loaded: PinLoaded | null |
   // The hub already judged the pin against a head newer than the one read here (another tab saved rev 4 while this one
   // still holds rev 3): the hub's word stands, never laid back to the older head read here.
   const pinHead = pin.head_revision ? loaded.revisions.find((r) => r.id === pin.head_revision) : undefined;
-  if (pin.head_revision && pin.head_revision !== head.id && (!pinHead || pinHead.seq >= head.seq)) {
+  // Unless the head read here replaced the hub's in its slot (a squashed autosave): then the head here is the newer.
+  if (pin.head_revision && pin.head_revision !== head.id && (!pinHead || pinHead.seq >= head.seq) && !squashedInto(pin.head_revision, pinHead, head)) {
     return { pin, edits: pin.is_stale ? Math.max(edits, pin.moved_by && mine(pin.moved_by) ? 1 : 0) : 0 };
   }
   const live: P = { ...pin, is_stale: true, head_revision: head.id, moved_by: head.actor, pinned_state: pin.pinned_state ?? pinned?.state ?? "committed" };
