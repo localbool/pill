@@ -28,7 +28,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ProjectId, ThreadId};
+use crate::ids::{ProjectId, SidebarPageId, ThreadId};
 
 /// One day, in milliseconds.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -275,7 +275,34 @@ pub struct ViewOfferPreviewArgs {
     pub template_id: String,
 }
 
-/// The closed refusals of `view_offer.respond`.
+/// `view_offer.updates`: every built-in View the hub ships a newer version
+/// of. It takes nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewOfferUpdatesArgs {}
+
+/// A built-in View, unedited, whose template the hub ships at a newer
+/// version. A View edited since (forked) never has one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StockViewUpdate {
+    pub page: SidebarPageId,
+    /// The View's live version the update was read at: what
+    /// `view_offer.update` compares.
+    pub version: u32,
+    /// The template's version it was made of.
+    pub from: String,
+    /// The template's version the hub ships.
+    pub to: String,
+}
+
+/// `view_offer.update`: bring one built-in View to the version the hub
+/// ships, compare-and-set on its live version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewOfferUpdateArgs {
+    pub page: SidebarPageId,
+    pub expected_version: u32,
+}
+
+/// The closed refusals of `view_offer.respond` and `view_offer.update`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewOfferErrorCode {

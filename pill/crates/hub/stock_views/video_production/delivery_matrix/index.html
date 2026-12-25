@@ -53,12 +53,15 @@
 .dm-setup:empty { display: none; }
 .dm-setup[data-form] { grid-column: 1 / -1; grid-row: 3; justify-content: stretch; margin-inline-start: 0; }
 /* A list beside its inspector is measured by its own width: once setting up would squeeze the search, it takes a line of
-   its own, a cell scrolled to clears the taller bar, and the cells give their words the room their sides had. */
+   its own, a cell scrolled to clears the taller bar, and the cells give their words the room their sides had: four
+   languages, all unchecked, stand beside their destinations with nothing sideways. */
 .dm:not([data-narrow]) .dm-list { container: dm-list / inline-size; }
 @container dm-list (max-width: 560px) {
   .dm-setup:not([data-form]) { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; margin: -6px 0 -4px; }
   .dm-list .dm-cell { scroll-margin-top: 152px; }
-  .dm-list .dm-cell, .dm-list .dm-na, .dm-list .dm-hr:not(:first-child) { padding-inline: 8px; }
+  .dm-list .dm-grid { grid-template-columns: minmax(108px, 2.6fr) repeat(var(--dm-langs, 4), minmax(min-content, 1fr)); scroll-padding-inline-start: 112px; }
+  .dm-list .dm-dest { column-gap: 8px; }
+  .dm-list .dm-cell, .dm-list .dm-na, .dm-list .dm-hr:not(:first-child) { padding-inline: 6px; }
 }
 .dm-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; padding: 6px; border-radius: 16px; background: var(--u-panel); }
 .dm-in { min-height: var(--u-tap); min-width: 0; padding: 0 12px; border: 0; border-radius: var(--u-r-pill); background: transparent; color: var(--u-text); font-family: var(--u-sans); }
@@ -70,7 +73,7 @@
    is never narrower than its longest state; more of them than fit go sideways under their destinations, which stay, the
    matrix alone (`flex: none`: it never scrolls down inside the list, which does). */
 .dm-row { display: contents; }
-.dm-grid { display: grid; flex: none; grid-template-columns: minmax(120px, 2.6fr) repeat(var(--dm-langs, 4), minmax(min-content, 1fr)); gap: 4px; padding-bottom: 24px; overflow-x: auto; scroll-padding-inline-start: 124px; }
+.dm-grid { display: grid; flex: none; grid-template-columns: minmax(120px, 2.6fr) repeat(var(--dm-langs, 4), minmax(min-content, 1fr)); gap: 4px; padding-bottom: 24px; overflow-x: auto; scrollbar-width: thin; scroll-padding-inline-start: 124px; }
 .dm-hr { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px 6px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
 .dm-hr:first-child { padding-inline-start: 0; }
 .dm-hr:first-child, .dm-dest { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--u-ground); }
@@ -106,6 +109,11 @@
 .dm-ihl .dm-more { margin-inline-start: auto; margin-inline-end: -8px; }
 .dm-more { min-width: var(--u-tap); }
 .dm-insp .u-insp-acts > .dm-do.u-btn.quiet { color: var(--u-text); }
+/* Set up, its actions keep one line: where Export would fall onto a second, it is in More alone. */
+.dm:not([data-narrow]) .dm-insp { container: dm-insp / inline-size; }
+@container dm-insp (max-width: 420px) {
+  .dm-insp .u-insp-acts > .dm-do ~ .dm-exp { display: none; }
+}
 .dm-note { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 14px; border-inline-start: 2px solid color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
 .dm-note-h { color: var(--u-text); font-weight: 600; }
 .dm-note-r { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 4px 16px; margin: 0; }
@@ -400,9 +408,11 @@ var drawInsp = function () {
   line.append(more2);
   var acts = el("div", "u-insp-acts");
   acts.append(button("Discuss", "pri", function () { discuss(c); }, "message"));
-  if (state.live) acts.append(button("Link output \u25be", "quiet dm-do", function () { linkTo(c, "output"); }), button("Link check \u25be", "quiet", function () { linkTo(c, "check"); }));
+  /* In ink, what it needs next: its check once its file is there, its file till then. */
+  var next = c.st === "open" ? "check" : "output", link = function (what) { return button("Link " + what + " \u25be", what === next ? "quiet dm-do" : "quiet", function () { linkTo(c, what); }); };
+  if (state.live) acts.append(link("output"), link("check"));
   else if (c.receipt) acts.append(button("Copy receipt", "quiet dm-do", function () { Promise.resolve(pill.clipboard.write(c.receipt)).then(function (ok) { pill.toast(ok ? "Receipt ID copied" : "Copy did not work"); }); }));
-  acts.append(button("Export", "quiet", function () { exportCsv(CELLS.filter(function (x) { return x.dest === c.dest; }), c.dest + ".csv"); }));
+  acts.append(button("Export", state.live ? "quiet dm-exp" : "quiet", function () { exportCsv(CELLS.filter(function (x) { return x.dest === c.dest; }), c.dest + ".csv"); }));
   head.append(line, el("h2", "u-insp-title", title(c)), acts);
   insp.append(bar, head);
   var why = {

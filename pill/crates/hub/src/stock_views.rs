@@ -27,6 +27,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+use pill_proto::view_offers::StockViewUpdate;
 use pill_proto::{
     sidebar_page_contracts, sidebar_page_icon, sidebar_page_label, sidebar_page_semver, sidebar_page_template_id, ProjectId, SidebarPage, SidebarPageLayout, SidebarPageOrigin, SidebarPageOriginState,
     SidebarPageUpsert, ViewContractFallback, ViewContractMode, ViewContractSlot, SIDEBAR_PAGE_BUNDLE_MOST, SIDEBAR_PAGE_DATASET_MOST,
@@ -138,10 +139,13 @@ impl StockViewSpec {
         })
     }
 
-    /// The hub's publish that upgrades (or resets) a View of this template
-    /// to this version, named by `page`, never found by its slug. Send it
-    /// through [`publish`], which also refuses it for a View on a sidebar
-    /// this template is not for.
+    /// The hub's publish that brings a View of an earlier version of this
+    /// template to this one, named by `page`, never found by its slug. Its
+    /// title, icon, layout, status and place are left as the member has
+    /// them. Its note says an update: a reset of a View to the version it
+    /// was made of would give a `note` of its own. Send it through
+    /// [`publish`], which also refuses it for a View on a sidebar this
+    /// template is not for.
     pub fn upgrade(&self, page: pill_proto::SidebarPageId) -> SidebarPageUpsert {
         SidebarPageUpsert {
             page: Some(page),
@@ -149,7 +153,7 @@ impl StockViewSpec {
             actions: Some(Vec::new()),
             contracts: Some(self.contracts()),
             origin: Some(self.origin()),
-            note: Some(format!("Built-in {} {}", self.template_id, self.template_version)),
+            note: Some(format!("Updated to {}", self.template_version)),
             ..Default::default()
         }
     }
@@ -349,6 +353,18 @@ pub fn upgrade_available(page: &SidebarPage, specs: &[StockViewSpec]) -> Option<
     let latest = find(specs, &origin.template_id)?;
     let newest = sidebar_page_semver(latest.template_version).ok()?;
     (newest > had).then(|| StockUpgrade { latest_version: latest.template_version.to_owned(), latest_sha256: bundle_sha256(latest), is_forked: origin.state == SidebarPageOriginState::Forked })
+}
+
+/// The update a member may take on a stock View: its newer version, where
+/// the View is still built in and its template is still for the sidebar it
+/// sits on. A forked View has none: its edits are the member's to keep.
+pub fn update_of(page: &SidebarPage, specs: &[StockViewSpec]) -> Option<StockViewUpdate> {
+    let origin = page.origin.as_ref().filter(|origin| origin.state == SidebarPageOriginState::BuiltIn)?;
+    let upgrade = upgrade_available(page, specs)?;
+    if scope_refusal(find(specs, &origin.template_id)?, page.project.is_none()).is_some() {
+        return None;
+    }
+    Some(StockViewUpdate { page: page.id.clone(), version: page.version, from: origin.template_version.clone(), to: upgrade.latest_version })
 }
 
 #[cfg(test)]
@@ -600,6 +616,18 @@ mod tests {
         assert_eq!(upgrade_available(&SidebarPage { origin: None, ..page.clone() }, UPGRADED), None);
         assert_eq!(upgrade_available(&page, &[HABITS]), None);
         assert_eq!(upgrade_available(&page, &[]), None);
+    }
+
+    #[test]
+    fn an_update_is_only_for_an_unedited_view_on_a_sidebar_its_template_is_for() {
+        let on_a_project = |state| SidebarPage { project: Some("prj_01JD0000000000000000000001".parse().unwrap()), ..stock_page(&BUDGET, state) };
+        let page = on_a_project(SidebarPageOriginState::BuiltIn);
+        let update = update_of(&page, UPGRADED).unwrap();
+        let said = (update.page, update.version, update.from.as_str(), update.to.as_str());
+        assert_eq!(said, (page.id.clone(), page.version, "1.0.0", UPGRADED[0].template_version));
+        assert_eq!(update_of(&page, REGISTRY), None, "as new as the release's");
+        assert_eq!(update_of(&on_a_project(SidebarPageOriginState::Forked), UPGRADED), None, "a fork keeps its edits");
+        assert_eq!(update_of(&SidebarPage { project: None, ..page }, UPGRADED), None, "not for Home's sidebar");
     }
 
     fn temp(name: &str) -> std::path::PathBuf {

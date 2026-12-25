@@ -152,6 +152,33 @@ export function viewOf(row: Loose): ViewRow | null {
   };
 }
 
+/** A built-in View's newer version, as the hub says it: read at the View's `version`, from one template version to another. */
+export interface StockUpdate {
+  page: string;
+  version: number;
+  from: string;
+  to: string;
+}
+
+/** What `view_offer.updates` answered; nothing for anything else. */
+export function stockUpdatesIn(answer: unknown): StockUpdate[] {
+  return arr((answer as Loose)?.updates)
+    .map((u) => ({ page: s(u.page), version: n(u.version), from: s(u.from), to: s(u.to) }))
+    .filter((u) => u.page && u.version && u.to);
+}
+
+/** The built-in Views among `views`, each at its version, as one key: empty where there is none to ask about. */
+export const stockAsk = (views: readonly ViewRow[]): string =>
+  views
+    .filter((v) => v.origin?.state === "built_in")
+    .map((v) => `${v.id}@${v.version}`)
+    .sort()
+    .join(",");
+
+/** The update a View has: never one read at another version of it, nor once it was edited. */
+export const updateOf = (updates: readonly StockUpdate[], v: Pick<ViewRow, "id" | "version" | "origin">): StockUpdate | null =>
+  v.origin?.state === "built_in" ? (updates.find((u) => u.page === v.id && u.version === v.version) ?? null) : null;
+
 /** Every row read, the ones that are not a View's dropped. */
 export function viewsOf(rows: readonly Loose[]): ViewRow[] {
   const out: ViewRow[] = [];

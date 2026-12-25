@@ -18,7 +18,11 @@
 //!   or stays quiet; every veto beats any score.
 //! - **Non-executable.** A card is a reference to a catalog entry and its
 //!   stock template; previewing it reads the stock bundle and its sample,
-//!   read-only. Nothing here pins, connects, binds a slot or makes a View.
+//!   read-only. No offer pins, connects, binds a slot or makes a View.
+//! - **Updates.** A built-in View whose template the hub now ships newer is
+//!   said by `view_offer.updates` and brought to it by `view_offer.update`,
+//!   when the member asks: the one way here that publishes. Compare-and-set
+//!   on the View's live version, and never a View edited since (forked).
 //! - **One lease.** At most one card per member and scope, and at most one
 //!   unsolicited impression per scope every seven days, shared with every
 //!   other proactive path ([`ViewOffers::try_claim_proactive_lease`]).
@@ -34,9 +38,10 @@ pub mod store;
 use std::sync::{Arc, Mutex};
 
 use pill_proto::view_offers::{
-    ViewOfferAnswer, ViewOfferCard, ViewOfferCurrentArgs, ViewOfferErrorCode, ViewOfferEvaluateArgs, ViewOfferPreviewArgs, ViewOfferRespondArgs, ViewOfferScope, ViewOfferSignals,
+    ViewOfferAnswer, ViewOfferCard, ViewOfferCurrentArgs, ViewOfferErrorCode, ViewOfferEvaluateArgs, ViewOfferPreviewArgs, ViewOfferRespondArgs, ViewOfferScope, ViewOfferSignals, ViewOfferUpdateArgs,
+    ViewOfferUpdatesArgs,
 };
-use pill_proto::{Actor, Ask, AskState, ChangeOf, Member, MemberId, PartSpec, Project, ProjectState, SidebarPage, Thread, ThreadState};
+use pill_proto::{Actor, Ask, AskState, ChangeOf, Member, MemberId, PartSpec, Project, ProjectState, Rejected, SidebarPage, Thread, ThreadState};
 use serde_json::{json, Value};
 
 use crate::record::Record;
@@ -260,8 +265,60 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 "sample_json": spec.sample_json,
             }))
         }
+        "view_offer.updates" => {
+            let _: ViewOfferUpdatesArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
+            let registry = offers.registry();
+            let updates: Vec<_> = views_of(record, member).await?.iter().filter_map(|page| crate::stock_views::update_of(page, registry)).collect();
+            Ok(json!({ "updates": updates }))
+        }
+        "view_offer.update" => {
+            let asked: ViewOfferUpdateArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
+            let refused = |code: ViewOfferErrorCode, message: &str| Ok(json!({ "ok": false, "code": code, "message": message }));
+            let Some(page) = views_of(record, member).await?.into_iter().find(|page| page.id == asked.page) else {
+                return refused(ViewOfferErrorCode::NotFound, "no such View here");
+            };
+            if page.version != asked.expected_version {
+                return refused(ViewOfferErrorCode::Conflict, "the View changed since: read it again");
+            }
+            let registry = offers.registry();
+            let update = crate::stock_views::update_of(&page, registry);
+            let spec = page.origin.as_ref().and_then(|origin| crate::stock_views::find(registry, &origin.template_id));
+            let (Some(update), Some(spec)) = (update, spec) else {
+                return refused(ViewOfferErrorCode::Invalid, "this View has no update to take");
+            };
+            // The record compares the version again as it publishes: an edit
+            // made since the read above is kept, never set aside.
+            let publish = pill_proto::SidebarPageUpsert { expected_version: Some(page.version), ..spec.upgrade(page.id) };
+            match way.publish_stock_view(publish).await {
+                Ok(_) => Ok(json!({ "ok": true, "to": update.to })),
+                Err(Rejected::Conflict { .. }) => refused(ViewOfferErrorCode::Conflict, "the View changed since: read it again"),
+                // Deleted, or moved to a sidebar its template is not for,
+                // since the read above.
+                Err(Rejected::NotFound { .. }) => refused(ViewOfferErrorCode::NotFound, "no such View here"),
+                Err(Rejected::Invalid { reason }) => refused(ViewOfferErrorCode::Invalid, &reason),
+                Err(why) => Err(why.to_string()),
+            }
+        }
         _ => Err(format!("`{name}` is no View offer read")),
     }
+}
+
+/// Every View (never a pin) a member sees, on Home's sidebar or a live
+/// project's (an archived project's Views are left as they are): refused
+/// where the member is gone.
+async fn views_of(record: &Record, member: &MemberId) -> Result<Vec<SidebarPage>, String> {
+    let who = member.clone();
+    let found = record
+        .read(move |store| {
+            if store.find::<Member>(who.as_str())?.is_none_or(|row| row.revoked) {
+                return Ok(None);
+            }
+            let archived: std::collections::HashSet<_> = store.all::<Project>()?.into_iter().filter(|project| project.state == ProjectState::Archived).map(|project| project.id).collect();
+            Ok(Some(store.all::<SidebarPage>()?.into_iter().filter(|page| !page.is_pin() && page.project.as_ref().is_none_or(|project| !archived.contains(project))).collect()))
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    found.ok_or_else(|| "you are not a member here".to_owned())
 }
 
 /// `view_offer.evaluate`, past its scope.

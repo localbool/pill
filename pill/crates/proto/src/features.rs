@@ -159,6 +159,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("media_renders", "Metered media and 3D renders, followed as they run (NI-W7)"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     redpill("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
+    // The hub answers `view_offer.updates` and `view_offer.update` whatever is
+    // said here; one from before refuses them, so the app asks only where said.
+    hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
     // The hub takes both whatever is said here (`ask.edit` of an outward
     // draft, `integration.secret_lease_unlock`); one from before refuses
     // them once the ask is answered, so the app offers them only where said.

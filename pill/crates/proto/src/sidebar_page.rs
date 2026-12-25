@@ -859,6 +859,13 @@ pub struct SidebarPageUpsert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub origin: Option<SidebarPageOrigin>,
+    /// The live version of the View named by `page`, as the publisher read
+    /// it: refused where it has moved on, and on a new View or a pin. The
+    /// hub's stock updates send it, so an edit made meanwhile is never set
+    /// aside. Never offered to agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub expected_version: Option<u32>,
 }
 
 /// `sidebar_page.update_meta`: a page renamed, given another icon, layout

@@ -93,6 +93,14 @@ fn a_thread_publishes_its_projects_page_and_publishes_it_again() {
     assert!(same.events.is_empty(), "{:?}", same.events);
     assert_eq!(page(&w, &id).rev, now.rev);
 
+    // A publish that names the version it read: refused on any but the live
+    // one, and nothing written.
+    let at = |version: u32, bundle: u64| Command::SidebarPageUpsert(SidebarPageUpsert { page: Some(id.clone()), expected_version: Some(version), ..publish(Some(&launch), "release-board", bundle) });
+    let late = w.refused(me.clone(), at(1, 3));
+    assert!(matches!(&late, Rejected::Conflict { reason } if reason.contains("at version 2")), "{late:?}");
+    assert_eq!(page(&w, &id), now);
+    assert!(w.ok(me.clone(), at(2, 2)).events.is_empty());
+
     // A new title alone is no new version.
     let renamed = w.ok(me.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { title: Some("Releases".into()), bundle_sha256: String::new(), ..publish(Some(&launch), "release-board", 2) }));
     assert_eq!(page_of(&renamed).1, 2);
@@ -112,6 +120,34 @@ fn a_thread_publishes_its_projects_page_and_publishes_it_again() {
     ] {
         assert!(matches!(w.refused(me.clone(), Command::SidebarPageUpsert(bad.clone())), Rejected::Invalid { .. }), "{bad:?}");
     }
+}
+
+/// `expected_version` is compared with the View `page` names, or the publish
+/// is refused: never passed over on a new View, one found by its slug, or a
+/// pin.
+#[test]
+fn an_expected_version_with_no_view_to_compare_is_refused() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "release-board", 1))));
+    let doc = wiki_doc(&mut w, &launch, "plan", "Plan");
+    let pin = wiki_pin(&doc);
+    let (pinned, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin.clone())));
+    let (view, pin_row) = (page(&w, &id), page(&w, &pinned));
+
+    for (what, up) in [
+        ("a new View", publish(Some(&launch), "other", 2)),
+        ("a View found by its slug", publish(Some(&launch), "release-board", 2)),
+        ("a pin made or found", pin.clone()),
+        ("a pin by its target", SidebarPageUpsert { page: Some(pinned.clone()), ..pin }),
+        ("a pin by its `page`", SidebarPageUpsert { page: Some(pinned.clone()), title: Some("Our plan".into()), ..Default::default() }),
+    ] {
+        let refused = w.refused(member.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { expected_version: Some(1), ..up }));
+        assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("`expected_version`")), "{what}: {refused:?}");
+    }
+    assert_eq!((page(&w, &id), page(&w, &pinned)), (view, pin_row), "nothing written");
+    assert_eq!(listed(&w, &member, SidebarPageListArgs { project: Some(launch), ..Default::default() }).len(), 2, "and nothing made");
 }
 
 #[test]

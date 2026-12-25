@@ -24,6 +24,7 @@ import { newViewBrief } from "./briefs";
 import { deleteView, hideView, pinView, unpinDeliverable } from "./commands";
 import type { Done } from "./commands";
 import { openView, useViewsLoaded, useWikiDocState, useWikiSlugs, viewPlace, wikiDocBlocksPin } from "./data";
+import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
 import { allIn, freshnessOf, iconOf, isPin, isWikiPin, kindWord, titleOf, wikiPinMenu, type ViewRow } from "./model";
 
 const GROUPS: ReadonlyArray<{ status: ViewRow["status"]; title: string }> = [
@@ -62,6 +63,8 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   const m = useModel();
   const { views, loaded } = useViewsLoaded();
   const rows = createMemo(() => allIn(views(), props.project));
+  // The built-in Views here with a newer version to take.
+  const updates = useStockUpdates(rows);
   // A pinned Wiki doc opens its doc in the Wiki, at the doc's live slug.
   const slugs = useWikiSlugs(() => props.project);
   // A doc is put back on the sidebar only once known live (#36990): never while its project's docs are still being read.
@@ -86,6 +89,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   };
   const viewItems = (v: ViewRow): MenuLine[] => [
     { value: "open", label: "Open", icon: "i-open" },
+    ...(updates(v) ? [{ value: "update", label: `Update to ${updates(v)!.to}`, icon: "i-up" }] : []),
     v.status === "pinned" ? { value: "hide", label: "Hide from sidebar", icon: "i-minus" } : { value: "pin", label: "Pin to sidebar", icon: "i-pin" },
     { value: "rename", label: "Rename", icon: "i-words" },
     { value: "move", label: "Move to…", icon: "i-swap" },
@@ -96,6 +100,11 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   ];
   const onItem = async (v: ViewRow, value: string) => {
     if (value === "open") return open(v);
+    if (value === "update") {
+      const to = updates(v);
+      if (!to) return;
+      return void toast(stockUpdateToast(to, await takeUpdate(to)));
+    }
     if (value === "rename" || value === "move" || value === "delete") return setSheet({ kind: value, view: v });
     if (value === "copy") {
       const url = `${location.origin}${location.pathname}${location.search}${hashOf(viewPlace(v))}`;
@@ -173,6 +182,10 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                                 </Show>
                               </span>
                             </span>
+                            <Show when={updates(v())}>
+                              {/* A phone's row has no room for more: an older date beside it would take a second line. */}
+                              <span class="u-chip vw-up">{phone() ? "Update" : "Update available"}</span>
+                            </Show>
                           </button>
                           <span class="vw-le">
                             <Menu label={`Actions for ${titleOf(v())}`} trigger={<Ic i="i-more" class="u-ic" />} items={items(v())} onSelect={(value) => void onItem(v(), value)} align="end" />

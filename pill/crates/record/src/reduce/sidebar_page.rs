@@ -107,6 +107,10 @@ fn push_version(page: &mut SidebarPage, version: SidebarPageVersion) {
     }
 }
 
+/// The refusal to an `expected_version` with no View's version to compare:
+/// a View being made, or a pin.
+const EXPECTED_VERSION_NAMES_A_VIEW: &str = "`expected_version` is compared with the View named by `page`: a new View or a pin has none";
+
 /// The refusal to anyone but the hub naming a View's stock origin.
 const ORIGIN_HUB_ONLY: &str = "a View's stock origin is the hub's alone to set: publish without `origin`";
 
@@ -196,6 +200,11 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
         return not_allowed(ORIGIN_HUB_ONLY);
     }
     let caller = caller_of(ctx.conn, &ctx.actor)?;
+    // Compared with a View named by `page` alone: said of anything else, it
+    // is refused, never passed over.
+    if a.expected_version.is_some() && (a.page.is_none() || a.deliverable.is_some() || a.wiki_page.is_some()) {
+        return invalid(EXPECTED_VERSION_NAMES_A_VIEW);
+    }
     if a.deliverable.is_some() && a.wiki_page.is_some() {
         return invalid("a pin names one target: a `deliverable` or a `wiki_page`, not both");
     }
@@ -233,6 +242,14 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
             }
         }
     };
+    // Read at a version that is no longer live: whatever was published since
+    // stays. A pin has no versions to compare.
+    if a.expected_version.is_some() && page.is_pin() {
+        return invalid(EXPECTED_VERSION_NAMES_A_VIEW);
+    }
+    if a.expected_version.is_some_and(|read| read != page.version) {
+        return no(Rejected::Conflict { reason: format!("the page is at version {} now: read it again", page.version) });
+    }
     // A pin stays a pin: no bundle, actions, contracts or origin on it, ever.
     if page.is_pin() && (bundle.is_some() || a.actions.is_some() || a.contracts.is_some() || a.origin.is_some()) {
         return invalid(if page.is_wiki_doc() { WIKI_PIN_CARRIES_NOTHING } else { PIN_CARRIES_NOTHING });

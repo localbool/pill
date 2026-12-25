@@ -448,8 +448,16 @@ impl WayIn {
 
     /// The hub's own publish of a stock View ([`crate::stock_views::publish`]),
     /// its leases let go and their members' devices told as for any publish.
+    ///
+    /// In a task of its own, which a dropped line does not end: the record
+    /// finishes a publish whose caller has gone, so its bundle is written
+    /// and its leases let go whether or not anyone still waits.
     pub async fn publish_stock_view(&self, up: pill_proto::SidebarPageUpsert) -> Result<pill_proto::Applied, pill_proto::Rejected> {
-        crate::stock_views::publish(&self.record, &self.sidebar_pages, &self.view_contracts, Some(&self.lines), up).await
+        let failed = |error: String| pill_proto::Rejected::Failed { error };
+        let way = self.me.get().and_then(std::sync::Weak::upgrade).ok_or_else(|| failed("the hub is stopping".into()))?;
+        tokio::spawn(async move { crate::stock_views::publish(&way.record, &way.sidebar_pages, &way.view_contracts, Some(&way.lines), up).await })
+            .await
+            .map_err(|err| failed(format!("the stock publish stopped: {err}")))?
     }
 
     /// The hub's live secret leases (NI-P3): their bindings and sealed

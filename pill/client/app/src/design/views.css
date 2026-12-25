@@ -123,6 +123,10 @@ button.vw-lrow.danger {
   color: var(--u-text-2);
   font: var(--u-t-small, inherit);
 }
+/* A newer version to take: a badge at the row's end, apart from when the View was last updated. */
+.vw-up {
+  color: var(--u-text);
+}
 .vw-le {
   display: inline-flex;
   flex: none;

@@ -12,6 +12,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +23,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const skip = !(existsSync(HUB) && process.env.CHROME) && "needs target/release/pill-hub and CHROME";
 const SHOTS = process.env.SHOTS ? resolve(process.env.SHOTS) : null;
+/** The id of what a command made. */
+const cmdId = (made) => J(made).match(/"(thr_[0-9A-HJKMNP-TV-Z]{26})"/)[1];
 /** The View's split this wide (the app's window found for it), or a device's window as it is. */
 const SIZES = [
   { name: "pane880", split: 880, height: 900, touch: false },
@@ -31,7 +34,7 @@ const SIZES = [
 
 test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its search, and a caption both its lines", { skip, timeout: 900_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
-  const { cmd, rows } = await import("./deliverables-seed.mjs");
+  const { cmd, HUB: hubProgram, hubRead, rows } = await import("./deliverables-seed.mjs");
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   await app.listen();
@@ -183,6 +186,9 @@ test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its sear
     assert.ok(await press("Set master", ["m1"]), "a master");
     for (const l of ["EN", "FR", "DE", "AR"]) assert.ok(await press("+ Language", [l]), l);
     for (const d of ["Instagram Reels", "Broadcast", "Festival screener"]) assert.ok(await press("+ Destination", [d]), d);
+    // The picked delivery's actions, each whole on one line inside the inspector; Export is in More where it has no room.
+    const ACTS = `(() => { const a = document.querySelector(".u-insp-acts"), box = a.getBoundingClientRect(), all = [...a.querySelectorAll(".u-btn")].map((b) => [b.textContent.trim(), b.getBoundingClientRect()]).filter(([, r]) => r.width > 0);
+      return { room: Math.round(box.width), used: Math.round(Math.max(...all.map(([, r]) => r.right)) - box.left), lines: new Set(all.map(([, r]) => Math.round(r.top))).size, shown: all.map(([w]) => w), next: a.querySelector(".dm-do")?.textContent.trim() }; })()`;
     const quiet = () => app.until(`!document.querySelector(".u-toasts .u-toast-item")`, 30_000);
     for (const mode of MODES) {
       for (const s of SIZES) {
@@ -195,9 +201,45 @@ test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its sear
         assert.equal(bar.buttons, 4, `${s.name}: Clear, + Destination, + Language and the master`);
         assert.ok(bar.search >= 180 && !bar.over && !bar.out, `${s.name}: ${J(bar)}`);
         heldCells(cells, `${s.name} ${mode}, set up`, false);
+        if (s.split) {
+          const acts = await inFrame(ACTS);
+          console.log(`MEASURE delivery-matrix-acts ${s.name} ${mode} ${J(acts)}`);
+          assert.ok(acts.lines === 1 && acts.used <= acts.room && acts.shown.length >= 3, `${s.name}: ${J(acts)}`);
+          assert.match(acts.next, /^Link output/, `${s.name}: a missing file is what is linked next`);
+        }
         await shot("delivery-matrix", s, mode, "-live");
       }
     }
+    // Every delivery unchecked, the widest a row of four gets: still nothing sideways, and a thin bar where there is one.
+    // Each has its file (a row the project's agent keeps, the slot bound to them) and no check yet, as the View's own
+    // store names them.
+    const page = rows(app.hub, "sidebar_page").find((v) => v.project === project && v.slug === "video-production-delivery-matrix").id;
+    const KEY = "delivery_matrix_v1:live";
+    const kept = hubRead(app.hub, "sidebar_page.store_get", { page, key: KEY }).value;
+    const { destinations, languages, master } = kept.matrix;
+    const cells = destinations.flatMap((d) => languages.map((lang) => ({ dest: d.id, lang, output: `out-${d.id}-${lang.toLowerCase()}`, check: null, checked_on: null, measured: null, receipt: null })));
+    const agent = cmdId(cmd(app.hub, "thread.create", { project, title: "Delivers the teaser" }));
+    for (const c of cells) {
+      const row = { contract: "media.assets@1", id: c.output, data: { title: `night-ferry_${c.dest}_${c.lang.toLowerCase()}_${master.current}.mp4`, mime: "video/mp4" } };
+      execFileSync(hubProgram, ["read", "sidebar_page.contract_store_upsert", J(row), "--as-thread-id", agent, "--data", app.hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    }
+    const outputs = hubRead(app.hub, "view_contract.bindings_list", { page }).slots.find((s) => s.slot === "outputs");
+    const inPill = outputs.choices.find((c) => c.label === "Kept in Pill");
+    if (inPill) hubRead(app.hub, "view_contract.bind", { page, slot: "outputs", choice: inPill.choice, mode: "read_only" });
+    cmd(app.hub, "sidebar_page.store_set", { page, key: KEY, value: { ...kept, matrix: { ...kept.matrix, cells } } });
+    await dress(MODES[0], SIZES[0]);
+    await open("delivery-matrix", SIZES[0]);
+    const unchecked = await inFrame(`(() => { const g = document.querySelector(".dm-grid"), said = (q) => [...new Set([...g.querySelectorAll(q)].map((e) => e.textContent))];
+      const kpi = [...document.querySelectorAll(".dm-kpi")].find((k) => k.textContent.endsWith("Unchecked"));
+      return { cells: g.querySelectorAll(".dm-cell").length, states: said(".dm-tok"), under: said(".dm-cs"), kpi: kpi.querySelector(".u-num").textContent, side: g.scrollWidth - g.clientWidth, room: g.clientWidth, bar: getComputedStyle(g).scrollbarWidth, gaps: [getComputedStyle(g).columnGap, getComputedStyle(g).rowGap], split: [...g.querySelectorAll(".dm-dn")].filter((e) => e.scrollWidth > e.clientWidth).length }; })()`);
+    console.log(`MEASURE delivery-matrix-unchecked ${J(unchecked)}`);
+    assert.deepEqual([unchecked.states, unchecked.under, unchecked.kpi], [["Unchecked"], ["No check"], String(cells.length)], "each cell and the count say the same");
+    assert.ok(unchecked.cells === cells.length && unchecked.side <= 0 && unchecked.bar === "thin", J(unchecked));
+    assert.equal(unchecked.gaps[0], unchecked.gaps[1], "its cells stand as far apart across as down");
+    const checkNext = await inFrame(ACTS);
+    assert.ok(checkNext.lines === 1 && /^Link check/.test(checkNext.next), `a file with no check: ${J(checkNext)}`);
+    await shot("delivery-matrix", SIZES[0], MODES[0], "-unchecked");
+    cmd(app.hub, "sidebar_page.store_set", { page, key: KEY, value: kept });
     // Six languages are more than the narrow list holds: it goes sideways to the last, and nothing is cut.
     await dress(MODES[0], SIZES[0]);
     await open("delivery-matrix", SIZES[0]);

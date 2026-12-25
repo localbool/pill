@@ -56,6 +56,7 @@ import { approveAction, deleteView, hideView, pinView, readyAck, reportError, re
 import { viewPlace, viewsPlace } from "./data";
 import { iconOf, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
 import { frameFonts } from "./fonts";
+import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
 
 /** Bundles kept on this device by their hash, so a View opens without a round trip once seen (S3 cache). */
 let cache: BundleCache | null = null;
@@ -540,7 +541,23 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     go(viewsPlace(project), { replace: true });
   };
 
+  // A newer version of a built-in View, unedited: its new version is then shown as any is (at once, or waiting as "New
+  // version ready" while something typed in it is unsaved), the one before kept in History.
+  const updates = useStockUpdates(() => [v()]);
+  const update = () => updates(v());
+  const [updating, setUpdating] = createSignal(false);
+  const updateNow = async () => {
+    const to = update();
+    if (!to || updating()) return;
+    setUpdating(true);
+    const done = await takeUpdate(to);
+    setUpdating(false);
+    toast(stockUpdateToast(to, done));
+  };
+
   const items = (): MenuLine[] => [
+    // Where the bar has no Update of its own. Never both: a tenth row would put Delete under an iPad menu's fold.
+    ...(phone() && update() ? [{ value: "update", label: `Update to ${update()!.to}`, icon: "i-up" }] : []),
     { value: "edit", label: "Edit with agent", icon: "i-edit" },
     { value: "history", label: "History", icon: "i-clock" },
     { value: "about", label: "About this view", icon: "i-tip" },
@@ -553,7 +570,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     { value: "delete", label: "Delete view", danger: true },
   ];
   const onItem = (value: string) => {
-    if (value === "edit") editWithAgent();
+    if (value === "update") void updateNow();
+    else if (value === "edit") editWithAgent();
     else if (value === "history" || value === "about" || value === "rename" || value === "move" || value === "sources" || value === "delete") setSheet(value);
     else if (value === "copy") void copyLink();
     else if (value === "pin") void togglePin();
@@ -601,6 +619,14 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       }
       tools={
         <>
+          {/* A phone's bar keeps its title: there it is first in the menu, and said in All views. */}
+          <Show when={!phone() && update()}>
+            {(to) => (
+              <Btn title={`Update to ${to().to}`} disabled={updating()} aria-busy={updating() ? "true" : undefined} onClick={() => void updateNow()}>
+                Update
+              </Btn>
+            )}
+          </Show>
           <Show when={refreshable(v()).length}>
             <IconBtn icon="i-loop" label={refreshing() ? "Refreshing" : "Refresh"} disabled={refreshing()} aria-busy={refreshing() ? "true" : undefined} onClick={() => void refresh()} />
           </Show>

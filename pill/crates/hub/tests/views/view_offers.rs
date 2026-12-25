@@ -466,3 +466,182 @@ async fn dismissing_one_tied_family_never_promotes_its_sibling() {
     let invoices = card(&evaluate(&mut w.ana, scope.clone(), "later_pause", Some("volume_crossed"), json!({ "intent": "chase unpaid invoices", "actionable_records": 80 })));
     assert_eq!(invoices["candidate_family"], "invoices");
 }
+
+const MATRIX: &str = "video_production.delivery_matrix";
+
+/// The Delivery Matrix as an earlier release shipped it: this release's
+/// template at an older version, with a bundle of its own.
+fn older_matrix() -> &'static [StockViewSpec] {
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let html = "<main class=\"u-page\"><h2>Delivery Matrix</h2></main><script>pill.ready();</script>";
+    Box::leak(vec![StockViewSpec { template_version: "0.9.0", html, ..*now }].into_boxed_slice())
+}
+
+/// A copy of the older Delivery Matrix on a project's sidebar, as the hub
+/// that shipped it made it.
+async fn install_older(w: &World, project: &ProjectId, slug: &str) -> SidebarPageId {
+    let older = older_matrix();
+    let pages = pill_hub::sidebar_pages::SidebarPages::new(w.hub.config.data.join("sidebar_pages")).with_stock_views(older);
+    let made = pill_hub::stock_views::publish(&w.hub.record, &pages, w.hub.way.view_contracts(), None, older[0].upsert(Some(project.clone()), slug).unwrap()).await.unwrap();
+    match made.output {
+        Output::SidebarPage { id, .. } => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn page_row(hub: &Hub, page: &SidebarPageId) -> SidebarPage {
+    let id = page.clone();
+    hub.record.read(move |store| store.find::<SidebarPage>(id.as_str())).await.unwrap().unwrap()
+}
+
+/// A stock View installed from an older release is told of the version this
+/// one ships, and brought to it when the member says so, as a version of its
+/// own: once, on the version the member saw, and never over an edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unedited_built_in_view_is_updated_and_an_edited_one_is_left_alone() {
+    let mut w = world("view-offers-updates").await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]), "nothing installed");
+
+    let kept = install_older(&w, &w.household, "delivery").await;
+    let edited = install_older(&w, &w.studio, "delivery").await;
+    let mine = "<main class=\"u-page\"><h2>Ours</h2></main><script>pill.ready();</script>";
+    w.ana.done("sidebar_page.upsert", json!({ "page": edited, "html": mine, "contracts": [] }));
+    let fork = page_row(&w.hub, &edited).await;
+    assert_eq!(fork.origin.as_ref().map(|o| o.state), Some(SidebarPageOriginState::Forked));
+
+    // Only the unedited copy is said, to every member alike.
+    let before = page_row(&w.hub, &kept).await;
+    let said = json!([{ "page": kept, "version": before.version, "from": "0.9.0", "to": now.template_version }]);
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], said);
+    assert_eq!(read(&mut w.bea, "view_offer.updates", json!({}))["updates"], said);
+
+    // Not on a version it has moved on from, not a fork, not one not there.
+    let update = |client: &mut Client, page: &SidebarPageId, version: u32| read(client, "view_offer.update", json!({ "page": page, "expected_version": version }));
+    assert_eq!(update(&mut w.ana, &kept, before.version + 1)["code"], "conflict");
+    assert_eq!(update(&mut w.ana, &edited, fork.version)["code"], "invalid");
+    assert_eq!(update(&mut w.ana, &IdGen::new().id(7), 1)["code"], "not_found");
+    assert_eq!(page_row(&w.hub, &kept).await, before);
+    assert_eq!(page_row(&w.hub, &edited).await, fork);
+
+    // The record holds the same comparison, for an edit made in between.
+    let raced = SidebarPageUpsert { expected_version: Some(before.version + 1), ..now.upgrade(kept.clone()) };
+    assert!(matches!(w.hub.way.publish_stock_view(raced).await, Err(Rejected::Conflict { .. })));
+    assert_eq!(page_row(&w.hub, &kept).await, before);
+
+    // Taken: this release's bundle, still built in, the older one in history.
+    assert_eq!(update(&mut w.ana, &kept, before.version), json!({ "ok": true, "to": now.template_version }));
+    let after = page_row(&w.hub, &kept).await;
+    assert_eq!(after.origin, Some(now.origin()));
+    assert_eq!((after.version, after.slug.as_str(), &after.project, &after.rank, after.status), (before.version + 1, "delivery", &before.project, &before.rank, before.status));
+    assert_eq!(after.versions.last().and_then(|v| v.note.as_deref()), Some(format!("Updated to {}", now.template_version).as_str()));
+    assert_eq!(read(&mut w.ana, "sidebar_page.read", json!({ "page": kept, "html": true }))["html"], now.html);
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+
+    // The second of two devices is told it moved on; nothing is published twice.
+    assert_eq!(update(&mut w.ana_phone, &kept, before.version)["code"], "conflict");
+    assert_eq!(update(&mut w.ana_phone, &kept, after.version)["code"], "invalid");
+    assert_eq!(page_row(&w.hub, &kept).await, after);
+
+    // Brought back to the older version, it is the member's own: not offered again.
+    w.ana.done("sidebar_page.revert", json!({ "page": kept, "version": before.version }));
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+}
+
+/// What the member made of a built-in View (its title, icon, layout and
+/// status) is not an edit of it: still offered the update, and all of it
+/// kept through one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renamed_built_in_view_keeps_its_own_words_through_an_update() {
+    let mut w = world("view-offers-renamed").await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let kept = install_older(&w, &w.household, "delivery").await;
+    w.ana.done("sidebar_page.update_meta", json!({ "page": kept, "title": "Night Ferry deliveries", "icon": "kanban", "layout": "reading" }));
+    w.ana.done("sidebar_page.archive", json!({ "page": kept }));
+    let before = page_row(&w.hub, &kept).await;
+    assert_eq!((before.title.as_str(), before.icon.as_str(), before.layout, before.status), ("Night Ferry deliveries", "kanban", SidebarPageLayout::Reading, SidebarPageStatus::Archived));
+    assert_ne!((now.title, now.icon, now.layout), (before.title.as_str(), before.icon.as_str(), before.layout), "none of them the template's own");
+    assert_eq!(before.origin.as_ref().map(|o| o.state), Some(SidebarPageOriginState::BuiltIn));
+
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"][0]["page"], json!(kept), "hidden, and still offered");
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": kept, "expected_version": before.version }))["ok"], true);
+    let after = page_row(&w.hub, &kept).await;
+    assert_eq!((after.version, &after.origin), (before.version + 1, &Some(now.origin())));
+    assert_eq!((&after.title, &after.icon, after.layout, after.status), (&before.title, &before.icon, before.layout, before.status));
+    assert_eq!((&after.slug, &after.project, &after.rank), (&before.slug, &before.project, &before.rank));
+}
+
+/// An archived project's Views are left as they are: not offered an update,
+/// and not given one asked for by a device that read it before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archived_projects_views_are_offered_no_update() {
+    let mut w = world("view-offers-archived").await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let away = install_older(&w, &w.household, "delivery").await;
+    let live = install_older(&w, &w.studio, "delivery").await;
+    let offered = |client: &mut Client| -> Vec<String> {
+        let mut pages: Vec<String> = read(client, "view_offer.updates", json!({}))["updates"].as_array().unwrap().iter().map(|u| u["page"].as_str().unwrap().to_owned()).collect();
+        pages.sort();
+        pages
+    };
+    let mut both = vec![away.to_string(), live.to_string()];
+    both.sort();
+    assert_eq!(offered(&mut w.ana), both);
+
+    w.ana.done("project.archive", json!({ "project": w.household }));
+    let before = page_row(&w.hub, &away).await;
+    assert_eq!(offered(&mut w.ana), [live.to_string()]);
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": away, "expected_version": before.version }))["code"], "not_found");
+    assert_eq!(page_row(&w.hub, &away).await, before, "nothing published into it");
+}
+
+/// An update whose caller goes mid-publish (its line dropped, and the read's
+/// task with it) is finished all the same: the version the record took has
+/// its bundle on disk, and the View's leases are let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_cut_off_mid_publish_still_writes_its_bundle_and_lets_leases_go() {
+    let mut w = world("view-offers-cut-off").await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let kept = install_older(&w, &w.household, "delivery").await;
+    let before = page_row(&w.hub, &kept).await;
+    assert!(read(&mut w.ana, "view_contract.open", json!({ "page": kept, "version": before.version }))["lease"].is_string());
+    assert_eq!(w.hub.way.view_contracts().lease_count(), 1);
+    // The disk alone, with no release's embedded Views to stand in for it.
+    let disk = pill_hub::sidebar_pages::SidebarPages::new(w.hub.config.data.join("sidebar_pages")).with_stock_views(&[]);
+    let bundle = pill_hub::stock_views::bundle_sha256(now);
+    assert_eq!(disk.bundle(&bundle), None);
+
+    // Another writer holds the record's file, so the publish waits in the
+    // record as its caller goes (well inside the 5 s the record waits).
+    let hold = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+    hold.busy_timeout(Duration::from_secs(10)).unwrap();
+    hold.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (record, way, member) = (w.hub.record.clone(), w.hub.way.clone(), w.owner.clone());
+    let args = json!({ "page": kept, "expected_version": before.version });
+    let asked = tokio::spawn(async move {
+        let with = pill_hub::registry::ReadWith { now: 1_900_000_000_000, transcripts: None, past: None, places: None, way: Some(&way), stores: None, decider: None, outbox: None };
+        pill_hub::view_offers::read(&record, &with, &Actor::Member { member }, "view_offer.update", args).await
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!asked.is_finished(), "the publish waits for the record's file");
+    asked.abort();
+    assert!(asked.await.unwrap_err().is_cancelled());
+    assert_eq!(page_row(&w.hub, &kept).await, before, "nothing published before its caller went");
+    hold.execute_batch("ROLLBACK").unwrap();
+    drop(hold);
+
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while page_row(&w.hub, &kept).await.version == before.version {
+        assert!(std::time::Instant::now() < until, "the record never took the update");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(page_row(&w.hub, &kept).await.bundle_sha256, bundle);
+    while disk.bundle(&bundle).is_none() || w.hub.way.view_contracts().lease_count() != 0 {
+        assert!(std::time::Instant::now() < until, "on disk: {}, leases held: {}", disk.bundle(&bundle).is_some(), w.hub.way.view_contracts().lease_count());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(disk.bundle(&bundle).as_deref(), Some(now.html));
+}

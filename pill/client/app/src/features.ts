@@ -38,6 +38,7 @@ export const PRODUCT_FEATURE_IDS = [
   "media_renders",
   "web_deploy_release",
   "composer_superpowers",
+  "stock_view_updates",
   "answered_ask_parts",
   "onboarding_flow",
   "oauth_loopback_capture",

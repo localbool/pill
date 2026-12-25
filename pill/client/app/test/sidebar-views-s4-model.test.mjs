@@ -321,3 +321,18 @@ test("M3: the hub's [via view …] lead comes off an ask a View raised, and only
   assert.equal(L.contextOf({ brief: { context: '  [via view "Habits" v3] Log it?  ' }, raised: page }), "Log it?");
   assert.equal(L.contextOf({ brief: { context: "Plain." } }), "Plain.");
 });
+
+test("a built-in View's newer version: read from the hub's answer, never for an edited View or one read at another version", () => {
+  const stock = (id, state, version = 1) => M.viewOf({ id, version, origin: { template_id: "video_production.delivery_matrix", template_version: "1.0.0", state } });
+  const [kept, fork, custom] = [stock("spg_a", "built_in"), stock("spg_b", "forked"), M.viewOf({ id: "spg_c", version: 1 })];
+  const updates = M.stockUpdatesIn({ updates: [{ page: "spg_a", version: 1, from: "1.0.0", to: "1.0.1" }, { page: "spg_b", version: 1, from: "1.0.0", to: "1.0.1" }, { page: "spg_c", version: 1 }, null] });
+  assert.deepEqual(updates.map((u) => u.page), ["spg_a", "spg_b"], "one with no version to go to is dropped");
+  assert.equal(M.updateOf(updates, kept).to, "1.0.1");
+  assert.equal(M.updateOf(updates, fork), null, "edited: the member's own");
+  assert.equal(M.updateOf(updates, custom), null);
+  assert.equal(M.updateOf(updates, stock("spg_a", "built_in", 2)), null, "published again since it was read");
+  for (const answer of [null, undefined, {}, { updates: "x" }, []]) assert.deepEqual(M.stockUpdatesIn(answer), []);
+  // What is asked about: the built-in Views alone, each at its version, whatever their order; nothing to ask, no key.
+  assert.equal(M.stockAsk([custom, fork]), "");
+  assert.equal(M.stockAsk([stock("spg_z", "built_in", 3), kept, fork]), "spg_a@1,spg_z@3");
+});
