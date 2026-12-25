@@ -796,7 +796,7 @@ impl Hub {
             lines: clients::Lines::default(),
             owner_steps: integrations::OwnerStepRegistry::default(),
             secret_leases: secret_leases::SecretLeaseRegistry::default(),
-            approved_uses: vault::ApprovedUses::default(),
+            approved_uses: vault::ApprovedUses::open(keys.clone(), clock.now())?,
             media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
             advertised_features: offered.clone(),
             remote_mcp_oauth: Arc::new(remote_mcp_oauth::RemoteMcpOauthRegistry::default()),

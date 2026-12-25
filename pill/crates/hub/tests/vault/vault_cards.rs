@@ -68,6 +68,17 @@ async fn start_hub_with_bea(name: &str) -> (Hubbed, MemberId) {
 }
 
 impl Hubbed {
+    /// The hub stopped, `between` done to its folder, and started on it again.
+    async fn again(self, between: impl FnOnce(&std::path::Path)) -> Hubbed {
+        let Hubbed { hub, owner, clock, data, _scratch } = self;
+        hub.stop().await;
+        between(&data);
+        let mut config = Config::at(&data);
+        config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        Hubbed { hub, owner, clock, data, _scratch }
+    }
+
     fn member(&self) -> Actor {
         Actor::Member { member: self.owner.clone() }
     }
@@ -1033,6 +1044,8 @@ async fn each_spend_of_an_ask_has_its_own_checkout_window() {
     let h = start_hub("vault-multi-window").await;
     let mut worker = worker_of(&h).await;
     let ask = bills(&h, &mut worker).await;
+    let unused = raise_bills(&mut worker, vec![bill("water", "TRAVEL_CARD", 1000, "AED")]);
+    answer(&h, &unused, "water", "yes").await;
     allowed(&mut worker, &ask, json!({ "part": "eand_mobile" }));
     h.clock.advance(4 * MINUTE);
     allowed(&mut worker, &ask, json!({ "part": "eand_mobile" }));
@@ -1042,10 +1055,95 @@ async fn each_spend_of_an_ask_has_its_own_checkout_window() {
     allowed(&mut worker, &ask, json!({ "part": "eand_neo" }));
     h.clock.advance(4 * MINUTE);
     assert!(refused(&mut worker, &ask, json!({ "part": "eand_neo" })).contains("filled already"));
-    allowed(&mut worker, &ask, json!({ "part": "logic_utilities" }));
-    // Its yes lapses all the same, thirty minutes on.
+    // One not used yet holds past half an hour, and to its fourth.
     h.clock.advance(21 * MINUTE);
+    allowed(&mut worker, &unused, json!({}));
+    h.clock.advance(208 * MINUTE);
+    allowed(&mut worker, &ask, json!({ "part": "logic_utilities" }));
+    // Its yes lapses all the same, four hours on, its checkout begun or not.
+    h.clock.advance(MINUTE);
     assert!(refused(&mut worker, &ask, json!({ "part": "logic_utilities" })).contains("an approved `spend` naming it"));
+    h.hub.stop().await;
+}
+
+/// One yes pays for one checkout, whatever the hub does meanwhile: stopped
+/// and started again, it still has the spend used, for all the four hours
+/// its yes holds. One not used yet is as good as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spend_paid_with_stays_so_when_the_hub_restarts() {
+    const MINUTE: i64 = 60 * 1000;
+    let h = start_hub("vault-spend-restart").await;
+    let project = h.client().created("project.create", json!({ "name": "Home" }));
+    h.save_card("TRAVEL_CARD").await;
+    h.paired_away();
+    let (thread, mut worker) = thread_in(&h, Some(&project), "Pay the bills");
+    let ask = raise_bills(&mut worker, vec![bill("paid", "TRAVEL_CARD", 25000, "EUR"), bill("spent", "TRAVEL_CARD", 1000, "EUR"), bill("unpaid", "TRAVEL_CARD", 90000, "EUR")]);
+    for part in ["paid", "spent", "unpaid"] {
+        answer(&h, &ask, part, "yes").await;
+    }
+    allowed(&mut worker, &ask, json!({ "part": "paid" }));
+    for _ in 0..10 {
+        allowed(&mut worker, &ask, json!({ "part": "spent" }));
+    }
+    drop(worker);
+
+    // At once, all its fills used, or in its window with nine left.
+    let h = h.again(|_| {}).await;
+    let mut worker = h.thread(&thread);
+    assert!(refused(&mut worker, &ask, json!({ "part": "spent" })).contains("filled already"));
+    allowed(&mut worker, &ask, json!({ "part": "paid" }));
+    drop(worker);
+
+    h.clock.advance(60 * MINUTE);
+    let h = h.again(|_| {}).await;
+    let mut worker = h.thread(&thread);
+    for part in ["paid", "spent"] {
+        assert!(refused(&mut worker, &ask, json!({ "part": part })).contains("filled already"), "{part}, an hour on");
+    }
+    drop(worker);
+
+    h.clock.advance(179 * MINUTE);
+    let h = h.again(|_| {}).await;
+    let mut worker = h.thread(&thread);
+    for part in ["paid", "spent"] {
+        assert!(refused(&mut worker, &ask, json!({ "part": part })).contains("filled already"), "{part}, a minute before its lapse");
+    }
+    allowed(&mut worker, &ask, json!({ "part": "unpaid" }));
+    h.clock.advance(MINUTE);
+    for part in ["paid", "spent", "unpaid"] {
+        assert!(refused(&mut worker, &ask, json!({ "part": part })).contains("an approved `spend` naming it"), "{part}, lapsed");
+    }
+    h.hub.stop().await;
+}
+
+/// A hub updated from one that kept no uses on disk: a yes given to it an
+/// hour before, which may have paid already, is not good again for the rest
+/// of four hours. One given since is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spend_lapsed_before_an_update_is_not_good_again_after_it() {
+    const MINUTE: i64 = 60 * 1000;
+    let h = start_hub("vault-spend-update").await;
+    let project = h.client().created("project.create", json!({ "name": "Home" }));
+    h.save_card("TRAVEL_CARD").await;
+    h.paired_away();
+    let (thread, mut worker) = thread_in(&h, Some(&project), "Pay the bills");
+    let ask = raise_bills(&mut worker, vec![bill("hosting", "TRAVEL_CARD", 25000, "EUR")]);
+    answer(&h, &ask, "hosting", "yes").await;
+    allowed(&mut worker, &ask, json!({}));
+    drop(worker);
+    h.clock.advance(60 * MINUTE);
+    let h = h
+        .again(|data| {
+            let keys = rusqlite::Connection::open(data.join("keys.db")).unwrap();
+            keys.execute_batch("DROP TABLE vault_approved_use; DELETE FROM meta WHERE name = 'vault_approved_use_since';").unwrap();
+        })
+        .await;
+    let mut worker = h.thread(&thread);
+    assert!(refused(&mut worker, &ask, json!({})).contains("an approved `spend` naming it"));
+    let ask = raise_bills(&mut worker, vec![bill("hosting", "TRAVEL_CARD", 25000, "EUR")]);
+    answer(&h, &ask, "hosting", "yes").await;
+    h.clock.advance(60 * MINUTE);
+    allowed(&mut worker, &ask, json!({}));
     h.hub.stop().await;
 }
 
@@ -1306,11 +1404,13 @@ async fn a_projects_threads_pay_with_a_spend_one_of_them_raised_by_naming_it() {
     h.clock.advance(6 * 60_000);
     assert!(refused(&mut buyer, &ask, json!({})).contains("filled already"));
 
-    // Thirty minutes from the yes.
+    // Four hours from the yes.
     let ask = raise_choice_and_spend(&mut asker);
     choose(&h, &ask, "buy").await;
     answer(&h, &ask, "pay", "yes").await;
-    h.clock.advance(30 * 60_000);
+    h.clock.advance(4 * 60 * 60_000 - 1);
+    allowed(&mut buyer, &ask, json!({}));
+    h.clock.advance(1);
     assert!(refused(&mut buyer, &ask, json!({})).contains("an approved `spend` naming it"));
 
     // The other choice: the spend was never asked.
@@ -1738,7 +1838,7 @@ async fn a_projects_own_spend_is_not_the_next_projects() {
 
 /// The yes to `ask`'s first part as a hub from before `approved_for` kept it:
 /// it does not say whose it is. `until`: when the spend itself ends, in place
-/// of thirty minutes from the yes.
+/// of four hours from the yes.
 fn as_kept_before(h: &Hubbed, ask: &str, until: Option<i64>) {
     let raw = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
     raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -1800,7 +1900,7 @@ async fn a_yes_from_before_it_said_whose_is_its_askers_alone() {
         let mut asker = moved(&h, &asking, Some(&p));
         assert_eq!(h.client().ask_row(&ask)["project"], p.as_str(), "the premise: where it was");
         if until.is_some() {
-            h.clock.advance(31 * 60_000);
+            h.clock.advance(5 * 60 * 60_000);
         }
         as_no_ask(&mut in_p, &ask, json!({}));
         as_no_ask(&mut in_p, &ask, json!({ "part": "pay", "amount_minor": 25000, "currency": "EUR" }));
@@ -1836,11 +1936,11 @@ async fn an_answered_spend_is_not_its_projects_once_its_asker_left() {
     h.hub.stop().await;
 }
 
-/// Two hubs in one process, the second's clock an hour on: past the lapse
+/// Two hubs in one process, the second's clock five hours on: past the lapse
 /// of all the first one's approvals were used for.
-async fn hubs_an_hour_apart(name: &str) -> (Hubbed, Hubbed) {
+async fn hubs_hours_apart(name: &str) -> (Hubbed, Hubbed) {
     let (still, ahead) = (start_hub(&format!("{name}-still")).await, start_hub(&format!("{name}-ahead")).await);
-    ahead.clock.advance(60 * 60_000);
+    ahead.clock.advance(5 * 60 * 60_000);
     (still, ahead)
 }
 
@@ -1854,7 +1954,7 @@ async fn another_hubs_clock_never_gives_a_spend_back_its_fills() {
         answer(h, &ask, "hosting", "yes").await;
         (worker, ask)
     }
-    let (still, ahead) = hubs_an_hour_apart("vault-fills").await;
+    let (still, ahead) = hubs_hours_apart("vault-fills").await;
     let (mut worker, ask) = approved(&still).await;
     let (mut other, other_ask) = approved(&ahead).await;
     for _ in 0..10 {
@@ -1890,7 +1990,7 @@ async fn another_hubs_clock_never_gives_a_login_back_its_uses() {
         let said = code(worker, ask).expect_err("used up").to_string();
         assert!(said.contains("used already"), "{said}");
     }
-    let (still, ahead) = hubs_an_hour_apart("vault-uses").await;
+    let (still, ahead) = hubs_hours_apart("vault-uses").await;
     let (mut worker, ask) = approved(&still).await;
     let (mut other, other_ask) = approved(&ahead).await;
     for _ in 0..10 {

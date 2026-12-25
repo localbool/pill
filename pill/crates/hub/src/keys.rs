@@ -33,6 +33,8 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
+use crate::vault_unlock::Place;
+
 pub use seal::Kek;
 
 /// Who a secret kept answering a `secret` part is kept for (Track 3, R1):
@@ -199,6 +201,18 @@ pub struct Keys {
     /// What the Vault password has unlocked now (VP-1): one item for one
     /// use by one thread, and Settings while it is open. In memory alone.
     pub(crate) unlocks: crate::vault_unlock::Unlocks,
+}
+
+/// What one approval was used for so far ([`Keys::approved_use`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ApprovedUse {
+    /// When it was first used.
+    pub first_at: Millis,
+    pub count: u32,
+    /// The one tab its fills go to, once one was let through to a machine.
+    pub place: Option<Place>,
+    /// Kept until then, at least as long as the approval itself holds.
+    pub retain_until: Millis,
 }
 
 /// What is kept beside a secret, in the same write.
@@ -424,7 +438,11 @@ impl Keys {
              CREATE UNIQUE INDEX IF NOT EXISTS appdrop_drop_active ON appdrop_drop (scope, bundle_id, platform) WHERE active = 1;\
              CREATE TABLE IF NOT EXISTS secret_intake_token (\
                 digest TEXT PRIMARY KEY, spec TEXT NOT NULL, made_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,\
-                minter TEXT NOT NULL DEFAULT '');",
+                minter TEXT NOT NULL DEFAULT '');\
+             CREATE TABLE IF NOT EXISTS vault_approved_use (\
+                kind TEXT NOT NULL, ask TEXT NOT NULL, part TEXT NOT NULL, first_at INTEGER NOT NULL, count INTEGER NOT NULL,\
+                node TEXT, target TEXT, retain_until INTEGER NOT NULL,\
+                PRIMARY KEY (kind, ask, part));",
         )?;
         // A store made before claims kept what each was to leave.
         let has_expect: bool = conn.prepare("SELECT 1 FROM pragma_table_info('reset_claim') WHERE name = 'expect_left'").and_then(|mut stmt| stmt.exists([]))?;
@@ -1058,6 +1076,50 @@ impl Keys {
         tx.execute("DELETE FROM secret_intake_token WHERE expires_at <= ?1", [now]).map_err(|err| err.to_string())?;
         tx.commit().map_err(|err| err.to_string())?;
         Ok(spec.filter(|_| gone == 1))
+    }
+
+    /// Reads what an approval was used for (`kind`, its `ask` and `part`) and
+    /// writes what `change` makes of it, in one transaction: of two uses at
+    /// once, the second sees the first. Given `now`, every row past its
+    /// `retain_until` is let go first. A refusal writes nothing, and neither
+    /// does a `change` that gives none. Whatever keeps the row from being
+    /// read or written is an error, never taken for an approval unused.
+    pub(crate) fn approved_use(&self, kind: &str, ask: &str, part: &str, now: Option<Millis>, change: impl FnOnce(Option<ApprovedUse>) -> Result<Option<ApprovedUse>, String>) -> Result<(), String> {
+        let failed = |err: rusqlite::Error| format!("what this approval was used for could not be read or kept, so it is not used: keys.db: {err}");
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(failed)?;
+        if let Some(now) = now {
+            tx.execute("DELETE FROM vault_approved_use WHERE retain_until < ?1", [now]).map_err(failed)?;
+        }
+        let kept = tx
+            .query_row("SELECT first_at, count, node, target, retain_until FROM vault_approved_use WHERE kind = ?1 AND ask = ?2 AND part = ?3", [kind, ask, part], |row| {
+                let place = match (row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?) {
+                    (None, None) => None,
+                    // Half a tab matches none: refused, never unpinned.
+                    (node, target) => Some(Place { node: node.unwrap_or_default(), target: target.unwrap_or_default() }),
+                };
+                Ok(ApprovedUse { first_at: row.get(0)?, count: row.get(1)?, place, retain_until: row.get(4)? })
+            })
+            .optional()
+            .map_err(failed)?;
+        let Some(next) = change(kept)? else { return Ok(()) };
+        let (node, target) = next.place.map(|place| (place.node, place.target)).unzip();
+        tx.execute(
+            "INSERT INTO vault_approved_use (kind, ask, part, first_at, count, node, target, retain_until) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)\
+             ON CONFLICT(kind, ask, part) DO UPDATE SET first_at = excluded.first_at, count = excluded.count, node = excluded.node, target = excluded.target, retain_until = excluded.retain_until",
+            params![kind, ask, part, next.first_at, next.count, node, target, next.retain_until],
+        )
+        .map_err(failed)?;
+        tx.commit().map_err(failed)
+    }
+
+    /// Since when this file keeps what approvals are used for: `now`, the
+    /// first time it is asked, and that ever after.
+    pub(crate) fn approved_uses_since(&self, now: Millis) -> Result<Millis, String> {
+        let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+        let conn = self.conn();
+        conn.execute("INSERT INTO meta (name, value) VALUES ('vault_approved_use_since', ?1) ON CONFLICT(name) DO NOTHING", [now]).map_err(failed)?;
+        conn.query_row("SELECT value FROM meta WHERE name = 'vault_approved_use_since'", [], |row| row.get(0)).map_err(failed)
     }
 
     /// Remembers whether the value kept under `name` holds a sign-in, read
@@ -2796,7 +2858,7 @@ mod tests {
             [
                 "appdrop_drop", "device", "device_push", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
                 "reset_claim", "reset_spend", "secret", "secret_intake_token", "secret_meta", "secret_version", "token",
-                "vault_lock", "vault_notice_owed", "vault_sync_queue", "vault_tries",
+                "vault_approved_use", "vault_lock", "vault_notice_owed", "vault_sync_queue", "vault_tries",
             ]
         );
         assert_eq!(names(&conn, "index"), ["appdrop_drop_active", "reset_claim_of", "secret_meta_source"]);
@@ -2846,9 +2908,9 @@ mod tests {
         let kept: (String, Option<i64>) = conn.query_row("SELECT state, expect_left FROM reset_claim WHERE request_id = 'req_1'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(kept, ("claimed".to_owned(), None));
         // Every table of a new file, VC-1's `secret_intake_token` and VS-1's
-        // `vault_sync_queue` and VP-1's `vault_lock`, `vault_notice_owed` and
-        // `vault_tries` with them.
-        assert_eq!(names(&conn, "table").len(), 19);
+        // `vault_sync_queue`, VP-1's `vault_lock`, `vault_notice_owed` and
+        // `vault_tries`, and VA-4H's `vault_approved_use` with them.
+        assert_eq!(names(&conn, "table").len(), 20);
         drop(conn);
         // Opened again: nothing more to do, nothing lost.
         let conn = Keys::connect(&path).unwrap();

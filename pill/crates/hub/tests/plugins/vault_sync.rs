@@ -206,10 +206,26 @@ async fn who_may_fill_a_login_and_where() {
     worker.done("ask.withdraw", json!({ "ask": gone }));
     let said = worker.cmd("secret.login_fill", fill(json!({ "ask": gone }))).expect_err("withdrawn").to_string();
     assert!(refused_on_grant(&said), "{said}");
-    // Past its 30 minutes, it is none.
+    // Unused, one is through for four hours from its yes; used, for the one
+    // sign-in it was. (The same ask raised twice is one, so each says why.)
+    let [half, last, never] = ["the settings", "the keys", "the billing"].map(|page| raise(&mut worker, &format!("Fill `GH_LOGIN` to open {page}.")));
+    for unused in [&half, &last, &never] {
+        h.send("ask.answer", yes(unused)).await.expect("approved");
+    }
     h.clock.advance(31 * 60 * 1000);
-    let said = worker.cmd("secret.login_fill", fill(json!({ "ask": ask }))).expect_err("lapsed").to_string();
-    assert!(refused_on_grant(&said), "{said}");
+    let said = worker.cmd("secret.login_fill", fill(json!({ "ask": half }))).expect_err("no machine").to_string();
+    assert!(through(&said), "31 minutes on: {said}");
+    let said = worker.cmd("secret.login_fill", fill(json!({ "ask": ask }))).expect_err("used").to_string();
+    assert!(reason(&said).contains("used already"), "{said}");
+    h.clock.advance(208 * 60 * 1000);
+    let said = worker.cmd("secret.login_fill", fill(json!({ "ask": last }))).expect_err("no machine").to_string();
+    assert!(through(&said), "a minute before its lapse: {said}");
+    // Past its four hours, it is none, used or not.
+    h.clock.advance(2 * 60 * 1000);
+    for lapsed in [&ask, &half, &last, &never] {
+        let said = worker.cmd("secret.login_fill", fill(json!({ "ask": lapsed }))).expect_err("lapsed").to_string();
+        assert!(refused_on_grant(&said), "{said}");
+    }
 
     // Kept from projects' lists with no grant: to a project's thread it is
     // as one not kept.
@@ -399,6 +415,58 @@ async fn a_yes_from_a_member_who_is_not_the_owner_grants_no_fill() {
     if answered.is_ok() {
         let said = worker.cmd("secret.login_fill", json!({ "login": "GH_LOGIN", "field": "password", "target": "T1", "node": UNKNOWN_NODE, "ask": ask })).expect_err("not the owner's yes").to_string();
         assert!(refused_on_grant(&said), "{said}");
+    }
+    h.hub.stop().await;
+}
+
+/// One yes is one sign-in, whatever the hub does meanwhile: stopped and
+/// started again, it still has the ask used, for all the four hours its yes
+/// holds. One not used yet is as good as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_signed_in_with_stays_so_when_the_hub_restarts() {
+    async fn again(h: Hubbed) -> Hubbed {
+        let Hubbed { hub, owner, clock, _scratch } = h;
+        hub.stop().await;
+        let mut config = Config::at(_scratch.dir.join("hub"));
+        config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        Hubbed { hub, owner, clock, _scratch }
+    }
+    #[track_caller]
+    fn used_already(worker: &mut Client, ask: &str) {
+        for said in [fill_said(worker, SHOP, ask), code_of(worker, SHOP, ask).expect_err("no code").to_string()] {
+            assert!(reason(&said).contains("used already"), "{said}");
+        }
+    }
+    const MINUTE: i64 = 60 * 1000;
+    let h = start_hub("vault-login-restart").await;
+    drop(shop_worker(&h).await);
+    let mut member = h.client();
+    let project = member.created("project.create", json!({ "name": "Orders" }));
+    let thread = member.created("thread.create", json!({ "project": project, "title": "Order again" }));
+    drop(member);
+    let mut worker = h.thread(&thread);
+    let mut asks = Vec::new();
+    for _ in 0..2 {
+        let ask = raise(&mut worker, vec![approve("login", "Fill `SHOP_LOGIN`.", true)], false);
+        answer(&h, &ask, "login", "yes").await;
+        asks.push(ask);
+    }
+    let (used, unused) = (&asks[0], &asks[1]);
+    code_of(&mut worker, SHOP, used).expect("its one use");
+    drop(worker);
+
+    h.clock.advance(6 * MINUTE);
+    let h = again(h).await;
+    used_already(&mut h.thread(&thread), used);
+    h.clock.advance(233 * MINUTE);
+    let h = again(h).await;
+    let mut worker = h.thread(&thread);
+    used_already(&mut worker, used);
+    both_allowed(&mut worker, unused);
+    h.clock.advance(MINUTE);
+    for ask in &asks {
+        both_refused(&mut worker, ask);
     }
     h.hub.stop().await;
 }

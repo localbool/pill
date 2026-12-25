@@ -23,7 +23,7 @@ use sha2::Digest;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::keys::vault_lock::{is_vault_locked_err, vault_locked_err, VaultSecretKey};
-use crate::keys::{Keys, SecretOwner, Typed};
+use crate::keys::{ApprovedUse, Keys, SecretOwner, Typed};
 use crate::vault_unlock::{LeaseId, Material, Place, Use};
 use crate::way_in::WayIn;
 
@@ -45,9 +45,11 @@ pub const NOT_A_MACHINE_LOGIN: &str = "a login is filled only on a machine of th
 /// What a refused owner's command is told.
 pub(crate) const OWNER_ONLY: &str = "the vault is the owner's: only the workspace's owner keeps, deletes or grants a vaulted secret";
 
-/// How long an approved `spend` naming a card lets its asker fill it, when
-/// the spend names no lapse of its own.
-pub(crate) const SPEND_FILL_WINDOW_MS: i64 = 30 * 60 * 1000;
+/// How long an approval holds unused, from its yes: a `spend` naming a card
+/// that names no lapse of its own, and an ask naming a login. Four hours, as
+/// what the Vault password unlocks; one checkout or sign-in all the same
+/// ([`SPEND_CHECKOUT_MS`], [`SPEND_FILLS_MOST`]).
+pub(crate) const SPEND_FILL_WINDOW_MS: i64 = v::VAULT_UNLOCK_TTL_MS;
 
 /// Whether the hub answers `command` here, before the record sees it.
 pub(crate) fn is_vault_command(command: &Command) -> bool {
@@ -719,61 +721,58 @@ pub(crate) const SPEND_FILLS_MOST: u32 = 10;
 /// The most intake links a thread (or the member) may have open at once.
 pub(crate) const INTAKE_OPEN_MOST: usize = 20;
 
-/// The checkout an approved spend became with its first fill.
-struct SpendCheckout {
-    first: i64,
-    count: u32,
-    /// The one tab every fill of it goes to, once one was let through to a
-    /// machine ([`ApprovedUses::spend_pinned`]).
-    place: Option<Place>,
-}
+/// How long an approval given before the ledger was kept holds, when it
+/// names no lapse of its own ([`ApprovedUses::vouches_for`]).
+const UNRECORDED_WINDOW_MS: i64 = 30 * 60 * 1000;
 
-/// Each approved spend's checkout, by its ask and part.
-type SpendFills = std::collections::HashMap<(String, String), SpendCheckout>;
+/// The approvals [`ApprovedUses`] counts, as `keys.db` names them: a card's
+/// spend, by its ask and part, and an ask naming a login, whole.
+const SPEND_USE: &str = "spend";
+const LOGIN_USE: &str = "login";
 
-/// The uses each approved ask naming a login has allowed: when the first
-/// was, and how many (as a spend's fills).
-type LoginUses = std::collections::HashMap<String, (i64, u32)>;
-
-/// What approved asks have been used for on this hub: one hub's own
-/// ([`WayIn::approved_uses`]), let go by its clock alone, never by another
-/// hub's in the same process. In the hub's memory alone (a restart forgets
-/// them, so an approval's own 30-minute lapse still bounds it).
-#[derive(Default)]
+/// What approved asks have been used for on this hub
+/// ([`WayIn::approved_uses`]): kept in its `keys.db`, so an approval used
+/// before a restart is as used after it, and let go only once it has lapsed.
+/// What cannot be read or written there is refused.
 pub(crate) struct ApprovedUses {
-    /// The fills each approved spend part has allowed.
-    spends: std::sync::Mutex<SpendFills>,
-    /// The uses each approved ask naming a login has allowed.
-    logins: std::sync::Mutex<LoginUses>,
+    keys: std::sync::Arc<Keys>,
+    /// Since when they are kept there.
+    since: i64,
 }
 
 impl ApprovedUses {
+    pub(crate) fn open(keys: std::sync::Arc<Keys>, now: i64) -> Result<ApprovedUses, String> {
+        let since = keys.approved_uses_since(now)?;
+        Ok(ApprovedUses { keys, since })
+    }
+
+    /// Whether the yes to `part` may still be used, as far as what was kept
+    /// of its uses goes. A hub from before they were kept forgot them as it
+    /// stopped, so a yes given to it holds the thirty minutes it was given
+    /// for, never four hours: one used and lapsed there is not good again
+    /// here. A spend's own lapse is as it was.
+    fn vouches_for(&self, part: &pill_proto::Part, now: i64) -> bool {
+        let own_lapse = matches!(&part.spec, pill_proto::PartSpec::Spend { expires_at: Some(_), .. });
+        part.answer.as_ref().is_some_and(|answer| answer.at >= self.since || own_lapse || now < answer.at.saturating_add(UNRECORDED_WINDOW_MS))
+    }
+
     /// Counts one fill against an approved spend part: refused past its own
     /// checkout window or fill count, whatever the ask's other parts have
     /// left, and in another tab than the one it is pinned to. It pins none
     /// itself: the machine may yet turn out to fill nothing. One that names
     /// no `place` is refused further on: it is not counted, and begins
-    /// nothing.
-    fn spend_fill_counted(&self, ask: &AskId, part: &str, place: Option<&Place>, now: i64) -> Result<(), String> {
-        let mut fills = self.spends.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A spend's fills are never wanted past its own lapse.
-        fills.retain(|_, checkout| now.saturating_sub(checkout.first) <= SPEND_FILL_WINDOW_MS);
-        let key = (ask.to_string(), part.to_owned());
-        let Some(checkout) = fills.get_mut(&key) else {
-            if place.is_some() {
-                fills.insert(key, SpendCheckout { first: now, count: 1, place: None });
+    /// nothing. `expires_at`: the spend's own lapse, when it names one.
+    fn spend_fill_counted(&self, ask: &AskId, part: &str, place: Option<&Place>, expires_at: Option<i64>, now: i64) -> Result<(), String> {
+        self.keys.approved_use(SPEND_USE, ask.as_str(), part, Some(now), |kept| {
+            if kept.as_ref().is_some_and(|kept| used_up(kept, now)) {
+                return Err(spend_filled_already());
             }
-            return Ok(());
-        };
-        if now.saturating_sub(checkout.first) > SPEND_CHECKOUT_MS || checkout.count >= SPEND_FILLS_MOST {
-            return Err(spend_filled_already());
-        }
-        let Some(place) = place else { return Ok(()) };
-        if checkout.place.as_ref().is_some_and(|pinned| pinned != place) {
-            return Err(SPEND_ELSEWHERE.into());
-        }
-        checkout.count += 1;
-        Ok(())
+            let Some(place) = place else { return Ok(None) };
+            if kept.as_ref().and_then(|kept| kept.place.as_ref()).is_some_and(|pinned| pinned != place) {
+                return Err(SPEND_ELSEWHERE.into());
+            }
+            Ok(Some(used_once_more(kept, expires_at, now)))
+        })
     }
 
     /// Pins an approved spend part, counted already
@@ -782,27 +781,42 @@ impl ApprovedUses {
     /// refused where another tab was first, in one step, so of two at once
     /// one has it. Called last, when all else a fill needs is there.
     fn spend_pinned(&self, ask: &AskId, part: &str, place: &Place) -> Result<(), String> {
-        let mut fills = self.spends.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Let go since it was counted: past its lapse.
-        let checkout = fills.get_mut(&(ask.to_string(), part.to_owned())).ok_or_else(spend_filled_already)?;
-        if checkout.place.get_or_insert_with(|| place.clone()) != place {
-            return Err(SPEND_ELSEWHERE.into());
-        }
-        Ok(())
+        self.keys.approved_use(SPEND_USE, ask.as_str(), part, None, |kept| {
+            // Let go since it was counted: past its lapse.
+            let mut kept = kept.ok_or_else(spend_filled_already)?;
+            if kept.place.get_or_insert_with(|| place.clone()) != place {
+                return Err(SPEND_ELSEWHERE.into());
+            }
+            Ok(Some(kept))
+        })
     }
 
     /// Counts one use of a login on an approved ask: refused past its window
     /// ([`SPEND_CHECKOUT_MS`] from the first) or its count
     /// ([`SPEND_FILLS_MOST`]).
     fn login_use_counted(&self, ask: &AskId, now: i64) -> Result<(), String> {
-        let mut uses = self.logins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        uses.retain(|_, (first, _)| now.saturating_sub(*first) <= SPEND_FILL_WINDOW_MS);
-        let (first, count) = uses.entry(ask.to_string()).or_insert((now, 0));
-        if now.saturating_sub(*first) > SPEND_CHECKOUT_MS || *count >= SPEND_FILLS_MOST {
-            return Err(format!("this ask's login was used already: within {} minutes of the first use, at most {} times; raise a new ask", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST));
-        }
-        *count += 1;
-        Ok(())
+        self.keys.approved_use(LOGIN_USE, ask.as_str(), "", Some(now), |kept| {
+            if kept.as_ref().is_some_and(|kept| used_up(kept, now)) {
+                return Err(format!("this ask's login was used already: within {} minutes of the first use, at most {} times; raise a new ask", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST));
+            }
+            Ok(Some(used_once_more(kept, None, now)))
+        })
+    }
+}
+
+/// Whether an approval has no use left: past its window from the first, or
+/// its count.
+fn used_up(kept: &ApprovedUse, now: i64) -> bool {
+    now.saturating_sub(kept.first_at) > SPEND_CHECKOUT_MS || kept.count >= SPEND_FILLS_MOST
+}
+
+/// An approval used now, for the first time or again: kept past its lapse,
+/// four hours from its yes or its own `expires_at`.
+fn used_once_more(kept: Option<ApprovedUse>, expires_at: Option<i64>, now: i64) -> ApprovedUse {
+    let retain_until = now.saturating_add(SPEND_FILL_WINDOW_MS).max(expires_at.unwrap_or(0));
+    match kept {
+        Some(kept) => ApprovedUse { count: kept.count + 1, retain_until: retain_until.max(kept.retain_until), ..kept },
+        None => ApprovedUse { first_at: now, count: 1, place: None, retain_until },
     }
 }
 
@@ -840,6 +854,8 @@ pub(crate) struct SpendApproval {
     pub amount: Option<i64>,
     pub currency: String,
     pub by: pill_proto::MemberId,
+    /// The spend's own lapse, when it names one.
+    pub expires_at: Option<i64>,
 }
 
 impl SpendApproval {
@@ -954,13 +970,16 @@ fn spend_unlocked(part: &pill_proto::Part, card: &str, now: i64) -> Option<Spend
     if named.trim() != card || !yes || expires_at.is_some_and(|at| at <= now) {
         return None;
     }
-    Some(SpendApproval { amount: *amount, currency: currency.clone(), by: answer.by.clone()? })
+    Some(SpendApproval { amount: *amount, currency: currency.clone(), by: answer.by.clone()?, expires_at: *expires_at })
 }
 
 /// Whether `part` is a spend naming `card` approved now: a member's `yes`,
 /// not lapsed, given by the owner in the app or (only while the card lets
 /// his channels approve it) through his assistant, within its own lapse or
-/// 30 minutes of the yes. Its amount, currency and who said yes when it is.
+/// 4 hours of the yes. Its amount, currency and who said yes when it is. A
+/// yes given with the Vault password is its unlock's alone
+/// ([`spend_unlocked`]), whose uses are not counted here: the password
+/// turned off since, it approves nothing more.
 pub(crate) fn spend_approval(part: &pill_proto::Part, card: &str, now: i64, channels_may: bool) -> Option<SpendApproval> {
     let (pill_proto::PartSpec::Spend { card: Some(named), expires_at, amount, currency, .. }, Some(answer)) = (&part.spec, &part.answer) else { return None };
     if named != card || !matches!(answer.value, pill_proto::AnswerValue::Yes) || answer.lapsed.is_some() {
@@ -971,15 +990,18 @@ pub(crate) fn spend_approval(part: &pill_proto::Part, card: &str, now: i64, chan
     if answer.through == ASSISTANT_THROUGH && !channels_may {
         return None;
     }
+    if answer.through == v::VAULT_UNLOCK_THROUGH {
+        return None;
+    }
     if expires_at.unwrap_or(answer.at + SPEND_FILL_WINDOW_MS) <= now {
         return None;
     }
-    Some(SpendApproval { amount: *amount, currency: currency.clone(), by: answer.by.clone()? })
+    Some(SpendApproval { amount: *amount, currency: currency.clone(), by: answer.by.clone()?, expires_at: *expires_at })
 }
 
 /// Whether `part` is an `approve` naming `login` (in its `action` or
 /// `where`), answered yes in the app (never through a channel), not
-/// lapsed, within 30 minutes of the yes: who said yes when it is.
+/// lapsed, within 4 hours of the yes: who said yes when it is.
 pub(crate) fn login_approval(part: &pill_proto::Part, login: &str, now: i64) -> Option<pill_proto::MemberId> {
     let (pill_proto::PartSpec::Approve { action, place, .. }, Some(answer)) = (&part.spec, &part.answer) else { return None };
     let names = |text: &str| text.split(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ',' | '(' | ')' | ':' | ';')).any(|word| word.trim_end_matches(['.', '!', '?']) == login);
@@ -1425,7 +1447,7 @@ impl WayIn {
     ///   in one tab (`place`): open or answered, never
     ///   withdrawn, its answer not lapsed, approved by the owner in the app
     ///   or, through his assistant, only while the card lets his channels
-    ///   approve; within its lapse (30 minutes of its yes by default), its
+    ///   approve; within its lapse (4 hours of its yes by default), its
     ///   checkout window and fill count, and its amount and currency when
     ///   given. Of an ask with several such spends, the `part` named, else
     ///   the only one that amount and currency fit (`spend_part_for`). Of
@@ -1489,7 +1511,7 @@ impl WayIn {
             if row.thread.as_ref() != Some(&thread.id) && !spend_approved_for(&row, part, thread.project.as_ref()) {
                 continue;
             }
-            let Some(approval) = spend_approval(part, card, now, channels_may) else { continue };
+            let Some(approval) = spend_approval(part, card, now, channels_may).filter(|_| self.approved_uses.vouches_for(part, now)) else { continue };
             // Who said yes is the owner, unrevoked (defense in depth: the
             // record lets only a member answer a spend).
             let by = approval.by.clone();
@@ -1502,7 +1524,8 @@ impl WayIn {
             return Err(refused());
         }
         let part = spend_part_for(&approved, fill)?;
-        self.approved_uses.spend_fill_counted(ask, part, place, now).map_err(Rejected::not_allowed)?;
+        let expires_at = approved.iter().find(|(id, _)| *id == part).and_then(|(_, approval)| approval.expires_at);
+        self.approved_uses.spend_fill_counted(ask, part, place, expires_at, now).map_err(Rejected::not_allowed)?;
         Ok(Some(part.to_owned()))
     }
 
@@ -1691,7 +1714,7 @@ impl WayIn {
     /// its project); with none, the assistant on its source's default of
     /// `blanket`; or an approved `approve` ask naming the item (in its
     /// `action` or `where`) that its own thread raised, answered yes by the
-    /// owner in the app within 30 minutes, at most [`SPEND_FILLS_MOST`]
+    /// owner in the app within 4 hours, at most [`SPEND_FILLS_MOST`]
     /// uses within [`SPEND_CHECKOUT_MS`] of the first. Of an ask whose parts
     /// go together, none until every required one is answered.
     async fn vault_may_use_login(&self, caller: &VaultCaller, name: &str, ask: Option<&AskId>, policy: Option<&v::VaultPolicy>) -> Result<(), Rejected> {
@@ -1727,7 +1750,7 @@ impl WayIn {
         // Each part asked now is weighed on its own: another member's yes to
         // one never stands in the way of the owner's to another.
         for part in row.active_parts() {
-            let Some(by) = login_approval(part, name, now) else { continue };
+            let Some(by) = login_approval(part, name, now).filter(|_| self.approved_uses.vouches_for(part, now)) else { continue };
             let owner = self.record.read_fast(move |store| store.find::<Member>(by.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
             if owner.is_some_and(|row| !row.revoked && row.role == MemberRole::Owner) {
                 return self.approved_uses.login_use_counted(ask, now).map_err(Rejected::not_allowed);
@@ -2420,9 +2443,172 @@ mod tests {
         assert!(spend_approval(&part(yes(json!({}))), "OTHER", 2_000, false).is_none(), "another card");
         assert!(spend_approval(&part(yes(json!({ "lapsed": "the item moved on" }))), "CARD", 2_000, false).is_none(), "lapsed");
         assert!(spend_approval(&part(yes(json!({}))), "CARD", 1_000 + SPEND_FILL_WINDOW_MS, false).is_none(), "past its lapse");
+        // Four hours from the yes, to the millisecond.
+        assert_eq!((SPEND_FILL_WINDOW_MS, pill_proto::vault::VAULT_UNLOCK_TTL_MS), (14_400_000, 14_400_000));
+        for held in [30 * 60_000, 31 * 60_000, SPEND_FILL_WINDOW_MS - 1] {
+            assert!(spend_approval(&part(yes(json!({}))), "CARD", 1_000 + held, false).is_some(), "{held} ms on");
+        }
+        // Its own lapse is kept to, sooner or later than that.
+        for lapse in [60_000, 10 * SPEND_FILL_WINDOW_MS] {
+            let mut own = part(yes(json!({})));
+            let pill_proto::PartSpec::Spend { expires_at, .. } = &mut own.spec else { panic!("a spend") };
+            *expires_at = Some(lapse);
+            assert_eq!(spend_approval(&own, "CARD", lapse - 1, false).expect("held").expires_at, Some(lapse));
+            assert!(spend_approval(&own, "CARD", lapse, false).is_none());
+        }
+        // The Vault password's yes is its unlock's, never counted here: with
+        // the password turned off since, it pays for nothing more.
+        assert!(spend_approval(&part(yes(json!({ "through": v::VAULT_UNLOCK_THROUGH }))), "CARD", 2_000, true).is_none(), "its unlock's");
         assert!(spend_approval(&part(yes(json!({ "through": "assistant" }))), "CARD", 2_000, false).is_none(), "the assistant's yes, channels not allowed");
         assert!(spend_approval(&part(yes(json!({ "through": "assistant" }))), "CARD", 2_000, true).is_some(), "the assistant's yes, channels allowed");
         assert!(spend_approval(&part(json!({ "value": { "kind": "no" }, "by": owner, "at": 1_000, "through": "the app" })), "CARD", 2_000, false).is_none(), "a no");
+    }
+
+    #[test]
+    fn a_logins_yes_holds_four_hours() {
+        const AT: i64 = 1_000;
+        let part = |through: &str| -> pill_proto::Part {
+            serde_json::from_value(json!({
+                "id": "go",
+                "spec": { "kind": "approve", "action": "Fill `SITE_LOGIN`.", "does": "Signs in once.", "where": "example.com", "undo": "Sign out." },
+                "answer": { "value": { "kind": "yes" }, "by": "mem_01JD0000000000000000000003", "at": AT, "through": through },
+            }))
+            .unwrap()
+        };
+        for held in [0, 30 * 60_000, 31 * 60_000, SPEND_FILL_WINDOW_MS - 1] {
+            assert!(login_approval(&part("the app"), "SITE_LOGIN", AT + held).is_some(), "{held} ms on");
+        }
+        assert!(login_approval(&part("the app"), "SITE_LOGIN", AT + SPEND_FILL_WINDOW_MS).is_none(), "past its lapse");
+        assert!(login_approval(&part("the app"), "OTHER_LOGIN", AT).is_none(), "another login");
+        assert!(login_approval(&part(ASSISTANT_THROUGH), "SITE_LOGIN", AT).is_none(), "never through a channel");
+    }
+
+    /// A hub's folder, its `keys.db` opened as often as a hub starts on it.
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("pill-hub-approved-uses-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+
+        /// What a hub started now counts approvals with.
+        fn uses(&self, now: i64) -> ApprovedUses {
+            let kek = crate::keys::Kek::from_hex(&"07".repeat(32)).unwrap();
+            let keys = Keys::open_with_key(&self.0.join("keys.db"), &self.0.join("local.key"), kek).unwrap();
+            ApprovedUses::open(std::sync::Arc::new(keys), now).unwrap()
+        }
+
+        fn raw(&self) -> rusqlite::Connection {
+            rusqlite::Connection::open(self.0.join("keys.db")).unwrap()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A restart gives nothing back: neither the uses, nor the window, nor
+    /// the tab, as long as the approval could still be good.
+    #[test]
+    fn a_restart_never_forgets_what_an_approval_was_used_for() {
+        const NOW: i64 = 1_900_000_000_000;
+        let folder = Folder::new("restart");
+        let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
+        let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
+        let uses = folder.uses(NOW);
+        for _ in 0..SPEND_FILLS_MOST {
+            uses.spend_fill_counted(&ask(1), "pay", Some(&tab("T1")), None, NOW).unwrap();
+            uses.login_use_counted(&ask(1), NOW).unwrap();
+        }
+        // One use each, in one tab.
+        uses.spend_fill_counted(&ask(2), "pay", Some(&tab("T1")), None, NOW).unwrap();
+        uses.spend_pinned(&ask(2), "pay", &tab("T1")).unwrap();
+        uses.login_use_counted(&ask(2), NOW).unwrap();
+        drop(uses);
+
+        let uses = folder.uses(NOW + 60_000);
+        assert!(uses.spend_fill_counted(&ask(1), "pay", Some(&tab("T1")), None, NOW + 60_000).unwrap_err().contains("filled already"));
+        assert!(uses.login_use_counted(&ask(1), NOW + 60_000).unwrap_err().contains("used already"));
+        // Its checkout goes on where it was, in its own tab alone.
+        assert!(uses.spend_fill_counted(&ask(2), "pay", Some(&tab("T2")), None, NOW + 60_000).unwrap_err().contains("the one tab"));
+        assert!(uses.spend_pinned(&ask(2), "pay", &tab("T2")).unwrap_err().contains("the one tab"));
+        uses.spend_fill_counted(&ask(2), "pay", Some(&tab("T1")), None, NOW + 60_000).expect("its next field");
+        uses.spend_pinned(&ask(2), "pay", &tab("T1")).expect("the same tab");
+        uses.login_use_counted(&ask(2), NOW + 60_000).expect("its next use");
+        drop(uses);
+
+        // The window is the first use's, restarted or not.
+        for later in [SPEND_CHECKOUT_MS + 1, 60 * 60_000, SPEND_FILL_WINDOW_MS] {
+            let uses = folder.uses(NOW + later);
+            for n in [1, 2] {
+                assert!(uses.spend_fill_counted(&ask(n), "pay", Some(&tab("T1")), None, NOW + later).unwrap_err().contains("filled already"), "{later} ms on");
+                assert!(uses.login_use_counted(&ask(n), NOW + later).unwrap_err().contains("used already"), "{later} ms on");
+            }
+        }
+    }
+
+    /// A spend with a lapse of its own, days off, is remembered until then.
+    #[test]
+    fn a_spend_is_remembered_as_long_as_it_could_be_paid_with() {
+        const NOW: i64 = 1_900_000_000_000;
+        const LAPSE: i64 = NOW + 3 * 24 * 60 * 60_000;
+        let folder = Folder::new("own-lapse");
+        let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
+        let tab = Place { node: "nod_a".into(), target: "T1".into() };
+        folder.uses(NOW).spend_fill_counted(&ask, "pay", Some(&tab), Some(LAPSE), NOW).unwrap();
+        for later in [NOW + SPEND_FILL_WINDOW_MS + 1, LAPSE - 1, LAPSE] {
+            assert!(folder.uses(later).spend_fill_counted(&ask, "pay", Some(&tab), Some(LAPSE), later).unwrap_err().contains("filled already"), "{later}");
+        }
+    }
+
+    /// What it was used for unread or unwritten, an approval is not used.
+    #[test]
+    fn an_approval_whose_uses_cannot_be_kept_is_refused() {
+        const NOW: i64 = 1_900_000_000_000;
+        let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
+        let tab = Place { node: "nod_a".into(), target: "T1".into() };
+        let folder = Folder::new("unkept");
+        let uses = folder.uses(NOW);
+        uses.spend_fill_counted(&ask, "pay", Some(&tab), None, NOW).unwrap();
+        folder.raw().execute("UPDATE vault_approved_use SET count = -1", []).unwrap();
+        assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab), None, NOW).unwrap_err().contains("could not be read or kept"));
+        // Half a tab is no tab: it lets none in.
+        folder.raw().execute("UPDATE vault_approved_use SET count = 1, node = 'nod_a', target = NULL", []).unwrap();
+        assert!(uses.spend_pinned(&ask, "pay", &tab).unwrap_err().contains("the one tab"));
+        folder.raw().execute_batch("DROP TABLE vault_approved_use").unwrap();
+        for refused in [uses.spend_fill_counted(&ask, "pay", Some(&tab), None, NOW), uses.spend_pinned(&ask, "pay", &tab), uses.login_use_counted(&ask, NOW)] {
+            assert!(refused.unwrap_err().contains("could not be read or kept"));
+        }
+    }
+
+    /// A yes given to a hub that kept no uses holds the thirty minutes it
+    /// had there: it may have been used, and nothing says so. One given
+    /// since holds its four hours, however often the hub starts again.
+    #[test]
+    fn a_yes_from_before_uses_were_kept_holds_no_longer_than_it_did() {
+        const NOW: i64 = 1_900_000_000_000;
+        const MINUTE: i64 = 60_000;
+        let folder = Folder::new("unrecorded");
+        drop(folder.uses(NOW));
+        let uses = folder.uses(NOW + 60 * MINUTE);
+        let given = |at: i64, expires_at: Option<i64>| -> pill_proto::Part {
+            serde_json::from_value(json!({
+                "id": "pay",
+                "spec": { "kind": "spend", "vendor": "An airline", "item": "A flight", "amount": 25000, "currency": "EUR", "how_often": "once", "card": "CARD", "expires_at": expires_at },
+                "answer": { "value": { "kind": "yes" }, "by": "mem_01JD0000000000000000000003", "at": at, "through": "the app" },
+            }))
+            .unwrap()
+        };
+        let before = given(NOW - 10 * MINUTE, None);
+        assert!(uses.vouches_for(&before, NOW + 20 * MINUTE - 1));
+        assert!(!uses.vouches_for(&before, NOW + 20 * MINUTE));
+        assert!(uses.vouches_for(&given(NOW - 10 * MINUTE, Some(NOW + 600 * MINUTE)), NOW + 60 * MINUTE), "its own lapse");
+        assert!(uses.vouches_for(&given(NOW, None), NOW + 239 * MINUTE), "given since");
     }
 
     /// Another thread's yes is a project's threads' only as it was given:
@@ -2463,23 +2649,24 @@ mod tests {
     #[test]
     fn a_spend_is_pinned_by_the_first_fill_let_through() {
         const NOW: i64 = 1_900_000_000_000;
-        let uses = ApprovedUses::default();
+        let folder = Folder::new("pinned");
+        let uses = folder.uses(NOW);
         let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
         let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
         assert!(uses.spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("filled already"), "never counted");
         for target in ["T1", "T2", "T3"] {
-            uses.spend_fill_counted(&ask, "pay", Some(&tab(target)), NOW).expect("none pinned yet");
+            uses.spend_fill_counted(&ask, "pay", Some(&tab(target)), None, NOW).expect("none pinned yet");
         }
         uses.spend_pinned(&ask, "pay", &tab("T2")).expect("the first let through");
         assert!(uses.spend_pinned(&ask, "pay", &tab("T1")).unwrap_err().contains("the one tab"));
         uses.spend_pinned(&ask, "pay", &tab("T2")).expect("its next field");
-        assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab("T1")), NOW).unwrap_err().contains("the one tab"));
+        assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab("T1")), None, NOW).unwrap_err().contains("the one tab"));
         // Three counted before, and none for the refused.
-        assert_eq!((0..10).filter(|_| uses.spend_fill_counted(&ask, "pay", Some(&tab("T2")), NOW).is_ok()).count(), 7);
+        assert_eq!((0..10).filter(|_| uses.spend_fill_counted(&ask, "pay", Some(&tab("T2")), None, NOW).is_ok()).count(), 7);
     }
 
     /// One hub's approvals: ten uses, within five minutes of the first,
-    /// each window's last millisecond in it; forgotten once thirty have
+    /// each window's last millisecond in it; forgotten once four hours have
     /// passed.
     #[test]
     fn an_approvals_uses_end_with_their_count_and_their_window() {
@@ -2487,10 +2674,11 @@ mod tests {
         let asks = ["ask_01JD0000000000000000000071", "ask_01JD0000000000000000000072"].map(|id| AskId::parse(id).unwrap());
         let tab = Place { node: "nod_a".into(), target: "T1".into() };
         type Count<'a> = &'a dyn Fn(&ApprovedUses, &AskId, i64) -> Result<(), String>;
-        let spend: Count = &|uses, ask, now| uses.spend_fill_counted(ask, "pay", Some(&tab), now);
+        let spend: Count = &|uses, ask, now| uses.spend_fill_counted(ask, "pay", Some(&tab), None, now);
         let login: Count = &|uses, ask, now| uses.login_use_counted(ask, now);
-        for count in [spend, login] {
-            let uses = ApprovedUses::default();
+        for (count, name) in [(spend, "ends-spend"), (login, "ends-login")] {
+            let folder = Folder::new(name);
+            let uses = folder.uses(NOW);
             assert_eq!((0..12).filter(|_| count(&uses, &asks[0], NOW).is_ok()).count(), 10);
             // Another ask has its own.
             count(&uses, &asks[1], NOW).expect("its first");
@@ -2502,7 +2690,8 @@ mod tests {
             count(&uses, &asks[0], NOW + SPEND_FILL_WINDOW_MS + 1).expect("forgotten, and begun again");
         }
         // What is past its lapse is let go, not only passed over.
-        let uses = ApprovedUses::default();
+        let folder = Folder::new("let-go");
+        let uses = folder.uses(NOW);
         for ask in &asks {
             spend(&uses, ask, NOW).unwrap();
             login(&uses, ask, NOW).unwrap();
@@ -2510,7 +2699,8 @@ mod tests {
         let third = AskId::parse("ask_01JD0000000000000000000073").unwrap();
         spend(&uses, &third, NOW + SPEND_FILL_WINDOW_MS + 1).unwrap();
         login(&uses, &third, NOW + SPEND_FILL_WINDOW_MS + 1).unwrap();
-        assert_eq!((uses.spends.lock().unwrap().len(), uses.logins.lock().unwrap().len()), (1, 1));
+        let left = |kind: &str| -> i64 { folder.raw().query_row("SELECT count(*) FROM vault_approved_use WHERE kind = ?1", [kind], |row| row.get(0)).unwrap() };
+        assert_eq!((left("spend"), left("login")), (1, 1));
     }
 
     /// Two hubs in one process, their clocks apart: neither lets go of, nor
@@ -2522,21 +2712,22 @@ mod tests {
         const LATER: i64 = NOW + 2 * SPEND_FILL_WINDOW_MS;
         let ask = AskId::parse("ask_01JD0000000000000000000071").unwrap();
         let tab = |target: &str| Place { node: "nod_a".into(), target: target.into() };
-        let (early, late) = (ApprovedUses::default(), ApprovedUses::default());
+        let (one, other) = (Folder::new("early"), Folder::new("late"));
+        let (early, late) = (one.uses(NOW), other.uses(LATER));
         for _ in 0..SPEND_FILLS_MOST {
-            early.spend_fill_counted(&ask, "pay", Some(&tab("T1")), NOW).unwrap();
+            early.spend_fill_counted(&ask, "pay", Some(&tab("T1")), None, NOW).unwrap();
             early.login_use_counted(&ask, NOW).unwrap();
         }
         early.spend_pinned(&ask, "pay", &tab("T1")).unwrap();
         // The other's are all there still, and its tab is its own.
         for _ in 0..SPEND_FILLS_MOST {
-            late.spend_fill_counted(&ask, "pay", Some(&tab("T2")), LATER).unwrap();
+            late.spend_fill_counted(&ask, "pay", Some(&tab("T2")), None, LATER).unwrap();
             late.login_use_counted(&ask, LATER).unwrap();
         }
         late.spend_pinned(&ask, "pay", &tab("T2")).unwrap();
         // Each is as used up as it was, and pinned where it was.
         for (uses, now, mine, other) in [(&early, NOW, "T1", "T2"), (&late, LATER, "T2", "T1")] {
-            assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab(mine)), now).unwrap_err().contains("filled already"));
+            assert!(uses.spend_fill_counted(&ask, "pay", Some(&tab(mine)), None, now).unwrap_err().contains("filled already"));
             assert!(uses.login_use_counted(&ask, now).unwrap_err().contains("used already"));
             uses.spend_pinned(&ask, "pay", &tab(mine)).unwrap();
             assert!(uses.spend_pinned(&ask, "pay", &tab(other)).unwrap_err().contains("the one tab"));
@@ -2588,7 +2779,7 @@ mod tests {
     /// none that says what it pays.
     #[test]
     fn a_spend_with_no_amount_fits_no_fill_that_names_one() {
-        let its = |amount: Option<i64>, currency: &str| SpendApproval { amount, currency: currency.into(), by: pill_proto::MemberId::parse("mem_01JD0000000000000000000003").unwrap() };
+        let its = |amount: Option<i64>, currency: &str| SpendApproval { amount, currency: currency.into(), by: pill_proto::MemberId::parse("mem_01JD0000000000000000000003").unwrap(), expires_at: None };
         let fill = |extra: Value| -> v::SecretCardFill {
             let mut args = json!({ "card": "CARD", "field": "card_cvv" });
             args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());

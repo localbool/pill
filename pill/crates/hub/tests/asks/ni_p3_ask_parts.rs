@@ -150,6 +150,43 @@ async fn a_lease_is_lent_once_to_its_thread_and_never_written() {
     }
 }
 
+/// A lease that says no length lasts four hours from its yes, and is spent
+/// by its one use all the same; a length out of bounds is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lease_that_says_no_length_lasts_four_hours() {
+    let h = start_hub("ni-p3-lease-default").await;
+    let unsaid = || {
+        let mut parts = lease_part();
+        parts[0].as_object_mut().unwrap().remove("ttl_secs");
+        parts
+    };
+    for bad in [0, 59, 86_401] {
+        let mut parts = lease_part();
+        parts[0]["ttl_secs"] = json!(bad);
+        let refused = h.send(h.agent(), "ask.raise", json!({ "thread": h.thread, "title": "Lend the Cloudflare token?", "context": CONTEXT, "blocking": false, "parts": parts })).await;
+        assert!(refused.is_err(), "{bad}: {refused:?}");
+    }
+    let mut lent = Vec::new();
+    for _ in 0..2 {
+        let ask = h.raise(h.agent(), unsaid()).await;
+        h.send(h.member(), "integration.secret_lease_unlock", json!({ "ask": ask, "part": "p1" })).await.unwrap();
+        h.answer(&ask, json!({ "kind": "yes" })).await.expect("lent");
+        let PartSpec::SecretLease { ttl_secs, lease_expires_at, lease_id, .. } = h.ask(&ask).await.parts[0].spec.clone() else { panic!("a lease") };
+        assert_eq!((ttl_secs, lease_expires_at), (14_400, Some(T0 + 14_400_000)));
+        secret_leases::admit_answered(&h.hub.way, &ask).await;
+        let lease = lease_id.expect("a lease id");
+        h.hub.way.secret_leases().seal(&lease, Sealed::new(SECRET.as_bytes().to_vec()), T0).unwrap();
+        lent.push((ask, lease));
+    }
+    h.clock.advance(14_400_000 - 1);
+    let (ask, lease) = &lent[0];
+    assert!(secret_leases::take_for_run(&h.hub.way, ask, lease, &h.thread, "api.cloudflare.com").await.unwrap().is_some());
+    assert_eq!(secret_leases::take_for_run(&h.hub.way, ask, lease, &h.thread, "api.cloudflare.com").await.unwrap_err(), LeaseRefusal::Used);
+    h.clock.advance(1);
+    let (ask, lease) = &lent[1];
+    assert_eq!(secret_leases::take_for_run(&h.hub.way, ask, lease, &h.thread, "api.cloudflare.com").await.unwrap_err(), LeaseRefusal::Expired);
+}
+
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {

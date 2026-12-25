@@ -932,8 +932,8 @@ pub enum PartSpec {
         /// Where it is used: one host or service.
         #[serde(default)]
         target_host: String,
-        /// How long the lease lasts: 60 to 86,400 seconds.
-        #[serde(default)]
+        /// How long the lease lasts: 60 to 86,400 seconds. Default: 14,400 (4 hours).
+        #[serde(default = "default_lease_ttl_secs")]
         ttl_secs: u32,
         #[serde(default)]
         why: String,
@@ -1245,7 +1245,7 @@ impl PartKind {
             PartKind::ComputerUse => &["what"],
             PartKind::OutwardDraft => &["to", "subject", "body"],
             PartKind::PreflightApproval => &["action", "target", "undo"],
-            PartKind::SecretLease => &["vault_integration", "item_name", "target_host", "ttl_secs", "why"],
+            PartKind::SecretLease => &["vault_integration", "item_name", "target_host", "why"],
             PartKind::VaultUnlock => &["secret", "reason"],
         }
     }
@@ -1353,7 +1353,7 @@ impl PartKind {
                 "vault_integration": "bitwarden",
                 "item_name": "Cloudflare API token",
                 "target_host": "api.cloudflare.com",
-                "ttl_secs": 900,
+                "ttl_secs": 14400,
                 "why": "Purge the website's cache after the deploy",
                 "env": "CLOUDFLARE_API_TOKEN"
             }),
@@ -1546,6 +1546,14 @@ pub const LEASE_WHY_MOST: usize = 240;
 pub const LEASE_TTL_LEAST: u32 = 60;
 /// The longest lease, in seconds: a day.
 pub const LEASE_TTL_MOST: u32 = 86_400;
+/// A lease that says no `ttl_secs`: four hours, in seconds, as what the
+/// Vault password unlocks ([`crate::vault::VAULT_UNLOCK_TTL_MS`]).
+pub const LEASE_TTL_DEFAULT: u32 = 14_400;
+
+fn default_lease_ttl_secs() -> u32 {
+    LEASE_TTL_DEFAULT
+}
+
 /// What a lease's id begins with.
 pub const LEASE_ID_PREFIX: &str = "slse_";
 
@@ -5398,6 +5406,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A lease that says no length lasts four hours, as what the Vault
+    /// password unlocks does; one that says a length is held to its bounds.
+    #[test]
+    fn a_lease_lasts_four_hours_unless_it_says_otherwise() {
+        assert_eq!(i64::from(LEASE_TTL_DEFAULT) * 1_000, crate::vault::VAULT_UNLOCK_TTL_MS);
+        let lease = |ttl_secs: Option<Value>| {
+            let mut part = PartKind::SecretLease.example();
+            part.as_object_mut().unwrap().remove("ttl_secs");
+            if let Some(ttl_secs) = ttl_secs {
+                part["ttl_secs"] = ttl_secs;
+            }
+            serde_json::from_value::<NewPart>(part)
+        };
+        let lasts = |part: &NewPart| if let PartSpec::SecretLease { ttl_secs, .. } = &part.spec { *ttl_secs } else { panic!("a lease") };
+        let unsaid = lease(None).unwrap();
+        assert_eq!((lasts(&unsaid), check_parts(std::slice::from_ref(&unsaid)).len()), (14_400, 0));
+        for said in [60, 300, 900, 14_400, 86_400] {
+            let part = lease(Some(said.into())).unwrap();
+            assert_eq!((lasts(&part), check_parts(std::slice::from_ref(&part)).len()), (said, 0));
+        }
+        for bad in [0, 59, 86_401] {
+            let refused = check_parts(&[lease(Some(bad.into())).unwrap()]);
+            assert_eq!(refused.len(), 1, "{bad}");
+        }
+        assert!(lease(Some(Value::Null)).is_err(), "null is no length");
     }
 
     /// NI-P3 residual: an outward draft's one-line subject takes a
