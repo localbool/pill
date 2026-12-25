@@ -3521,13 +3521,14 @@ pub(crate) fn routine_upsert(ctx: &mut Ctx, a: &RoutineUpsert) -> R<Output> {
                 row.pending = None;
             }
             row.when = a.when.clone();
-            row.does = upsert_does(a);
+            let did = std::mem::replace(&mut row.does, upsert_does(a));
+            row.does = super::routine::kept_does(&did, row.does);
             row.settings.place = place;
             row.settings.target = a.target.clone();
             let was = row.state;
             row.state = if a.on { RoutineState::On } else { RoutineState::Off };
             row.assistant = Some(owner);
-            super::routine::check(ctx, &row.scope, &row.name, &row.reads, &row.when, &row.does, &row.settings, &row.gate)?;
+            super::routine::check_changed(ctx, &did, &row)?;
             ctx.put(&mut row)?;
             audit(ctx, format!("Changed {owner_name}'s routine {}", row.name), AuditSubject { kind: "routine".into(), id: row.id.to_string(), name: row.name.clone() }, "assistant.routine.upsert", vec![before])?;
             // Said as any change to a routine is: what runs it (the hub's

@@ -51,6 +51,9 @@ import { announce } from "../shell/Announcer";
 import type { Choice } from "./Picker";
 import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, unaskedSpeed } from "./effortChoice";
 import { speedsOf } from "./pickRows";
+import { usePickerData } from "./pickerData";
+import { shownHarness } from "../kit/modelPick";
+import { Bolts } from "../kit/ModelPicker";
 import { fallbacksOf } from "../settings/effortPick";
 import type { SetWith, SpeedWith } from "./effortChoice";
 import { useChosenThreads, useThreadReaching } from "../settings/Reach";
@@ -114,7 +117,7 @@ import { giveBack, givenBack, pickOf, tookBack } from "./takeBack";
 import { noteSendError, sendErrorFor, tookSendError } from "./sendError";
 import { plainOf } from "../attach/userText";
 import { canRetarget, steerOf } from "./queuedSteer";
-import { queuePlan, runOnPick, sameTarget, stampOf, steersInto, switchLabel, switchShort, tailTarget, targetLabel, targetOf, targetTook, wireTarget } from "./handoffHints";
+import { queuePlan, runOnPick, sameTarget, stampOf, steersInto, switchChip, switchLabel, tailTarget, targetLabel, targetOf, targetTook, wireTarget } from "./handoffHints";
 import type { ExecutionTarget, QueueStep, Target } from "./handoffHints";
 import { clampTop, hubPlace, movable, reorder, slotAt, stepTo } from "./queuedOrder";
 import type { Pending, SteerAnswer } from "./pending";
@@ -243,6 +246,8 @@ function Queued(props: {
   plan: Map<string, QueueStep>;
   /** What the composer's picker names now: a queued message can be moved onto it. */
   pick: Target | null;
+  /** A harness's own picture, where the hub keeps one: a switch's chip wears the mark the composer's chip does. */
+  iconOf: (harness: string | null | undefined) => string | null;
   onEdit: (m: Row) => void;
   /** Send now taken by the running turn: the reader's own say, as a Send is (the thread goes to its end). */
   onSent?: () => void;
@@ -616,17 +621,38 @@ function Queued(props: {
                   >
                     <Ic i="i-grip" class="ic s" />
                   </button>
-                  <span class="qc">
-                    {/* Where the line switches target: a chip in the row (never a row of its own, so a drag's one row
-                        height holds) saying only what changes, the whole switch in its title and label; its menu moves
-                        the member's own message onto the picker's target or back. */}
+                  <span class={{ qc: true, "qc-x": !!props.plan.get(id())?.switches }}>
+                    <Show when={dictatedText(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryDictated(m()))}>
+                      <DictatedMark />
+                    </Show>
+                    <span class="qt" title={plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}>
+                      {plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}
+                    </span>
+                    {/* Where the line switches target: a chip after the message's words, or under them in a 44px row
+                        (never a row of its own, so a drag's one row height holds), saying only what changes, the whole
+                        switch in its title and label; its menu moves the member's own message onto the picker's target
+                        or back. */}
                     <Show when={props.plan.get(id())?.switches ? props.plan.get(id()) : null}>
                       {(step) => {
                         const full = () => switchLabel(step().prev, step().at);
+                        const said = () => switchChip(step().prev, step().at);
                         const chip = () => (
                           <span class="qxp">
-                            <Ic i="i-swap" class="ic s" />
-                            <span class="qxl">{switchShort(step().prev, step().at)}</span>
+                            <Show when={said().harness} fallback={<Ic i="i-swap" class="ic s" />}>
+                              <Pg harness={said().harness} icon={props.iconOf(said().harness)} />
+                            </Show>
+                            <Show when={said().name}>
+                              <span class="qxl">{said().name}</span>
+                            </Show>
+                            <Show when={said().speed}>
+                              <span class="qxs">
+                                {/* The bolts divide a speed from what stands before it; Standard has none, so a dot does. */}
+                                <Show when={said().bolts} fallback={said().name ? <span>·</span> : null}>
+                                  <Bolts n={said().bolts as 1 | 2} class="qxb" />
+                                </Show>
+                                <span>{said().speed}</span>
+                              </span>
+                            </Show>
                           </span>
                         );
                         return (
@@ -657,12 +683,6 @@ function Queued(props: {
                         );
                       }}
                     </Show>
-                    <Show when={dictatedText(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryDictated(m()))}>
-                      <DictatedMark />
-                    </Show>
-                    <span class="qt" title={plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}>
-                      {plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}
-                    </span>
                   </span>
                   {/* On the phone the row ends in one thing, "More": a menu titled with the message, which holds the row's
                       actions, so the message keeps its one line and the row its 44px (T5). */}
@@ -917,6 +937,8 @@ export function Composer(props: {
   // A new discussion starts where the project's discussions run, until somewhere else is picked.
   const [picked, setPicked] = createSignal(false);
   const m = useModel();
+  // The pickers' shared catalogue: read only as a pick is made, for the row a default is shown on.
+  const pickerData = usePickerData(m);
   const health = useHealth();
   // Steered into: a turn that runs now, as the record takes a steer (its state running). Never one waiting in the
   // queue for a slot, nor one only wanted, which a steer would miss.
@@ -2789,10 +2811,12 @@ export function Composer(props: {
       // The default's speed shown until a model is picked is never carried onto the new thread unasked: a pick that
       // only carries it (as far as the picked model and harness offer it) starts at Standard. Only a speed the member
       // picks is sent (`createdOn`).
-      const shownSpeed = picked() || inProject() ? null : ((defaultChoice() as { speed?: string | null }).speed ?? null);
+      const shown = (picked() || inProject() ? {} : defaultChoice()) as { model?: string | null; harness?: string | null; speed?: string | null };
+      // A default saved with no harness runs as the row it is shown on.
+      const from = shown.speed ? shownHarness(pickerData.index(), { model: shown.model ?? null, harness: shown.harness ?? null, effort: null }) : null;
       setPicked(true);
       const offered = speedsOf(m.models().find((x) => x.name === c.model));
-      return setChoice({ ...c, speed: unaskedSpeed(c.speed, shownSpeed, offered, c.harness) });
+      return setChoice({ ...c, speed: unaskedSpeed(c.speed, shown.speed, offered, c.harness, from) });
     }
     const was = current();
     // While a turn runs (`runsNow`; a thread waiting for a slot is handed off as one at rest is, its refusal said) a
@@ -2922,6 +2946,7 @@ export function Composer(props: {
           rev={Number(props.row?.rev) || 0}
           plan={plan()}
           pick={staged() ?? threadTarget()}
+          iconOf={pickerData.iconOf}
           onSent={props.onSent}
           onEdit={(m) => {
             // The draft is kept as it stands, and its tags held, until the edit is done.

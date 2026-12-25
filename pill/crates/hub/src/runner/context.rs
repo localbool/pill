@@ -3212,16 +3212,20 @@ pub(super) const SERVICE_TIER_OPTION: &str = "serviceTier";
 pub(super) const FAST_MODE_OPTION: &str = "fastMode";
 
 /// The harness option a turn's speed goes as, for a harness that takes
-/// one natively: Codex and Codex Security its `serviceTier` (`fast`,
+/// one natively ([`pill_proto::api::harness_takes_speed`], by which a pick
+/// is checked as it is written too): Codex and Codex Security its `serviceTier` (`fast`,
 /// `ultrafast`, `flex`), Claude Code `fastMode` for `fast` alone. None for
 /// `standard` (none), a word of no known speed, and every other harness:
 /// OpenCode's driver and Pi's RPC take no speed, nor a service tier, so a
 /// speed is never smuggled into them by another option.
 pub(super) fn speed_option(harness: &str, speed: Option<&str>) -> Option<(&'static str, serde_json::Value)> {
     let speed = speed.and_then(pill_proto::catalog::normalize_speed).filter(|s| *s != pill_proto::catalog::STANDARD_SPEED)?;
+    if !pill_proto::api::harness_takes_speed(harness, speed) {
+        return None;
+    }
     match pill_proto::api::harness_id(harness).as_str() {
         "codex" | "codex-security" => Some((SERVICE_TIER_OPTION, serde_json::Value::String(speed.to_owned()))),
-        "claude-code" if speed == "fast" => Some((FAST_MODE_OPTION, serde_json::Value::Bool(true))),
+        "claude-code" => Some((FAST_MODE_OPTION, serde_json::Value::Bool(true))),
         _ => None,
     }
 }

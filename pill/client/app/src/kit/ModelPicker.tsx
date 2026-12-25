@@ -54,6 +54,7 @@ import {
   harnessesOf,
   keptEffort,
   openChange,
+  pressedSpeed,
   mostRows,
   openScroll,
   openingView,
@@ -68,6 +69,7 @@ import {
   shownRows,
   speedBolts,
   speedFor,
+  runsAt,
   speedOn,
   stateIsFault,
   stopIndex,
@@ -491,12 +493,21 @@ export function PickPanel(props: PanelProps): JSX.Element {
     show(id);
   };
   /**
+   * The chosen speed as it runs on the chosen row (`runsAt`), never one saved that its model or harness no longer
+   * takes: the segment lit, and what an effort or a harness changed carries. So a press on another segment is always a
+   * change of speed, and one on the lit segment only where it clears a saved speed that is not run (`pressedSpeed`).
+   */
+  const speedNow = (): string | null => {
+    const c = cur();
+    return c ? runsAt(c, v().speed) : (v().speed ?? null);
+  };
+  /**
    * Chooses a row's model. `shut`: the press was on a bar, or Enter in the field: model, harness and effort in one. A
    * speed goes with the model it was picked for: another model starts at Standard (a bar's press closes the picker at
    * once, so nothing unseen is ever carried to it); the same model keeps it as far as this row offers it.
    */
   const choose = (r: PickRow, effort: string | null, shut: boolean) => {
-    emit({ model: r.model, harness: r.harness, effort: effort ?? null, speed: r.model === v().model ? speedOn(r, v().speed, speeds()) : null });
+    emit({ model: r.model, harness: r.harness, effort: effort ?? null, speed: r.model === v().model ? speedOn(r, speedNow(), speeds()) : null });
     // A model with efforts or speeds keeps the picker open: the dock is then right for it.
     if (shut || !((r.efforts?.length ?? 0) || rowSpeeds(r, speeds()).length)) return props.close();
     redraw();
@@ -506,7 +517,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
     if (!c || r === c) return;
     // The list follows to the new harness when it was showing the old one's.
     const follow = !q().trim() && view() === c.harness;
-    emit(swapHarness(r, v().effort, v().speed ?? null, speeds()));
+    emit(swapHarness(r, v().effort, speedNow(), speeds()));
     if (follow) {
       setView(r.harness);
       // The box takes the new harness's height, as the strip's own change of view does.
@@ -838,7 +849,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
                   unset={props.unset}
                   onSet={(e) => {
                     // A saved speed its model or harness no longer offers is never sent again with the effort.
-                    emit({ model: c().model, harness: c().harness, effort: e, speed: speedOn(c(), v().speed, speeds()) });
+                    emit({ model: c().model, harness: c().harness, effort: e, speed: speedNow() });
                     redraw();
                   }}
                 />
@@ -847,7 +858,8 @@ export function PickPanel(props: PanelProps): JSX.Element {
                 <SpeedStrip
                   row={c()}
                   speeds={rowSpeeds(c(), speeds())}
-                  speed={v().speed ?? null}
+                  speed={speedNow()}
+                  saved={v().speed ?? null}
                   onSet={(s) => {
                     emit({ model: c().model, harness: c().harness, effort: v().effort, speed: s });
                     redraw();
@@ -906,14 +918,14 @@ function HarnessSwitch(props: { rows: readonly PickRow[]; cur: PickRow; onPick: 
  * wrap), Space and Enter choose the focused one. The chosen segment is the slider's own ink, so it reads the same on a
  * popover and a sheet.
  */
-function SpeedStrip(props: { row: PickRow; speeds: readonly string[]; speed: string | null; onSet: (speed: string | null) => void }): JSX.Element {
+function SpeedStrip(props: { row: PickRow; speeds: readonly string[]; speed: string | null; saved: string | null; onSet: (speed: string | null) => void }): JSX.Element {
   let group: HTMLDivElement | undefined;
   // Standard is the pick of none; a speed the model is not offered (or `flex`, never shown) lights no segment.
   const on = () => props.speed ?? "standard";
   const focusable = () => (props.speeds.includes(on()) ? on() : props.speeds[0]);
   const set = (s: string) => {
-    const next = s === "standard" ? null : s;
-    if (next !== (props.speed ?? null)) props.onSet(next);
+    const next = pressedSpeed(s, props.speed, props.saved);
+    if (next !== undefined) props.onSet(next);
   };
   return (
     <div

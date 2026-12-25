@@ -652,9 +652,9 @@ fn create_thread_minted(
         Some(given) => {
             may_choose_speed(ctx, Some(given), "thread.create")?;
             if matches!(ctx.actor, Actor::Routine { .. }) {
-                offered_speed(ctx, model.as_deref(), given)?
+                offered_speed(ctx, model.as_deref(), harness.as_deref(), given)?
             } else {
-                Some(given_speed(ctx, model.as_deref(), given)?)
+                Some(given_speed(ctx, model.as_deref(), harness.as_deref(), given)?)
             }
         }
         None => None,
@@ -2807,33 +2807,63 @@ pub(crate) fn may_choose_speed(ctx: &Ctx, speed: Option<&str>, command: &str) ->
     Ok(())
 }
 
-/// A speed (service tier) a member gave for `model`, canonical
-/// ([`pill_proto::catalog::normalize_speed`]): `standard` on any model;
-/// another only where the model offers it. A model whose speeds are not
-/// known offers `standard` alone.
-pub(crate) fn given_speed(ctx: &Ctx, model: Option<&str>, given: &str) -> R<String> {
+/// A speed (service tier) a member gave for `model` in `harness`, canonical
+/// ([`pill_proto::catalog::normalize_speed`]): `standard` on any; another
+/// only where the model offers it and the harness can send it
+/// ([`pill_proto::api::harness_takes_speed`]). A model whose speeds are not
+/// known offers `standard` alone. With no harness named (the hub picks one)
+/// only the model is checked: the turn's own clamp holds it to its harness.
+pub(crate) fn given_speed(ctx: &Ctx, model: Option<&str>, harness: Option<&str>, given: &str) -> R<String> {
     let Some(speed) = pill_proto::catalog::normalize_speed(given) else {
         return invalid(format!("`{}` is no speed: one of {}", one_line(given.trim()), pill_proto::catalog::SPEED_ORDER.join(", ")));
     };
-    match offered_speed(ctx, model, speed)? {
-        Some(speed) => Ok(speed),
-        None => {
-            let speeds = model_speeds(ctx, model)?;
-            let offered = if speeds.is_empty() { pill_proto::catalog::STANDARD_SPEED.to_owned() } else { speeds.join(", ") };
-            invalid(format!("{} offers no speed `{speed}`: it offers {offered}", model.unwrap_or("its model")))
+    if !model_offers_speed(ctx, model, speed)? {
+        let speeds = model_speeds(ctx, model)?;
+        let offered = if speeds.is_empty() { pill_proto::catalog::STANDARD_SPEED.to_owned() } else { speeds.join(", ") };
+        return invalid(format!("{} offers no speed `{speed}`: it offers {offered}", model.unwrap_or("its model")));
+    }
+    match harness {
+        Some(harness) if !pill_proto::api::harness_takes_speed(harness, speed) => {
+            let takes: Vec<&str> = pill_proto::catalog::SPEED_ORDER.iter().copied().filter(|s| pill_proto::api::harness_takes_speed(harness, s)).collect();
+            invalid(format!("the harness `{harness}` runs no speed `{speed}`: it runs {}", takes.join(", ")))
         }
+        _ => Ok(speed.to_owned()),
     }
 }
 
-/// [`given_speed`], with none for one `model` does not offer (and for a
-/// word of no known speed): a routine's run never fails on it, and runs at
+/// Whether `model` offers `speed` (canonical): `standard` any does.
+fn model_offers_speed(ctx: &Ctx, model: Option<&str>, speed: &str) -> R<bool> {
+    Ok(speed == pill_proto::catalog::STANDARD_SPEED || model_speeds(ctx, model)?.iter().any(|s| s == speed))
+}
+
+/// [`given_speed`], with none for one `model` does not offer or `harness`
+/// cannot send (and for a word of no known speed): a routine's run, or the
+/// yes to a project a thread asked for, never fails on it, and runs at
 /// `standard` instead.
-pub(crate) fn offered_speed(ctx: &Ctx, model: Option<&str>, given: &str) -> R<Option<String>> {
+pub(crate) fn offered_speed(ctx: &Ctx, model: Option<&str>, harness: Option<&str>, given: &str) -> R<Option<String>> {
     let Some(speed) = pill_proto::catalog::normalize_speed(given) else { return Ok(None) };
-    if speed == pill_proto::catalog::STANDARD_SPEED {
-        return Ok(Some(speed.to_owned()));
-    }
-    Ok(model_speeds(ctx, model)?.iter().any(|s| s == speed).then(|| speed.to_owned()))
+    Ok((model_offers_speed(ctx, model, speed)? && harness.is_none_or(|h| pill_proto::api::harness_takes_speed(h, speed))).then(|| speed.to_owned()))
+}
+
+/// A speed kept as it was while what it was picked for moves to `harness`
+/// with no speed named: none (`standard`) where that harness cannot send
+/// it, so a faster one never waits there unseen. No harness: kept.
+pub(crate) fn kept_speed(harness: Option<&str>, kept: Option<String>) -> Option<String> {
+    kept.filter(|speed| match (harness, pill_proto::catalog::normalize_speed(speed)) {
+        (Some(harness), Some(speed)) => pill_proto::api::harness_takes_speed(harness, speed),
+        _ => true,
+    })
+}
+
+/// Whether `now` (a model, a harness and a speed) restates the speed saved
+/// as `was`: the same model in the same harness by any of its names, at the
+/// same speed by any of its. One is kept ([`kept_speed`]), never checked as
+/// a new pick ([`given_speed`]): a speed saved before its harness was looked
+/// at never blocks a change to anything else.
+pub(crate) fn same_speed_pick(was: (Option<&str>, Option<&str>, Option<&str>), now: (Option<&str>, Option<&str>, Option<&str>)) -> bool {
+    let harness = |h: Option<&str>| h.map(pill_proto::api::harness_id);
+    let speed = |s: Option<&str>| s.and_then(pill_proto::catalog::normalize_speed);
+    was.0 == now.0 && harness(was.1) == harness(now.1) && speed(was.2).is_some() && speed(was.2) == speed(now.2)
 }
 
 /// The model a thread's turns run on: its own, else its role's, else the
@@ -2850,6 +2880,17 @@ pub(crate) fn effective_model(ctx: &Ctx, row: &Thread) -> R<Option<String>> {
     let Some(workspace) = ctx.get::<Workspace>(WORKSPACE_KEY)? else { return Ok(None) };
     let assistant = workspace.assistant_model.filter(|_| row.follows_assistant == Some(true));
     Ok(assistant.or(workspace.default_model).map(|d| d.model))
+}
+
+/// The harness a thread's turns run in, as far as its row or its role says
+/// it: its own, else its role's where it runs on its role's model. None:
+/// the hub picks one.
+fn effective_harness(ctx: &Ctx, row: &Thread) -> R<Option<String>> {
+    match (&row.harness, &row.role) {
+        (Some(harness), _) => Ok(Some(harness.clone())),
+        (None, Some(role)) if row.model.is_none() => Ok(ctx.get::<Role>(role.as_str())?.and_then(|r| r.harness)),
+        _ => Ok(None),
+    }
 }
 
 /// Whether `harness` runs `model`, as [`super::setup::harness_runs`] has
@@ -9449,6 +9490,7 @@ pub(crate) fn retarget(ctx: &Ctx, row: &mut Thread, model: Option<&String>, harn
         (None, None) => None,
     };
     let mut stopped_following = false;
+    let moved = chosen.is_some();
     if let Some((model, harness)) = chosen {
         super::setup::harness_runs(ctx, &model, harness)?;
         let resolved = hub::harness_for(ctx, &model, harness)?;
@@ -9504,14 +9546,15 @@ pub(crate) fn retarget(ctx: &Ctx, row: &mut Thread, model: Option<&String>, harn
     // offers; else, on a new model, back to none (`standard` for a thread
     // that chose its model): a speed goes with the model it was picked
     // for, so a Codex fast pick never carries over to another provider's
-    // fast mode. Never one inherited from the Assistant written down as
+    // fast mode. The same model moved to another harness keeps it only
+    // where that harness can send it ([`kept_speed`]). Never one inherited from the Assistant written down as
     // its own: any other speed is only ever the member's pick for this
     // very thread.
     match speed.map(str::trim) {
         Some(given) => {
             let speed = match given {
                 "" => None,
-                given => Some(given_speed(ctx, effective_model(ctx, row)?.as_deref(), given)?),
+                given => Some(given_speed(ctx, effective_model(ctx, row)?.as_deref(), effective_harness(ctx, row)?.as_deref(), given)?),
             };
             if row.speed != speed {
                 row.speed = speed;
@@ -9519,6 +9562,7 @@ pub(crate) fn retarget(ctx: &Ctx, row: &mut Thread, model: Option<&String>, harn
             }
         }
         None if model_changed && row.speed.take().is_some() => changed = true,
+        None if moved => row.speed = kept_speed(row.harness.as_deref(), row.speed.take()),
         None => {}
     }
     Ok(changed)

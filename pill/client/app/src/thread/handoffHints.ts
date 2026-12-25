@@ -5,7 +5,7 @@
 import type { Row } from "@pill/sync";
 import { harnessId } from "../settings/harnessAuth";
 import { harnessLabel } from "./modelHarnesses";
-import { effortWord, pickedSpeed, speedWord } from "../kit/modelPick";
+import { effortWord, harnessApplies, pickedSpeed, rowName, speedBolts, speedWord } from "../kit/modelPick";
 import type { HandoffEndOf, HandoffTurn } from "./blocks";
 
 /** A harness, a model and an effort, each possibly unknown, and the speed (left out or none: Standard). */
@@ -63,7 +63,10 @@ export function applied(prev: Target, t: ExecutionTarget | null): Target {
   const modelMoved = t.model !== undefined && !sameWord(t.model, prev.model);
   const effort = t.effort !== undefined ? t.effort || null : modelMoved ? null : prev.effort;
   // A speed goes with the model it was picked for: a new model with none named runs at Standard (as far as seen here).
-  const speed = t.speed !== undefined ? pickedSpeed(t.speed) : modelMoved ? null : pickedSpeed(prev.speed);
+  // The same model in another harness keeps it only where that harness can send it (the hub's `kept_speed`).
+  const harnessMoved = t.harness !== undefined && !sameHarness(t.harness, prev.harness);
+  const kept = modelMoved ? null : harnessMoved ? harnessApplies(t.harness, prev.speed) : pickedSpeed(prev.speed);
+  const speed = t.speed !== undefined ? pickedSpeed(t.speed) : kept;
   const out: Target = { harness: t.harness ?? prev.harness, model, effort };
   if (speed) out.speed = speed;
   return out;
@@ -123,10 +126,13 @@ export function tokens(n: number): string {
   return String(Math.max(0, Math.round(n)));
 }
 
+/** A target's model as the composer's own chip names it: in words, never its id (`claude-opus-5-5` is Claude Opus 5.5). */
+const modelName = (model: string | null): string => (model ? rowName({ harness: "", model }) : "");
+
 /** `Pi · Opus 5.5 · High`: a target in the app's words, each part it knows. */
 export function targetLabel(t: Target, withEffort = true): string {
   const effort = withEffort ? effortWord(t.effort) : "";
-  return [t.harness ? harnessLabel(t.harness) : "", t.model ?? "", effort, speedWord(t.speed)].filter(Boolean).join(" · ");
+  return [t.harness ? harnessLabel(t.harness) : "", modelName(t.model), effort, speedWord(t.speed)].filter(Boolean).join(" · ");
 }
 
 /** The words of an effort cleared on the same harness and model: the switch's only change, back to the model's default. */
@@ -135,9 +141,15 @@ export const DEFAULT_EFFORT = "Default effort";
 /** The words of a speed dropped back to Standard: a switch's only change. */
 export const STANDARD_SPEED = "Standard";
 
-/** Whether `next` only drops `prev`'s speed back to Standard: the same harness, model and effort, faster before. */
-function speedDropped(prev: Target, next: Target): boolean {
-  return sameHarness(prev.harness, next.harness) && sameWord(prev.model, next.model) && sameWord(prev.effort, next.effort) && !!pickedSpeed(prev.speed) && !pickedSpeed(next.speed);
+/**
+ * A switch's speed in words. A new model starts at Standard, which is not said, so any other speed always is, the one
+ * before it too. On the same model (in another harness too), only a change: the new speed, or `Standard` where it drops
+ * back to it.
+ */
+function speedSaid(prev: Target, next: Target): string {
+  const to = pickedSpeed(next.speed);
+  if (!sameWord(prev.model, next.model)) return speedWord(to);
+  return to === pickedSpeed(prev.speed) ? "" : to ? speedWord(to) : STANDARD_SPEED;
 }
 
 /** Whether `next` only clears `prev`'s effort: the same harness and model, an effort before and none after. */
@@ -145,19 +157,18 @@ function effortCleared(prev: Target, next: Target): boolean {
   return sameHarness(prev.harness, next.harness) && sameWord(prev.model, next.model) && !!prev.effort && !next.effort;
 }
 
+/** A switch's change of effort in words: the new one, `Default effort` where it is cleared; none where it does not change. */
+function effortSaid(prev: Target, next: Target): string {
+  if (effortCleared(prev, next)) return DEFAULT_EFFORT;
+  return sameWord(prev.effort, next.effort) ? "" : effortWord(next.effort);
+}
+
 /**
- * The words of a switch in the queue: `Switches to Pi · Opus 5.5`, the effort said only where it changes, the harness
- * only where it changes or the model is new; an effort cleared on the same model, `Default effort`.
+ * The words of a switch in the queue: `Switches to Pi · Opus 5.5`, the effort said only where it changes (cleared on the
+ * same model, `Default effort`) and the speed where it changes or a new model runs at any but Standard (`speedSaid`).
  */
 export function switchLabel(prev: Target, next: Target): string {
-  if (speedDropped(prev, next)) return `Switches to ${[targetLabel({ harness: next.harness, model: next.model, effort: null }), STANDARD_SPEED].filter(Boolean).join(" · ")}`;
-  if (effortCleared(prev, next)) return `Switches to ${[targetLabel({ harness: next.harness, model: next.model, effort: null }), DEFAULT_EFFORT].filter(Boolean).join(" · ")}`;
-  const effortMoved = !sameWord(prev.effort, next.effort) && !!next.effort;
-  // A speed is said where it changes to one faster than Standard.
-  const speed = pickedSpeed(prev.speed) !== pickedSpeed(next.speed) ? (next.speed ?? null) : null;
-  // Dropped back to Standard with another change on the same model: said too, never silent.
-  const dropped = sameHarness(prev.harness, next.harness) && sameWord(prev.model, next.model) && !!pickedSpeed(prev.speed) && !pickedSpeed(next.speed);
-  return `Switches to ${[targetLabel({ harness: next.harness, model: next.model, effort: effortMoved ? next.effort : null, speed }), dropped ? STANDARD_SPEED : ""].filter(Boolean).join(" · ")}`;
+  return `Switches to ${[targetLabel({ harness: next.harness, model: next.model, effort: null }), effortSaid(prev, next), speedSaid(prev, next)].filter(Boolean).join(" · ")}`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -265,15 +276,27 @@ export function targetTook(kept: ExecutionTarget | null, asked: ExecutionTarget 
   return sameHarness(kept.harness ?? null, asked.harness ?? null) && sameWord(kept.model ?? null, asked.model ?? null) && sameWord(kept.effort ?? null, asked.effort ?? null) && (asked.speed === undefined || pickedSpeed(kept.speed) === pickedSpeed(asked.speed));
 }
 
+/** A switch as its row's chip draws it, in the order the composer's own model chip has: the harness's mark, what changes, the speed. */
+export interface SwitchChip {
+  /** The harness the message runs on, whose mark leads the chip; none where it is not known. */
+  harness: string | null;
+  /** What changes but the speed, in words; empty where only the speed does. */
+  name: string;
+  /** The speed, where it is said (`speedSaid`): never cut, since silence reads as Standard. */
+  speed: string;
+  /** The bolts the speed is drawn with: none for Standard. */
+  bolts: 0 | 1 | 2;
+}
+
 /**
- * A switch as a phone's narrow chip says it: only what changes, so it is never cut to its harness alone. In the same
- * harness, the model (and the effort where it changes), or `Default effort` where only the effort is cleared; in
- * another, the harness and the model.
+ * A switch as a chip says it: only what changes, the whole of it in the chip's label and title (`switchLabel`). The mark
+ * names the harness, as it does on the composer's chip, so a new model is said alone (`Claude Opus 5.5` beside Claude
+ * Code's mark); the harness is said in words where the model stays, being then the change itself (`OpenCode`).
  */
-export function switchShort(prev: Target, next: Target): string {
-  if (speedDropped(prev, next)) return STANDARD_SPEED;
-  if (effortCleared(prev, next)) return DEFAULT_EFFORT;
-  const effortMoved = !sameWord(prev.effort, next.effort) && !!next.effort;
-  if (sameHarness(prev.harness, next.harness)) return targetLabel({ harness: null, model: sameWord(prev.model, next.model) ? null : next.model, effort: effortMoved ? next.effort : null }) || targetLabel(next);
-  return targetLabel({ ...next, effort: null });
+export function switchChip(prev: Target, next: Target): SwitchChip {
+  const twin = sameWord(prev.model, next.model);
+  const harness = twin && next.harness && !sameHarness(prev.harness, next.harness) ? harnessLabel(next.harness) : "";
+  const speed = speedSaid(prev, next);
+  const name = [harness, twin ? "" : modelName(next.model), effortSaid(prev, next)].filter(Boolean).join(" · ");
+  return { harness: next.harness, name: name || (speed ? "" : targetLabel(next)), speed, bolts: speed ? speedBolts(next.speed) : 0 };
 }

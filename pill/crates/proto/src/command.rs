@@ -2412,7 +2412,8 @@ pub struct RoleCreate {
     ///
     /// The role owns its model's speed: left out, its threads on that model
     /// run at `standard` (never the default's or the Assistant's). With no
-    /// model of its own it owns none. A member's alone to set.
+    /// model of its own it owns none. Refused where the harness named cannot
+    /// send it ([`crate::api::harness_takes_speed`]). A member's alone to set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
     /// Models in order, each with its harness and effort, used when the
@@ -2534,9 +2535,12 @@ pub struct RoleUpdate {
     pub effort: Option<String>,
     /// The speed (service tier) its threads ask on its model; empty clears it.
     ///
-    /// A member's alone to set, one its model offers; cleared, its threads
-    /// on that model run at `standard`. A new or emptied model with no
-    /// speed named in the same change clears it.
+    /// A member's alone to set, one its model offers and its harness can send
+    /// ([`crate::api::harness_takes_speed`]); cleared, its threads on that
+    /// model run at `standard`. With no speed named in the same change, a new
+    /// or emptied model clears it, and so does a harness that cannot send it.
+    /// The speed it had, said again on the same model and harness, never
+    /// refuses the change: it is cleared where that harness cannot send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
     /// A member's alone to set.
@@ -3474,7 +3478,9 @@ pub struct ThreadCreate {
     /// Left out, on a model the thread chose itself: `standard`; else whoever
     /// owns the model it runs on: its role's fallback, its role (on the
     /// role's model), the Assistant or the workspace default. Never faster
-    /// than picked ([`crate::api::clamp_speed`]). A member's alone to pick.
+    /// than picked ([`crate::api::clamp_speed`]). Refused where the harness
+    /// named cannot send it ([`crate::api::harness_takes_speed`]). A member's
+    /// alone to pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
     #[serde(default)]
@@ -3958,7 +3964,10 @@ pub struct ThreadHandoff {
     ///
     /// Cleared: `standard` on a model it chose, else the speed whoever owns
     /// its model set. Left out with a new model: cleared, as a speed goes
-    /// with the model it was picked for. A member's alone to pick.
+    /// with the model it was picked for; with another harness for the same
+    /// model: kept only where that harness can send it
+    /// ([`crate::api::harness_takes_speed`]). Named, refused where its harness
+    /// cannot. A member's alone to pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
     #[serde(default)]

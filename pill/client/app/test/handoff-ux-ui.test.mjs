@@ -58,6 +58,8 @@ test("a staged pick queues stamped, a row for another model offers no Send now, 
     assert.equal(await sendNow("for sonnet"), false, `a row for another model waits for its own turn: ${await facts()}`);
     assert.match(await app.run(`${rowOf("for sonnet")}.querySelector('.qx')?.getAttribute('title') ?? ''`), /^Switches to Claude Code · Sonnet 5\.5$/);
     assert.equal(await app.run(`${rowOf("for sonnet")}.querySelector('.qx .qxl')?.textContent`), "Sonnet 5.5", "the chip says only what changes");
+    const starts = await app.run(`[...document.querySelectorAll('.cmp .ql > .qr .qt')].map((t) => t.getBoundingClientRect().left)`);
+    assert.equal(new Set(starts).size, 1, `every message starts on one edge, its switch after it: ${J(starts)}`);
 
     // A model picked while the turn runs is staged: Send becomes Queue, and the words go queued, stamped.
     await openPicker(app, chipOf(".cmp"));

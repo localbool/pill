@@ -179,6 +179,26 @@ export function harnessApplies(harness: string | null | undefined, speed: string
   return null;
 }
 
+/**
+ * The speed a value saved on row `r` runs at, worked out as its turn does (`turn_speed`, then `speed_option`): clamped
+ * to what the model is offered at, then as the harness sends it. A saved Ultra Fast is Fast on a model offered at Fast
+ * at most, and Standard under Claude Code where the model is offered at Ultra Fast too. What the chip, the dock and
+ * every edit made on the row read, so none says (or sends again) a speed the turn does not run at.
+ */
+export const runsAt = (r: PickRow, speed: string | null | undefined): string | null => harnessApplies(r.harness, clampSpeed(speed, r.speeds));
+
+/**
+ * What a press on a segment of the speed control picks: its speed (none for Standard), or `undefined` where nothing
+ * changes. `shown`: the speed lit (`runsAt`); `saved`: the one the value holds. Standard lit over a saved speed the row
+ * does not run (an Ultra Fast under Claude Code) is still a pick: it clears that speed, so it never comes back unseen
+ * when the model or the harness changes.
+ */
+export function pressedSpeed(segment: string, shown: string | null | undefined, saved: string | null | undefined): string | null | undefined {
+  const next = pickedSpeed(segment);
+  if (next !== pickedSpeed(shown)) return next;
+  return next === null && pickedSpeed(saved) !== null ? null : undefined;
+}
+
 /** How many bolts a speed is drawn with: none for Standard, one for Fast, two for Ultra Fast. */
 export const speedBolts = (s: string | null | undefined): 0 | 1 | 2 => {
   const p = pickedSpeed(s);
@@ -397,13 +417,16 @@ export function rowIn(index: RowIndex, v: PickValue | null | undefined): PickRow
   return (v.harness ? index.byKey.get(favKey(v.harness, v.model)) : index.byModel.get(v.model)) ?? null;
 }
 
+/** The harness a value is shown under: its own, else its row's (`rowIn`); none where the model has no row. */
+export const shownHarness = (index: RowIndex, v: PickValue | null | undefined): string | null => v?.harness || (rowIn(index, v)?.harness ?? null);
+
 /**
- * The speed a chip says for a value on its row: as far as the row's model and harness still offer it (its saved one
- * where the row is not known), none with no model or on a screen that takes none.
+ * The speed a chip says for a value on its row: the one it runs at there (`runsAt`; its saved one where the row is not
+ * known), none with no model or on a screen that takes none.
  */
 export function chipTier(row: PickRow | null, v: PickValue, allowSpeed = true): string | null {
   if (!v.model || !allowSpeed) return null;
-  return row ? clampSpeed(v.speed, rowSpeeds(row)) : pickedSpeed(v.speed);
+  return row ? runsAt(row, v.speed) : pickedSpeed(v.speed);
 }
 
 /** The speed's word a chip says for a value on its row (`chipTier`): for a screen's own name of the chip. */
@@ -425,7 +448,7 @@ export function chipFaceOf(row: PickRow | null, v: PickValue, none?: string, lab
   return { row, name, effort, speed, bolts, label: given || [`${PICK_WORDS.title}: ${name}`, effort, speed].filter(Boolean).join(", ") };
 }
 
-/** The speed a choice keeps on row `r`: clamped down to what its model and harness offer, never up; none on a screen with no speed. */
+/** The speed a choice carried from another row (as it ran there, `runsAt`) keeps on row `r`: clamped down to what its model and harness offer, never up; none on a screen with no speed. */
 export const speedOn = (r: PickRow, speed: string | null | undefined, speeds = true): string | null => (speeds ? clampSpeed(speed, rowSpeeds(r)) : null);
 
 /**

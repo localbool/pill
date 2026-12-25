@@ -291,7 +291,7 @@ fn check_in(
             // its own), faster only as the member's own choice.
             if let Some(speed) = speed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 super::run::may_choose_speed(ctx, Some(speed), "routine")?;
-                super::run::given_speed(ctx, model.as_deref(), speed)?;
+                super::run::given_speed(ctx, model.as_deref(), harness.as_deref(), speed)?;
             }
             check_target(ctx, project.as_ref(), to, wall)?;
         }
@@ -1422,6 +1422,8 @@ pub(crate) fn would_be(ctx: &Ctx, a: &RoutineUpdate) -> R<(Routine, Routine)> {
         }
         row.does = does.clone();
     }
+    // Said again or left out, a speed its harness cannot send goes.
+    row.does = kept_does(&before.does, row.does);
     if let Some(settings) = &a.settings {
         row.settings = settings.clone();
     }
@@ -1439,6 +1441,44 @@ pub(crate) fn would_be(ctx: &Ctx, a: &RoutineUpdate) -> R<(Routine, Routine)> {
         row.pending = None;
     }
     Ok((before, row))
+}
+
+/// Whether a routine's turns ask the speed they did (`was`), of the same
+/// model in the same harness ([`super::run::same_speed_pick`]).
+fn same_speed(was: &RoutineDoes, now: &RoutineDoes) -> bool {
+    fn pick(does: &RoutineDoes) -> (Option<&str>, Option<&str>, Option<&str>) {
+        match does {
+            RoutineDoes::Turn { model, harness, speed, .. } => (model.as_deref(), harness.as_deref(), speed.as_deref()),
+            _ => (None, None, None),
+        }
+    }
+    super::run::same_speed_pick(pick(was), pick(now))
+}
+
+/// What a routine does once changed from `was` to `now`: a speed it had,
+/// that its harness cannot send, is cleared (`standard`), as a role's is.
+pub(crate) fn kept_does(was: &RoutineDoes, mut now: RoutineDoes) -> RoutineDoes {
+    if same_speed(was, &now) {
+        if let RoutineDoes::Turn { harness, speed, .. } = &mut now {
+            *speed = super::run::kept_speed(harness.as_deref(), speed.take());
+        }
+    }
+    now
+}
+
+/// [`check`] of a routine changed from one that did `was` ([`kept_does`]).
+/// The speed it had is not weighed again as a new pick, so one its model no
+/// longer offers (clamped on each turn) never refuses another change; who
+/// may name it is.
+pub(crate) fn check_changed(ctx: &Ctx, was: &RoutineDoes, row: &Routine) -> R<()> {
+    let mut does = row.does.clone();
+    if same_speed(was, &does) {
+        if let RoutineDoes::Turn { speed, .. } = &mut does {
+            super::run::may_choose_speed(ctx, speed.as_deref(), "routine")?;
+            *speed = None;
+        }
+    }
+    check(ctx, &row.scope, &row.name, &row.reads, &row.when, &does, &row.settings, &row.gate)
 }
 
 /// An assistant's routine (`assistant`) writes on a line for one owner: it
@@ -1466,12 +1506,12 @@ pub(crate) fn precheck(ctx: &Ctx, command: &Command) -> R<()> {
             check(ctx, &a.scope, &a.name, &a.reads, &a.when, &a.does, &a.settings, &a.gate)
         }
         Command::RoutineUpdate(a) => {
-            let (_, row) = would_be(ctx, a)?;
+            let (was, row) = would_be(ctx, a)?;
             assistant_may(&row)?;
             if let Some(by) = &by {
                 thread_may_scope(ctx, by, &row.scope)?;
             }
-            check(ctx, &row.scope, &row.name, &row.reads, &row.when, &row.does, &row.settings, &row.gate)
+            check_changed(ctx, &was.does, &row)
         }
         _ => Ok(()),
     }
@@ -1951,16 +1991,7 @@ pub(crate) fn update(ctx: &mut Ctx, a: &RoutineUpdate) -> R<Output> {
     let (was, mut row) = would_be(ctx, a)?;
     not_running(&was)?;
     assistant_may(&row)?;
-    check(
-        ctx,
-        &row.scope,
-        &row.name,
-        &row.reads,
-        &row.when,
-        &row.does,
-        &row.settings,
-        &row.gate,
-    )?;
+    check_changed(ctx, &was.does, &row)?;
     row.next_at = scheduled(ctx, &row, ctx.now)?;
     ctx.put(&mut row)?;
     ctx.emit(

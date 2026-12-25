@@ -33,7 +33,8 @@
   .bd .qs .qr .qb:not([aria-label]){padding:0 12px}
 }
 /* A short window to a finger (a phone on its side, 844x390): the same 44px rows, two in view, so the open strip leaves
-   the timeline and the composer's chips their room (as tablet-touch.css spares this window). */
-@media (pointer:coarse) and (max-height:500px){.bd .qs .ql{max-height:88px}}
+   the timeline and the composer's chips their room (as tablet-touch.css spares this window). Such a phone wears the
+   phone's layout (route.ts `phoneNow`), so its own four rows above are named here too. */
+@media (pointer:coarse) and (max-height:500px){:is(.bd,.bd .phn,.bd .phw) .qs .ql{max-height:88px}}
 /* The menu is titled with the message: its words on one line above its items. */
 .qmenu .qmt{max-width:280px;margin:0;padding:6px 12px 4px;color:var(--text-2);font:var(--t-ui)}

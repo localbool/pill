@@ -210,12 +210,14 @@ export function effectiveSpeed(o: { own: string | null; chosen: boolean; role: S
  * shown (`shown`, the default's or what a choice follows) as far as the picked model and harness offer it
  * (`clampSpeed` of `offered`): a change of effort or of harness twin never writes the default's faster speed down
  * unasked. A speed the member picked (other than that) stands. `offered`: the picked model's speeds, `harness` its
- * harness (`harnessSpeeds`).
+ * harness (`harnessSpeeds`). `from`: the harness the shown speed is set with, where known: what is carried is the speed
+ * it runs at there (`harnessApplies`), so Fast pressed over an Ultra Fast that runs at Standard is the member's.
  */
-export function unaskedSpeed(picked: string | null | undefined, shown: string | null | undefined, offered: readonly string[], harness: string | null | undefined): string | null {
+export function unaskedSpeed(picked: string | null | undefined, shown: string | null | undefined, offered: readonly string[], harness: string | null | undefined, from?: string | null): string | null {
   const p = pickedSpeed(picked);
   if (!p || !pickedSpeed(shown)) return p;
   // The shown speed itself (a change of place alone, on a model or harness whose speeds are not known here), or as far
   // as the picked model and harness offer it.
-  return p === pickedSpeed(shown) || p === clampSpeed(shown, harnessSpeeds(harness, offered)) ? null : p;
+  const ran = from ? harnessApplies(from, clampSpeed(shown, offered)) : shown;
+  return p === pickedSpeed(shown) || p === clampSpeed(ran, harnessSpeeds(harness, offered)) ? null : p;
 }

@@ -421,12 +421,13 @@ html[data-u-at="phone"] .vcb > .ib:is(.vcb-cancel, .vcb-done) {
   text-wrap: pretty;
 }
 
-/* ---------- a queued dictated message: the waveform before its line */
+/* ---------- a queued dictated message: the waveform before its line. With the row's 6px gap its words start 20px in,
+   where a switch's do after its own 14px mark (thread-unified.css `.qx`). */
 .qc > .qdict {
   display: inline-grid;
   flex: none;
   place-items: center;
-  margin-inline-end: 6px;
+  margin-inline-end: 1px;
   color: var(--u-text-2, var(--text-2));
   vertical-align: -2px;
 }

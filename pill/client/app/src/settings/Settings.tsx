@@ -54,9 +54,10 @@ import type { Place, Screen, SettingsArea as RouteArea } from "../route";
 import { ProjectPage } from "./ProjectParts";
 import { lineDown, link, send, status, the, useListLoaded, useRow, useRows, useRowsOf } from "../sync";
 import { Picker } from "../thread/Picker";
-import { chipSpeedWord, pickedSpeed } from "../kit/modelPick";
+import { chipSpeedWord, pickedSpeed, shownHarness } from "../kit/modelPick";
 import { unaskedSpeed } from "../thread/effortChoice";
 import { speedsOf } from "../thread/pickRows";
+import { usePickerData } from "../thread/pickerData";
 import { ASSISTANT_NAME, Ic, cap, str } from "../ui";
 import { DEFAULT_SNOOZE_PRESETS, resetSnoozePresets, setSnoozePresets, snoozePresets } from "../shell/settle";
 import type { SnoozePresetSpec } from "../shell/settle";
@@ -168,6 +169,7 @@ function reveal(words: string, root: string, tries = 60, waited = false): void {
  */
 export function AssistantModelPicker(props: { side?: "top" | "bottom" }): JSX.Element {
   const m = useModel();
+  const pickerData = usePickerData(m);
   const am = () => (m.workspace()?.assistant_model as Row | null | undefined) ?? (m.workspace()?.default_model as Row | null | undefined) ?? null;
   // The speed said with a pick: the member's own, never the default's carried over. While the Assistant follows the
   // default model its speed shows as it runs (the default's); a pick that leaves that speed untouched sets none
@@ -178,7 +180,9 @@ export function AssistantModelPicker(props: { side?: "top" | "bottom" }): JSX.El
     const own = m.workspace()?.assistant_model as Row | null | undefined;
     if (own) return pickedSpeed(c.speed);
     const shown = am() ? str(am()!.speed) || null : null;
-    return unaskedSpeed(c.speed, shown, speedsOf(m.models().find((x) => x.name === c.model)), c.harness);
+    // One saved with no harness runs as the row it is shown on.
+    const from = shown ? shownHarness(pickerData.index(), { model: str(am()!.model) || null, harness: str(am()!.harness) || null, effort: null }) : null;
+    return unaskedSpeed(c.speed, shown, speedsOf(m.models().find((x) => x.name === c.model)), c.harness, from);
   };
   return (
     <Picker

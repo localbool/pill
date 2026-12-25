@@ -356,7 +356,7 @@ fn chosen_model(ctx: &Ctx, a: &SetDefaultModel, kept: Option<&DefaultModel>) -> 
         let speed = match a.speed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(given) => {
                 super::run::may_choose_speed(ctx, Some(given), "workspace.set_default_model")?;
-                Some(super::run::given_speed(ctx, Some(&model.name), given)?)
+                Some(super::run::given_speed(ctx, Some(&model.name), a.harness.as_deref(), given)?)
             }
             None => None,
         };
@@ -1287,15 +1287,19 @@ pub(crate) fn fallbacks_ok(ctx: &Ctx, fallbacks: &[Fallback], kept: &[Fallback])
                 },
                 None => None,
             };
-            // Its speed the same way: one its model offers (canonical), a
-            // kept one as it was; faster than `standard` only the member's
-            // own choice.
+            // Its speed the same way: one its model offers (canonical) and
+            // its harness can send. One already had on the same model in
+            // the same harness is kept as it was, or none where that
+            // harness cannot send it; named with another harness, it is a
+            // new pick. Faster than `standard` only the member's own choice.
             let speed = match fallback.speed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(given) => match kept.iter().find(|k| k.model == fallback.model).and_then(|k| k.speed.as_deref()) {
-                    Some(had) if pill_proto::catalog::normalize_speed(had) == pill_proto::catalog::normalize_speed(given) => Some(had.to_owned()),
-                    _ => {
+                Some(given) => match kept.iter().find(|k| {
+                    super::run::same_speed_pick((Some(&k.model), k.harness.as_deref(), k.speed.as_deref()), (Some(&fallback.model), fallback.harness.as_deref(), Some(given)))
+                }) {
+                    Some(had) => super::run::kept_speed(fallback.harness.as_deref(), had.speed.clone()),
+                    None => {
                         super::run::may_choose_speed(ctx, Some(given), "role.update")?;
-                        Some(super::run::given_speed(ctx, Some(&fallback.model), given)?)
+                        Some(super::run::given_speed(ctx, Some(&fallback.model), fallback.harness.as_deref(), given)?)
                     }
                 },
                 None => None,
@@ -1478,7 +1482,7 @@ fn role_create_fields(ctx: &Ctx, a: &RoleCreate) -> R<Vec<Fallback>> {
     // member's own choice.
     if let Some(speed) = a.speed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         super::run::may_choose_speed(ctx, Some(speed), "role.create")?;
-        super::run::given_speed(ctx, a.model.as_deref(), speed)?;
+        super::run::given_speed(ctx, a.model.as_deref(), a.harness.as_deref(), speed)?;
     }
     fallbacks_ok(ctx, &a.fallbacks, &[])
 }
@@ -1704,7 +1708,7 @@ pub(crate) fn role_update_between(was: &Role, will: &Role) -> RoleUpdate {
 /// change is checked by it before it is asked ([`role_update_checked`]).
 fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
     let empties = |field: RoleField| a.clear.contains(&field);
-    let was_model = row.model.clone();
+    let (was_model, was_harness) = (row.model.clone(), row.harness.clone());
     let both = [
         (a.model.is_some(), RoleField::Model, "model"),
         (a.harness.is_some(), RoleField::Harness, "harness"),
@@ -1810,6 +1814,11 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
     // changed or emptied with no speed named in the same change, the role
     // runs at `standard` again (a Codex fast pick never carries over to
     // another provider's fast mode, nor, with no model, to every model).
+    // Another harness for the same model keeps it only where that harness
+    // can send it. The speed it had, said again on the same model and
+    // harness (the role's sheet sends every field), is kept the same way:
+    // one saved that its harness cannot send is cleared, and never refuses
+    // a change to the role's other fields.
     match &a.speed {
         Some(speed) => {
             row.speed = match speed.trim() {
@@ -1819,11 +1828,17 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
                         return invalid("a built-in role's jobs run at the standard speed");
                     }
                     super::run::may_choose_speed(ctx, Some(given), "role.update")?;
-                    Some(super::run::given_speed(ctx, row.model.as_deref(), given)?)
+                    let was = (was_model.as_deref(), was_harness.as_deref(), row.speed.as_deref());
+                    if super::run::same_speed_pick(was, (row.model.as_deref(), row.harness.as_deref(), Some(given))) {
+                        super::run::kept_speed(row.harness.as_deref(), row.speed.take())
+                    } else {
+                        Some(super::run::given_speed(ctx, row.model.as_deref(), row.harness.as_deref(), given)?)
+                    }
                 }
             };
         }
         None if row.model != was_model => row.speed = None,
+        None if a.harness.is_some() => row.speed = super::run::kept_speed(row.harness.as_deref(), row.speed.take()),
         None => {}
     }
     if let Some(fallbacks) = &a.fallbacks {

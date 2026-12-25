@@ -766,6 +766,20 @@ pub fn clamp_speed(want: Option<&str>, offered: &[String]) -> Option<String> {
     Some(SPEED_ORDER[rank].to_owned())
 }
 
+/// Whether `harness` can send a turn at `speed` (canonical): `standard` in
+/// any; Codex and Codex Security every other too (their service tier),
+/// Claude Code `fast` alone (its fast mode). No other harness takes one. A
+/// pick is checked by it as it is written, and a turn's speed is sent by it
+/// (`runner::speed_option`).
+pub fn harness_takes_speed(harness: &str, speed: &str) -> bool {
+    speed == crate::catalog::STANDARD_SPEED
+        || match harness_id(harness).as_str() {
+            "codex" | CODEX_SECURITY => true,
+            "claude-code" => speed == "fast",
+            _ => false,
+        }
+}
+
 /// The workspace's connection to pill-router: where it is, whether it is
 /// on, whether the hub holds a key for it, how it answered and what it
 /// routes. The key is the hub's (`pill-router:key` in its own store),
@@ -2565,6 +2579,11 @@ mod tests {
         assert_eq!(clamp_speed(Some("fast"), &one), None);
         assert_eq!(clamp_speed(Some("fast"), &[]), None, "unknown speeds fail safe to standard");
         assert_eq!(clamp_speed(Some("ultrafast"), &[]), None);
+        // And what a harness can send, by any of its names.
+        for (harness, takes) in [("codex", &["flex", "standard", "fast", "ultrafast"][..]), ("Codex Security", &["flex", "standard", "fast", "ultrafast"]), ("Claude Code", &["standard", "fast"]), ("opencode", &["standard"]), ("pi", &["standard"])] {
+            let said: Vec<&str> = crate::catalog::SPEED_ORDER.iter().copied().filter(|s| harness_takes_speed(harness, s)).collect();
+            assert_eq!(said, takes, "{harness}");
+        }
         assert_eq!(clamp_speed(Some("turbo"), &three), None);
         assert_eq!(clamp_speed(Some("flex"), &flexible).as_deref(), Some("flex"));
         assert_eq!(clamp_speed(Some("flex"), &two), None, "flex not offered runs at standard");

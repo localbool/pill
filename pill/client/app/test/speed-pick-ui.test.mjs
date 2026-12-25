@@ -216,6 +216,86 @@ test("Option A: Standard-only +0px, the tiers by harness, the chip, a speed per 
   }
 });
 
+test("a default saved above what its model is offered now: the speed it runs at is lit, and one press sets another", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  let router = null;
+  try {
+    const m = await stageModels(app.hub);
+    router = m.router;
+    const set = cmd(app.hub, "workspace.set_default_model", { model: m.three, harness: "codex", speed: "ultrafast" });
+    assert.ok(set.ok !== false, J(set));
+    assert.equal(rows(app.hub, "workspace")[0]?.default_model?.speed, "ultrafast");
+    await routeSpeeds(app.hub, router, m.three, ["standard", "fast"]);
+    await at(app, 1440, 900);
+    await openPicker(app, chip);
+    await app.until(`document.querySelectorAll('${MP} .u-mp-spd-o').length === 2`, 10_000);
+    assert.deepEqual(await app.run(segs), [["Standard", "false", 0], ["Fast", "true", 1]], "Fast lit: what its turn runs at");
+    assert.deepEqual(await app.run(chipSpeed()), ["Fast", 1]);
+    await app.run(`${seg("Standard")}.click()`);
+    await app.until(`${seg("Standard")}?.getAttribute('aria-checked') === 'true'`, 5_000);
+    assert.equal(await app.run(chipSpeed()), null);
+    await app.run(`${seg("Fast")}.click()`);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(await app.run(segs), [["Standard", "false", 0], ["Fast", "true", 1]], "one press, and it stays");
+    assert.deepEqual(await app.run(chipSpeed()), ["Fast", 1]);
+    await closePicker(app);
+
+    step("Ultra Fast on Claude Code, which sends none, is refused as it is saved");
+    const refused = cmd(app.hub, "workspace.set_default_model", { model: m.two, harness: "claude-code", speed: "ultrafast" });
+    assert.match(J(refused), /runs no speed `ultrafast`/);
+    assert.equal(rows(app.hub, "workspace")[0]?.default_model?.model, m.three);
+  } finally {
+    router?.close();
+    await app.close();
+  }
+});
+
+test("Ultra Fast saved with no harness, on a model Claude Code runs: Fast takes the first press, and Standard clears what is saved", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  let router = null;
+  try {
+    const m = await stageModels(app.hub);
+    router = m.router;
+    const set = cmd(app.hub, "workspace.set_default_model", { model: m.two, speed: "ultrafast" });
+    assert.ok(set.ok !== false, J(set));
+    const kept = rows(app.hub, "workspace")[0]?.default_model;
+    assert.deepEqual([kept?.model, kept?.harness ?? null, kept?.speed], [m.two, null, "ultrafast"]);
+    await at(app, 1440, 900);
+    await openPicker(app, chip);
+    await app.until(`document.querySelectorAll('${MP} .u-mp-spd-o').length === 2`, 10_000);
+    assert.deepEqual(await app.run(segs), [["Standard", "true", 0], ["Fast", "false", 1]], "Standard lit: what its turn runs at");
+    await app.run(`${seg("Fast")}.click()`);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(await app.run(segs), [["Standard", "false", 0], ["Fast", "true", 1]], "one press, and it stays");
+    assert.deepEqual(await app.run(chipSpeed()), ["Fast", 1]);
+    await closePicker(app);
+
+    step("a role saved the same way: Standard, lit already, clears the speed on the hub");
+    const project = rows(app.hub, "project").find((p) => p.state !== "archived")?.id;
+    assert.ok(project, "a project in the demo");
+    const roles = () => rows(app.hub, "role").filter((r) => r.scope?.project === project);
+    const all = roles().map((r) => r.id);
+    for (const role of all) {
+      const saved = cmd(app.hub, "role.update", { role, model: m.two, speed: "ultrafast", clear: ["harness", "effort"] });
+      assert.ok(saved.ok !== false, J(saved));
+    }
+    assert.ok(roles().every((r) => r.speed === "ultrafast" && !r.harness), J(roles().map((r) => [r.name, r.harness, r.speed])));
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "roles" } })`);
+    const roleChip = `document.querySelector('.rlc .u-mp-chip')`;
+    await app.until(`!!${roleChip}`, 20_000);
+    await openPicker(app, roleChip);
+    await app.until(`${seg("Standard")}?.getAttribute('aria-checked') === 'true'`, 10_000);
+    await app.run(`${seg("Standard")}.click()`);
+    const cleared = () => roles().filter((r) => !r.speed).length;
+    for (let i = 0; i < 50 && !cleared(); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(cleared(), 1, `the pressed role's speed is cleared, no other's: ${J(roles().map((r) => [r.name, r.harness, r.speed]))}`);
+    await closePicker(app);
+  } finally {
+    router?.close();
+    await app.close();
+  }
+});
+
 test("no speed where the hub takes none (Naming threads, Memory, Dictation); a new project's roles never start at the default's speed", async (t) => {
   const app = await openApp({ signal: t.signal });
   let router = null;

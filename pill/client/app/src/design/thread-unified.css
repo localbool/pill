@@ -329,22 +329,44 @@
 @media (prefers-reduced-motion:reduce){.th .hseam-btn>.chv{transition:none}}
 
 /* ================= the composer's next-turn target (NH-4) ================= */
-/* A queued message the line switches harness, model or effort at: a chip at its row's start, inside the row, so every
-   row keeps the one height a drag reads (`slotAt`, `clampTop`). Its menu retargets the message. */
-.cmp .qr .qx{display:inline-flex;align-items:center;align-self:stretch;flex:0 1 auto;max-width:60%;min-width:0;min-height:32px;margin:0;padding:0;border:0;background:none;color:var(--text-2);font:var(--t-time,var(--t-ui));white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.cmp .qr .qx>.qxp{display:inline-flex;align-items:center;gap:4px;min-width:0;height:24px;padding:0 8px;border-radius:999px;background:var(--ground)}
-.cmp .qr .qx:hover{color:var(--text)}
+/* A queued message the line switches harness, model, effort or speed at: a chip inside its row, so every row keeps the
+   one height a drag reads (`slotAt`, `clampTop`). The message leads, so every row's words start on one edge, and the chip
+   follows them as the composer's own model chip reads: the harness's mark, what changes, the speed's bolts. Its menu
+   retargets the message. */
+.cmp .qr .qc-x>.qt{flex:0 1 auto}
+/* On the row's start edge right to left too, where its switch stands (`.scr` sets every word to the left). */
+.cmp .qr .qt{text-align:start}
+/* The message gives way first; past three fifths of the row, the chip's name does. */
+.cmp .qr .qx{display:inline-flex;align-items:center;align-self:stretch;flex:none;max-width:60%;min-width:0;min-height:32px;margin:0;padding:0;border:0;background:none;color:var(--text-2);font:var(--t-time,var(--t-ui));white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.cmp .qr .qx>.qxp{display:inline-flex;align-items:center;gap:6px;min-width:0;height:24px;padding:0 8px;border-radius:999px;background:var(--ground)}
+.cmp .qr .qx:is(:hover,[aria-expanded="true"]){color:var(--text)}
 /* A switch the member cannot retarget (a channel's, a local row not yet kept): a plain label, never clickable-looking. */
 .cmp .qr span.qx{cursor:default}
 .cmp .qr span.qx:hover{color:var(--text-2)}
 .cmp .qr .qx:focus-visible{color:var(--text)}
 .cmp .qr .qx:focus-visible>.qxp{background:color-mix(in srgb,var(--text) 12%,var(--ground))}
-.cmp .qr .qx .ic{flex:none}
+.cmp .qr .qx :is(.ic,.pg){flex:none;width:14px;height:14px;color:inherit}
 .cmp .qr .qx .qxl{min-width:0;overflow:hidden;text-overflow:ellipsis}
-:is(.phn,.phw) .cmp .qr .qx{max-width:55%;min-height:44px}
-/* A finger (tablet or phone): the chip's press fills its 44px row (queued-reorder.css), the capsule inside it still 24px,
-   so the target never reaches into the rows beside it. Only the chip that opens a menu: a plain label is no target. */
-@media (pointer:coarse){.cmp .qr button.qx{min-height:44px;min-width:44px}}
+/* The speed is never cut (silence reads as Standard): the name beside it gives way. */
+.cmp .qr .qx .qxs{display:inline-flex;align-items:center;flex:none;gap:3px}
+/* The dot before Standard, spaced as the dots inside a name are. */
+.cmp .qr .qx .qxs>span:first-child:not(:last-child){margin-inline:-3px 0}
+.cmp .qr .qx .qxb{flex:none;width:12px;height:12px;fill:currentColor;stroke:currentColor;stroke-width:1.2;stroke-linejoin:round}
+.cmp .qr .qx .qxb.u-mp-2{width:18px}
+/* A 44px row (a finger's, and a phone's width under any pointer: queued-reorder.css) holds two lines, so the switch
+   stands under the message and each has the row's whole width. The capsule's fill goes: 24px of it under a 20px line
+   would touch the row's edges. The press still fills the row's 44px, over the start of the message, which is no target
+   itself; a plain label takes the same place. */
+@media (pointer:coarse),(max-width:600px){
+  .cmp .qr .qc-x{display:grid;grid-template:24px 20px/auto minmax(0,1fr);gap:0}
+  .cmp .qr .qc-x>.qdict{grid-area:1/1;align-self:end;height:20px;margin-inline-end:7px} /* the row's gap with it: its words start where a plain row's do */
+  .cmp .qr .qc-x>.qt{grid-area:1/2;align-self:end}
+  .cmp .qr .qc-x>.qx{grid-area:1/1/-1/-1;justify-self:start;align-items:flex-end;min-width:44px;max-width:100%;min-height:44px;padding-block-end:3px}
+  .cmp .qr .qx>.qxp{height:18px;margin-inline:-6px;padding-inline:6px;background:none}
+}
+/* The narrowest phones: the bolts say the speed alone, as on the composer's own chip there (picker-rows.css
+   `data-pk-fit`), so the model beside them stays whole. Standard has no bolts and keeps its word. */
+@media (max-width:359px){.cmp .qr .qx .qxb+span{display:none}}
 
 /* The Desk's band while it shows only because the reader scrolled away (Desk.tsx `over`: the way back to the latest, a
    phone's line of what it is on): laid over the thread's foot on the ground the band stood on, where its row was, so the

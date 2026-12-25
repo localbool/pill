@@ -207,14 +207,15 @@ fn create_with_init(ctx: &mut Ctx, a: &ProjectCreate, init: Init) -> R<(Output, 
                 Some(super::run::given_effort(ctx, role.model.as_deref(), &effort)?)
             };
         }
-        // Its speed: one its model offers, canonical, as `role.update`
+        // Its speed: one its model offers and its harness can send,
+        // canonical, as `role.update`
         // keeps it; an empty one is none (`standard`). Only ever as named:
         // the workspace default's speed is never passed on
         // ([`RoleModel::workspace_default`]). Any but `standard` is the
         // member's own pick ([`super::run::may_choose_speed`]).
         if let Some(speed) = chosen.as_ref().and_then(|c| c.speed.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
             super::run::may_choose_speed(ctx, Some(speed), "project.create")?;
-            role.speed = Some(super::run::given_speed(ctx, role.model.as_deref(), speed)?);
+            role.speed = Some(super::run::given_speed(ctx, role.model.as_deref(), role.harness.as_deref(), speed)?);
         }
         super::setup::harnesses_run(ctx, &role)?;
         ctx.put(&mut role)?;
@@ -282,10 +283,10 @@ pub(crate) fn create_asked(ctx: &mut Ctx, a: &ProjectCreate, asker: Option<&Thre
 }
 
 /// The project a member's yes is about to make, its team as it can run now:
-/// an effort or a speed its model stopped offering since it was asked is
-/// left out. A model that no longer runs is refused, with why, before
-/// anything is written: he said yes to that one, so no other is put in its
-/// place.
+/// an effort or a speed its model stopped offering since it was asked, or a
+/// speed its harness cannot send, is left out. A model that no longer runs
+/// is refused, with why, before anything is written: he said yes to that
+/// one, so no other is put in its place.
 pub(crate) fn still_runs(ctx: &Ctx, a: &ProjectCreate) -> R<ProjectCreate> {
     let mut a = a.clone();
     for (model, what) in [(&mut a.hive, "its Hive"), (&mut a.workhorse, "its workhorse")] {
@@ -294,7 +295,12 @@ pub(crate) fn still_runs(ctx: &Ctx, a: &ProjectCreate) -> R<ProjectCreate> {
             model.effort = super::run::offered_effort(ctx, Some(&model.model), &effort)?;
         }
         if let Some(speed) = model.speed.take().filter(|s| !s.trim().is_empty()) {
-            model.speed = super::run::offered_speed(ctx, Some(&model.model), &speed)?;
+            // In the harness the role is made in ([`create_with_init`]).
+            let harness = match &model.harness {
+                None if super::setup::harness_runs(ctx, &model.model, None).is_err() => hub::default_harness(ctx, &model.model, None)?,
+                named => named.clone(),
+            };
+            model.speed = super::run::offered_speed(ctx, Some(&model.model), harness.as_deref(), &speed)?;
         }
         // Its speed is the member's own pick by now: checked above.
         proposed_model_ok(ctx, &RoleModel { speed: None, ..model.clone() }, what)?;

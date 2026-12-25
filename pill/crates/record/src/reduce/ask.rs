@@ -3619,12 +3619,12 @@ fn model_picked(ctx: &Ctx, picked: &RoleModel) -> R<RoleModel> {
         Some(effort) => Some(super::run::offered_effort(ctx, Some(&model), &effort)?.unwrap_or(effort)),
     };
     // A speed: one the model offers (`standard` on one whose speeds are
-    // not known), faster only as the member's own answer.
+    // not known) and the harness named can send, faster only as the member's own answer.
     let speed = match said(&picked.speed) {
         None => None,
         Some(speed) => {
             super::run::may_choose_speed(ctx, Some(&speed), "ask.answer")?;
-            Some(super::run::given_speed(ctx, Some(&model), &speed)?)
+            Some(super::run::given_speed(ctx, Some(&model), harness.as_deref(), &speed)?)
         }
     };
     Ok(RoleModel { model, harness, effort, speed })

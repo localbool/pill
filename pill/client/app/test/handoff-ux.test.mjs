@@ -11,6 +11,8 @@ import { SYNC_FRAMES, load } from "./ts.mjs";
 const E = await load("thread/effortChoice");
 const Q = await load("thread/queuedSteer");
 const H = await load("thread/handoffHints");
+/** The queue chip's words in one line: what changes, then the speed drawn beside it (its harness is its mark). */
+const short = (prev, next) => [H.switchChip(prev, next)].flatMap((c) => [c.name, c.speed]).filter(Boolean).join(" · ");
 const B = await load("thread/blocks", SYNC_FRAMES);
 
 const T = "thr_01M9AX91NZB0A1F9YKNHDAQZE3";
@@ -106,25 +108,28 @@ test("the queue says where its line switches target, and nowhere else", () => {
   assert.equal(H.switchLabel(plan[1].prev, plan[1].at), "Switches to Pi · Opus 5.5", "the effort kept is not said");
   assert.equal(H.switchLabel(plan[3].prev, plan[3].at), "Switches to Codex · GPT 6.3 Astra", "nor an effort the same as before");
   assert.equal(H.switchLabel(CC_OPUS, { ...CC_OPUS, effort: "max" }), "Switches to Claude Code · Opus 5.5 · Max", "an effort that changes is said");
-  // A phone's chip says only what changes.
-  assert.equal(H.switchShort(CC_OPUS, { ...CC_OPUS, model: "Sonnet 5.5" }), "Sonnet 5.5");
-  assert.equal(H.switchShort(CC_OPUS, { ...CC_OPUS, model: "Haiku 5.5", effort: "Low" }), "Haiku 5.5 · Low");
-  assert.equal(H.switchShort(CC_OPUS, { ...CC_OPUS, effort: "max" }), "Max");
-  assert.equal(H.switchShort(CC_OPUS, PI_OPUS), "Pi · Opus 5.5");
+  // The row's chip says only what changes.
+  assert.equal(short(CC_OPUS, { ...CC_OPUS, model: "Sonnet 5.5" }), "Sonnet 5.5");
+  assert.equal(short(CC_OPUS, { ...CC_OPUS, model: "Haiku 5.5", effort: "Low" }), "Haiku 5.5 · Low");
+  assert.equal(short(CC_OPUS, { ...CC_OPUS, effort: "max" }), "Max");
+  assert.equal(short(CC_OPUS, PI_OPUS), "Pi", "the model stays: the harness is the change");
+  assert.equal(short(CC_OPUS, PI_DS), "DeepSeek v4.1", "a new model too: the harness is the chip's mark");
+  assert.equal(H.switchChip(CC_OPUS, PI_DS).harness, "pi");
+  assert.equal(short(CC_OPUS, { ...PI_DS, effort: "Low" }), "DeepSeek v4.1 · Low", "an effort changed with the harness is said too");
   // An effort cleared on the same harness and model: said as the default, never the bare target it already runs.
   const cleared = H.applied(CC_OPUS, { effort: "" });
   assert.deepEqual(cleared, { ...CC_OPUS, effort: null });
-  assert.equal(H.switchShort(CC_OPUS, cleared), "Default effort");
+  assert.equal(short(CC_OPUS, cleared), "Default effort");
   assert.equal(H.switchLabel(CC_OPUS, cleared), "Switches to Claude Code · Opus 5.5 · Default effort");
-  assert.equal(H.switchShort({ ...CC_OPUS, harness: null }, { ...CC_OPUS, harness: null, effort: null }), "Default effort");
+  assert.equal(short({ ...CC_OPUS, harness: null }, { ...CC_OPUS, harness: null, effort: null }), "Default effort");
   assert.equal(H.switchLabel({ ...CC_OPUS, harness: null }, { ...CC_OPUS, harness: null, effort: null }), "Switches to Opus 5.5 · Default effort");
   // A new model with no effort: the model is the change, the effort left to the hub, never said as the default.
   const haiku = H.applied(CC_OPUS, { model: "Haiku 5.5" });
   assert.deepEqual(haiku, { ...CC_OPUS, model: "Haiku 5.5", effort: null });
-  assert.equal(H.switchShort(CC_OPUS, haiku), "Haiku 5.5");
+  assert.equal(short(CC_OPUS, haiku), "Haiku 5.5");
   assert.equal(H.switchLabel(CC_OPUS, haiku), "Switches to Claude Code · Haiku 5.5");
-  assert.equal(H.switchShort(CC_OPUS, { ...PI_OPUS, effort: null }), "Pi · Opus 5.5", "another harness: its harness and model");
-  assert.equal(H.switchShort({ ...CC_OPUS, effort: null }, { ...CC_OPUS, effort: null }), "Claude Code · Opus 5.5", "no effort before: nothing cleared");
+  assert.equal(short(CC_OPUS, { ...PI_OPUS, effort: null }), "Pi", "another harness, its effort left to the hub");
+  assert.equal(short({ ...CC_OPUS, effort: null }, { ...CC_OPUS, effort: null }), "Claude Code · Opus 5.5", "no effort before: nothing cleared");
   assert.deepEqual(H.tailTarget(CC_OPUS, items), { harness: "codex", model: "GPT 6.3 Astra", effort: "High" });
   // A harness alone keeps the model; a new model with no effort leaves it to the hub.
   assert.deepEqual(H.applied(CC_OPUS, { harness: "pi" }), { harness: "pi", model: "Opus 5.5", effort: "High" });
@@ -165,6 +170,12 @@ test("token counts and targets are said in the app's own words", () => {
   assert.equal(H.tokens(999_400), "999K");
   // The app's own effort word.
   assert.equal(H.targetLabel({ harness: "codex", model: "GPT 6.3 Astra", effort: "xhigh" }), "Codex · GPT 6.3 Astra · Extra high");
+  // A model kept by its id (pill-router names each so) is said in words, as the composer's own chip says it.
+  const byId = { harness: "claude-code", model: "claude-opus-5-5", effort: null };
+  assert.equal(H.targetLabel(byId), "Claude Code · Claude Opus 5.5");
+  assert.equal(H.switchLabel(PI_DS, byId), "Switches to Claude Code · Claude Opus 5.5");
+  assert.equal(short(PI_DS, byId), "Claude Opus 5.5");
+  assert.equal(H.wireTarget(byId).model, "claude-opus-5-5", "never on the wire");
 });
 
 // A transcript as the hub tells it: a turn's start and end, a member's message, the handoff entry (said running, then

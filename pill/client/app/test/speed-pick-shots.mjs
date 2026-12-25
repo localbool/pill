@@ -9,7 +9,15 @@
 //   10-11 (phone) the shut chip on a 320px phone: the choice line steps down, the bolts stay
 //   12 (phone) the 3-tier control open on a 320px sheet: Ultra Fast whole
 //
-//   node test/speed-pick-shots.mjs <out dir>       (SHOTS_DEVICES=desktop,phone to pick)
+//   13 a default saved at Ultra Fast, its model now offered at Fast at most: Fast lit, Fast on the chip
+//   14 a queue that switches to a harness twin that takes no speed, back, to a new model in another harness that runs
+//      Fast too, then changes effort and speed at once: each chip the button that retargets its message, after the
+//      message in a mouse's 32px row and under it in a finger's 44px row, nothing on it cut at any width
+//   15 the third chip's menu, opened by a press on it
+//   16 the rows a queue is hardest on: one that switches nothing, a dictated one that does, the longest switch there is
+//      (a long model, an effort of two words, Ultra Fast) and an effort cleared; 16b right to left; 16c (phone) at 320px
+//
+//   node test/speed-pick-shots.mjs <out dir>       (SHOTS_DEVICES=desktop,phone to pick; SHOTS_STEPS=default,queue)
 // Each picture's measures and each step that failed go to notes.txt; it exits 1 when a step failed.
 //
 // Needs `pill/target/release/pill-hub` and the stand-in node (`npm -C ../sync run stand-in`), and the built app.
@@ -18,7 +26,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { MP, openPicker, pickRow, search, rowOf, showView } from "./model-picker-ui.mjs";
-import { HARNESS, cmd, rows, stageModels } from "./speed-seed.mjs";
+import { HARNESS, cmd, routeSpeeds, rows, stageModels } from "./speed-seed.mjs";
+import { load } from "./ts.mjs";
+
+const { DICTATION_SIGNATURE } = await load("dictation/signature");
 
 const out = resolve(process.argv[2] ?? "speed-pick-shots");
 mkdirSync(out, { recursive: true });
@@ -31,6 +42,7 @@ const fail = (what) => {
   failed.push(what);
 };
 const ONLY = (process.env.SHOTS_DEVICES ?? "").split(",").filter(Boolean);
+const STEPS = (process.env.SHOTS_STEPS ?? "").split(",").filter(Boolean);
 const DEVICES = [
   { name: "desktop", width: 1440, height: 900, finger: false },
   { name: "tablet", width: 834, height: 1194, finger: true },
@@ -56,6 +68,7 @@ for (const d of DEVICES) {
   }
   const project = rows(app.hub, "project").find((p) => p.state !== "archived")?.id ?? null;
   const tryStep = async (what, fn) => {
+    if (STEPS.length && !STEPS.some((s) => what.includes(s))) return;
     try {
       await fn();
     } catch (e) {
@@ -221,6 +234,125 @@ for (const d of DEVICES) {
       await shot("09-new-project-roles-standard", { plinths: faces });
       await close();
       cmd(app.hub, "workspace.set_default_model", { model: m.two });
+    });
+    await tryStep(`${mode} stale default`, async () => {
+      cmd(app.hub, "workspace.set_default_model", { model: m.three, harness: "codex", speed: "ultrafast" });
+      await routeSpeeds(app.hub, m.router, m.three, ["standard", "fast"]);
+      try {
+        await home();
+        await app.until(`!!${chip}?.querySelector('.u-mp-chip-s')`, 10_000);
+        await openPicker(app, chip);
+        await shot("13-default-over-its-models-speeds", { lit: await app.run(`[...document.querySelectorAll('${MP} .u-mp-spd-o')].filter((o) => o.getAttribute('aria-checked') === 'true').map((o) => o.textContent.trim())`), chip: await app.run(`${chip}?.getAttribute('aria-label')`) });
+        await close();
+      } finally {
+        await routeSpeeds(app.hub, m.router, m.three, ["standard", "fast", "ultrafast"]);
+        cmd(app.hub, "workspace.set_default_model", { model: m.two, harness: "claude-code" });
+      }
+    });
+    await tryStep(`${mode} queue`, async () => {
+      await home();
+      const send = (name, args) => app.run(`__pill.the().send(${J(name)}, ${J(args)}).answer`);
+      const made = await send("thread.create", { project: null, title: `Ledger copy ${mode}`, model: m.three, harness: "codex", effort: "high", speed: "fast" });
+      if (!made.ok) throw new Error(J(made));
+      const id = made.output.row.id;
+      await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
+      // demo/seed.mjs: a turn of live work held open for 20s.
+      await send("thread.send", { thread: id, text: "show me live work" });
+      await app.until(`__pill.the().row('thread', ${J(id)})?.state === 'running'`, 20_000);
+      for (const [text, execution_target] of [
+        ["Run the dry copy once more", { harness: "opencode" }],
+        ["Review the tests", { harness: "codex", speed: "fast" }],
+        ["Check the ledger totals", { harness: "claude-code", model: m.two, speed: "fast" }],
+        // Longer than any row: the message gives way, never what its switch says.
+        ["Draft the rollback note, then list what each step would undo and who signs it off before the copy runs", { effort: "low", speed: "standard" }],
+      ]) {
+        const a = await send("thread.send", { thread: id, text, execution_target });
+        if (!a.ok) throw new Error(J(a));
+      }
+      await app.until(`document.querySelector('.cmp .qs .qh')`, 10_000);
+      await app.run(`(document.querySelector('.cmp .qs .qh[aria-expanded=false]')?.click(), true)`);
+      const want = ["OpenCode · Standard", "Codex Fast", "Claude Opus 5.5 Fast", "Low · Standard"];
+      // Once the hub has kept a row its chip is the button that moves it (`canRetarget`), until then a plain label.
+      await app.until(`document.querySelectorAll('.cmp .ql button.qx').length === ${want.length}`, 15_000);
+      const said = await app.run(`[...document.querySelectorAll('.cmp .ql > .qr')].map((r) => {
+        const [c, p, l, s, t, q] = ['.qx', '.qxp', '.qxl', '.qxs', '.qt', '.qc'].map((x) => r.querySelector(x));
+        const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: Math.round(b.width), h: Math.round(b.height) }; };
+        const over = (e) => !!e && e.scrollWidth > e.clientWidth;
+        const [cb, pb, tb, qb, rb] = [c, p, t, q, r].map(box);
+        const words = [...p.querySelectorAll('.qxl, .qxs > span')].map((e) => e.textContent).join(' ');
+        return { tag: c.tagName, says: words, full: c.getAttribute('aria-label'), bolts: p.querySelectorAll('.qxb path').length, mark: !!p.querySelector('.pg'), cut: over(l) || over(s) || pb.r > qb.r + 0.5, message: [tb.w, t.scrollWidth, qb.w], left: Math.round(tb.l * 2) / 2, under: pb.t >= tb.b - 1, beside: pb.l >= tb.r, inRow: pb.t >= rb.t && pb.b <= rb.b && tb.t >= rb.t, chip: [pb.w, pb.h], press: [cb.w, cb.h], row: rb.h };
+      })`);
+      await shot("14-queue-speed-dropped", { said });
+      const bad = [];
+      const min = d.finger ? 44 : 32;
+      said.forEach((s, i) => {
+        if (s.says !== want[i]) bad.push(`row ${i + 1} says ${J(s.says)}, not ${J(want[i])}`);
+        if (s.cut) bad.push(`row ${i + 1}: its switch is cut`);
+        if (!s.mark || !/: change$/.test(s.full) || /claude-opus/.test(s.full)) bad.push(`row ${i + 1}: its mark or its label (${s.full})`);
+        if (s.left !== said[0].left) bad.push(`row ${i + 1}: its words start at ${s.left}, the first row's at ${said[0].left}`);
+        if (d.finger ? !s.under : !s.beside) bad.push(`row ${i + 1}: its switch is not ${d.finger ? "under" : "after"} its words`);
+        if (!s.inRow || s.row !== min || s.press[1] < min || (d.finger && s.press[0] < 44)) bad.push(`row ${i + 1}: ${s.row}px tall, its press ${s.press.join("x")}`);
+        if (d.finger && s.message[1] > s.message[0] && s.message[0] < s.message[2] - 1) bad.push(`row ${i + 1}: its words are cut short of the row's width (${s.message.join(", ")})`);
+      });
+      if (bad.length) throw new Error(`${bad.join("; ")}: ${J(said)}`);
+      // The third chip pressed where a hand would, on its own words: its menu, each target in words.
+      const press = await app.run(`(() => { const b = document.querySelectorAll('.cmp .ql button.qx')[2].querySelector('.qxp').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      if (d.finger) {
+        await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [press] });
+        await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...press, button: "left", clickCount: 1 });
+      await app.until(`!!document.querySelector('.qmenu [role=menuitem]')`, 5_000);
+      const items = await app.run(`[...document.querySelectorAll('.qmenu [role=menuitem]')].map((e) => e.textContent.trim())`);
+      await shot("15-queue-chip-menu", { items });
+      if (!items.length || items.some((x) => /[a-z]-[a-z0-9]/.test(x))) throw new Error(`the menu says ${J(items)}`);
+    });
+    await tryStep(`${mode} queue edges`, async () => {
+      await home();
+      const send = (name, args) => app.run(`__pill.the().send(${J(name)}, ${J(args)}).answer`);
+      const made = await send("thread.create", { project: null, title: `Ledger edges ${mode}`, model: m.three, harness: "codex", effort: "high", speed: "fast" });
+      if (!made.ok) throw new Error(J(made));
+      const id = made.output.row.id;
+      await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
+      await send("thread.send", { thread: id, text: "show me live work" });
+      await app.until(`__pill.the().row('thread', ${J(id)})?.state === 'running'`, 20_000);
+      for (const [text, execution_target] of [
+        ["Keep the old totals open", null],
+        [`Read the ledger back to me\n\n${DICTATION_SIGNATURE}`, { harness: "claude-code", model: m.two, speed: "fast" }],
+        ["Check the rounding on every line before the copy is signed off", { harness: "codex", model: m.eight, effort: "xhigh", speed: "ultrafast" }],
+        ["File the summary", { effort: "", speed: "standard" }],
+      ]) {
+        const a = await send("thread.send", { thread: id, text, ...(execution_target ? { execution_target } : {}) });
+        if (!a.ok) throw new Error(J(a));
+      }
+      await app.until(`document.querySelector('.cmp .qs .qh')`, 10_000);
+      await app.run(`(document.querySelector('.cmp .qs .qh[aria-expanded=false]')?.click(), true)`);
+      await app.until(`document.querySelectorAll('.cmp .ql button.qx').length === 3`, 15_000);
+      const min = d.finger ? 44 : 32;
+      const look = async (name) => {
+        const got = await app.run(`[...document.querySelectorAll('.cmp .ql > .qr')].map((r) => {
+          const [c, p, s, t, q, w] = ['.qx', '.qxp', '.qxs', '.qt', '.qc', '.qdict'].map((x) => r.querySelector(x));
+          const box = (e) => e?.getBoundingClientRect();
+          const [pb, sb, tb, qb, wb] = [p, s, t, q, w].map(box);
+          // Where words start from the row's start edge, whichever side that is; none where they are cut.
+          const rtl = getComputedStyle(q).direction === 'rtl';
+          const start = (e) => { if (!e || e.scrollWidth > e.clientWidth) return null; const g = document.createRange(); g.selectNodeContents(e); const b = g.getBoundingClientRect(); return Math.round((rtl ? qb.right - b.right : b.left - qb.left) * 2) / 2; };
+          const inside = (b) => !b || (b.left >= qb.left - 6.5 && b.right <= qb.right + 6.5);
+          return { says: p ? [...p.querySelectorAll('.qxl, .qxs > span')].map((e) => e.textContent).join(' ') : null, nameCut: !!p?.querySelector('.qxl') && p.querySelector('.qxl').scrollWidth > p.querySelector('.qxl').clientWidth, speedCut: !!s && (s.scrollWidth > s.clientWidth || sb.left < pb.left - 0.5 || sb.right > pb.right + 0.5), inside: inside(pb) && inside(tb), message: [Math.round(tb.width), t.scrollWidth], dictated: !!wb, start: start(t), nameStart: start(p?.querySelector('.qxl')), row: Math.round(box(r).height) };
+        })`);
+        const over = await app.run(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+        await shot(name, { said: got, over });
+        const bad = got.flatMap((s, i) => [s.speedCut && `row ${i + 1}: its speed is cut`, !s.inside && `row ${i + 1}: outside its row`, s.row !== min && `row ${i + 1}: ${s.row}px tall`, s.message[0] < 60 && `row ${i + 1}: ${s.message[0]}px of its words`, s.start !== null && Math.abs(s.start - (s.dictated ? 20 : 0)) > 1 && `row ${i + 1}: its words start ${s.start}px in`, d.finger && s.nameStart !== null && Math.abs(s.nameStart - 20) > 1 && `row ${i + 1}: its switch's words start ${s.nameStart}px in`, s.dictated && s.nameCut && `row ${i + 1}: Claude Opus 5.5 is cut`].filter(Boolean));
+        if (over > 0) bad.push(`${over}px of overflow`);
+        if (bad.length) fail(`${d.name} ${mode} ${name}: ${bad.join("; ")}: ${J(got)}`);
+      };
+      await look("16-queue-edges");
+      await app.run(`(document.documentElement.dir = 'rtl', true)`);
+      await look("16b-queue-edges-rtl");
+      await app.run(`(document.documentElement.removeAttribute('dir'), true)`);
+      if (d.name === "phone") {
+        await app.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 568, deviceScaleFactor: 2, mobile: true });
+        await look("16c-queue-edges-320");
+      }
     });
   }
   m.router.close();
