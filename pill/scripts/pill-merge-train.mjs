@@ -1730,6 +1730,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/node"]],
   ["pill/docs/plugins/", ["pill/crates/plugin"]],
   ["pill/client/sync/frames/", ["pill/crates/proto"]],
+  // pill-proto's deliverable tests compile in this one fixture, not the folder (#71533).
+  ["pill/client/app/test/fixtures/delivered-kinds.json", ["pill/crates/proto"]],
   // pill-hub's in_app tests read this one fixture, not the folder (#47266).
   ["pill/client/app/test/fixtures/in-app-blank.json", ["pill/crates/hub"]],
   ["pill/client/app/test/fixtures/telegram-before-in-app-login.json", ["pill/crates/hub"]],
