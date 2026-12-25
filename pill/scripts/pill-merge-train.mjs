@@ -1375,11 +1375,16 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  * beside them while a member is left out, on every lane: lane A plans that
  * clippy and those tests too.
  *
- * Lane C-leaf (`plan.lane`): a crate whose only changes are top-level test
- * targets (`<crate>/tests/<name>.rs`, as pill-hub's integrations_suggest.rs)
- * runs just those targets (`--test <name>`), not its whole suite; its clippy
- * (`--all-targets`) is unchanged, and any other change to it (its `src/`
- * above all) runs the whole suite as on every lane.
+ * Lane C-leaf (`plan.lane`): a crate whose only changes are its test targets'
+ * own sources runs just those targets, not its whole suite: `--test <name>`
+ * for `<crate>/tests/<name>.rs` (as pill-hub's integrations_suggest.rs), and
+ * `--test <group>` for a file of a grouped binary's, `<crate>/tests/<group>/`
+ * with a `main.rs` in it (as pill-record's). A grouped file, changed or
+ * deleted, also runs the crate's `tests/test_inventory.rs` when it has one:
+ * it alone tells that a group's `main.rs` lists every file beside it. Its
+ * clippy (`--all-targets`) is unchanged, and any other change to it (its
+ * `src/` above all, `tests/common/`, which every group builds, or a fixture)
+ * runs the whole suite as on every lane.
  */
 export function planVerification(files, fs, plan = {}) {
   const steps = [];
@@ -1532,7 +1537,7 @@ export function planVerification(files, fs, plan = {}) {
     }
     // Files other crates' tests read at run time (RUNTIME_READS): just the test target that reads it, off lane A,
     // which compiles no Rust (green-main-watch runs those targets after it merges; the guard still runs here).
-    for (const src of plan.lane === "A" ? [] : runtimeReadersOf(file)) {
+    for (const src of plan.lane === "A" ? [] : runtimeReadersOf(file, plan.runtimeReads)) {
       if (!fs.exists(src)) continue; // a reader gone from the tree reads nothing
       const target = runtimeReadTarget(src, fs);
       if (!target) {
@@ -1609,16 +1614,32 @@ export function planVerification(files, fs, plan = {}) {
   for (const ws of wholeWorkspaces) {
     add({ name: `rust: cargo check ${ws}`, cwd: ".", cmd: `${env}${desktopPrep(ws)}${inWs(ws)}cargo check --locked --workspace --all-targets`, keys: [`rust:${ws}`] });
   }
+  // The test targets a crate's changed files are the sources of (C-leaf), sorted; null: its whole suite.
   const testTargets = (name) => {
     if (plan.lane !== "C-leaf") return null;
-    const targets = [];
+    const targets = new Set();
     for (const file of crateFiles.get(name) || []) {
-      const m = /^(.+)\/tests\/([A-Za-z0-9_-]+)\.rs$/.exec(file);
-      if (!m || packageName(fs.readText(`${m[1]}/Cargo.toml`) || "") !== name) return null;
-      if (!fs.exists(file)) continue; // a deleted test target: nothing of it to run
-      if (!targets.includes(m[2])) targets.push(m[2]);
+      const dir = crateDirOf(file, fs);
+      if (!dir || packageName(fs.readText(`${dir}/Cargo.toml`) || "") !== name) return null;
+      const m = /^tests\/(?:([A-Za-z0-9_-]+)\/.+|[A-Za-z0-9_-]+)\.rs$/.exec(file.slice(dir.length + 1));
+      if (!m || m[1] === "common") return null; // tests/common/ is built into every group
+      const folder = m[1] && `${dir}/tests/${m[1]}`;
+      const entry = folder ? `${folder}/main.rs` : file;
+      if (fs.exists(entry)) {
+        const target = runtimeReadTarget(entry, fs);
+        if (!target?.test) return null;
+        targets.add(target.test);
+      } else if (folder && fs.exists(folder)) {
+        return null; // a folder with no main.rs: a helper of who knows which targets, or a group that lost its own
+      } // else a deleted target, or a group deleted whole: nothing of it to run
+      const inventory = `${dir}/tests/test_inventory.rs`;
+      if (folder && fs.exists(inventory)) {
+        const target = runtimeReadTarget(inventory, fs);
+        if (!target?.test) return null;
+        targets.add(target.test);
+      }
     }
-    return targets.sort();
+    return [...targets].sort();
   };
   const nextest = (args, test = args) =>
     `if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked ${args} --no-tests=pass; else cargo test --locked ${test}; fi`;
@@ -1759,10 +1780,10 @@ export function compiledInBy(file) {
  * concat!(...)`), and that COMPILED_IN_ELSEWHERE does not already plan whole.
  * `[path, reader sources]`: a path ending in `/` is a folder, all of it. A
  * change to one plans just the targets its readers' tests run in
- * (runtimeReadTarget): `tests/<name>.rs` as `--test <name>`, `src/bin/<name>.rs`
- * as `--bin <name>`, and any other `src/` file as the lib's tests filtered to
- * its module (`--lib sidebar_page_smoke::`); never the crate's clippy or its
- * whole suite, so a client or manifest change compiles one test target, not
+ * (runtimeReadTarget): `tests/<name>.rs`, or a file of `tests/<name>/main.rs`'s
+ * binary, as `--test <name>`, `src/bin/<name>.rs` as `--bin <name>`, and any
+ * other `src/` file as the lib's tests filtered to its module
+ * (`--lib sidebar_page_smoke::`); never the crate's clippy or its whole suite, so a client or manifest change compiles one test target, not
  * pill-hub's every one. Lane A plans none of them (it compiles no Rust): its
  * merges leave them to green-main-watch, after main moves, and run just the
  * guard. The compiled-in drift guard (COMPILED_IN_GUARD) scans
@@ -1869,13 +1890,20 @@ export function mobileTestReads(file, fs) {
   });
 }
 
-/** The reader sources whose tests read `file` at run time (RUNTIME_READS), sorted. */
-export function runtimeReadersOf(file) {
+/** The reader sources whose tests read `file` at run time (`table`: RUNTIME_READS, but for tests), sorted. */
+export function runtimeReadersOf(file, table = RUNTIME_READS) {
   const readers = new Set();
-  for (const [path, srcs] of RUNTIME_READS) {
+  for (const [path, srcs] of table) {
     if (path.endsWith("/") ? file.startsWith(path) : file === path) for (const src of srcs) readers.add(src);
   }
   return [...readers].sort();
+}
+
+/** The nearest folder above `file` with a Cargo.toml, or null (the repository's root is none). */
+function crateDirOf(file, fs) {
+  let dir = dirname(file);
+  while (dir && dir !== "." && !fs.exists(`${dir}/Cargo.toml`)) dir = dirname(dir);
+  return dir && dir !== "." ? dir : null;
 }
 
 /**
@@ -1894,9 +1922,8 @@ export function runtimeReadersOf(file) {
  * which plans that crate whole by name, rather than in RUNTIME_READS.
  */
 export function runtimeReadTarget(src, fs) {
-  let dir = dirname(src);
-  while (dir && dir !== "." && !fs.exists(`${dir}/Cargo.toml`)) dir = dirname(dir);
-  if (!dir || dir === ".") return null;
+  const dir = crateDirOf(src, fs);
+  if (!dir) return null;
   const crate = crateOf(`${dir}/Cargo.toml`, fs);
   if (!crate) return null;
   const tables = cargoTargetTables(fs.readText(`${dir}/Cargo.toml`) || "");

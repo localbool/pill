@@ -2977,6 +2977,93 @@ test("#32119 planVerification: C-leaf runs only the touched hub test target whil
   }
 });
 
+test("C-leaf grouped test binaries: a file of tests/<group>/ runs --test <group> and test_inventory; tests/common/ and fixtures the whole crate", () => {
+  const record = "pill/crates/record";
+  const tree = {
+    "pill/Cargo.toml": "[workspace]\n",
+    [`${record}/Cargo.toml`]: '[package]\nname = "pill-record"\n',
+    [`${record}/src/lib.rs`]: "",
+    [`${record}/tests/common/mod.rs`]: "",
+    [`${record}/tests/fixtures/x.json`]: "",
+    [`${record}/tests/sized.rs`]: "",
+    [`${record}/tests/test_inventory.rs`]: "",
+    [`${record}/tests/helper/mod.rs`]: "",
+    [`${record}/tests/wiki/main.rs`]: "mod links;\nmod pages;\n",
+    [`${record}/tests/wiki/links.rs`]: "",
+    [`${record}/tests/wiki/pages.rs`]: "",
+    [`${record}/tests/wiki/pages/deep.rs`]: "",
+    [`${record}/tests/wiki/golden.json`]: "",
+    [`${record}/tests/board/main.rs`]: "mod posts;\n",
+    [`${record}/tests/board/posts.rs`]: "",
+  };
+  const without = (...gone) => Object.fromEntries(Object.entries(tree).filter(([p]) => !gone.some((g) => p === g || p.startsWith(`${g}/`))));
+  const plan = (rels, files = tree, lane = "C-leaf") => planVerification(rels.map((r) => `${record}/${r}`), fakeFs(files), { lane }).filter((s) => s.name.startsWith("rust:"));
+  const tests = (...args) => plan(...args).map((s) => s.name).filter((n) => n !== "rust: clippy pill-record");
+  const scoped = (...targets) => [`rust: tests pill-record (${targets.map((t) => `--test ${t}`).join(" ")})`];
+  const whole = ["rust: tests pill-record"];
+
+  // A group's file, its main.rs, and a file in a folder below: that group, and the inventory beside it.
+  for (const rel of ["tests/wiki/pages.rs", "tests/wiki/main.rs", "tests/wiki/pages/deep.rs"]) assert.deepEqual(tests([rel]), scoped("test_inventory", "wiki"), rel);
+  const step = plan(["tests/wiki/pages.rs"]);
+  assert.equal(step[0].name, "rust: clippy pill-record", "clippy stays whole");
+  assert.match(step[1].cmd, /cargo nextest run --locked -p pill-record --test test_inventory --test wiki --no-tests=pass; else cargo test --locked -p pill-record --test test_inventory --test wiki; fi$/);
+  // Each target once, over two groups and a top-level target; a top-level one alone needs no inventory.
+  assert.deepEqual(tests(["tests/wiki/pages.rs", "tests/wiki/links.rs", "tests/board/posts.rs", "tests/sized.rs"]), scoped("board", "sized", "test_inventory", "wiki"));
+  assert.deepEqual(tests(["tests/sized.rs"]), scoped("sized"));
+  assert.deepEqual(tests(["tests/test_inventory.rs", "tests/wiki/main.rs"]), scoped("test_inventory", "wiki"));
+  // A crate with no inventory: the group alone.
+  assert.deepEqual(tests(["tests/wiki/pages.rs"], without(`${record}/tests/test_inventory.rs`)), scoped("wiki"));
+
+  // Every group builds tests/common/, changed or deleted; a fixture, a group's data file, a folder that is no group's
+  // (no main.rs) and src/ are no one target's: the whole crate, whatever is beside them.
+  for (const rel of ["tests/common/mod.rs", "tests/common/gone.rs", "tests/fixtures/x.json", "tests/wiki/golden.json", "tests/helper/mod.rs", "src/lib.rs"]) {
+    assert.deepEqual(tests([rel]), whole, rel);
+    assert.deepEqual(tests(["tests/wiki/pages.rs", rel]), whole, `${rel}, with a grouped file`);
+  }
+  assert.deepEqual(tests(["tests/common/mod.rs"], { ...tree, [`${record}/tests/common/main.rs`]: "" }), whole, "common is never a group");
+
+  // Deleted: a file of a group still there runs the group and the inventory; a group gone whole, the inventory alone.
+  assert.deepEqual(tests(["tests/wiki/pages.rs"], without(`${record}/tests/wiki/pages.rs`)), scoped("test_inventory", "wiki"));
+  const gone = without(`${record}/tests/wiki`);
+  assert.deepEqual(tests(["tests/wiki/main.rs", "tests/wiki/links.rs", "tests/wiki/pages.rs"], gone), scoped("test_inventory"));
+  assert.deepEqual(tests(["tests/wiki/pages.rs", "tests/board/posts.rs"], gone), scoped("board", "test_inventory"), "moved to another group");
+  assert.deepEqual(tests(["tests/wiki/main.rs"], without(`${record}/tests/wiki`, `${record}/tests/test_inventory.rs`)), [], "nothing of it left to run");
+  assert.deepEqual(tests(["tests/wiki/main.rs"], without(`${record}/tests/wiki/main.rs`)), whole, "a group that lost only its main.rs");
+
+  // A target is named as its Cargo.toml names it, and one cargo does not run alone is the whole crate's.
+  const toml = (more) => ({ ...tree, [`${record}/Cargo.toml`]: `[package]\nname = "pill-record"\n${more}` });
+  assert.deepEqual(tests(["tests/wiki/pages.rs"], toml('\n[[test]]\nname = "pages"\npath = "tests/wiki/main.rs"\n')), scoped("pages", "test_inventory"));
+  assert.deepEqual(tests(["tests/wiki/pages.rs"], toml('\n[[test]]\nname = "wiki"\npath = "tests/wiki/main.rs"\nrequired-features = ["x"]\n')), whole);
+  assert.deepEqual(tests(["tests/wiki/pages.rs"], toml("autotests = false\n")), whole);
+
+  // Any other lane: the whole suite, as before.
+  for (const lane of ["A", "B", "C", null]) assert.deepEqual(tests(["tests/wiki/pages.rs"], tree, lane), whole, String(lane));
+});
+
+test("C-leaf grouped test binaries, over a commit's tree: a changed, a deleted and a whole deleted group", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pill-grouped-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8" }).trim();
+  const files = { "Cargo.toml": '[workspace]\n\n[package]\nname = "pill-x"\n', "tests/test_inventory.rs": "", "tests/wiki/main.rs": "mod pages;\n", "tests/wiki/pages.rs": "", "tests/board/main.rs": "" };
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, "pill/crates/x", rel)), { recursive: true });
+    writeFileSync(join(root, "pill/crates/x", rel), text);
+  }
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("rm", "-q", "pill/crates/x/tests/wiki/pages.rs", "pill/crates/x/tests/board/main.rs");
+  git("commit", "-qm", "delete");
+  const tries = { try: (args) => { const r = spawnSync("git", args, { cwd: root, encoding: "utf8" }); return { code: r.status, stdout: r.stdout, stderr: r.stderr }; } };
+  const changed = ["pill/crates/x/tests/wiki/pages.rs", "pill/crates/x/tests/board/main.rs"];
+  for (const [rev, targets] of [["HEAD~1", "--test board --test test_inventory --test wiki"], ["HEAD", "--test test_inventory --test wiki"]]) {
+    const names = planVerification(changed, gitTreeFs(tries, rev), { lane: "C-leaf" }).map((s) => s.name);
+    assert.ok(names.includes(`rust: tests pill-x (${targets})`), `${rev}: ${names.join("; ")}`);
+  }
+  const names = planVerification(changed, treeFs(root), { lane: "C-leaf" }).map((s) => s.name);
+  assert.ok(names.includes("rust: tests pill-x (--test test_inventory --test wiki)"), names.join("; "));
+});
+
 test("#32119 selectDynamicBatch: up to 8 disjoint branches; 5 once two touch hub/src or Cargo.lock; holds still wait", () => {
   const board = { readMessage: () => null };
   const cands = Array.from({ length: 10 }, (_, i) => ({ seq: 100 + i, labels: { status: "ready", lane: "C", branch: `b${i}` } }));
@@ -4562,24 +4649,29 @@ function moduleChildren(text) {
 // Why a RUNTIME_READS reader's tests do not run where the train plans them (null: they do). runtimeReadTarget names
 // a cargo target for it, by its Cargo.toml's [[test]]/[[bin]] tables or cargo's own discovery; and a lib or bin
 // module is declared by file down from that target's root (`mod usage;` in lib.rs, `mod tests;` in usage/mod.rs),
-// so the filter naming it (`--lib usage::tests::`) runs its tests rather than none.
+// so the filter naming it (`--lib usage::tests::`) runs its tests rather than none. Likewise a file of a grouped test
+// binary's (tests/<group>/<file>.rs) is declared down from that group's main.rs, or `--test <group>` builds none of it.
 function readerTargetProblem(src, fs) {
   const target = runtimeReadTarget(src, fs);
   if (!target) {
     return `${src}: no cargo target of its own runs it (build.rs, tests/common/, autotests/autobins = false, required-features): list what it reads in COMPILED_IN_ELSEWHERE (its crate planned whole) instead of RUNTIME_READS`;
   }
   const rel = src.slice(target.dir.length + 1);
-  const m = /^src\/(.+)\.rs$/.exec(rel);
-  if (!m || rel === "src/lib.rs" || rel === "src/main.rs" || rel.startsWith("src/bin/")) return null;
-  const root = target.lib !== undefined ? "src/lib.rs" : "src/main.rs";
-  const segments = m[1].replace(/\/mod$/, "").split("/");
+  // `top`: the folder the root's modules are in; `root`: the target's entry file, which declares the first of them.
+  let top = "src";
+  let root = target.lib !== undefined ? "src/lib.rs" : "src/main.rs";
+  const group = /^tests\/[^/]+(?=\/)/.exec(rel)?.[0];
+  if (group && fs.exists(`${target.dir}/${group}/main.rs`)) [top, root] = [group, `${group}/main.rs`];
+  else if (!rel.startsWith("src/") || rel === "src/lib.rs" || rel === "src/main.rs" || rel.startsWith("src/bin/")) return null;
+  if (rel === root) return null;
+  const segments = rel.slice(top.length + 1).replace(/\.rs$/, "").replace(/\/mod$/, "").split("/");
   let parent = root;
   for (let i = 0; i < segments.length; i++) {
     const text = fs.readText(`${target.dir}/${parent}`);
     if (text == null || !moduleChildren(text).includes(segments[i])) {
       return `${src}: \`mod ${segments[i]};\` is not declared in ${target.dir}/${parent} (a #[path] module, or none): its filter runs no test of it`;
     }
-    const base = `src/${segments.slice(0, i + 1).join("/")}`;
+    const base = `${top}/${segments.slice(0, i + 1).join("/")}`;
     parent = fs.exists(`${target.dir}/${base}.rs`) ? `${base}.rs` : `${base}/mod.rs`;
   }
   return null;
@@ -5397,6 +5489,43 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
   assert.deepEqual(names(["pill/client/app/src/views/viewHost.ts"]), ["pill/client/app: build", "pill/scripts: compiled-in drift guard"]);
   // Not a runtime read: the app's other files plan no Rust.
   assert.deepEqual(names(["pill/client/app/src/main.ts"]), ["pill/client/app: build"]);
+});
+
+test("a RUNTIME_READS reader in a grouped test binary runs as --test <group>, listed in that group's main.rs", () => {
+  const hub = "pill/crates/hub";
+  const tree = {
+    "pill/Cargo.toml": "[workspace]\n",
+    [`${hub}/Cargo.toml`]: '[package]\nname = "pill-hub"\n',
+    [`${hub}/src/lib.rs`]: "",
+    [`${hub}/tests/common/mod.rs`]: "",
+    [`${hub}/tests/test_inventory.rs`]: "",
+    [`${hub}/tests/channels/main.rs`]: '#[path = "../common/mod.rs"]\nmod common;\n\nmod channel_send;\nmod nested;\n// mod unlisted;\n',
+    [`${hub}/tests/channels/channel_send.rs`]: "",
+    [`${hub}/tests/channels/unlisted.rs`]: "",
+    [`${hub}/tests/channels/nested/mod.rs`]: "mod deep;\n",
+    [`${hub}/tests/channels/nested/deep.rs`]: "",
+    [`${hub}/tests/channels/nested/stray.rs`]: "",
+  };
+  const fs = fakeFs(tree);
+  for (const rel of ["main.rs", "channel_send.rs", "nested/mod.rs", "nested/deep.rs"]) {
+    const src = `${hub}/tests/channels/${rel}`;
+    assert.equal(runtimeReadTarget(src, fs)?.test, "channels", rel);
+    assert.equal(readerTargetProblem(src, fs), null, rel);
+  }
+  assert.match(readerTargetProblem(`${hub}/tests/channels/unlisted.rs`, fs), /`mod unlisted;` is not declared in pill\/crates\/hub\/tests\/channels\/main\.rs/);
+  assert.match(readerTargetProblem(`${hub}/tests/channels/nested/stray.rs`, fs), /`mod stray;` is not declared in pill\/crates\/hub\/tests\/channels\/nested\/mod\.rs/);
+  assert.match(readerTargetProblem(`${hub}/tests/common/mod.rs`, fs), /no cargo target of its own/);
+
+  // Planned: two readers of one group are one target; on lane A, none; and a group C-leaf runs already, no more.
+  const read = "pill/plugins/integrations/x/pill-plugin.json";
+  const runtimeReads = [[read, [`${hub}/tests/channels/channel_send.rs`, `${hub}/tests/channels/nested/deep.rs`]]];
+  const rust = (files, lane, table = runtimeReads) => planVerification(files, fs, { lane, runtimeReads: table }).filter((s) => s.name.startsWith("rust:"));
+  for (const lane of ["B", "C", "C-leaf", undefined]) assert.deepEqual(rust([read], lane).map((s) => s.name), ["rust: reads pill-hub (--test channels)"], String(lane));
+  assert.match(rust([read])[0].cmd, /cargo nextest run --locked -p pill-hub --test channels --no-tests=pass; else cargo test --locked -p pill-hub --test channels; fi$/);
+  assert.deepEqual(rust([read], "A"), []);
+  assert.deepEqual(rust([read, `${hub}/tests/channels/unlisted.rs`], "C-leaf").map((s) => s.name), ["rust: clippy pill-hub", "rust: tests pill-hub (--test channels --test test_inventory)"]);
+  // A reader in tests/common/ has no target of its own: its whole crate, never nothing.
+  assert.deepEqual(rust([read], "C-leaf", [[read, [`${hub}/tests/common/mod.rs`]]]).map((s) => s.name), ["rust: clippy pill-hub", "rust: tests pill-hub"]);
 });
 
 test("#33453 R1-M1 RUNTIME_READS and RUNTIME_READS_LEFT_TO_CI: well formed; runtimeReadersOf by file and folder", () => {
