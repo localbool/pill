@@ -346,7 +346,7 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     assert.ok(await settle(() => node(seeded.studio)?.remote_commands === true), "node.remote_commands_configure took");
     await app.until(`!!${named("Standing approvals")} && ${named("Standing approvals")}.textContent.includes("None yet")`, 15_000);
     await app.until(`!!document.querySelector('.us-page .prc-add .sel, .us-page .prc-add [role=combobox], .us-page .prc-add button')`, 15_000);
-    // Nothing picked at first ("Choose a place"): Allow, the primary action, waits on a choice.
+    // Nothing picked at first ("Choose a project"): Allow, the primary action, waits on a choice.
     const allowBtn = `[...document.querySelectorAll('.us-page .prc-add button')].find((x) => x.textContent.trim() === "Allow")`;
     const pickSel = `document.querySelector('.us-page .prc-add select')`;
     const pickPlace = (v) => app.run(`(() => { const s = ${pickSel}; s.value = ${J(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
@@ -361,7 +361,7 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     assert.equal(studioRules()[0].kind.standing.gate, `job.remote:${seeded.studio}:${seeded.cobalt}`, "the place picked: Cobalt");
     // Settled (P2-A): nothing is picked now, so Allow waits on a choice and a further tap approves no place no one chose.
     await app.until(`${rowValue("Cobalt")} === "Unused" && !!${allowBtn} && ${allowBtn}.disabled && ${pickSel}?.value === ""`, 15_000);
-    assert.equal(await app.run(`${pickSel}.selectedOptions[0]?.textContent.trim()`), "Choose a place");
+    assert.equal(await app.run(`${pickSel}.selectedOptions[0]?.textContent.trim()`), "Choose a project");
     await app.run(`(${allowBtn}.click(), true)`);
     await new Promise((r) => setTimeout(r, 1000));
     assert.deepEqual(studioRules().map((r) => r.kind.standing.gate), [`job.remote:${seeded.studio}:${seeded.cobalt}`], "one approval, and no unchosen place");

@@ -2122,7 +2122,7 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
     (listed) => void (listed.length && unpend(...listed)),
   );
   const options = createMemo(() => approvalOptions(m.projects(), props.rules()).filter((o) => !pending().has(o.value)));
-  // The place picked: none until the member picks one ("Choose a place"), and none again after each Allow, so a tap
+  // The place picked: none until the member picks one ("Choose a project"), and none again after each Allow, so a tap
   // never approves a place no one chose.
   const [pick, setPick] = createSignal("");
   const picked = () => (options().some((o) => o.value === pick()) ? pick() : "");
@@ -2218,7 +2218,7 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
                 <div class="us-row">
                   <LWords name="Add approval" nameId={`${sw}-n`} />
                   <span class="us-row-e">
-                    <SelectIn id={`${sw}-n`} value={picked()} options={options()} placeholder="Choose a place" disabled={ruleAct.busy()} onChange={setPick} />
+                    <SelectIn id={`${sw}-n`} value={picked()} options={options()} placeholder="Choose a project" disabled={ruleAct.busy()} onChange={setPick} />
                     <button type="button" class="u-btn pri" disabled={ruleAct.busy() || !picked()} onClick={allow}>
                       Allow
                     </button>
