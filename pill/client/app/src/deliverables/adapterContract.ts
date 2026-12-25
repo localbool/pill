@@ -114,7 +114,7 @@ export interface SaveStateDetail {
   /**
    * An editor's open box holds words not yet staged (a paragraph, a cell, a text box being typed): they stage
    * themselves a pause after the last key, and leaving the page meanwhile asks first. A form value the PDF engine refused
-   * counts too, for as long as its field keeps it.
+   * counts too, for as long as its field keeps it, and so does a PDF edit its engine is still staging.
    */
   openDraft?: boolean;
   /** Edits not yet saved, when the adapter counts them (`Unsaved` stays a word; the tray may show the count). */

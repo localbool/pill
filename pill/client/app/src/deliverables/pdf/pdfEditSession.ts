@@ -29,6 +29,8 @@ export const PDF_SESSION_WORDS = {
   readonly: "This PDF can't be edited here.",
   refused: "That edit couldn't be made on this PDF.",
   crashed: "The PDF editor stopped. Try that again.",
+  /** The same, where there is nothing to try again. */
+  stopped: "The PDF editor stopped.",
   tooLarge: "This PDF is too large to edit here.",
 } as const;
 

@@ -362,7 +362,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     const staged = !detail?.reset && (live?.state.redactions ?? 0) > 0;
     const said = staged ? { ...detail, stagedRedactions: true } : detail;
     if (!draftOpen || s === "readonly") return props.onSaveStateChange(s, said);
-    // Words in an open box are in no save yet: the file is never "saved" while they wait, and leaving it asks.
+    // Words in an open box, or an edit the engine is still staging, are in no save yet: the file is never "saved" while
+    // they wait, so leaving it runs its close steps.
     const { reset: _, ...rest } = said ?? {};
     if (s === "saved") props.onSaveStateChange("unsaved", { pendingEdits: 0, ...rest, openDraft: true });
     else props.onSaveStateChange(s, { ...rest, openDraft: true });
@@ -374,10 +375,19 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
    * the surface's move re-inserted (WebKit, no `moveBefore`) has lost it with no `blur`, its words still in it.
    */
   const drafts = new Map<HTMLElement, PdfDraft>();
-  /** Some box held a draft, or some field a refused value, when the surface was last told. */
+  /** Some box held a draft, some field a refused value, or some edit was being staged, when the surface was last told. */
   let draftOpen = false;
   /** Whether something typed is in no staged edit: a box's draft, or a value the engine refused. */
   const unstagedWords = () => drafts.size > 0 || refused.size > 0;
+  /**
+   * Edits asked for and not yet answered by the engine (a step, an Undo, a Redo), those waiting their turn too. Most have
+   * no box to hold them (a checkbox, a choice, a drawn mark, a page turned), and the session knows none of them yet.
+   */
+  let staging = 0;
+  const countStaging = (by: 1 | -1) => {
+    staging += by;
+    tellUnstaged();
+  };
   /** A box's draft as it stands: null once it is answered, dropped, or typed back to what is staged. */
   const setDraft = (box: HTMLElement, d: PdfDraft | null) => {
     if (d) {
@@ -392,9 +402,9 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     setRefusals(next);
     tellUnstaged();
   };
-  /** The surface told as the first unstaged words come, and as the last go. */
+  /** The surface told as the first unstaged words or edit come, and as the last go. */
   const tellUnstaged = () => {
-    const open = unstagedWords();
+    const open = unstagedWords() || staging > 0;
     if (open === draftOpen) return;
     draftOpen = open;
     const st = live?.state;
@@ -410,11 +420,13 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     createMemo(() => props.readOnly),
     (ro) => {
       const st = live?.state;
-      if (unstagedWords() || inSave || untrack(conflict) || untrack(saveError) || st?.unsaved || (st?.redactions ?? 0) > 0) return;
+      if (unstagedWords() || staging > 0 || inSave || untrack(conflict) || untrack(saveError) || st?.unsaved || (st?.redactions ?? 0) > 0) return;
       report(ro ? "readonly" : "saved");
     },
   );
   const hasDraft = (box: HTMLElement) => drafts.has(box);
+  /** Whether some box holds a draft for the form field: words typed over what it has, in whichever of its boxes. */
+  const fieldHasDraft = (name: string) => [...drafts.values()].some((d) => d.field === name);
   /** Stages the open drafts (those `of` picks), whatever has the focus; one that cannot be staged stays open. */
   const stageDrafts = async (of: (box: HTMLElement, d: PdfDraft) => boolean = () => true) => {
     for (const [box, d] of [...drafts]) {
@@ -763,6 +775,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     if (!s || !untrack(canEdit) || list.length === 0) return false;
     const first = list[0]!;
     setInFlight((n) => n + 1);
+    countStaging(1);
     try {
       const r = await s.stage({ label: label ?? (first.op === "drop" ? "Delete" : stepLabel(first)), ops: list, ...(merge ? { merge } : {}) }, wanted);
       if (!r.ok) refused(r.message);
@@ -770,6 +783,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       if (r.ok && !s.state.kept && untrack(notice) !== PDF_SESSION_WORDS.notKept) setNotice(PDF_SESSION_WORDS.notKept);
       return r.ok;
     } finally {
+      countStaging(-1);
       setInFlight((n) => n - 1);
     }
   };
@@ -829,8 +843,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
    */
   const revertField = (name: string): boolean => {
     if (!refused.has(name) || retrying.has(name)) return false;
-    // The same words submitted again (as the field was left, or by a save) and still on their way: not staged now, even if
-    // the engine takes them this time, and their answer says nothing.
+    // The refused words submitted again (the field left still showing them, or a save) and still on their way: not staged
+    // now, even if the engine takes them this time, and their answer says nothing.
     const fill = fills.get(name) ?? 0;
     withdrawn.set(name, fill);
     fills.set(name, fill + 1);
@@ -893,8 +907,8 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
       if (fills.get(name) !== fill) return;
       kept = true;
       const why = whyOf(message);
-      // The same value for the same reason, the field only passed through: nothing new to say, so a notice dismissed
-      // stays so, and one still up is still the one a press on it began on.
+      // The same value for the same reason (the field left as it was, or a save trying it again): nothing new to say, so a
+      // notice dismissed stays so, and one still up is still the one a press on it began on.
       const last = refused.get(name);
       const again = !!last && !retrying.has(name) && last.why === why && JSON.stringify(last.value) === JSON.stringify(value);
       const dismissed = again && !!last.dismissed;
@@ -922,7 +936,10 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     if (!s || !untrack(canEdit)) return;
     setTyping(null);
     const before = refused.size > 0 ? fieldNow() : null;
-    const r = await (redo ? s.redo() : s.undo());
+    // With no step to take, and none on its way that would make one, nothing changes: nothing is said.
+    const steps = staging > 0 || (redo ? s.state.redo : s.state.staged) > 0;
+    if (steps) countStaging(1);
+    const r = await (redo ? s.redo() : s.undo()).finally(() => void (steps && countStaging(-1)));
     if (!r.ok) setNotice(r.message);
     // A field Undo or Redo gave another value shows that one, not what it refused.
     if (before) {
@@ -1160,8 +1177,9 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     try {
       const made = await s.exportWith(more.map((op) => [op]));
       bytes = made.bytes;
-      // No note can be placed now either, so none is suggested.
-      const left = made.left.map(({ at, message }) => `${PDF_EDIT_WORDS.leftOut(what(more[at]!))} ${whyOf(message).replace(` ${PDF_OBJECT_WORDS.useNote}`, "")}`);
+      // No note can be placed now either, so none is suggested; nor is trying again, which the copy did already.
+      const why = (message: string) => (message === PDF_SESSION_WORDS.crashed ? PDF_SESSION_WORDS.stopped : whyOf(message).replace(` ${PDF_OBJECT_WORDS.useNote}`, ""));
+      const left = made.left.map(({ at, message }) => `${PDF_EDIT_WORDS.leftOut(what(more[at]!))} ${why(message)}`);
       if (untrack(conflict)) setNotice([PDF_SESSION_WORDS.conflict, ...left].join(" "));
     } catch (e) {
       setNotice(`${PDF_EDIT_WORDS.keepCopyFailed} ${pdfFailureWords(e)}`);
@@ -1241,15 +1259,16 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
   });
   onCleanup(() => unflush?.());
   // Leaving the page (a tab hidden, the page let go): what waits is saved at once, as far as it gets, the words in open
-  // boxes with it (a tab the browser drops in the background says no `blur`).
+  // boxes with it (a tab the browser drops in the background says no `blur`) and the edits still being staged.
   if (typeof window !== "undefined" && typeof document !== "undefined") {
     const away = () => {
       if (document.visibilityState === "hidden" || !document.visibilityState) flushHidden();
     };
     const flushHidden = () => {
+      const s = live;
       const store = () => void (live?.dirty && !untrack(conflict) && !untrack(saveError) && save());
-      if (!live || untrack(conflict) || drafts.size === 0) return store();
-      void stageDrafts().then(store);
+      if (!s || untrack(conflict) || (drafts.size === 0 && staging === 0)) return store();
+      void stageDrafts().then(() => s.idle()).then(store);
     };
     document.addEventListener("visibilitychange", away);
     window.addEventListener("pagehide", flushHidden);
@@ -1477,6 +1496,7 @@ export function createPdfEditController(view: PdfEditHostView, engineOf: () => P
     onFlush,
     setDraft,
     hasDraft,
+    fieldHasDraft,
     stageDrafts,
     onCancelDraft,
     cancelDraft,

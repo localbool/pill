@@ -966,10 +966,12 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; pageSize: { widt
                   if (sending?.value === value) return sending.done;
                   // Nothing typed in it, only passed through: it may show an older value than the field's (typed in the
                   // field's other box on the page, answered or refused since), which is no entry. It shows the field's now.
+                  // What it refused is tried again (Enter, or the field left), unless a newer value is on its way or
+                  // still waits in the field's other box.
                   if (!c.hasDraft(el)) {
                     const now = untrack(text);
                     if (value !== now) el.value = now;
-                    return;
+                    if (value !== now || !untrack(c.refusals).has(f.name) || c.filling(f.name) !== undefined || c.fieldHasDraft(f.name)) return;
                   }
                   if (!sending && !c.unstaged(f.name, value)) return void c.setDraft(el, null);
                   c.setDraft(el, draftOf(el));

@@ -97,19 +97,28 @@ export function mixedPdf() {
 
 /**
  * A one-page sign-up form: a company and a contact, fields tall enough to be typed in place under a finger too. `twice`:
- * no contact, the company's one field in both boxes.
+ * no contact, the company's one field in both boxes. `picks`: a checkbox (`agree`) and a choice (`plan`) under them too.
  */
-export function formPdf({ twice = false } = {}) {
+export function formPdf({ twice = false, picks = false } = {}) {
   const text = [["Sign-up", 24, 700], ["Company", 11, 610], ["Contact", 11, 530]].map(([words, size, y]) => `BT /F1 ${size} Tf 72 ${y} Td (${words}) Tj ET`).join("\n");
   const field = (name, y) => `<</Type/Annot/Subtype/Widget/FT/Tx/T(${name})/Rect[72 ${y} 460 ${y + 44}]/P 4 0 R/DA(/Helv 12 Tf 0 g)/F 4>>`;
   const box = (parent, y) => `<</Type/Annot/Subtype/Widget/Parent ${parent} 0 R/Rect[72 ${y} 460 ${y + 44}]/P 4 0 R/F 4>>`;
+  const look = (s) => `<</Type/XObject/Subtype/Form/BBox[0 0 20 20]/Length ${s.length}>>stream\n${s}\nendstream`;
   const objs = [
-    `<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[${twice ? "8 0 R" : "6 0 R 7 0 R"}]/DA(/Helv 12 Tf 0 g)/DR<</Font<</Helv 3 0 R>>>>>>>>`,
+    `<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[${twice ? "8 0 R" : picks ? "6 0 R 7 0 R 8 0 R 9 0 R" : "6 0 R 7 0 R"}]/DA(/Helv 12 Tf 0 g)/DR<</Font<</Helv 3 0 R>>>>>>>>`,
     "<</Type/Pages/Kids[4 0 R]/Count 1>>",
     "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
-    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 5 0 R/Annots[6 0 R 7 0 R]>>",
+    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 5 0 R/Annots[6 0 R 7 0 R" + (picks ? " 8 0 R 9 0 R" : "") + "]>>",
     `<</Length ${text.length}>>stream\n${text}\nendstream`,
     ...(twice ? [box(8, 560), box(8, 480), "<</FT/Tx/T(company)/DA(/Helv 12 Tf 0 g)/Kids[6 0 R 7 0 R]>>"] : [field("company", 560), field("contact", 480)]),
+    ...(picks
+      ? [
+          "<</Type/Annot/Subtype/Widget/FT/Btn/T(agree)/Rect[72 430 92 450]/P 4 0 R/F 4/AP<</N<</Yes 10 0 R/Off 11 0 R>>>>/AS/Off/V/Off>>",
+          "<</Type/Annot/Subtype/Widget/FT/Ch/Ff 131072/T(plan)/Opt[(Basic)(Plus)(Premium)]/V()/Rect[72 370 300 414]/P 4 0 R/DA(/Helv 12 Tf 0 g)/F 4>>",
+          look("0 0 0 rg 4 4 12 12 re f"),
+          look(""),
+        ]
+      : []),
   ];
   let body = "%PDF-1.7\n";
   const at = [];

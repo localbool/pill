@@ -14,6 +14,8 @@
 //     took the focus with no `blur`: another edit saved meanwhile does not call the file saved, leaving it saves them,
 //     and where they can't be saved it asks; a mark drawn on it, its save failed, is asked about too; the page hidden
 //     saves them, and in a conflict the download has them;
+//   - an edit no box holds (a checkbox, a choice, a drawn mark) is unsaved from the press: the file left while the engine
+//     still stages it waits for it, and saves it;
 //   - a form field's own value typed back while the engine still has the one it replaces is what is saved;
 //   - a form value the engine refuses is in no save: Done stays and leaving asks while its field keeps it, typed over and
 //     back to the same words too, in the page or in the sheet under a finger; Revert, focus or none, leaves nothing to ask.
@@ -59,11 +61,11 @@ const HOLD = `(() => {
 })()`;
 
 /**
- * In the page, before anything runs: the PDF engine's edits held on their way to it while `__engine.hold`, and how many
- * it was given (`asked`) and has answered (`answered`).
+ * In the page, before anything runs: the PDF engine's edits held on their way to it while `__engine.hold`, or stopping it
+ * while `__engine.stop`, and how many it was given (`asked`) and has answered (`answered`).
  */
 const HOLD_ENGINE = `(() => {
-  const e = (globalThis.__engine = { hold: false, held: [], asked: 0, answered: 0 });
+  const e = (globalThis.__engine = { hold: false, stop: false, held: [], asked: 0, answered: 0 });
   const heard = new WeakSet();
   const edits = new Set();
   const post = Worker.prototype.postMessage;
@@ -73,6 +75,7 @@ const HOLD_ENGINE = `(() => {
       edits.add(m.id);
       if (!heard.has(this)) heard.add(this), this.addEventListener("message", (r) => void (edits.delete(r.data?.id) && e.answered++));
     }
+    if (e.stop && m?.method === "apply_pdf_ops") return void setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { id: m.id, ok: false, crashed: true, error: "stopped" } })));
     if (e.hold && m?.method === "apply_pdf_ops") return void e.held.push(() => post.call(this, m, ...rest));
     return post.call(this, m, ...rest);
   };
@@ -235,6 +238,56 @@ const PDF_BOXES = [
   },
 ];
 
+/** A PDF's edits no box holds: `pick` makes one another value than the file's, and says which; `kept` waits for it. */
+const PLAN = `document.querySelector('${FULL} .pdfe-overlay select[data-field=plan]')`;
+const AGREE = `document.querySelector('${FULL} .pdfe-overlay [data-field=agree] input')`;
+const MARKS = `document.querySelectorAll('${FULL} .pdfe-overlay [data-mark]').length`;
+const PDF_PICKS = [
+  {
+    key: "picks",
+    name: "a PDF checkbox pressed",
+    ready: ".dla-pdf-canvas",
+    async pick(p) {
+      await press(p, "Fill form");
+      await p.until(`!!${AGREE}`);
+      const want = !(await p.run(`${AGREE}.checked`));
+      await p.page.click(`${FULL} .pdfe-overlay [data-field=agree]`);
+      return want;
+    },
+    async kept(p, want) {
+      await press(p, "Fill form");
+      await p.until(`${AGREE}?.checked === ${want}`, 30_000);
+    },
+  },
+  {
+    key: "picks",
+    name: "a PDF choice made on the page",
+    ready: ".dla-pdf-canvas",
+    async pick(p) {
+      await press(p, "Fill form");
+      await p.until(`!!${PLAN}`);
+      const want = (await p.run(`${PLAN}.value`)) === "Plus" ? "Premium" : "Plus";
+      await p.page.selectOption(`${FULL} .pdfe-overlay select[data-field=plan]`, want);
+      return want;
+    },
+    async kept(p, want) {
+      await press(p, "Fill form");
+      await p.until(`${PLAN}?.value === ${J(want)}`, 30_000);
+    },
+  },
+  {
+    key: "picks",
+    name: "a PDF mark drawn",
+    ready: ".dla-pdf-canvas",
+    async pick(p) {
+      const marks = await p.run(MARKS);
+      await drawBox(p);
+      return marks + 1;
+    },
+    kept: (p, want) => p.until(`${MARKS} === ${want}`, 30_000),
+  },
+];
+
 describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`, { skip }, () => {
   let demo, dir, port, browser, w;
   let log = "";
@@ -256,6 +309,7 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
     w = await seedShowcase(join(dir, "hub"), { log: () => {} });
     const form = { project: w.project, thread: w.thread, name: "Sign-up form.pdf", mime: "application/pdf", bytes: Buffer.from(formPdf()) };
     w.files.form = { deliverable: registerKept(join(dir, "hub"), form), name: form.name };
+    for (const [key, name] of [["picks", "Plan form.pdf"], ["twice", "Company form.pdf"]]) w.files[key] = { deliverable: registerKept(join(dir, "hub"), { ...form, name, bytes: Buffer.from(formPdf({ [key]: true })) }), name };
     browser = await launchBrowser();
   });
   after(async () => {
@@ -637,6 +691,139 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
           await reopened(FORM, own);
         }));
 
+        for (const e of PDF_PICKS)
+          test(`${e.name}, the file left while the engine still stages it: it waits, asks nothing, and it is saved`, { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+            await expanded(p, e);
+            await editPdf(p);
+            const was = headOf(e.key);
+            await p.run(`((__engine.hold = true), true)`);
+            const want = await e.pick(p);
+            await p.until(`__engine.held.length > 0`);
+            await leave(p);
+            await new Promise((r) => setTimeout(r, 500));
+            assert.equal(await same(p, FULL), true, "the file stays while its edit is being staged");
+            assert.equal(headOf(e.key), was, "nothing saved yet");
+            await p.run(`__engine.release()`);
+            await gone(p);
+            assert.deepEqual(p.asked, [], "nothing asked");
+            assert.notEqual(headOf(e.key), was, "saved before it went");
+            await reopened(e, want);
+          }));
+
+        test("a PDF form value the engine refuses, its field entered and left as it is: tried again, still kept", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+          await refusedCompany(p);
+          await p.until(`__engine.answered === __engine.asked`);
+          const asked = await p.run(`__engine.asked`);
+          await p.page.click(`${FULL} .pdfe-overlay [data-field=company]`);
+          await p.until(`document.activeElement?.matches("input[data-field=company]")`);
+          await p.page.keyboard.press("Enter");
+          await p.until(`__engine.asked > ${asked} && __engine.answered === __engine.asked`);
+          assert.equal(await p.run(marked), true, "refused again: still shown, marked");
+          await p.page.click(`${FULL} .pdfe-said [data-revert]`);
+          await leave(p);
+          await gone(p);
+          assert.deepEqual(p.asked, [], "nothing asked");
+        }));
+
+        /** The form whose company's field is in two boxes of the page, Expanded and being filled. */
+        const TWICE = {
+          key: "twice",
+          ready: ".dla-pdf-canvas",
+          async kept(p, words) {
+            await press(p, "Fill form");
+            await p.until(`${BOXES}.length === 2 && ${BOXES}.every((b) => b.value === ${J(words)})`, 30_000);
+          },
+        };
+        const BOXES = `[...document.querySelectorAll('${FULL} .pdfe-overlay input[data-field=company]')]`;
+        const inTwo = async (p) => {
+          await expanded(p, TWICE);
+          await editPdf(p);
+          await press(p, "Fill form");
+          await p.until(`${BOXES}.length === 2`);
+        };
+        /** Enters the second box, still showing the refused `words`, by `how` (a press, or the keys), and leaves it as it is. */
+        const throughSecond = async (p, words, how) => {
+          const second = p.page.locator(`${FULL} .pdfe-overlay input[data-field=company]`).nth(1);
+          await (how === "press" ? second.click() : second.focus());
+          await p.until(`document.activeElement === ${BOXES}[1]`);
+          assert.equal(await p.run(`${BOXES}[1].value`), words, "the other still shows what was refused");
+          await p.page.keyboard.press("Enter");
+          await new Promise((r) => setTimeout(r, 300));
+          await p.until(`__engine.answered === __engine.asked`);
+        };
+        const refusedInBoth = (words) => `${BOXES}.every((b) => b.value === ${J(words)} && b.hasAttribute("data-refused"))`;
+
+        if (!at.ipad)
+          test("a PDF field in two boxes, a correction left in one with no blur: the other, passed through, never saves the refused value over it", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+            const [old, right] = [`Old ${plain ? "plain" : "own"}`, `New ${plain ? "plain" : "own"}`];
+            await inTwo(p);
+            // Refused as the engine stopped on it: tried again, it would be taken.
+            await p.run(`((__engine.stop = true), true)`);
+            await fillField(p, "company", old);
+            await p.page.keyboard.press("Enter");
+            await p.until(refusedInBoth(old));
+            await p.run(`((__engine.stop = false), true)`);
+            // Typed, and the focus gone with no blur, as a move leaves it in WebKit; the other entered by the keys, since a
+            // press anywhere submits the words that wait.
+            await p.run(`(() => { const b = ${BOXES}[0]; b.value = ${J(right)}; b.dispatchEvent(new InputEvent("input", { bubbles: true })); return true; })()`);
+            await throughSecond(p, old, "keys");
+            assert.equal(await p.run(`${BOXES}[0].value`), right, "the correction still in its box");
+            await leave(p);
+            await gone(p);
+            assert.deepEqual(p.asked, [], "nothing asked");
+            await reopened(TWICE, right);
+          }));
+
+        if (!at.ipad)
+          test("a PDF field in two boxes, a correction held by a conflict in one: the other, passed through, leaves it for the download", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+            const right = `Good ${plain ? "plain" : "own"}`;
+            const said = `(document.querySelector('${LIVE}')?.textContent ?? "").includes("This PDF changed since you opened it")`;
+            await inTwo(p);
+            await p.run(`((__saves.mode = "hold"), true)`);
+            await fillField(p, "company", `First ${plain ? "plain" : "own"}`);
+            await p.page.keyboard.press("Enter");
+            await p.until(`__saves.held.length > 0`, 20_000);
+            await fillField(p, "company", HAN);
+            await p.page.keyboard.press("Enter");
+            await p.until(refusedInBoth(HAN));
+            changedMeanwhile("twice", "application/pdf", Buffer.concat([Buffer.from(formPdf({ twice: true })), Buffer.from(`% ${right}\n`)]));
+            await p.run(`__saves.release()`);
+            await p.until(said, 20_000);
+            await fillField(p, "company", right);
+            await p.page.keyboard.press("Enter");
+            await throughSecond(p, HAN, "press");
+            assert.equal(await p.run(`${BOXES}[0].value`), right, "the correction still in its box");
+
+            const [file] = await Promise.all([p.page.waitForEvent("download"), press(p, "Download my version")]);
+            const g = await import(new URL("../src/deliverables/pdf/wasm/pill_pdf_wasm.js", import.meta.url).href);
+            g.initSync({ module: readFileSync(new URL("../src/deliverables/pdf/wasm/pill_pdf_wasm_bg.wasm", import.meta.url)) });
+            const fields = g.inspect_pdf(new Uint8Array(readFileSync(await file.path()))).form_fields;
+            assert.equal(fields.find((f) => f.name === "company")?.value, right, "the copy has the correction");
+            assert.equal(await p.run(`document.querySelector('${LIVE}').textContent.includes("isn't in the download")`), false, "nothing said left out");
+          }));
+
+        if (!at.ipad)
+          test("a PDF field in two boxes put right in one: the other, left still showing what was refused, never sends it again", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+            await inTwo(p);
+            await fillField(p, "company", HAN);
+            await p.page.keyboard.press("Enter");
+            await p.until(refusedInBoth(HAN));
+            await p.run(`((__engine.hold = true), true)`);
+            const right = `Both ${plain ? "plain" : "own"}`;
+            await fillField(p, "company", right);
+            await p.page.locator(`${FULL} .pdfe-overlay input[data-field=company]`).nth(1).click();
+            await p.until(`document.activeElement === ${BOXES}[1] && __engine.held.length > 0`);
+            assert.equal(await p.run(`${BOXES}[1].value`), HAN, "the other still shows what was refused");
+            const held = await p.run(`__engine.held.length`);
+            await p.page.keyboard.press("Enter");
+            await engineDone(p);
+            assert.equal(held, 1, "one value on its way");
+            await p.until(`${BOXES}.every((b) => b.value === ${J(right)} && !b.hasAttribute("data-refused"))`);
+            await leave(p);
+            await gone(p);
+            assert.deepEqual(p.asked, [], "nothing asked");
+          }));
+
         /** The form beside its thread, a step smaller: its company's field opens the sheet, which `words` go through. */
         const sheeted = async (p) => {
           await step(p, "back", PANEL);
@@ -668,6 +855,33 @@ describe(`unsaved edits cross between Expanded and the Side Panel in ${BROWSER}`
             await gone(p);
             assert.deepEqual(p.asked, [], "nothing asked");
             await reopened(FORM, own);
+          }));
+
+        if (at.ipad)
+          test("a PDF field typed over and back in the sheet while its value is on its way: still unsaved, and saved as the file is left", { timeout: 120_000 }, (t) => onPage(t, async (p) => {
+            await expanded(p, FORM);
+            await editPdf(p);
+            await press(p, "Fill form");
+            await sheeted(p);
+            const words = `Twice ${plain ? "plain" : "own"}`;
+            await p.run(`((__engine.hold = true), ${COMPANY}.click(), true)`);
+            await p.until(`document.activeElement?.matches("[data-fsheet-input]")`);
+            await p.page.keyboard.press(p.all);
+            await p.page.keyboard.type(words);
+            await p.run(`(document.activeElement.blur(), true)`);
+            await p.until(`__engine.held.length > 0`);
+            await p.page.click(`${PANEL} [data-fsheet-input]`);
+            await p.page.keyboard.press("End");
+            await p.page.keyboard.type("x");
+            await p.page.keyboard.press("Backspace");
+            await p.run(`(document.activeElement.blur(), true)`);
+            await leave(p);
+            await new Promise((r) => setTimeout(r, 500));
+            assert.equal(await same(p, PANEL), true, "the file stays while its value is on its way");
+            await engineDone(p);
+            await gone(p);
+            assert.deepEqual(p.asked, [], "nothing asked");
+            await reopened(FORM, words);
           }));
 
         if (at.ipad)

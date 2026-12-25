@@ -196,7 +196,11 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
               dirty = false;
               const el = input;
               const value = el.value;
-              if (!c.unstaged(f.name, value)) return void c.setDraft(el, null);
+              if (!c.unstaged(f.name, value)) {
+                // Typed back to the value on its way: still this box's own until the engine answers.
+                if (sending && c.filling(f.name) !== undefined) return sending;
+                return void c.setDraft(el, null);
+              }
               const run: Promise<void> = c.fillField(f.name, value).then((r) => {
                 if (sending !== run) return;
                 sending = null;

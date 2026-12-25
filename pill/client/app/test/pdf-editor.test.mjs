@@ -2291,7 +2291,7 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
     const now = (fn) => (relaySolid.flush(), fn());
     /** What the field holds as the staged edits leave it: the last value staged, null when none is. */
     const holds = (field) => ctl.ops().filter((o) => o.op === "set_field" && o.name === field).at(-1)?.value ?? null;
-    return { ctl, engine, asked, answers, last, typed, now, hold, holds, close: () => close(), send: () => send(), dispose };
+    return { ctl, engine, told, asked, answers, last, typed, now, hold, holds, close: () => close(), send: () => send(), dispose };
   }
   /** The value a stored file holds for a field: the last one written in it. */
   const inFile = (file, field) => file?.list.filter((x) => x.startsWith(`${field}=`)).at(-1)?.slice(field.length + 1) ?? null;
@@ -2301,6 +2301,7 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
   };
   const SAVED = { state: "saved", open: false };
   const UNSAVED = { state: "unsaved", open: true };
+  const EDIT_BOX = { op: "rect", page: 0, rect: [0, 0, 50, 50], color: [1, 0, 0], width: 2 };
 
   test("a fill says where its value went: staged, refused (kept here), or held (kept nowhere)", async () => {
     const h = await form({ save: sink("conflict") });
@@ -2355,6 +2356,22 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
       assert.equal(await h.ctl.fillField("city", "Tallinn"), "staged");
       assert.equal(h.ctl.unstaged("city", "Tallinn"), false);
       assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a field's draft is known by the field, whichever box holds it, until it is answered", async () => {
+    const h = await form();
+    try {
+      await h.ctl.fillField("city", "東京");
+      assert.equal(h.ctl.fieldHasDraft("city"), false, "a refused value is no draft");
+      h.typed("city", "Tartu");
+      assert.equal(h.ctl.fieldHasDraft("city"), true);
+      assert.equal(h.ctl.fieldHasDraft("name"), false);
+      await h.ctl.stageDrafts();
+      assert.equal(h.ctl.fieldHasDraft("city"), false);
+      assert.equal(h.holds("city"), "Tartu");
     } finally {
       h.dispose();
     }
@@ -2611,6 +2628,168 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
       });
   });
 
+  // ------------------------------------------------------------------ an edit still being staged, held by no box
+
+  /** The file left as `surfaceLeaves` does: at once where it reads as saved, else through the editor's close steps. */
+  const leaves = async (h) => h.last().state === "saved" || (await h.close());
+  const EDITS = {
+    "a checkbox": { make: (c) => c.fillField("agree", true), has: (file) => inFile(file, "agree") === "true" },
+    "a choice": { make: (c) => c.fillField("city", "Tartu"), has: (file) => inFile(file, "city") === "Tartu" },
+    "a drawn mark": { make: (c) => c.place(EDIT_BOX), has: (file) => file.list.includes("rect") },
+    "a page turned": { make: (c) => c.stage({ op: "rotate", pages: [0], degrees: 90 }), has: (file) => file.list.includes("rotate") },
+  };
+  for (const [what, { make, has }] of Object.entries(EDITS))
+    test(`${what} the engine is still staging: unsaved, and leaving waits for it and saves it`, async () => {
+      const save = sink();
+      const h = await form({ save });
+      try {
+        const release = h.hold();
+        assert.deepEqual(h.last(), SAVED);
+        const made = make(h.ctl);
+        assert.deepEqual(h.last(), UNSAVED, "from the press, not from the engine's answer");
+        const left = leaves(h);
+        await turns();
+        assert.equal(save.saved.length, 0, "nothing to save yet");
+        release();
+        assert.equal(await left, true);
+        await made;
+        assert.equal(save.saved.length, 1);
+        assert.equal(has(save.saved[0]), true, `saved: ${JSON.stringify(save.saved[0].list)}`);
+        assert.deepEqual(h.asked, []);
+        assert.deepEqual(h.last(), SAVED);
+      } finally {
+        h.dispose();
+      }
+    });
+
+  test("edits queued behind one another: unsaved until the last is answered, and all of them saved", async () => {
+    const save = sink();
+    const h = await form({ save });
+    try {
+      const release = h.hold();
+      const made = [h.ctl.fillField("agree", true), h.ctl.fillField("city", "Tartu"), h.ctl.fillField("agree", false), h.ctl.fillField("name", "Ada")];
+      release();
+      await made[0];
+      assert.deepEqual(h.last(), UNSAVED);
+      const next = h.hold();
+      const left = leaves(h);
+      next();
+      assert.equal(await left, true);
+      await Promise.all(made);
+      assert.deepEqual(["agree", "city", "name"].map((f) => inFile(save.saved.at(-1), f)), ["false", "Tartu", "Ada"]);
+      assert.deepEqual(h.asked, []);
+      assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a save that lands while another edit is being staged never calls the file saved", async () => {
+    const save = sink();
+    const store = save.save;
+    let land;
+    save.save = async (...a) => {
+      if (!land) await new Promise((r) => (land = r));
+      return store(...a);
+    };
+    const h = await form({ save });
+    try {
+      await h.ctl.fillField("city", "Tartu");
+      const saved = h.ctl.save();
+      await turns();
+      assert.equal(h.last().state, "saving");
+      const release = h.hold();
+      const made = h.ctl.fillField("agree", true);
+      land();
+      await turns();
+      assert.equal(save.saved.length, 1, "the first landed");
+      assert.deepEqual(h.last(), UNSAVED, "the second is in no save");
+      const left = leaves(h);
+      release();
+      assert.equal(await left, true);
+      await Promise.all([saved, made]);
+      assert.equal(inFile(save.saved.at(-1), "agree"), "true");
+      assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("an Undo or a Redo still being made is unsaved; with no step to take, nothing is said", async () => {
+    const save = sink();
+    const h = await form({ save });
+    try {
+      await h.ctl.place(EDIT_BOX);
+      await h.ctl.stage({ op: "rotate", pages: [0], degrees: 90 });
+      await h.ctl.save();
+      assert.deepEqual(h.last(), SAVED);
+      for (const [step, has] of [["undo", false], ["redo", true]]) {
+        const release = h.hold();
+        const made = h.ctl[step]();
+        assert.deepEqual(h.last(), UNSAVED, step);
+        const left = leaves(h);
+        release();
+        assert.equal(await left, true);
+        await made;
+        assert.equal(save.saved.at(-1).list.includes("rotate"), has, step);
+        assert.deepEqual(h.last(), SAVED);
+      }
+      const said = h.told.length;
+      await h.ctl.redo();
+      assert.equal(h.told.length, said, "nothing left to redo");
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("an edit that comes to nothing leaves the file saved again", async () => {
+    const h = await form({ refuse: (ops) => (ops.some((o) => o.op === "rect") ? { code: "op_failed", message: "no" } : null) });
+    try {
+      assert.equal(await h.ctl.place(EDIT_BOX), null);
+      assert.deepEqual(h.last(), SAVED);
+      assert.equal(await h.close(), true);
+      assert.deepEqual(h.asked, []);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("a failed save, then an edit undone back to the file: saved again, never left unsaved with nothing to save", async () => {
+    const h = await form({ save: sink("no room") });
+    try {
+      await h.ctl.fillField("agree", true);
+      assert.equal(await h.ctl.save(), false);
+      relaySolid.flush();
+      assert.equal(h.last().state, "unsaved");
+      await h.ctl.undo();
+      assert.deepEqual(h.last(), SAVED);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  test("the page hidden or let go while an edit is being staged: saved once it is", async () => {
+    for (const how of ["visibilitychange", "pagehide"])
+      await onAPage(async (page) => {
+        const save = sink();
+        const h = await form({ save });
+        try {
+          const release = h.hold();
+          const made = h.ctl.fillField("agree", true);
+          page.document.visibilityState = "hidden";
+          (how === "pagehide" ? page.window : page.document).dispatchEvent(new Event(how));
+          release();
+          await made;
+          await turns();
+          assert.equal(save.saved.length, 1, `${how}: at once, not a pause later`);
+          assert.equal(inFile(save.saved[0], "agree"), "true", how);
+          assert.deepEqual(h.last(), SAVED);
+        } finally {
+          h.dispose();
+        }
+      });
+  });
+
   test("the page only shown again stages nothing", () =>
     onAPage(async (page) => {
       const h = await form();
@@ -2673,7 +2852,7 @@ describe("a form value the engine refuses: one record of it, unsaved while it st
         await h.ctl.downloadMine();
         assert.equal(page.downloads.length, 1);
         assert.deepEqual(dec(new Uint8Array(await page.downloads[0].arrayBuffer())).filter((x) => x.includes("=")), ["agree=true"]);
-        assert.equal(h.now(() => h.ctl.notice()), `${RS.PDF_SESSION_WORDS.conflict} City isn't in the download. ${RS.PDF_SESSION_WORDS.crashed}`);
+        assert.equal(h.now(() => h.ctl.notice()), `${RS.PDF_SESSION_WORDS.conflict} City isn't in the download. The PDF editor stopped.`, "it was tried again already: nothing says to");
       } finally {
         h.dispose();
       }
