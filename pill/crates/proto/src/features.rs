@@ -153,7 +153,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // draft, `integration.secret_lease_unlock`); one from before refuses
     // them once the ask is answered, so the app offers them only where said.
     hidden("answered_ask_parts", "On an answered ask, a draft still waiting edited, and a vault unlocked for a lease still waiting"),
-    hidden("onboarding_flow", "The rebuilt setup guide: five screens over one capsule, in place of the tour and its sample workspace"),
+    redpill("onboarding_flow", "The rebuilt setup guide: five screens over one capsule, in place of the tour and its sample workspace"),
 ];
 
 /// The features a hub says, and what it was told that names none.

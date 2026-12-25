@@ -8,10 +8,11 @@ import { cmd, rows } from "./deliverables-seed.mjs";
 import { LAYER, leasedAntigravity } from "./account-layer.mjs";
 
 const J = JSON.stringify;
-/** The app on a hub that offers exactly these parts, nothing added and no account; stopped with the test (`t`). */
+/** The app on a hub that offers exactly these parts (or one started with this environment), nothing added and no account;
+ *  stopped with the test (`t`). */
 async function open(t, features, more = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
-  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
+  process.env.PILL_DEMO_HUB_ENV = J(typeof features === "string" ? { PILL_HUB_FEATURES: features } : features);
   try {
     const app = await openApp({ bare: true, webgl: false, dist: process.env.FLOW_DIST ?? "", signal: t.signal, ...more });
     for (const a of rows(app.hub, "account")) cmd(app.hub, "account.remove", { account: a.name });
@@ -50,6 +51,18 @@ test("a hub that does not offer it: the guide is as it was", async (t) => {
     await app.close();
   }
 });
+
+for (const [track, env, rebuilt] of [["Redpill", { PILL_HUB_REDPILL: "1" }, true], ["Stable", {}, false]])
+  test(`a ${track} hub told nothing: the guide is ${rebuilt ? "the rebuilt one" : "as it was"}`, async (t) => {
+    const app = await open(t, env);
+    try {
+      await app.run(`__pill.onboarding.open('welcome')`);
+      await app.until(rebuilt ? `document.querySelector('.ofl-main')?.dataset.step === 'welcome'` : `document.querySelector('.onb #onb-h')?.textContent.trim() === 'Welcome to Pill'`, 20_000);
+      assert.equal(await app.run(`!!document.querySelector('.ofl')`), rebuilt);
+    } finally {
+      await app.close();
+    }
+  });
 
 test("offered: told, named, connected later, pill.link on, and into Pill; each at the hub", async (t) => {
   const app = await open(t, NEW, { listen: true });
