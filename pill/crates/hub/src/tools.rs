@@ -7684,7 +7684,14 @@ impl Tools {
         let checked = crate::collision::CHECKED.contains(&frame.tool.as_str()).then(|| arguments.clone());
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
-        match Box::pin(self.way.send(actor, Some(id), command, arguments, Vec::new())).await {
+        let sent = Box::pin(self.way.send(actor, Some(id), command, arguments, Vec::new())).await;
+        // Known for this thread's own before its call answers with its
+        // handle, blocking or not: an `op_wait` finds it even between the
+        // record closing it and the runner settling it.
+        if let Ok(pill_proto::Applied { output: pill_proto::Output::PeerAsked { question }, .. }) = &sent {
+            self.peer_waits.note_asked(&frame.thread, question);
+        }
+        match sent {
             Ok(applied) => match (watch, &applied.output) {
                 (Some(watch), pill_proto::Output::PeerAsked { question }) => {
                     let question = question.clone();
@@ -13724,6 +13731,54 @@ mod tests {
         kept.socket.remove(&5);
         assert!(calling_in(&kept, &thread, 2, most));
         task.abort();
+    }
+
+    /// itm_01MAMYXYKMW19SANMJBV07116A: a question asked through a tool is
+    /// known for its asker's own by the time its call answers, until the
+    /// runner settles it; so an `op_wait` straight after the answer finds
+    /// it, on a hub whose nodes keep no entry of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_question_asked_is_known_until_it_settles() {
+        use pill_proto::{Command, Envelope, Output};
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("pill-hub-tools-peer-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let mut threads = Vec::new();
+        for title in ["Asker", "Peer"] {
+            let create = Command::ThreadCreate(serde_json::from_value(json!({ "title": title })).unwrap());
+            match hub.record.apply(Envelope::new(format!("peer-asked-{title}"), me.clone(), create)).await.unwrap().output {
+                Output::Created { row } => threads.push(ThreadId::parse(&row.id).unwrap()),
+                other => panic!("{other:?}"),
+            }
+        }
+        let (asker, peer) = (threads[0].clone(), threads[1].clone());
+        let (asked, error) = hub.tools.run_for_socket(&asker, false, "thread.ask_peer", json!({ "thread": peer, "text": "Which port?" }), "c1".into()).await;
+        assert_eq!(error, None);
+        let asked: Value = serde_json::from_str(&asked).unwrap();
+        let question = asked["output"]["question"].as_str().expect("the question's id").to_owned();
+        assert_eq!(hub.tools.peer_waits().asked_kept(), 1, "known as its call answers: {asked}");
+        assert!(hub.tools.peer_waits().watch_op(&asker, &question).asked() && !hub.tools.peer_waits().watch_op(&peer, &question).asked(), "its asker's alone");
+
+        let (_, error) = hub.tools.run_for_socket(&peer, false, "thread.answer_peer", json!({ "question": question, "text": "8443" }), "c2".into()).await;
+        assert_eq!(error, None);
+        let (said, error) = hub.tools.ops.call(&asker, "c3", crate::ops::WAIT, &AssistantCaller::Work, &json!({ "id": asked["op"], "wait_ms": 30_000 })).await;
+        assert_eq!(error, None, "found straight after the answer");
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("answered"), Some("8443")), "{said}");
+        let settled = async {
+            while hub.tools.peer_waits().asked_kept() != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), settled).await.expect("let go as it settles");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An agent's `board_read` of one thread, as its harness calls it, is

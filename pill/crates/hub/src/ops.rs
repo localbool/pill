@@ -870,7 +870,11 @@ impl HubOps {
     /// before anything is read of it: settled lately on this hub; else open
     /// in the record; else as the asker's transcript says it came back
     /// (after a moment for one on its way to the runner), settled before.
-    /// Another thread's, or one never asked, reads as none at all.
+    /// One this hub knows `thread` asked, closed in the record and not
+    /// settled here yet, is given that moment whatever the transcript says
+    /// of it (nothing, where its node keeps no such entries), and then
+    /// watched as one still to come. Another thread's, or one never asked,
+    /// reads as none at all, at once.
     async fn attach_peer(&self, thread: &ThreadId, id: &str) -> Result<Handle, String> {
         let question = id.strip_prefix(PEER_PREFIX).filter(|q| !q.is_empty()).ok_or_else(|| no_such(id))?.to_owned();
         let watch = self.peer_waits.watch_op(thread, &question);
@@ -889,17 +893,25 @@ impl HubOps {
         if watch.settled() {
             return live(watch, None, None);
         }
+        let asked_here = watch.asked();
         let mut earlier = self.earlier_peer(thread, &question).await;
-        if matches!(earlier, Some(Earlier::Open { .. })) {
-            // Said open, and no longer open in the record: what came back
-            // is on its way to the runner, or came back before this hub
-            // could keep it (a restart, or let go long since).
+        if matches!(earlier, Some(Earlier::Open { .. })) || (asked_here && earlier.is_none()) {
+            // Said open (or known asked), and no longer open in the record:
+            // what came back is on its way to the runner, or came back
+            // before this hub could keep it (a restart, or let go long
+            // since).
             let mut settles = watch.receiver();
             let _ = tokio::time::timeout(SETTLE_GRACE, settles.wait_for(|settled| *settled)).await;
             if watch.settled() {
                 return live(watch, None, None);
             }
             earlier = self.earlier_peer(thread, &question).await;
+        }
+        // Settled while the transcript was read, or asked through this hub
+        // and still on its way (a busy runner, a turn being prepared): its
+        // watch has it, or will.
+        if watch.settled() || (asked_here && !matches!(earlier, Some(Earlier::Answered { .. } | Earlier::Unanswered { .. }))) {
+            return live(watch, None, None);
         }
         let said = |status: &str, by: ThreadId, more: Value| -> Result<Handle, String> {
             let mut said = json!({ "status": status, "op": id, "question": question, "kind": "peer_ask", "by": by });
@@ -1538,6 +1550,75 @@ mod tests {
         assert_eq!(again["already_delivered"], json!(true), "the second to ask has it as delivered: {again}");
         drop(handles);
         assert_eq!(waits.ops_watched(), (0, 1), "nothing left watching; its outcome kept a while");
+    }
+
+    fn yes() -> PeerOutcome {
+        PeerOutcome::Answered { by: "thr_peer".into(), text: "yes".into() }
+    }
+
+    /// itm_01MAMYXYKMW19SANMJBV07116A: a question closed in the record and
+    /// not settled here yet, with no transcript to say so (its node keeps no
+    /// such entries): one this hub knows its thread asked is given a moment
+    /// and answered as it settles, by `op_wait` and `op_cancel` alike, never
+    /// said to be none.
+    #[tokio::test]
+    async fn a_question_just_answered_is_waited_for_with_no_transcript() {
+        let ops = HubOps::new(Arc::default());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        for (question, tool, arguments) in [("q1", WAIT, json!({ "id": "pa_q1" })), ("q2", CANCEL, json!({ "id": "pa_q2" }))] {
+            ops.peer_waits.note_asked(&thread, question);
+            let (settling, asker) = (ops.peer_waits.clone(), thread.clone());
+            let settles = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                settling.settle_op(&asker, question, yes(), None);
+            });
+            let (said, error) = ops.call(&thread, "c1", tool, &AssistantCaller::Work, &arguments).await;
+            assert_eq!(error, None, "{tool}");
+            let said: Value = serde_json::from_str(&said).unwrap();
+            assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("answered"), Some("yes")), "{tool}: {said}");
+            settles.await.unwrap();
+        }
+        assert_eq!((ops.peer_waits.asked_kept(), ops.peer_waits.ops_watched()), (0, (0, 2)), "let go as they settled; nothing left watching");
+    }
+
+    /// The same, its runner behind for longer than that moment: the wait
+    /// goes on for the outcome, still to come, and takes it.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_its_runner_is_slow_to_settle_is_still_waited_on() {
+        let ops = HubOps::new(Arc::default());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        ops.peer_waits.note_asked(&thread, "q1");
+        let (said, error) = ops.call(&thread, "c1", WAIT, &AssistantCaller::Work, &json!({ "id": "pa_q1", "wait_ms": 5_000 })).await;
+        assert_eq!(error, None);
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["status"].as_str(), said["op"].as_str()), (Some("still_running"), Some("pa_q1")), "{said}");
+        let (settling, asker) = (ops.peer_waits.clone(), thread.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(SETTLE_GRACE * 8).await;
+            settling.settle_op(&asker, "q1", yes(), None);
+        });
+        let (said, error) = ops.call(&thread, "c2", WAIT, &AssistantCaller::Work, &json!({ "id": "pa_q1", "wait_ms": 60_000 })).await;
+        assert_eq!(error, None);
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("answered"), Some("yes")), "{said}");
+    }
+
+    /// One never asked, or asked by another thread, is none at all at once:
+    /// no moment is given it. Time is paused, so any wait would show.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_not_this_threads_is_refused_at_once() {
+        let ops = HubOps::new(Arc::default());
+        let (thread, other) = (ThreadId::parse("thr_01JD0000000000000000000041").unwrap(), ThreadId::parse("thr_01JD0000000000000000000042").unwrap());
+        ops.peer_waits.note_asked(&other, "q1");
+        let asked = tokio::time::Instant::now();
+        for id in ["pa_q1", "pa_unknown"] {
+            for tool in TOOLS {
+                let (_, error) = ops.call(&thread, "c1", tool, &AssistantCaller::Work, &json!({ "id": id })).await;
+                assert_eq!(error, Some(format!("there is no operation {id} of this thread")), "{tool}");
+            }
+        }
+        assert_eq!(asked.elapsed(), Duration::ZERO, "no wait");
+        assert_eq!((ops.peer_waits.asked_kept(), ops.peer_waits.ops_watched()), (1, (0, 0)), "the other thread's is still kept; nothing left watching");
     }
 
     /// #25677 P2-2: a question that settled before this hub kept it (the

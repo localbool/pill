@@ -29,6 +29,12 @@
 //! (its node gave it up, or a wait on several was cut short), the last
 //! watch to go hands the outcome back to the runner, which steers it as it
 //! would have ([`PeerWaits::set_fallback`]): never lost.
+//!
+//! The record closes a question before the runner settles it here. So the
+//! questions asked through this hub and not settled yet are kept too
+//! ([`PeerWaits::note_asked`], at most [`ASKED_KEPT`]): an `op_wait` that
+//! comes in between knows the question for its thread's own, its outcome on
+//! its way, whatever its transcript says of it.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -83,6 +89,11 @@ struct Slot {
 /// The most outcomes kept for `op_wait`s that come after they settled.
 pub const SETTLED_KEPT: usize = 512;
 
+/// The most questions kept as asked and not settled yet, the oldest let go
+/// first: one let go is known by the record and its asker's transcript
+/// alone, as one asked before this hub started is.
+pub const ASKED_KEPT: usize = 512;
+
 /// What the runner would have steered into the asking turn, handed back to
 /// it when the `op_wait` that took it instead is dropped before it answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,6 +144,9 @@ struct Inner {
     /// they came in (at most [`SETTLED_KEPT`]).
     settled: HashMap<OpKey, SettledPeer>,
     settled_order: VecDeque<OpKey>,
+    /// The questions asked through this hub and not settled yet, by asker
+    /// and question, oldest first (at most [`ASKED_KEPT`]).
+    asked: VecDeque<OpKey>,
     /// Calls the node gave up before they watched, by thread and call: a
     /// watch begun for one is given up at once. Kept only while the call
     /// is in flight ([`PeerWaits::call_done`]).
@@ -239,6 +253,24 @@ impl PeerWaits {
         }
     }
 
+    /// The record took question `question` of `thread`: known for its own
+    /// from before its call answers (so before any `op_wait` can name it)
+    /// until it settles. One settled already is not kept: its outcome is.
+    /// One asked again (the record gave the same question back) is kept
+    /// once, as the newest.
+    pub fn note_asked(&self, thread: &ThreadId, question: &str) {
+        let key = (thread.clone(), question.to_owned());
+        let mut inner = self.inner();
+        if inner.settled.contains_key(&key) {
+            return;
+        }
+        inner.asked.retain(|asked| *asked != key);
+        inner.asked.push_back(key);
+        while inner.asked.len() > ASKED_KEPT {
+            inner.asked.pop_front();
+        }
+    }
+
     /// Starts an `op_wait`'s watch of question `question` asked by
     /// `thread`, before anything is read of it: whatever settles from now
     /// on is kept for it.
@@ -289,6 +321,7 @@ impl PeerWaits {
     fn settle_op_as(&self, thread: &ThreadId, question: &str, outcome: PeerOutcome, fallback: Option<PeerFallback>, queued: bool) -> bool {
         let key = (thread.clone(), question.to_owned());
         let mut inner = self.inner();
+        inner.asked.retain(|asked| *asked != key);
         let watched = inner.ops.get(&key).is_some_and(|slot| slot.waiters > 0);
         // Each question settles once: one settled already keeps its first
         // outcome, and the runner delivers this one as it would have.
@@ -313,6 +346,12 @@ impl PeerWaits {
     pub fn ops_watched(&self) -> (usize, usize) {
         let inner = self.inner();
         (inner.ops.values().map(|slot| slot.waiters).sum(), inner.settled.len())
+    }
+
+    /// How many questions are kept as asked and not settled yet: tests alone.
+    #[doc(hidden)]
+    pub fn asked_kept(&self) -> usize {
+        self.inner().asked.len()
     }
 
     /// How many threads are watched now, and calls given up still kept:
@@ -400,6 +439,13 @@ impl PeerOpWatch {
     /// Whether it settled (since it was watched, or lately before).
     pub fn settled(&self) -> bool {
         self.waits.inner().settled.contains_key(&self.key)
+    }
+
+    /// Whether its thread asked it through this hub and it has not settled
+    /// here yet ([`PeerWaits::note_asked`]). False as it settles, so one
+    /// that reads false is looked at once more with [`PeerOpWatch::settled`].
+    pub fn asked(&self) -> bool {
+        self.waits.inner().asked.contains(&self.key)
     }
 
     /// Whether it settled and its thread has not had it yet: a wait now is
@@ -749,6 +795,38 @@ mod tests {
         let into = handed.clone();
         waits.set_fallback(move |fallback| into.lock().unwrap().push(fallback));
         handed
+    }
+
+    /// itm_01MAMYXYKMW19SANMJBV07116A: a question asked is kept, once, for
+    /// its own thread until it settles (however it does), the oldest let go
+    /// past the most kept; one settled first is never kept.
+    #[test]
+    fn a_question_asked_is_kept_until_it_settles_and_never_past_the_most() {
+        let waits = Arc::new(PeerWaits::default());
+        waits.note_asked(&thread(1), "q1");
+        waits.note_asked(&thread(1), "q1");
+        assert_eq!(waits.asked_kept(), 1, "asked again: kept once");
+        assert!(waits.watch_op(&thread(1), "q1").asked());
+        assert!(!waits.watch_op(&thread(2), "q1").asked(), "another thread's");
+        assert!(!waits.settle_op(&thread(2), "q1", answered("not this thread's"), None));
+        assert_eq!(waits.asked_kept(), 1);
+        waits.settle_op(&thread(1), "q1", answered("yes"), None);
+        assert_eq!(waits.asked_kept(), 0, "let go as it settles");
+        waits.note_asked(&thread(1), "q1");
+        assert_eq!(waits.asked_kept(), 0, "settled already: its outcome is kept instead");
+        waits.note_asked(&thread(1), "q2");
+        waits.settle_op_queued(&thread(1), "q2", answered("queued"));
+        assert_eq!(waits.asked_kept(), 0, "queued, it settled all the same");
+
+        for n in 0..ASKED_KEPT {
+            waits.note_asked(&thread(3), &format!("n{n}"));
+        }
+        // Asked again: the newest now, so the next oldest goes first.
+        waits.note_asked(&thread(3), "n0");
+        waits.note_asked(&thread(3), "one more");
+        assert_eq!(waits.asked_kept(), ASKED_KEPT);
+        let known = |question: &str| waits.watch_op(&thread(3), question).asked();
+        assert!(known("n0") && !known("n1") && known("n2") && known("one more"));
     }
 
     /// Phase 3a: an `op_wait` watching a question takes the outcome the
