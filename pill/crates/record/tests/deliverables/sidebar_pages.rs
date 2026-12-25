@@ -726,6 +726,79 @@ fn a_thread_in_an_isolated_vm_approves_no_action_by_publishing_it() {
     assert!(page(&w, &id).approves(&blob(3), &node));
 }
 
+fn cloud(w: &mut World) -> SandboxProviderId {
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
+    w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone()
+}
+
+/// The thread's turn starts, on `node` or in the provider's sandbox.
+fn turn_on(w: &mut World, thread: &ThreadId, node: Option<&NodeId>, sandbox: Option<&SandboxProviderId>) {
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: sandbox.cloned(), sandbox_workspace: None })).unwrap();
+}
+
+/// Nor does a thread in a cloud sandbox, whether or not the machine takes
+/// remote commands; its owner may, and out of the sandbox it does again.
+#[test]
+fn a_thread_in_a_cloud_sandbox_approves_no_action_by_publishing_it() {
+    let mut w = World::new();
+    let owner = w.member();
+    let node = pair(&mut w, owner.clone(), "Studio", 1);
+    let provider = cloud(&mut w);
+    let launch = w.project("Spring launch");
+    let own = w.thread(Some(&launch), "In a sandbox of its own");
+    let mut closure = 0;
+    let mut publishes = |w: &mut World, thread: &ThreadId| {
+        closure += 1;
+        let (id, ..) = page_of(&w.ok(World::agent(thread), with_actions(&launch, closure, vec![action("prs", &node, closure)])));
+        let approved = page(w, &id).approves(&blob(closure), &node);
+        assert_eq!(w.store.sidebar_page_publisher_owns(&World::agent(thread), &node).unwrap(), approved, "the hub's preflight reads it alike");
+        (id, blob(closure), approved)
+    };
+    assert!(publishes(&mut w, &own).2, "the premise: on the machine itself it does");
+    for enabled in [false, true] {
+        w.ok(owner.clone(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: node.clone(), enabled }));
+        for target in [ExecTarget::Sandbox { provider: provider.clone() }, ExecTarget::SandboxAuto] {
+            w.ok(owner.clone(), Command::ThreadSetTarget(ThreadSetTarget { thread: own.clone(), target: Some(target.clone()), continue_with: None }));
+            assert!(!publishes(&mut w, &own).2, "{target:?}, remote commands {enabled}");
+        }
+    }
+
+    // Moved to the machine while its turn runs in the sandbox: still there.
+    turn_on(&mut w, &own, None, Some(&provider));
+    w.ok(owner.clone(), Command::ThreadSetTarget(ThreadSetTarget { thread: own.clone(), target: Some(ExecTarget::Node { node: node.clone() }), continue_with: None }));
+    assert!(!publishes(&mut w, &own).2);
+
+    let inherits = w.thread(Some(&launch), "In its project's sandbox");
+    w.ok(owner.clone(), Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: Some(ExecTarget::SandboxAuto) }));
+    let (id, last, approved) = publishes(&mut w, &inherits);
+    assert!(!approved);
+    w.ok(owner.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "prs".into() }));
+    assert!(page(&w, &id).approves(&last, &node));
+    w.ok(owner, Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: None }));
+    assert!(publishes(&mut w, &inherits).2);
+}
+
+/// A thread living on a sandbox's own node approves what runs in that
+/// sandbox, and nothing on the machine.
+#[test]
+fn a_thread_on_a_sandboxs_node_approves_only_what_runs_in_it() {
+    let mut w = World::new();
+    let owner = w.member();
+    let node = pair(&mut w, owner.clone(), "Studio", 1);
+    let provider = cloud(&mut w);
+    let boxed = pair(&mut w, owner, "bt-1f2e", 2);
+    w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None })).unwrap();
+    let launch = w.project("Spring launch");
+    let thread = w.thread(Some(&launch), "On the sandbox's node");
+    turn_on(&mut w, &thread, Some(&boxed), None);
+    let (id, ..) = page_of(&w.ok(World::agent(&thread), with_actions(&launch, 1, vec![action("prs", &node, 1), action("inside", &boxed, 2)])));
+    let row = page(&w, &id);
+    assert!(!row.approves(&blob(1), &node));
+    assert!(row.approves(&blob(2), &boxed));
+}
+
 #[test]
 fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagnostics() {
     let mut w = World::new();
