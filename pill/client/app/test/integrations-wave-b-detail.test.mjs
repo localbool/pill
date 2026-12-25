@@ -819,7 +819,7 @@ test("a plugin's page: Custom, Approve while in test, Remove", () => {
 test("a plugin's Access: one line until it is approved, then each place's sheet with the levels its manifest offers", () => {
   assert.equal(G.APPROVE_FIRST_SAYS, "Approve this plugin to give projects access.");
   // In test: no place is offered, and no sheet opens against a plugin connected nowhere.
-  assert.match(plugin, /<Show when=\{usable\(\)\} fallback=\{<Show when=\{rows\.loaded\(\)\}><LEmpty text=\{APPROVE_FIRST_SAYS\} \/><\/Show>\}>\s*<LRows label="Access by place">/);
+  assert.match(plugin, /<Show when=\{usable\(\)\} fallback=\{<Show when=\{rows\.loaded\(\)\}><LEmpty text=\{APPROVE_FIRST_SAYS\} \/><\/Show>\}>\s*<AccessRows\s+of=\{p\(\)\.name\}\s+places=\{places\(\)\}/);
   assert.match(plugin, /<Show when=\{usable\(\) && place\(\)\}>/);
   // A plugin in error has no Access section at all: it is only removed.
   assert.match(plugin, /<Show when=\{p\(\)\.state !== "error"\}>\s*<LSection name="Access" id="plg-access">/);
@@ -829,7 +829,7 @@ test("a plugin's Access: one line until it is approved, then each place's sheet 
   // Approved: its levels and its profiles, as an integration's page gives them.
   assert.ok(plugin.includes("levels={p().levels ?? []} profiles={profiles()} place={pl()}"));
   assert.ok(plugin.includes("const profiles = () => profilesOf(rows.profiles(), p().id);"));
-  assert.ok(plugin.includes("profiles().length ? accessSays(policyFor(rows.policies(), pl().place, p().id), profiles()) : toolAccessSays(policyFor(rows.policies(), pl().place, p().id), p().levels ?? [])"));
+  assert.ok(plugin.includes("profiles().length ? accessSays(policyFor(rows.policies(), pl.place, p().id), profiles()) : toolAccessSays(policyFor(rows.policies(), pl.place, p().id), p().levels ?? [])"));
   assert.doesNotMatch(plugin, /levels=\{\[\]\} profiles=\{\[\]\}/, "never an empty sheet");
 });
 

@@ -239,7 +239,7 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
                 />
                 {/* The assistant's messages carry a sound of their own, chosen right under their switch. */}
                 <Show when={c.key === ASSISTANT && prefs().categories[c.key] === true}>
-                  <LChoice name={assistantSoundName(assistant())} value={soundOf(prefs(), ASSISTANT)} options={SOUNDS} disabled={!me() || !prefs().enabled} onChange={(v) => setPrefs(categorySoundPatch(ASSISTANT, v as Sound, prefs().sound))} />
+                  <LChoice seg name={assistantSoundName(assistant())} value={soundOf(prefs(), ASSISTANT)} options={SOUNDS} disabled={!me() || !prefs().enabled} onChange={(v) => setPrefs(categorySoundPatch(ASSISTANT, v as Sound, prefs().sound))} />
                 </Show>
               </>
             )}
@@ -249,7 +249,7 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
       <LSection name="Badge and previews">
         <LRows>
           <LChoice name="Badge count" value={prefs().badgeSource} options={badgeSources(assistant())} disabled={!me()} onChange={(v) => setPrefs({ badge_source: v as BadgeSource })} />
-          <LChoice name="Lock-screen previews" value={prefs().preview} options={PREVIEWS} disabled={!me() || !prefs().enabled} onChange={(v) => setPrefs({ preview_privacy: v as Preview })} />
+          <LChoice seg name="Lock-screen previews" value={prefs().preview} options={PREVIEWS} disabled={!me() || !prefs().enabled} onChange={(v) => setPrefs({ preview_privacy: v as Preview })} />
         </LRows>
       </LSection>
       <LSection name="Quiet hours">

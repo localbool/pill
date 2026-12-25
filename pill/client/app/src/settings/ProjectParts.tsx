@@ -29,6 +29,7 @@ import "../design/project-page.css";
 import "../design/settings-lineless.css";
 import "../design/settings-ends.css";
 import "../design/settings-surfaces.css";
+import "../design/settings-next.css";
 import { answering } from "../asks/askRow";
 import { Help, Why, useAct } from "./Form";
 import { Confirm } from "./Overlay";

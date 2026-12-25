@@ -34,6 +34,7 @@ const SHEETS = [
   ["design/asks-interactive.css", /\.aki-(?:in|icon)/, 1],
   ["design/settings2.css", /\[aria-current="page"\]/, 2],
   ["design/settings2.css", /\.us-step/, 1],
+  ["design/settings-next.css", /\.us-side-ic/, 1],
   ["design/assistant.css", /\.lnnum/, 1],
   ["design/secret.css", /\.um-secret-box/, 1],
   ["sidebar-pages/kit.css", /\.u-btn|\.u-seg/, 2],
@@ -364,6 +365,9 @@ for (const v of VIEWS)
             assert.deepEqual([nav.on.bg, nav.on.ink], [sys.Highlight, sys.HighlightText], `${tag}: the page shown`);
             assert.notEqual(nav.on.bg, nav.off.bg);
             assert.notEqual(nav.on.ink, nav.off.ink);
+            // Each row's mark is drawn in its row's own ink, never the app's.
+            const mark = (row) => read(app, `${NAV}${row} > .us-side-ic:not(.pic)`);
+            assert.deepEqual([(await mark(`[aria-current="page"]`)).ink, (await mark(":not([aria-current])")).ink], [sys.HighlightText, sys.ButtonText], `${tag}: the marks`);
           }
           const keeps = async (sel, rest, press) => {
             const f = await focused(app, sel, press);

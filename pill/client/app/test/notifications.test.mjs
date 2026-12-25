@@ -1377,9 +1377,9 @@ test("IM-2 badge: each device's own source, else the member's; the count as the 
 
 test("IM-2 page: In-app assistant's sound under its switch, Badge count, Lock-screen previews, the assistant through quiet hours, a device's presets; never a project's In-app override", () => {
   const page = source("settings/Notifications.tsx");
-  assert.match(page, /<Show when=\{c\.key === ASSISTANT && prefs\(\)\.categories\[c\.key\] === true\}>\s*<LChoice name=\{assistantSoundName\(assistant\(\)\)\}/);
+  assert.match(page, /<Show when=\{c\.key === ASSISTANT && prefs\(\)\.categories\[c\.key\] === true\}>\s*<LChoice seg name=\{assistantSoundName\(assistant\(\)\)\}/);
   assert.match(page, /<LChoice name="Badge count" value=\{prefs\(\)\.badgeSource\} options=\{badgeSources\(assistant\(\)\)\}/);
-  assert.match(page, /<LChoice name="Lock-screen previews" value=\{prefs\(\)\.preview\} options=\{PREVIEWS\}/);
+  assert.match(page, /<LChoice seg name="Lock-screen previews" value=\{prefs\(\)\.preview\} options=\{PREVIEWS\}/);
   assert.match(page, /<LSwitch name=\{assistantThroughName\(assistant\(\)\)\} checked=\{quiet\(\)\.allowAssistant\}/);
   assert.match(page, /<Presets id=\{props\.id\} over=\{prefs\(\)\.devices\[props\.id\]\} disabled=\{!me\(\)\} \/>\s*<Overrides field="device_overrides"/);
   assert.match(page, /const categories = \(\) => \(device\(\) \? categoriesFor\(props\.assistant\) : PROJECT_CATEGORIES\);/);

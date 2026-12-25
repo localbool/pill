@@ -1,4 +1,4 @@
-// Hide settled sections (owner, 13 Dec 2026; R17), Settings → General, under a slow line (UI Quality Gate L2b): a real
+// Settled sections hidden (owner, 13 Dec 2026; R17) from Settings → General's Sidebar, under a slow line (UI Quality Gate L2b): a real
 // hub and a real Chrome, with the test's own proxy between them (latency-proxy.mjs) holding `member.set_ui_prefs` on
 // its way to the hub, or refusing it.
 //
@@ -52,8 +52,8 @@ const hubRows = async (hub, kind) => {
 
 // ------------------------------------------------------------------ the page
 
-/** A switch of "Hide settled sections" by its spoken name. */
-const SW = (spoken) => `document.querySelector('section[aria-labelledby=us-hs] [role=switch][aria-label=${J(spoken)}]')`;
+/** A switch of "Sidebar" by its spoken name: on, its section shows. */
+const SW = (spoken) => `document.querySelector('section[aria-labelledby=us-ss] [role=switch][aria-label=${J(spoken)}]')`;
 const TOASTS = `[...document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving]) .u-toast-t')].map((e) => e.textContent.trim()).filter(Boolean)`;
 /** Where the desktop column is: Settings' list of areas, or the list of Home or a project (by its name). */
 const WHERE = `(document.querySelector('.col.us-sidecol') ? 'settings' : document.querySelector('nav.col')?.getAttribute('aria-label') ?? null)`;
@@ -88,7 +88,7 @@ let s;
 const go = (project, screen = { kind: "none" }) => app.run(`__pill.go({ project: ${J(project)}, screen: ${J(screen)} })`);
 async function openGeneral() {
   await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "general" } })`);
-  await app.until(`!!${SW("Hide settled threads")} && !${SW("Hide settled threads")}.disabled`, 15_000);
+  await app.until(`!!${SW("Show settled threads")} && !${SW("Show settled threads")}.disabled`, 15_000);
 }
 /** The acting member's `ui_prefs`, as the hub keeps them. */
 const kept = async () => (await hubRows(app.hub, "member")).find((m) => m.id === app.me)?.ui_prefs;
@@ -101,12 +101,12 @@ const keptUntil = async (what, test, ms = 10_000) => {
     await sleep(100);
   }
 };
-/** Turns a switch on or off in General with no hold, waiting for the hub to keep it. */
+/** Hides a kind (`on`) or shows it, by its switch in General with no hold, waiting for the hub to keep it. */
 async function flip(spoken, field, on) {
   await openGeneral();
-  if ((await app.run(`${SW(spoken)}.getAttribute('aria-checked')`)) !== String(on)) await app.run(`${SW(spoken)}.click()`);
+  if ((await app.run(`${SW(spoken)}.getAttribute('aria-checked')`)) !== String(!on)) await app.run(`${SW(spoken)}.click()`);
   await keptUntil(`${field} ${on}`, (p) => (p?.[field] === true) === on);
-  await app.until(`${SW(spoken)}.getAttribute('aria-checked') === ${J(String(on))} && ${SW(spoken)}.getAttribute('aria-busy') === null`, 10_000);
+  await app.until(`${SW(spoken)}.getAttribute('aria-checked') === ${J(String(!on))} && ${SW(spoken)}.getAttribute('aria-busy') === null`, 10_000);
 }
 const noToasts = () => app.until(`${TOASTS}.length === 0`, 15_000);
 
@@ -208,13 +208,13 @@ after(async () => {
   stop.abort();
 });
 
-test("0: off by default: every Settled fold shows, the three switches off, nothing kept", async () => {
+test("0: off by default: every Settled fold shows, the three switches on, nothing kept", async () => {
   await openGeneral();
-  const look = await app.run(`(() => { const sec = document.querySelector('section[aria-labelledby=us-hs]'); return { h: sec.querySelector('h2').textContent, note: sec.querySelector('#us-hs-n')?.textContent, names: [...sec.querySelectorAll('.us-row-n')].map((e) => e.textContent.trim()), checked: [...sec.querySelectorAll('[role=switch]')].map((b) => b.getAttribute('aria-checked')), described: [...sec.querySelectorAll('[role=switch]')].map((b) => b.getAttribute('aria-describedby')) }; })()`);
-  assert.deepEqual(look, { h: "Hide settled sections", note: "Still in Search", names: ["Outcomes", "Threads", "Discussions"], checked: ["false", "false", "false"], described: ["us-hs-n", "us-hs-n", "us-hs-n"] }, J(look));
+  const look = await app.run(`(() => { const sec = document.querySelector('section[aria-labelledby=us-ss]'); return { h: sec.querySelector('h2').textContent, note: sec.querySelector('#us-ss-n')?.textContent, names: [...sec.querySelectorAll('.us-row-n')].map((e) => e.textContent.trim()), checked: [...sec.querySelectorAll('[role=switch]')].map((b) => b.getAttribute('aria-checked')), described: [...sec.querySelectorAll('[role=switch]')].map((b) => b.getAttribute('aria-describedby')) }; })()`);
+  assert.deepEqual(look, { h: "Sidebar", note: "Hidden sections stay in Search", names: ["Working", "Waiting", "Snoozed", "Settled outcomes", "Settled threads", "Settled discussions"], checked: ["true", "false", "true", "true", "true", "true"], described: look.names.map(() => "us-ss-n") }, J(look));
   // Right above This device.
   const order = await app.run(`[...document.querySelectorAll('.us-page section.us-sec')].map((x) => x.dataset.secName)`);
-  assert.equal(order[order.indexOf("Hide settled sections") + 1], "This device", J(order));
+  assert.equal(order[order.indexOf("Sidebar") + 1], "This device", J(order));
   assert.equal(await kept(), undefined, "nothing kept by default");
   await go(null);
   await app.until(`${WHERE} === 'Home' && ${SNOOZED} && ${SETTLED}`, 15_000);
@@ -227,7 +227,7 @@ test("0: off by default: every Settled fold shows, the three switches off, nothi
 test("1: Threads held 1000ms: on at once, never back; Home's Settled goes mid-flight, Snoozed stays; kept through a reload", async () => {
   await openGeneral();
   proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
-  const clicked = await sampleAfter(app, PROBE("Hide settled threads"), `() => ${SW("Hide settled threads")}.click()`);
+  const clicked = await sampleAfter(app, PROBE("Show settled threads"), `() => ${SW("Show settled threads")}.click()`);
   const cmd = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(cmd.args, { hide_settled_threads: true }, J(cmd));
   await sleep(250);
@@ -242,7 +242,7 @@ test("1: Threads held 1000ms: on at once, never back; Home's Settled goes mid-fl
   assert.ok(cmd.forwardedAt - cmd.heldAt >= 980, `held ${cmd.forwardedAt - cmd.heldAt}ms`);
   const inSettings = rows.filter((r) => r.where === "settings" && r.sw !== null);
   assert.ok(inSettings.length >= 3, `sampled in Settings: ${inSettings.length}`);
-  assert.deepEqual(inSettings.filter((r) => r.sw !== "true"), [], `the switch snapped back (clicked at ${clicked}): ${brief(inSettings)}`);
+  assert.deepEqual(inSettings.filter((r) => r.sw !== "false"), [], `the switch snapped back (clicked at ${clicked}): ${brief(inSettings)}`);
   const home = rows.filter((r) => r.where === "Home");
   const loaded = home.findIndex((r) => r.snoozed);
   assert.ok(loaded >= 0, "Home's list drawn");
@@ -262,13 +262,13 @@ test("1: Threads held 1000ms: on at once, never back; Home's Settled goes mid-fl
   await sleep(300);
   assert.equal(await app.run(SETTLED), false, "Home's Settled stays hidden after a reload");
   await openGeneral();
-  assert.equal(await app.run(`${SW("Hide settled threads")}.getAttribute('aria-checked')`), "true");
+  assert.equal(await app.run(`${SW("Show settled threads")}.getAttribute('aria-checked')`), "false");
 });
 
 test("2: Outcomes, then Discussions, each held 1000ms: the folds go mid-flight, a settled-only project's heading and grip go too", async () => {
   await openGeneral();
   proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
-  await sampleAfter(app, PROBE("Hide settled outcomes"), `() => ${SW("Hide settled outcomes")}.click()`);
+  await sampleAfter(app, PROBE("Show settled outcomes"), `() => ${SW("Show settled outcomes")}.click()`);
   const outcomes = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(outcomes.args, { hide_settled_outcomes: true });
   await sleep(200);
@@ -280,14 +280,14 @@ test("2: Outcomes, then Discussions, each held 1000ms: the folds go mid-flight, 
   await sleep(500);
   let rows = await stopSamples(app);
   assert.ok(outcomes.forwardedAt - outcomes.heldAt >= 980, `held ${outcomes.forwardedAt - outcomes.heldAt}ms`);
-  assert.deepEqual(rows.filter((r) => r.where === "settings" && r.sw !== null && r.sw !== "true"), [], "the Outcomes switch never snapped back");
+  assert.deepEqual(rows.filter((r) => r.where === "settings" && r.sw !== null && r.sw !== "false"), [], "the Outcomes switch never snapped back");
   const quietLoaded = rows.filter((r) => r.where === s.t.quiet && r.n > 0);
   assert.ok(quietLoaded.filter((r) => r.t < outcomes.forwardedAt).length >= 3, `the quiet project sampled mid-flight: ${brief(quietLoaded)}`);
   assert.deepEqual(quietLoaded.filter((r) => r.head || r.outSettled || r.grips !== 0), [], `the Outcomes heading, its Settled fold or a grip showed: ${brief(quietLoaded.filter((r) => r.head || r.grips))}`);
 
   await openGeneral();
   proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
-  await sampleAfter(app, PROBE("Hide settled discussions"), `() => ${SW("Hide settled discussions")}.click()`);
+  await sampleAfter(app, PROBE("Show settled discussions"), `() => ${SW("Show settled discussions")}.click()`);
   const discussions = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(discussions.args, { hide_settled_discussions: true });
   await sleep(200);
@@ -298,7 +298,7 @@ test("2: Outcomes, then Discussions, each held 1000ms: the folds go mid-flight, 
   await keptUntil("hide_settled_discussions", (p) => p?.hide_settled_discussions === true);
   await sleep(500);
   rows = await stopSamples(app);
-  assert.deepEqual(rows.filter((r) => r.where === "settings" && r.sw !== null && r.sw !== "true"), [], "the Discussions switch never snapped back");
+  assert.deepEqual(rows.filter((r) => r.where === "settings" && r.sw !== null && r.sw !== "false"), [], "the Discussions switch never snapped back");
   const cobalt = rows.filter((r) => r.where === "Cobalt");
   const loaded = cobalt.slice(Math.max(0, cobalt.findIndex((r) => r.snoozed)));
   assert.ok(loaded.filter((r) => r.t < discussions.forwardedAt).length >= 3, `Cobalt sampled mid-flight: ${brief(loaded)}`);
@@ -310,18 +310,18 @@ test("3: refused after 600ms in Settings: the switch goes back and the refusal i
   await noToasts();
   await openGeneral();
   proxy.hold("member.set_ui_prefs", { delayMs: 600, refuse: { reason: "revoked member cannot update UI preferences" } });
-  await sampleAfter(app, PROBE("Hide settled threads"), `() => ${SW("Hide settled threads")}.click()`);
+  await sampleAfter(app, PROBE("Show settled threads"), `() => ${SW("Show settled threads")}.click()`);
   const cmd = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(cmd.args, { hide_settled_threads: false });
-  await app.until(`${SW("Hide settled threads")}.getAttribute('aria-checked') === 'true' && ${TOASTS}.length > 0`, 10_000);
+  await app.until(`${SW("Show settled threads")}.getAttribute('aria-checked') === 'false' && ${TOASTS}.length > 0`, 10_000);
   await sleep(300);
   let rows = await stopSamples(app);
   assert.ok(cmd.refusedAt - cmd.heldAt >= 580, `refused after ${cmd.refusedAt - cmd.heldAt}ms`);
   const waiting = rows.filter((r) => r.t > rows[0].t && r.t < cmd.refusedAt - 20);
   assert.ok(waiting.length >= 5, `sampled while it waited: ${waiting.length}`);
-  assert.deepEqual(waiting.filter((r) => r.sw !== "false"), [], `off while it waited: ${brief(waiting)}`);
+  assert.deepEqual(waiting.filter((r) => r.sw !== "true"), [], `off while it waited: ${brief(waiting)}`);
   const back = rows.filter((r) => r.t > cmd.refusedAt + 150);
-  assert.ok(back.length > 0 && back.every((r) => r.sw === "true"), `back on once refused: ${brief(back)}`);
+  assert.ok(back.length > 0 && back.every((r) => r.sw === "false"), `back on once refused: ${brief(back)}`);
   assert.ok(rows.some((r) => r.toasts.length > 0), "the refusal is said");
   assert.equal((await kept())?.hide_settled_threads, true, "the hub never heard of it");
 
@@ -329,7 +329,7 @@ test("3: refused after 600ms in Settings: the switch goes back and the refusal i
   await noToasts();
   await openGeneral();
   proxy.hold("member.set_ui_prefs", { delayMs: 1200, refuse: { reason: "revoked member cannot update UI preferences" } });
-  await sampleAfter(app, PROBE("Hide settled discussions"), `() => ${SW("Hide settled discussions")}.click()`);
+  await sampleAfter(app, PROBE("Show settled discussions"), `() => ${SW("Show settled discussions")}.click()`);
   const off = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(off.args, { hide_settled_discussions: false });
   await go(s.cobalt);
@@ -348,30 +348,30 @@ test("3: refused after 600ms in Settings: the switch goes back and the refusal i
 test("3b: held 1000ms while General stays on screen: the switch never flips back, through the answer and the row clearing its own choice", async () => {
   await noToasts();
   await openGeneral();
-  assert.equal(await app.run(`${SW("Hide settled threads")}.getAttribute('aria-checked')`), "true");
+  assert.equal(await app.run(`${SW("Show settled threads")}.getAttribute('aria-checked')`), "false");
   proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
-  await sampleAfter(app, PROBE("Hide settled threads"), `() => ${SW("Hide settled threads")}.click()`);
+  await sampleAfter(app, PROBE("Show settled threads"), `() => ${SW("Show settled threads")}.click()`);
   const off = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(off.args, { hide_settled_threads: false });
   await keptUntil("hide_settled_threads off", (p) => p?.hide_settled_threads !== true);
-  await app.until(`${SW("Hide settled threads")}.getAttribute('aria-busy') === null`, 10_000);
+  await app.until(`${SW("Show settled threads")}.getAttribute('aria-busy') === null`, 10_000);
   await sleep(500);
   let rows = await stopSamples(app);
   assert.ok(off.forwardedAt - off.heldAt >= 980, `held ${off.forwardedAt - off.heldAt}ms`);
   assert.ok(rows.every((r) => r.where === "settings"), "General stayed on screen");
   assert.ok(rows.filter((r) => r.t > off.forwardedAt).length >= 5, `sampled after the answer: ${brief(rows)}`);
-  assert.deepEqual(rows.filter((r) => r.sw !== "false"), [], `flipped back while held, at the answer or after: ${brief(rows.filter((r) => r.sw !== "false"))}`);
+  assert.deepEqual(rows.filter((r) => r.sw !== "true"), [], `flipped back while held, at the answer or after: ${brief(rows.filter((r) => r.sw !== "true"))}`);
 
   step("and on again, held 1000ms, General still on screen");
   proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
-  await sampleAfter(app, PROBE("Hide settled threads"), `() => ${SW("Hide settled threads")}.click()`);
+  await sampleAfter(app, PROBE("Show settled threads"), `() => ${SW("Show settled threads")}.click()`);
   const on = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(on.args, { hide_settled_threads: true });
   await keptUntil("hide_settled_threads on", (p) => p?.hide_settled_threads === true);
-  await app.until(`${SW("Hide settled threads")}.getAttribute('aria-busy') === null`, 10_000);
+  await app.until(`${SW("Show settled threads")}.getAttribute('aria-busy') === null`, 10_000);
   await sleep(500);
   rows = await stopSamples(app);
-  assert.deepEqual(rows.filter((r) => r.sw !== "true"), [], `flipped back: ${brief(rows.filter((r) => r.sw !== "true"))}`);
+  assert.deepEqual(rows.filter((r) => r.sw !== "false"), [], `flipped back: ${brief(rows.filter((r) => r.sw !== "false"))}`);
   assert.deepEqual(await kept(), { hide_settled_outcomes: true, hide_settled_threads: true, hide_settled_discussions: true });
 });
 
@@ -389,20 +389,20 @@ test("5: Settings' search finds the three switches by their spoken names, and op
   await openGeneral();
   const INPUT = `document.querySelector('.us-side input[aria-label="Search settings"]')`;
   await app.run(`(() => { const i = ${INPUT}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'hide settled'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-  const NAMES = `[...document.querySelectorAll('.us-side .us-side-row')].map((b) => b.textContent.trim())`;
-  await app.until(`${NAMES}.includes('Hide settled discussions')`, 10_000);
+  const NAMES = `[...document.querySelectorAll('.us-side .us-side-row')].map((b) => b.querySelector('.us-side-t')?.textContent.trim())`;
+  await app.until(`${NAMES}.includes('Show settled discussions')`, 10_000);
   const names = await app.run(NAMES);
-  for (const n of ["Hide settled outcomes", "Hide settled threads", "Hide settled discussions"]) assert.ok(names.includes(n), `${n}: ${J(names)}`);
+  for (const n of ["Show settled outcomes", "Show settled threads", "Show settled discussions"]) assert.ok(names.includes(n), `${n}: ${J(names)}`);
   await go(null);
   await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "devices" } })`);
   await app.until(`!!${INPUT}`, 10_000);
   await app.run(`(() => { const i = ${INPUT}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'hide settled threads'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-  await app.until(`[...document.querySelectorAll('.us-side .us-side-row')].some((b) => b.textContent.trim() === 'Hide settled threads')`, 10_000);
-  await app.run(`[...document.querySelectorAll('.us-side .us-side-row')].find((b) => b.textContent.trim() === 'Hide settled threads').click()`);
-  await app.until(`location.hash.includes('settings/general') && !!${SW("Hide settled threads")}`, 10_000);
+  await app.until(`[...document.querySelectorAll('.us-side .us-side-row')].some((b) => b.querySelector('.us-side-t')?.textContent.trim() === 'Show settled threads')`, 10_000);
+  await app.run(`[...document.querySelectorAll('.us-side .us-side-row')].find((b) => b.querySelector('.us-side-t')?.textContent.trim() === 'Show settled threads').click()`);
+  await app.until(`location.hash.includes('settings/general') && !!${SW("Show settled threads")}`, 10_000);
 
   step("all off again: nothing kept, every fold back");
-  for (const [spoken, field] of [["Hide settled outcomes", "hide_settled_outcomes"], ["Hide settled threads", "hide_settled_threads"], ["Hide settled discussions", "hide_settled_discussions"]]) await flip(spoken, field, false);
+  for (const [spoken, field] of [["Show settled outcomes", "hide_settled_outcomes"], ["Show settled threads", "hide_settled_threads"], ["Show settled discussions", "hide_settled_discussions"]]) await flip(spoken, field, false);
   assert.equal(await kept(), undefined, "every switch off: no ui_prefs");
   await go(s.quiet);
   await app.until(`${listShows(s.t.chat)} && ${OUT_HEAD} && ${OUT_SETTLED}`, 15_000);

@@ -368,7 +368,7 @@ test("themeChoice.ts: the pure rule every picker reads; appearance.ts gone", asy
   assert.match(theme, /\.then\(\(\) => \{\s*(\/\/[^\n]*\n\s*)*syncDeviceMode\(\);\s*if \(!follows \|\| !followsSystem\(\)\) return;/);
   assert.match(theme, /function apply\(m: Mode\) \{\s*syncDeviceMode\(\);/);
   const settings = source("settings/Settings.tsx");
-  assert.match(settings, /<LChoice name="Appearance" value=\{shownTheme\(\)\} /);
+  assert.match(settings, /<LChoice seg name="Appearance" value=\{shownTheme\(\)\} /);
 });
 
 /** A page enough for theme.ts (as ux-audit-wave-a.test.mjs has it), the device's scheme `mq`, the native app's `plat`. */

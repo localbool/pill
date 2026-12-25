@@ -36,6 +36,7 @@ import { Sheet as KitSheet } from "../kit/Sheet";
 import { Search as KitSearch } from "../kit/Search";
 import { CopyButton } from "../kit/Code";
 import { toast } from "../kit/Toast";
+import { Seg } from "../kit/Field";
 import { heldSteps } from "./writeLane";
 
 let tips = 0;
@@ -732,6 +733,8 @@ export function LChoice(props: {
   disabled?: boolean;
   /** The refusal's words in the toast; left out, "Not saved". */
   refused?: string;
+  /** Two or three short choices: all of them on the row, one press each, never behind a list. */
+  seg?: boolean;
 }): JSX.Element {
   const id = uid("us-c");
   const { busy, run } = rowWrite(props.refused ?? "Not saved");
@@ -739,13 +742,24 @@ export function LChoice(props: {
   const [chosen, setChosen] = createSignal<string | null>(null);
   const value = () => chosen() ?? props.value;
   // While a write is out the choice waits (K21): dimmed, the focus kept, and a change put back as it was.
-  const pick = (v: string, el: HTMLSelectElement) => {
-    if (busy()) return void (el.value = value());
+  const pick = (v: string, el?: HTMLSelectElement) => {
+    if (busy()) return void (el && (el.value = value()));
     if (v === props.value) return;
     setChosen(v);
     void run(() => props.onChange(v)).finally(() => setChosen(null));
   };
   const shown = () => props.options.find((o) => o.value === value())?.name ?? props.none ?? "";
+  if (props.seg)
+    return (
+      <li>
+        <div class="us-row us-segrow" aria-busy={busy() ? "true" : undefined}>
+          <LWords name={props.name} nameId={id} line={props.line} help={props.help} />
+          <span class="us-row-e" data-disabled={props.disabled ? "" : undefined}>
+            <Seg label={props.name} value={value()} options={props.options} disabled={props.disabled} onChange={(v) => pick(v)} />
+          </span>
+        </div>
+      </li>
+    );
   return (
     <li>
       <div class="us-row us-pick" aria-busy={busy() ? "true" : undefined}>

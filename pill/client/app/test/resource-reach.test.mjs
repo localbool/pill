@@ -123,14 +123,14 @@ test("General draws Resources with Used by and the reach sheet; the System Setti
   const page = source("settings/Resources.tsx");
   assert.match(page, /useRows\("resource", \(\) => \(\{ kind: "resource", order: \[\{ field: "name" \}\] \}\)\)/);
   assert.match(page, /<LSection name="Resources"/);
-  assert.match(page, /Used by <UsedBy row=\{r\(\)\} \/>/, "each row says who uses it, labelled");
+  assert.match(page, /value=\{<UsedByValue row=\{r\(\)\} \/>\}/, "each row says who uses it: Everyone, else Used by and who");
   assert.match(page, /<For each=\{resources\(\)\} keyed=\{\(r\) => str\(r\.id\)\}>/, "rows keyed by id, not by the row object");
   assert.match(page, /detailKey=\{rowKey\(str\(r\(\)\.id\)\)\}/, "focus comes back to the row");
   assert.match(page, /<ReachSheet target=\{resourceTarget\(r\(\)\)\} row=\{r\(\)\} name=\{nameOf\(r\(\)\)\} done=\{done\} \/>/, "the open sheet, under its resource's own row");
   assert.ok(!/us-res/.test(page), "no class nothing reads");
   assert.ok(!/Default/.test(page), "no Default badge");
   const general = source("settings/Settings.tsx");
-  assert.match(general, /<\/LSection>\s*<ResourcesSection \/>\s*<SidebarSections \/>\s*<HideSettled \/>\s*<LSection name="This device"/, "after Workspace, before Sidebar sections, Hide settled sections and This device");
+  assert.match(general, /<\/LSection>\s*<ResourcesSection \/>\s*<SidebarSections \/>\s*<LSection name="This device"/, "after Workspace, before Sidebar and This device");
   // The sheet keys off the record's `why`, never the words: a conflict never shows "Unbind them and save".
   const reach = source("settings/Reach.tsx");
   assert.match(reach, /setStranded\(offersUnbind\(rejected\(\), force\)\)/);

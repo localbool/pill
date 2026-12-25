@@ -19,8 +19,9 @@ import { LSwitch } from "../Form";
 import type { GoTo } from "../areaPage";
 import { plainWords } from "../../shell/refusals";
 import { PLUGINS_NOT_HERE, connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, pluginApprove, pluginRemove, profilesOf, reloadCatalog, sandboxesIntegrations, updateConnection, useListsPlugins, useMachines, usePlugins } from "./api";
-import { accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor, statusHint } from "./catalog";
+import { accessKey, accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor, statusHint } from "./catalog";
 import type { ConnectionRow, Health, Machine, PluginRow, PluginRuns } from "./types";
+import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, toolAccessSays, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { StopsRows, UNHEARD_HOST, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
@@ -221,6 +222,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
 
   const [place, setPlace] = createSignal<PlaceRef | null>(null);
   const [placeOpen, setPlaceOpen] = createSignal(false);
+  let placeRow: (() => HTMLElement | null) | undefined;
 
   return (
     <LPage>
@@ -286,21 +288,17 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
         <LSection name="Access" id="plg-access">
           {/* In test (or with its connection gone) it is connected nowhere: no place is given it until it is approved. */}
           <Show when={usable()} fallback={<Show when={rows.loaded()}><LEmpty text={APPROVE_FIRST_SAYS} /></Show>}>
-            <LRows label="Access by place">
-              <For each={places()} keyed={(pl) => pl.key}>
-                {(pl) => (
-                  <LRow
-                    name={pl().name}
-                    value={profiles().length ? accessSays(policyFor(rows.policies(), pl().place, p().id), profiles()) : toolAccessSays(policyFor(rows.policies(), pl().place, p().id), p().levels ?? [])}
-                    label={`${p().name} in ${pl().name}`}
-                    onOpen={() => {
-                      setPlace(pl());
-                      setPlaceOpen(true);
-                    }}
-                  />
-                )}
-              </For>
-            </LRows>
+            <AccessRows
+              of={p().name}
+              places={places()}
+              says={(pl) => (profiles().length ? accessSays(policyFor(rows.policies(), pl.place, p().id), profiles()) : toolAccessSays(policyFor(rows.policies(), pl.place, p().id), p().levels ?? []))}
+              alike={(pl) => accessKey(policyFor(rows.policies(), pl.place, p().id), profiles(), profiles().length > 0 || (p().levels ?? []).length > 0)}
+              onOpen={(pl, row) => {
+                placeRow = row;
+                setPlace(pl);
+                setPlaceOpen(true);
+              }}
+            />
           </Show>
         </LSection>
       </Show>
@@ -326,7 +324,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
         <StopsRows groups={stopsWith(placesUsing(places(), rows.policies(), p().id, profiles()).map((pl) => pl.name), wokenNames(wakes()))} />
       </Confirm>
       <Show when={usable() && place()}>
-        {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={p().id} name={p().name} levels={p().levels ?? []} profiles={profiles()} place={pl()} />}
+        {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={p().id} name={p().name} levels={p().levels ?? []} profiles={profiles()} place={pl()} returnTo={() => placeRow?.() ?? null} />}
       </Show>
     </LPage>
   );

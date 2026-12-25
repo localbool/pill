@@ -37,11 +37,12 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
 import { SetupGuide, guided } from "./SetupGuide";
+import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, toolAccessSays, usePlaces, who, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { TriggerRoutineSheet } from "./TriggerRoutineSheet";
@@ -541,6 +542,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
   // The two sheets this page opens: a place's access, and a new routine from a trigger.
   const [place, setPlace] = createSignal<PlaceRef | null>(null);
   const [placeOpen, setPlaceOpen] = createSignal(false);
+  let placeRow: (() => HTMLElement | null) | undefined;
   const [trigger, setTrigger] = createSignal<Trigger | null>(null);
   const [routineOpen, setRoutineOpen] = createSignal(false);
 
@@ -555,21 +557,17 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
         <StripeLinkWallet k={props.k} profiles={profiles()} />
       </Show>
       <LSection name="Access" id="int-access">
-        <LRows label="Access by place">
-          <For each={places()} keyed={(pl) => pl.key}>
-            {(pl) => (
-              <LRow
-                name={pl().name}
-                value={profiles().length ? accessSays(policyFor(rows.policies(), pl().place, e().id), profiles()) : toolAccessSays(policyFor(rows.policies(), pl().place, e().id), e().levels)}
-                label={`${e().name} in ${pl().name}`}
-                onOpen={() => {
-                  setPlace(pl());
-                  setPlaceOpen(true);
-                }}
-              />
-            )}
-          </For>
-        </LRows>
+        <AccessRows
+          of={e().name}
+          places={places()}
+          says={(pl) => (profiles().length ? accessSays(policyFor(rows.policies(), pl.place, e().id), profiles()) : toolAccessSays(policyFor(rows.policies(), pl.place, e().id), e().levels))}
+          alike={(pl) => accessKey(policyFor(rows.policies(), pl.place, e().id), profiles(), profiles().length > 0 || e().levels.length > 0)}
+          onOpen={(pl, row) => {
+            placeRow = row;
+            setPlace(pl);
+            setPlaceOpen(true);
+          }}
+        />
       </LSection>
       <Show when={along().length}>
         <LSection name="Signs in for" id="int-leans">
@@ -638,7 +636,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
       <WhatRuns entry={e()} profiles={profiles()} go={props.go} />
       <Leave entry={e()} k={props.k} profiles={profiles()} along={along()} wakes={wokenNames(wakes())} go={props.go} />
       <Show when={place()}>
-        {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={e().id} name={e().name} levels={e().levels} profiles={profiles()} place={pl()} />}
+        {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={e().id} name={e().name} levels={e().levels} profiles={profiles()} place={pl()} returnTo={() => placeRow?.() ?? null} />}
       </Show>
       <Show when={trigger()}>{(t) => <TriggerRoutineSheet open={routineOpen()} onClose={() => setRoutineOpen(false)} entry={e()} trigger={t()} profiles={profiles()} />}</Show>
     </LPage>

@@ -13,7 +13,7 @@ html:not([data-u-at="phone"]) :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) 
 html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
   box-sizing: border-box;
   height: var(--u-tap);
-  gap: 5px;
+  gap: 8px;
   padding-inline-start: 12px;
   border-radius: var(--u-r-pill);
   background: var(--u-control-g);
@@ -22,6 +22,13 @@ html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
 @media (hover: hover) {
   html:not([data-u-at="phone"]) .us-row.us-long:not(:disabled, [aria-disabled="true"]):hover > .us-row-e {
     background: var(--u-control);
+  }
+}
+/* Under a finger it is drawn as every other pill on the page: 36 in the 44 the row keeps for it. The press is the row's. */
+@media (pointer: coarse) {
+  html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
+    height: 36px;
+    margin-block: 4px;
   }
 }
 /* A page's first section head has no action's height over it: its name starts where every page's does. */

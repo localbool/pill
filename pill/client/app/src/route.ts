@@ -1647,8 +1647,11 @@ export interface DeliverableCarry {
 const [brief, setBrief] = createSignal<Brief | null>(null, { ownedWrite: true });
 export { brief, setBrief };
 
-/** Opens a new discussion with Hive carrying a brief: the screen to describe what you want and press Send. */
-export function discussBrief(b: Brief): void {
+/**
+ * Opens a new discussion with Hive carrying a brief: the screen to describe what you want and press Send. `taken` runs
+ * once the screen shown is left for it, never where a leave guard holds it.
+ */
+export function discussBrief(b: Brief, taken?: () => void): void {
   const to: Place = { project: b.project, screen: { kind: "new" } };
   // Taken only once the screen is left: a move a leave guard holds leaves no brief behind.
   // A jump across the app (`asJump`) stays one, as `go` tags it.
@@ -1657,6 +1660,7 @@ export function discussBrief(b: Brief): void {
     goNow(to, opts);
     setAttached(null);
     setBrief(b);
+    taken?.();
   };
   if (stepping) return open();
   guarded(moved(to), shownPlace(), open);

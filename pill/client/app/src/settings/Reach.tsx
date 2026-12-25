@@ -73,6 +73,13 @@ export function UsedBy(props: { row: Row }): JSX.Element {
   return <span class="vt">{usedByWords(reachOf(props.row), name)}</span>;
 }
 
+/** Who uses it where the row has no "Used by" of its own: "Everyone", as Skills says it, else "Used by Cobalt". */
+export function UsedByValue(props: { row: Row }): JSX.Element {
+  const { name } = useReachRows();
+  const words = () => usedByWords(reachOf(props.row), name);
+  return <span class="vt">{words() === "Everywhere" ? "Everyone" : `Used by ${words()}`}</span>;
+}
+
 const PROJECTS = [
   { value: "all", name: "All projects" },
   { value: "only", name: "Some projects" },

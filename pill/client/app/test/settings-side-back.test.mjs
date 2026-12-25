@@ -22,10 +22,10 @@ const sidebarBacks = `[...document.querySelectorAll('header.sh .sh-back, .us-sid
 const colW = `Math.round(document.querySelector('.app.r27 > .col')?.getBoundingClientRect().width ?? 0)`;
 /** The column's splitter, pressed as a keyboard does (SidebarResize.tsx: End is its widest, ArrowLeft a step in). */
 const splitKey = (key, shift = false) => `(() => { const s = document.querySelector('.sb-split'); s.focus(); s.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, shiftKey: ${shift}, bubbles: true, cancelable: true })); return true; })()`;
-/** "Settings" and the first row's words: where each starts. */
+/** "Settings" and the first row's mark: where each starts. */
 const starts = `(() => {
   const h = document.querySelector('.us-side .us-side-name > h2');
-  const w = document.querySelector('.us-side .us-side-row > span');
+  const w = document.querySelector('.us-side .us-side-row > .us-side-ic');
   if (!h || !w) return null;
   const r = document.createRange();
   r.selectNodeContents(h);
@@ -59,10 +59,10 @@ for (const vp of [
       assert.equal(await app.run(`${headerBack}.getAttribute('aria-label')`), "Back to Home");
       await app.until(`${J(J(["header"]))} === JSON.stringify(${sidebarBacks})`, 5_000).catch(async () => assert.fail(`one Back on screen, the header's: ${J(await app.run(sidebarBacks))}`));
       assert.equal(await app.run(`!!${sideBack}`), false, "a second Back beside Settings while the header has one");
-      // "Settings" starts where the rows' words do ("General", "Models"), not at the list's edge.
+      // "Settings" starts where the rows do, at their marks, not at the list's edge.
       assert.equal(await app.run(`getComputedStyle(document.querySelector('.us-side .us-side-name')).paddingInlineStart`), "12px");
       const at = await app.run(starts);
-      assert.ok(at && Math.abs(at.name - at.row) <= 1, `Settings starts with the rows' words: ${J(at)}`);
+      assert.ok(at && Math.abs(at.name - at.row) <= 1, `Settings starts with the rows' marks: ${J(at)}`);
       // That Back takes the one step home.
       await app.run(`${headerBack}.click()`);
       await app.until(`!location.hash.startsWith('#/settings')`, 10_000);

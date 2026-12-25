@@ -145,6 +145,7 @@ const EXEMPT = new Map([
   ["design/places.css :: .plc .ppw", "Places' table words at a width"],
   ["design/places.css :: .plc .ptb:is(.nds,.dev) thead", "Places' table head at a width"],
   ["design/places.css :: .plc .ptb.sbx thead", "Places' table head at a width"],
+  ["design/settings-next.css :: html[data-u-at=\"desk\"] .plc2 .pls-nodes .nds .ndf-k", "the machines' column names on each row, said once over them at a width"],
   ["design/settings2.css :: html[data-u-at=\"phone\"] .us-page .ppg .ppw", "a settings table's words on the phone"],
   ["design/settings2.css :: .us-page .ppg .ppw", "a settings table's words at a width"],
   ["design/settle-touch.css :: .bd .app .col li.trw:not([data-sw])>.ra.ra.ra.ra,.bd .app li.swr:not([data-sw])>.ra.ra.ra", "a row's actions kept for its swipe and a screen reader"],

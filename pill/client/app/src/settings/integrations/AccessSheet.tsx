@@ -161,6 +161,8 @@ export interface AccessSheetProps {
   levels: readonly Level[];
   profiles: readonly ProfileRow[];
   place: PlaceRef;
+  /** The place's row as it is drawn when the sheet closes: a change made here may have moved it. */
+  returnTo?: () => HTMLElement | null;
 }
 
 /** "GitHub in Atlas": which of its profiles the place may use, and how far each goes there. */
@@ -181,8 +183,8 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
   const setTool = (v: string) => (v === NONE ? write(false, top(), []) : write(true, (offered().length ? v : top()) as Level, []));
 
   return (
-    <Sheet open={props.open} title={`${props.name} in ${props.place.name}`} onClose={props.onClose} class="um-int-sheet" foot={<Btn kind="pri" onClick={() => props.onClose()}>Done</Btn>}>
-      <div class="um-int-setup">
+    <Sheet open={props.open} title={`${props.name} in ${props.place.name}`} onClose={props.onClose} returnTo={props.returnTo} class="um-int-sheet" foot={<Btn kind="pri" onClick={() => props.onClose()}>Done</Btn>}>
+      <div class="um-int-setup um-int-acc-sh">
         <Show
           when={props.profiles.length}
           fallback={

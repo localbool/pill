@@ -872,10 +872,10 @@ test("#18805: step 1 lists folded plugins under Custom plugins, each a plain row
   const sheet = source("kit/Sheet.tsx");
   assert.match(sheet, /returnTo\?: \(\) => HTMLElement \| null;/);
   assert.match(sheet, /useOpener\(isOpen, \(\) => props\.returnTo\?\.\(\) \?\? null\);/);
-  assert.match(sheet, /const named = instead \? untrack\(instead\) : null;\s*const to = opener;\s*opener = null;\s*if \(named\) handTo\(named\);\s*else if \(!quiet\) refocus\(to\);/);
+  assert.match(sheet, /const named = instead \? untrack\(instead\) : null;\s*const to = opener;\s*opener = null;\s*if \(named\) handTo\(named, instead && \(\(\) => untrack\(instead\)\)\);\s*else if \(!quiet\) refocus\(to\);/);
   // Named, the focus is handed over the dialog's own return (its trigger gone, a neighbour of it), unless the person
   // presses or types meanwhile.
-  assert.match(sheet, /function handTo\(to: HTMLElement, frames = 90\): void \{[\s\S]{0,900}window\.addEventListener\("pointerdown", mine, opts\);\s*window\.addEventListener\("keydown", mine, opts\);/);
+  assert.match(sheet, /function handTo\(to: HTMLElement, again\?: \(\) => HTMLElement \| null, frames = 90\): void \{[\s\S]{0,900}window\.addEventListener\("pointerdown", mine, opts\);\s*window\.addEventListener\("keydown", mine, opts\);/);
   // A selector the Confirm's focus return finds again once the row is gone: the Attach row in the same section.
   assert.match(choose, /<div class="uw-more-plugins" data-uw-part="custom-plugins">/);
 });

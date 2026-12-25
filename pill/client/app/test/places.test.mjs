@@ -90,6 +90,14 @@ const escape = (app) => app.run(`(document.activeElement || document.body).dispa
 const nodeRow = (name) => `[...document.querySelectorAll('.us-page .nds li.ndr')].find((tr) => tr.querySelector('.pnm .an .one')?.textContent === ${J(name)})`;
 /** A machine row's fact by its name (UX-06: Threads, Heartbeat, State), its value's words ("" while it says none). */
 const fact = (name, f) => `(${nodeRow(name)}?.querySelector('[data-f=${f}] .ndf-v')?.textContent ?? '')`;
+/** A machine's quick action from its row's More: opened, then its item by its name. */
+const quickAct = async (app, name, label) => {
+  const item = `[...document.querySelectorAll('[role=menuitem]')].find((i) => i.getClientRects().length && i.textContent.trim() === ${J(label)})`;
+  await app.until(`!!${nodeRow(name)}?.querySelector('.pac .us-more')`);
+  await app.run(`${nodeRow(name)}.querySelector('.pac .us-more').click()`);
+  await app.until(`!!${item}`);
+  await app.run(`${item}.click()`);
+};
 /** A machine's page: one ledger (Machine, Work, Access, Isolated VM, Isolated VM access, Screen and files), every row set on the page. */
 const NODE = `document.querySelector('.us-page .us-col')`;
 /** A section of the page by its name (`LSection`'s `data-sec-name`). */
@@ -919,17 +927,16 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     await app.until(`!${nodeRow("Lab box")}`);
 
     step("pausing a node: done at once, no question (nothing is lost), and Resume undoes it");
-    await app.run(`${nodeRow("Studio server")}.querySelector('[aria-label="Pause Studio server"]').click()`);
+    await quickAct(app, "Studio server", "Pause");
     assert.equal(await app.run(`!!${CONFIRM}`), false, "pausing asked first");
     assert.ok(await settle(() => rows(app.hub, "node").find((n) => n.id === studio.id)?.state === "paused"), "the node is paused");
-    await app.until(`!!${nodeRow("Studio server")}.querySelector('[aria-label="Resume Studio server"]')`);
-    await app.run(`${nodeRow("Studio server")}.querySelector('[aria-label="Resume Studio server"]').click()`);
+    await app.until(`${fact("Studio server", "state")} === 'Paused'`);
+    await quickAct(app, "Studio server", "Resume");
     assert.ok(await settle(() => (rows(app.hub, "node").find((n) => n.id === studio.id)?.state ?? "running") === "running"), "the node runs again");
 
     step("turning a node off: asked first only while threads run there; Off, and Turn on brings it back");
-    await app.until(`!!${nodeRow("Studio server")}.querySelector('[aria-label="Turn off Studio server"]')`);
     const offCell = await app.run(`${fact("Studio server", "threads")}`);
-    await app.run(`${nodeRow("Studio server")}.querySelector('[aria-label="Turn off Studio server"]').click()`);
+    await quickAct(app, "Studio server", "Turn off");
     if (await app.until(`!!${CONFIRM}`, 1_500).then(() => true, () => false)) {
       // The demo hub keeps ticking: a thread may have started there since the count was read.
       const offLead = await app.run(`${CONFIRM}.querySelector('p').textContent`);
@@ -940,13 +947,13 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
       await escape(app);
       await app.until(`!${CONFIRM}`);
       assert.equal(rows(app.hub, "node").find((n) => n.id === studio.id).state ?? "running", "running", "nothing changed");
-      await app.run(`${nodeRow("Studio server")}.querySelector('[aria-label="Turn off Studio server"]').click()`);
+      await quickAct(app, "Studio server", "Turn off");
       await app.until(`!!${CONFIRM}`);
       await app.run(click(CONFIRM, "Turn off"));
     } else assert.ok(!/^[1-9]/.test(offCell), `threads ran there and nothing asked: ${offCell}`);
     assert.ok(await settle(() => rows(app.hub, "node").find((n) => n.id === studio.id)?.state === "off"), "the node is off");
     await app.until(`${fact("Studio server", "state")} === 'Off'`);
-    await app.run(`${nodeRow("Studio server")}.querySelector('[aria-label="Turn on Studio server"]').click()`);
+    await quickAct(app, "Studio server", "Turn on");
     assert.ok(await settle(() => (rows(app.hub, "node").find((n) => n.id === studio.id)?.state ?? "running") === "running"), "the node runs again");
 
     step("This Mac, a place of its own (or on its node): its page says who uses it");

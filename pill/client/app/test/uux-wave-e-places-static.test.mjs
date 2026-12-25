@@ -69,7 +69,9 @@ test("Places.tsx draws no .sec box: Item and Group are gone, NavRow is no longer
 });
 
 test("Where new runs start: a flat ledger section right after the hub, its label the select's, never the word Default", () => {
-  const at = TSX.indexOf('id="pl-def"');
+  // On the desktop and the tablet it is a row of the hub's section; on the phone, this section under it.
+  assert.match(TSX, /<Show when=\{!phone\(\) && offersDefault\(\)\}>\s*<li class="pdef-r" id="pl-def">\s*<div class="us-row">\s*<span class="us-row-t">\s*<label class="us-row-n" for="pl-def-t">/);
+  const at = TSX.indexOf('id="pl-def" data-sec-name');
   assert.ok(at > 0);
   const sec = TSX.slice(TSX.lastIndexOf("<section", at), TSX.indexOf("</section>", at));
   assert.match(sec, /^<section class="us-sec pdef" aria-labelledby="def-h" id="pl-def" data-sec-name="Where new runs start">/);
@@ -90,7 +92,7 @@ test("Machines: one flat ledger section; its head the name and help, Add machine
   assert.match(sec, /<div class="us-sec-h">\s*<span class="us-row-nb">\s*<h2 id="nds-h">Machines<\/h2>\s*<Help id="nds-h-t" label="Machines" class=\{\["us-help", "us-tip"\]\}>/);
   assert.match(sec, /<p class="us-none">No machines yet<\/p>/);
   // UX-06: a list of rows, never a table; each row's facts say their own names.
-  assert.match(sec, /<ul class="nds" aria-labelledby="nds-h">\s*<For each=\{nodes\(\)\} keyed=\{\(n\) => str\(n\.id\)\}>\s*\{\(n\) => <NodeRow n=\{n\(\)\} \/>\}/);
+  assert.match(sec, /<ul class="nds" aria-labelledby="nds-h">[\s\S]*?<li class="ndh" aria-hidden="true">[\s\S]*?<\/Show>\s*<For each=\{nodes\(\)\} keyed=\{\(n\) => str\(n\.id\)\}>\s*\{\(n\) => <NodeRow n=\{n\(\)\} \/>\}/);
   assert.doesNotMatch(TSX, /<table|<thead|<tbody|<tr\b|<td\b|us-table|\bptb\b/, "no table left on Places");
   const facts = [...TSX.matchAll(/<span class="ndf-k">([^<]+)<\/span>/g)].map((m) => m[1]);
   assert.deepEqual(facts, ["Threads", "Heartbeat", "State"]);
@@ -127,8 +129,8 @@ test("a machine's identity is one button: its mark, its name (and Hub) over its 
   const btn = td.slice(td.indexOf("<button"), td.lastIndexOf("</button>"));
   assert.equal((btn.match(/<button/g) ?? []).length, 1, "no button in the button");
   assert.doesNotMatch(btn, /<(div|p|a|section|table)[\s>]/, "phrasing content only inside the button");
-  // In order: the system's mark, then the text column; the head (name, Hub, chevron) over the facts.
-  const order = ['<Ic i={osIcon(', '<span class="pnm-t">', '<span class="pnm-h">', '<span class="one">', '<bdi>{shownName()}</bdi>', '<span class="ptag">Hub</span>', '<Ic i="i-chev" class="ic s cv" />', '<span class="q pmeta"', "<Access n={n()} />"];
+  // In order: the system's mark, then the text column; the head (name, Hub) over the facts.
+  const order = ['<Ic i={osIcon(', '<span class="pnm-t">', '<span class="pnm-h">', '<span class="one">', '<bdi>{shownName()}</bdi>', '<span class="ptag">Hub</span>', '<span class="q pmeta"', "<Access n={n()} />"];
   let at = -1;
   for (const c of order) {
     const i = btn.indexOf(c, at + 1);

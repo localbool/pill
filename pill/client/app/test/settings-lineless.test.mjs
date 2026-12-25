@@ -344,7 +344,7 @@ test("General on a cold load (Paper, then Ink; the desktop and the phone; then w
     // A resource: its section is drawn with the rest (it came in after the page once, moving every section under it).
     const added = cmd(app.hub, "resource.add", { name: "GPU box", at_once: 2 });
     assert.ok(added?.result?.output?.row?.id ?? added?.output?.row?.id ?? added?.result?.row?.id ?? added?.row?.id, `the resource: ${J(added)}`);
-    const below = ["GPU box", "Working", "Outcomes", "Appearance"];
+    const below = ["GPU box", "Working", "Settled outcomes", "Appearance"];
     await check("[390 ink, a resource]", "ink", below);
     await app.send("Emulation.clearDeviceMetricsOverride");
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
@@ -445,7 +445,7 @@ test("General on a cold load whose settings are answered before its resources ar
       if (!race.released || !race.emptied || !race.limits) bad.push(`${at} the race was not run: ${J(race)}`);
       if (stage === "drop" && race.phase !== "reconnecting") bad.push(`${at} the line was not down: ${J(race)}`);
       if (race.rows || race.bars !== race.frames) bad.push(`${at} drawn before what it waits on was in: ${J(race)}`);
-      const missing = [...SYNCED, "GPU box", "Working", "Outcomes", "Appearance"].filter((n) => !g.first.includes(n));
+      const missing = [...SYNCED, "GPU box", "Working", "Settled outcomes", "Appearance"].filter((n) => !g.first.includes(n));
       if (missing.length) bad.push(`${at} the first frame of rows lacks ${J(missing)}: ${J(g.first)}`);
       if (g.drift.length) bad.push(`${at} rows moved after the first frame (${g.frames} frames): ${J(g.drift)}; ${J(g.moved)}`);
     };

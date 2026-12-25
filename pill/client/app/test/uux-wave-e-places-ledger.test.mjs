@@ -133,13 +133,14 @@ function checkPage(m, v, what) {
   assert.deepEqual(m.secs, [], `${tag}: a .sec card left: ${J(m.secs)}`);
   for (const o of m.own) {
     assert.ok(!o.missing, `${tag}: #${o.id} drawn`);
-    assert.equal(o.us, true, `${tag}: #${o.id} is a ledger section`);
+    // Where new runs start is a row of the hub's section on the desktop and the tablet, a section of its own on the phone.
+    assert.equal(o.us, o.id !== "pl-def" || v.name === "phone", `${tag}: #${o.id} is a ledger section`);
     assert.equal(o.bg, CLEAR, `${tag}: #${o.id} has no fill`);
     assert.equal(o.radius, "0px 0px 0px 0px", `${tag}: #${o.id} has no rounding`);
   }
   assert.deepEqual(m.cells, [], `${tag}: a filled or rounded machine row or cell: ${J(m.cells)}`);
-  const first = m.order.slice(0, 3);
-  assert.deepEqual(first, ["Hub", "Where new runs start", "Machines"], `${tag}: order ${J(m.order)}`);
+  const want = v.name === "phone" ? ["Hub", "Where new runs start", "Machines"] : ["Hub", "Machines"];
+  assert.deepEqual(m.order.slice(0, want.length), want, `${tag}: order ${J(m.order)}`);
   assert.ok(m.order.includes("Cloud sandboxes"), `${tag}: Cloud sandboxes: ${J(m.order)}`);
   const floor = v.name === "phone" ? 24 : 28;
   for (const [s, gap] of m.seams) assert.ok(gap >= floor, `${tag}: the seam ${s} is ${gap}px, under ${floor}px`);
@@ -170,8 +171,8 @@ for (const v of VIEWS) {
         step(`${tag}: the page`);
         await openPlaces(app);
         await app.until(`${ROWS}.length > 0 && !!document.querySelector('#pl-def select')`, 20_000);
-        assert.equal(await app.run(`document.querySelector('.us-page section[aria-labelledby=hub-h]').nextElementSibling?.id`), "pl-def");
-        assert.equal(await app.run(`document.querySelector('#pl-def h2').textContent.trim()`), "Where new runs start");
+        assert.equal(await app.run(`!!document.querySelector('.us-page section[aria-labelledby=hub-h] .us-rows > #pl-def')`), v.width > 600, "a row of the hub's section; the phone's a section under it");
+        assert.equal(await app.run(`document.querySelector('#pl-def label').textContent.trim()`), "Where new runs start");
         assert.equal(await app.run(`!!document.querySelector('#pl-nodes table')`), false, "UX-06: rows, never a table");
         // The desktop's and the tablet's rows name each fact; the phone's keeps its one block (facts under the name, the
         // state at its end), as mobile-settings-live.test.mjs holds it.
@@ -205,7 +206,7 @@ for (const v of VIEWS) {
         assert.ok(await settle(() => (target(app.hub) ?? "") === pick.was), `${tag}: put back: ${J(target(app.hub))}`);
 
         step(`${tag}: the rows' names and quick actions take a press at their centre`);
-        const presses = await app.run(targets("#pl-nodes .pnm .an, #pl-nodes .pac .u-btn"));
+        const presses = await app.run(targets("#pl-nodes .pnm .an, #pl-nodes .pac .us-more"));
         assert.ok(presses.length >= 2, `${tag}: names and actions: ${J(presses)}`);
         for (const p of presses) {
           assert.ok(p.hit, `${tag}: ${p.label} is covered at its centre`);

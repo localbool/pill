@@ -153,7 +153,7 @@ test("UX-37(2): Appearance names what the page draws when the address asks for a
   // One shownTheme for every picker: Settings reads theme.ts's, as onboarding does; no second copy of the rule.
   const settings = source("settings/Settings.tsx");
   assert.match(settings, /import \{ THEMES, setTheme, shownTheme \} from "\.\.\/theme";/);
-  assert.match(settings, /<LChoice name="Appearance" value=\{shownTheme\(\)\} /);
+  assert.match(settings, /<LChoice seg name="Appearance" value=\{shownTheme\(\)\} /);
   assert.doesNotMatch(settings, /from "\.\/appearance"/);
   assert.doesNotMatch(settings, /prefers-color-scheme/);
 });

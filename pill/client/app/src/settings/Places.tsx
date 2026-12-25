@@ -625,9 +625,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     );
   };
   /**
-   * A machine's quick actions behind its row's More on the phone (#19458, "detail page and a menu"): the same ones
-   * NodeActs draws on the desktop, Turn off last in the fault colour, through the same confirm. None while it is
-   * offline or the hub is paused: the row then only opens its page.
+   * A machine's quick actions behind its row's More, on every frame (#19458, "detail page and a menu"): the same ones
+   * NodeActs draws on the machine's own page, Turn off last in the fault colour, through the same confirm. None while
+   * it is offline or the hub is paused: the row then only opens its page.
    */
   const nodeMore = (n: Row): LMoreProps | undefined => {
     if (!online(n) || !hubUp()) return undefined;
@@ -665,6 +665,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     /** Its Threads, one model on its row and its page (`threadsLabel`): its place switched off takes none ("Off", its
      * State still the machine's own); an offline or off node says nothing; else "3 of 48 active". */
     const threadsCell = () => threadsLabel({ placeOff: place()?.state === "off", up: online(n()) && stateOf(n()) !== "off", busy: busy(), cap: cap() });
+    /** The same on a line with no column over it to name it (the phone's row, an iPad's): "Off" beside a machine that says
+     * Running would be the machine's. */
+    const threadsAlone = () => (threadsCell() === "Off" ? "Threads off" : threadsCell());
     /** Its name in the list: the hub's own machine by "Pill hub" while its name is only a container's hostname. */
     const shownName = () => machineName(n());
     /** Its system, or nothing when it never said (the row then has no System at all). The node row alone says it: a
@@ -702,9 +705,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                       <bdi>{nodeVersion(str(n().id))}</bdi>
                     </span>
                   </Show>
-                  <Show when={threadsCell()}>
+                  <Show when={threadsAlone()}>
                     <span class="num">
-                      <bdi>{threadsCell()}</bdi>
+                      <bdi>{threadsAlone()}</bdi>
                     </span>
                   </Show>
                   <Access n={n()} />
@@ -754,7 +757,6 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                     <Show when={n().id === localId()}>
                       <span class="ptag">Hub</span>
                     </Show>
-                    <Ic i="i-chev" class="ic s cv" />
                   </span>
                   <span class="q pmeta" id={`${panel}-m`}>
                     <Show when={osOf()}>
@@ -768,6 +770,17 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                       </span>
                     </Show>
                     <Access n={n()} />
+                    {/* A narrow column (an iPad's) says the facts here, on the system's line, as the phone's row does. */}
+                    <Show when={threadsAlone()}>
+                      <span class="num ndf-in">
+                        <bdi>{threadsAlone()}</bdi>
+                      </span>
+                    </Show>
+                    <Show when={beat(n())}>
+                      <span class="num ndf-in">
+                        <bdi>{online(n()) ? beat(n()) : seenLabel(beat(n()))}</bdi>
+                      </span>
+                    </Show>
                   </span>
                 </span>
               </button>
@@ -792,8 +805,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
               <span class="ndf-k">State</span>
               <span class="ndf-v pst-w">{shownState(n())}</span>
             </span>
+            {/* The row opens its machine wherever it is pressed; what else it does is behind its More, as on the phone. */}
             <span class="pac">
-              <NodeActs n={n()} />
+              <Show when={nodeMore(n())} fallback={<Ic i="i-chev" class="ic s cv" />}>
+                {(mo) => <LMore {...mo()} />}
+              </Show>
             </span>
           </li>
         </Show>
@@ -1098,6 +1114,8 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   );
 
   // ---------------------------------------------------------- Places: the hub, where runs start, the machines
+  /** Only with a choice of where (two targets a thread can run on), or a default already set that can be cleared. */
+  const offersDefault = () => !!targets()?.groups.length && showPlacePicker(targets(), m.places(), defaultTarget(), null);
   const Root = () => (
     <LPage>
       <LSection name="Hub" id="hub-h">
@@ -1109,10 +1127,25 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             label={hostName() === HUB_LABEL ? HUB_LABEL : `Hub on ${hostName()}`}
             onOpen={() => props.go("places", ["hub"])}
           />
+          {/* The hub's own choice, a row of its section; on the phone a section of its own under it (below). */}
+          <Show when={!phone() && offersDefault()}>
+            <li class="pdef-r" id="pl-def">
+              <div class="us-row">
+                <span class="us-row-t">
+                  <label class="us-row-n" for="pl-def-t">
+                    Where new runs start
+                  </label>
+                </span>
+                <span class="us-row-e">
+                  <PlaceTargetPicker id="pl-def-t" value={defaultTarget()} none="Anywhere with room" targets={targets()} disabled={def.busy()} onChange={(t) => void def.act("workspace.set_target", { target: t })} />
+                </span>
+              </div>
+              <Why why={def.why()} />
+            </li>
+          </Show>
         </LRows>
       </LSection>
-      {/* Only with a choice of where (two targets a thread can run on), or a default already set that can be cleared. */}
-      <Show when={targets()?.groups.length && showPlacePicker(targets(), m.places(), defaultTarget(), null)}>
+      <Show when={phone() && offersDefault()}>
         <section class="us-sec pdef" aria-labelledby="def-h" id="pl-def" data-sec-name="Where new runs start">
           <div class="us-sec-h">
             <h2 id="def-h">
@@ -1142,6 +1175,16 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         </div>
         <Show when={nodes().length} fallback={machines().length ? null : <p class="us-none">No machines yet</p>}>
           <ul class="nds" aria-labelledby="nds-h">
+            {/* What each column is, said once; each row still says it to a screen reader (`.ndf-k`). */}
+            <Show when={!phone()}>
+              <li class="ndh" aria-hidden="true">
+                <span />
+                <span>Threads</span>
+                <span>Heartbeat</span>
+                <span>State</span>
+                <span />
+              </li>
+            </Show>
             <For each={nodes()} keyed={(n) => str(n.id)}>
               {(n) => <NodeRow n={n()} />}
             </For>

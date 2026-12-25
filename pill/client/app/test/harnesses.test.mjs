@@ -85,7 +85,8 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       await app.until(`!!${hnRow("Claude Code")}?.querySelector('.u-set-v')`, 15_000);
       // Each row: how it gets in. Claude Code's one sign-in needs signing in; Codex runs on the provider listing it,
       // which the demo switches off (demo/seed.mjs): "{provider}: Off" in the fault colour (7.12, Models; ruling 46).
-      assert.equal(await app.run(hnWords("Claude Code")), "Sign in again");
+      assert.equal(await app.run(hnWords("Claude Code")), "Signed out");
+      assert.equal(await app.run(`!!document.querySelector('li.hx-out > .u-btn[aria-label="Sign in to Claude Code"]')`), true, "its Sign in beside it");
       assert.equal(await app.run(hnBad("Claude Code")), true);
       assert.equal(await app.run(hnWords("Codex")), "OpenRouter: Off");
       assert.equal(await app.run(hnBad("Codex")), true);

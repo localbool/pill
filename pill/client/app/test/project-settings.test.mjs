@@ -422,8 +422,8 @@ test("a project's settings: one page, its places in one list, roles on their own
     assert.ok(await settle(() => !rows(app.hub, "thread").some((t) => t.id === setup)), "its setup discussion removed");
     const oname = projectRow(app.hub, other).name;
     // The list of areas names it under Projects, and its page opens from there.
-    await app.until(`[...document.querySelectorAll('.us-side .us-side-row')].some((b) => b.textContent.trim() === 'Spring archive')`, 30_000);
-    await app.run(`[...document.querySelectorAll('.us-side .us-side-row')].find((b) => b.textContent.trim() === 'Spring archive').click()`);
+    await app.until(`[...document.querySelectorAll('.us-side .us-side-row')].some((b) => b.querySelector('.us-side-t')?.textContent.trim() === 'Spring archive')`, 30_000);
+    await app.run(`[...document.querySelectorAll('.us-side .us-side-row')].find((b) => b.querySelector('.us-side-t')?.textContent.trim() === 'Spring archive').click()`);
     await app.until(`location.hash === ${J(`#/settings/projects/${other}`)} && ${page}?.querySelector('.u-bar-t')?.textContent === ${J(oname)}`, 15_000);
     await app.until(`!!${onPage("Archive")}`, 30_000);
     // Cancel, then Escape: each closes it with nothing archived.

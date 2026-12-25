@@ -709,10 +709,10 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     })()`);
     assert.deepEqual(jump, { inView: true, app: 0, name: "Time zone" }, `the search jump left its line out of view or moved the window: ${JSON.stringify(jump)}`);
     // Appearance: Light and Dark, kept on this device.
-    const look = `${rowOf("Appearance")}.querySelector('select')`;
-    await app.run(`(() => { const s = ${look}; s.value = 'light'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const look = (name) => `([...${rowOf("Appearance")}.querySelectorAll('.u-seg > button')].find((b) => b.textContent.trim() === ${JSON.stringify(name)}).click(), true)`;
+    await app.run(look("Light"));
     await app.until(`document.documentElement.dataset.mode === 'paper' && document.querySelector('.scr').dataset.mode === 'paper'`);
-    await app.run(`(() => { const s = ${look}; s.value = 'dark'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await app.run(look("Dark"));
     await app.until(`document.documentElement.dataset.mode === 'ink'`);
     // An older tab's name still opens where it is now: Channels is the Assistant's Channels (7.12, Ways in).
     await app.run(`__pill.openSystem("Channels")`);

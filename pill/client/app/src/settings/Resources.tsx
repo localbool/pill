@@ -7,7 +7,7 @@ import type { JSX } from "@solidjs/web";
 import { useRows } from "../sync";
 import { str } from "../ui";
 import { LRow, LRows, LSection } from "./DetailParts";
-import { ReachSheet, UsedBy } from "./Reach";
+import { ReachSheet, UsedByValue } from "./Reach";
 import { resourceLow, resourceTarget, resourceUse } from "./resourceReach";
 
 /** The row's key, as its button carries it (`data-detail-key`): focus goes back to it when its sheet closes. */
@@ -47,11 +47,7 @@ export function ResourcesSection(): JSX.Element {
                     name={nameOf(r())}
                     line={resourceUse(r())}
                     lineFault={resourceLow(r())}
-                    value={
-                      <>
-                        Used by <UsedBy row={r()} />
-                      </>
-                    }
+                    value={<UsedByValue row={r()} />}
                     onOpen={() => start(str(r().id))}
                     detailKey={rowKey(str(r().id))}
                   />
@@ -70,11 +66,7 @@ export function ResourcesSection(): JSX.Element {
                   name={nameOf(r())}
                   line={resourceUse(r())}
                   lineFault={resourceLow(r())}
-                  value={
-                    <>
-                      Used by <UsedBy row={r()} />
-                    </>
-                  }
+                  value={<UsedByValue row={r()} />}
                 />
               </LRows>
               <div ref={(el: HTMLElement) => focusSoon(() => el.querySelector<HTMLElement>("select, input, button:not(.inf)"))}>

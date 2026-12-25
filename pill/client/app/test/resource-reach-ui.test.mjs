@@ -1,5 +1,5 @@
 // Who uses a resource (something only so many threads may hold at once), against a real hub: General lists each
-// resource, how much of it is held (low stock said in words) and who uses it ("Used by Everywhere" for one with no
+// resource, how much of it is held (low stock said in words) and who uses it ("Everyone" for one with no
 // reach of its own, "Used by Vault" for a sealed compartment's). Its row opens the sheet that sets that (`reach.set`,
 // `ReachTarget::Resource`) under the resource's own row (no button), the focus on its first control. Narrowed away from the
 // work that holds it, the hub refuses it as a `conflict`: the sheet says so by name, never an id, offers no "Unbind
@@ -68,9 +68,9 @@ test("a resource's Used by on General, a conflict with nothing to force, a compa
     await app.run(`(location.hash = '#/settings/general', true)`);
     await app.until(`!!${rowOf("GPU box")} && !!${rowOf("Render farm")} && !!${rowOf("Scratch disk")}`, 20_000);
     await app.until(`${said("GPU box")}?.line === '1 of 2 in use'`, 10_000);
-    assert.deepEqual(await app.run(said("GPU box")), { line: "1 of 2 in use", used: "Used by Everywhere" }, "no reach of its own: everywhere");
+    assert.deepEqual(await app.run(said("GPU box")), { line: "1 of 2 in use", used: "Everyone" }, "no reach of its own: everywhere");
     assert.deepEqual(await app.run(said("Render farm")), { line: "Free", used: "Used by Vault" }, "a sealed compartment's: by its name");
-    assert.deepEqual(await app.run(said("Scratch disk")), { line: "Free, 5 GB left, running low", used: "Used by Everywhere" }, "low, in words");
+    assert.deepEqual(await app.run(said("Scratch disk")), { line: "Free, 5 GB left, running low", used: "Everyone" }, "low, in words");
     const words = await app.run(`${section}.textContent`);
     assert.ok(!RAW_ID.test(words), words);
     assert.ok(!/Default/.test(words), words);
@@ -80,7 +80,7 @@ test("a resource's Used by on General, a conflict with nothing to force, a compa
     const form = formOf("GPU box");
     await app.until(`!!${form}`);
     // The resource's own row names what the sheet sets: the only row drawn, no button, right above the form.
-    assert.deepEqual(await app.run(said("GPU box")), { line: "1 of 2 in use", used: "Used by Everywhere" });
+    assert.deepEqual(await app.run(said("GPU box")), { line: "1 of 2 in use", used: "Everyone" });
     assert.equal(await app.run(`${section}.querySelectorAll('.us-rows > li').length`), 1, "only the resource being set");
     assert.equal(await app.run(`!!${rowOf("GPU box")}.querySelector('button')`), false, "its row is no button while its sheet is open");
     assert.equal(await app.run(`${rowOf("GPU box")}.closest('ul').nextElementSibling?.contains(${form})`), true, "the sheet right under it");

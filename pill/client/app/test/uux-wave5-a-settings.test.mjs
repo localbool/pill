@@ -73,7 +73,7 @@ test("Settings 3: the search box passes each area's finds and a find opens its p
   // Settings 1 (U1-B1): the window's search is retired with the window; the list of areas searches every area's finds.
   assert.ok(!/function SettingsSearch\(/.test(settings), "no second search");
   const list = fn(settings, "SettingsAreaList");
-  assert.match(list, /const finds = createMemo\(\(\) => \(q\(\)\.trim\(\) \? settingsFinds\(q\(\)\.trim\(\), defs\(\)\) : \[\]\)\);/);
+  assert.match(list, /const finds = createMemo\(\(\) => \(q\(\)\.trim\(\) \? settingsFinds\(q\(\)\.trim\(\), defs\(\), live\(\)\.map\(\(p\) => \(\{ id: str\(p\.id\), name: str\(p\.name\) \}\)\)\) : \[\]\)\);/);
   assert.match(list, /onEnter=\{\(\) => finds\(\)\[0\] && openFind\(finds\(\)\[0\]!\.area, finds\(\)\[0\]!\.finds\[0\]!\)\}/, "Enter opens the first find");
   assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, "\.us-page"\);/, "the found row is brought into view and marked");
   assert.match(list, /Nothing found/);
@@ -382,43 +382,29 @@ test("Settings 1, U5-A's half: the list of areas, the page at an address on one 
   assert.match(fn(settings, "SettingsNotFound"), /title="Nothing at this address" text="The setting may have moved\."[\s\S]*Open Settings/);
   // The search over the areas: an area the words name before the areas that only hold something by them.
   const finds = fn(settings, "settingsFinds");
-  assert.match(finds, /\(own\.length \? named : holding\)\.push/);
-  assert.match(finds, /return \[\.\.\.named, \.\.\.holding\];/);
+  assert.match(finds, /const byName = hits\.filter\(\(h\) => wordsFound\(h\.name, q\)\);/);
+  assert.match(finds, /rank: own\.length \? 0 : byName\.length \? 1 : 2/);
+  assert.match(finds, /groups\.sort\(\(x, y\) => x\.rank - y\.rank\)/);
+  assert.match(finds, /area: "projects", name: "Projects"/, "projects are found too");
 });
 
-test("Settings 4: Hide settled sections is live, typed, and reads the acting member's own row (multi-member safe)", () => {
-  const hide = fn(settings, "HideSettled");
+test("Settings 4: the Sidebar section is live, typed, and reads the acting member's own row (multi-member safe)", () => {
+  const side = fn(settings, "SidebarSections");
   // The member's own row, as the sidebar (P2-5) and Search read it: never the first of the workspace's.
-  assert.match(hide, /const mine = useRow\("member", \(\) => status\(\)\?\.member \?\? null\);/);
-  assert.doesNotMatch(hide, /useRows\("member"/, "never every member's rows");
-  assert.doesNotMatch(hide, /members\(\)\[0\]/);
-  assert.match(hide, /const prefs = createMemo\(\(\) => resolveMemberUiPrefs\(me\(\)\)\);/);
-  // Drawn always now that the hub keeps the three: no pre-landing gate, no casts.
-  assert.doesNotMatch(hide, /ready\(\)|<Show when/, "no gate on the sync package");
-  assert.doesNotMatch(code(hide), /as unknown as/);
-  assert.doesNotMatch(settings, /G36|feat\/hide-settled-prefs|not yet on main/, "no stale pre-landing comments");
-  assert.match(hide, /<LSection name="Hide settled sections" id="us-hs" note="Still in Search">/);
-  assert.match(hide, /checked=\{prefs\(\)\[k\.key\]\}/, "a typed boolean, no `=== true` over an untyped record");
-  assert.match(hide, /wrote\("member\.set_ui_prefs", \{ \[k\.field\]: on \}\)/);
-  assert.match(hide, /disabled=\{!me\(\)\}/, "not pressed before the member's row is read");
-  // Typed against the sync package's preferences and patch.
-  assert.match(settings, /key: keyof MemberUiPrefs & `hideSettled\$\{string\}`;/);
-  assert.match(settings, /field: keyof MemberUiPrefsPatch & `hide_settled_\$\{string\}`;/);
-  assert.match(settings, /export const SETTLED_KINDS: readonly SettledKind\[\] = \[/);
-  for (const f of ["hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions"]) assert.ok(settings.includes(`"${f}"`), f);
-  for (const w of ["Hide settled outcomes", "Hide settled threads", "Hide settled discussions"]) assert.ok(settings.includes(`"${w}"`), w);
-  assert.match(fn(settings, "GeneralPage"), /<HideSettled \/>\s*<LSection name="This device" note="Not synced">/);
-  // On the phone its three switch rows stand 44 apart: each switch's hit area is 44, never lying over the next one's.
+  assert.match(side, /const mine = useRow\("member", \(\) => status\(\)\?\.member \?\? null\);/);
+  assert.doesNotMatch(side, /useRows\("member"|members\(\)\[0\]/);
+  assert.doesNotMatch(code(side), /as unknown as/);
+  assert.match(side, /<LSection name="Sidebar" id="us-ss" note="Hidden sections stay in Search">/);
+  assert.match(side, /disabled=\{!me\(\)\}/, "not pressed before the member's row is read");
+  // One direction: on is shown, whichever way the field is kept.
+  for (const [key, field] of [["hideSettledOutcomes", "hide_settled_outcomes"], ["hideSettledThreads", "hide_settled_threads"], ["hideSettledDiscussions", "hide_settled_discussions"], ["hideSnoozedThreads", "hide_snoozed_threads"], ["hideWorkingSection", "hide_working_section"]])
+    assert.ok(settings.includes(`on: (p) => !p.${key}, field: "${field}", flip: true`), field);
+  assert.match(fn(settings, "GeneralPage"), /<SidebarSections \/>\s*<LSection name="This device" note="Not synced">/);
+  // On the phone its switch rows stand 44 apart: each switch's hit area is 44, never lying over the next one's.
   assert.match(css, /html\[data-u-at="phone"\] :is\(\.us-page,\.pjp\) :not\(\.u-toggle\) > \.u-switch::before\{inset:-10px -6px\}/);
   // "Your name" renames the acting member only, read the same way.
   assert.match(fn(settings, "GeneralPage"), /const mine = useRow\("member", \(\) => status\(\)\?\.member \?\? null\);/);
   assert.doesNotMatch(fn(settings, "GeneralPage"), /members\(\)\[0\]/);
-});
-
-test("Settings 4: Settings' search finds the three switches by their spoken names, always", () => {
-  const index = fn(settings, "generalIndex");
-  assert.match(index, /\.\.\.SETTLED_KINDS\.map\(\(k\) => \(\{ name: k\.spoken, words: "hide settled sections", path: \[\] \}\)\),/);
-  assert.doesNotMatch(index, /"hideSettledOutcomes" in/, "no gate on the sync package");
 });
 
 test("Settings 6 and 3: no Usage tab, and Settings' search names no channel", () => {
@@ -540,7 +526,7 @@ test("P2-1 and K21: every control that waits keeps the focus with aria-disabled;
   assert.doesNotMatch(after, /disabled=\{props\.disabled \|\| /);
   assert.match(fn(form, "SwitchIn"), /disabled=\{props\.disabled\}\s*aria-disabled=\{props\.busy \? "true" : undefined\}/);
   assert.match(fn(form, "SwitchIn"), /onCheckedChange=\{\(on: boolean\) => props\.busy \|\| props\.onChange\(on\)\}/);
-  assert.match(fn(form, "LChoice"), /if \(busy\(\)\) return void \(el\.value = value\(\)\);/, "a change while it waits is put back");
+  assert.match(fn(form, "LChoice"), /if \(busy\(\)\) return void \(el && \(el\.value = value\(\)\)\);/, "a change while it waits is put back");
   assert.match(fn(form, "LLongChoice"), /aria-disabled=\{busy\(\) \? "true" : undefined\}/);
   assert.match(fn(form, "LText"), /disabled=\{key\(\) && !typed\(\)\.trim\(\)\} aria-disabled=\{busy\(\) \? "true" : undefined\}/);
   assert.match(fn(form, "LCount"), /aria-label="One fewer" disabled=\{atMin\(\)\}/);
@@ -588,7 +574,7 @@ test("Minors: LRow's help and its page, the refusal words, the stops' words, the
   assert.match(fn(settings, "GeneralPage"), /wrote\("member\.rename", \{ member: str\(me\(\)!\.id\), name: v \}, "Not saved\. Try again\."\)/);
   // Its words keep their own order right to left (`<bdi>`): never the full stop first.
   assert.match(fn(parts, "LEmpty"), /<p class="us-none"><bdi>\{props\.text\}<\/bdi><\/p>/);
-  assert.match(fn(settings, "HideSettled"), /describedBy="us-hs-n"/);
+  assert.match(fn(settings, "SidebarSections"), /describedBy="us-ss-n"/);
   const phone = css.slice(css.indexOf('html[data-u-at="phone"] {'));
   assert.ok(phone.indexOf(".us-row:has(> .us-row-e > :is(.u-btn, .btn, .us-step))") < phone.indexOf(".us-row:has(.us-row-s)"), "56 wins over 52");
   // U5-A R1 (U1-B1): the phone keeps the kit's 16px for the count's field; its own rule holds only the box (room for

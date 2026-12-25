@@ -191,6 +191,8 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // A step of `onboarding_flow`, so drawn only where that is said too. The
     // node says and asks for the same permissions whatever is said here.
     hidden("onboarding_permissions", "The setup guide's Permissions step, on the Mac Pill runs on"),
+    // The app alone: a new thread's first message, written and not sent.
+    redpill("settings_search_ask_agent", "A search of Settings handed to an agent, in a new thread not sent until Start"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -353,6 +355,16 @@ mod tests {
     fn the_real_table_is_said_whole_when_told_to() {
         let all: Vec<String> = PRODUCT_FEATURES.iter().map(|feature| format!("{FEATURE_PREFIX}{}", feature.id)).collect();
         assert_eq!(resolve_features(Stable, Some("all")).tokens, all);
+    }
+
+    /// Lived with on Redpill first: a public build's Settings search ends
+    /// with what it found, unless told to.
+    #[test]
+    fn a_settings_search_goes_to_an_agent_on_a_redpill_build_and_no_public_one() {
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "settings_search_ask_agent").map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:settings_search_ask_agent");
+        assert!(offers("0.1.1-redpill.50", None) && !offers("0.1.1-redpill.50", Some("-settings_search_ask_agent")));
+        assert!(!offers("0.1.1", None) && offers("0.1.1", Some("settings_search_ask_agent")));
     }
 
     /// Lived with on Redpill and approved: a public build offers each as a

@@ -1,5 +1,5 @@
-// Pictures of Hide settled sections (R17) for looking at by eye (UI Quality Gate L3): Settings → General with the three
-// switches off and on; Home, Cobalt and a project whose only outcome is settled, with every Settled fold shown (opened)
+// Pictures of Hide settled sections (R17) for looking at by eye (UI Quality Gate L3): Settings → General's
+// Sidebar switches, settled sections shown and hidden; Home, Cobalt and a project whose only outcome is settled, with every Settled fold shown (opened)
 // and then hidden (Snoozed kept); and ⌘K finding settled things while all three are on. Desktop 1440x900, tablet
 // 834x1194 and phone 390x844 (both touch, coarse pointer), Ink (dark) and Paper (light). Not a test: a step the build
 // lacks is noted and its picture taken as the screen stands.
@@ -97,8 +97,8 @@ for (const [device, width, height] of [
         if (on) await tryStep("all three on", async () => notes.push(`${device} ${theme}: all on: ${await prefs(true)}`));
         await go(null, { kind: "settings-page", area: "general" });
         await tryStep(`settings ${state}`, async () => {
-          await app.until(`!!document.querySelector('section[aria-labelledby=us-hs] [role=switch]')`, 15_000);
-          await app.run(reveal(`document.querySelector('section[aria-labelledby=us-hs]')`));
+          await app.until(`!!document.querySelector('section[data-sec-name="Sidebar"] [role=switch]')`, 15_000);
+          await app.run(reveal(`document.querySelector('section[data-sec-name="Sidebar"]')`));
         });
         await shot(`1-settings-general-${state}`, theme);
 

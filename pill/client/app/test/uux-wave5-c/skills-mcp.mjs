@@ -143,7 +143,7 @@ test("Access: its rows and words, written once and shared by both areas", () => 
   for (const w of ["Who gets it", "Everyone", "Only some", "Sealed projects and outside contacts are left out.", "Outside contacts are left out.", "Projects", "Search projects", '"Sealed"', "Never with outside contacts.", "Where it's used", "Everywhere", "Some places", "All machines", "Some machines", "Which machines", "Search machines", "Cloud sandboxes", "Isolated VMs", "Allowing a machine does not allow its VMs.", "Runs the server"])
     assert.ok(s.includes(w), w);
   // On the ledger's parts: choices, some of a list, switches; a refused one goes back with a toast.
-  for (const part of ['<LChoice\n          name="Who gets it"', '<LSubset\n                name="Projects"', '<LSwitch name="Assistant"', '<LSubset\n              name="Which machines"', "least={1}", "openFirst={picking()}"])
+  for (const part of ['<LChoice\n          seg\n          name="Who gets it"', '<LSubset\n                name="Projects"', '<LSwitch name="Assistant"', '<LSubset\n              name="Which machines"', "least={1}", "openFirst={picking()}"])
     assert.ok(s.includes(part), part);
   // "Only some" starts with the Assistant on; "Some places" with every place.
   assert.match(s, /\{ kind: "scoped", projects: \[\], assistant: true \}/);

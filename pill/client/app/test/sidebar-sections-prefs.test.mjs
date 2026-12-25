@@ -136,12 +136,12 @@ after(async () => {
   stop.abort();
 });
 
-test("0: at first Working on, Waiting off, Hide snoozed off; nothing kept; no Waiting fold, Snoozed shown", async () => {
+test("0: at first Working on, Waiting off, the rest on; nothing kept; no Waiting fold, Snoozed shown", async () => {
   await openGeneral();
   const look = await app.run(`(() => { const sec = document.querySelector('section[aria-labelledby=us-ss]'); return { h: sec.querySelector('h2').textContent, names: [...sec.querySelectorAll('.us-row-n')].map((e) => e.textContent.trim()), checked: [...sec.querySelectorAll('[role=switch]')].map((b) => b.getAttribute('aria-checked')) }; })()`);
-  assert.deepEqual(look, { h: "Sidebar sections", names: ["Working", "Waiting", "Hide snoozed"], checked: ["true", "false", "false"] }, J(look));
+  assert.deepEqual(look, { h: "Sidebar", names: ["Working", "Waiting", "Snoozed", "Settled outcomes", "Settled threads", "Settled discussions"], checked: ["true", "false", "true", "true", "true", "true"] }, J(look));
   const order = await app.run(`[...document.querySelectorAll('.us-page section.us-sec')].map((x) => x.dataset.secName)`);
-  assert.equal(order[order.indexOf("Sidebar sections") + 1], "Hide settled sections", J(order));
+  assert.equal(order[order.indexOf("Sidebar") + 1], "This device", J(order));
   assert.equal(await kept(), undefined, "nothing kept by default");
   await go(null);
   await app.until(`${WHERE} === 'Home' && ${HAS("Snoozed")} && ${inList(s.t.waits1)} && ${inList(s.t.waits2)}`, 15_000);
@@ -208,10 +208,10 @@ test("2: Working off, held 1000ms: Cobalt's Working fold goes mid-flight", async
   assert.deepEqual(await kept(), { show_waiting_section: true, hide_working_section: true });
 });
 
-test("3: Hide snoozed held 1000ms: Home's Snoozed fold goes mid-flight; ⌘K still finds and opens the snoozed thread", async () => {
+test("3: Snoozed off, held 1000ms: Home's Snoozed fold goes mid-flight; ⌘K still finds and opens the snoozed thread", async () => {
   await openGeneral();
   proxy.hold("member.set_ui_prefs", { delayMs: 1000 });
-  await sampleAfter(app, PROBE("Hide snoozed threads"), `() => ${SW("Hide snoozed threads")}.click()`);
+  await sampleAfter(app, PROBE("Show snoozed threads"), `() => ${SW("Show snoozed threads")}.click()`);
   const cmd = await proxy.seen("member.set_ui_prefs");
   assert.deepEqual(cmd.args, { hide_snoozed_threads: true }, J(cmd));
   await sleep(200);
@@ -221,7 +221,7 @@ test("3: Hide snoozed held 1000ms: Home's Snoozed fold goes mid-flight; ⌘K sti
   await keptUntil("hide_snoozed_threads", (p) => p?.hide_snoozed_threads === true);
   await sleep(500);
   const rows = await stopSamples(app);
-  assert.deepEqual(rows.filter((r) => r.where === "settings" && r.sw !== null && r.sw !== "true"), [], "the switch never snapped back");
+  assert.deepEqual(rows.filter((r) => r.where === "settings" && r.sw !== null && r.sw !== "false"), [], "the switch never snapped back");
   const home = rows.filter((r) => r.where === "Home" && r.waiting);
   assert.ok(home.filter((r) => r.t < cmd.forwardedAt).length >= 3, `Home sampled mid-flight: ${brief(home)}`);
   assert.deepEqual(home.filter((r) => r.snoozed), [], `Snoozed showed: ${brief(home)}`);
@@ -262,9 +262,9 @@ test("4: Waiting off, refused after 600ms: the switch goes back on, the refusal 
 test("5: Settings' search finds each switch by its own words; all off again leaves nothing kept", async () => {
   await openGeneral();
   const INPUT = `document.querySelector('.us-side input[aria-label="Search settings"]')`;
-  const NAMES = `[...document.querySelectorAll('.us-side .us-side-row')].map((b) => b.textContent.trim())`;
-  const SPOKEN = ["Show working section", "Show waiting section", "Hide snoozed threads"];
-  for (const [words, only] of [["waiting", "Show waiting section"], ["running", "Show working section"], ["snoozed", "Hide snoozed threads"]]) {
+  const NAMES = `[...document.querySelectorAll('.us-side .us-side-row')].map((b) => b.querySelector('.us-side-t')?.textContent.trim())`;
+  const SPOKEN = ["Show working section", "Show waiting section", "Show snoozed threads"];
+  for (const [words, only] of [["waiting", "Show waiting section"], ["running", "Show working section"], ["snoozed", "Show snoozed threads"]]) {
     await app.run(`(() => { const i = ${INPUT}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${J(words)}); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await app.until(`${NAMES}.includes(${J(only)})`, 10_000);
     const names = await app.run(NAMES);
@@ -273,7 +273,7 @@ test("5: Settings' search finds each switch by its own words; all off again leav
   await app.run(`(() => { const i = ${INPUT}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ''); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 
   step("all off again: nothing kept, the folds as at first");
-  for (const [spoken, want] of [["Show working section", "true"], ["Show waiting section", "false"], ["Hide snoozed threads", "false"]]) {
+  for (const [spoken, want] of [["Show working section", "true"], ["Show waiting section", "false"], ["Show snoozed threads", "true"]]) {
     await openGeneral();
     if ((await app.run(`${SW(spoken)}.getAttribute('aria-checked')`)) !== want) await app.run(`${SW(spoken)}.click()`);
     await app.until(`${SW(spoken)}.getAttribute('aria-checked') === ${J(want)} && ${SW(spoken)}.getAttribute('aria-busy') === null`, 10_000);

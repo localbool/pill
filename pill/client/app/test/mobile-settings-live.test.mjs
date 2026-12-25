@@ -151,8 +151,7 @@ test("the page: desktop unchanged, the tablet's table, the phone's rows and its 
             assert.ok(x.more.l >= x.state.r, `${tag}: ${x.name}: More after the state`);
           }
         }
-        if (v.name === "desktop") assert.ok(machines.some((x) => x.acts > 0), `${tag}: the desktop keeps the rows' buttons`);
-        if (v.name === "phone") assert.ok(machines.some((x) => x.more), `${tag}: an online machine has its More`);
+        assert.ok(machines.some((x) => x.more), `${tag}: an online machine has its More`);
 
         step(`${tag}: Where new runs start`);
         const pick = await app.run(`(() => { const s = document.querySelector('#pl-def select'); if (!s) return null; const v = s.parentElement.querySelector(':scope > .sel-v'); const r = s.getBoundingClientRect(), cs = getComputedStyle(s), vs = getComputedStyle(v); return { font: cs.fontSize, h: Math.round(r.height), words: v.textContent, chosen: s.selectedOptions[0]?.textContent ?? '', shown: vs.display !== 'none', vFont: vs.fontSize, bg: cs.backgroundColor }; })()`);

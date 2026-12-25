@@ -160,6 +160,8 @@ const stopSamples = async (app) => {
 };
 /** Picks a value in a native select as a person does: its value set, then `change`. */
 const pickIn = (select, value) => `() => { const s = ${select}; s.value = ${J(value)}; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true })); }`;
+/** A press on one of the short choices that stand on a row. */
+const pressIn = (seg, name) => `() => { [...${seg}.querySelectorAll('button')].find((b) => b.textContent.trim() === ${J(name)}).click(); }`;
 /** Samples outside a window, said briefly for a failure. */
 const brief = (rows) => J(rows.slice(0, 6).map((r) => ({ ...r, t: r.t })));
 /**
@@ -376,7 +378,7 @@ test("2: Auto-settle refused after 600ms: 24 hours shown while it waits, then 7 
 
 test("3: Approvals held 1200ms through a live workspace row and an Appearance change: no snap back, then kept", async () => {
   await openSettings("general");
-  await app.until(`!!${ROW("Approvals")}?.querySelector('select') && !!${ROW("Appearance")}?.querySelector('select') && !!${ROW("Assistant name")}`, 15_000);
+  await app.until(`!!${ROW("Approvals")}?.querySelector('select') && !!${ROW("Appearance")}?.querySelector('.u-seg') && !!${ROW("Assistant name")}`, 15_000);
   const asksBefore = (await workspace(app.hub)).asks_first ?? "nothing";
   assert.equal(await app.run(`${ROW("Approvals")}.querySelector('select').value`), asksBefore);
   const want = asksBefore === "commands" ? "everything" : "commands";
@@ -386,7 +388,7 @@ test("3: Approvals held 1200ms through a live workspace row and an Appearance ch
   assert.equal(modeBefore, "ink", "Dark to start");
   const RENAMED = "Latency Pilot";
 
-  const probe = `() => { const r = ${ROW("Approvals")}; return { v: r?.querySelector('select')?.value ?? null, shown: r?.querySelector('.us-pick-v')?.textContent.trim() ?? null, busy: r?.querySelector('.us-row.us-pick')?.getAttribute('aria-busy') ?? null, name: ${ROW("Assistant name")}?.textContent ?? '', mode: document.querySelector('.scr.app')?.dataset.mode ?? null, theme: ${ROW("Appearance")}?.querySelector('select')?.value ?? null }; }`;
+  const probe = `() => { const r = ${ROW("Approvals")}; return { v: r?.querySelector('select')?.value ?? null, shown: r?.querySelector('.us-pick-v')?.textContent.trim() ?? null, busy: r?.querySelector('.us-row.us-pick')?.getAttribute('aria-busy') ?? null, name: ${ROW("Assistant name")}?.textContent ?? '', mode: document.querySelector('.scr.app')?.dataset.mode ?? null, theme: ${ROW("Appearance")}?.querySelector('.u-seg > [aria-checked=true]')?.textContent.trim() ?? null }; }`;
   proxy.hold("workspace.set_asks_first", { delayMs: 1200 });
   const picked = await sampleAfter(app, probe, pickIn(`${ROW("Approvals")}.querySelector('select')`, want));
   const cmd = await seen("workspace.set_asks_first");
@@ -398,7 +400,7 @@ test("3: Approvals held 1200ms through a live workspace row and an Appearance ch
   await app.until(`${ROW("Assistant name")}?.textContent.includes(${J(RENAMED)})`, 5_000);
   // ~600ms in: Appearance, this device's own, changed while Approvals waits.
   const lightAt = Date.now();
-  await app.run(`(${pickIn(`${ROW("Appearance")}.querySelector('select')`, "light")})()`);
+  await app.run(`(${pressIn(`${ROW("Appearance")}.querySelector('.u-seg')`, "Light")})()`);
   await app.until(`document.querySelector('.scr.app').dataset.mode === 'paper'`, 1_000);
   const paperIn = Date.now() - lightAt;
   assert.equal(cmd.forwardedAt, undefined, "Approvals still held while the row came and Appearance changed");
@@ -420,10 +422,10 @@ test("3: Approvals held 1200ms through a live workspace row and an Appearance ch
   assert.equal((await workspace(app.hub)).asks_first, want, "the hub keeps it");
   // Appearance: drawn at once (a frame or two) and never back to Dark while Approvals waited and answered.
   assert.ok(paperIn < 500, `Light drawn at once: ${paperIn}ms`);
-  const paperBack = rows.filter((r) => r.t > lightAt + 150 && (r.mode !== "paper" || r.theme !== "light"));
+  const paperBack = rows.filter((r) => r.t > lightAt + 150 && (r.mode !== "paper" || r.theme !== "Light"));
   assert.deepEqual(paperBack, [], `Appearance went back: ${brief(paperBack)}`);
   // And back to Dark, as at once.
-  await app.run(`(${pickIn(`${ROW("Appearance")}.querySelector('select')`, "dark")})()`);
+  await app.run(`(${pressIn(`${ROW("Appearance")}.querySelector('.u-seg')`, "Dark")})()`);
   await app.until(`document.querySelector('.scr.app').dataset.mode === 'ink' && document.documentElement.dataset.mode === 'ink'`, 1_000);
   await sleep(300);
   assert.equal(await app.run(`document.querySelector('.scr.app').dataset.mode`), "ink", "Dark stays");

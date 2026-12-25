@@ -66,7 +66,7 @@ test("UX-06: the machines are a list of labeled rows, never a table, and a name 
   assert.ok(list.length > 500, "the list's row");
   assert.deepEqual([...list.matchAll(/<span class="ndf-k">([^<]+)<\/span>/g)].map((m) => m[1]), ["Threads", "Heartbeat", "State"]);
   for (const f of ["threads", "beat", "state"]) assert.ok(list.includes(`<span class="ndf" data-f="${f}">`), f);
-  assert.match(list, /<span class="pac">\s*<NodeActs n=\{n\(\)\} \/>\s*<\/span>/, "the quick acts stay on the row");
+  assert.match(list, /<span class="pac">\s*<Show when=\{nodeMore\(n\(\)\)\} fallback=\{<Ic i="i-chev" class="ic s cv" \/>\}>\s*\{\(mo\) => <LMore \{\.\.\.mo\(\)\} \/>\}/, "the quick acts are behind the row's More");
   assert.match(CSS, /\.plc2 \.pls-nodes \.nds>li\.ndr\{[^}]*grid-template-columns:subgrid/);
   assert.match(CSS, /\.plc2 \.pls-nodes \.nds \.pnm-in \.pnm-h>\.one\{[^}]*white-space:normal;overflow-wrap:anywhere/);
   assert.doesNotMatch(CSS, /\.ptb\.nds/, "no rule left for the table");

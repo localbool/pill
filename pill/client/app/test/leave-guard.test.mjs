@@ -156,7 +156,9 @@ test("nothing registered, the same address, or every guard saying true: each mov
   assert.equal(location.hash, R.hashOf(B), "Forward stays synchronous");
   await settle();
   assert.equal(asked.length, 3, "Forward asked once");
-  R.discussBrief({ project: "prj_1", kind: "New role", title: "t", facts: [], instruction: "i" });
+  let taken = 0;
+  R.discussBrief({ project: "prj_1", kind: "New role", title: "t", facts: [], instruction: "i" }, () => taken++);
+  assert.equal(taken, 1, "what the brief was made from is told it was taken");
   assert.equal(location.hash, "#/p/prj_1/new", "discussBrief stays synchronous");
   flush();
   assert.equal(R.brief()?.kind, "New role");
@@ -176,7 +178,7 @@ test("a guard that says no moves nothing: no address, no entry, no onLeave, no b
   R.beforeLeave(() => (asks++, false));
   R.go(B);
   R.go(C, { replace: true });
-  R.discussBrief({ project: "prj_1", kind: "New role", title: "t", facts: [], instruction: "i" });
+  R.discussBrief({ project: "prj_1", kind: "New role", title: "t", facts: [], instruction: "i" }, () => left.push("taken"));
   R.discuss("ask_1", "prj_1");
   R.closeTo(C, (p) => p.screen.kind === "deliverable");
   flush();

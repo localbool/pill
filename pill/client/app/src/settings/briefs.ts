@@ -45,6 +45,19 @@ export function newProject(name?: string): Brief {
   };
 }
 
+/** Settings' search, handed on: what the member typed, for an agent to find, explain and change once they say yes. */
+export function changeSetting(words: string): Brief {
+  return {
+    project: null,
+    kind: "Settings",
+    // What was typed is the title: it is what the member reads back on the card, a phone's narrow one too.
+    title: cap(words),
+    facts: [["Searched for", words]],
+    instruction: `I searched Pill's settings for "${words}". Find the setting that does what I describe, say in a line what it is set to now and what you would change, and ask me to confirm before you change it. If Pill has no setting for it, say so and tell me the nearest thing it can do.`,
+    prompt: "What should be different?",
+  };
+}
+
 export function newRole(project: string | null, where: string): Brief {
   return {
     project,

@@ -4843,13 +4843,19 @@ async function main() {
         if (!jobs || !jobs.includes("Naming threads")) findings.push({ view, rule: "missing-view", detail: `the system's own work under Defaults: ${JSON.stringify(jobs)}` });
         // Each installed harness with how it gets in, and the API providers on the same page; no routing across accounts.
         const auth = await app.run(`[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] > li[data-harness]:not(.u-set-install) .u-row-e .u-set-v')].map((v) => v.textContent.trim())`);
-        if (!auth.length || auth.some((w) => !/^(Signed in|Sign in again|Not set up|Off|Via pill-router|API: .+|pill-router(: .+)?|.+: Off)$/.test(w))) findings.push({ view, rule: "missing-view", detail: `harness auth lines: ${JSON.stringify(auth)}` });
+        if (!auth.length || auth.some((w) => !/^(Signed in|Signed out|Sign in again|Not set up|Off|Via pill-router|API: .+|pill-router(: .+)?|.+: Off)$/.test(w))) findings.push({ view, rule: "missing-view", detail: `harness auth lines: ${JSON.stringify(auth)}` });
         // Each row that opens a page (a harness, an API provider) is one button, its chevron last and on the right
-        // edge; the lists hold no version select, no remove button and nothing that unfolds in place.
+        // edge; the lists hold no version select, no remove button and nothing that unfolds in place. A harness that is
+        // signed out ends in its Sign in instead, on the same edge, beside the row's own press.
         const rowsOk = await app.run(`(() => {
           const out = [];
           for (const b of document.querySelectorAll('.us-page :is(ul[aria-label=Harnesses], ul[aria-label=Providers]) > li > button.u-row')) {
             const e = b.querySelector(':scope > .u-row-e'), c = e?.lastElementChild, box = b.getBoundingClientRect(), cb = c?.getBoundingClientRect();
+            if (b.parentElement.classList.contains('hx-out')) {
+              const s = b.parentElement.querySelector(':scope > .u-btn[aria-label^="Sign in to "]'), li = b.parentElement.getBoundingClientRect(), sb = s?.getBoundingClientRect();
+              if (!s || Math.abs(li.right - sb.right) > 1) out.push({ row: b.textContent.trim(), last: 'no Sign in at its end', gap: sb ? Math.round(li.right - sb.right) : null, width: Math.round(li.width) });
+              continue;
+            }
             if (!c?.classList.contains('u-row-c') || !cb || box.right - cb.right > 16) out.push({ row: b.textContent.trim(), last: c?.getAttribute('class') ?? c?.tagName, gap: cb ? Math.round(box.right - cb.right) : null, width: Math.round(box.width) });
           }
           return out;

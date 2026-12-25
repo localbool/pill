@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the Vault password, the pull request card, the composer's superpowers, a machine's disk cleanup and the rebuilt setup guide are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the Vault password, the pull request card, the composer's superpowers, a machine's disk cleanup, the rebuilt setup guide and a Settings search handed to an agent are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -52,6 +52,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "media_renders", stage: "Stable" },
     { id: "composer_superpowers", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Redpill" },
+    { id: "settings_search_ask_agent", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -309,4 +310,11 @@ test("a Deliverable's signature: Refresh waits for the hub's word too, and nothi
   const files = readdirSync(resolve(HERE, "../src"), { recursive: true }).filter((f) => /\.tsx?$/.test(f));
   const asks = files.filter((f) => /SIGNATURE_READ\b|deliverables\.signature_status|createSignatureStore|signatureStore\(/.test(source(f).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ""))).sort();
   assert.deepEqual(asks, ["deliverables/DeliverableSignatureBadge.tsx", "deliverables/deliverableSignature.ts"]);
+});
+
+test("A Settings search handed to an agent waits for the hub's word, on the sidebar's list and the phone's", () => {
+  const page = source("settings/Settings.tsx");
+  assert.equal((page.match(/onClick=\{askAgent\}|onOpen=\{askAgent\}/g) ?? []).length, 2, "drawn in two places");
+  assert.match(page, /<Show when=\{hasFeature\("settings_search_ask_agent"\)\}>\s*<LRows class="us-find-ask">\s*<LRow name=\{askWords\(\)\}/);
+  assert.match(page, /<Show when=\{hasFeature\("settings_search_ask_agent"\)\}>\s*<button type="button" class="us-side-row us-side-ask" onClick=\{askAgent\}>/);
 });

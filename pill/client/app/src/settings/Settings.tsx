@@ -43,7 +43,7 @@ import { plainWords } from "../shell/refusals";
 import { openNewProject } from "../project/NewProject";
 import { Confirm } from "./Overlay";
 import { scrollWithin } from "../shell/scrollWithin";
-import { SETTINGS_AREAS as ROUTE_AREAS, beforeFlow, canGoBackHistory, closeTo, go, goBack, hashOf, phone, place, replacePlace, settingsAt, settingsOfTab } from "../route";
+import { SETTINGS_AREAS as ROUTE_AREAS, beforeFlow, canGoBackHistory, closeTo, discussBrief, go, goBack, hashOf, phone, place, replacePlace, settingsAt, settingsOfTab } from "../route";
 import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { nameSettingsPages } from "../shell/settingsPageNames";
@@ -58,7 +58,7 @@ import { chipSpeedWord, pickedSpeed, shownHarness } from "../kit/modelPick";
 import { unaskedSpeed } from "../thread/effortChoice";
 import { speedsOf } from "../thread/pickRows";
 import { usePickerData } from "../thread/pickerData";
-import { ASSISTANT_NAME, Ic, cap, str } from "../ui";
+import { ASSISTANT_NAME, Ic, ProjectIcon, cap, str } from "../ui";
 import { DEFAULT_SNOOZE_PRESETS, resetSnoozePresets, setSnoozePresets, snoozePresets } from "../shell/settle";
 import type { SnoozePresetSpec } from "../shell/settle";
 import { THEMES, setTheme, shownTheme } from "../theme";
@@ -69,12 +69,16 @@ import { generalDrawn, generalFinds, wordsFound } from "./find";
 import { ResourcesSection, resourceNames } from "./Resources";
 import { resourceFinds } from "./resourceReach";
 import { offersSignOutHere } from "../shell/link";
+import { hasFeature } from "../features";
+import { usePageSections } from "./onPage";
 import { AssistantAvatar, AssistantPicturePlaceholder, useAssistantPicture, useAssistantPictureEdit } from "../assistant/AssistantAvatar";
+import { changeSetting } from "./briefs";
 import "../design/settings2.css";
 import "../design/r5b-accounts-usage.css";
 import "../design/settings-lineless.css";
 import "../design/settings-ends.css";
 import "../design/settings-surfaces.css";
+import "../design/settings-next.css";
 
 // ------------------------------------------------------------ the record's list
 
@@ -299,7 +303,7 @@ const pad2 = (n: number) => String(n).padStart(2, "0"); /* taste-skill-ignore: a
 // shipped System tab without its model rows (they live on Models, section "Defaults"), with
 // "Days begin in" from the Usage tab, "Merge drafts" from the Assistant tab and "Auto-settle". Addresses: `general`,
 // `general/snooze` and `general/snooze/<interval>`. Every row sends what the app sends; Appearance and the intervals
-// are this browser's own. "Hide settled sections" (R17) is the member's own: three switches on their `ui_prefs`.
+// are this browser's own. "Sidebar" is the member's own: which sections it shows (R17), switches on their `ui_prefs`.
 
 /** Where a page of an area leads: an area and the path inside it (UNIFIED_SPEC 7.12, "The place"). `replace` writes
  *  over the page on screen (route.ts `go`): a page that is gone hands on to its area's own, never left behind for Back. */
@@ -623,87 +627,54 @@ function TimeZoneRow(): JSX.Element {
   );
 }
 
-/** A switch of "Hide settled sections": its row's name, the resolved pref, the patch's field and its spoken name. */
-interface SettledKind {
-  name: string;
-  key: keyof MemberUiPrefs & `hideSettled${string}`;
-  field: keyof MemberUiPrefsPatch & `hide_settled_${string}`;
-  spoken: string;
-}
-
-/** The three kinds of list whose "Settled" fold a member may hide (R17), each off at first. */
-export const SETTLED_KINDS: readonly SettledKind[] = [
-  { name: "Outcomes", key: "hideSettledOutcomes", field: "hide_settled_outcomes", spoken: "Hide settled outcomes" },
-  { name: "Threads", key: "hideSettledThreads", field: "hide_settled_threads", spoken: "Hide settled threads" },
-  { name: "Discussions", key: "hideSettledDiscussions", field: "hide_settled_discussions", spoken: "Hide settled discussions" },
-];
-
 /**
- * "Hide settled sections" (section 1.5, R17): three switches on the member's own `ui_prefs`, sent with
- * `member.set_ui_prefs` and drawn at once (the sync package predicts the member row), so the sidebar beside it hides or
- * shows its "Settled" folds before the hub answers; a refusal puts both back. The member's own row, never the first of
- * the workspace's: every member's row syncs (P2-5). Until it is read the three cannot be pressed (ruling 48).
- */
-function HideSettled(): JSX.Element {
-  const mine = useRow("member", () => status()?.member ?? null);
-  const me = () => mine() ?? null;
-  const prefs = createMemo(() => resolveMemberUiPrefs(me()));
-  return (
-    <LSection name="Hide settled sections" id="us-hs" note="Still in Search">
-      <LRows>
-        <For each={SETTLED_KINDS}>
-          {(k) => <LSwitch name={k.name} label={k.spoken} describedBy="us-hs-n" checked={prefs()[k.key]} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: on })} />}
-        </For>
-      </LRows>
-    </LSection>
-  );
-}
-
-/**
- * A switch of "Sidebar sections": its row's name, its spoken name, its line, whether it is on, the patch's field, and
- * whether the field says the opposite of the switch (Working's switch shows it; its field hides it).
+ * A switch of "Sidebar": a section a thread list may show. On, it is there; off, it is not: every one of them reads the
+ * same way, whichever way its field is kept (`flip`: the field hides it).
  */
 interface SectionSwitch {
   name: string;
+  /** What a screen reader and Settings' search call it. */
   spoken: string;
-  line: string;
+  help?: string;
   on: (prefs: MemberUiPrefs) => boolean;
-  field: keyof MemberUiPrefsPatch & ("show_waiting_section" | "hide_working_section" | "hide_snoozed_threads");
+  field: keyof MemberUiPrefsPatch & ("show_waiting_section" | "hide_working_section" | "hide_snoozed_threads" | `hide_settled_${string}`);
   flip?: boolean;
-  /** What Settings' search finds it by, beside its spoken name: its own words, so a search for one finds that one. */
+  /** What Settings' search finds it by, beside its spoken name. */
   words: string;
 }
 
-/**
- * The folds of a thread list the member shows or hides: Working (on at first), Waiting (off at first: the threads that
- * wait in the background on a thread, a tool or a task, folded away from what is ready) and Snoozed (shown at first).
- */
+/** The sidebar's sections a member may show or hide: Working and Waiting fold their threads out of the list; Snoozed and
+ *  the three Settled ones hold what is put away. All shown at first but Waiting. */
 export const SECTION_SWITCHES: readonly SectionSwitch[] = [
-  { name: "Working", spoken: "Show working section", line: "Folds away running threads into a collapsed section.", on: (p) => !p.hideWorkingSection, field: "hide_working_section", flip: true, words: "sidebar sections working running fold" },
+  { name: "Working", spoken: "Show working section", help: "Running threads fold into a section of their own. Off, they stay in the list.", on: (p) => !p.hideWorkingSection, field: "hide_working_section", flip: true, words: "sidebar sections working running fold" },
   {
     name: "Waiting",
     spoken: "Show waiting section",
-    line: "Folds away threads waiting on a background thread, tool, or task, leaving what is ready for you.",
+    help: "Threads waiting on a background thread, tool or task fold into a section of their own. Off, they stay in the list.",
     on: (p) => p.showWaitingSection,
     field: "show_waiting_section",
     words: "sidebar sections waiting background jobs helpers fold",
   },
-  { name: "Hide snoozed", spoken: "Hide snoozed threads", line: "Hides the Snoozed section. Still in Search.", on: (p) => p.hideSnoozedThreads, field: "hide_snoozed_threads", words: "sidebar sections snoozed" },
+  { name: "Snoozed", spoken: "Show snoozed threads", on: (p) => !p.hideSnoozedThreads, field: "hide_snoozed_threads", flip: true, words: "sidebar sections snoozed hide" },
+  { name: "Settled outcomes", spoken: "Show settled outcomes", on: (p) => !p.hideSettledOutcomes, field: "hide_settled_outcomes", flip: true, words: "sidebar sections settled hide" },
+  { name: "Settled threads", spoken: "Show settled threads", on: (p) => !p.hideSettledThreads, field: "hide_settled_threads", flip: true, words: "sidebar sections settled hide" },
+  { name: "Settled discussions", spoken: "Show settled discussions", on: (p) => !p.hideSettledDiscussions, field: "hide_settled_discussions", flip: true, words: "sidebar sections settled hide" },
 ];
 
 /**
- * "Sidebar sections": which folds a thread list shows under its rows, on the member's own `ui_prefs` and sent with
- * `member.set_ui_prefs`, drawn at once like "Hide settled sections" below it. Until the member's row is read none can
- * be pressed.
+ * "Sidebar": which sections a thread list shows, on the member's own `ui_prefs`, sent with `member.set_ui_prefs` and
+ * drawn at once (the sync package predicts the member row), so the sidebar changes before the hub answers; a refusal
+ * puts both back. The member's own row, never the first of the workspace's: every member's row syncs (P2-5). Until it is
+ * read none can be pressed (ruling 48).
  */
 function SidebarSections(): JSX.Element {
   const mine = useRow("member", () => status()?.member ?? null);
   const me = () => mine() ?? null;
   const prefs = createMemo(() => resolveMemberUiPrefs(me()));
   return (
-    <LSection name="Sidebar sections" id="us-ss">
+    <LSection name="Sidebar" id="us-ss" note="Hidden sections stay in Search">
       <LRows>
-        <For each={SECTION_SWITCHES}>{(k) => <LSwitch name={k.name} label={k.spoken} line={k.line} checked={k.on(prefs())} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: k.flip ? !on : on })} />}</For>
+        <For each={SECTION_SWITCHES}>{(k) => <LSwitch name={k.name} label={k.spoken} help={k.help} describedBy="us-ss-n" checked={k.on(prefs())} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: k.flip ? !on : on })} />}</For>
       </LRows>
     </LSection>
   );
@@ -786,7 +757,7 @@ function AssistantPictureRow(): JSX.Element {
   );
 }
 
-/** The page "General": Workspace, Resources, Hide settled sections, then This device; Snooze intervals opens its list. */
+/** The page "General": Workspace, Resources, Sidebar, then This device; Snooze intervals opens its list. */
 function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   const m = useModel();
   // The member's own row, never the first of the workspace's (P2-5): "Your name" renames only them.
@@ -895,10 +866,9 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
         </LSection>
         <ResourcesSection />
         <SidebarSections />
-        <HideSettled />
         <LSection name="This device" note="Not synced">
           <LRows>
-            <LChoice name="Appearance" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
+            <LChoice seg name="Appearance" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
             <OpenOnRow />
             <LRow name="Snooze intervals" value={String(snoozePresets().length)} onOpen={() => props.go("general", ["snooze"])} detailKey="general:snooze" />
             <AppLockRow />
@@ -947,10 +917,8 @@ export function generalIndex(list: Row[] = []): Array<{ words: string; name: str
   return [
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
     ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered() }),
-    // "Sidebar sections", by the switches' spoken names.
+    // "Sidebar", by the switches' spoken names.
     ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
-    // "Hide settled sections", by the switches' spoken names.
-    ...SETTLED_KINDS.map((k) => ({ name: k.spoken, words: "hide settled sections", path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),
     // Resources, and each by its name, while any is drawn.
     ...resourceFinds(resourceNames()),
@@ -986,6 +954,23 @@ export const SETTINGS_AREAS: readonly SettingsArea[] = [
   { id: "updates", name: "Updates", group: "System" },
 ];
 const AREA_NAME = new Map(SETTINGS_AREAS.map((a) => [a.id, a.name]));
+/** Each area's mark on the list, from the app's one sprite. */
+const AREA_ICON: Readonly<Record<string, string>> = {
+  general: "i-gear",
+  notifications: "i-bell",
+  models: "i-layers",
+  skills: "i-book",
+  integrations: "i-plug",
+  memory: "i-memory",
+  vault: "i-key",
+  voice: "i-mic",
+  places: "i-server",
+  devices: "i-laptop",
+  updates: "i-dl",
+};
+/** An area's mark, drawn at the start of its row and read after its name (`order`, settings-next.css): it says nothing
+ *  the name does not. A project's row has the project's own icon there. */
+const AreaMark = (p: { area: string }): JSX.Element => <Ic i={AREA_ICON[p.area] ?? "i-gear"} class="u-ic us-side-ic" />;
 
 /** What an area gives the shell: its pages, each page's name, its finds, and what it says of itself on the list. */
 export interface AreaDef {
@@ -1012,22 +997,40 @@ function ownAreas(settings: () => Row[]): Record<string, AreaDef> {
   };
 }
 
-/** The search of Settings over the areas: each area's name, then what its file lists; an area the words name first. */
-export function settingsFinds(q: string, defs: Record<string, AreaDef>): Array<{ area: string; name: string; finds: Array<{ name: string; path: string[] }> }> {
-  const named: Array<{ area: string; name: string; finds: Array<{ name: string; path: string[] }> }> = [];
-  const holding: typeof named = [];
+/** One thing a search of Settings found, and the page it is on. */
+export interface SettingsFind {
+  name: string;
+  path: string[];
+}
+
+/** What a find is drawn by, so a write behind it leaves its row (and the keyboard on it) where it is: a project by its id. */
+export const findKey = (area: string, f: SettingsFind): string => (area === "projects" ? f.path.join("/") : `${f.name}\n${f.path.join("/")}`);
+
+/**
+ * The search of Settings over the areas, then the projects: what is found by its own name before what is found by a
+ * word about it, in an area as over them; an area the words name first.
+ */
+export function settingsFinds(q: string, defs: Record<string, AreaDef>, projects: ReadonlyArray<{ id: string; name: string }> = []): Array<{ area: string; name: string; finds: SettingsFind[] }> {
+  const groups: Array<{ area: string; name: string; finds: SettingsFind[]; rank: number }> = [];
   for (const a of SETTINGS_AREAS) {
     if (!defs[a.id]) continue;
     const seen = new Set<string>();
-    const own = wordsFound(a.name, q) ? [{ name: a.name, path: [] as string[] }] : [];
-    const hits = [...own, ...(defs[a.id]?.index?.() ?? []).filter((e) => wordsFound(`${e.name} ${e.words}`, q)).map((e) => ({ name: e.name, path: e.path }))].filter((e) => {
+    const own: SettingsFind[] = wordsFound(a.name, q) ? [{ name: a.name, path: [] }] : [];
+    const hits = [...own, ...(defs[a.id]?.index?.() ?? []).filter((e) => wordsFound(`${e.name} ${e.words}`, q)).map((e): SettingsFind => ({ name: e.name, path: e.path }))].filter((e) => {
       const k = `${e.name}\n${e.path.join("/")}`;
       return !seen.has(k) && !!seen.add(k);
     });
-    if (hits.length) (own.length ? named : holding).push({ area: a.id, name: a.name, finds: hits });
+    if (!hits.length) continue;
+    const byName = hits.filter((h) => wordsFound(h.name, q));
+    groups.push({ area: a.id, name: a.name, finds: [...byName, ...hits.filter((h) => !byName.includes(h))], rank: own.length ? 0 : byName.length ? 1 : 2 });
   }
-  return [...named, ...holding];
+  const live = projects.filter((p) => wordsFound(p.name, q)).map((p): SettingsFind => ({ name: p.name, path: [p.id] }));
+  if (live.length) groups.push({ area: "projects", name: "Projects", finds: live, rank: 1 });
+  return groups.sort((x, y) => x.rank - y.rank).map(({ rank: _, ...g }) => g);
 }
+
+/** How many of an area's finds are drawn before "{n} more". */
+const FINDS_SHOWN = 4;
 
 /**
  * Whether the sidebar header's Back (`Sidebar.tsx`, `.sh-back`) is on screen: drawn (there is somewhere to go back to;
@@ -1091,14 +1094,52 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
   // U5-A's own areas are made once; the others come in as they are given.
   const own = ownAreas(() => props.settings ?? []);
   const defs = createMemo(() => ({ ...(props.areas ?? {}), ...own }));
-  const finds = createMemo(() => (q().trim() ? settingsFinds(q().trim(), defs()) : []));
   const live = () => m.projects().filter((p) => p.state !== "archived");
+  const finds = createMemo(() => (q().trim() ? settingsFinds(q().trim(), defs(), live().map((p) => ({ id: str(p.id), name: str(p.name) }))) : []));
+  // An area with many finds draws the first few until its "{n} more" is pressed; a new search folds them again.
+  const [whole, setWhole] = createSignal<readonly string[]>([]);
+  const drawn = (g: { area: string; finds: SettingsFind[] }) => (whole().includes(g.area) || g.finds.length <= FINDS_SHOWN + 1 ? g.finds : g.finds.slice(0, FINDS_SHOWN));
+  const type = (v: string) => (setQ(v), setWhole([]));
+  // "{n} more" goes as it is pressed: the focus stands on the first row it brought, where the arrows go on from.
+  const unfold = (area: string) => {
+    const pressed = document.activeElement;
+    const box = pressed?.closest(".us-find");
+    const i = [...(box?.querySelectorAll("button") ?? [])].indexOf(pressed as HTMLButtonElement);
+    setWhole([...whole(), area]);
+    if (box && i >= 0) requestAnimationFrame(() => box.isConnected && box.querySelectorAll("button")[i]?.focus());
+  };
+  // The arrows walk the finds, from the field down and back up into it.
+  const walk = (e: KeyboardEvent) => {
+    if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || !q().trim()) return;
+    const box = (e.currentTarget as HTMLElement).closest<HTMLElement>(".us-side, .us-root");
+    const rows = [...(box?.querySelectorAll<HTMLElement>(".us-find button") ?? [])];
+    const i = rows.indexOf(document.activeElement as HTMLElement);
+    e.preventDefault();
+    const to = e.key === "ArrowDown" ? rows[i + 1] : i > 0 ? rows[i - 1] : box?.querySelector<HTMLElement>(".u-search-in");
+    to?.focus();
+  };
   // Settings with no area named opens on General, so that is the row it stands on.
   const current = (area: string) => (props.at[0] ?? "general") === area && area !== "projects";
   const open = (area: string, path: string[] = []) => (setQ(""), props.go(area, path));
+  // The sections of the page on show, under its row while the page is long (`onPage.ts`).
+  const sections = usePageSections(() => props.at.join("/"));
+  const OnPage = (p: { of: string }) => (
+    <Show when={sections.names().length}>
+      <div class="us-side-on" role="group" aria-label={`Sections of ${p.of}`}>
+        <For each={sections.names()}>
+          {(n) => (
+            <button type="button" class="us-side-sub" aria-current={sections.at() === n ? "location" : undefined} onClick={() => sections.show(n)}>
+              {n}
+            </button>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
   // A find opens its page; a row on that page is brought into view and marked a moment, as shipped (Settings 3).
   const openFind = (area: string, f: { name: string; path: string[] }) => {
     open(area, f.path);
+    if (area === "projects") return;
     if (f.name !== AREA_NAME.get(area)) reveal(f.name, ".us-page");
   };
   const search = (
@@ -1106,38 +1147,73 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
       label="Search settings"
       placeholder="Search settings"
       value={q()}
-      onInput={setQ}
+      onInput={type}
       onEnter={() => finds()[0] && openFind(finds()[0]!.area, finds()[0]!.finds[0]!)}
-      onKeyDown={(e) => e.key === "Escape" && q() && (e.preventDefault(), e.stopPropagation(), setQ(""))}
+      onKeyDown={(e) => (e.key === "Escape" && q() ? (e.preventDefault(), e.stopPropagation(), type("")) : walk(e))}
     />
   );
+  // The last row where the hub offers it: what was typed, handed to an agent in a new thread not sent until Start. The
+  // words stay while the page on show is not left (its unsaved change asked about, and kept).
+  const askAgent = () => discussBrief(changeSetting(q().trim()), () => setQ(""));
+  const askWords = () => `Ask an agent about \u201c${q().trim()}\u201d`;
   const found = () => (
-    <Show when={finds().length} fallback={<p class="us-none" role="status">Nothing found</p>}>
-      <Show
-        when={!phone()}
-        fallback={
-          <LRows label="Found in settings">
-            <For each={finds().flatMap((g) => g.finds.map((f) => ({ ...f, area: g.area, in: g.name })))}>
-              {(f) => <LRow name={f.name} line={f.name === f.in ? undefined : f.in} onOpen={() => openFind(f.area, f)} />}
+    <Show
+      when={!phone()}
+      fallback={
+        <div class="us-find" onKeyDown={walk}>
+          <Show when={finds().length} fallback={<p class="us-none" role="status">Nothing found</p>}>
+            <For each={finds()} keyed={(g) => g.area}>
+              {(g) => (
+                <LSection name={g().name}>
+                  <LRows>
+                    <For each={drawn(g())} keyed={(f) => findKey(g().area, f)}>
+                      {(f) => <LRow name={f().name} onOpen={() => openFind(g().area, f())} />}
+                    </For>
+                    <Show when={g().finds.length > drawn(g()).length}>
+                      <LRow name={`${g().finds.length - drawn(g()).length} more`} class="us-find-more" onOpen={() => unfold(g().area)} />
+                    </Show>
+                  </LRows>
+                </LSection>
+              )}
             </For>
-          </LRows>
-        }
-      >
-        <For each={finds()}>
-          {(g) => (
-            <div class="us-side-g">
-              <h3 class="us-side-h">{g.name}</h3>
-              <For each={g.finds}>
-                {(f) => (
-                  <button type="button" class="us-side-row" onClick={() => openFind(g.area, f)}>
-                    <span>{f.name}</span>
+          </Show>
+          <Show when={hasFeature("settings_search_ask_agent")}>
+            <LRows class="us-find-ask">
+              <LRow name={askWords()} lead={<Ic i="i-compose" class="u-ic us-side-ic" />} onOpen={askAgent} />
+            </LRows>
+          </Show>
+        </div>
+      }
+    >
+      <div class="us-find" onKeyDown={walk}>
+        <Show when={finds().length} fallback={<p class="us-none" role="status">Nothing found</p>}>
+          <For each={finds()} keyed={(g) => g.area}>
+            {(g) => (
+              <div class="us-side-g">
+                <h3 class="us-side-h">{g().name}</h3>
+                <For each={drawn(g())} keyed={(f) => findKey(g().area, f)}>
+                  {(f) => (
+                    <button type="button" class="us-side-row" onClick={() => openFind(g().area, f())}>
+                      <span class="us-side-t">{f().name}</span>
+                    </button>
+                  )}
+                </For>
+                <Show when={g().finds.length > drawn(g()).length}>
+                  <button type="button" class="us-side-row us-side-more" onClick={() => unfold(g().area)}>
+                    {`${g().finds.length - drawn(g()).length} more`}
                   </button>
-                )}
-              </For>
-            </div>
-          )}
-        </For>
-      </Show>
+                </Show>
+              </div>
+            )}
+          </For>
+        </Show>
+        <Show when={hasFeature("settings_search_ask_agent")}>
+          <button type="button" class="us-side-row us-side-ask" onClick={askAgent}>
+            <Ic i="i-compose" class="u-ic us-side-ic" />
+            <span class="us-side-t">{askWords()}</span>
+          </button>
+        </Show>
+      </div>
     </Show>
   );
   return (
@@ -1154,7 +1230,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
                     <For each={SETTINGS_AREAS.filter((a) => a.group === group && !!defs()[a.id])}>
                       {(a) => {
                         const waits = () => defs()[a.id]?.waits?.() ?? 0;
-                        return <LRow name={a.name} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0} onOpen={() => open(a.id)} />;
+                        return <LRow name={a.name} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0} onOpen={() => open(a.id)} />;
                       }}
                     </For>
                   </LRows>
@@ -1163,7 +1239,9 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
             </For>
             <LSection name="Projects" action={{ label: "New project", onPress: () => openNewProject() }}>
               <LRows>
-                <For each={live()}>{(p) => <LRow name={str(p.name)} onOpen={() => open("projects", [str(p.id)])} />}</For>
+                <For each={live()} keyed={(p) => str(p.id)}>
+                  {(p) => <LRow name={str(p().name)} lead={<ProjectIcon name={str(p().name)} icon={p().icon} class="us-side-ic" />} onOpen={() => open("projects", [str(p().id)])} />}
+                </For>
               </LRows>
             </LSection>
           </Show>
@@ -1191,14 +1269,18 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
                 <For each={SETTINGS_AREAS.filter((a) => a.group === group && !!defs()[a.id])}>
                   {(a) => {
                     const waits = () => defs()[a.id]?.waits?.() ?? 0;
-                    return (
+                    return (<>
                       <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? `${a.name}, ${defs()[a.id]?.says?.() ?? ""}` : undefined} onClick={() => open(a.id)}>
-                        <span>{a.name}</span>
+                        <span class="us-side-t">{a.name}</span>
+                        <AreaMark area={a.id} />
                         <Show when={waits()}>
                           <span class="us-side-n">{waits()}</span>
                         </Show>
                       </button>
-                    );
+                      <Show when={current(a.id)}>
+                        <OnPage of={a.name} />
+                      </Show>
+                    </>);
                   }}
                 </For>
               </div>
@@ -1211,12 +1293,16 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
                 <Ic i="i-plus" class="u-ic" />
               </button>
             </div>
-            <For each={live()}>
-              {(p) => (
-                <button type="button" class="us-side-row" aria-current={props.at[0] === "projects" && props.at[1] === str(p.id) ? "page" : undefined} onClick={() => open("projects", [str(p.id)])}>
-                  <span>{str(p.name)}</span>
+            <For each={live()} keyed={(p) => str(p.id)}>
+              {(p) => (<>
+                <button type="button" class="us-side-row" aria-current={props.at[0] === "projects" && props.at[1] === str(p().id) ? "page" : undefined} onClick={() => open("projects", [str(p().id)])}>
+                  <span class="us-side-t">{str(p().name)}</span>
+                  <ProjectIcon name={str(p().name)} icon={p().icon} class="us-side-ic" />
                 </button>
-              )}
+                <Show when={props.at[0] === "projects" && props.at[1] === str(p().id)}>
+                  <OnPage of={str(p().name)} />
+                </Show>
+              </>)}
             </For>
           </div>
         </Show>

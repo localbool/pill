@@ -723,8 +723,8 @@ export async function stops(app, mode, shot = null) {
 
 /** Settings > General's Appearance opened with `?mode=paper` over a kept Dark: it names Light, as drawn. */
 export async function appearance(app, shot = null) {
-  const ROW = `[...document.querySelectorAll('.us-row.us-pick')].find((r) => /^Appearance/.test(r.textContent.trim()))`;
-  const read = () => app.run(`(() => { const r = ${ROW}; return { shown: r?.querySelector('.us-pick-v')?.textContent.trim() ?? null, select: r?.querySelector('select')?.value ?? null, mode: document.documentElement.dataset.mode, kept: localStorage.getItem('pill.theme'), light: matchMedia('(prefers-color-scheme: light)').matches }; })()`);
+  const ROW = `[...document.querySelectorAll('.us-row.us-segrow')].find((r) => /^Appearance/.test(r.textContent.trim()))`;
+  const read = () => app.run(`(() => { const r = ${ROW}; return { shown: r?.querySelector('.u-seg > [aria-checked=true]')?.textContent.trim() ?? null, mode: document.documentElement.dataset.mode, kept: localStorage.getItem('pill.theme'), light: matchMedia('(prefers-color-scheme: light)').matches }; })()`);
   const scheme = (v) => app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: v }] });
   const open = async (kept) => {
     await app.run(`(localStorage.setItem('pill.theme', ${J(kept)}), true)`);
@@ -749,7 +749,7 @@ export async function appearance(app, shot = null) {
   await open("system");
   const before = await read();
   await scheme("light");
-  const flipped = await app.until(`(() => { const r = ${ROW}; return r?.querySelector('.us-pick-v')?.textContent.trim() === 'System'; })()`, 5_000).then(() => true, () => false);
+  const flipped = await app.until(`(() => { const r = ${ROW}; return r?.querySelector('.u-seg > [aria-checked=true]')?.textContent.trim() === 'System'; })()`, 5_000).then(() => true, () => false);
   const after = await read();
   facts.push({ where: "appearance: kept System, ?mode=paper, the device dark then light", before, after });
   if (before.shown !== "Light") faults.push(`Appearance reads ${J(before)} under ?mode=paper over System on a dark device, wanted Light`);

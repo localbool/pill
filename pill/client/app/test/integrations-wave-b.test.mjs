@@ -468,6 +468,33 @@ test("a place's access in words: every profile, named profiles at their level, o
   assert.equal(C.policyFor([{ place: atlas, integration_id: "github" }], atlas, "github").integration_id, "github");
 });
 
+test("places fold together by what each may do, never by its words: two that both say \"2 profiles\" stay apart", async () => {
+  const { accessGroups } = await load("settings/integrations/AccessRows", { "../../ui": "", "../DetailParts": "", "../Form": "" });
+  const profiles = [P(), P({ id: "ipf_2", name: "Side", slug: "side" })];
+  const grants = (work, side) => [{ profile: "ipf_1", max_capability_tier: work }, { profile: "ipf_2", max_capability_tier: side }];
+  const at = (i, policy) => ({ pl: { place: { kind: "project", project: `prj_${i}` }, key: `prj_${i}`, name: `Project ${i}` }, says: C.accessSays(policy, profiles), alike: C.accessKey(policy, profiles) });
+  const keys = (list) => list.map((x) => x.pl.key);
+  const named = (work, side) => ({ integration_id: "github", profiles: grants(work, side) });
+
+  // Four of one and four of the other: the same words, never the same row.
+  const mixed = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => at(i, i % 2 ? named("standard", "read_only") : named("read_only", "standard")));
+  assert.deepEqual([...new Set(mixed.map((x) => x.says))], ["2 profiles"]);
+  const half = accessGroups(mixed);
+  assert.deepEqual([keys(half.same), keys(half.apart), half.says], [["prj_0", "prj_2", "prj_4", "prj_6"], ["prj_1", "prj_3", "prj_5", "prj_7"], "2 profiles"]);
+
+  // The same grants in another order, or held to the profile's own level, are the same access.
+  const alike = [0, 1, 2, 3, 4, 5, 6].map((i) => at(i, i % 2 ? { integration_id: "github", profiles: grants("admin", "read_only").reverse() } : named("standard", "read_only")));
+  assert.deepEqual([keys(accessGroups(alike).same).length, accessGroups(alike).apart], [7, []]);
+
+  // Every profile takes in the ones added later: never folded with the same two by name. A grant to a profile that is
+  // gone gives nothing, as no access does.
+  assert.notEqual(C.accessKey({ all_profiles: true, max_capability_tier: "standard" }, profiles), C.accessKey(named("standard", "standard"), profiles));
+  assert.notEqual(C.accessKey({ all_profiles: true, max_capability_tier: "standard" }, profiles), C.accessKey({ all_profiles: true, max_capability_tier: "read_only" }, profiles));
+  assert.equal(C.accessKey({ profiles: [{ profile: "ipf_gone", max_capability_tier: "standard" }] }, profiles), C.accessKey(undefined, profiles));
+  // Something with no levels is allowed or not, whatever level its policy holds.
+  assert.equal(C.accessKey({ all_profiles: true, max_capability_tier: "admin" }, [], false), C.accessKey({ all_profiles: true }, [], false));
+});
+
 // ------------------------------------------------------------------ addresses and sign-in pages
 
 test("an address part for a name: never a taken word, never one in use", () => {

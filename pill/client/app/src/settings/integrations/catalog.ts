@@ -1186,6 +1186,17 @@ export function accessSays(policy: AccessPolicyRow | undefined, profiles: readon
   return a.every((x) => x.level === a[0]!.level) ? `${said(a.map((x) => x.p.name), "profiles")}, ${lowLevel(a[0]!.level)}` : count(a.length, "profile");
 }
 
+/**
+ * What a place may do with it, as one value: two places have the same only where every profile's level is the same and
+ * it was given the same way (the whole of it takes in profiles added later; by name does not). Never its words, which
+ * say "2 profiles" of any two. `leveled`: it offers levels, or has profiles that do.
+ */
+export function accessKey(policy: AccessPolicyRow | undefined, profiles: readonly ProfileRow[], leveled = true): string {
+  if (policy?.all_profiles) return leveled ? `every:${policy.max_capability_tier ?? "standard"}` : "every";
+  const named = accessOf(policy, profiles).map((x) => `${x.p.id}:${x.level}`);
+  return named.length ? `named:${named.sort().join(",")}` : "none";
+}
+
 // ------------------------------------------------------------------ a sign-in's links (6.5, 6.6 rule 4)
 
 /**

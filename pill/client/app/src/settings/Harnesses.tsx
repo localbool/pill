@@ -17,7 +17,7 @@ import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-
 import { plainWords } from "../shell/refusals";
 import { useModel } from "../model";
 import { Why, uid, useAct } from "./Form";
-import { AccountPanel, AddProviderFlow, ApiPicker, ModelsPanel, ProviderPage, UsageWindows, accountDiscovers, closeModels, links, providerLine, readAccounts, setModelsGo, subFor, useAuthOf } from "./Auth";
+import { AccountPanel, AddProviderFlow, ApiPicker, ModelsPanel, ProviderPage, UsageWindows, accountDiscovers, closeModels, links, providerLine, readAccounts, setModelsGo, startSignIn, subFor, useAuthOf } from "./Auth";
 import { harnessItems, useSettings } from "./Settings";
 import { fallbacksOf, fallbacksUpdate, pickFallback, unsent } from "./effortPick";
 import type { FallbackSession, Picked } from "./effortPick";
@@ -30,6 +30,7 @@ import { send, the, useRow, useRows, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
 import { Ic, Pg, cap, now, str } from "../ui";
 import { Btn } from "../kit/Button";
+import { toast } from "../kit/Toast";
 import { Sheet as KitSheet } from "../kit/Sheet";
 import { Code } from "../kit/Code";
 import { Row as LRow, Sec } from "../kit/Row";
@@ -1058,9 +1059,26 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
                     const h = str(d.rowOf(it())?.name) || it().name;
                     return harnessRowWords(d.authOf(h), pr(), null, { harness: h, accounts: d.accounts() });
                   };
+                  // An account that needs signing in again: Sign in stands beside the row, and leads to the harness's
+                  // page with the sign-in started, where its link and code are drawn. The row itself still only opens.
+                  const out = () => {
+                    const a = d.authOf(str(d.rowOf(it())?.name) || it().name);
+                    return a.mode === "account" && a.account && auth().words === "Sign in again" ? str(a.account.name) : "";
+                  };
+                  const signIn = async () => {
+                    const account = out();
+                    props.go("models", [it().name]);
+                    const why = await startSignIn(account);
+                    if (why) toast({ text: why, tone: "fault" });
+                  };
                   return (
-                    <li data-harness={it().name}>
-                      <LRow icon={<Pg harness={it().name} />} name={it().label} trail={<span class={auth().bad ? "u-set-v fault" : "u-set-v"}>{auth().words}</span>} chevron onClick={() => props.go("models", [it().name])} />
+                    <li data-harness={it().name} class={out() ? "us-more-r hx-out" : undefined}>
+                      <LRow icon={<Pg harness={it().name} />} name={it().label} trail={<span class={auth().bad ? "u-set-v fault" : "u-set-v"}>{out() ? "Signed out" : auth().words}</span>} chevron={!out()} onClick={() => props.go("models", [it().name])} />
+                      <Show when={out()}>
+                        <Btn aria-label={`Sign in to ${it().label}`} onClick={() => void signIn()}>
+                          Sign in
+                        </Btn>
+                      </Show>
                     </li>
                   );
                 })()}

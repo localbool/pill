@@ -79,23 +79,23 @@ test("only jobs under way and pending wakes are read, only while Waiting is on; 
   assert.match(threads, /return g\.active\.filter\(listedByHub\)\.length \+ g\.snoozed\.filter\(\(s\) => listedByHub\(s\.key\)\)\.length;/);
 });
 
-test("Settings, General: Sidebar sections between Resources and Hide settled, three typed switches, found by Search", () => {
+test("Settings, General: one Sidebar section between Resources and This device, its typed switches, found by Search", () => {
   const page = fn(settings, "GeneralPage");
-  assert.match(page, /<ResourcesSection \/>\s*<SidebarSections \/>\s*<HideSettled \/>\s*<LSection name="This device"/);
+  assert.match(page, /<ResourcesSection \/>\s*<SidebarSections \/>\s*<LSection name="This device"/);
   const sec = fn(settings, "SidebarSections");
   assert.match(sec, /const mine = useRow\("member", \(\) => status\(\)\?\.member \?\? null\);/, "the acting member's own row");
   assert.match(sec, /const prefs = createMemo\(\(\) => resolveMemberUiPrefs\(me\(\)\)\);/);
-  assert.match(sec, /<LSection name="Sidebar sections" id="us-ss">/);
+  assert.match(sec, /<LSection name="Sidebar" id="us-ss" note="Hidden sections stay in Search">/);
   assert.match(sec, /checked=\{k\.on\(prefs\(\)\)\} disabled=\{!me\(\)\} onChange=\{\(on\) => wrote\("member\.set_ui_prefs", \{ \[k\.field\]: k\.flip \? !on : on \}\)\}/);
-  for (const w of ["Show working section", "Show waiting section", "Hide snoozed threads"]) assert.ok(settings.includes(`"${w}"`), w);
+  for (const w of ["Show working section", "Show waiting section", "Show snoozed threads"]) assert.ok(settings.includes(`"${w}"`), w);
   assert.match(settings, /on: \(p\) => !p\.hideWorkingSection, field: "hide_working_section", flip: true/, "Working is shown while not hidden");
   assert.match(settings, /on: \(p\) => p\.showWaitingSection,\s*field: "show_waiting_section",/);
-  assert.match(settings, /on: \(p\) => p\.hideSnoozedThreads, field: "hide_snoozed_threads",/);
-  assert.match(settings, /line: "Folds away threads waiting on a background thread, tool, or task, leaving what is ready for you\."/, "Waiting says what it holds");
+  assert.match(settings, /on: \(p\) => !p\.hideSnoozedThreads, field: "hide_snoozed_threads", flip: true,/);
+  assert.match(settings, /help: "Threads waiting on a background thread, tool or task fold into a section of their own\. Off, they stay in the list\."/, "Waiting says what it holds");
   const index = fn(settings, "generalIndex");
   assert.match(index, /\.\.\.SECTION_SWITCHES\.map\(\(k\) => \(\{ name: k\.spoken, words: k\.words, path: \[\] \}\)\),/);
   // Each its own words: a search for one finds that one alone.
   const words = [...settings.matchAll(/words: "(sidebar sections [^"]*)"/g)].map((m) => m[1]);
-  assert.equal(words.length, 3);
-  for (const [w, only] of [["waiting", 1], ["working", 0], ["snoozed", 2]]) assert.deepEqual(words.map((x, i) => (x.includes(w) ? i : -1)).filter((i) => i >= 0), [only], w);
+  assert.equal(words.length, 6);
+  for (const [w, only] of [["waiting", [1]], ["working", [0]], ["snoozed", [2]], ["settled", [3, 4, 5]]]) assert.deepEqual(words.map((x, i) => (x.includes(w) ? i : -1)).filter((i) => i >= 0), only, w);
 });

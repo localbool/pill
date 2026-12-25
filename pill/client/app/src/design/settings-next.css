@@ -1,0 +1,405 @@
+/* Settings, the redesign: a part for each thing it changed. Loaded last of every Settings sheet (Settings.tsx,
+   ProjectParts.tsx). Kit tokens only. */
+
+/* ── S1. The column stands still ───────────────────────────────────────────────────────────────────────────────
+   A page that scrolls gave its scrollbar's width, so its column stood 7px to the left of a page that does not: every row
+   moved going from General to Skills. The bar's room is kept on every page of the desktop's frame. */
+html[data-u-at="desk"] .main.us-main {
+  scrollbar-gutter: stable;
+}
+/* Every arrow at a row's end is one colour and one weight. */
+.us-row.us-long > .us-row-e > .ic,
+.us-row .us-row-e .oo-pill > .oo-chev {
+  color: var(--u-text-2);
+}
+.us-page .u-set-col .u-row-e > .u-ic,
+.u-page .pjr-e > .u-ic {
+  stroke-width: 2;
+}
+/* What a search does not find is said where the rows' words start. */
+.us-side > .us-none {
+  padding-inline-start: 12px;
+}
+/* High Contrast draws a clear border in its own ink: the one a project's Icon keeps round its fill for a finger stood as
+   thick bars over and under it. It is the page's colour there. */
+@media (forced-colors: active) {
+  :is(.us-page, .pjp) .chip.ich {
+    border-color: Canvas !important;
+  }
+  /* A row that is a button lends its name the system's disabled ink until its answer is in, and Chrome can go on drawing
+     the name in it once the row can be pressed. From then on the name has an ink of its own. */
+  button.us-row:enabled .us-row-n {
+    color: ButtonText;
+  }
+  /* A finger's list keeps the same border clear, and its own 16px words under the 13px ones drawn over them (`.sel-v`,
+     r5c-polish.css): both stay clear, as they are said, on the page's colour. Its options are the system's still. */
+  @media (pointer: coarse) {
+    :is(.us-page, .pjp, .um-int-sheet) .sel.pd-sel > select {
+      forced-color-adjust: none;
+      background-color: Canvas !important;
+    }
+    :is(.us-page, .pjp, .um-int-sheet) .sel.pd-sel :is(option, optgroup) {
+      forced-color-adjust: auto;
+    }
+  }
+}
+
+/* ── S2. Machines as one list ──────────────────────────────────────────────────────────────────────────────────
+   Each column named once over the rows, never again on each of them; the whole row opens its machine and its other
+   actions wait behind its More. In a narrow column (an iPad's) a machine is two lines, not four. */
+html[data-u-at="desk"] .plc2 .pls-nodes .nds > li.ndh {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: 28px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds {
+  column-gap: 40px;
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds > li.ndr {
+  position: relative;
+  min-height: var(--u-row-2);
+  padding: 8px 0;
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .ndf-k {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .ndf-v {
+  color: var(--u-text-2);
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pnm .an.pnm-in {
+  display: flex;
+  gap: 14px;
+  font: var(--u-t-ui);
+}
+/* The 2 under a name belongs to the facts there: a machine that says none has its name on the row's middle. */
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pnm-in > .pnm-t {
+  row-gap: 0;
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pnm-in .pmeta > * {
+  margin-top: 2px;
+}
+/* The name's press is the row's: laid over all of it, under the More. The name holds no box of its own for it (each `.an`
+   does, with a reach of 6 over and under it, which would lie over the rows beside this one). */
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pnm .an.pnm-in {
+  position: static;
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pnm .an.pnm-in::before {
+  content: none;
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pnm .an.pnm-in::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--u-r-hover);
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac {
+  min-width: var(--u-tap);
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more {
+  position: relative;
+  z-index: 1;
+}
+/* Its dots and an offline machine's arrow stand on the line every row's arrow does, 18 in from the end. */
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more > * {
+  translate: calc(var(--u-tap) / 2 - 18px);
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more:is([dir=rtl], [dir=rtl] *) > * {
+  translate: calc(18px - var(--u-tap) / 2);
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .cv {
+  width: 14px;
+  height: 14px;
+  margin-inline: 0 11px;
+  color: var(--u-text-2);
+}
+.plc2 .pls-nodes .nds .ndf-in {
+  display: none;
+}
+@container sdb (max-width: 579.98px) {
+  html[data-u-at="desk"] .plc2 .pls-nodes .nds > li.ndh,
+  html[data-u-at="desk"] .plc2 .pls-nodes .nds .ndf:not([data-f="state"]) {
+    display: none;
+  }
+  html[data-u-at="desk"] .plc2 .pls-nodes .nds > li.ndr {
+    flex-wrap: nowrap;
+    gap: 12px;
+  }
+  html[data-u-at="desk"] .plc2 .pls-nodes .nds .pnm {
+    flex: 1 1 0;
+  }
+  html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac {
+    flex: none;
+    justify-content: flex-end;
+    padding-top: 0;
+  }
+  .plc2 .pls-nodes .nds .ndf-in {
+    display: inline;
+  }
+}
+/* The phone's row: the facts under a name run on under its state, so three of them keep to one line. */
+html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p .an > .pnm-t {
+  grid-area: 1 / 2 / auto / 4;
+  grid-template-columns: subgrid;
+}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p .an > .pst-w {
+  grid-area: 1 / 3;
+}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p .pmeta {
+  grid-column: 1 / -1;
+}
+/* Where new runs start: a row of the hub's, its choice at its end as every other choice's is. */
+.us-page .pdef-r .ptkw {
+  justify-items: end;
+}
+.us-page .pdef-r .ptkw .sel.pd-sel.pd-sel > select {
+  width: auto;
+  height: var(--u-tap);
+  field-sizing: content;
+}
+
+/* ── S3. The list says what each row is before its name is read ────────────────────────────────────────────────
+   One quiet mark a row: an area's from the sprite, a project's its own. A name on two lines keeps room round it. */
+.us-side-row {
+  justify-content: flex-start;
+  gap: 8px;
+  padding-block: 6px;
+}
+.us-side-row > .us-side-ic {
+  order: -1;
+}
+.us-side-row > .us-side-t {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* One box for every mark, a glyph's or a picture's (at three classes: `.pd .pic.ltr` weighs as much), so names share a line. */
+.us-side-row > .us-side-ic,
+.us-side-row.us-side-row > .us-side-ic.pic {
+  flex: none;
+  width: var(--u-ic);
+  height: var(--u-ic);
+  color: var(--u-text-2);
+}
+.us-side-row.us-side-row > .us-side-ic.pic {
+  font-size: 10px;
+  line-height: 1;
+}
+/* The page shown: its mark in full ink, a letter's too (at the box's own four classes, above). */
+.us-side-row.us-side-row[aria-current="page"] > .us-side-ic {
+  color: var(--u-text);
+}
+/* In High Contrast a mark is its row's own ink: a glyph would keep the app's grey. The page shown is the system's selection
+   there (settings2.css) and keeps the colours it says: so does its mark, and a letter's tile goes, as on every other row. */
+@media (forced-colors: active) {
+  .us-side-row.us-side-row > .us-side-ic {
+    color: ButtonText;
+  }
+  .us-side-row.us-side-row[aria-current="page"] > .us-side-ic {
+    forced-color-adjust: none;
+    color: HighlightText;
+  }
+  .us-side-row.us-side-row[aria-current="page"] > .us-side-ic.ltr {
+    background: none;
+  }
+}
+html[data-u-at="phone"] .us-root .us-row-l > .us-side-ic {
+  width: 20px;
+  height: 20px;
+}
+html[data-u-at="phone"] .us-root .us-row-l > .us-side-ic.pic {
+  font-size: 11px;
+  line-height: 1;
+}
+html[data-u-at="phone"] .us-root .us-row:has(> .us-row-l) {
+  gap: 12px;
+}
+
+/* ── S5. A long page's sections, under its row ─────────────────────────────────────────────────────────────────
+   Quiet names on the row's own text edge, the one being read in full ink. Drawn only while the page is long. (At two
+   classes, as `.u-seg.u-seg`: the boards' own button ink weighs the same as one.) */
+.us-side-on {
+  display: grid;
+  margin: 2px 0 6px;
+  padding-inline-start: 26px;
+}
+.us-side-sub.us-side-sub {
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  text-align: start;
+  cursor: pointer;
+}
+.us-side-sub.us-side-sub[aria-current] {
+  color: var(--u-text);
+}
+.us-side-sub:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .us-side-sub.us-side-sub:hover {
+    background: var(--u-hover);
+    color: var(--u-text);
+  }
+}
+@media (pointer: coarse) {
+  .us-side-sub.us-side-sub {
+    min-height: 44px;
+  }
+}
+
+/* High Contrast draws every name in one ink: there the one being read is underlined. */
+@media (forced-colors: active) {
+  .us-side-sub.us-side-sub[aria-current] {
+    text-decoration: underline 2px;
+    text-underline-offset: 4px;
+  }
+}
+
+/* ── S7. Two or three short choices stand on the row ──────────────────────────────────────────────────────────*/
+.us-row.us-segrow > .us-row-e {
+  max-width: none;
+}
+html[data-u-at="phone"] .us-row.us-segrow {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+html[data-u-at="phone"] .us-row.us-segrow > .us-row-t {
+  flex: 1 1 max-content;
+}
+html[data-u-at="phone"] .us-row.us-segrow > .us-row-e {
+  flex: none;
+  margin-inline-start: auto;
+}
+html[data-u-at="phone"] .us-row.us-segrow > .us-row-e > .u-seg {
+  flex: 0 1 auto;
+}
+html[data-u-at="phone"] .us-row.us-segrow > .us-row-e > .u-seg > button {
+  padding-inline: 12px;
+}
+
+/* Every choice in Settings says which is taken as Vault's do (vault.css `.vt-seg`): a step nearer the text than its track,
+   lighter in Dark and darker in Light. The kit's own takes the ground's tone, 1.1:1 off the track and under it in Dark.
+   The older `.seg` (Devices, Places, a model's prices) too, over each board's own tone. */
+:where(.us-page, .pjp, .um-int-sheet) .u-seg:not(.vt-seg) > button[aria-checked="true"],
+:is(.us-page, .pjp) .seg.seg.seg > [data-slot="segmented-control-item"][aria-checked="true"] {
+  background: color-mix(in srgb, var(--u-text) 26%, var(--u-step));
+}
+/* At a row's end, under a finger and on the phone, a choice is drawn as the pills beside it are: 36 in the 44 that takes the
+   tap (settings2.css, #19458), its fill 32. The press is the kit's still; only what is painted is less. */
+@media (pointer: coarse) {
+  :is(.us-page, .pjp) .us-row > :is(.us-row-e, .vt-set-e) > .u-seg {
+    align-items: center;
+    box-sizing: border-box;
+    height: 44px;
+    padding-block: 0;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+  :is(.us-page, .pjp) .us-row > :is(.us-row-e, .vt-set-e) > .u-seg > button {
+    border-block: 6px solid transparent;
+    border-radius: 16px / 22px;
+    background-clip: padding-box;
+  }
+}
+html[data-u-at="phone"] :is(.us-page, .pjp) .us-row > :is(.us-row-e, .vt-set-e) > .u-seg {
+  align-items: center;
+  box-sizing: border-box;
+  height: 44px;
+  padding-block: 0;
+  border-block: 4px solid transparent;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
+}
+html[data-u-at="phone"] :is(.us-page, .pjp) .us-row > :is(.us-row-e, .vt-set-e) > .u-seg > button {
+  border-block: 6px solid transparent;
+  border-radius: 16px / 22px;
+  background-clip: padding-box;
+}
+/* The kit's High Contrast fills are `!important` shorthands, which put the clip back. */
+@media (forced-colors: active) {
+  :is(.us-page, .pjp) .us-row > :is(.us-row-e, .vt-set-e) > .u-seg,
+  :is(.us-page, .pjp) .us-row > :is(.us-row-e, .vt-set-e) > .u-seg > button {
+    background-clip: padding-box !important;
+  }
+}
+/* One that cannot be pressed now is dimmed, as the list it stands in place of was (K21). High Contrast has its own ink for it. */
+.us-row.us-segrow > .us-row-e[data-disabled] {
+  opacity: var(--u-dim);
+}
+@media (forced-colors: active) {
+  .us-row.us-segrow > .us-row-e[data-disabled] {
+    opacity: 1;
+  }
+}
+
+/* ── S8. An integration's access: what stands apart first, the rest as one row ────────────────────────────────*/
+/* Turned over, never round: its glyph stands off the middle of its box on the phone, and must keep to the arrows' column. */
+.um-int-acc-g > .us-row-e > .ic {
+  transition: scale 160ms;
+}
+.um-int-acc-g[aria-expanded="true"] > .us-row-e > .ic {
+  scale: 1 -1;
+}
+.us-rows > li.um-int-acc-u > .us-row {
+  padding-inline-start: 16px;
+}
+/* On a phone the sheet is the surface: a place's access stands on its edges, in line with its title and Done. */
+html[data-u-at="phone"] .um-int-acc-sh .us-rows.us-rows {
+  padding-inline: 0;
+}
+/* A choice on a sheet stands off the sheet: its fill was the ground's control, which is the sheet's own tone. */
+.u-sheet .us-row > .us-row-e > .sel {
+  --step: var(--u-step);
+}
+@media (prefers-reduced-motion: reduce) {
+  .um-int-acc-g > .us-row-e > .ic {
+    transition: none;
+  }
+}
+
+/* ── S4. What a search of Settings finds ───────────────────────────────────────────────────────────────────────
+   The finds under the area each is in, a long area's folded; Enter opens the first, marked. */
+.us-side .us-find {
+  display: grid;
+  gap: 20px;
+}
+.us-side .us-none {
+  padding-inline-start: 12px;
+}
+.us-side-row.us-side-more,
+html[data-u-at="phone"] .us-find-more .us-row-n {
+  color: var(--u-text-2);
+}
+.us-side .us-find > .us-side-g:first-child > .us-side-row:first-of-type {
+  background: var(--u-step);
+}
+html[data-u-at="phone"] .us-root .us-find > .us-sec + .us-sec {
+  margin-top: 32px;
+}
+
+/* ── S10. What Settings does not find goes to an agent ────────────────────────────────────────────────────────*/
+html[data-u-at="phone"] .us-root .us-find > * + .us-find-ask {
+  margin-top: 24px;
+}
+
+/* ── S11. A harness signed out is signed in from its row ──────────────────────────────────────────────────────*/
+.u-set-col .u-list > li.hx-out {
+  column-gap: 12px;
+}
+.u-set-col .u-list > li.hx-out > .u-btn {
+  color: var(--u-text);
+}

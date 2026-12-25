@@ -409,6 +409,7 @@ export function ToolAccess(props: { access: unknown; on: boolean; save: (access:
     <LSection name="Access" note={props.on ? undefined : "Off"} class="tac">
       <LRows label="Access">
         <LChoice
+          seg
           name="Who gets it"
           line={audience().kind === "all" ? everyoneLine() : undefined}
           value={audience().kind === "all" ? "all" : "some"}
@@ -436,6 +437,7 @@ export function ToolAccess(props: { access: unknown; on: boolean; save: (access:
           )}
         </Show>
         <LChoice
+          seg
           name="Where it's used"
           value={runtime().kind === "all" ? "all" : "some"}
           options={[

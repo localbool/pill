@@ -141,8 +141,8 @@ test("Isolated VM on each node, the turn-off confirmation, and where new runs st
     step("Where new runs start: after the hub, the hub's groups, by name");
     await openSettings(app, "places");
     await app.until(`!!${DEF}`, 15_000);
-    assert.equal(await app.run(`document.querySelector('.us-page section[aria-labelledby=hub-h]').nextElementSibling?.id`), "pl-def");
-    assert.equal(await app.run(`document.querySelector('#pl-def h2').textContent.trim()`), "Where new runs start");
+    assert.equal(await app.run(`!!document.querySelector('.us-page section[aria-labelledby=hub-h] .us-rows > #pl-def')`), true, "a row of the hub's section");
+    assert.equal(await app.run(`document.querySelector('#pl-def label').textContent.trim()`), "Where new runs start");
     await app.until(`${DEF}.querySelectorAll('optgroup').length === 3`, 15_000);
     const groups = await app.run(`[...${DEF}.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)])`);
     assert.deepEqual(groups.map(([g]) => g), ["Sandbox providers", "Isolated VMs on machines", "Machines (direct)"]);

@@ -444,9 +444,9 @@ export function LSection(props: {
 }
 
 /** The flat rows of a section, a hairline between each. Every row part draws its own `li`. */
-export function LRows(props: { label?: string; class?: string; children: JSX.Element }): JSX.Element {
+export function LRows(props: { label?: string; class?: string; ref?: (el: HTMLUListElement) => void; children: JSX.Element }): JSX.Element {
   return (
-    <ul class={props.class ? `us-rows ${props.class}` : "us-rows"} aria-label={props.label}>
+    <ul ref={(el) => props.ref?.(el)} class={props.class ? `us-rows ${props.class}` : "us-rows"} aria-label={props.label}>
       {props.children}
     </ul>
   );
@@ -539,7 +539,7 @@ export function LLink(props: { name: string; href: string; value?: string }): JS
   return (
     <Show when={href()}>
       <li>
-        <a class="us-row" href={href()} target="_blank" rel="noopener noreferrer">
+        <a class="us-row" href={href()} target="_blank" rel="noopener noreferrer" aria-label={`${[props.name, props.value].filter(Boolean).join(", ")} (opens in a new tab)`}>
           <LWords name={props.name} />
           <span class="us-row-e">
             <Show when={props.value}>
@@ -547,7 +547,6 @@ export function LLink(props: { name: string; href: string; value?: string }): JS
             </Show>
             <Ic i="i-open" class="ic s" />
           </span>
-          <span class="sr"> (opens in a new tab)</span>
         </a>
       </li>
     </Show>
