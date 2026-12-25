@@ -156,6 +156,28 @@ impl CookieKey {
     pub fn verify_cap(&self, value: &str, card: &str, token: &str, epoch: u32, now: Millis) -> bool {
         self.verify_as("cap", value, card, token, epoch, now)
     }
+
+    fn page_message(card: &str, token: &str, epoch: u32) -> String {
+        format!("pill.card.page.v1|{card}|{token}|{epoch}")
+    }
+
+    /// The key a public page with no password posts its actions with
+    /// (`?t=`): it says whoever posts has read the page as the hub served
+    /// it, which another site's page cannot do through a visitor's browser.
+    /// It is no secret from anyone who holds the link, and no proof of who
+    /// posts: the page gives the same key to every visitor, and to a fetch
+    /// outside a browser. It opens nothing, so it has no expiry: it ends
+    /// with the card's link, its token or its epoch, and the page's `ETag`
+    /// stays the same.
+    pub fn sign_page(&self, card: &str, token: &str, epoch: u32) -> String {
+        URL_SAFE_NO_PAD.encode(ring::hmac::sign(&self.0, Self::page_message(card, token, epoch).as_bytes()).as_ref())
+    }
+
+    /// Whether `value` is that key, in constant time.
+    pub fn verify_page(&self, value: &str, card: &str, token: &str, epoch: u32) -> bool {
+        let Ok(tag) = URL_SAFE_NO_PAD.decode(value) else { return false };
+        ring::hmac::verify(&self.0, Self::page_message(card, token, epoch).as_bytes(), &tag).is_ok()
+    }
 }
 
 /// The value of the card cookie in a `Cookie` header, if any.
@@ -234,6 +256,22 @@ mod tests {
         assert!(!key.verify_cap(&cap, "crd_1", "tok", 3, 1_000), "a new epoch ends it");
         assert!(!key.verify_cap(&cap, "crd_2", "tok", 2, 1_000), "another card");
         assert!(!key.verify_cap(&cap, "crd_1", "tok", 2, 1_000 + COOKIE_TTL_MS), "expired");
+    }
+
+    #[test]
+    fn a_page_key_is_its_cards_alone_and_opens_nothing() {
+        let key = CookieKey::derive(&[7u8; 32]);
+        let page = key.sign_page("crd_1", "tok", 2);
+        assert_eq!(page, key.sign_page("crd_1", "tok", 2), "the same page every load");
+        assert!(key.verify_page(&page, "crd_1", "tok", 2));
+        for (card, token, epoch) in [("crd_2", "tok", 2), ("crd_1", "other", 2), ("crd_1", "tok", 3)] {
+            assert!(!key.verify_page(&page, card, token, epoch), "{card} {token} {epoch}");
+        }
+        assert!(!CookieKey::derive(&[8u8; 32]).verify_page(&page, "crd_1", "tok", 2), "another hub's key");
+        assert!(!key.verify_page("", "crd_1", "tok", 2) && !key.verify_page("!!", "crd_1", "tok", 2));
+        // Neither a cookie nor a guarded page's capability, nor they it.
+        assert!(!key.verify(&page, "crd_1", "tok", 2, 1_000) && !key.verify_cap(&page, "crd_1", "tok", 2, 1_000));
+        assert!(!key.verify_page(&key.sign_cap("crd_1", "tok", 2, 1_000), "crd_1", "tok", 2));
     }
 
     #[test]

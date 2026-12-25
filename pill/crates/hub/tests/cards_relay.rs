@@ -202,6 +202,7 @@ async fn cards_answer_through_the_relay_locked_unlocked_and_revoked() {
             assets: vec![CardAsset { path: "app.js".into(), attachment: AttachmentId::parse("att_01JD0000000000000000000001").unwrap(), content_type: None }],
             og_attachment: None,
             action_schema: None,
+            actions: vec!["vote".into()],
         },
     );
     locked.password_hash = Some(secret::hash_password(PASSWORD.to_owned()).await.unwrap());
@@ -243,11 +244,11 @@ async fn cards_answer_through_the_relay_locked_unlocked_and_revoked() {
     // An action with the unlock cookie (`text/plain`): the relay passes
     // the cookie on and it reaches the card's thread.
     let mut actions = cards.take_actions().expect("the action queue");
-    let acted = http(addr, "POST", &format!("{base}/action"), &[("Cookie", &cookie), ("Content-Type", "text/plain;charset=UTF-8")], br#"{"vote":"yes"}"#).await;
+    let acted = http(addr, "POST", &format!("{base}/action"), &[("Cookie", &cookie), ("Content-Type", "text/plain;charset=UTF-8")], br#"{"action":"vote","vote":"yes"}"#).await;
     assert_eq!(acted.status, 202, "{}", acted.text());
     assert_eq!(acted.header("content-security-policy"), Some(csp(&relay, &base).as_str()));
     let got = tokio::time::timeout(Duration::from_secs(5), actions.recv()).await.expect("the action in time").expect("an action");
-    assert_eq!((got.card.clone(), got.payload.clone()), (locked.id.clone(), json!({ "vote": "yes" })));
+    assert_eq!((got.card.clone(), got.payload.clone()), (locked.id.clone(), json!({ "action": "vote", "vote": "yes" })));
 
     // An action as `window.pillCard.action` really posts it: the card's
     // page is sandboxed (an opaque origin), so its `no-cors` request goes
@@ -255,15 +256,48 @@ async fn cards_answer_through_the_relay_locked_unlocked_and_revoked() {
     // helper names. It too reaches the card's thread through the relay.
     let page = opened.text();
     let cap = page.split("/action?t=").nth(1).and_then(|rest| rest.split('"').next()).expect("the helper posts with a capability").to_owned();
-    let acted = http(addr, "POST", &format!("{base}/action?t={cap}"), &[("Content-Type", "text/plain;charset=UTF-8")], br#"{"vote":"no"}"#).await;
+    let acted = http(addr, "POST", &format!("{base}/action?t={cap}"), &[("Content-Type", "text/plain;charset=UTF-8")], br#"{"action":"vote","vote":"no"}"#).await;
     assert_eq!(acted.status, 202, "{}", acted.text());
     assert_eq!(acted.header("content-security-policy"), Some(csp(&relay, &base).as_str()));
     let got = tokio::time::timeout(Duration::from_secs(5), actions.recv()).await.expect("the action in time").expect("an action");
-    assert_eq!((got.card.clone(), got.payload.clone()), (locked.id.clone(), json!({ "vote": "no" })));
+    assert_eq!((got.card.clone(), got.payload.clone()), (locked.id.clone(), json!({ "action": "vote", "vote": "no" })));
     // Neither cookie nor capability: refused, and nothing reaches the hub.
-    let refused = http(addr, "POST", &format!("{base}/action"), &[("Content-Type", "text/plain;charset=UTF-8")], br#"{"vote":"maybe"}"#).await;
+    let refused = http(addr, "POST", &format!("{base}/action"), &[("Content-Type", "text/plain;charset=UTF-8")], br#"{"action":"vote","vote":"maybe"}"#).await;
     assert_eq!(refused.status, 401, "{}", refused.text());
     assert!(tokio::time::timeout(Duration::from_millis(300), actions.recv()).await.is_err(), "no action without a key");
+
+    // A public card with no password: another site's page that has not got
+    // the page's key is refused, and the relay answers no preflight for a
+    // JSON post. Nor does the page's answer let another origin read the key.
+    let mut open = card(3, locked.payload.clone());
+    open.password_hash = None;
+    let index = cards.store().keep("index", b"<!doctype html><p>an open poll</p>", "text/html; charset=utf-8").unwrap();
+    cards.store().put(&open, Some(&[index])).unwrap();
+    let base = format!("/c/{hub_id}/{}", open.token);
+    let served = http(addr, "GET", &format!("{base}/"), &[("Origin", "https://evil.example")], b"").await;
+    assert!(served.header("access-control-allow-origin").is_none());
+    assert_eq!(served.header("referrer-policy"), Some("no-referrer"));
+    assert!(served.header("content-security-policy").is_some_and(|csp| csp.contains("frame-ancestors")), "{:?}", served.header("content-security-policy"));
+    let page = served.text();
+    let key = page.split("/action?t=").nth(1).and_then(|rest| rest.split('"').next()).expect("the helper posts with a key").to_owned();
+    let evil = [("Origin", "https://evil.example"), ("Sec-Fetch-Site", "cross-site"), ("Content-Type", "text/plain;charset=UTF-8")];
+    let refused = http(addr, "POST", &format!("{base}/action"), &evil, br#"{"action":"vote","vote":"evil"}"#).await;
+    assert_eq!(refused.status, 403, "{}", refused.text());
+    let preflight = http(addr, "OPTIONS", &format!("{base}/action"), &[("Origin", "https://evil.example"), ("Access-Control-Request-Method", "POST"), ("Access-Control-Request-Headers", "content-type")], b"").await;
+    assert_eq!(preflight.status, 405, "{}", preflight.text());
+    assert!(preflight.header("access-control-allow-origin").is_none());
+    // That is as far as it goes. Whoever holds the link reads the key with a
+    // plain GET, as here, and their post with it is taken, `cross-site` or
+    // not; so is JSON sent outside a browser, with no key at all.
+    let acted = http(addr, "POST", &format!("{base}/action?t={key}"), &[("Origin", "null"), ("Sec-Fetch-Site", "cross-site"), ("Content-Type", "text/plain;charset=UTF-8")], br#"{"action":"vote","vote":"open"}"#).await;
+    assert_eq!(acted.status, 202, "{}", acted.text());
+    let got = tokio::time::timeout(Duration::from_secs(5), actions.recv()).await.expect("the action in time").expect("an action");
+    assert_eq!((got.card, got.payload), (open.id.clone(), json!({ "action": "vote", "vote": "open" })), "the one with the key, not the one without");
+    let direct = http(addr, "POST", &format!("{base}/action"), &[("Content-Type", "application/json")], br#"{"action":"vote","vote":"direct"}"#).await;
+    assert_eq!(direct.status, 202, "{}", direct.text());
+    let got = tokio::time::timeout(Duration::from_secs(5), actions.recv()).await.expect("the action in time").expect("an action");
+    assert_eq!(got.payload, json!({ "action": "vote", "vote": "direct" }));
+    let base = format!("/c/{hub_id}/{}", locked.token);
 
     // Revoked: only that it is gone, cookie or not.
     cards.revoke(&locked.id).await.unwrap();

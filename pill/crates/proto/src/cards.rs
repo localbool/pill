@@ -230,9 +230,14 @@ pub enum CardPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         og_attachment: Option<AttachmentId>,
         /// The JSON Schema a `POST /action` body is held to; left out, any
-        /// JSON object.
+        /// JSON object. It lets each of `actions` through as the body's
+        /// `action`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action_schema: Option<Value>,
+        /// The actions it declares, by name: a body's `action` is one of
+        /// them. With none, its public page wakes no thread.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<String>,
     },
     Preview {
         preview: PreviewKind,
@@ -515,8 +520,14 @@ pub struct CardCreate {
     pub caption: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcaption: Option<String>,
+    /// The JSON Schema an interactive card's actions are held to: it must
+    /// allow `action`, which each carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_schema: Option<Value>,
+    /// The actions an interactive card declares, by name: what its public
+    /// page may send (each body's `action`). None: it sends nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
     /// A preview's kind; its bytes come from `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<PreviewKind>,
@@ -569,6 +580,13 @@ pub struct CardUpdate {
     pub html_attachment: Option<AttachmentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Vec<CardAsset>>,
+    /// An interactive card's declared actions, replaced; empty: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<String>>,
+    /// The JSON Schema its actions are held to, replaced (`{}`: any JSON
+    /// object): held with the card's `actions` as when it is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_schema: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

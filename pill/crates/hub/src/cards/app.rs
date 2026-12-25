@@ -507,12 +507,13 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
 
 /// An interactive card's action from the app's frame: held exactly as
 /// `POST /action` is (a JSON object within [`http::ACTION_BODY_MOST`], its
-/// strings, keys and depth within theirs, the card's schema, the same
+/// strings, keys and depth within theirs, the actions the card declares (a
+/// card kept in Pill need declare none) and its schema, the same
 /// per-card minute and day limits) and handed to the card's thread, so the
 /// app's frame can never do more than a pill.link page.
 pub(crate) fn action(cards: &Cards, card: &Card, payload: Value, now: Millis, to: Option<ThreadId>) -> Result<(), String> {
-    let CardPayload::InteractiveHtml { action_schema, .. } = &card.payload else {
-        return Err("this card takes no actions".into());
+    let CardPayload::InteractiveHtml { action_schema, actions, .. } = &card.payload else {
+        return Err(super::schema::NO_ACTIONS.into());
     };
     if card.status(now) == CardStatus::Revoked {
         return Err("this card was revoked".into());
@@ -524,6 +525,7 @@ pub(crate) fn action(cards: &Cards, card: &Card, payload: Value, now: Millis, to
         return Err("an action is a JSON object".into());
     }
     http::action_shape_ok(&payload, 0)?;
+    super::schema::declared(&payload, actions, card.visibility)?;
     http::action_fits(&payload, action_schema.as_ref())?;
     match cards.limiter.take(&card.id, now) {
         Ok(()) => {}

@@ -67,7 +67,7 @@ const APP: &str = r#"window.__probe = async function (choice) {
     URL.revokeObjectURL(url);
   } catch (e) { out.blob = "rejected: " + e; }
   try { out.asset = (await fetch(window.pillCard.assetUrl("logo.svg"), { mode: "no-cors" })).type; } catch (e) { out.asset = "rejected: " + e; }
-  try { const r = await window.pillCard.action({ choice: choice }); out.action = r.type + ":" + r.status; } catch (e) { out.action = "rejected: " + e; }
+  try { const r = await window.pillCard.action({ action: "choose", choice: choice }); out.action = r.type + ":" + r.status; } catch (e) { out.action = "rejected: " + e; }
   return out;
 };
 "#;
@@ -112,7 +112,8 @@ fn interactive(title: &str) -> CardPayload {
         html: None,
         assets: vec![asset("style.css", 1), asset("logo.svg", 2), asset("app.js", 3)],
         og_attachment: None,
-        action_schema: Some(json!({ "type": "object", "required": ["choice"], "properties": { "choice": { "type": "string" } }, "additionalProperties": false })),
+        action_schema: Some(json!({ "type": "object", "required": ["choice"], "properties": { "action": { "const": "choose" }, "choice": { "type": "string" } }, "additionalProperties": false })),
+        actions: vec!["choose".into()],
     }
 }
 

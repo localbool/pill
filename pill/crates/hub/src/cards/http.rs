@@ -14,8 +14,9 @@
 //!   page; wrong, the form again. Either way `x-pill-card-auth: ok|fail`,
 //!   which the relay's brute-force guard reads and strips. `GET /unlock`
 //!   goes back to the page.
-//! - `POST /action`: an interactive card's structured callback, delivered
-//!   to its owning thread as an attributed card-action event.
+//! - `POST /action`: an interactive card's structured callback, one of the
+//!   actions it declares, delivered to its owning thread as an attributed
+//!   card-action event.
 //! - `GET`/`HEAD /assets/<path>`: a file the card serves (an interactive
 //!   card's or a site's, or a preview's own at `assets/source`), with
 //!   single `Range` requests answered `206`, read a piece at a time.
@@ -30,6 +31,30 @@
 //! `window.pillCard.action(obj)`, which posts its JSON as `text/plain`
 //! (`no-cors`: a simple request, no preflight).
 //!
+//! **What the cross-site check stops, and what it does not.** Any page can
+//! send that same simple request. On a card with no password the check
+//! stops another site's page that has not got the card's link or key. A
+//! form's url-encoded or multipart post answers `415`; a `text/plain`
+//! action, a form's or a script's, carries the page's key (`?t=`,
+//! [`secret::CookieKey::sign_page`]) or answers `403`; and an
+//! `application/json` one from another origin needs a preflight, which the
+//! relay answers `405`. Such a page cannot take the key from a visitor's
+//! browser either: the card's page is served with no
+//! `Access-Control-Allow-Origin`, framed by the relay and the app alone
+//! (`frame-ancestors`), and with `Referrer-Policy: no-referrer`.
+//!
+//! It does **not** stop whoever holds the public link. The key is the same
+//! for every visitor and lasts as long as the link, so they can fetch the
+//! page outside a browser, take the key, and post with it, from a site of
+//! theirs in its visitors' browsers too; or post `application/json`
+//! directly, with no key. No header tells those posts from the card's own:
+//! its page is an opaque origin, so it says `Origin: null` and
+//! `Sec-Fetch-Site: cross-site` as any site's may, and the relay passes
+//! neither on. (An `Origin` that does come and names another site is
+//! refused.) What bounds a holder of the link is the declared actions,
+//! their schema, the card's rate, and that the thread is told of them as
+//! untrusted data. A card with a password asks its unlock as well.
+//!
 //! Invariants, each held by a test:
 //!
 //! - **Only public cards answer.** An in-app card, or a token no card has,
@@ -39,6 +64,8 @@
 //!   `og:title` *Shared via Pill*, `og:description` *Password required to
 //!   view*, and the generic lock picture. An agent's own page has its
 //!   `<title>` and `og:`/`twitter:` tags taken out and the hub's put in.
+//! - **Only declared actions.** A public card that declares no `actions`
+//!   takes none, and one that does takes those alone.
 //! - **Private answers say so.** Every answer about a guarded, expired or
 //!   revoked card carries `x-pill-card-private: 1`.
 //! - **No cache of what is guarded** (the relay adds `no-store` too), and
@@ -56,6 +83,7 @@ use sha2::{Digest, Sha256};
 
 /// Whether an action's body fits its card's schema, in full.
 pub use super::schema::action_fits;
+use super::schema::{declared, NO_ACTIONS};
 use super::secret;
 use super::templates;
 use super::Cards;
@@ -105,6 +133,14 @@ pub struct CardRequest {
 impl CardRequest {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    /// A header sent at most once: sent again, the same or not, it is
+    /// refused, for whoever reads the other one would read it differently.
+    fn header_once(&self, name: &str) -> Result<Option<&str>, ()> {
+        let mut sent = self.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
+        let first = sent.next();
+        if sent.next().is_some() { Err(()) } else { Ok(first) }
     }
 
     /// A query parameter's value, as given (a capability needs no decoding).
@@ -426,8 +462,9 @@ fn rewrite_patterns() -> &'static Rewrite {
 /// always (the hub's are the card's), the hub's tags put in its `<head>` (or at its
 /// top), every `assets/...` link made absolute under `base` (with the
 /// capability of a guarded page), and, for an interactive card, the
-/// `window.pillCard` helper.
-pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option<&str>, interactive: bool) -> String {
+/// `window.pillCard` helper, which posts with `key` (none for a card that
+/// takes no actions).
+pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option<&str>, key: Option<&str>) -> String {
     let p = rewrite_patterns();
     let generic = card.locked() || card.og_mode == CardOgMode::Minimal;
     let mut page = p.meta.replace_all(html, "").into_owned();
@@ -452,8 +489,8 @@ pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option
         put.push_str(&format!("<title>{LOCKED_TITLE}</title>\n"));
     }
     put.push_str(tags);
-    if interactive {
-        put.push_str(&helper_script(base, cap));
+    if matches!(card.payload, CardPayload::InteractiveHtml { .. }) {
+        put.push_str(&helper_script(base, cap, key));
     }
     if let Some(m) = p.head.find(&page) {
         page.insert_str(m.end(), &format!("\n{put}"));
@@ -465,18 +502,24 @@ pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option
     page
 }
 
-/// `window.pillCard`: `action(obj)` posts its JSON to the card's `action`
-/// as `text/plain` with `no-cors` (a simple request: no preflight, which
-/// the relay would refuse), and `assetUrl(path)` gives an asset's link.
-fn helper_script(base: &str, cap: Option<&str>) -> String {
+/// `window.pillCard`: `action(obj)` posts its JSON to the card's `action`,
+/// with the page's `key`, as `text/plain` with `no-cors` (a simple request:
+/// no preflight, which the relay would refuse), and `assetUrl(path)` gives
+/// an asset's link.
+fn helper_script(base: &str, cap: Option<&str>, key: Option<&str>) -> String {
     let query = cap_query(cap);
     let js = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned()).replace("</", "<\\/");
     format!(
         "<script>window.pillCard={{action:function(p){{return fetch({action},{{method:\"POST\",mode:\"no-cors\",headers:{{\"Content-Type\":\"text/plain;charset=UTF-8\"}},body:JSON.stringify(p)}})}},assetUrl:function(p){{return {assets}+String(p).replace(/^\\.?\\//,\"\").replace(/^assets\\//,\"\")+{query}}}}};</script>\n",
-        action = js(&format!("{base}/action{query}")),
+        action = js(&format!("{base}/action{}", cap_query(key))),
         assets = js(&format!("{base}/assets/")),
         query = js(&query),
     )
+}
+
+/// A `Content-Type`'s media type, lowercase, without its parameters.
+fn media_type(content_type: &str) -> String {
+    content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
 }
 
 /// How deep a JSON value nests, and whether every string in it is within
@@ -569,6 +612,38 @@ impl Cards {
         key.verify_cap(cap, card.id.as_str(), &card.token, card.password_epoch, now)
     }
 
+    /// The key a public card's page posts its actions with: none for a
+    /// guarded card (its capability is that), nor one that declares none.
+    fn page_key(&self, card: &Card) -> Option<String> {
+        let takes = matches!(&card.payload, CardPayload::InteractiveHtml { actions, .. } if !actions.is_empty());
+        (takes && !card.locked()).then(|| self.cookie_key().map(|key| key.sign_page(card.id.as_str(), &card.token, card.password_epoch))).flatten()
+    }
+
+    /// Whether an action passes the cross-site check, or why not: not of a
+    /// type only a form sends, nor a simple post without the page's key. It
+    /// is no proof the card's own page sent it: whoever holds the link can
+    /// pass it (this module's docs). A guarded card's is
+    /// [`authorized`](Self::authorized) already, by its unlock.
+    fn cross_site_check(&self, card: &Card, req: &CardRequest) -> Result<(), (u16, &'static str)> {
+        const ELSEWHERE: (u16, &str) = (403, "an action comes from the card's own page");
+        let (Ok(origin), Ok(content_type)) = (req.header_once("origin"), req.header_once("content-type")) else {
+            return Err((400, "an action names its `Origin` and its `Content-Type` once"));
+        };
+        // `null` is what the card's own page says (and what others may).
+        if origin.is_some_and(|from| from != "null" && !from.eq_ignore_ascii_case(req.origin.trim_end_matches('/'))) {
+            return Err(ELSEWHERE);
+        }
+        match media_type(content_type.unwrap_or_default()).as_str() {
+            "application/json" => Ok(()),
+            "text/plain" if card.locked() => Ok(()),
+            "text/plain" => {
+                let (Some(key), Some(given)) = (self.cookie_key(), req.query_value("t")) else { return Err(ELSEWHERE) };
+                key.verify_page(given, card.id.as_str(), &card.token, card.password_epoch).then_some(()).ok_or(ELSEWHERE)
+            }
+            _ => Err((415, "an action is sent as application/json")),
+        }
+    }
+
     async fn og(&self, card: &Card, now: Millis) -> CardResponse {
         if generic_preview(card, now) {
             return match generic_png(card.locked()) {
@@ -626,11 +701,11 @@ impl Cards {
         }
         // Read and rewritten off the runtime, in the cards' I/O slots.
         let (card, base, cap) = (card.clone(), base.to_owned(), cap.map(str::to_owned));
+        let key = cap.clone().or_else(|| self.page_key(&card));
         let rewritten = self
             .blocking(move |_| {
                 let bytes = std::fs::read(path).ok()?;
-                let interactive = matches!(card.payload, CardPayload::InteractiveHtml { .. });
-                Some(rewrite_html(&String::from_utf8_lossy(&bytes), &card, &tags, &base, cap.as_deref(), interactive))
+                Some(rewrite_html(&String::from_utf8_lossy(&bytes), &card, &tags, &base, cap.as_deref(), key.as_deref()))
             })
             .await;
         match rewritten {
@@ -729,15 +804,23 @@ impl Cards {
         }
     }
 
-    /// An interactive card's action. Its rate is taken first, so every
-    /// attempt counts, one that does not fit too; the schema check (one
-    /// compile, one validation) runs off the runtime.
+    /// An interactive card's action: only one the card declares, past the
+    /// cross-site check. What that refuses is refused before the rate is
+    /// taken, so it never uses the card's up; every attempt after it
+    /// counts, one that does not fit too. The schema check (one compile,
+    /// one validation) runs off the runtime.
     async fn action(&self, card: &Card, req: &CardRequest, now: Millis) -> CardResponse {
-        let CardPayload::InteractiveHtml { action_schema, .. } = &card.payload else {
-            return json_answer(404, serde_json::json!({ "error": "this card takes no actions" }));
+        let CardPayload::InteractiveHtml { action_schema, actions, .. } = &card.payload else {
+            return json_answer(404, serde_json::json!({ "error": NO_ACTIONS }));
         };
         if card.locked() && !self.authorized(card, req, now) {
             return json_answer(401, serde_json::json!({ "error": "unlock the card first" })).private();
+        }
+        if actions.is_empty() {
+            return json_answer(404, serde_json::json!({ "error": NO_ACTIONS }));
+        }
+        if let Err((status, why)) = self.cross_site_check(card, req) {
+            return json_answer(status, serde_json::json!({ "error": why }));
         }
         match self.limiter.take(&card.id, now) {
             Ok(()) => {}
@@ -747,12 +830,10 @@ impl Cards {
         if req.body.len() > ACTION_BODY_MOST {
             return json_answer(413, serde_json::json!({ "error": "an action is at most 8 KiB" }));
         }
-        // Read as JSON whatever it says it is: `pillCard.action` posts it
-        // as `text/plain`.
         let Ok(payload) = serde_json::from_slice::<Value>(&req.body) else {
             return json_answer(400, serde_json::json!({ "error": "an action is a JSON object" }));
         };
-        if let Err(why) = action_shape_ok(&payload, 0) {
+        if let Err(why) = action_shape_ok(&payload, 0).and_then(|()| declared(&payload, actions, card.visibility)) {
             return json_answer(400, serde_json::json!({ "error": why }));
         }
         let schema = action_schema.clone();

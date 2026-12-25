@@ -7,7 +7,9 @@
 // cookie's path (`context.cookies()`), `?t=` capability links, `data:`/`blob:`
 // fetches, `window.pillCard.action(…)` reaching the hub, and that nothing
 // fails: no console error, no failed request (`requestfailed`), no CSP
-// violation. Then that a card's scripts cannot `fetch` another card's URL.
+// violation. Then that a card's scripts cannot `fetch` another card's URL,
+// and that another site's page without the card page's key posts no action
+// to a public card.
 // Prints a PASS/FAIL matrix; exits 1 on any failure.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -78,7 +80,7 @@ const redact = (text) => String(text).replaceAll(hubId, "<hub>").replace(/\/c\/<
 
 /** The CSP a card served at `origin` carries. */
 const cspFor = (origin, token) =>
-  `sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:; connect-src ${origin}/c/${hubId}/${token}/ data: blob:; frame-ancestors 'self' https://app.pill.link; base-uri 'none'`;
+  `sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:; connect-src ${origin}/c/${hubId}/${token}/ data: blob:; form-action ${origin}/c/${hubId}/${token} ${origin}/c/${hubId}/${token}/; frame-ancestors 'self' https://app.pill.link; base-uri 'none'`;
 
 async function waitForAction(token, choice) {
   for (let i = 0; i < 50; i++) {
@@ -89,6 +91,11 @@ async function waitForAction(token, choice) {
 }
 
 const results = [];
+
+// Another site: an empty page on an origin of its own.
+const elsewhere = http.createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Elsewhere</title><p>elsewhere</p>"));
+await new Promise((done) => elsewhere.listen(0, "127.0.0.1", done));
+const elsewhereOrigin = `http://127.0.0.1:${elsewhere.address().port}`;
 
 /** One scenario in a fresh context: `run(page, context, record)` throws on a failed check. */
 async function scenario(browser, browserName, config, name, run) {
@@ -244,6 +251,39 @@ for (const [browserName, type] of [["chromium", chromium], ["webkit", webkit], [
     });
     void negative;
 
+    // Another site's page, without the key in the card's page, posts what a
+    // browser lets it send with no preflight, then JSON with one: none of it
+    // reaches the card's thread. (One given the key would be taken.)
+    await scenario(browser, browserName, config, "another site's action without the key refused", async (page, _context, check, record) => {
+      await page.goto(`${elsewhereOrigin}/`, { waitUntil: "load" });
+      const to = `${url(cards.public_interactive)}action`;
+      const choice = `evil-${tag}`;
+      const statuses = [];
+      page.on("response", (r) => { if (r.request().method() === "POST" && r.url() === to) statuses.push(r.status()); });
+      const json = await page.evaluate(async ([to, choice]) => {
+        const body = JSON.stringify({ action: "choose", choice });
+        const post = (more) => fetch(to, { method: "POST", mode: "no-cors", body, ...more });
+        await post({ headers: { "Content-Type": "text/plain;charset=UTF-8" } });
+        await post({ headers: { "Content-Type": "text/plain" }, referrerPolicy: "no-referrer" });
+        await post({ headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+        // From an opaque origin, as the card's own page is.
+        const frame = document.createElement("iframe");
+        frame.setAttribute("sandbox", "allow-scripts");
+        const sent = new Promise((done) => window.addEventListener("message", done, { once: true }));
+        frame.srcdoc = `<script>fetch(${JSON.stringify(to)},{method:"POST",mode:"no-cors",body:${JSON.stringify(body)}}).finally(()=>parent.postMessage("sent","*"))<\/script>`;
+        document.body.append(frame);
+        await sent;
+        return fetch(to, { method: "POST", headers: { "Content-Type": "application/json" }, body }).then((r) => `answered ${r.status}`, () => "refused");
+      }, [to, choice]);
+      await sleep(500);
+      check(JSON.stringify([...statuses].sort()) === "[403,403,403,415]", `every simple post refused (${statuses})`);
+      check(json === "refused", `JSON refused at its preflight (${json})`);
+      check(!actions.some((a) => a.payload.choice === choice), "none reached the hub");
+      // Expected: a browser says the refused ones.
+      record.errors = [];
+      record.failed = [];
+    });
+
     if (config === "cards-origin") {
       await scenario(browser, browserName, config, "relay origin redirects to cards origin", async (page, _context, check) => {
         const response = await page.goto(`${setup.redirecting_origin}/c/${hubId}/${cards.public_structured}/`, { waitUntil: "load" });
@@ -273,4 +313,5 @@ for (const r of results) {
 const skipped = results.filter((r) => r.skipped).length;
 console.log(`\n${results.length - failed.length - skipped}/${results.length - skipped} PASS (${skipped} skipped) · actions at the hub: ${actions.length}`);
 proxy?.close();
+elsewhere.close();
 process.exit(failed.length ? 1 : 0); // The "exit" handler stops the hub.
