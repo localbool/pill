@@ -21,6 +21,7 @@ import type { PictureNotesTo } from "../files/threadFile";
 import { imageRef, imageSrc, imgHook, mayDraw } from "./imageRef";
 import type { PictureMode } from "./imageRef";
 import { markLists } from "./lists";
+import { caretIn, cellHook, todoHook } from "./ownWay";
 import { hubWikiReader, imageCacheState, inlineImages, resetImageCache, setAttachmentReader, setWikiAssetReader } from "./LocalImage";
 import { hashRefLinks, markEntities, refreshChip } from "../attach/entityMarks";
 import { entityLeft } from "../attach/entities";
@@ -202,6 +203,9 @@ export function focusTables(root: HTMLElement): void {
   for (const box of root.querySelectorAll<HTMLElement>(".pz-tw")) focusScroller(box);
 }
 
+/** Every surface's words: a table in its own scroller, a to-do's words and a cell's each in their own order (`ownWay.ts`). */
+const HOOKS = { table: tableHook, li: todoHook, td: cellHook, th: cellHook };
+
 const BASE: HtmlOptions = {
   // Copy (and Wrap) are the kit's in every code block's header, put there by `markCode`: never the renderer's own.
   controls: { code: { copy: false, download: false } },
@@ -209,7 +213,7 @@ const BASE: HtmlOptions = {
   urlTransform: urlTransform(true),
   // Pictures in an agent's words are not fetched: a remote picture can tell its owner who read it.
   disallowedElements: ["img"],
-  components: { table: tableHook },
+  components: HOOKS,
 };
 
 /**
@@ -220,7 +224,7 @@ const PICTURES: HtmlOptions = {
   controls: BASE.controls,
   lineNumbers: true,
   urlTransform: urlTransform(true, "thread"),
-  components: { img: imgHook, table: tableHook },
+  components: { img: imgHook, ...HOOKS },
 };
 
 /**
@@ -232,7 +236,7 @@ const hubPictures = (project: () => boolean): HtmlOptions => ({
   controls: BASE.controls,
   lineNumbers: true,
   urlTransform: urlTransform(true, "hub", project),
-  components: { img: imgHook, table: tableHook },
+  components: { img: imgHook, ...HOOKS },
 });
 
 /**
@@ -244,7 +248,7 @@ const WIKI: HtmlOptions = {
   controls: { code: { copy: false, download: false } },
   lineNumbers: true,
   urlTransform: urlTransform(false, "wiki"),
-  components: { img: imgHook, table: tableHook },
+  components: { img: imgHook, ...HOOKS },
 };
 
 /** A code block's language, as its fence said it; none for a bare fence, which the renderer names "text". */
@@ -604,6 +608,7 @@ export function Words(props: {
     const streaming = !!props.live;
     if (hasCode(text)) highlighter();
     r.update(text, streaming, streaming, streaming && !reduced?.matches ? FADE : false, "block");
+    if (streaming) caretIn(root);
     linkFiles(root, props.thread);
     code();
     // Chips first: the cells are then sized by the titles they show.

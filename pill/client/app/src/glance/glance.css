@@ -24,6 +24,9 @@
 .gl-w{display:grid;grid-template-columns:minmax(0,1fr);flex:1 1 0;gap:0;min-width:0;overflow-wrap:anywhere}
 .gl-t{overflow:hidden;color:var(--u-text);font:var(--u-t-name);text-overflow:ellipsis;white-space:nowrap}
 .gl-s{overflow:hidden;color:var(--u-text-2);font:400 13px/20px var(--u-sans);text-overflow:ellipsis;white-space:nowrap}
+/* Each written its own way (`dir="auto"`, Glance.tsx), so an English title in a right-to-left app keeps its number first
+   and its "?" last, and is cut at its own end; standing, whichever way it reads, on the page's start edge. */
+:is(.gl-t,.gl-s,.gl-e)[dir]{text-align:-webkit-match-parent;text-align:match-parent}
 .gl-tl{display:flex;align-items:baseline;gap:8px;min-width:0}
 .gl-tl>.gl-t{flex:0 1 auto;min-width:0}
 .gl-tl>.gl-k{flex:none;color:var(--u-text-2);font:400 13px/20px var(--u-sans);white-space:nowrap}

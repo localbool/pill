@@ -371,7 +371,7 @@ export function LPage(props: { lead?: string; label?: string; wide?: boolean; ch
   return (
     <div class="us-col" data-wide={props.wide ? "" : undefined} aria-label={props.label}>
       <Show when={props.lead}>
-        <p class="us-lead">{props.lead}</p>
+        <p class="us-lead">{iso(props.lead)}</p>
       </Show>
       {props.children}
     </div>

@@ -19,7 +19,7 @@ import { USAGE_RANGES, go, lastTraversalAt, phone } from "../route";
 import { shownScreen } from "../shell/shownPlace";
 import { status, useRows } from "../sync";
 import { mode } from "../theme";
-import { str } from "../ui";
+import { iso, str } from "../ui";
 import { UsageChart } from "./UsageChart";
 import type { Bucket, NamedLane } from "./UsageChart";
 import { UsageLedger } from "./UsageLedger";
@@ -347,23 +347,25 @@ export function Usage(): JSX.Element {
       <Show when={bare().length || near().length}>
       <div class="uu-notes">
         <Note>
-          <Show when={bare().length}>
-            {list(bare().map((x) => name("model", x.model)))}
-            {` ${bare().length > 1 ? "have" : "has"} no price yet, so ${tok(bare().reduce((t, x) => t + x.tokens, 0))} tokens are left out of the total. `}
-          </Show>
-          <For each={near()}>
-            {(e) => (
-              <>
-                {whole(name("model", e.model))}
-                {" is priced as "}
-                {whole(e.asName || e.as)}
-                {" for now. "}
-              </>
-            )}
-          </For>
-          <a class="uu-link" href={pricesAddress(bare())}>
-            Set prices in Settings
-          </a>
+          <bdi>
+            <Show when={bare().length}>
+              {list(bare().map((x) => name("model", x.model)))}
+              {` ${bare().length > 1 ? "have" : "has"} no price yet, so ${tok(bare().reduce((t, x) => t + x.tokens, 0))} tokens are left out of the total. `}
+            </Show>
+            <For each={near()}>
+              {(e) => (
+                <>
+                  {whole(name("model", e.model))}
+                  {" is priced as "}
+                  {whole(e.asName || e.as)}
+                  {" for now. "}
+                </>
+              )}
+            </For>
+            <a class="uu-link" href={pricesAddress(bare())}>
+              Set prices in Settings
+            </a>
+          </bdi>
         </Note>
       </div>
       </Show>
@@ -432,8 +434,8 @@ export function Usage(): JSX.Element {
               {(s) => (
                 <div>
                   <dt>{s.name}</dt>
-                  <dd class="uu-v">{s.value}</dd>
-                  <dd class="uu-s">{s.second}</dd>
+                  <dd class="uu-v">{iso(s.value)}</dd>
+                  <dd class="uu-s">{iso(s.second)}</dd>
                 </div>
               )}
             </For>

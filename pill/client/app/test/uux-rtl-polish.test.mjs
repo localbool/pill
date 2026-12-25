@@ -585,12 +585,12 @@ test("a Settings page: its words, its tables' cells and an update's bar by the w
   assert.ok(up.includes(":is(.upa,.upr,.upw) .pfn-cv:is([dir=rtl],[dir=rtl] *){transform:rotate(180deg)}"));
   // A row that leads on ends in a chevron that points the words' way too, beside those parts: the glyph is turned about
   // its own middle, so the rules that place it stand. Only the chevron, by name: never a check (a list of ticks), a
-  // choice's arrow or the open mark.
-  const turned = rules(set, /\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv/);
+  // choice's arrow or the open mark. rtl-chevrons.css alone says it; settings2.css turns nothing.
+  const turned = rules(css("design/rtl-chevrons.css"), /^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv\).*> use/);
   assert.equal(turned.length, 1, "one rule turns every row's chevron");
-  assert.equal(turned[0][0], ':is(.us-row-e > .ic, .us-row-go > .ic, .nvr > .nvv):is([dir=rtl],[dir=rtl] *) > use[href="#i-chev"]');
-  assert.match(turned[0][1], /transform-origin: center; scale: -1 1;/);
-  for (const [sel, body] of rules(set, /rtl/)) if (/scale|rotate/.test(body)) assert.match(sel, /use\[href="#i-chev"\]$/, `${sel}: turns more than a chevron`);
+  assert.match(turned[0][0], /^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv\):is\(\[dir=rtl\],\[dir=rtl\] \*\) > use:is\(\[href="#i-chev"\]/);
+  assert.equal(turned[0][1].trim(), "scale: -1 1; transform-origin: 50% 50%;");
+  for (const [sel, body] of rules(set, /rtl/)) assert.doesNotMatch(body, /scale|rotate|matrix/, `${sel}: a second turn in settings2.css`);
   // Words written in their own language keep its order: a sentence never starts with its full stop.
   const tsx = readFileSync(resolve(here, "../src/settings/Updates.tsx"), "utf8");
   for (const part of ['<h3 class="pfn-t"><bdi>', '<h4 class="pfn-h"><bdi>', '<p class="pfn-p"><bdi>', "<b><bdi>{item.lead}", "<span><bdi>{item.text}", '<span class="pfn-gt"><bdi>']) assert.ok(tsx.includes(part), part);

@@ -509,6 +509,8 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
     if (l && !untrack(failed)) keepSnapshot(where, { key: filtersKey(l.filters), entry, entries: l.entries, total: l.total, cursor: l.cursor, more: l.more, now: l.now, scroll: scrolled });
   });
 
+  // Its words each written their own way: the ones that may be cut (`dir="auto"`, inbox-history.css) at their own end, never
+  // at a long sender's first letters right to left; the short ones an isolate.
   const row = (e: HistoryEntry) => (
     <li class="ih-li">
       <button type="button" class="ih-row" data-kind={e.kind} data-status={statusOf(e)} data-entry={e.id} draggable="false" onClick={() => open(e)}>
@@ -516,22 +518,29 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
           <Mark project={e.project ?? null} />
         </span>
         <span class="ih-main">
-          <span class="ih-title">{titleOf(e)}</span>
+          <span class="ih-title" dir="auto">{titleOf(e)}</span>
           <Show when={e.deliverable_name || e.preview}>
             <span class="ih-pre">
-              <Show when={e.deliverable_name}>{(d) => <span class="ih-file">{d()}</span>}</Show>
-              <Show when={e.preview}>{(p) => <span class="ih-pv">{p()}</span>}</Show>
+              {/* Its words in a box of their own: the hairline before them stays on the row's side, whichever way they read. */}
+              <span class="ih-prw" dir="auto">
+                <Show when={e.deliverable_name}>{(d) => <span class="ih-file">{d()}</span>}</Show>
+                <Show when={e.preview}>{(p) => <span class="ih-pv">{p()}</span>}</Show>
+              </span>
             </span>
           </Show>
         </span>
-        <span class="ih-who">{metaWords(placeWords(e), e.who)}</span>
+        <span class="ih-who" dir="auto">{metaWords(placeWords(e), e.who)}</span>
         <span class="ih-state">
           <span class="ih-status" data-status={statusOf(e)}>
-            {statusWord({ status: statusOf(e) })}
+            <bdi>{statusWord({ status: statusOf(e) })}</bdi>
           </span>
-          <span class="ih-kind">{kindWord(e)}</span>
+          <span class="ih-kind">
+            <bdi>{kindWord(e)}</bdi>
+          </span>
         </span>
-        <span class="ih-at num">{when(e.at)}</span>
+        <span class="ih-at num">
+          <bdi>{when(e.at)}</bdi>
+        </span>
       </button>
     </li>
   );
@@ -571,15 +580,18 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
           a narrow page has no room to draw why here, and draws it under the tabs (`ih-said`). */}
       <span class="ih-n num" id="ih-n" role="status" aria-live="polite" data-stale={why() ? "1" : undefined} title={why() ?? undefined}>
         <Show when={!failed() && list()}>
-          <span class="ih-nw">{outdated() ? (loading() ? UPDATING_WORDS : STALE_WORDS) : countWords(shownTotal())}</span>
-          <Show when={why()}>
-            {(w) => (
-              <>
-                {" "}
-                <span class={narrow() ? "ih-why u-sr" : "ih-why"}>{w()}</span>
-              </>
-            )}
-          </Show>
+          {/* Its words in a box of their own, written and cut their own way: turned itself, `ih-n` would leave the row's end. */}
+          <span class="ih-nl" dir="auto">
+            <span class="ih-nw">{outdated() ? (loading() ? UPDATING_WORDS : STALE_WORDS) : countWords(shownTotal())}</span>
+            <Show when={why()}>
+              {(w) => (
+                <>
+                  {" "}
+                  <span class={narrow() ? "ih-why u-sr" : "ih-why"}>{w()}</span>
+                </>
+              )}
+            </Show>
+          </span>
         </Show>
         {/* No list at all: its line says why as it comes (an alert). Retry reading, and refused again, is said here. */}
         <Show when={failed() && (loading() || refused())}>
@@ -606,7 +618,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
       {/* A narrow page's why, once Retry is refused: it stays while Retry reads, so the rows move once. */}
       <Show when={narrow() && refused() && outdated()}>
         <p class="ih-said" aria-hidden="true">
-          {stale()}
+          <bdi>{stale()}</bdi>
         </p>
       </Show>
       <div class="ih-find">
@@ -659,7 +671,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
                     <Show when={i() > 0}>
                       <span class="ih-dot">{" · "}</span>
                     </Show>
-                    {wordsOf(k)}
+                    <bdi>{wordsOf(k)}</bdi>
                   </>
                 )}
               </For>
@@ -733,7 +745,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
                               <Show when={moreFailed()}>
                                 {(w) => (
                                   <span class="ih-more-w" data-reading={more() ? "1" : undefined}>
-                                    {more() ? LOADING_WORDS : w()}
+                                    <bdi>{more() ? LOADING_WORDS : w()}</bdi>
                                   </span>
                                 )}
                               </Show>

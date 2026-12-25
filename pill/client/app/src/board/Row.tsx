@@ -174,7 +174,7 @@ function Body(props: { b: BoardCtx; m: Row; full?: boolean; still?: boolean }): 
   const text = () => (props.m.deleted ? "" : task() && !props.full ? titleOf(props.m) : str(props.m.body));
   return (
     <Show when={!props.m.deleted} fallback={<span class="ab-gone">Removed</span>}>
-      <span class={task() ? "ab-task-title" : undefined}>
+      <span class={task() ? "ab-task-title" : undefined} dir="auto">
         <Words b={props.b} body={text()} still={props.still} />
       </span>
     </Show>
@@ -214,9 +214,9 @@ export function MsgRow(props: { b: BoardCtx; m: Accessor<Msg>; inThread?: boolea
       <Author b={props.b} m={m()} />
       <span class="ab-body">
         <Show when={!props.inThread && props.b.multi()}>
-          <Show when={!still()} fallback={<span class="ab-chn">#{str(m().path)}</span>}>
+          <Show when={!still()} fallback={<span class="ab-chn"><bdi>#{str(m().path)}</bdi></span>}>
             <a class="ab-chn" href={props.b.scopeHash(str(m().path))}>
-              #{str(m().path)}
+              <bdi>#{str(m().path)}</bdi>
             </a>
           </Show>
         </Show>

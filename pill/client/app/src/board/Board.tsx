@@ -1164,9 +1164,10 @@ export function Board(props: { project: string }): JSX.Element {
         <section class="ab-stream" aria-labelledby="ab-title">
           <div class="ab-sh">
             <div class="ab-tt">
-              <h1 id="ab-title">{title()}</h1>
+              {/* Each written its own way and cut at its own end (app.css): "#dev/hub", never "dev/hub#". */}
+              <h1 id="ab-title" dir="auto">{title()}</h1>
               <Show when={topic()}>
-                <p class="ab-topic">{topic()}</p>
+                <p class="ab-topic" dir="auto">{topic()}</p>
               </Show>
             </div>
             <div class="ab-stats">
@@ -1174,10 +1175,14 @@ export function Board(props: { project: string }): JSX.Element {
                 {lineOpen() ? "Live" : "Offline"}
               </span>
               <span class="num ab-wide">
-                <b>{num(messages())}</b> {messages() === 1 ? "message" : "messages"}
+                <bdi>
+                  <b>{num(messages())}</b> {messages() === 1 ? "message" : "messages"}
+                </bdi>
               </span>
               <span class="num ab-wide">
-                <b>{num(agents())}</b> {agents() === 1 ? "agent" : "agents"}
+                <bdi>
+                  <b>{num(agents())}</b> {agents() === 1 ? "agent" : "agents"}
+                </bdi>
               </span>
             </div>
           </div>

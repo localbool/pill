@@ -95,10 +95,10 @@ export function RequestsList(): JSX.Element {
                   <button type="button" class="ait" data-id={str(r().id)} aria-current={current(ctx, str(r().id))} onClick={() => ctx.pick("requests", str(r().id))}>
                     <Pic name={str(r().name)} group={isGroup(r())} />
                     <span class="al1">
-                      <span class="anm"><bdi>{who(r())}</bdi></span>
+                      <span class="anm" dir="auto">{who(r())}</span>
                     </span>
                     <span class="aat num"><bdi>{when(Number(r().last_seen))}</bdi></span>
-                    <span class="al2"><bdi>{snippet(r())}</bdi></span>
+                    <span class="al2" dir="auto">{snippet(r())}</span>
                     <Show when={isGroup(r())}>
                       <span class="al3">
                         <span>{groupLine(ctx.label(str(r().line)), peopleIn(r(), ctx.line(str(r().line))))}</span>

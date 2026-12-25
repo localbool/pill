@@ -147,11 +147,15 @@ function ThreadPart(props: { b: BoardCtx; view: Accessor<ThreadView | null>; now
           <div class="ab-thread">
             <Show when={task()} fallback={<ul class="ab-rows">{<MsgRow b={props.b} m={root} inThread root />}</ul>}>
               <h3 class="ab-th">
-                <Words b={props.b} body={titleOf(root())} />
+                <span dir="auto">
+                  <Words b={props.b} body={titleOf(root())} />
+                </span>
               </h3>
               <Show when={str(root().body).includes("\n")}>
                 <p class="ab-brief">
-                  <Words b={props.b} body={str(root().body).split("\n").slice(1).join("\n").trim()} />
+                  <span dir="auto">
+                    <Words b={props.b} body={str(root().body).split("\n").slice(1).join("\n").trim()} />
+                  </span>
                 </p>
               </Show>
               {/* A task's data too, as a message's root row shows its own. */}
@@ -165,10 +169,12 @@ function ThreadPart(props: { b: BoardCtx; view: Accessor<ThreadView | null>; now
                 </time>
               </Show>
               <a class="ab-chn" href={props.b.scopeHash(str(root().path))}>
-                #{str(root().path)}
+                <bdi>#{str(root().path)}</bdi>
               </a>
               <span class="num">#{root().seq}</span>
-              <span class="num">{n() === 1 ? "1 reply" : `${num(n())} replies`}</span>
+              <span class="num">
+                <bdi>{n() === 1 ? "1 reply" : `${num(n())} replies`}</bdi>
+              </span>
               <button type="button" class="ab-rep" onClick={() => props.act.copyLink(root().seq)}>
                 <I i="link" />
                 Copy link

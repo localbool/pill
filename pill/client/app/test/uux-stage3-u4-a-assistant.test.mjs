@@ -279,7 +279,7 @@ test("Pre-approve sheet: one rail, the sheet scrolls its body, groups by a rule,
   assert.doesNotMatch(sheetBody, /scrollbar-color/, "the body's thumb is the theme's, not --line");
   assert.doesNotMatch(ACSS, /\.apd[^{]*\{[^}]*scrollbar-color:var\(--line\)/, "no Pre-approve rule fades the thumb to --line");
   // A channel's name in its part ends in an ellipsis, never into the next part.
-  assert.match(PREAPPROVE, /<SegmentedControlItem value=\{l\} data-l=\{ctx\.label\(l\)\}><span class="asegl">\{ctx\.label\(l\)\}<\/span><\/SegmentedControlItem>/);
+  assert.match(PREAPPROVE, /<SegmentedControlItem value=\{l\} data-l=\{ctx\.label\(l\)\}><span class="asegl"><bdi>\{ctx\.label\(l\)\}<\/bdi><\/span><\/SegmentedControlItem>/);
   assert.match(ACSS, /\.apd \.asegl\{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);
   // Channel names to a finger are never cut to tell two lines apart (#20687: "iMessage" and "iMessage (Sendblue)" both
   // read "iMessa…" at 390): each part starts at its name's width and the row wraps; the chosen weight's room is held.
@@ -295,7 +295,7 @@ test("Pre-approve sheet: one rail, the sheet scrolls its body, groups by a rule,
   assert.match(ACSS, /\.apd :is\(\.awir,\.acapl\) \.sel\.pd-sel\.asel>select:hover:not\(:disabled\)\{[^}]*opacity:1\}/);
   // Focused, a select shows it by a deeper step (any outline it names is taken off by no-focus-outline.css: no focus rings).
   assert.match(ACSS, /\.apd :is\(\.awir,\.acapl\) \.sel\.pd-sel\.asel>select:focus-visible\{background-color:color-mix\(in srgb,var\(--text\) 9%,var\(--fld\)\);/);
-  assert.match(ACSS, /html\[data-u-at="phone"\] \.apd>\.u-sheet-h\{padding:4px 10px 8px 16px\}/, "Close clear of the phone's edge");
+  assert.match(ACSS, /html\[data-u-at="phone"\] \.apd>\.u-sheet-h\{padding-block:4px 8px;padding-inline:16px 10px\}/, "Close clear of the phone's edge");
   // The foot's buttons span the phone's foot, and take their own width on its one row on its side with the keys up.
   assert.match(ACSS, /\nhtml\[data-u-at="phone"\] \.apd>\.u-sheet-f>\.btn\{width:100%\}\n/, "full width on the phone");
   assert.match(ACSS, /\n@media \(max-height:500px\) and \(orientation:landscape\)\{html\[data-u-at="phone"\]\[data-u-kb\] \.apd>\.u-sheet-f>\.btn\{width:auto\}\}\n/, "their own width on its side with the keys up");
@@ -346,7 +346,7 @@ test("Pre-approve sheet: one rail, the sheet scrolls its body, groups by a rule,
 });
 
 test("Assistant header: Pre-approve keeps a 16px right margin (the board's scoped .main padding is outweighed)", () => {
-  assert.match(ACSS, /\.asx \.amh>\.amm,\.asx \.amh>\.apreb:not\(\.amm\+\.apreb\)\{margin-left:auto\}/, "wrapped under the tabs, still at the bar's end");
+  assert.match(ACSS, /\.asx \.amh>\.amm,\.asx \.amh>\.apreb:not\(\.amm\+\.apreb\)\{margin-inline-start:auto\}/, "wrapped under the tabs, still at the bar's end");
   assert.match(ACSS, /\.app\.r27>\.main\.asx\{overflow:hidden;padding:12px 16px 16px\}/);
   assert.match(ACSS, /\.app\.r27\.phn>\.main\.asx\{padding:0 var\(--phx,16px\) 12px\}/, "the phone keeps its own inset");
   assert.match(ACSS, /\.bd \.app\.r27>\.main\.asx\.asetup\{padding:0;gap:0\}/, "the channel wizard keeps none");

@@ -6,14 +6,6 @@
 .u-sheet.mbi-sheet {
   text-align: start;
 }
-/* The head's own room (unified.css, 20 before the title and 12 after Close; 16 and 4 on the phone) by the direction too, so
-   the title starts on the line its words do. */
-.u-sheet.mbi-sheet .u-sheet-h {
-  padding-inline: 20px 12px;
-}
-html[data-u-at="phone"] .u-sheet.mbi-sheet .u-sheet-h {
-  padding-inline: 16px 4px;
-}
 .u-sheet.mbi-sheet .mbi-sm {
   display: flex;
   align-items: center;

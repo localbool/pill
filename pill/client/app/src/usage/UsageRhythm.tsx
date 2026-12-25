@@ -9,6 +9,7 @@ import type { JSX } from "@solidjs/web";
 import { DAY_MS } from "@pill/sync";
 import type { UsageView } from "@pill/sync";
 import { List, Row } from "../kit";
+import { iso } from "../ui";
 import { count, money, stepDay } from "./price";
 import type { Stat } from "./price";
 
@@ -199,8 +200,8 @@ export function UsageRhythm(props: { view: UsageView; facts: Stat[]; phone: bool
               {(f) => (
                 <div>
                   <dt>{f.name}</dt>
-                  <dd class="uu-v">{f.value}</dd>
-                  <dd class="uu-s">{f.second}</dd>
+                  <dd class="uu-v">{iso(f.value)}</dd>
+                  <dd class="uu-s">{iso(f.second)}</dd>
                 </div>
               )}
             </For>
@@ -211,7 +212,7 @@ export function UsageRhythm(props: { view: UsageView; facts: Stat[]; phone: bool
           <For each={props.facts}>
             {(f) => (
               <li>
-                <Row name={f.name} second={f.second} trail={f.value} />
+                <Row name={f.name} second={f.second} trail={iso(f.value)} />
               </li>
             )}
           </For>

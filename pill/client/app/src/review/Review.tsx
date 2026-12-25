@@ -25,7 +25,7 @@ import { addPageNote, dismissPageNote, placeWords, shownOf, standing } from "../
 import type { Shown } from "../asks/pageNotes";
 import { pageKindOf, pageViewId } from "../asks/pageKind";
 import { HtmlView } from "../viz/HtmlView";
-import { cleanHtml, elementAt, keyStyles, quoteText, selectorOf } from "./marks";
+import { cleanHtml, elementAt, heldBy, keyStyles, quoteText, selectorOf } from "./marks";
 
 /**
  * A page of the record. `project`: the project the page belongs to, whose wiki's pictures it draws (none: only
@@ -111,7 +111,7 @@ export function PickPage(props: { content: string; id: string; on: boolean; onPi
   const [placed, setPlaced] = createSignal<Array<{ n: number; left: number; top: number; done: boolean }>>([]);
   const target = (e: Event) => {
     const hit = e.target instanceof Element ? e.target : null;
-    const el = hit?.closest(IMG_HOST) ?? hit;
+    const el = hit && (hit.closest(IMG_HOST) ?? heldBy(hit));
     return el && root && root.contains(el) && el !== root ? el : null;
   };
   /** Words selected in the page, and the element that holds them all. */
@@ -122,6 +122,7 @@ export function PickPage(props: { content: string; id: string; on: boolean; onPi
     const range = sel.rangeCount ? sel.getRangeAt(0) : null;
     let el: Node | null = range?.commonAncestorContainer ?? null;
     if (el && !(el instanceof Element)) el = el.parentElement;
+    if (el instanceof Element) el = heldBy(el);
     if (!quote || !(el instanceof Element) || !root.contains(el) || el === root) return null;
     const chars = Array.from(quote);
     return { el, quote: chars.length > 200 ? `${chars.slice(0, 200).join("")}…` : quote };

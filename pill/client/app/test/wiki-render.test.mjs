@@ -361,21 +361,34 @@ test("wiki pages in the app: pictures by project, diagrams drawn with nothing fe
       return t.slice(0, 128 << 10);
     })();
     const hostile = { brackets: "[".repeat(128 << 10), openers: "[a](".repeat(32 << 10), wiki: "[[a|".repeat(32 << 10), callouts: nested };
+    // One draw's time holds the machine's own noise too: the nested callouts take about 450 ms and now and then 960 on a
+    // busy one (job_01MAGBXSXQ3XK02DP5W0ZEA7GK), while a page that stalls the app does so every time. So a draw over the
+    // limit is drawn again, twice at most, each a new page of its own words (nothing kept from the last), and the page
+    // stalls only if none of the three is in time. The limit itself stays a second. No draw may take three, the first
+    // least of all: what is kept warm for the next ones would hide a stall only it has.
+    const TRIES = 3;
+    const CEILING = 3000;
     for (const [slug, body] of Object.entries(hostile)) {
-      // Through the app's own line: a 128 KiB body is longer than one command-line argument may be (`E2BIG`).
-      const w = await app.run(`__pill.the().send("wiki.write", ${q({ project, slug: `hostile-${slug}`, title: `Hostile ${slug}`, summary: "A page written to stall the app", body, expected_version: 0, change_summary: "New page" })}).answer`);
-      assert.equal(w?.ok, true, q(w).slice(0, 300));
-      const t0 = Date.now();
-      await open(app, project, `hostile-${slug}`, `Hostile ${slug}`);
-      // Its longest words (a callout's title is words of its own, drawn first).
-      await app.until(`Math.max(0, ...[...document.querySelectorAll('.wk .wk-body .wk-md')].map((e) => e.textContent.length)) > 1000`, 20_000);
-      const ms = Date.now() - t0;
-      console.log(`hostile ${slug}: drawn in ${ms} ms`);
-      assert.ok(ms < 1000, `${slug}: ${ms} ms`);
-      // Still answering at once.
-      const t1 = Date.now();
-      await app.run(`1`);
-      assert.ok(Date.now() - t1 < 1000);
+      const took = [];
+      while (took.length < TRIES && !(took.at(-1) < 1000)) {
+        const again = took.length ? `-${took.length + 1}` : "";
+        const title = `Hostile ${slug}${again}`;
+        // Through the app's own line: a 128 KiB body is longer than one command-line argument may be (`E2BIG`).
+        const w = await app.run(`__pill.the().send("wiki.write", ${q({ project, slug: `hostile-${slug}${again}`, title, summary: "A page written to stall the app", body: again ? body.slice(0, -again.length) + again : body, expected_version: 0, change_summary: "New page" })}).answer`);
+        assert.equal(w?.ok, true, q(w).slice(0, 300));
+        const t0 = Date.now();
+        await open(app, project, `hostile-${slug}${again}`, title);
+        // Its longest words (a callout's title is words of its own, drawn first).
+        await app.until(`Math.max(0, ...[...document.querySelectorAll('.wk .wk-body .wk-md')].map((e) => e.textContent.length)) > 1000`, 20_000);
+        took.push(Date.now() - t0);
+        console.log(`hostile ${slug}${again}: drawn in ${took.at(-1)} ms`);
+        assert.ok(took.at(-1) < CEILING, `${slug}${again}: drawn in ${took.at(-1)} ms, over ${CEILING} (all: ${took.join(", ")})`);
+        // Still answering at once, whichever draw it is.
+        const t1 = Date.now();
+        await app.run(`1`);
+        assert.ok(Date.now() - t1 < 1000);
+      }
+      assert.ok(took.at(-1) < 1000, `${slug}: ${took.join(", ")} ms, over a second every time`);
     }
     // Nested callouts: cut out four deep, the rest one quote.
     await open(app, project, "hostile-callouts", "Hostile callouts");

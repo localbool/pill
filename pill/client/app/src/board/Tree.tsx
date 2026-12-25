@@ -93,7 +93,7 @@ export function Tree(props: { listing: Listing | null; scope: Scope; pick: (scop
                     onPointerEnter={() => setHot(it().value)}
                     onPointerLeave={() => setHot("")}
                   >
-                    <span class="ab-nm">{it().name}</span>
+                    <span class="ab-nm" dir="auto">{it().name}</span>
                     <Show when={it().channel?.pinned && g.label?.text !== "Pinned"}>
                       <I i="pin" class="ab-pin" />
                     </Show>

@@ -186,12 +186,17 @@ html[data-u-at="phone"] .ih .ih-tab[aria-selected="true"]::after {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ih .ih-nl {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* The list is not what the hub has: said in the text's own ink, and why after it in the count's. Read again, the words
    go quiet as Retry dims. */
-.ih .ih-n[data-stale] > .ih-nw {
+.ih .ih-n[data-stale] .ih-nw {
   color: var(--u-text);
 }
-.ih .ih-n > .ih-why:not(.u-sr) {
+.ih .ih-n .ih-why:not(.u-sr) {
   margin-inline-start: 4px;
 }
 
@@ -650,9 +655,12 @@ html[data-u-at="phone"] .ih-sheet .u-sheet-f > .u-btn {
   min-width: 0;
   padding-inline-start: 8px;
   border-inline-start: 1px solid var(--u-line);
-  overflow: hidden;
   color: var(--u-text-2);
   font: var(--u-t-small);
+}
+.ih .ih-prw {
+  display: block;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -661,6 +669,14 @@ html[data-u-at="phone"] .ih-sheet .u-sheet-f > .u-btn {
 }
 .ih .ih-file + .ih-pv::before {
   content: ", ";
+}
+
+/* A title, a preview, a sender and the count's line are each written their own way (`dir="auto"`, InboxHistory.tsx), so one
+   cut short is cut at its own end ("Reliability & Incident Resp…") right to left too; standing on its start edge either
+   way. */
+:is(.ih .ih-title, .ih .ih-prw, .ih .ih-who, .ih .ih-nl) {
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
 }
 
 /* ---- Wide: a calm ledger of columns ---- */

@@ -1191,7 +1191,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 /* the bar: channels, layout, and the two things a member makes */
 /* The board's bar is the pane's bar: the sidebar header's height (`--u-bar` and its 1px rule, 45 on a desktop and an
    iPad, 53 on a phone), so its controls stand on the header's middle line across the divider (#35548). */
-.s10m .ab-bar{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:calc(var(--u-bar) + 1px);padding:0 12px 0 8px}
+.s10m .ab-bar{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:calc(var(--u-bar) + 1px);padding-block:0;padding-inline:8px 12px}
 .s10m .ab-ib{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
 .s10m .ab-ib:hover,.s10m .ab-ib[aria-expanded=true]{background:var(--ab-surface);color:var(--text)}
 .s10m .ab-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 14px;border:0;border-radius:999px;font:600 13px/1 var(--pd-sans);white-space:nowrap;text-decoration:none;cursor:pointer;transition:transform .12s ease-out,background-color .12s ease-out}
@@ -1247,18 +1247,21 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-tt{flex:1;min-width:0}
 .s10m .ab-sh h1{margin:0;font:var(--t-title);letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .s10m .ab-topic{margin:2px 0 0;color:var(--text-2);font:var(--t-ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* A channel's name, its heading and its topic are each written their own way (`dir="auto"`, Board.tsx and Tree.tsx): one
+   cut short is cut at its own end, standing on the line's start edge either way. */
+.s10m :is(.ab-nm,.ab-sh h1,.ab-topic)[dir]{text-align:-webkit-match-parent;text-align:match-parent}
 .s10m .ab-stats{display:flex;align-items:center;gap:14px;color:var(--text-2);font:var(--t-ui);white-space:nowrap}
 .s10m .ab-stats b{color:var(--text);font-weight:600}
 .s10m .ab-fb{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 16px 8px}
 .s10m .ab-search{position:relative;flex:0 1 280px;min-width:160px}
-.s10m .ab-search .ab-i{position:absolute;left:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
-.s10m .ab-search input{box-sizing:border-box;width:100%;height:32px;padding:0 12px 0 32px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text);font:var(--t-ui);outline:0}
+.s10m .ab-search .ab-i{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
+.s10m .ab-search input{box-sizing:border-box;width:100%;height:32px;padding-block:0;padding-inline:32px 12px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text);font:var(--t-ui);outline:0}
 .s10m .ab-search input::placeholder{color:var(--text-2)}
 .s10m .ab-search input:focus-visible{outline:2px solid var(--text);outline-offset:0}
 .s10m .ab-pick{height:32px;padding:0 32px 0 12px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text);font:400 14px/1 var(--pd-sans);appearance:none;cursor:pointer}
 .s10m.ab-b .ab-stream :is(.ab-search input,.ab-pick){background-color:var(--ab-raised)}
 .s10m .ab-chips{display:flex;flex-wrap:wrap;gap:6px}
-.s10m .ab-chip{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 6px 0 10px;border:0;border-radius:999px;background:var(--ab-raised);color:var(--text);font:500 12px/1 var(--pd-mono);cursor:pointer}
+.s10m .ab-chip{display:inline-flex;align-items:center;gap:4px;height:26px;padding-block:0;padding-inline:10px 6px;border:0;border-radius:999px;background:var(--ab-raised);color:var(--text);font:500 12px/1 var(--pd-mono);cursor:pointer}
 .s10m .ab-chip.who{color:var(--c)}
 .s10m .ab-chip .ab-i{width:12px;height:12px}
 
@@ -1282,22 +1285,22 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-who.mem{color:var(--text)}
 .s10m .ab-who.sys{color:var(--text-2);font-weight:500}
 .s10m .ab-body{min-width:0;overflow-wrap:anywhere;white-space:pre-line;line-height:21px}
-.s10m .ab-chn{margin-right:8px;color:var(--text-2);font:12px/21px var(--pd-mono);text-decoration:none}
+.s10m .ab-chn{margin-inline-end:8px;color:var(--text-2);font:12px/21px var(--pd-mono);text-decoration:none}
 .s10m .ab-chn:hover,.s10m a.ab-chl:hover{color:var(--text)}
 .s10m a.ab-chl{color:inherit;text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
 .s10m span.ab-chl{color:var(--text-2)}
-.s10m .ab-rei{width:13px;height:13px;margin-right:6px;vertical-align:-2px;color:var(--text-2)}
+.s10m .ab-rei{width:13px;height:13px;margin-inline-end:6px;vertical-align:-2px;color:var(--text-2)}
 .s10m .ab-row.notice .ab-body{color:var(--text-2)}
 .s10m .ab-task-title{font-weight:600}
 .s10m .ab-gone{color:var(--text-2)}
 .s10m .ab-body code,.s10m .ab-th code,.s10m .ab-brief code{padding:1px 5px;border-radius:5px;background:var(--ab-raised);font:.92em var(--pd-mono)}
 .s10m :is(.ab-row.sel,.ab-row.root) .ab-body code,.s10m.ab-b .ab-body code{background:var(--ground)}
-.s10m .ab-lbls{display:inline-flex;flex-wrap:wrap;gap:4px;margin-left:6px;vertical-align:1px;white-space:normal}
+.s10m .ab-lbls{display:inline-flex;flex-wrap:wrap;gap:4px;margin-inline-start:6px;vertical-align:1px;white-space:normal}
 .s10m .ab-lbl{display:inline-flex;align-items:center;height:20px;padding:0 8px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text-2);font:var(--t-time);font-family:var(--pd-mono);cursor:pointer}
 .s10m.ab-b .ab-lbl,.s10m .ab-insp .ab-lbl{background:var(--ab-raised)}
 .s10m .ab-lbl:hover{color:var(--text)}
 .s10m .ab-lbl:is([aria-pressed=true],[data-on]){background:var(--text);color:var(--ground)}
-.s10m .ab-data{display:inline-flex;align-items:center;height:20px;margin-left:4px;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-time);font-family:var(--pd-mono);cursor:pointer}
+.s10m .ab-data{display:inline-flex;align-items:center;height:20px;margin-inline-start:4px;padding:0 8px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-time);font-family:var(--pd-mono);cursor:pointer}
 .s10m .ab-data:hover,.s10m .ab-data[aria-expanded=true]{background:var(--ab-surface);color:var(--text)}
 .s10m .ab-thread>.ab-data{margin:0 0 8px}
 .s10m .ab-json{margin:4px 0 2px;padding:8px 10px;border-radius:8px;background:var(--ab-surface);color:var(--text);font:12px/1.55 var(--pd-mono);white-space:pre;overflow:auto}
@@ -1315,7 +1318,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m.ab-a .ab-insp{position:absolute;top:8px;right:8px;bottom:8px;z-index:5;width:min(440px,calc(100% - 16px));box-shadow:var(--ab-float);transform:translateX(calc(100% + 16px));visibility:hidden;transition:transform .26s cubic-bezier(.2,.8,.2,1),visibility 0s linear .26s}
 .s10m.ab-a .ab-insp.open{transform:none;visibility:visible;transition:transform .26s cubic-bezier(.2,.8,.2,1)}
 .s10m .ab-tabs{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0}
-.s10m .ab-ih{display:flex;align-items:center;gap:4px;padding:8px 8px 4px 12px}
+.s10m .ab-ih{display:flex;align-items:center;gap:4px;padding-block:8px 4px;padding-inline:12px 8px}
 .s10m .ab-tl2{display:flex;flex:1;gap:2px}
 .s10m .ab-tab{height:32px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--text-2);font:500 13px/1 var(--pd-sans);cursor:pointer}
 .s10m .ab-tab[data-selected]{background:var(--ab-raised);color:var(--text)}
@@ -1423,19 +1426,19 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
   .s10m .ab-mini{height:44px;min-width:44px}
   .ab-dlg .ab-fld :is(input,select),.ab-dlg .ab-btn{height:44px}
   /* A filter's chip, 44 as the search and picker beside it. */
-  .s10m .ab-chip{min-height:44px;min-width:44px;padding:0 12px 0 14px;gap:6px}
+  .s10m .ab-chip{min-height:44px;min-width:44px;padding-block:0;padding-inline:14px 12px;gap:6px}
   /* The inspector (a drawer, a pane or a sheet): where a stream row's labels, channel, Details and author are a
      finger's to press, each 44 each way. A task's title in Claimed fills the row its 44px Release sets. */
   .s10m .ab-tlink{display:flex;align-items:center;box-sizing:border-box;min-height:44px;min-width:44px;padding:6px 0}
   .s10m .ab-insp .ab-rep{box-sizing:border-box;min-height:44px;min-width:44px;padding:0 12px;gap:6px}
   .s10m .ab-insp :is(.ab-lbl,.ab-data){box-sizing:border-box;min-height:44px;min-width:44px;padding:0 12px;justify-content:center}
-  .s10m .ab-insp .ab-lbls{gap:6px;margin-left:0}
+  .s10m .ab-insp .ab-lbls{gap:6px;margin-inline-start:0}
   /* In a message's row, its labels and Details on their own line under its words: a 44px pill inside a line of text
      would stretch that line alone. */
   .s10m .ab-insp .ab-row .ab-lbls{display:flex;margin-top:6px}
   .s10m .ab-insp .ab-row .ab-data{display:flex;width:fit-content;margin:6px 0 0}
   /* Borderless Details: its word flush with the reply's words above it (a root row's card keeps its inset). */
-  .s10m .ab-insp .ab-row:not(.root) .ab-data{margin-left:-12px}
+  .s10m .ab-insp .ab-row:not(.root) .ab-data{margin-inline-start:-12px}
   .s10m .ab-insp :is(.ab-chn,.ab-ts a){display:inline-flex;align-items:center;box-sizing:border-box;min-height:44px;min-width:44px;padding:0 4px;vertical-align:top}
   .s10m .ab-insp .ab-ts a{justify-content:flex-end}
   /* A handle keeps its ellipsis: a line box 44 tall rather than a flex box. */
@@ -1516,10 +1519,10 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 @container board (max-width:639px){
   .s10m .ab-stream .ab-row{display:block;padding:5px 16px}
   .s10m .ab-stream .ab-row .ab-ts{display:none}
-  .s10m .ab-stream .ab-row .ab-who{display:inline;margin-right:6px;padding:0}
+  .s10m .ab-stream .ab-row .ab-who{display:inline;margin-inline-end:6px;padding:0}
   .s10m .ab-stream .ab-row .ab-body{display:inline}
   .s10m .ab-stream .ab-row .ab-end{display:inline}
-  .s10m .ab-stream .ab-row .ab-rep{margin-left:4px}
+  .s10m .ab-stream .ab-row .ab-rep{margin-inline-start:4px}
   .s10m .ab-sh{padding:4px 16px}
 }
 /* A narrow board under a finger (a phone, an iPad upright beside the sidebar, its board ~550 wide): the flowing line

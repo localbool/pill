@@ -175,7 +175,10 @@ html[data-u-at="phone"] .uu-notes .uu-link {
   outline: 2px solid var(--u-text);
   outline-offset: 4px;
 }
+/* Time runs from the left on any page, and an amount stands over its line's left end: right to left, a label's start
+   would be its right end, and "$40" would run off the plot. */
 .uu-svg {
+  direction: ltr;
   display: block;
   max-width: 100%;
   height: auto;

@@ -1597,13 +1597,6 @@ html[data-u-at="phone"] .u-sheet.u-sheet-in.ntp-sheet > .u-sheet-b {
   padding-bottom: 0;
   overflow: hidden;
 }
-/* Its title over the field's start in either direction (the kit's head says its insets by side, and the page its text). */
-html[data-u-at="phone"] .ntp-sheet > .u-sheet-h {
-  padding-inline: 16px 4px;
-}
-.ntp-sheet > .u-sheet-h > h2 {
-  text-align: start;
-}
 .ntp-sheet .ntp {
   grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;

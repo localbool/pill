@@ -61,6 +61,7 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
     });
   assert.deepEqual(each(":is(.a, .b > .c) .d, .e > use[href=\"#i-chev\"]"), [".a .d", ".b>.c .d", ".e"]);
   const covered = each(reset[0].slice(4, reset[0].lastIndexOf(`)${RTL}`)));
+  const listed = [...covered];
   // And every other mark this sheet stands aside for (the rows whose `<use>` it turns instead).
   for (const [s, b] of rules(t, /\[dir=rtl\]/)) if (b === "scale: none;" && s !== reset[0]) covered.push(...each(s.replaceAll(RTL, "")));
   // The context menu's submenu chevron and its Back item (context-menu.css), mirrored there already.
@@ -87,6 +88,18 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
   const NOT_SPRITE = new Set([".bd .app.r27>.sb-pull>.sb-grip>svg", ".s10k .rn[data-side=out] .cctail", ".vw-marr", ".hv-src>.hv-ic", ".th .run-asked .act-i"]);
   const missing = found.filter(([, s]) => !NOT_SPRITE.has(s) && !covered.includes(s)).map(([f, s]) => `${f}: ${s}`);
   assert.deepEqual([...new Set(missing)], [], "a mirrored mark the reset misses: it would point back");
+  // And the other way: a mark the list stands aside for that no longer turns itself would point as left to right does.
+  const own = new Set(found.map(([, s]) => s));
+  const stale = (list, turns) => list.filter((s) => !turns.has(s));
+  assert.deepEqual(stale([".a>.x", ".b>.y"], new Set([".a>.x"])), [".b>.y"], "the guard's own measure");
+  assert.deepEqual(stale(listed, own), [], "a mark the reset lists with no turn of its own left: take it off the list");
+  // The marks this sheet turns itself, by their `<use>`: their reset has that turn beside it, and no other sheet turns
+  // them again, by any property (`transform: scaleX(-1)` there would compose with this sheet's `scale` and undo it).
+  const byUse = rules(t, /^(?!svg:has).*> use:is\(/).flatMap(([s, b]) => (assert.match(b, /^scale: -1 1;/, s), each(s.replaceAll(RTL, "").replace(/ > use:is\(.*$/, " > use"))));
+  assert.deepEqual([...byUse].sort(), covered.filter((s) => !listed.includes(s)).sort(), "each reset row's `<use>` turned, and no other's");
+  const twice = (turns) => turns.filter(([, s]) => byUse.includes(s)).map(([f, s]) => `${f}: ${s}`);
+  assert.deepEqual(twice([["x.css", ".us-row-e>.ic"], ["x.css", ".fh>.chv"]]), ["x.css: .us-row-e>.ic"], "the guard's own measure");
+  assert.deepEqual(twice(found), [], "a row's chevron turned a second time in another sheet");
   for (const s of [".fh>.chv", ".cl-h .hf>.chv", ".th .wkh>.fold.wk>.chv", ".th .hseam-btn>.chv", ".ia-card>.ia-chev", ".bd .rq-step .ic", ".te-rj svg", ".upa .pfn-cv", ".upr .pfn-cv", ".upw .pfn-cv", ".nvr>.nvv"])
     assert.ok(covered.includes(s), `${s} reset`);
 });
@@ -94,7 +107,7 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
 test("B: a row whose chevron's ink a <use> translate draws onto the end edge turns its <use>, never its <svg> (the translate stays the way it says)", () => {
   const t = css("design/rtl-chevrons.css");
   // A Settings row's pair and a Places phone row's pair, each its own rule (no `.plc2` rule on a Settings row's parts).
-  for (const head of [/^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic\):is/, /^\.plc2 \.pls-nodes \.nds > li\.ndr-p \.an > \.cv:is/]) {
+  for (const head of [/^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv\):is/, /^\.plc2 \.pls-nodes \.nds > li\.ndr-p \.an > \.cv:is/]) {
     const svgReset = rules(t, head).find(([s]) => !s.includes("> use"));
     const useTurn = rules(t, head).find(([s]) => s.includes("> use"));
     assert.ok(svgReset && useTurn, String(head));
@@ -190,9 +203,10 @@ test("C: a page's pane keeps its side padding by the words' direction, and so do
 test("C: code, changes and job output left to right on any page, an isolate; review notes take the page's direction back", () => {
   const t = css("design/structured-content.css");
   assert.ok(
-    t.includes('.pz-d :is(pre, [data-code], [data-gutter]), .pz-w[data-markdown="root"] [data-markdown="code-block"] pre, .pz-w[data-markdown="root"] :not(pre) > [data-markdown="code"], .u-code-b, pre.ald-cmd, pre.ald-o, pre.tfail-o, pre.cbc, pre.jop, pre.wk-blk-src, .dla-long-scroll, pre.dla-plain, pre.dla-raw, pre.uw-raw, pre.um-int-why-raw, pre.u-toast-details-code { direction: ltr; unicode-bidi: isolate; }'),
-    "the code, a loading change's pre, the fenced block's lines, an inline span, a kit code block, a tool call's command and output, a failure's detail, a command block and its output, a wiki block's source, a deliverable's large, plain and raw text, a channel's, an integration's and a toast's raw details",
+    t.includes('.pz-d :is(pre, [data-code], [data-gutter]), .pz-w[data-markdown="root"] [data-markdown="code-block"] pre, .pz-w[data-markdown="root"] :not(pre) > [data-markdown="code"], .u-code-b, pre.ald-cmd, pre.ald-o, pre.tfail-o, pre.cbc, pre.jop, pre.wk-blk-src, .dla-long-scroll, pre.dla-plain, pre.dla-raw, pre.uw-raw, pre.um-int-why-raw, pre.u-toast-details-code, .onb-prompt > pre, .us-code > code { direction: ltr; unicode-bidi: isolate; }'),
+    "the code, a loading change's pre, the fenced block's lines, an inline span, a kit code block, a tool call's command and output, a failure's detail, a command block and its output, a wiki block's source, a deliverable's large, plain and raw text, a channel's, an integration's and a toast's raw details, the setup prompt, a Settings code line",
   );
+  assert.ok(t.includes(`pre.pgr-txt${RTL} { unicode-bidi: plaintext; }`), "a plain-text page's lines each by their own words, never forced left to right");
   // Slotted into diffs' shadow root, a review note is the page's own: it takes the page's direction back there.
   assert.ok(t.includes(":is(.chg .pzn, .dla-line-note):is([dir=rtl],[dir=rtl] *) { direction: rtl; unicode-bidi: isolate; }"), "a review note reads the page's way");
   assert.doesNotMatch(t, /\.pz-an\b/, "no rule on a class diffs never draws");
@@ -201,7 +215,7 @@ test("C: code, changes and job output left to right on any page, an isolate; rev
   assert.doesNotMatch(t, /\.u-code-b pre/, "the scroller itself, never only its pre");
   assert.doesNotMatch(t, /\.u-code-h[^{]*\{[^}]*direction/, "the kit block's header keeps the page's");
   // Each of those is drawn as a box of its own, its head or status line outside it: never turned with it.
-  for (const [f, m] of [["jobs/Play.tsx", '<pre class="cbc" '], ["jobs/Output.tsx", '<pre class="jop" '], ["wiki/Mermaid.tsx", '<pre class="wk-blk-src">'], ["wiki/brandBlocks.tsx", '<pre class="wk-blk-src">'], ["deliverables/adapters/CodeAndDocsAdapter.tsx", '<div class="dla-long-scroll" '], ["deliverables/adapters/CodeAndDocsAdapter.tsx", '<pre class="out dla-plain" '], ["deliverables/adapters/CodeAndDocsAdapter.tsx", '<pre class="out dla-raw">'], ["assistant/setup/ConnectStep.tsx", '<pre class="uw-raw">'], ["settings/integrations/parts.tsx", '<pre class="um-int-why-raw" '], ["kit/Toast.tsx", '<pre class="u-toast-details-code">']])
+  for (const [f, m] of [["jobs/Play.tsx", '<pre class="cbc" '], ["jobs/Output.tsx", '<pre class="jop" '], ["wiki/Mermaid.tsx", '<pre class="wk-blk-src">'], ["wiki/brandBlocks.tsx", '<pre class="wk-blk-src">'], ["deliverables/adapters/CodeAndDocsAdapter.tsx", '<div class="dla-long-scroll" '], ["deliverables/adapters/CodeAndDocsAdapter.tsx", '<pre class="out dla-plain" '], ["deliverables/adapters/CodeAndDocsAdapter.tsx", '<pre class="out dla-raw">'], ["assistant/setup/ConnectStep.tsx", '<pre class="uw-raw">'], ["settings/integrations/parts.tsx", '<pre class="um-int-why-raw" '], ["kit/Toast.tsx", '<pre class="u-toast-details-code">'], ["onboarding/AgentStep.tsx", '<div class="onb-prompt">\n        <pre '], ["settings/Form.tsx", 'aria-label={props.label}>\n      <code>{props.text}</code>'], ["asks/PageReview.tsx", '<pre class="pgr-txt">'], ["review/Review.tsx", '<pre class="pgr-txt">']])
     assert.ok(raw(f).includes(m), `${f}: ${m}`);
   assert.doesNotMatch(t, /\.(?:cbk|cbhd|jo|jos|dla-more|dla-long)(?![\w-])[^{}]*\{[^}]*direction/, "the block's head, status and footer keep the page's");
   // The live probe mounts the kit's own markup: kept as kit/Code.tsx draws it.
@@ -246,8 +260,8 @@ test("A: Places, the Inbox, the Assistant and a change's counts isolate their mi
   assert.equal(phone.match(/<bdi>\{meta\(\)\}<\/bdi>/g)?.length, 2, "who asked, on the phone");
   for (const s of ["<bdi>{titleOf(a())}</bdi>", "<bdi>{gist()}</bdi>", "<bdi>{title()}</bdi>", "<bdi>{from.who()}</bdi>", "<bdi>+{r().says.length - 1}</bdi>", "<bdi>{parts().title || noticeLead(n())}</bdi>"]) assert.ok(phone.includes(s), `MobileInbox: ${s}`);
   const approved = raw("assistant/Approved.tsx");
-  for (const s of ["<bdi>{nameOf(c())}</bdi>", "<bdi>{shownFor(props.c, a())}</bdi>", "<bdi>{docsLine(docs())}</bdi>", "<bdi>{fromOf(props.c, ctx.label)}</bdi>", "<bdi>{props.handle}</bdi>"]) assert.ok(approved.includes(s), `Approved: ${s}`);
-  assert.ok(raw("assistant/Requests.tsx").includes("<bdi>{who(r())}</bdi>"), "Requests' names");
+  for (const s of ['<span class="anm" dir="auto">{nameOf(c())}</span>', '<span class="al2" dir="auto">{last(str(ctx.owner()?.id))!.text}</span>', '<span class="al2" dir="auto">{tier === "blocked"', "<bdi>{shownFor(props.c, a())}</bdi>", "<bdi>{docsLine(docs())}</bdi>", "<bdi>{fromOf(props.c, ctx.label)}</bdi>", "<bdi>{props.handle}</bdi>"]) assert.ok(approved.includes(s), `Approved: ${s}`);
+  for (const s of ['<span class="anm" dir="auto">{who(r())}</span>', '<span class="al2" dir="auto">{snippet(r())}</span>']) assert.ok(raw("assistant/Requests.tsx").includes(s), `Requests: ${s}`);
   assert.ok(raw("assistant/parts.tsx").includes("<bdi>{props.shown}</bdi>"), "a contact's name in place");
   // One isolate inside the span that is styled by its place (`.l1>.akr-wt`, `.sb-more>.sb-unread`), round all it says.
   assert.match(needs, /<span class="akr-wt num">\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<bdi>\s*<Show when=\{updated\(\)\}>[\s\S]*?\{behind\(a\(\)\)\} behind<\/Show>\s*<\/bdi>\s*<\/span>/, "Updated, 3 behind");
@@ -274,6 +288,105 @@ test("A: Places, the Inbox, the Assistant and a change's counts isolate their mi
   assert.doesNotMatch(raw("assistant/Assistant.tsx"), /<bdi>/);
 });
 
+test("A: words that may be cut are written their own way on the page's edge: Home's overview, Inbox History, a release (Wave 2)", () => {
+  // An isolate in a clipped line is cut at its first letters right to left ("...bility & Incident Response, Hive"): the
+  // box that clips takes its words' direction itself (`dir="auto"`), and stands on the page's edge by `match-parent`.
+  const glance = raw("glance/Glance.tsx");
+  for (const c of ["gl-t", "gl-s", "gl-e"]) {
+    const all = glance.match(new RegExp(`<span class="${c}"[^>]*>`, "g")) ?? [];
+    assert.ok(all.length >= 2 && all.every((s) => s.includes('dir="auto"')), `Glance .${c}: ${all.join(" ")}`);
+  }
+  assert.ok(glance.includes('<span class="one" dir="auto">{r().says[0]}</span>'), "what the answer's button sends");
+  assert.match(glance, /<span class="gl-x num">\s*<bdi>\+\{r\(\)\.says\.length - 1\}<\/bdi>/, "+1, never 1+");
+  assert.equal(glance.match(/<span class="gl-a num">\s*<bdi>\{shortAgo\(/g)?.length, 2, "how long ago");
+  assert.ok(glance.includes("<bdi>{props.n} behind</bdi>"), "3 behind");
+  assert.ok(css("glance/glance.css").includes(":is(.gl-t,.gl-s,.gl-e)[dir]{text-align:-webkit-match-parent;text-align:match-parent}"));
+  const history = raw("asks/InboxHistory.tsx");
+  for (const s of ['<span class="ih-title" dir="auto">{titleOf(e)}</span>', '<span class="ih-prw" dir="auto">', '<span class="ih-who" dir="auto">{metaWords(placeWords(e), e.who)}</span>', "<bdi>{when(e.at)}</bdi>", "<bdi>{kindWord(e)}</bdi>", "<bdi>{statusWord({ status: statusOf(e) })}</bdi>", "<bdi>{wordsOf(k)}</bdi>", "<bdi>{stale()}</bdi>", '<span class="ih-nl" dir="auto">', "<bdi>{more() ? LOADING_WORDS : w()}</bdi>"])
+    assert.ok(history.includes(s), `InboxHistory: ${s}`);
+  assert.ok(css("asks/inbox-history.css").includes(":is(.ih .ih-title, .ih .ih-prw, .ih .ih-who, .ih .ih-nl) { text-align: -webkit-match-parent; text-align: match-parent; }"));
+  // The box that draws a hairline before the words is the row's, never the words': turned with them it would jump to
+  // their far side.
+  for (const [f, box] of [["asks/InboxHistory.tsx", "ih-pre"], ["asks/InboxHistory.tsx", "ih-n num"], ["deliverables/release/AppBuildCard.tsx", "rlc-chip[^\"]*"]]) assert.doesNotMatch(raw(f), new RegExp(`class="${box}"[^>]*\\bdir=`), `${f}: .${box} turned with its words`);
+  const card = raw("deliverables/release/AppBuildCard.tsx"), sheet = css("deliverables/release/release-card.css");
+  for (const s of ['<p class="rlc-name" dir="auto">', '<span dir="auto">{r().label}</span>', '<span dir="ltr">{url()', "<bdi>{versionSummary(r())}</bdi>", "<bdi>{size()}</bdi>", "<bdi>{artifactLabel(r().artifact_type)}</bdi>", "<bdi>{w}</bdi>", "<bdi>{d.before}</bdi>", "<bdi>{d.after}</bdi>", "<bdi>{d.delta}</bdi>"]) assert.ok(card.includes(s), `AppBuildCard: ${s}`);
+  assert.ok(sheet.includes(":is(.rlc-name,.rlc-chip.is-label>span,.rlc-url>span)[dir]{text-align:-webkit-match-parent;text-align:match-parent}"));
+  assert.ok(sheet.includes(".rlc-sum>.rlc-chev:is([dir=rtl],[dir=rtl] *){scale:-1 1}"), "a folded part's mark points the words' way");
+  for (const [s, b] of rules(sheet, /./)) assert.ok(!PHYSICAL.test(b) && !/text-align\s*:\s*(?:left|right)/.test(b), `release-card.css ${s}: a physical side in ${b}`);
+});
+
+test("A: Pre-approve, the board, Usage, a path, a page's lead and Agent Activity isolate their mixed labels (Wave 2)", () => {
+  for (const [f, all] of [
+    ["assistant/Preapprove.tsx", ['dir="ltr"', "<bdi>Anyone can say they're {name().trim()}. Their first message waits for your OK.</bdi>", "<bdi>{why()}</bdi>", "<bdi>{o[1]}</bdi>", "<bdi>{ctx.label(l)}</bdi>"]],
+    ["board/Tree.tsx", ['<span class="ab-nm" dir="auto">{it().name}</span>']],
+    ["board/Board.tsx", ['<h1 id="ab-title" dir="auto">{title()}</h1>', '<p class="ab-topic" dir="auto">{topic()}</p>']],
+    ["board/Inspector.tsx", ["<bdi>#{str(root().path)}</bdi>", '<bdi>{n() === 1 ? "1 reply" : `${num(n())} replies`}</bdi>']],
+    ["usage/Usage.tsx", ["<Note>\n          <bdi>", "{iso(s.value)}", "{iso(s.second)}"]],
+    ["usage/UsageRhythm.tsx", ["{iso(f.value)}</dd>", "{iso(f.second)}", "trail={iso(f.value)}"]],
+    ["settings/DetailParts.tsx", ['<p class="us-lead">{iso(props.lead)}</p>']],
+    ["agents/AgentDiscussions.tsx", ["<bdi>{when()}</bdi></time>", '<td class="ags-c ags-c1" dir="auto">', '<td class="ags-c ags-c2" dir="auto">{by()}</td>', "<bdi>{count()}</bdi>", '<span class="ags-t" dir="auto">{title()}</span>', '<span class="ags-by" dir="auto">{by()}</span>']],
+  ])
+    for (const s of all) assert.ok(raw(f).includes(s), `${f}: ${s}`);
+  assert.match(raw("board/Inspector.tsx"), /<h3 class="ab-th">\s*<span dir="auto">[\s\S]*?<p class="ab-brief">\s*<span dir="auto">/, "a task's title and its brief");
+  // What clips takes the words' direction itself, so an isolate inside it, which `dir="auto"` never reads, is a mistake.
+  for (const [f, c] of [["board/Tree.tsx", "ab-nm"], ["board/Board.tsx", "ab-topic"], ["agents/AgentDiscussions.tsx", "ags-t"], ["asks/InboxHistory.tsx", "ih-nw"]]) assert.doesNotMatch(raw(f), new RegExp(`class="${c}"[^>]*>\\s*<bdi>`), `${f}: .${c}`);
+  const PARENT = "text-align:-webkit-match-parent;text-align:match-parent";
+  assert.ok(css("design/app.css").includes(`.s10m :is(.ab-nm,.ab-sh h1,.ab-topic)[dir]{${PARENT}}`), "the board's cut words on their line's start edge");
+  assert.ok(css("agents/agents.css").includes(".ags :is(.ags-c1, .ags-c2, .ags-t, .ags-by)[dir] { text-align: -webkit-match-parent; text-align: match-parent; }"));
+  assert.ok(css("design/assistant.css").includes(`.ait :is(.anm,.al2)[dir]{${PARENT}}`), "a contact's name and last words");
+  assert.ok(css("design/assistant.css").includes(`.apd .ainp[dir]{${PARENT}}`) && !/match-parent/.test(raw("assistant/Preapprove.tsx")), "Pre-approve's field, in its sheet");
+  const row = raw("board/Row.tsx");
+  assert.equal(row.match(/<bdi>#\{str\(m\(\)\.path\)\}<\/bdi>/g)?.length, 2, "#dev/hub, a link and as words");
+  assert.ok(row.includes('<span class={task() ? "ab-task-title" : undefined} dir="auto">'), "a message's words");
+  assert.match(raw("board/Board.tsx"), /<bdi>\s*<b>\{num\(messages\(\)\)\}<\/b> \{[^}]*\}\s*<\/bdi>[\s\S]*?<bdi>\s*<b>\{num\(agents\(\)\)\}<\/b>/, "38 messages, 10 agents");
+  // The gap after a channel's name, a reply's mark and before a message's labels follows the words' direction.
+  for (const [s, b] of rules(css("design/app.css"), /\.ab-(?:chn|rei|lbls|data)$/)) assert.doesNotMatch(b, /margin-(?:left|right)/, `${s}: a physical side in ${b}`);
+  assert.match(raw("files/MidPath.tsx"), /dir="ltr"\s*style=\{WRAP\}/, "a path reads left to right on any page");
+});
+
+test("A: Markdown's blocks take their words' own order, on the page's edge and never turned; figures and code keep theirs (#54803)", () => {
+  const t = css("design/structured-content.css");
+  const ROOT = '.pz-w[data-markdown="root"]';
+  assert.ok(t.includes(`${ROOT} [data-markdown="code-block"] pre { text-align: start; }`), "a fenced block's lines from their own start, never an item's edge");
+  assert.ok(t.includes(`${ROOT} :is(p, li, h1, h2, h3, h4, h5, h6):not(.md-todo)${RTL} {unicode-bidi:plaintext;text-align:right}`), "each block by its own first strong letter, on the page's edge, both in one rule");
+  for (const [s, b] of rules(t, /data-markdown="root"/)) if (/(?<![\w-])direction\s*:/.test(b) && !/direction: inherit/.test(b)) assert.match(s, /code/, `${s}: a block of words turned`);
+  // A block that holds a box or uneven room is never `plaintext` itself (WebKit swaps its sides): its words alone are, in
+  // the isolate md/ownWay.ts puts round them, which does nothing left to right.
+  for (const [s, b] of rules(t, /data-markdown="root"/)) if (/plaintext/.test(b)) assert.doesNotMatch(s.replaceAll(":not(.md-todo)", ""), /md-todo|\bt[dh]\b/, `${s}: a to-do or a cell written ${b}`);
+  assert.ok(t.includes(`${ROOT} .md-own { direction: inherit; unicode-bidi: normal; font-variant-numeric: inherit; }`), "left to right the isolate does nothing");
+  assert.ok(t.includes(`${ROOT} :not([data-fig]) > .md-own${RTL} { unicode-bidi: plaintext; }`), "right to left its words read their own way; a column of figures keeps the page's");
+  assert.doesNotMatch(t, /float: inline-start/, "a to-do's box stays in its line");
+  assert.match(raw("md/Words.tsx"), /const HOOKS = \{ table: tableHook, li: todoHook, td: cellHook, th: cellHook \};/);
+  assert.equal(raw("md/Words.tsx").match(/components: (?:HOOKS|\{ img: imgHook, \.\.\.HOOKS \}),/g)?.length, 4, "every surface's words");
+});
+
+test("C: a sheet's head and a table's cells keep their uneven room by the words' direction (Wave 2 polish)", () => {
+  for (const [f, sel, want] of [
+    ["design/unified.css", /^\.u-sheet-h$/, ["padding-block: 12px 8px; padding-inline: 20px 12px;", "padding-block: 4px; padding-inline: 16px 4px;"]],
+    ["design/assistant.css", /\.apd>\.u-sheet-h$/, ["padding-block:14px 12px;padding-inline:20px 12px;", "padding-block:4px 8px;padding-inline:16px 10px"]],
+    ["design/pierre.css", /^\.pz-w :is\(\[data-markdown=th\],\[data-markdown=td\]\)$/, ["padding-block:6px;padding-inline:0 24px;"]],
+    ["design/app.css", /^\.s10m \.ab-(?:bar|ih|chip|search input)$/, ["padding-block:0;padding-inline:8px 12px", "padding-block:0;padding-inline:32px 12px;", "padding-block:0;padding-inline:10px 6px;", "padding-block:8px 4px;padding-inline:12px 8px", "padding-block:0;padding-inline:14px 12px;"]],
+    ["design/unified.css", /(?:^|\s)\.u-select$/, ["padding-block: 0; padding-inline: 12px 8px;", "padding-block: 0; padding-inline: 16px 10px;"]],
+    ["wiki/wiki.css", /^\.wk \.wk-(?:barl|nav)$/, ["padding-block:8px;padding-inline:16px 8px", "padding-block:0 16px;padding-inline:16px 8px"]],
+    ["wiki/wiki.css", /^\.wk\.wk-ph \.wk-bar$/, ["padding-block:4px;padding-inline:var(--u-gutter) 4px"]],
+    ["wiki/wiki.css", /^\.wk \.wk-md\.pz-w \.pz-tw :is\(\[data-markdown=th\],\[data-markdown=td\]\)$/, ["padding-block:8px;padding-inline:0 20px;"]],
+  ]) {
+    const found = rules(css(f), sel).filter(([, b]) => /padding/.test(b));
+    assert.equal(found.length, want.length, `${f} ${sel}: ${found.map(([s]) => s).join(" | ")}`);
+    want.forEach((w, i) => assert.ok(found[i][1].includes(w), `${f} ${found[i][0]}: ${found[i][1]}`));
+    for (const [s, b] of found) assert.ok(!PHYSICAL.test(b) && !fourSides(b), `${f} ${s}: a physical side in ${b}`);
+  }
+  // The kit's head says it for every sheet: the picker's and a notice's say it no more.
+  for (const f of ["design/in-app.css", "asks/notice-sheet.css"]) assert.deepEqual(rules(css(f), /\.u-sheet-h(?![\w-])/), [], `${f}: the kit's sheet head said again`);
+  assert.ok(rules(css("design/app.css"), /^\.s10m \.ab-search \.ab-i$/)[0][1].includes("inset-inline-start:11px;"), "the board's search mark at the field's start");
+  // The Assistant's bar: its name and tabs at its start, the model and Pre-approve at its end.
+  const bar = rules(css("design/assistant.css"), /\.amh(?![\w-])/);
+  assert.ok(bar.length >= 8);
+  for (const [s, b] of bar) assert.doesNotMatch(b, PHYSICAL, `assistant.css ${s}: a physical side in ${b}`);
+  // The chart's numbers are placed by x: its own direction is left to right, or a label's start is its right end.
+  assert.match(rules(css("design/usage2.css"), /^\.uu-svg$/)[0][1], /^direction: ltr;/);
+});
+
 // ------------------------------------------------------------------------------------------------- live
 
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -282,5 +395,17 @@ const skip = (!process.env.CHROME && "CHROME is not set") || (!existsSync(HUB) &
 test("live: right to left every mark points the mirror of its left-to-right way, a row's chevron ink keeps the end edge, labels keep their order, code reads left to right", { skip, timeout: 600_000 }, async (t) => {
   const { runProbes } = await import("./rtl-bidi-probe.mjs");
   const failures = await runProbes({ signal: t.signal });
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+// Telegram's sheet draws its way to the phone's setting and its way back only over a machine that can sign in: a real
+// `pill-node` (integrations-telegram-live.mjs), so it is a test of its own, skipped where there is none.
+const NODE = resolve(here, "../../../target/release/pill-node");
+const STAND_IN = resolve(here, "../../../target/release/examples/stand_in_node");
+const noNode = skip || (![NODE, STAND_IN].every(existsSync) && "no release pill-node and stand-in node");
+
+test("live: Telegram's sign-in sheet right to left: the steps' chevrons point on, the way back points back", { skip: noNode, timeout: 600_000 }, async (t) => {
+  const { runProbes } = await import("./rtl-bidi-probe.mjs");
+  const failures = await runProbes({ telegram: true, signal: t.signal });
   assert.deepEqual(failures, [], failures.join("\n"));
 });

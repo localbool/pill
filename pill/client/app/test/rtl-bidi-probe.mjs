@@ -14,6 +14,14 @@
 //   panes   A page's own side padding (`.app > .main`) mirrored: what it keeps left to right on its left it keeps right to
 //           left on its right, and its end the same (a physical `padding-right` left beside the pane's logical start would
 //           put a row on the window's edge).
+//   own     Words that may be cut, each written its own way (`dir="auto"`): a cut one shows its first letters and is cut
+//           at its own end, one that fits stands on its box's start edge right to left, its characters in their order.
+//   sides   A sheet's head and body, a table's cells: the room each keeps at its start and its end, mirrored as a page's is.
+//   todo    A to-do list's boxes: in one column on the list's start edge right to left, English and Arabic items alike, as
+//           high in their line and as near their words as left to right.
+//   fit     A chart's own numbers inside its plot, never run off the page's edge ("$40" cut to "40").
+//   prose   A wiki doc's blocks right to left: an English sentence ends at its full stop, an Arabic one reads right to
+//           left, every one from the page's start edge.
 //   code    A fenced block's lines and an inline code span left to right, the prose and the block's header right
 //           to left.
 //   shadow  A turn's changes drawn by @pierre/diffs: inside its shadow root (where the page's sheets never reach) the
@@ -24,6 +32,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { SHEET, offerInAppLogin, openSheet, press, telegramNode } from "./integrations-telegram-live.mjs";
 import { rows } from "./deliverables-seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -69,7 +78,34 @@ const CODE_BODY = [
   "```",
   "",
   "Ask @sam_example or call +14155550100 if it fails.",
+  "",
+  "- Keep 2 machines on v2.4.0.",
+  "- Is the edge back? Then stop.",
+  "",
+  "| Step | Note |",
+  "| --- | --- |",
+  "| Roll back | Takes 8 s. |",
+  "",
+  "Before the next one:",
+  "",
+  "- [x] Drain the edge first.",
+  "- [ ] Is the queue empty? Then roll.",
+  "- [ ] \u0634\u063a\u0651\u0644 \u0627\u0644\u0623\u0645\u0631 build \u0645\u0631\u0629 \u0648\u0627\u062d\u062f\u0629.",
+  "",
+  "And after it:",
+  "",
+  "- [ ] Tell the team it is done.",
+  "",
+  "- [x] Close PR 42.",
+  "",
+  "\u0634\u063a\u0651\u0644 \u0627\u0644\u0623\u0645\u0631 build \u0645\u0631\u0629 \u0648\u0627\u062d\u062f\u0629.",
 ].join("\n");
+
+/** A board channel whose name is longer than the tree's column and whose topic is longer than any frame's line, and a task
+ *  on it with words under its title: what the realistic seed's short ones never show cut. */
+const BOARD_CHANNEL = "waves/incident-response-and-follow-ups";
+const BOARD_TOPIC = "Active waves: who holds each file, what merges next, and the step each one is on, from the first draft to the merge. Read it before you start, and say here what you take, so that no two agents ever change one file at once.";
+const BOARD_TASK = "Roll back the edge, then tell 3 teams.\nRun `npm run build` once. Ask #dev/hub.";
 
 /** Nothing read yet on this device (src/seen.ts): a fresh profile otherwise takes all that is older than its first load
  * as read, so the sidebar's unread count was drawn only when a seeded thread happened to be told after it. */
@@ -90,10 +126,37 @@ async function settled(app, thread, { ms = 240_000, signal = null } = {}) {
   }
 }
 
-/** The app, seeded at production density and at rest, every thread unread, plus the code page. `signal`: a test's own
- * (`openApp`'s). */
-export async function openSeeded({ signal = null } = {}) {
-  const app = await openApp({ realistic: true, signal });
+/** A hub on the Redpill track (Inbox History, Telegram's sign-in), told to offer the vault's managers too. */
+const OFFERS = JSON.stringify({ PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: "vault_sync_ui" });
+
+/** The app, seeded at production density and at rest, every thread unread, plus the code page. `telegram`: with a machine
+ * that can sign in to Telegram. `signal`: a test's own (`openApp`'s). */
+export async function openSeeded({ telegram = false, signal = null } = {}) {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  if (telegram) offerInAppLogin();
+  else process.env.PILL_DEMO_HUB_ENV = OFFERS;
+  let app;
+  try {
+    app = await openApp({ realistic: true, signal });
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
+  // A profile with no read marks takes what is older than its first load as read (src/seen.ts), so the sidebar's unread
+  // count would hang on whether the seed's threads told their first turns before or after it: every thread unread, as
+  // demo/realistic.mjs says to, from a page loaded anew.
+  await app.run(`(localStorage.setItem('pill.seen.threads', '{"base":0,"at":{}}'), window.__rtlOld = true, true)`);
+  await app.send("Page.reload");
+  await app.until(`!window.__rtlOld && typeof __pill !== 'undefined'`, 30_000);
+  let node = null;
+  if (telegram) {
+    try {
+      node = await telegramNode(app);
+    } catch (e) {
+      await app.close?.();
+      throw e;
+    }
+  }
   const project = app.world.projects[0];
   // The lean seed's first thread: a turn's changes, three files (gateway/gateway.yaml among them).
   const thread = app.world.threads[0];
@@ -105,6 +168,7 @@ export async function openSeeded({ signal = null } = {}) {
     await app.send("Page.reload");
     await app.until(`!window.__before && typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
   } catch (e) {
+    await node?.stop?.();
     await app.close?.();
     throw e;
   }
@@ -113,10 +177,17 @@ export async function openSeeded({ signal = null } = {}) {
   } catch (e) {
     console.log(`note: the code page was not written: ${String(e.message ?? e).slice(0, 200)}`);
   }
+  let post = null;
+  try {
+    cmd(app.hub, "board.create_channel", { project, path: BOARD_CHANNEL, topic: BOARD_TOPIC });
+    post = cmd(app.hub, "board.task_create", { project, channel: BOARD_CHANNEL, text: BOARD_TASK, labels: { kind: "feature" } })?.result?.output?.board?.seq ?? null;
+  } catch (e) {
+    console.log(`note: the board's channel was not made: ${String(e.message ?? e).slice(0, 200)}`);
+  }
   // A task of this project's under an outcome, for that page's address: its pane keeps 16px at its start and none at its end.
   const item = rows(app.hub, "item").find((i) => i.project === project && i.outcome);
   const task = item ? `/p/${encodeURIComponent(project)}/o/${encodeURIComponent(item.outcome)}/i/${encodeURIComponent(item.id)}` : null;
-  return { app, project, thread, task };
+  return { app, project, thread, task, post, node };
 }
 
 async function openCodePage(app) {
@@ -172,11 +243,13 @@ async function openChanges(app, project, thread) {
 /** Marks a sheet of their own turns right to left (an update's fold, a detail page's row), in the app's own styles: the
  * seed draws neither, so their markup (Updates.tsx, DetailParts.tsx) is put on the page. The open fold points down. */
 async function ownMarks(app) {
+  await dropOwnMarks(app);
   await app.run(`(() => {
     const chev = (c) => '<svg class="ic s ' + c + '" viewBox="0 0 24 24"><use href="#i-chev"></use></svg>';
     const fold = (open) => '<details class="pfn-g upw-c"' + (open ? ' open' : '') + '><summary>' + chev('pfn-cv') + '</summary></details>';
     const d = document.createElement('div');
     d.className = 'plc';
+    d.dataset.rtlProbe = 'own-marks';
     d.style.cssText = 'position:fixed;inset:100px auto auto 100px;z-index:9999;width:320px';
     d.innerHTML = '<section class="upw own-mark">' + fold(false) + '</section><section class="upw">' + fold(true) + '</section><div class="nvc own-mark"><button type="button" class="an c1 ang nvr"><span class="nvn">Row</span>' + chev('nvv') + '</button></div>';
     document.body.append(d);
@@ -184,26 +257,121 @@ async function ownMarks(app) {
   })()`);
 }
 
+/** Takes them off the page again: the pages read after it are the app's alone. */
+const dropOwnMarks = (app) => app.run(`(document.querySelectorAll('[data-rtl-probe]').forEach((e) => e.remove()), true)`);
+
+/** Pre-approve, a name typed with no number: what that means is said under it. */
+async function openPreapprove(app) {
+  if (!(await app.run(`!!document.querySelector('.apd form.apf')`))) {
+    await app.run(`([...document.querySelectorAll('.apreb')].find((b) => b.getClientRects().length).click(), true)`);
+    await app.until(`!!document.querySelector('.apd form.apf input[name=name]')`, 10_000);
+  }
+  await app.run(`(() => { const i = document.querySelector('.apd form.apf input[name=name]'); i.value = 'Sam'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+  await app.until(`!!document.querySelector('.apd .asafe')`, 5_000);
+}
+async function closePreapprove(app) {
+  await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await app.until(`!document.querySelector('.apd form.apf')`, 5_000);
+}
+
+/** Settings' Vault, its first page's Connect pressed: the managers to pick from, each row ending in a chevron. */
+async function openVaultWizard(app) {
+  if (await app.run(`!!document.querySelector('.u-sheet .vt-pv-go')`)) return;
+  await app.until(`!!document.querySelector('.vt-strip[data-vault=connect] .vt-strip-b')`, 20_000);
+  await app.run(`(document.querySelector('.vt-strip[data-vault=connect] .vt-strip-b').click(), true)`);
+  await app.until(`!!document.querySelector('.u-sheet .vt-pv-go')`, 10_000);
+}
+/** Closes the sheet a scene opened, so the next page has none over it. */
+async function closeSheet(app) {
+  await app.run(`(${SHEET}?.querySelector('.u-sheet-x')?.click(), true)`);
+  await app.until(`!document.querySelector('.u-sheet')`, 5_000);
+}
+/** Telegram's sheet on the machine: `steps`, the code to scan with the way to it on the phone; else the pasted session,
+ *  over the way back. */
+const openTelegram = (node, steps) => async (app) => {
+  if (await app.run(`!!${SHEET}`)) await closeSheet(app);
+  // A QR that waits for its scan the whole scene, so the sheet stays as it was opened.
+  node.scenario({ qr: ["approve"], ttl: 300 });
+  await openSheet(app, { node: node.id });
+  if (steps) {
+    await press(app, /^QR code$/);
+    await press(app, /^Show a QR code$/);
+    await app.until(`!!document.querySelector('.um-int-tg-path .u-ic')`, 30_000);
+  } else {
+    await press(app, /^Use a session string instead$/);
+    await app.until(`!!document.querySelector('.um-int-way[data-back] > .u-ic')`, 10_000);
+  }
+};
+
+/** The code page at its table and its to-do lists, under the first screen's words. */
+async function openLists(app) {
+  await openCodePage(app);
+  await app.run(`(document.querySelector('.wk-md .pz-tw').scrollIntoView({ block: 'start' }), true)`);
+}
+
+/** Agent Activity with a discussion Pill opened, its title longer than the desktop's wide column: the seed opens none. */
+const AGENT_TITLE = "Reliability and incident response: who takes the next roll, when it starts, which three machines move first, who says that the edge is back, and what each team has to hear before the old version goes away?";
+async function openAgents(app, project) {
+  const there = `[...document.querySelectorAll('.ags *')].some((e) => !e.childElementCount && e.textContent.includes(${J(AGENT_TITLE)}))`;
+  await wait(600);
+  if (await app.run(there)) return;
+  const made = await app.run(`(async () => { const p = __pill.the(); return await p.send('thread.create', { id: p.newId('thr_'), project: ${J(project)}, title: ${J(AGENT_TITLE)}, origin: { kind: 'hub', why: 'Stale work to look at' } }).answer; })()`);
+  if (made?.ok === false) throw new Error(`no discussion to list: ${J(made)}`);
+  await app.until(there, 15_000);
+}
+
+/** Inbox History, its list refused as it is read again: "Not updated" and why, longer than the tabs' line leaves room for. */
+const STALE_WHY = "The hub is reading too many lists at once, so this one waits its turn. What you see is from the last time it was read, a few minutes ago; press Retry to ask for it again.";
+async function openStaleHistory(app) {
+  if (await app.run(`!!document.querySelector('.main.ih .ih-retry')`)) return;
+  // Come to inside the app, an ask opened and left again: the list is drawn from what was kept, and read again.
+  await app.run(`(window.__pill.go({ project: null, screen: { kind: 'needs' } }), true)`);
+  await app.until(`!document.querySelector('.main.ih')`, 10_000);
+  await wait(400);
+  await app.run(`(window.__pill.go({ project: null, screen: { kind: 'needs', history: true } }), true)`);
+  await app.until(`document.querySelector('.main.ih #ih-list') && document.querySelector('.main.ih #ih-list').getAttribute('aria-busy') !== 'true'`, 20_000);
+  const ask = `document.querySelector('.main.ih .ih-row[data-kind="ask"]')`;
+  await app.until(`!!${ask}`, 20_000);
+  await app.run(`(${ask}.click(), true)`);
+  await app.until(`location.hash.includes('/inbox/ask_') && !document.querySelector('.main.ih')`, 10_000);
+  await wait(500);
+  await app.run(`(() => { const e = window.__pill.the(), own = e.read; window.__rtlUp = () => (e.read = own); e.read = (n, ...a) => (n === 'inbox.history' ? Promise.reject(new Error(${J(STALE_WHY)})) : own.call(e, n, ...a)); return true; })()`);
+  await app.run(`(history.back(), true)`);
+  await app.until(`!!document.querySelector('.main.ih .ih-retry')`, 10_000).catch(async () => {
+    throw new Error(`the refused list says no Retry: ${await app.run(`location.hash + ' ' + (document.querySelector('.main.ih')?.innerText ?? 'no list').replace(/\\s+/g, ' ').slice(0, 160)`)}`);
+  });
+}
+const closeStaleHistory = (app) => app.run(`(window.__rtlUp?.(), true)`);
+
 async function openAsk(app) {
   await app.run(`(document.querySelector('.akr[data-ask], .akr .ar[data-ask], .mbi-face[data-ask], .mbi-r .mbi-face').click(), true)`);
   await app.until(`!!document.querySelector('.akv-t')`, 20_000);
 }
 
 /** In the page: each page pane's side padding as drawn. */
-const PANES = `[...document.querySelectorAll('.app > .main')].filter((m) => m.getClientRects().length).map((m) => { const c = getComputedStyle(m); return { name: [...m.classList].join('.'), left: parseFloat(c.paddingLeft), right: parseFloat(c.paddingRight) }; })`;
-/** Right to left against left to right: each pane's start and end padding on the other side. */
+const PANES = `[...document.querySelectorAll('.app > .main')].filter((m) => m.getClientRects().length).map((m) => { const c = getComputedStyle(m); return { name: 'the pane .' + [...m.classList].join('.'), left: parseFloat(c.paddingLeft), right: parseFloat(c.paddingRight) }; })`;
+/** In the page: the side padding of every part these name. */
+const SIDES = (sels) => `${J(sels)}.flatMap((sel) => [...document.querySelectorAll(sel)].filter((m) => m.getClientRects().length).map((m) => { const c = getComputedStyle(m); return { name: sel, left: parseFloat(c.paddingLeft), right: parseFloat(c.paddingRight) }; }))`;
+/** Right to left against left to right: each pane's, or part's, start and end padding on the other side. */
 export function comparePanes(ltr, rtl, where) {
   const bad = [];
-  if (ltr.length !== rtl.length) bad.push(`${where}: ${ltr.length} panes left to right, ${rtl.length} right to left`);
+  if (ltr.length !== rtl.length) bad.push(`${where}: ${ltr.length} panes or parts left to right, ${rtl.length} right to left`);
   rtl.forEach((r, i) => {
     const l = ltr[i];
-    if (l && (Math.abs(r.right - l.left) > 0.5 || Math.abs(r.left - l.right) > 0.5)) bad.push(`${where}: the pane .${r.name} keeps ${r.left} and ${r.right} right to left (left, right), ${l.left} and ${l.right} left to right: not mirrored`);
+    if (l && (Math.abs(r.right - l.left) > 0.5 || Math.abs(r.left - l.right) > 0.5)) bad.push(`${where}: ${r.name} keeps ${r.left} and ${r.right} right to left (left, right), ${l.left} and ${l.right} left to right: not mirrored`);
   });
   return bad;
 }
 
+/** A sheet's head and body, and its title over the body's start. */
+const SHEET_PARTS = { sides: [".u-sheet-h", ".u-sheet-b"], own: [".u-sheet-h > h2"] };
+
+/** What an overview's rows say (glance/Glance.tsx), on Home and a project's page. */
+const OVERVIEW = { words: [".gl-a", ".gl-x", ".gl-tl > .gl-k"], own: [".gl-t", ".gl-s", ".gl-e"] };
+
 /** The surfaces: where each goes, what it waits for, which labels it reads. */
-export const SURFACES = (project, thread, task = null) => [
+export const SURFACES = (project, thread, task = null, post = null) => [
   { name: "places", hash: "/settings/places", ready: ".plc2 .nds > li", words: [".plc2 .ndf-v", ".plc2 .pmeta > span", ".plc2 .pnm-h .one"] },
   {
     name: "inbox",
@@ -214,21 +382,43 @@ export const SURFACES = (project, thread, task = null) => [
     must: (view) => (view.name === "phone" ? [".mbi-t > .pal-t", ".mbi-wt", ".mbi-gist"] : [".akr .akr-t > .pal-t", ".akr .akr-wt", ".akr .akr-g", ".sb-unread"]),
     who: true,
   },
-  { name: "assistant", hash: "/assistant/approved", ready: ".ait", words: [".ait .anm", ".ait .al2", ".ait .aat"] },
+  { name: "assistant", hash: "/assistant/approved", ready: ".ait", words: [".ait .anm:not([dir])", ".ait .al2:not([dir])", ".ait .aat"], own: [".ait .anm[dir]", ".ait .al2[dir]"], must: () => [".ait .anm[dir]"] },
   { name: "settings-general", hash: "/settings/general", ready: ".us-rows", words: [".us-row-s", ".us-row-v", ".dpd"] },
   // By its address (its slug's `/` encoded, as route.ts writes it); else opened from its wiki's tree.
-  { name: "wiki-code", hash: `/p/${encodeURIComponent(project)}/wiki/${encodeURIComponent(CODE_SLUG)}`, ready: ".wk, .pz-w", words: [".wk-sum"], must: () => [".wk-sum"], code: true, open: openCodePage },
-  { name: "home", hash: "/", ready: ".app > .col, .app", words: [] },
+  { name: "wiki-code", hash: `/p/${encodeURIComponent(project)}/wiki/${encodeURIComponent(CODE_SLUG)}`, ready: ".wk, .pz-w", words: [".wk-sum"], must: () => [".wk-sum"], code: true, prose: true, open: openCodePage },
+  // The same doc at its table and its to-do lists.
+  { name: "wiki-lists", hash: `/p/${encodeURIComponent(project)}/wiki/${encodeURIComponent(CODE_SLUG)}`, ready: ".wk, .pz-w", words: [], sides: [".wk-md th", ".wk-md td"], todo: true, open: openLists },
+  // Every ask and notice, past ones too: a sender longer than its column is cut at its own end.
+  { name: "history", hash: "/inbox/history", ready: ".ih-row", words: [".ih-at", ".ih-status", ".ih-kind"], own: [".ih-title", ".ih-prw", ".ih-who", ".ih-nl"], must: () => [".ih-at", ".ih-who", ".ih-nl"], cut: (view) => (view.name === "desktop" ? [".ih-who", ".ih-prw"] : [".ih-prw"]) },
+  { name: "history-stale", hash: "/inbox/history", ready: ".ih-row", words: [], own: [".ih-nl"], must: () => [".ih-nl"], cut: (view) => (view.name === "desktop" ? [".ih-nl"] : []), open: openStaleHistory, close: closeStaleHistory, probeOnly: true },
+  // Home: the overview's parts over its threads; on a phone Home is the list of threads, and the parts its overview (below).
+  { name: "home", hash: "/", ready: ".gl-r, .phn", words: OVERVIEW.words, own: OVERVIEW.own, must: (view) => (view.name === "phone" ? [] : [".gl-t", ".gl-a"]) },
+  { name: "preapprove", hash: "/assistant/requests", ready: ".apreb", words: [".asafe > span", ".apf .aseg [data-slot=segmented-control-item]"], ...SHEET_PARTS, open: openPreapprove, close: closePreapprove, must: () => [".asafe > span", ".u-sheet-h > h2"] },
+  { name: "usage", hash: "/usage", ready: ".uu-rh-foot, .uu-stats", words: [".uu-v", ".uu-s", ".uu-notes .u-note > span"], fit: [".uu-svg .uu-tick", ".uu-svg .uu-peak"], must: (view) => (view.name === "phone" ? [".uu-notes .u-note > span"] : [".uu-v", ".uu-s"]) },
+  { name: "board", hash: `/p/${encodeURIComponent(project)}/board`, ready: ".ab-stream", words: [".ab-wide", ".ab-chn"], own: [".ab-nm", ".ab-topic", "#ab-title"], must: (view) => [".ab-chn", ".ab-topic", "#ab-title", ...(view.name === "desktop" ? [".ab-nm"] : [])], cut: (view) => (view.name === "desktop" ? [".ab-nm"] : []) },
+  // One channel: its name after its "#", its topic cut at its own end; and a task on it, its title and its brief.
+  { name: "board-channel", hash: `/p/${encodeURIComponent(project)}/board/${encodeURIComponent(BOARD_CHANNEL)}`, ready: ".ab-topic", words: [], own: [".ab-topic", "#ab-title"], must: () => [".ab-topic", "#ab-title"], cut: () => [".ab-topic"] },
+  { name: "board-task", hash: post ? `/p/${encodeURIComponent(project)}/board/${encodeURIComponent(BOARD_CHANNEL)}/m${post}` : `/p/${encodeURIComponent(project)}/board`, ready: ".ab-th", words: [".ab-th", ".ab-brief", ".ab-meta .ab-chn", ".ab-meta .num"], must: () => [".ab-th", ".ab-brief", ".ab-meta .ab-chn"] },
+  // Agent Activity: its titles and who started each, in a wide pane's table and in two lines, cut at their own end.
+  { name: "agents", hash: `/p/${encodeURIComponent(project)}/agents`, ready: ".ags", words: [], own: [".ags-c1", ".ags-c2", ".ags-r2 .ags-t", ".ags-r2 .ags-by"], open: (app) => openAgents(app, project), must: (view) => (view.name === "desktop" ? [".ags-c1", ".ags-c2"] : [".ags-r2 .ags-t", ".ags-r2 .ags-by"]), cut: (view) => (view.name === "desktop" ? [".ags-c1"] : [".ags-r2 .ags-t"]) },
+  { name: "vault-wizard", hash: "/settings/vault", ready: ".vt-root", words: [], ...SHEET_PARTS, open: openVaultWizard, close: closeSheet, must: () => [".vt-pv-go", ".u-sheet-h > h2"], mark: "vt-pv-go", marks: 7 },
   { name: "changes", hash: "/", ready: ".app", words: [".chg .pzn.mine > span"], shadow: true, open: (app) => openChanges(app, project, thread), probeOnly: true },
   { name: "kit-code", hash: "/", ready: ".app", words: [], kit: true, probeOnly: true },
   // An ask open from the Inbox: its place among the others ("1 of 27"), where the view draws the stepper.
   { name: "ask", hash: "/inbox", ready: ".akr, .mbi-r", words: [".akv-pos", ".akv-t"], must: () => [".akv-t"], open: openAsk, probeOnly: true },
   // An overview's parts (glance/Glance.tsx), Home's and a project's: each part's way to all of it ends in a chevron.
-  { name: "overview", hash: "/overview", ready: ".gl-more", words: [], must: () => [".gl-more > .ic"], mark: "gl-more", probeOnly: true },
-  { name: "project-overview", hash: `/p/${encodeURIComponent(project)}/overview`, ready: ".gl-more", words: [], must: () => [".gl-more > .ic"], mark: "gl-more", probeOnly: true },
-  { name: "own-marks", hash: "/", ready: ".app", words: [], open: ownMarks, must: () => [".own-mark .pfn-cv", ".own-mark .nvv"], mark: "own-mark", marks: 2, probeOnly: true },
+  { name: "overview", hash: "/overview", ready: ".gl-more", ...OVERVIEW, must: () => [".gl-more > .ic", ".gl-t", ".gl-a"], mark: "gl-more" },
+  { name: "project-overview", hash: `/p/${encodeURIComponent(project)}/overview`, ready: ".gl-more", ...OVERVIEW, must: () => [".gl-more > .ic", ".gl-t"], mark: "gl-more", probeOnly: true },
+  { name: "own-marks", hash: "/", ready: ".app", words: [], open: ownMarks, close: dropOwnMarks, must: () => [".own-mark .pfn-cv", ".own-mark .nvv"], mark: "own-mark", marks: 2, probeOnly: true },
   // An outcome with a task open, for its pane alone: 16px at its start and none at its end, so a mirror shows.
   { name: "outcome", hash: task ?? "/", ready: ".app > .main.s10e.tko", words: [], panesOnly: true, uneven: (view) => view.name !== "phone", probeOnly: true },
+];
+
+/** Telegram's sheet, on a machine that can sign in to it (`openSeeded({ telegram: true })`): the steps to the phone's
+ *  setting, whose chevrons point on, and the pasted way's line back, which points back. */
+export const TELEGRAM = (node) => [
+  { name: "telegram-steps", hash: "/settings/integrations/telegram", ready: ".us-page", words: [], sides: SHEET_PARTS.sides, open: openTelegram(node, true), close: closeSheet, must: () => [".um-int-tg-path .u-ic"], mark: "um-int-tg-path", marks: 2 },
+  { name: "telegram-back", hash: "/settings/integrations/telegram", ready: ".us-page", words: [], open: openTelegram(node, false), close: closeSheet, must: () => [".um-int-way > .u-ic"], mark: "um-int-way", points: "right" },
 ];
 
 /** In the page: every directional mark's tip vector, ink box and row box (marks kept in `__rtlMarks` for the pair). */
@@ -309,6 +499,106 @@ const WORDS = (sels) => `(() => {
   return out;
 })()`;
 
+/** In the page: each visible character's box, line by line, of an element's own drawn words. */
+const CHARS = `const charsOf = (el) => {
+    const out = [], walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+      if (!t.parentElement.getClientRects().length || t.parentElement.closest('.sr, .u-sr')) continue;
+      for (let i = 0; i < t.textContent.length; i++) {
+        if (/\\s/.test(t.textContent[i])) continue;
+        const r = document.createRange();
+        r.setStart(t, i); r.setEnd(t, i + 1);
+        const b = r.getBoundingClientRect();
+        if (b.width > 0) out.push({ c: t.textContent[i], l: b.left, r: b.right, t: b.top, b: b.bottom });
+      }
+    }
+    return out;
+  };
+  const RTLCH = /[\\u0590-\\u08FF\\uFB1D-\\uFDFF\\uFE70-\\uFEFF]/;
+  const same = (a, b) => a.t < b.b - 2 && b.t < a.b - 2;`;
+
+/** In the page, right to left: words that may be cut show their first letters, in order, on the page's edge. */
+const OWN = (sels) => `(() => {
+  ${CHARS}
+  const out = { by: {}, cut: {}, bad: [] };
+  for (const sel of ${J(sels)})
+    for (const el of [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length).slice(0, 24)) {
+      const cs = getComputedStyle(el), box = el.getBoundingClientRect(), chars = charsOf(el);
+      if (chars.length < 2 || chars.some((x) => RTLCH.test(x.c))) continue;
+      const left = box.left + parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth), right = box.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth);
+      const label = sel + ' "' + el.textContent.trim().replace(/\\s+/g, ' ').slice(0, 48) + '"';
+      const line = chars.filter((x) => same(x, chars[0])), end = line.at(-1);
+      const cut = Math.max(...line.map((x) => x.r)) > right + 1 || Math.min(...line.map((x) => x.l)) < left - 1;
+      out.by[sel] = (out.by[sel] ?? 0) + 1;
+      if (cut) out.cut[sel] = (out.cut[sel] ?? 0) + 1;
+      // A box turned with its words takes its own uneven sides (a hairline, its room) to the wrong end.
+      if (el.hasAttribute('dir') && (cs.borderLeftWidth !== cs.borderRightWidth || cs.paddingLeft !== cs.paddingRight)) out.bad.push(label + ': its box turned with its words, sides ' + [cs.borderLeftWidth, cs.paddingLeft, cs.paddingRight, cs.borderRightWidth].join(' '));
+      if (chars[0].l < left - 1 || chars[0].r > right + 1) out.bad.push(label + ': cut at its first letters');
+      if (line.some((x) => x.l < chars[0].l - 0.5) || line.some((x) => x.r > end.r + 0.5)) out.bad.push(label + ': out of order');
+      if (!cut && line.length === chars.length && Math.abs(end.r - right) > 1.5) out.bad.push(label + ': off its start edge (' + Math.round(end.r) + ' of ' + Math.round(right) + ')');
+    }
+  return out;
+})()`;
+
+/** In the page, right to left: a wiki doc's blocks, each in its own words' order on the page's edge, none turned. */
+const PROSE = `(() => {
+  ${CHARS}
+  const out = { ltr: 0, rtl: 0, bad: [] };
+  for (const el of [...document.querySelectorAll('.wk-md :is(p, li, th, td)')].filter((e) => e.getClientRects().length && !e.querySelector('p, li, th, td'))) {
+    const chars = charsOf(el);
+    if (chars.length < 2) continue;
+    const right = el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight), label = '"' + el.textContent.trim().slice(0, 40) + '"';
+    // A to-do item's words stand beside its box, which TODO reads.
+    const todo = !!el.querySelector(':scope > input[type=checkbox]:first-child');
+    const arabic = RTLCH.test(chars[0].c), end = chars.at(-1), last = chars.filter((x) => same(x, end)), first = chars.filter((x) => same(x, chars[0]));
+    out[arabic ? 'rtl' : 'ltr']++;
+    if (getComputedStyle(el).direction !== 'rtl') out.bad.push(label + ': the block turned');
+    if (arabic ? last.some((x) => x.l < end.l - 0.5) : last.some((x) => x.r > end.r + 0.5)) out.bad.push(label + ': its full stop is not at its end');
+    if (arabic ? first.some((x) => x.r > chars[0].r + 0.5) : first.some((x) => x.l < chars[0].l - 0.5)) out.bad.push(label + ': does not open on its first letter');
+    const edge = Math.max(...last.map((x) => x.r));
+    if (!todo && Math.abs(edge - right) > 1.5) out.bad.push(label + ': off the page\\'s start edge (' + Math.round(edge) + ' of ' + Math.round(right) + ')');
+  }
+  return out;
+})()`;
+
+/** In the page, either way: each to-do item's box, how far it stands in from the list's start edge, down from its item's
+ *  top and off its words' first letters. */
+const TODO = `(() => {
+  ${CHARS}
+  const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
+  return [...document.querySelectorAll('.wk-md li')].filter((li) => li.getClientRects().length).flatMap((li) => {
+    const box = li.querySelector(':scope > input[type=checkbox]:first-child, :scope > p:first-child > input[type=checkbox]:first-child');
+    const chars = box ? charsOf(li) : [];
+    if (!chars.length) return [];
+    const b = box.getBoundingClientRect(), r = li.getBoundingClientRect(), line = chars.filter((x) => same(x, chars[0]));
+    return [{ words: li.textContent.trim().slice(0, 40), para: box.parentElement !== li, arabic: RTLCH.test(chars[0].c), edge: rtl ? r.right - b.right : b.left - r.left, top: b.top - r.top, gap: rtl ? b.left - Math.max(...line.map((x) => x.r)) : Math.min(...line.map((x) => x.l)) - b.right }];
+  });
+})()`;
+/** The boxes right to left against themselves left to right. */
+export function compareTodos(ltr, rtl, where) {
+  const bad = [];
+  if (rtl.length !== ltr.length || rtl.filter((x) => !x.arabic).length < 4 || !rtl.some((x) => x.arabic) || rtl.filter((x) => x.para).length < 2) bad.push(`${where}: too few to-do items to read: ${J(rtl)}`);
+  rtl.forEach((r, i) => {
+    const l = ltr[i];
+    if (!l) return;
+    for (const [k, by, what] of [["edge", 1, "in from the list's start edge"], ["top", 1, "down from its item's top"], ["gap", 2, "off its words"]])
+      if (Math.abs(r[k] - l[k]) > by) bad.push(`${where}: the box of "${r.words}" stands ${r[k].toFixed(1)}px ${what} right to left, ${l[k].toFixed(1)}px left to right`);
+  });
+  return bad;
+}
+
+/** In the page: a chart's words inside its own box, side to side. */
+const FIT = (sels) => `(() => {
+  const out = { by: {}, bad: [] };
+  for (const sel of ${J(sels)})
+    for (const t of [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length)) {
+      const r = t.getBoundingClientRect(), b = t.ownerSVGElement.getBoundingClientRect();
+      out.by[sel] = (out.by[sel] ?? 0) + 1;
+      if (r.left < b.left - 1 || r.right > b.right + 1) out.bad.push(sel + ' "' + t.textContent + '" runs off the chart (' + [r.left, r.right].map(Math.round) + ' of ' + [b.left, b.right].map(Math.round) + ')');
+    }
+  return out;
+})()`;
+
 /** In the page, right to left: who asked reads "Project, Role", on its line's start edge. */
 const WHO = `(() => {
   const out = { read: 0, bad: [] };
@@ -327,8 +617,13 @@ const WHO = `(() => {
 
 /** In the page, right to left: code left to right, prose and the block's header right to left. */
 const CODE = `(() => {
+  ${CHARS}
+  // Every unindented line starts under the first: "const", "export" and the closing brace.
+  const chars = charsOf(document.querySelector('.pz-w [data-markdown=code-block] pre') ?? document.createElement('pre')), all = chars.map((x) => x.c).join('');
+  const starts = [all.indexOf('consttotal'), all.indexOf('exportfunction'), all.lastIndexOf('}')].map((i) => (i < 0 ? null : Math.round(chars[i].l)));
   const d = (sel) => { const e = document.querySelector(sel); return e ? getComputedStyle(e).direction + '/' + getComputedStyle(e).unicodeBidi : null; };
   return {
+    starts,
     pre: d('.pz-w [data-markdown=code-block] pre'),
     inline: d('.pz-w :not(pre) > [data-markdown=code]'),
     header: d('.pz-w [data-markdown=code-header]'),
@@ -392,14 +687,16 @@ const KIT_CODE = `(() => {
   };
 })()`;
 
-/** Every surface at the desktop, the tablet and the phone, Ink: the failures, each said. `only`: that surface, or those, alone. `signal`: the test's. */
-export async function runProbes({ only = null, signal = null } = {}) {
-  const { app, project, thread, task } = await openSeeded({ signal });
+/** Every surface at the desktop, the tablet and the phone, Ink: the failures, each said. `only`: that surface, or those,
+ *  alone. `telegram`: Telegram's sheet instead (`TELEGRAM`), on a real node. `signal`: the test's. */
+export async function runProbes({ only = null, telegram = false, signal = null } = {}) {
+  const { app, project, thread, task, post, node } = await openSeeded({ telegram, signal });
+  const surfaces = telegram ? TELEGRAM(node) : SURFACES(project, thread, task, post);
   const failures = [];
   const said = (s) => console.log(s);
   try {
     for (const view of VIEWS) {
-      for (const s of SURFACES(project, thread, task).filter((x) => !only || [only].flat().includes(x.name))) {
+      for (const s of surfaces.filter((x) => !only || [only].flat().includes(x.name))) {
         const where = `${s.name} ${view.name}`;
         try {
           await at(app, view, "ink", s.hash);
@@ -424,23 +721,67 @@ export async function runProbes({ only = null, signal = null } = {}) {
             failures.push(...comparePanes(ltrPanes, rtlPanes, where));
             continue;
           }
-          const ltr = await app.run(MARKS(true));
-          await setDir(app, true);
-          await wait(300);
-          const rtl = await app.run(MARKS(false));
+          // Left to right, then right to left, each mark against itself. One the page draws anew between the two readings
+          // is lost to the second (a sheet's own news from its machine), so the pair is read again, twice at most: what is
+          // then still missing is failed below, and a mark that points the wrong way is failed whichever reading it is.
+          let ltr, rtl, ltrSides, ltrTodos;
+          for (let i = 1; ; i++) {
+            ltr = await app.run(MARKS(true));
+            ltrSides = s.sides ? await app.run(SIDES(s.sides)) : [];
+            ltrTodos = s.todo ? await app.run(TODO) : [];
+            await setDir(app, true);
+            await wait(300);
+            rtl = await app.run(MARKS(false));
+            const mine = (r) => r.marks.filter((m) => m.name.includes(s.mark)).length;
+            if (i === 3 || (rtl.marks.length === ltr.marks.length && (!s.mark || mine(rtl) >= (s.marks ?? 1)))) break;
+            said(`${where}: read again: ${ltr.marks.length} marks left to right, ${rtl.marks.length} right to left${s.mark ? `; .${s.mark} ${mine(ltr)}, ${mine(rtl)}` : ""}`);
+            await setDir(app, false);
+            await wait(500);
+          }
           said(`${where}: ${rtl.marks.length} marks (${rtl.syms} glyphs), ${rtl.marks.filter((m) => m.edge).length} on an edge row`);
           failures.push(...compareMarks(ltr, rtl, where));
           if (s.mark) {
             const mine = rtl.marks.filter((m) => m.name.includes(s.mark));
             said(`${where}: .${s.mark} ${J(mine.map((m) => ({ href: m.href, points: m.v[0] < 0 ? "left" : "right" })))}`);
-            if (mine.length < (s.marks ?? 1) || mine.some((m) => m.v[0] >= 0)) failures.push(`${where}: a .${s.mark} mark not pointing left right to left (${mine.length} read)`);
+            const way = s.points ?? "left";
+            if (mine.length < (s.marks ?? 1) || mine.some((m) => (way === "left" ? m.v[0] >= 0 : m.v[0] <= 0))) failures.push(`${where}: a .${s.mark} mark not pointing ${way} right to left (${mine.length} read)${mine.length ? "" : `; the page says: ${String(await app.run("(document.querySelector('.u-sheet') ?? document.body).innerText")).replace(/\s+/g, " ").slice(0, 300)}`}`);
           }
           failures.push(...comparePanes(ltrPanes, await app.run(PANES), where));
+          if (s.sides) {
+            const rtlSides = await app.run(SIDES(s.sides));
+            said(`${where}: sides ${J(s.sides.map((x) => rtlSides.find((y) => y.name === x) ?? `none of ${x}`))}`);
+            for (const x of s.sides) if (!rtlSides.some((y) => y.name === x)) failures.push(`${where}: no ${x} on the page to read`);
+            failures.push(...comparePanes(ltrSides, rtlSides, where));
+          }
+          if (s.todo) {
+            const rtlTodos = await app.run(TODO);
+            said(`${where}: to-dos ${J(rtlTodos.map((x) => [x.edge, x.top, x.gap].map(Math.round)))}, left to right ${J(ltrTodos.map((x) => [x.edge, x.top, x.gap].map(Math.round)))}`);
+            failures.push(...compareTodos(ltrTodos, rtlTodos, where));
+          }
+          if (s.fit) {
+            const f = await app.run(FIT(s.fit));
+            said(`${where}: chart ${J(f.by)}`);
+            for (const m of s.fit) if (!f.by[m]) failures.push(`${where}: no ${m} on the page to read`);
+            failures.push(...f.bad.map((b) => `${where}: ${b}`));
+          }
           if (s.words.length) {
             const w = await app.run(WORDS(s.words));
             said(`${where}: ${w.read} labels read ${J(w.by)}`);
-            for (const m of s.must?.(view) ?? []) if (!w.by[m]) failures.push(`${where}: no ${m} on the page to read`);
+            for (const m of s.must?.(view) ?? []) if (!w.by[m] && s.words.includes(m)) failures.push(`${where}: no ${m} on the page to read`);
             failures.push(...w.bad.map((b) => `${where}: ${b}`));
+          }
+          if (s.own) {
+            const o = await app.run(OWN(s.own));
+            said(`${where}: ${J(o.by)} written their own way, cut ${J(o.cut)}`);
+            for (const m of s.must?.(view) ?? []) if (s.own.includes(m) && !o.by[m]) failures.push(`${where}: no ${m} on the page to read`);
+            for (const m of s.cut?.(view) ?? []) if (!o.cut[m]) failures.push(`${where}: no ${m} longer than its room, so none to see cut`);
+            failures.push(...o.bad.map((b) => `${where}: ${b}`));
+          }
+          if (s.prose) {
+            const p = await app.run(PROSE);
+            said(`${where}: prose ${J({ ltr: p.ltr, rtl: p.rtl })}`);
+            if (p.ltr < 8 || p.rtl < 1) failures.push(`${where}: too few blocks to read: ${J(p)}`);
+            failures.push(...p.bad.map((b) => `${where}: ${b}`));
           }
           if (s.who) {
             const w = await app.run(WHO);
@@ -454,6 +795,7 @@ export async function runProbes({ only = null, signal = null } = {}) {
             if (c.inline && c.inline !== "ltr/isolate") failures.push(`${where}: an inline code span ${c.inline}`);
             if (c.header && !c.header.startsWith("rtl")) failures.push(`${where}: a fenced block's header ${c.header}`);
             if (c.prose && !c.prose.startsWith("rtl")) failures.push(`${where}: prose ${c.prose}`);
+            if (c.starts.some((x) => x === null || Math.abs(x - c.starts[0]) > 1)) failures.push(`${where}: a fenced block's lines do not start together: ${J(c.starts)}`);
             if (!c.pre) failures.push(`${where}: no fenced block drawn`);
           }
           if (s.kit) {
@@ -482,10 +824,13 @@ export async function runProbes({ only = null, signal = null } = {}) {
           failures.push(`${where}: ${String(e.message ?? e).slice(0, 240)}`);
         } finally {
           await setDir(app, false).catch(() => {});
+          // What the scene put over or on the page goes with it.
+          await s.close?.(app).catch((e) => failures.push(`${where}: not put back: ${String(e.message ?? e).slice(0, 160)}`));
         }
       }
     }
   } finally {
+    await node?.stop?.();
     await app.close?.();
   }
   return failures;

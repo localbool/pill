@@ -1111,7 +1111,8 @@ html[data-u-at="phone"] .u-toggle > .u-switch:focus-visible::after {
 .u-select {
   justify-content: space-between;
   gap: 4px;
-  padding: 0 8px 0 12px;
+  padding-block: 0;
+  padding-inline: 12px 8px;
 }
 .u-select > .u-ic {
   width: 16px;
@@ -1119,7 +1120,8 @@ html[data-u-at="phone"] .u-toggle > .u-switch:focus-visible::after {
   color: var(--u-text-2);
 }
 html[data-u-at="phone"] .u-select {
-  padding: 0 10px 0 16px;
+  padding-block: 0;
+  padding-inline: 16px 10px;
 }
 /* A choice that waits on the member says so until one is made. */
 .u-select.fault > span {
@@ -1154,7 +1156,8 @@ html[data-u-at="phone"] .u-select {
   width: 100%;
   min-width: 0;
   min-height: var(--u-row);
-  padding: 0 8px 0 12px;
+  padding-block: 0;
+  padding-inline: 12px 8px;
   border: 0;
   border-radius: var(--u-r-pill);
   background: none;
@@ -1734,7 +1737,9 @@ html:not([data-mode="paper"]):not([data-u-at="phone"]) .u-sheet-in {
   align-items: center;
   gap: 8px;
   min-height: 56px;
-  padding: 12px 12px 8px 20px;
+  /* The title over the body's words and Close at the far end, whichever way the page reads. */
+  padding-block: 12px 8px;
+  padding-inline: 20px 12px;
 }
 .u-sheet-h > h2 {
   flex: 1;
@@ -1798,7 +1803,8 @@ html[data-u-at="phone"] {
   }
   .u-sheet-h {
     min-height: 52px;
-    padding: 4px 4px 4px 16px;
+    padding-block: 4px;
+    padding-inline: 16px 4px;
   }
   .u-sheet-b {
     padding: 0 16px 12px;

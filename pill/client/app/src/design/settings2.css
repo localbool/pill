@@ -380,13 +380,7 @@ button.us-row:is(:disabled, [aria-disabled="true"]),
 .us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use {
   translate: -8px;
 }
-/* Right to left a row's chevron points the words' way, as a folded part's does (places2.css): the glyph is turned about
-   its own middle, so where it stands is as the rules around it say. The chevron alone: a check, a choice's arrow and
-   the open mark read the same either way. */
-:is(.us-row-e > .ic, .us-row-go > .ic, .nvr > .nvv):is([dir=rtl],[dir=rtl] *) > use[href="#i-chev"] {
-  transform-origin: center;
-  scale: -1 1;
-}
+/* Right to left the chevron itself points the words' way by rtl-chevrons.css alone, which turns this row's `<use>`. */
 /* A row's end mark lines up with a choice's pill on the frames that draw one (the phone draws none: there each mark
    keeps the column's edge, as above). The pill is 12 | words | 32, its 14 mark centred 18 in from its end: a row that
    opens a sheet or a page ends the same way, its value where the pill's words end and its 14 mark where the pill's is,

@@ -17,7 +17,7 @@
 
 /* header: Assistant, and one Pre-approve */
 .amh{display:flex;align-items:center;gap:8px;min-height:32px}
-.amh h1{margin-right:auto;font:var(--t-title);letter-spacing:-.01em}
+.amh h1{margin-inline-end:auto;font:var(--t-title);letter-spacing:-.01em}
 .asx .btn,.apd .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);white-space:nowrap;cursor:pointer}
 .asx .btn .ic,.apd .btn .ic{width:16px;height:16px}
 .asx .btn.pri,.apd .btn.pri{background:var(--button);color:var(--on-button)}
@@ -52,7 +52,7 @@
 .alg{padding:4px 0}
 .alg+.alg{margin-top:4px}
 .alab{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 8px;color:var(--text-2);font:var(--t-ui)}
-.alab .rc{margin-left:auto}
+.alab .rc{margin-inline-start:auto}
 .ait{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:10px;row-gap:2px;align-items:start;width:100%;padding:10px;border:0;border-radius:12px;background:none;color:var(--text);text-align:start;font:var(--t-ui);cursor:pointer}
 .ait:hover{background:color-mix(in srgb,var(--step) 60%,transparent)}
 .ait[aria-current]{background:var(--step)}
@@ -84,6 +84,9 @@
 .ait .anm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ait .aat{color:var(--text-2);white-space:nowrap}
 .ait .al2{grid-column:2/-1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2)}
+/* A person's name and their last words are each written their own way (`dir="auto"`, Approved.tsx and Requests.tsx): cut
+   short, at their own end, standing on the row's start edge either way. */
+.ait :is(.anm,.al2)[dir]{text-align:-webkit-match-parent;text-align:match-parent}
 .ait .al3{grid-column:2/-1;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:4px;color:var(--text-2)}
 .ait.apol{align-items:center}
 .ait.apol>.ic{grid-row:1/span 2;color:var(--text-2)}
@@ -314,7 +317,7 @@
    head and Close would slide away. ui-sdk's hidden inputs (inline position:absolute, beside every switch and segment)
    take the body as their containing block, so they scroll in it and never stretch the sheet. */
 .apd.u-sheet-in{width:min(520px,calc(100% - 32px));max-height:min(760px,calc(var(--app-h,100dvh) - 48px));border-radius:var(--u-r-window,16px);background:var(--panel);color:var(--text);overflow:hidden;overflow:clip;outline:0}
-.apd>.u-sheet-h{min-height:52px;padding:14px 12px 12px 20px;border-bottom:1px solid var(--line)}
+.apd>.u-sheet-h{min-height:52px;padding-block:14px 12px;padding-inline:20px 12px;border-bottom:1px solid var(--line)}
 .apd>.u-sheet-b{position:relative;padding:16px 20px 20px;scrollbar-width:thin}
 .apd>.u-sheet-f{padding:12px 20px 14px;border-top:1px solid var(--line)}
 .apd>.u-sheet-f:not(:has(>*)){display:none}
@@ -348,6 +351,9 @@
 /* Fields: pills on a flat step, as the Assistant's own are, never an outline. One the pointer or the keyboard is on
    takes a deeper step (`--fld`, its own tone), as no field here has an edge to answer with. */
 .apd .ainp{--fld:var(--step);width:100%;height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--fld);color:var(--text);font:var(--t-ui);transition:background-color 120ms ease}
+/* A number, an address or a username reads left to right on any page (`dir="ltr"`, Preapprove.tsx), from the field's own
+   start edge. */
+.apd .ainp[dir]{text-align:-webkit-match-parent;text-align:match-parent}
 .apd .ainp:hover{background:color-mix(in srgb,var(--text) 5%,var(--fld))}
 .apd .ainp:focus-visible{background:color-mix(in srgb,var(--text) 9%,var(--fld));outline:2px solid var(--text);outline-offset:1px}
 /* The wiring select's words' room and chevron by the words' own direction (logical), as the capabilities' below, so
@@ -373,7 +379,7 @@
 .apd .us-table.acmt :is(td,thead th:not(:first-child)){width:112px}
 /* The phone: the sheet from the foot keeps the kit's own shape (unified.css); the rail is 16px, the rules stay, and
    the foot's buttons are full width, Pre-approve above Cancel, as the kit's own sheet foot is. */
-html[data-u-at="phone"] .apd>.u-sheet-h{padding:4px 10px 8px 16px}
+html[data-u-at="phone"] .apd>.u-sheet-h{padding-block:4px 8px;padding-inline:16px 10px}
 html[data-u-at="phone"] .apd>.u-sheet-b{padding:14px 16px 16px}
 html[data-u-at="phone"] .apd>.u-sheet-f{padding:10px 16px 4px}
 html[data-u-at="phone"] .apd>.u-sheet-f>.btn{width:100%}
@@ -623,11 +629,11 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
 .asx.aphn .lnv{max-width:100%}
 /* R2: the tabs stand in the bar, 8px after its name, with the model and Pre-approve at its end. */
 .asx .amh{flex-wrap:wrap;row-gap:8px}
-.asx .amh>h1{margin-right:0}
-.asx .amh>.atabs{margin-left:0;margin-right:auto}
-.asx .amh>h1:last-child,.asx .amh>h1:has(+.amm),.asx .amh>h1:has(+.apreb){margin-right:auto}
+.asx .amh>h1{margin-inline-end:0}
+.asx .amh>.atabs{margin-inline:0 auto}
+.asx .amh>h1:last-child,.asx .amh>h1:has(+.amm),.asx .amh>h1:has(+.apreb){margin-inline-end:auto}
 /* The model and Pre-approve keep to the bar's end, on its first row or, wrapped under the tabs (a tablet), its second. */
-.asx .amh>.amm,.asx .amh>.apreb:not(.amm+.apreb){margin-left:auto}
+.asx .amh>.amm,.asx .amh>.apreb:not(.amm+.apreb){margin-inline-start:auto}
 /* The sessions' pill (the sidebar put away, SessionChromePill.tsx) stands right before them, one gap (8px) from the
    model: its mount takes the line's free room and holds the capsule at its end, so the model's own auto margin has none
    left to split (never the pill floating mid-bar). Wrapped (a tablet), the model and Pre-approve still keep to the
@@ -644,9 +650,9 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
 /* The frame names every main pane `pane mn main` and weighs more, so `asx` was never a container beside a sidebar and
    none of its steps applied (an iPad's bar broke over two lines): the frame's names, and this one. */
 .bd .app.r27>.main.asx{container-name:pane mn main asx}
-@container asx (max-width:520px){.asx .amh>.atabs{order:9;flex-basis:100%;margin-right:0}}
-.asx.aphn .amh>.atabs{order:9;flex-basis:100%;margin-right:0}
-.asx.aphn .amh>.amt{margin-right:auto}
+@container asx (max-width:520px){.asx .amh>.atabs{order:9;flex-basis:100%;margin-inline-end:0}}
+.asx.aphn .amh>.atabs{order:9;flex-basis:100%;margin-inline-end:0}
+.asx.aphn .amh>.amt{margin-inline-end:auto}
 /* What is open names the bar there, and nowhere else on the page: a name that does not fit beside the model keeps Back's
    row and the model goes under it. Only one longer than that row (less Back's 44px and the 8px after it) ends in an
    ellipsis. The page is one column the screen's width: an implicit one grew to that name, and slid sideways. */

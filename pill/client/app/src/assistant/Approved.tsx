@@ -158,13 +158,11 @@ export function ApprovedList(): JSX.Element {
                         <button type="button" class="ait" data-id={str(c().id)} aria-current={current(ctx, str(c().id))} onClick={() => ctx.pick("approved", str(c().id))}>
                           <Pic name={nameOf(c())} group={isGroupContact(c())} />
                           <span class="al1">
-                            <span class="anm"><bdi>{nameOf(c())}</bdi></span>
+                            <span class="anm" dir="auto">{nameOf(c())}</span>
                           </span>
                           <span class="aat num"><bdi>{when(last(str(c().id))?.at)}</bdi></span>
                           <Show when={last(str(c().id))?.text || tier === "blocked"}>
-                            <span class="al2">
-                              <bdi>{tier === "blocked" ? "Dropped on arrival" : last(str(c().id))!.text}</bdi>
-                            </span>
+                            <span class="al2" dir="auto">{tier === "blocked" ? "Dropped on arrival" : last(str(c().id))!.text}</span>
                           </Show>
                           <span class="al3">
                             <span>
@@ -195,7 +193,7 @@ export function ApprovedList(): JSX.Element {
                     </span>
                     <span class="aat num"><bdi>{when(last(str(ctx.owner()?.id))?.at)}</bdi></span>
                     <Show when={last(str(ctx.owner()?.id))}>
-                      <span class="al2"><bdi>{last(str(ctx.owner()?.id))!.text}</bdi></span>
+                      <span class="al2" dir="auto">{last(str(ctx.owner()?.id))!.text}</span>
                     </Show>
                     <span class="al3">
                       <Badge kind="owner" icon="i-key">

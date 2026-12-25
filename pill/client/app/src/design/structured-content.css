@@ -556,7 +556,7 @@ span.ech.ech[data-person] {
    `dir="rtl"` their lines, gutter and punctuation keep their order, and each line starts on the left as it does in any
    editor. So are a command block (`.cbc`) and its output (`.jop`), a wiki block shown as its source, and a deliverable's
    large, plain or raw text, and what a program said, shown as it said it (a channel's or an integration's details, a
-   toast's); their heads, status lines and footers stand outside and keep the page's. An isolate, so the words around an
+   toast's), the prompt a new hub is set up with, and what a Settings code line copies; their heads, status lines and footers stand outside and keep the page's. An isolate, so the words around an
    inline span keep their own order. Inside diffs' shadow root the same is adopted from `SHADOW_CODE_LTR` (md/pierre.ts). A fenced block's header (its language, Wrap and Copy) is never turned
    here and keeps the page's. */
 .pz-d :is(pre, [data-code], [data-gutter]),
@@ -574,13 +574,48 @@ pre.dla-plain,
 pre.dla-raw,
 pre.uw-raw,
 pre.um-int-why-raw,
-pre.u-toast-details-code {
+pre.u-toast-details-code,
+.onb-prompt > pre,
+.us-code > code {
   direction: ltr;
   unicode-bidi: isolate;
+}
+/* A plain-text page under review may be in any language: right to left each of its lines reads, and starts, by its own
+   first strong letter. */
+pre.pgr-txt:is([dir=rtl],[dir=rtl] *) {
+  unicode-bidi: plaintext;
 }
 /* A review note slotted into a change's lines (live Changes' `.pzn`, a deliverable's code or diff `.dla-line-note`) is
    words, not code: it takes the page's direction back inside the left-to-right lines. */
 :is(.chg .pzn, .dla-line-note):is([dir=rtl],[dir=rtl] *) {
   direction: rtl;
   unicode-bidi: isolate;
+}
+
+/* ---------- Markdown's words, each block its own way (#54803, itm_01MAH219D0ADTWVQY0B0MSD250) ----------
+   Right to left, a paragraph, a heading, a list's item, a to-do's words and a table cell's each take their order from
+   their own first strong letter (`plaintext`): "Run `npm run build` once, then deploy." keeps its full stop at its end,
+   an Arabic paragraph beside it reads right to left. The blocks are never turned: each stands on the page's start edge,
+   with its list marks, whichever way it reads. That edge is said by side, in the same rule and by the dir attribute:
+   under `plaintext`, `start` is each paragraph's own. A fenced block in a list's item takes its lines' own start back. */
+.pz-w[data-markdown="root"] :is(p, li, h1, h2, h3, h4, h5, h6):not(.md-todo):is([dir=rtl],[dir=rtl] *) {unicode-bidi:plaintext;text-align:right}
+.pz-w[data-markdown="root"] [data-markdown="code-block"] pre {
+  text-align: start;
+}
+/* A to-do's item (`.md-todo`) and a table's cell hold room or a box beside their words, and WebKit swaps the start and
+   the end of a `plaintext` block on each line that reads left to right. So these blocks stay the page's own, and their
+   words alone, in the isolate md/ownWay.ts puts round them, read by their first strong letter. Left to right the isolate
+   does nothing, and it never turns what is in it (a chip, a code span). A column of figures (`[data-fig]`, set to its
+   `end` by thread-reading.css) keeps the page's order. */
+.pz-w[data-markdown="root"] :is(.md-todo, th, td):not([data-fig]):is([dir=rtl],[dir=rtl] *) {
+  text-align: start;
+}
+.pz-w[data-markdown="root"] .md-own {
+  direction: inherit;
+  unicode-bidi: normal;
+  /* The frame's own `.scr.pd *` (board9c.css) reaches the isolate: its digits stay as the block's are. */
+  font-variant-numeric: inherit;
+}
+.pz-w[data-markdown="root"] :not([data-fig]) > .md-own:is([dir=rtl],[dir=rtl] *) {
+  unicode-bidi: plaintext;
 }

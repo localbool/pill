@@ -31,6 +31,9 @@
 .rlc-idt{display:grid;gap:4px;min-width:0}
 .rlc-id-top{display:flex;align-items:center;gap:12px;min-width:0}
 .rlc-name{flex:1 1 auto;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-title);letter-spacing:-.015em}
+/* The app's name and the build's label are each written their own way (`dir="auto"`), cut at their own end and standing on
+   the card's start edge right to left too; the address reads left to right on any page. */
+:is(.rlc-name,.rlc-chip.is-label>span,.rlc-url>span)[dir]{text-align:-webkit-match-parent;text-align:match-parent}
 .rba[data-placement=inline] .rlc-name{font:var(--u-t-bar);letter-spacing:-.01em}
 .rlc-chip.is-badge{display:inline-flex;flex:none;align-items:center;min-height:22px;padding:0 9px;border-radius:var(--u-r-pill);background:var(--_rlc-well);color:var(--u-text);font:var(--u-t-small);white-space:nowrap}
 /* One line, always: a long label (up to 60 characters) gives way to an ellipsis, never wraps to a line that would open
@@ -38,6 +41,11 @@
 .rlc-chips{display:flex;flex-wrap:nowrap;align-items:center;min-width:0;margin:0;padding:0;overflow:hidden;list-style:none;color:var(--u-text-2);font:var(--u-t-small)}
 .rlc-chips>.rlc-chip{display:block;flex:0 0 auto;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rlc-chips>.rlc-chip.is-label{flex:0 1 auto;min-width:0}
+/* The label's words are cut in a box of their own, so the hairline before them stays between the two facts whichever way
+   the words read. */
+.rlc-chips>.rlc-chip.is-label{display:flex;align-items:center}
+.rlc-chips>.rlc-chip.is-label::before{flex:none}
+.rlc-chips>.rlc-chip.is-label>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .rlc-chips>.rlc-chip+.rlc-chip::before{content:"";display:inline-block;width:1px;height:10px;margin:0 8px;vertical-align:-1px;background:var(--_rlc-split)}
 .rlc-chip.is-platform{color:var(--u-text)}
 .rlc-chip.is-label{font:var(--u-t-code);font-size:12px;line-height:16px}
@@ -100,6 +108,9 @@ html[data-mode="paper"] .rba:not([data-placement=inline]) .rlc-qr rect,.pd[data-
 .rlc-sum::marker{content:""}
 .rlc-sum>.rlc-chev{flex:none;width:16px;height:16px;margin-inline-start:auto;color:var(--u-text-2);transition:transform var(--u-move) var(--u-ease)}
 .rlc-more[open]>.rlc-sum>.rlc-chev{transform:rotate(90deg)}
+/* Right to left a folded part's mark points the words' way, an open one still down (the app's own rule, rtl-chevrons.css,
+   turns nothing under a deliverable); the same property, so where both reach it, it turns once. */
+.rlc-sum>.rlc-chev:is([dir=rtl],[dir=rtl] *){scale:-1 1}
 .rlc-more-in{display:grid;gap:12px;min-width:0;padding:2px 14px 14px}
 .rlc-steps{display:grid;gap:8px;margin:0;padding-inline-start:20px}
 /* Numbered whatever the screen's own list reset says: the order is the setup. */

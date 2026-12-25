@@ -112,17 +112,23 @@ function Identity(props: { release: AppBuildReleaseV1; placement: DeliverablePla
       <AppIcon release={r()} />
       <div class="rlc-idt">
         <div class="rlc-id-top">
-          <p class="rlc-name">{r().name}</p>
+          <p class="rlc-name" dir="auto">{r().name}</p>
           <span class="rlc-chip is-badge">{updateBadgeLabel(r().revision)}</span>
         </div>
         <ul class="rlc-chips" aria-label="Build">
           <li class="rlc-chip is-platform">{releasePlatformLabel(r())}</li>
-          <li class="rlc-chip num">{versionSummary(r())}</li>
+          <li class="rlc-chip num">
+            <bdi>{versionSummary(r())}</bdi>
+          </li>
           <Show when={size()}>
-            <li class="rlc-chip num">{size()}</li>
+            <li class="rlc-chip num">
+              <bdi>{size()}</bdi>
+            </li>
           </Show>
           <Show when={r().label}>
-            <li class="rlc-chip is-label">{r().label}</li>
+            <li class="rlc-chip is-label">
+              <span dir="auto">{r().label}</span>
+            </li>
           </Show>
         </ul>
         <Show when={props.placement !== "inline" && (r().bundle_id || r().artifact_type)}>
@@ -131,7 +137,9 @@ function Identity(props: { release: AppBuildReleaseV1; placement: DeliverablePla
               <span class="rlc-bid">{r().bundle_id}</span>
             </Show>
             <Show when={r().artifact_type}>
-              <span class="rlc-art">{artifactLabel(r().artifact_type)}</span>
+              <span class="rlc-art">
+                <bdi>{artifactLabel(r().artifact_type)}</bdi>
+              </span>
             </Show>
           </p>
         </Show>
@@ -198,7 +206,7 @@ function Install(props: AppBuildCardProps): JSX.Element {
         <div class="rlc-link">
           <p class="rlc-url">
             <Ic i="i-link" class="u-ic" />
-            <span>{url().replace(/^https:\/\//, "")}</span>
+            <span dir="ltr">{url().replace(/^https:\/\//, "")}</span>
           </p>
           <div class="rlc-btns">
             <Show
@@ -244,7 +252,9 @@ function More(props: { title: string; kind: string; open?: boolean; children: JS
   return (
     <details class="rlc-more" data-more={props.kind} open={props.open}>
       <summary class="rlc-sum">
-        <span>{props.title}</span>
+        <span>
+          <bdi>{props.title}</bdi>
+        </span>
         <Ic i="i-chev" class="u-ic rlc-chev" />
       </summary>
       <div class="rlc-more-in">{props.children}</div>
@@ -260,7 +270,7 @@ function IosSetup(): JSX.Element {
         <For each={IOS_SETUP_STEPS}>
           {(s) => (
             <li>
-              <span>
+              <span dir="auto">
                 {s.text}
                 <Show when={s.strong}>
                   <strong>{s.strong}</strong>
@@ -268,7 +278,9 @@ function IosSetup(): JSX.Element {
                 {s.after ?? ""}
               </span>
               <Show when={s.note}>
-                <span class="rlc-note">{s.note}</span>
+                <span class="rlc-note">
+                  <bdi>{s.note}</bdi>
+                </span>
               </Show>
             </li>
           )}
@@ -282,18 +294,22 @@ function IosSetup(): JSX.Element {
 function Relay(): JSX.Element {
   return (
     <More title={RELAY_TITLE} kind="relay">
-      <p class="rlc-why">{RELAY_REASON}</p>
+      <p class="rlc-why">
+        <bdi>{RELAY_REASON}</bdi>
+      </p>
       <div class="rlc-cmd">
         <code>{RELAY_COMMAND}</code>
         <CopyButton text={RELAY_COMMAND} label="Copy" name="Copy command" />
       </div>
       <ol class="rlc-steps">
-        <For each={RELAY_STEPS}>{(s) => <li>{s}</li>}</For>
+        <For each={RELAY_STEPS}>{(s) => <li><bdi>{s}</bdi></li>}</For>
       </ol>
       <p class="rlc-note">
-        {RELAY_RELINK_BEFORE}
-        <code>{RELAY_RELINK_COMMAND}</code>
-        {RELAY_RELINK_AFTER}
+        <bdi>
+          {RELAY_RELINK_BEFORE}
+          <code>{RELAY_RELINK_COMMAND}</code>
+          {RELAY_RELINK_AFTER}
+        </bdi>
       </p>
     </More>
   );
@@ -320,7 +336,9 @@ export function AppBuildCard(props: AppBuildCardProps): JSX.Element {
                 {(w) => (
                   <li>
                     <Ic i="i-warn" class="u-ic" />
-                    <span>{w}</span>
+                    <span>
+                      <bdi>{w}</bdi>
+                    </span>
                   </li>
                 )}
               </For>
@@ -349,12 +367,16 @@ export function ReleaseDeltaLedger(props: { before: AppBuildReleaseV1; after: Ap
           {(d) => (
             <div class="rlc-dr" role="row" data-key={d.key} data-changed={d.changed ? "true" : "false"}>
               <span class="rlc-dk" role="rowheader">{d.label}</span>
-              <span class="rlc-db num" role="cell">{d.before}</span>
+              <span class="rlc-db num" role="cell">
+                <bdi>{d.before}</bdi>
+              </span>
               <span class="rlc-da num" role="cell">
-                {d.after}
+                <bdi>{d.after}</bdi>
                 <Show when={d.delta && d.changed}>
                   {" "}
-                  <span class="rlc-dd">{d.delta}</span>
+                  <span class="rlc-dd">
+                    <bdi>{d.delta}</bdi>
+                  </span>
                 </Show>
               </span>
             </div>

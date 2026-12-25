@@ -278,7 +278,7 @@ describe("a phone with room for one bar", () => {
     await finger.frame(FRAMES.phone);
     await finger.open(lab.base, { surface: "thread", state: "visionos" });
     const facts = await finger.run(`(() => {
-      const label = document.querySelector(".rlc-chip.is-label");
+      const label = document.querySelector(".rlc-chip.is-label > span");
       label.textContent = "feature/" + "x".repeat(52);
       const ul = document.querySelector(".rlc-chips").getBoundingClientRect();
       const tops = new Set([...document.querySelectorAll(".rlc-chips > .rlc-chip")].map((c) => Math.round(c.getBoundingClientRect().top)));
@@ -287,6 +287,61 @@ describe("a phone with room for one bar", () => {
     })()`);
     assert.deepEqual(facts, { lines: 1, cut: true, within: true });
     assert.deepEqual(await finger.run(AUDIT), []);
+  });
+});
+
+describe("right to left", () => {
+  // Each isolate's characters, line by line, in the order they are written: "15 MB", never "MB 15"; a sentence's full
+  // stop after its last word. An element whose own direction is right to left is failed, not passed over.
+  const ORDER = `(() => {
+    const out = { said: [], bad: [] };
+    for (const el of document.querySelectorAll(".rbc bdi, .rbc [dir], .rlc-delta bdi")) {
+      if (!el.getClientRects().length) continue;
+      const words = el.textContent.replace(/\\s+/g, " ").trim(), chars = [];
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let t = walk.nextNode(); t; t = walk.nextNode())
+        for (let i = 0; i < t.data.length; i++) {
+          if (!t.data[i].trim()) continue;
+          const r = document.createRange();
+          r.setStart(t, i); r.setEnd(t, i + 1);
+          const b = r.getBoundingClientRect();
+          if (b.width > 0) chars.push(b);
+        }
+      if (!chars.length) continue;
+      out.said.push(words);
+      for (let i = 1; i < chars.length; i++) {
+        const a = chars[i - 1], b = chars[i], line = a.top < b.bottom - 2 && b.top < a.bottom - 2;
+        if (line && b.left < a.left) { out.bad.push(words); break; }
+      }
+    }
+    return out;
+  })()`;
+  const rtl = (on) => `(${on ? 'document.documentElement.dir = "rtl"' : 'document.documentElement.removeAttribute("dir")'}, true)`;
+
+  test("a size, a version, an extension and every sentence keep their order (itm_01MAFXPBTZTMNYBWS13W6NRHXF)", async () => {
+    try {
+      for (const [b, frame] of [[desk, FRAMES.desk], [finger, FRAMES.phone]]) {
+        await b.frame(frame);
+        await b.open(lab.base, { surface: b === desk ? "fullpage" : "mobile", state: "ios-setup" });
+        await b.run(rtl(true));
+        await sleep(100);
+        const { said, bad } = await b.run(ORDER);
+        for (const token of ["15 MB", "1.4 (42)", ".ipa"]) assert.ok(said.includes(token), `${token} is an isolate of its own: ${JSON.stringify(said)}`);
+        assert.ok(said.filter((s) => s.endsWith(".")).length >= 5, `the setup's and the relay's sentences: ${JSON.stringify(said)}`);
+        assert.deepEqual(bad, [], "out of order right to left");
+        // The hairline before the label stays between it and the size, on the label's right.
+        assert.equal(await b.run(`(() => { const li = document.querySelector(".rlc-chip.is-label"), w = li.querySelector("span"); return getComputedStyle(li).direction === "rtl" && w.getBoundingClientRect().right < li.getBoundingClientRect().right - 8; })()`), true, "the label's hairline on the row's side");
+      }
+      await desk.open(lab.base, { surface: "compare", state: "ios" });
+      await desk.run(rtl(true));
+      await sleep(100);
+      const { said, bad } = await desk.run(ORDER);
+      for (const token of ["14 MB", "15 MB", "1.4 (41)", "1.4 (42)", "+614 KB"]) assert.ok(said.includes(token), `${token} in the ledger: ${JSON.stringify(said)}`);
+      assert.deepEqual(bad, [], "Compare's ledger out of order right to left");
+    } finally {
+      for (const b of [desk, finger]) await b.run(rtl(false));
+      await desk.frame(FRAMES.desk);
+    }
   });
 });
 

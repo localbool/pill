@@ -105,8 +105,10 @@ test("Wiki 4: the bar stands on the body's edges: its first part as wide as the 
   has(rule(".wk .wk-bar"), "grid-template-columns", "var(--wk-nav) minmax(0,1fr)");
   has(rule(".wk .wk-bp"), "padding", "8px var(--wk-edge)");
   // The list's part ends where the list's rows end: the nav's own 8px end padding.
-  has(rule(".wk .wk-barl"), "padding", "8px 8px 8px 16px");
-  has(rule(".wk .wk-nav"), "padding", "0 8px 16px 16px");
+  has(rule(".wk .wk-barl"), "padding-block", "8px");
+  has(rule(".wk .wk-barl"), "padding-inline", "16px 8px");
+  has(rule(".wk .wk-nav"), "padding-block", "0 16px");
+  has(rule(".wk .wk-nav"), "padding-inline", "16px 8px");
   has(rule(".wk .wk-app"), "grid-template-columns", "var(--wk-nav) minmax(0,1fr)");
   assert.match(flat, /\.wk\{--wk-nav:264px;/);
   // The page part: its name, "Changed … by …", "On this doc", "Edit" and "More".

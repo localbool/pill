@@ -213,7 +213,8 @@ test("Wiki 2: a wide table scrolls inside its own frame, never the page", () => 
   has(box, "max-width", "100%");
   has(box, "overscroll-behavior-x", "contain");
   const cells = rule(wikiCss, ".wk .wk-md.pz-w .pz-tw :is([data-markdown=th],[data-markdown=td])");
-  has(cells, "padding", "8px 20px 8px 0");
+  has(cells, "padding-block", "8px");
+  has(cells, "padding-inline", "0 20px");
   has(cells, "border-bottom", "1px solid var(--u-rule)");
   has(rule(wikiCss, ".wk .wk-md.pz-w .pz-tw [data-markdown=th]"), "color", "var(--u-text-2)");
   // The box takes the keyboard only once it is wider than the pane, named as a table (shared with replies).

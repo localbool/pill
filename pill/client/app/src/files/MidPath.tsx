@@ -5,6 +5,8 @@
 // same wherever it is called with no stylesheet of its own to load; Files' sheet only adds to them (`.u-mid-h`,
 // `.u-mid-t` in `design/files-explorer.css`).
 //
+// A path reads left to right on any page (`dir="ltr"`), its parts in their order; the part stands where its line starts.
+//
 // `MidPath` draws a path that is read, its whole path as its title. In a cell or a row it shrinks with what holds it:
 // give that holder `min-width: 0`.
 
@@ -35,6 +37,7 @@ export function MidPath(props: { path: string; class?: string; "aria-hidden"?: b
   return (
     <span
       class={props.class ? `u-mid ${props.class}` : "u-mid"}
+      dir="ltr"
       style={WRAP}
       title={plain() || undefined}
       aria-hidden={props["aria-hidden"] ? "true" : undefined}

@@ -92,6 +92,65 @@ test("page notes, as pure functions: numbers, places in words, how each stands, 
   assert.equal(A.askNotesText([]), "");
 });
 
+/** A tree of plain objects with what `review/marks.ts` reads of an element, for its paths alone. */
+function grow([tag, cls, ...kids], parent = null) {
+  const el = { tagName: tag.toUpperCase(), id: "", classList: { contains: (c) => c === cls }, parentElement: parent, children: [] };
+  el.children = kids.map((k) => grow(k, el));
+  return el;
+}
+/** The same tree with no isolates: their children in their place. */
+const bare = ([tag, cls, ...kids]) => [tag, cls, ...kids.map(bare).flatMap((k) => (k[1] === "md-own" ? k.slice(2) : [k]))];
+const under = (el) => el.children.flatMap((k) => [k, ...under(k)]);
+/** How a path was written before there were isolates (marks.ts at 24086032). */
+function pathBefore(el, root) {
+  const parts = [];
+  for (let at = el; at && at !== root; at = at.parentElement) {
+    const tag = at.tagName.toLowerCase();
+    const same = Array.from(at.parentElement.children).filter((c) => c.tagName === at.tagName);
+    parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(at) + 1})` : tag);
+  }
+  return parts.join(" > ");
+}
+
+test("a note's path on a to-do or a cell is what it was before their words were isolated, and finds the same element", async () => {
+  const M = await load("review/marks");
+  let seed = 7;
+  const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  const inline = (deep = 0) => Array.from({ length: rnd(4) }, () => [["strong", "a", "code", "em"][rnd(4)], "", ...(deep < 1 ? inline(deep + 1) : [])]);
+  const own = () => ["bdi", "md-own", ...inline()];
+  const list = (deep) => ["ul", "", ...Array.from({ length: 1 + rnd(3) }, () => item(deep))];
+  // Tight, loose and plain items; a tight one may have words again after a list or code in it.
+  const item = (deep) => {
+    const more = deep < 2 && rnd(2) ? [list(deep + 1)] : [];
+    return [
+      ["li", "md-todo", ["input", ""], own(), ...more, ...(rnd(2) ? [own()] : [])],
+      ["li", "md-todo", ["p", "md-todo", ["input", ""], own()], ...more, ["p", "", ...inline()]],
+      ["li", "", ...inline(), ...more],
+    ][rnd(3)];
+  };
+  const row = (cell) => ["tr", "", ...Array.from({ length: 3 }, () => [cell, "", own()])];
+  let read = 0;
+  for (let i = 0; i < 300; i++) {
+    const page = ["div", "", ["div", "", ["h1", ""], list(0), ["p", "", ...inline()], list(0), ["div", "", ["table", "", ["thead", "", row("th")], ["tbody", "", row("td"), row("td")]]]]];
+    const now = grow(page), before = grow(bare(page));
+    const els = under(now).filter((e) => !e.classList.contains("md-own")), was = under(before);
+    assert.equal(els.length, was.length);
+    els.forEach((el, k) => {
+      const path = pathBefore(was[k], before);
+      assert.equal(M.selectorOf(el, now, false), path);
+      assert.equal(M.elementAt(now, path), el, path);
+      read += 1;
+    });
+    for (const o of under(now).filter((e) => e.classList.contains("md-own"))) {
+      assert.equal(M.heldBy(o), o.parentElement, "a note is on what holds the words");
+      assert.equal(M.selectorOf(o, now, false), M.selectorOf(o.parentElement, now, false));
+    }
+  }
+  assert.ok(read > 5000, `${read} elements read`);
+  const small = grow(["div", "", ["ul", "", ["li", "md-todo", ["input", ""], ["bdi", "md-own", ["strong", ""]]]]]);
+  for (const none of ["ul > li > strong:nth-of-type(2)", "ul > li > em", "ol > li", "ul > li:nth-of-type(2) > strong"]) assert.equal(M.elementAt(small, none), null, none);
+});
+
 /** The ask on its own screen (Asks v2, slice 4, Focus): Needs you opens it in the column. */
 const card = (title) => `[...document.querySelectorAll('.main.akv')].find((v) => v.querySelector('h1')?.textContent.trim() === ${J(title)})`;
 const typeInto = (el, text) => `(() => { const f = ${el}; const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(f), 'value').set; set.call(f, ${J(text)}); f.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
@@ -354,6 +413,155 @@ test("a note the hub refuses keeps its words, and notes on a picture go with a c
     assert.deepEqual(answer.value, { kind: "chosen", options: ["bars"] });
     assert.match(answer.note ?? "", /1\. The whole picture: Label the axes\./, J(answer));
     assert.ok(!(answer.note ?? "").includes("gridlines"), "the note removed is not sent");
+  } finally {
+    await app.close();
+  }
+});
+
+/** A page of to-dos, tight, nested and loose, and a table, each with bold, a link or code in it. */
+const TODOS = [
+  "# Rolling back",
+  "",
+  "- [ ] Drain the **edge** first, read [the guide](https://example.com/guide) and run `drain`.",
+  "- [x] Tell the team.",
+  "  - [ ] Then **its** twin.",
+  "",
+  "And after it:",
+  "",
+  "- [ ] Count **them** again, then `close`.",
+  "",
+  "- [x] Write it down.",
+  "",
+  "| Step | Note |",
+  "| --- | --- |",
+  "| Roll **back** | See [the log](https://example.com/log) |",
+  "| Close `it` | Done. |",
+].join("\n");
+/** Notes' paths as they were kept before the words of a to-do and a cell were isolated, and the words each is on. */
+const KEPT = [
+  ["div > ul:nth-of-type(1) > li:nth-of-type(1)", "Drain the edge first, read the guide and run drain."],
+  ["div > ul:nth-of-type(1) > li:nth-of-type(1) > strong", "edge"],
+  ["div > ul:nth-of-type(1) > li:nth-of-type(1) > a", "the guide"],
+  ["div > ul:nth-of-type(1) > li:nth-of-type(1) > code", "drain"],
+  ["div > ul:nth-of-type(1) > li:nth-of-type(2) > ul > li > strong", "its"],
+  ["div > ul:nth-of-type(2) > li:nth-of-type(1) > p", "Count them again, then close."],
+  ["div > ul:nth-of-type(2) > li:nth-of-type(1) > p > code", "close"],
+  ["div > div > table > tbody > tr:nth-of-type(1) > td:nth-of-type(1) > strong", "back"],
+  ["div > div > table > tbody > tr:nth-of-type(1) > td:nth-of-type(2) > a", "the log"],
+  ["div > div > table > tbody > tr:nth-of-type(2) > td:nth-of-type(1) > code", "it"],
+];
+
+test("notes on a to-do's and a cell's words: those kept before keep their place, a new one is on the item or the cell, its number clear of the box", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    const project = app.world.projects[0];
+    const routines = rows(app.hub, "routine");
+    const routine = routines.find((r) => r.scope?.project === project) ?? routines[0];
+    const ran = madeId(cmd(app.hub, "thread.create", { project, title: "Routine run, to-dos noted", origin: { kind: "routine", routine: routine.id } }));
+    const page = madeId(cmd(app.hub, "page.create", { project, title: "rolling-back.md", kind: "markdown", content: TODOS }));
+    for (const [selector, quote] of KEPT) {
+      const out = cmd(app.hub, "note.add", { page, version: 1, kind: "highlight", anchor: J({ on: "element", name: "rolling-back.md", page, version: 1, selector, quote }), body: `On ${quote}` });
+      assert.ok(out.ok !== false, J(out).slice(0, 300));
+    }
+    const TITLE = "Sign off the roll back";
+    cmd(app.hub, "ask.raise", { thread: ran, title: TITLE, context: "The steps to roll back, for you to read first.", parts: [{ kind: "page", page }] });
+    await inFocus(app, TITLE);
+    const c = card(TITLE);
+    const pg = `${c}.querySelector('.pgr .rvpg')`;
+    await app.until(`${pg}?.querySelectorAll('.pgc input[type=checkbox]').length === 5 && ${pg}.querySelectorAll('.pgc td').length === 4`, 20_000);
+    const count = (n) => app.until(`${pg}.querySelectorAll('.rvn.el').length === ${n}`, 15_000).catch(async () => assert.fail(`${await app.run(`${pg}.querySelectorAll('.rvn.el').length`)} of ${n} notes show their number`));
+
+    // Each number stands 8px before its own element, level with its first line; how much of any box it covers. `where`:
+    // each note's element, read here from the page as drawn: by its words, among what may be noted.
+    const spots = (notes) => app.run(`(() => {
+      const pg = ${pg}, words = (e) => e.textContent.replace(/\\s+/g, ' ').trim(), boxes = [...pg.querySelectorAll('.pgc input[type=checkbox]')].map((b) => b.getBoundingClientRect());
+      const own = (e) => { const c = e.cloneNode(true); c.querySelectorAll('ul').forEach((u) => u.remove()); return words(c); };
+      return ${J(notes)}.map(([n, tag, quote]) => {
+        const el = [...pg.querySelectorAll('.pgc ' + tag)].find((e) => own(e) === quote), mark = [...pg.querySelectorAll('.rvn.el')].find((m) => m.textContent.trim() === String(n));
+        if (!el || !mark) return { n, tag, quote, el: !!el, mark: !!mark };
+        const e = el.getBoundingClientRect(), m = mark.getBoundingClientRect();
+        const covers = boxes.some((b) => m.left < b.right - 0.5 && m.right > b.left + 0.5 && m.top < b.bottom - 0.5 && m.bottom > b.top + 0.5);
+        return { n, tag, quote, off: [Math.abs(m.right - (e.left - 8)), Math.abs((m.top + m.bottom) / 2 - (e.top + Math.min(e.height, 24) / 2))].map(Math.round), covers };
+      });
+    })()`);
+    const placed = async (notes, where) => {
+      const got = await spots(notes);
+      console.log(`${where}: ${got.filter((s) => s.off && Math.max(...s.off) <= 1).length} of ${notes.length} numbers by their own words, ${got.filter((s) => s.covers).length} over a box`);
+      assert.deepEqual(got.filter((s) => !s.off || Math.max(...s.off) > 1), [], `${where}: a number away from its words`);
+      // A word's own number stands before that word, as ever; one on an item, a paragraph or a cell is clear of the box.
+      assert.deepEqual(got.filter((s) => s.covers && /^(li|p|td|th)$/.test(s.tag)), [], `${where}: a number over a to-do's box`);
+    };
+    const old = KEPT.map(([path, quote], i) => [i + 1, path.split(" > ").at(-1).replace(/:.*/, ""), quote]);
+
+    step("notes kept before: every one shows its number, by its own words, either way");
+    await count(KEPT.length);
+    await placed(old, "kept before, left to right");
+
+    step("the words of a to-do or a cell pressed: the item, the paragraph or the cell is outlined, named and kept whole");
+    await app.run(click(`${c}.querySelector('.pgr-a')`, "button", "Add notes"));
+    await app.until(`${pg}.classList.contains('on')`);
+    const PRESSED = [
+      ["li", "Drain the edge first, read the guide and run drain.", KEPT[0][0], `.pgc > ul:nth-of-type(1) > li:nth-of-type(1) > .md-own`],
+      ["li", "Then its twin.", "div > ul:nth-of-type(1) > li:nth-of-type(2) > ul > li", `.pgc > ul:nth-of-type(1) ul .md-own`],
+      ["p", "Count them again, then close.", KEPT[5][0], `.pgc > ul:nth-of-type(2) > li:nth-of-type(1) .md-own`],
+      ["td", "Roll back", "div > div > table > tbody > tr:nth-of-type(1) > td:nth-of-type(1)", `.pgc tbody td .md-own`],
+      ["th", "Note", "div > div > table > thead > tr > th:nth-of-type(2)", `.pgc th:nth-of-type(2) .md-own`],
+      ["strong", "edge", KEPT[1][0], `.pgc > ul:nth-of-type(1) > li:nth-of-type(1) strong`],
+      ["a", "the log", KEPT[8][0], `.pgc td a`],
+    ];
+    const keep = async (words) => {
+      await app.until(`!!${c}.querySelector('.pgr .cmb textarea')`);
+      const says = await app.run(`${c}.querySelector('.pgr .cmb').textContent`);
+      await app.run(typeInto(`${c}.querySelector('.pgr .cmb textarea')`, words));
+      await app.run(click(`${c}.querySelector('.pgr .cmb')`, "button", "Add note"));
+      return says;
+    };
+    let n = KEPT.length;
+    for (const [tag, quote, , sel] of PRESSED) {
+      const el = `${pg}.querySelector(${J(sel)})`;
+      await app.run(`(${el}.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })), true)`);
+      await app.until(`!!${pg}.querySelector('.rvr')`);
+      const ring = await app.run(`(() => { const r = ${pg}.querySelector('.rvr').getBoundingClientRect(), e = ${el}.closest(${J(tag)}).getBoundingClientRect(); return [r.left - e.left + 2, r.top - e.top + 2, r.width - e.width - 4, r.height - e.height - 4].map((v) => Math.round(Math.abs(v))); })()`);
+      assert.ok(ring.every((v) => v <= 4), `${tag} “${quote}”: the outline is round it whole: off by ${J(ring)}`);
+      await app.run(`(${el}.click(), true)`);
+      const says = await keep(`New on ${quote}`);
+      assert.ok(says.includes(`${tag}, “${quote.slice(0, 20)}`), `the box names it: ${says}`);
+      await count(++n);
+    }
+
+    step("words selected across a to-do's bold: the note is on the item, its quote the words");
+    await app.run(`(() => { const own = ${pg}.querySelector('.pgc > ul > li > .md-own'), r = document.createRange(); r.setStart(own.firstChild, 0); r.setEnd(own.querySelector('strong').firstChild, 4); const s = getSelection(); s.removeAllRanges(); s.addRange(r); own.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); return true; })()`);
+    await keep("New on the words");
+    await count(++n);
+    await app.run(`(getSelection().removeAllRanges(), true)`);
+
+    let read;
+    for (const end = Date.now() + 15_000; ; await sleep(150)) {
+      read = await app.run(`__pill.the().page(${J(page)})`);
+      if (read.notes.length === n || Date.now() > end) break;
+    }
+    const kept = PRESSED.map(([, quote]) => JSON.parse(read.notes.find((x) => x.body === `New on ${quote}`).anchor));
+    kept.forEach((a, i) => assert.deepEqual([a.selector, a.quote], [PRESSED[i][2], PRESSED[i][1]], "the path it would have had before"));
+    const across = JSON.parse(read.notes.find((x) => x.body === "New on the words").anchor);
+    assert.deepEqual([across.selector, across.quote], [KEPT[0][0], "Drain the edge"]);
+    for (const a of [...kept, across]) assert.doesNotMatch(a.html, /bdi|md-own/, `no isolate in what an agent reads: ${a.html}`);
+    for (const a of [kept[0], kept[1], kept[2], across]) assert.match(a.html, /^<(li|p)\b[^>]*><input [^>]*type="checkbox"[^>]*> \w/, `the to-do's box with its words: ${a.html}`);
+    assert.match(kept[0].html, /Drain the <strong[^>]*>edge<\/strong> first, read <a [^>]*>the guide<\/a> and run <code[^>]*>drain<\/code>\.<\/li>$/);
+    assert.match(kept[3].html, /^<td\b[^>]*>Roll <strong[^>]*>back<\/strong><\/td>$/, `the cell whole: ${kept[3].html}`);
+
+    // Numbered as the page numbers them, oldest first.
+    const order = [...read.notes].sort((a, b) => a.created_rev - b.created_rev).map((x) => x.body);
+    const all = [...old, ...PRESSED.map(([tag, quote]) => [order.indexOf(`New on ${quote}`) + 1, tag, quote]), [order.indexOf("New on the words") + 1, "li", KEPT[0][1]]];
+    await placed(all, "kept before and new, left to right");
+    const shot = async (dir) => SHOTS && (await app.run(`(${pg}.scrollIntoView({ block: 'start' }), true)`), await sleep(300), await app.shot(join(SHOTS, `ask-page-todos-${dir}.png`)));
+    await shot("ltr");
+    step("the same right to left, the page opened there anew");
+    await app.run(`(document.documentElement.dir = 'rtl', __pill.go({ project: ${J(project)}, screen: { kind: "needs" } }), true)`);
+    await app.until(`!${c}`, 10_000);
+    await inFocus(app, TITLE);
+    await count(n);
+    await placed(all, "kept before and new, right to left");
+    await shot("rtl");
   } finally {
     await app.close();
   }

@@ -13,11 +13,13 @@ svg:has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href=
   scale: -1 1;
 }
 
-/* Marks that already turn by a rule of their own right to left, `transform: scaleX(-1)` or half a turn (each beside its
-   mark, held by uux-rtl-polish.test.mjs and css-dir-rtl-live.test.mjs), or on their `<use>` (a detail page's row,
-   settings2.css): never turned twice, which would point them back. */
+/* Marks that already turn by a rule of their own right to left, `transform: scaleX(-1)` or half a turn, each beside its
+   mark: never turned twice, which would point them back. Most are held by uux-rtl-polish.test.mjs and
+   css-dir-rtl-live.test.mjs; `.um-int-tg-path .u-ic`, `.um-int-way > .u-ic` and `.vt-pv-go` by
+   rtl-bidi-chevrons.test.mjs (`.vt-pv-go`'s own turn by vault-sources.test.mjs too). That test also holds this list to
+   the sheets both ways: a mark that turns itself and is missing here, or one here that no longer turns itself. */
 :is(.fh > .chv, .cl-h .hf > .chv, .th .wkh > .fold.wk > .chv, .th .hseam-btn > .chv, .ia-card > .ia-chev, .bd .rq-step .ic, .te-rj svg,
-    .cxm-i .cxm-c, .cxm-back .cxm-ic, :is(.upa, .upr, .upw) .pfn-cv, .nvr > .nvv,
+    .cxm-i .cxm-c, .cxm-back .cxm-ic, :is(.upa, .upr, .upw) .pfn-cv,
     .um-int-tg-path .u-ic, .um-int-way > .u-ic, .vt-pv-go):is([dir=rtl],[dir=rtl] *) {
   scale: none;
 }
@@ -26,12 +28,13 @@ svg:has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href=
    places2.css), the right-to-left translate already said there as the mirror of left to right's. Turning the `<svg>`
    would turn the `<use>`'s own x axis with it, so its `translate: -4px` would move the ink 4px right, into the row,
    instead of onto the edge. Here the `<use>` itself turns, about its box's middle: its `translate` is applied outside
-   its scale, so it still moves the ink the way it says. A Settings row's and a Places phone row's pair each a rule of
-   its own: no `.plc2` rule ever reaches a Settings row's parts (uux-wave5-c sandboxes P1-4). */
-:is(.us-row-e > .ic, .us-row-go > .ic):is([dir=rtl],[dir=rtl] *) {
+   its scale, so it still moves the ink the way it says. A detail page's row (`.nvr`) turns the same way. The one place
+   these are turned: no other sheet turns them again. A Settings row's and a Places phone row's pair each a rule of its
+   own: no `.plc2` rule ever reaches a Settings row's parts (uux-wave5-c sandboxes P1-4). */
+:is(.us-row-e > .ic, .us-row-go > .ic, .nvr > .nvv):is([dir=rtl],[dir=rtl] *) {
   scale: none;
 }
-:is(.us-row-e > .ic, .us-row-go > .ic):is([dir=rtl],[dir=rtl] *) > use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"]) {
+:is(.us-row-e > .ic, .us-row-go > .ic, .nvr > .nvv):is([dir=rtl],[dir=rtl] *) > use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"]) {
   scale: -1 1;
   transform-origin: 50% 50%;
 }

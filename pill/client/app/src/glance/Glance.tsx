@@ -70,8 +70,9 @@ function oneTapOf(a: Row): Extract<RowAnswer, { ok: true }> | null {
 }
 
 /** How many tasks wait on an ask's answer. After its title where that is one line; where titles wrap (glance.css), first
-    on the line under it, so no title is long enough to hide it. Isolated, as what follows it is: right to left, its number
-    would else stand on the far side of the words after it. */
+    on the line under it, so no title is long enough to hide it. Isolated: right to left, its number would else stand on
+    the far side of the words after it. The rows' own words (a title, the line under it, a name) are each written their own
+    way (`dir="auto"`, glance.css), so one cut short is cut at its end, never at its first words. */
 function Behind(props: { n: number }): JSX.Element {
   return (
     <Show when={props.n > 0}>
@@ -114,12 +115,12 @@ function AskLine(props: { ask: Row; everywhere: boolean }): JSX.Element {
         </Show>
         <span class="gl-w">
           <span class="gl-tl">
-            <span class="gl-t">{titleOf(props.ask)}</span>
+            <span class="gl-t" dir="auto">{titleOf(props.ask)}</span>
             <Behind n={behind()} />
           </span>
           <Show when={gist() || behind() > 0}>
-            <span class="gl-s">
-              <Behind n={behind()} /> <bdi>{gist()}</bdi>
+            <span class="gl-s" dir="auto">
+              <Behind n={behind()} /> {gist()}
             </span>
           </Show>
         </span>
@@ -134,9 +135,11 @@ function AskLine(props: { ask: Row; everywhere: boolean }): JSX.Element {
       >
         {(r) => (
           <button type="button" class="btn gl-do" data-hold="" data-long={r().says[0]!.length > 12 || r().says.length > 1 ? "" : undefined} aria-label={`${r().label}: ${titleOf(props.ask)}`} disabled={answering().has(id())} onClick={press}>
-            <span class="one">{r().says[0]}</span>
+            <span class="one" dir="auto">{r().says[0]}</span>
             <Show when={r().says.length > 1}>
-              <span class="gl-x num">+{r().says.length - 1}</span>
+              <span class="gl-x num">
+                <bdi>+{r().says.length - 1}</bdi>
+              </span>
             </Show>
           </button>
         )}
@@ -190,14 +193,14 @@ function WorkLine(props: { thread: Row; everywhere: boolean }): JSX.Element {
           <Mark project={str(props.thread.project) || null} />
         </Show>
         <span class="gl-w">
-          <span class="gl-t">{threadTitle(props.thread.title)}</span>
+          <span class="gl-t" dir="auto">{threadTitle(props.thread.title)}</span>
           <Show when={line()}>
-            <span class="gl-s">{line()}</span>
+            <span class="gl-s" dir="auto">{line()}</span>
           </Show>
         </span>
-        <span class="gl-e">{who()}</span>
+        <span class="gl-e" dir="auto">{who()}</span>
         <span class="gl-a num">
-          {shortAgo(Number(props.thread.running_since) || null, now())}
+          <bdi>{shortAgo(Number(props.thread.running_since) || null, now())}</bdi>
         </span>
       </button>
     </li>
@@ -240,15 +243,17 @@ function NoticeLine(props: { notice: Row; project: string; everywhere: boolean }
           <Mark project={project()} />
         </Show>
         <span class="gl-w">
-          <span class="gl-t">{cap(words().title)}</span>
+          <span class="gl-t" dir="auto">{cap(words().title)}</span>
           <Show when={words().preview}>
-            <span class="gl-s">{words().preview}</span>
+            <span class="gl-s" dir="auto">{words().preview}</span>
           </Show>
         </span>
         <Show when={who()}>
-          <span class="gl-e">{who()}</span>
+          <span class="gl-e" dir="auto">{who()}</span>
         </Show>
-        <span class="gl-a num">{shortAgo(Number(props.notice.at), now())}</span>
+        <span class="gl-a num">
+          <bdi>{shortAgo(Number(props.notice.at), now())}</bdi>
+        </span>
       </button>
     </li>
   );

@@ -149,11 +149,14 @@ function AgentRow(props: { id: string; picked: Row; project: string; needs: Read
             <SwipeLead thread={props.id} name={title()} pinned={row().pinned === true} row={row()} />
           </Show>
           <a class="ags-a" href={href()} onClick={open}>
-            <span class="ags-t">{title()}</span>
+            <span class="ags-t" dir="auto">{title()}</span>
             <span class="ags-l2">
-              <span class="ags-by">{by()}</span>
+              <span class="ags-by" dir="auto">{by()}</span>
               <Show when={when()}>
-                <span class="ags-at num">{`, ${when()}`}</span>
+                <span class="ags-at num">
+                  {", "}
+                  <bdi>{when()}</bdi>
+                </span>
               </Show>
             </span>
           </a>
@@ -166,15 +169,15 @@ function AgentRow(props: { id: string; picked: Row; project: string; needs: Read
       }
     >
       <tr class="ags-r" data-id={props.id}>
-        <td class="ags-c ags-c1">
+        <td class="ags-c ags-c1" dir="auto">
           <a class="ags-a ags-t" href={href()} onClick={open}>
             {title()}
           </a>
         </td>
-        <td class="ags-c ags-c2">{by()}</td>
+        <td class="ags-c ags-c2" dir="auto">{by()}</td>
         <td class={faultWord(word()) ? "ags-c ags-c3 fault" : "ags-c ags-c3"}>{word()}</td>
         <td class="ags-c ags-c4 num">
-          <Show when={at()}>{(t) => <time title={lastTurnTitle(t())}>{when()}</time>}</Show>
+          <Show when={at()}>{(t) => <time title={lastTurnTitle(t())}><bdi>{when()}</bdi></time>}</Show>
         </td>
         <td class="ags-c ags-c5">
           <PinButton id={props.id} row={row()} title={title()} />
@@ -303,7 +306,7 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
                 </SegmentedControl>
                 <span class="ags-n num" role="status" aria-live="polite">
                   <Show when={countDrawn()} fallback={<span class="u-sr">{count()}</span>}>
-                    {count()}
+                    <bdi>{count()}</bdi>
                   </Show>
                 </span>
               </div>

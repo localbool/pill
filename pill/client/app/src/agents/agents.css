@@ -160,6 +160,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A title and who started it are each written their own way (`dir="auto"`, AgentDiscussions.tsx), in the table and in two
+   lines: one cut short is cut at its own end, standing on its start edge either way. */
+.ags :is(.ags-c1, .ags-c2, .ags-t, .ags-by)[dir] {
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
 .ags .ags-r2 .ags-l2 {
   display: flex;
   min-width: 0;

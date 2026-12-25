@@ -68,7 +68,7 @@
 .pz-w [data-markdown=a]{color:var(--text);text-decoration-color:var(--text-2)}
 .pz-w :not(pre)>[data-markdown=code]{padding:1px 4px;border-radius:4px;background:var(--step,var(--control));font:var(--t-code);font-size:13px}
 .pz-w [data-markdown=table]{display:table;width:max-content;max-width:100%;border-collapse:collapse;font:var(--t-read)}
-.pz-w :is([data-markdown=th],[data-markdown=td]){padding:6px 24px 6px 0;border:0;border-bottom:1px solid var(--line);text-align:start}
+.pz-w :is([data-markdown=th],[data-markdown=td]){padding-block:6px;padding-inline:0 24px;border:0;border-bottom:1px solid var(--line);text-align:start}
 .pz-w [data-markdown=th]{font:var(--t-ui);color:var(--text-2);font-weight:500}
 .pz-w [data-markdown=code-block]{border:0;border-radius:12px;background:var(--panel)}
 .pz-w [data-markdown=code-header]{align-items:center;min-height:40px;padding:0 12px;border:0;font:var(--t-ui);color:var(--text-2)}

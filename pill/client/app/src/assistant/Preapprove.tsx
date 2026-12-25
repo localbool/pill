@@ -180,7 +180,7 @@ function Fields(props: { lines: string[] }): JSX.Element {
       <div class="afld" data-f="line">
         <span id="ap-ll">Channel</span>
         <SegmentedControl class="aseg" aria-labelledby="ap-ll" value={chosen()} onValueChange={(v: string | null) => v && pickLine(v)}>
-          <For each={lines()}>{(l) => <SegmentedControlItem value={l} data-l={ctx.label(l)}><span class="asegl">{ctx.label(l)}</span></SegmentedControlItem>}</For>
+          <For each={lines()}>{(l) => <SegmentedControlItem value={l} data-l={ctx.label(l)}><span class="asegl"><bdi>{ctx.label(l)}</bdi></span></SegmentedControlItem>}</For>
         </SegmentedControl>
       </div>
       <div class="atwo">
@@ -189,6 +189,9 @@ function Fields(props: { lines: string[] }): JSX.Element {
           <input
             class="ainp"
             name="handle"
+            // A number, an address or a username is written left to right on any page ("@username", never "username@"),
+            // from the field's own start edge (assistant.css).
+            dir="ltr"
             type={field().type}
             inputmode={field().inputmode as "text"}
             autocomplete="off"
@@ -208,7 +211,9 @@ function Fields(props: { lines: string[] }): JSX.Element {
       <Show when={nameOnly()}>
         <div class="asafe" data-f="safe">
           <Ic i="i-shield" class="ic" />
-          <span>Anyone can say they're {name().trim()}. Their first message waits for your OK.</span>
+          <span>
+            <bdi>Anyone can say they're {name().trim()}. Their first message waits for your OK.</bdi>
+          </span>
         </div>
       </Show>
       <div class="afld" data-f="access">
@@ -221,7 +226,7 @@ function Fields(props: { lines: string[] }): JSX.Element {
       <div class="afld" data-f="expires">
         <span id="ap-el">Expires</span>
         <SegmentedControl class="aseg" aria-labelledby="ap-el" value={expiry()} onValueChange={(v: string | null) => v && setExpiry(v)}>
-          <For each={EXPIRY_OPTIONS}>{(o) => <SegmentedControlItem value={o[0]}>{o[1]}</SegmentedControlItem>}</For>
+          <For each={EXPIRY_OPTIONS}>{(o) => <SegmentedControlItem value={o[0]}><bdi>{o[1]}</bdi></SegmentedControlItem>}</For>
         </SegmentedControl>
       </div>
       <label class="afld" data-f="note">
@@ -230,7 +235,7 @@ function Fields(props: { lines: string[] }): JSX.Element {
       </label>
       <Show when={why()}>
         <p class="aerr" role="alert">
-          {why()}
+          <bdi>{why()}</bdi>
         </p>
       </Show>
     </form>

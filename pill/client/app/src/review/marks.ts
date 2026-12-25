@@ -138,30 +138,53 @@ export function keyStyles(get: (prop: string) => string): Record<string, string>
 const cssIdent = (s: string) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : s.replace(/[^a-zA-Z0-9_-]/g, (c) => `\\${c}`));
 
 /**
+ * The isolate a to-do's words and a cell's stand in (md/ownWay.ts) is how they are drawn, never a place of its own: a
+ * note is on what holds it, and a note's path neither names it nor counts it, so a path kept before there was one, and
+ * one kept since, are the same.
+ */
+const OWN = "md-own";
+const isOwn = (el: Element) => el.classList.contains(OWN);
+
+/** What a note on `el` is on: the item, paragraph or cell round an isolate, else `el` itself. */
+export function heldBy(el: Element): Element {
+  let at = el;
+  while (isOwn(at) && at.parentElement) at = at.parentElement;
+  return at;
+}
+const parentOf = (el: Element): Element | null => (el.parentElement ? heldBy(el.parentElement) : null);
+/** An element's children, an isolate's in its place. */
+function childrenOf(el: Element): Element[] {
+  const kids = Array.from(el.children);
+  return kids.some(isOwn) ? kids.flatMap((k) => (isOwn(k) ? childrenOf(k) : [k])) : kids;
+}
+
+/**
  * A selector for `el` under `root`: its id when that is unique, else tags and places down from the root. `ids: false`
  * keeps to tags and places alone, for a page whose ids differ where it is drawn (a heading's id carries its view's
  * prefix), so the same selector finds the element in every view of it.
  */
 export function selectorOf(el: Element, root: Element, ids = true): string {
   const parts: string[] = [];
-  let at: Element | null = el;
+  let at: Element | null = heldBy(el);
   while (at && at !== root) {
     if (ids && at.id && root.querySelectorAll(`#${cssIdent(at.id)}`).length === 1) {
       parts.unshift(`#${cssIdent(at.id)}`);
       break;
     }
     const tag = at.tagName.toLowerCase();
-    const parent: Element | null = at.parentElement;
-    const same = parent ? Array.from(parent.children).filter((c) => c.tagName === at!.tagName) : [];
+    const parent = parentOf(at);
+    const same = parent ? childrenOf(parent).filter((c) => c.tagName === at!.tagName) : [];
     parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(at) + 1})` : tag);
     at = parent;
   }
   return parts.join(" > ") || el.tagName.toLowerCase();
 }
 
-/** An element's HTML with nothing live in it: no scripts, frames, handlers or script addresses; long text cut. */
+/** An element's HTML with nothing live in it: no scripts, frames, handlers or script addresses, nor an isolate's tags; long
+ *  text cut. */
 export function cleanHtml(el: Element): string {
   const copy = el.cloneNode(true) as Element;
+  copy.querySelectorAll(`.${OWN}`).forEach((n) => n.replaceWith(...Array.from(n.childNodes)));
   copy.querySelectorAll("script,style,iframe,object,embed,noscript,template").forEach((n) => n.remove());
   for (const n of [copy, ...Array.from(copy.querySelectorAll("*"))]) {
     for (const a of Array.from(n.attributes)) {
@@ -180,9 +203,33 @@ export function quoteText(el: Element): string {
   return t.length > 200 ? `${t.slice(0, 200)}…` : t;
 }
 
+/** One step of a selector's path: a tag, and its place among those of its kind. */
+const STEP_OF = /^([a-z][\w-]*)(?::nth-of-type\((\d+)\))?$/i;
+
+/** The first element down `steps` from `from`, as the browser would find it were there no isolates. */
+function walk(from: Element, steps: Array<{ tag: string; nth: number }>, i = 0): Element | null {
+  const step = steps[i];
+  if (!step) return from;
+  let n = 0;
+  for (const kid of childrenOf(from)) {
+    if (kid.tagName.toLowerCase() !== step.tag) continue;
+    n += 1;
+    if (step.nth && n !== step.nth) continue;
+    const found = walk(kid, steps, i + 1);
+    if (found || step.nth) return found;
+  }
+  return null;
+}
+
 /** The element a selector from `selectorOf` names under `root`, or none (the page drawn differently, or a bad selector). */
 export function elementAt(root: Element, selector: string): Element | null {
   try {
+    const parts = selector.split(" > ");
+    const from = selector.startsWith("#") ? root.querySelector(parts.shift()!) : root;
+    if (!from) return null;
+    const steps = parts.map((p) => STEP_OF.exec(p)).map((m) => (m ? { tag: m[1]!.toLowerCase(), nth: Number(m[2] ?? 0) } : null));
+    if (steps.every((x) => x !== null)) return walk(from, steps);
+    // Not a path of ours: as the browser reads it.
     return selector.startsWith("#") ? root.querySelector(selector) : root.querySelector(`:scope > ${selector}`);
   } catch {
     return null;

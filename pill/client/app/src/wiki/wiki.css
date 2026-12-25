@@ -30,7 +30,7 @@
    Hive Review, the "New doc" icon button ending where the rows end); the page's part starts on the reading column's
    first letter and ends on its last (--wk-edge each side, the lab's more/wiki.css:28-47) ---- */
 .wk .wk-bar{display:grid;grid-template-columns:var(--wk-nav) minmax(0,1fr);align-items:center;min-width:0;min-height:56px;padding:0}
-.wk .wk-barl{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 8px 8px 16px}
+.wk .wk-barl{display:flex;align-items:center;gap:8px;min-width:0;padding-block:8px;padding-inline:16px 8px}
 .wk .wk-barl h1{min-width:0;overflow:hidden;font:var(--t-title);letter-spacing:-.01em;text-overflow:ellipsis;white-space:nowrap}
 /* A contact's wiki: "← You", "← Mara Lind", the way back to the contact's page, before "Wiki"; a long name is cut */
 .wk .wk-cback{display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;height:var(--u-tap);margin-inline-start:-8px;padding:0 10px 0 6px;border-radius:999px;color:var(--text-2);font:var(--t-name);text-decoration:none}
@@ -70,7 +70,7 @@
 
 /* ---- the list and the page, side by side ---- */
 .wk .wk-app{display:grid;grid-template-columns:var(--wk-nav) minmax(0,1fr);min-height:0}
-.wk .wk-nav{display:flex;flex-direction:column;gap:4px;min-width:0;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:0 8px 16px 16px}
+.wk .wk-nav{display:flex;flex-direction:column;gap:4px;min-width:0;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding-block:0 16px;padding-inline:16px 8px}
 .wk .wk-tools{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;position:sticky;top:0;z-index:1;padding-bottom:4px;background:var(--ground)}
 .wk .wk-search{position:relative;flex:1 1 auto;min-width:0}
 .wk .wk-search .ic{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
@@ -393,7 +393,7 @@
    sideways */
 .wk .wk-md.pz-w .pz-tw{min-width:0;max-width:100%;border:0;border-radius:0;background:none;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
 .wk .wk-md.pz-w .pz-tw>[data-markdown=table]{font:var(--u-t-ui)}
-.wk .wk-md.pz-w .pz-tw :is([data-markdown=th],[data-markdown=td]){padding:8px 20px 8px 0;border-bottom:1px solid var(--u-rule);background:none}
+.wk .wk-md.pz-w .pz-tw :is([data-markdown=th],[data-markdown=td]){padding-block:8px;padding-inline:0 20px;border-bottom:1px solid var(--u-rule);background:none}
 .wk .wk-md.pz-w .pz-tw [data-markdown=th]{color:var(--u-text-2);font:var(--u-t-small)}
 .wk .wk-md.pz-w .pz-tw [data-markdown=td]{font:var(--u-t-ui)}
 
@@ -581,7 +581,7 @@
 
 /* ---- a phone (slice Wiki 6; rulings 9 and 51): the bar is the screen's one name ---- */
 .wk.wk-ph{--wk-nav:0px}
-.wk.wk-ph .wk-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding:4px 4px 4px var(--u-gutter)}
+.wk.wk-ph .wk-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding-block:4px;padding-inline:var(--u-gutter) 4px}
 /* a root's name starts on the page's edge in the title voice; a pushed screen's sits between Back and its tools in
    the bar's voice, cut with an ellipsis */
 .wk.wk-ph .wk-rootn{min-width:0;overflow:hidden;font:var(--u-t-title);text-overflow:ellipsis;white-space:nowrap}

@@ -166,7 +166,7 @@ describe("an Apple Vision Pro build (AppDrop's platform ios, build visionos)", (
     assert.match(css, /\.rlc-chips>\.rlc-chip\.is-label\{flex:0 1 auto;min-width:0\}/, "the label gives way");
     assert.ok(!/data-qr/.test(code("deliverables/release/AppBuildCard.tsx")), "no attribute nothing reads");
     const card = code("deliverables/release/AppBuildCard.tsx");
-    assert.match(card, /<div class="rlc-id-top">\s*<p class="rlc-name">\{r\(\)\.name\}<\/p>\s*<span class="rlc-chip is-badge">/, "the pill on the name's row");
+    assert.match(card, /<div class="rlc-id-top">\s*<p class="rlc-name" dir="auto">\{r\(\)\.name\}<\/p>\s*<span class="rlc-chip is-badge">/, "the pill on the name's row");
     assert.match(card, /<div class="rlc-link">\s*<p class="rlc-url">/);
   });
 
