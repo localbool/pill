@@ -54,7 +54,7 @@ use pill_plugin::rpc::Process;
 use pill_proto::command::{ChannelReceived, Command, HealthChecked, PluginInstall};
 use pill_proto::{
     Address, AssistantAttached, AssistantRequest, AttachmentClass, AttachmentMeta, Channel, ChannelAddress, ChannelRule, Contact, Conversation, EventKind, InboundPart, LineCounted, Needs, Output, Plugin, PluginOffers,
-    PluginPermissions, PluginSource, RequestId, RequestRevealed, RunsAt, Tier, Transport,
+    PluginPermissions, PluginSource, RequestId, RequestRevealed, RunsAt, Tier, Transport, UnknownPolicy,
 };
 use serde_json::{json, Value};
 
@@ -299,18 +299,20 @@ impl Inner {
         Some(Transcriber { address: account.address, key, model })
     }
 
-    /// A channel's row, the contacts and the channel's rules, as the
-    /// record has them now: read at once, so the gate's view is one.
-    async fn line_and_contacts(&self, channel: &str) -> (Option<Channel>, Vec<Contact>, Vec<ChannelRule>) {
+    /// A channel's row, the contacts, the channel's rules and the new-senders
+    /// policy, as the record has them now: read at once, so the gate's view is
+    /// one.
+    async fn line_and_contacts(&self, channel: &str) -> (Option<Channel>, Vec<Contact>, Vec<ChannelRule>, UnknownPolicy) {
         let name = channel.to_owned();
         self.record
             .read(move |store| {
                 let line = store.all::<Channel>()?.into_iter().find(|row| row.name == name);
                 let rules = store.all::<ChannelRule>()?.into_iter().filter(|rule| rule.channel == name).collect();
-                Ok((line, store.all::<Contact>()?, rules))
+                let policy = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|workspace| workspace.assistant.unknown);
+                Ok((line, store.all::<Contact>()?, rules, policy.unwrap_or_default()))
             })
             .await
-            .unwrap_or((None, Vec::new(), Vec::new()))
+            .unwrap_or_default()
     }
 
     /// How a line waits: the member's setting, with what its plugin offers.
@@ -326,12 +328,15 @@ impl Inner {
     /// message ([`whose_files`]), wherever their assistant runs. None: its
     /// files stay references (a stranger's, a blocked one's, a group not
     /// approved, a paused line's).
-    fn store_here(&self, received: &ChannelReceived, line: Option<&Channel>, contacts: &[Contact], rules: &[ChannelRule]) -> Option<(PathBuf, Option<RunsAt>, String)> {
+    fn store_here(&self, received: &ChannelReceived, line: Option<&Channel>, contacts: &[Contact], rules: &[ChannelRule], policy: &UnknownPolicy) -> Option<(PathBuf, Option<RunsAt>, String)> {
         // On a self-only line every 1:1 is the member's, even from a scoped
         // id the provider has just given him anew (the record moves his
         // address there as it takes the message).
         let self_only = self.host().and_then(|host| host.manifest(&received.channel)).is_some_and(|manifest| manifest.capabilities.reaches() == pill_plugin::manifest::Audience::SelfOnly);
         let (runs_at, owner) = whose_files(received, line?, contacts, rules, self_only)?;
+        if !self_only && held_as_sms(received, contacts, &owner, policy) {
+            return None;
+        }
         Some((self.stores.uploads.clone(), runs_at, owner))
     }
 
@@ -462,9 +467,9 @@ impl Inner {
             Some(id) => id,
             None => self.id("channel", &channel),
         };
-        let (line, contacts, rules) = self.line_and_contacts(&channel).await;
+        let (line, contacts, rules, policy) = self.line_and_contacts(&channel).await;
         let timing = self.timing(&channel, line.as_ref());
-        let here = if base.event == pill_proto::InboundEvent::Message && !base.parts.is_empty() { self.store_here(&base, line.as_ref(), &contacts, &rules) } else { None };
+        let here = if base.event == pill_proto::InboundEvent::Message && !base.parts.is_empty() { self.store_here(&base, line.as_ref(), &contacts, &rules, &policy) } else { None };
         let Some((root, runs_at, owner)) = here else {
             self.engine.push(&channel, timing, Pending { id, received: base }).await;
             return;
@@ -785,6 +790,16 @@ fn rule_blocks(rules: &[ChannelRule], channel: &str, received: &ChannelReceived,
 /// otherwise is held as a stranger's there and never fetched as his here.
 fn same_address(a: &ChannelAddress, b: &ChannelAddress) -> bool {
     a.kind == b.kind && a.address.trim() == b.address.trim()
+}
+
+/// Whether the record holds what came 1:1 in the name of `owner` as an SMS
+/// that proves no sender.
+fn held_as_sms(received: &ChannelReceived, contacts: &[Contact], owner: &str, policy: &UnknownPolicy) -> bool {
+    matches!(received.conversation, Conversation::Direct)
+        && !match contacts.iter().find(|contact| contact.id.as_str() == owner) {
+            Some(contact) => policy.proves(contact, received.transport),
+            None => policy.proves_owner(received.transport),
+        }
 }
 
 /// Where a message's files are kept and whose they are, as the record's

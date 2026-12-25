@@ -529,6 +529,9 @@ pub struct ContactAccess {
     /// The pre-approval they were approved by, if one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preapproval: Option<PreapprovalId>,
+    /// The owner let an SMS of theirs in, so the next ones are too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sms: bool,
 }
 
 /// A person's agent, reached at its own addresses but the same contact.
@@ -615,6 +618,27 @@ pub struct UnknownPolicy {
     /// For `hold_silent`: one digest a day of what is waiting.
     #[serde(default)]
     pub daily_digest: bool,
+    /// An SMS from the owner's own handle counts as his. Off: it is held, as
+    /// anyone can send one in his name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_sms: bool,
+}
+
+impl UnknownPolicy {
+    /// Whether the owner's address on a message proves he sent it.
+    pub fn proves_owner(&self, transport: Option<Transport>) -> bool {
+        self.owner_sms || transport != Some(Transport::Basic)
+    }
+
+    /// Whether a contact's address on a message is taken as proof: on an SMS
+    /// only once the owner let one of theirs in, or where they only chat.
+    pub fn proves(&self, contact: &Contact, transport: Option<Transport>) -> bool {
+        match contact.tier() {
+            Tier::Owner => self.proves_owner(transport),
+            Tier::ReadOnly => true,
+            _ => transport != Some(Transport::Basic) || contact.access.as_ref().is_some_and(|access| access.sms),
+        }
+    }
 }
 
 fn bundle_default() -> Millis {
@@ -629,6 +653,7 @@ impl Default for UnknownPolicy {
             quiet_hours: None,
             bundle_ms: bundle_default(),
             daily_digest: false,
+            owner_sms: false,
         }
     }
 }
@@ -1298,6 +1323,8 @@ pub struct HeldMessage {
     /// passed on as the provider's own once the message is released.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub minted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<Transport>,
 }
 
 /// A reply the owner sent once without approving the sender.

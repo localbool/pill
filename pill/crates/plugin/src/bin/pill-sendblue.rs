@@ -2815,8 +2815,8 @@ fn read(posted: &Value, line: Option<&str>, is_reaction: &dyn Fn(&str) -> bool) 
         }
         None => (ConversationIn { kind: ConversationKind::Direct, key: None, name: None, participants: Vec::new() }, from.address.clone()),
     };
-    let downgraded = flag(row, "was_downgraded") || text_of(row, "service").is_some_and(|service| service.eq_ignore_ascii_case("SMS") || service.eq_ignore_ascii_case("MMS"));
-    let transport = if downgraded { Transport::Basic } else { Transport::Rich };
+    // With no service said it counts as SMS, which proves no sender.
+    let transport = transport_of(row).unwrap_or(Transport::Basic);
     let content = text_of(row, "content");
     let mut received = Received {
         from,

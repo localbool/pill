@@ -3330,7 +3330,8 @@ fn stable_message(message: &pb::Msg, chat: &str, instance: &str) -> Read {
     let address = sender.as_ref().and_then(|sender| sender.str(1)).or_else(|| (!group).then(|| ident.clone()));
     let Some(address) = address else { return Read::Nothing("a message from no one".into()) };
     let from = target_of(&address);
-    let basic = sender.as_ref().and_then(|sender| sender.uint(2)).is_some_and(|service| service == 2 || service == 3);
+    // 1 is iMessage. With no service said it counts as SMS, which proves no sender.
+    let imessage = sender.as_ref().and_then(|sender| sender.uint(2)) == Some(1);
     let at = timestamp(message.msg(10)).unwrap_or_else(now_ms);
     let (conversation, key) = stable_conversation(group, &ident, &from);
     let mut received = Received {
@@ -3342,7 +3343,7 @@ fn stable_message(message: &pb::Msg, chat: &str, instance: &str) -> Read {
         conversation: Some(conversation),
         event: InboundEvent::Message,
         reply_to: message.str(71),
-        transport: Some(if basic { Transport::Basic } else { Transport::Rich }),
+        transport: Some(if imessage { Transport::Rich } else { Transport::Basic }),
         from_name: None,
         from_handle: None,
         reply_to_text: None,

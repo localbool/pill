@@ -1407,7 +1407,12 @@ pub(crate) fn received(ctx: &mut Ctx, a: &ChannelReceived) -> R<Output> {
     let group = matches!(a.conversation, Conversation::Group { .. });
     // Only his own line is reached on a self-only plugin: every 1:1 there
     // is his, even when the provider gave him a new scoped id.
-    let from_member = !group && (self_only || channel.member_address.as_ref().is_some_and(|member| same_address(member, &a.from)));
+    let his_address = !group && channel.member_address.as_ref().is_some_and(|member| same_address(member, &a.from));
+    let from_member = (self_only && !group) || (his_address && super::assistant::unknown_policy(ctx)?.proves_owner(a.transport));
+    if his_address && !from_member {
+        // Held below, to add to You.
+        super::assistant::owner_contact(ctx)?;
+    }
     // The line's own address (a speaker that hears in the room) is never
     // the member's.
     let own_line = channel.own_address.as_ref().is_some_and(|own| same_address(own, &a.from));

@@ -522,7 +522,11 @@ Spec 2's `received`:
 - Files go by `media_ref` only: the host drops `url`, `path` and `data` from
   a spec-2 plugin's `received` parts.
 - `transport: basic` is SMS or the like: no threading, no typing, and only
-  pictures and video go out on it. Core never names a provider.
+  pictures and video go out on it. Core never names a provider. Anyone can
+  send an SMS in someone's name, so the record holds one from the owner's
+  own address like an unknown sender's, unless he turned `owner_sms` on. It
+  holds a contact's too until he lets one in, unless they only chat. Always
+  send `transport`, and `basic` where the provider does not say.
 - `reply_to` is the message actually answered (on Sendblue,
   `thread_originator`, not the message before it), and never a reaction.
 - `reply_to_text` is optional and only beside `reply_to`: the part of that

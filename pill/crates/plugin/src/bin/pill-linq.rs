@@ -2618,7 +2618,8 @@ fn read_message(row: &Value, chat: &ChatInfo) -> Read {
     let at = time_of(row).unwrap_or_else(now_ms);
     let mut received = Received::of(target_of(&from), parts, at);
     received.id = Some(id);
-    received.transport = transport;
+    // With no service said it counts as SMS, which proves no sender.
+    received.transport = Some(transport.unwrap_or(Transport::Basic));
     received.reply_to = row.pointer("/reply_to/message_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
     received.from_name = row.pointer("/from_handle/display_name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
     in_conversation(&mut received, chat);

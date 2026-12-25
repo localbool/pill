@@ -178,6 +178,8 @@ function Request(props: { r: Row }): JSX.Element {
   const holderName = () => (holderTier() === "owner" ? "You" : str(holder()?.name));
   /** You, for what you sent yourself: never a group, which is its own contact. */
   const holderIsYou = () => holderTier() === "owner" && !isGroup(props.r);
+  /** Held for coming by SMS: anyone can send one in someone's name. */
+  const bySms = () => held(props.r).some((m) => m.transport === "basic");
   /** A holder with no access yet gets it here, so where they run is asked when there is no safe default to give. */
   const holderNeedsPlace = () => !!holder() && holderTier() !== "owner" && !holder()!.access && !ctx.safe();
   const claim = () => (holder() ? undefined : claimOf(ctx.d, props.r));
@@ -327,7 +329,7 @@ function Request(props: { r: Row }): JSX.Element {
           <div class="aflag" role="group" aria-label={`Could be ${preName(claim()!)}`}>
             <Ic i="i-shield" class="ic" />
             <div>
-              <b>Could be {preName(claim()!)}.</b> You pre-approved them by name only.
+              <b>Could be {preName(claim()!)}.</b> {claim()!.handle ? "This came by SMS from their number. Anyone can send an SMS in their name." : "You pre-approved them by name only."}
               <div class="aacts">
                 <button type="button" class="btn" disabled={busy() || !ready()} onClick={() => void approve(true)}>
                   Yes, it's {preName(claim()!)}
@@ -347,7 +349,16 @@ function Request(props: { r: Row }): JSX.Element {
             <Switch>
               <Match when={holderIsYou()}>
                 <div>
-                  <b>This is your {ctx.label(str(props.r.line))} handle.</b> What you sent from it goes to your assistant.
+                  <Show
+                    when={bySms()}
+                    fallback={
+                      <>
+                        <b>This is your {ctx.label(str(props.r.line))} handle.</b> What you sent from it goes to your assistant.
+                      </>
+                    }
+                  >
+                    <b>This came by SMS from your number.</b> Anyone can send an SMS in your name, so add it only if you wrote it. You can let every SMS from it in under New senders.
+                  </Show>
                   <div class="aacts">
                     <button type="button" class="btn pri" data-act="add-to" disabled={busy()} onClick={() => void addToHolder()}>
                       Add to You
@@ -367,7 +378,16 @@ function Request(props: { r: Row }): JSX.Element {
               </Match>
               <Match when={true}>
                 <div>
-                  <b>Already {holderName()}'s.</b> {isGroup(props.r) ? "This group" : "This handle"} is saved to them on {ctx.label(str(props.r.line))}.
+                  <Show
+                    when={bySms() && !isGroup(props.r)}
+                    fallback={
+                      <>
+                        <b>Already {holderName()}'s.</b> {isGroup(props.r) ? "This group" : "This handle"} is saved to them on {ctx.label(str(props.r.line))}.
+                      </>
+                    }
+                  >
+                    <b>This came by SMS from {holderName()}'s number.</b> Anyone can send an SMS in their name, so add it only if they wrote it. Their next ones are let in too.
+                  </Show>
                   <div class="aacts">
                     <button type="button" class="btn pri" data-act="add-to" disabled={busy()} onClick={() => void addToHolder()}>
                       Add to {holderName()}
@@ -802,6 +822,19 @@ function Senders(): JSX.Element {
           </div>
         </Match>
       </Switch>
+      <div class="ads">
+        <div class="akv">
+          <div>
+            <span class="ak">SMS from my number</span>
+            <span class="av">
+              <Toggle class="u-switch" checked={!!policy().owner_sms} aria-label="SMS from my number" onCheckedChange={(on: boolean) => void set({ owner_sms: on })}>
+                <i />
+              </Toggle>
+            </span>
+          </div>
+        </div>
+        <p class="aq"><bdi>Anyone can send an SMS in your name. Off, it is treated like a new sender's.</bdi></p>
+      </div>
       <div class="ads">
         <h3>Per channel</h3>
         <div class="akv">

@@ -1456,6 +1456,7 @@ pub(crate) fn owner_contact(ctx: &mut Ctx) -> R<Contact> {
             agent: None,
             approved_at: Some(ctx.now),
             preapproval: None,
+            sms: false,
         }),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
@@ -1604,6 +1605,9 @@ fn settle_waiting(ctx: &mut Ctx, contact: &Contact, added: &[Address]) -> R<Sett
             .filter(|r| contact.tier() != Tier::Owner || matches!(r.conversation, Conversation::Direct))
             .collect();
         for mut request in waiting {
+            if !proven(ctx, contact, &request)? {
+                continue;
+            }
             settled.changed.push(snap(&request));
             let messages = request.held.len();
             if contact.tier() == Tier::Blocked {
@@ -1940,6 +1944,30 @@ fn owner_heard(ctx: &mut Ctx, line: &mut Channel) -> R<Gate> {
     Ok(Gate::Owner)
 }
 
+/// The workspace's new-senders policy.
+pub(crate) fn unknown_policy(ctx: &Ctx) -> R<UnknownPolicy> {
+    let workspace: Option<Workspace> = ctx.get(WORKSPACE_KEY)?;
+    Ok(workspace.map(|w| w.assistant.unknown).unwrap_or_default())
+}
+
+/// Whether what a request holds may go to a contact unasked: never an SMS
+/// that proves nothing.
+fn proven(ctx: &Ctx, contact: &Contact, request: &AssistantRequest) -> R<bool> {
+    if matches!(request.conversation, Conversation::Group { .. }) || contact.tier() == Tier::Blocked {
+        return Ok(true);
+    }
+    let policy = unknown_policy(ctx)?;
+    Ok(request.held.iter().all(|m| policy.proves(contact, m.transport)))
+}
+
+/// Holds an SMS in the name of someone known, as anyone can send one.
+fn hold_sms(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
+    if a.event != InboundEvent::Message {
+        return Ok(Gate::Stop(Output::Skipped { reason: "a reaction by SMS in someone's name is dropped".into() }));
+    }
+    hold(ctx, line, a)
+}
+
 /// Who wrote, and what becomes of it, before any thread hears it.
 pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &ChannelReceived) -> R<Gate> {
     if line.line.paused {
@@ -1947,12 +1975,13 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
     }
     let contacts = ctx.list::<Contact>("1", &[])?;
     let group = is_group(a);
+    let policy = unknown_policy(ctx)?;
     // A line still being set up is closed to everyone but the owner: every
     // other message is held silently as a request (never told about, never
     // approved by a pre-approval), and anything else is dropped. None of it
     // is counted: the first message counted is the owner's own hello.
     if line.setting_up && !from_member {
-        let owner = group.is_none() && contacts.iter().any(|c| c.tier() == Tier::Owner && c.addresses.iter().any(|at| address_is(at, &line.name, &a.from)));
+        let owner = policy.proves_owner(a.transport) && group.is_none() && contacts.iter().any(|c| c.tier() == Tier::Owner && c.addresses.iter().any(|at| address_is(at, &line.name, &a.from)));
         if !owner {
             if a.event != InboundEvent::Message {
                 return Ok(Gate::Stop(Output::Skipped { reason: format!("{} is still being set up", line.name) }));
@@ -1996,6 +2025,9 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
         if let Some(stop) = no_turn(a) {
             return Ok(Gate::Stop(stop));
         }
+        if !policy.proves(contact, a.transport) {
+            return hold_sms(ctx, line, a);
+        }
         if contact.tier() == Tier::Owner {
             return owner_heard(ctx, line);
         }
@@ -2015,6 +2047,9 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
                 return Ok(Gate::Stop(Output::Skipped { reason: "a reaction from an agent not heard here is dropped".into() }));
             }
             return hold(ctx, line, a);
+        }
+        if !policy.proves(contact, a.transport) {
+            return hold_sms(ctx, line, a);
         }
         return Ok(Gate::Contact(contact.clone(), true));
     }
@@ -2054,6 +2089,10 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
         found = by_username(&preapprovals, a.from_handle.as_deref(), || blocked_request(ctx, &line.name, &a.from))?.cloned();
     }
     if let Some(pre) = found {
+        // An SMS is held for the owner to confirm, unless they only chat.
+        if a.transport == Some(Transport::Basic) && pre.tier != Tier::ReadOnly {
+            return hold(ctx, line, a);
+        }
         let contact = from_preapproval(ctx, pre, line, &a.from, a.from_name.clone())?;
         return Ok(Gate::Contact(contact, false));
     }
@@ -2113,6 +2152,7 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
             agent: None,
             approved_at: Some(ctx.now),
             preapproval: Some(pre.id.clone()),
+            sms: false,
         }),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
@@ -2131,6 +2171,9 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
         .collect();
     let mut released = Vec::new();
     for mut request in waiting {
+        if !proven(ctx, &contact, &request)? {
+            continue;
+        }
         changed.push(snap(&request));
         let Released { thread, parts, .. } = release(ctx, line, &mut request, &contact)?;
         released.push((request, thread, parts));
@@ -2189,8 +2232,12 @@ fn clip(text: &str, most: usize) -> String {
 /// Holds a message from someone unknown, unanswered, as a request; never
 /// fetches its attachments.
 fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
-    let mode = unknown_mode(ctx, line)?;
+    let mut mode = unknown_mode(ctx, line)?;
     let group = is_group(a);
+    // Someone known is never dropped unseen.
+    if mode == UnknownMode::Ignore && group.is_none() && ctx.list::<Contact>("1", &[])?.iter().any(|c| holds(c, &line.name, &a.from)) {
+        mode = UnknownMode::HoldSilent;
+    }
     let requests = ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(line.name.clone())])?;
     if group.is_none() && requests.iter().any(|r| blocks(r, &a.from)) {
         return Ok(Gate::Stop(Output::Skipped { reason: "blocked".into() }));
@@ -2224,12 +2271,14 @@ fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
             })
             .collect(),
         minted: a.id.as_deref().is_none_or(|id| id.trim().is_empty()),
+        transport: a.transport,
     };
     let conversation = match group {
         Some((key, name, participants)) => Conversation::Group { key: key.to_owned(), name: name.cloned(), participants: participants.clone() },
         None => Conversation::Direct,
     };
-    let fresh_request = found.is_none();
+    // One let in before is told of again.
+    let fresh_request = found.as_ref().is_none_or(|r| r.state == RequestState::Approved);
     // A group is named by its own name, never by whoever wrote first.
     let group_name = group.and_then(|(_, n, _)| group_named(n.map(String::as_str)));
     let mut request = match found {
@@ -2296,21 +2345,23 @@ fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
         let extra = request.held.len() - HELD_MOST;
         request.held.drain(..extra);
     }
-    // A name-only pre-approval they may be: shown for one-tap
-    // confirmation, never granted by the name.
+    // A name-only pre-approval they may be, or one for the number an SMS
+    // came from: shown for one-tap confirmation, never granted by either.
     if request.maybe.is_none() && group.is_none() {
-        if let Some(name) = request.name.clone() {
-            let pre = ctx
-                .list::<Preapproval>("line = ? AND state = 'waiting'", &[Sql::Text(line.name.clone())])?
-                .into_iter()
-                .find(|p| {
-                    p.live(ctx.now)
-                        && p.handle.is_none()
-                        && !request.not_them.contains(&p.id)
-                        && p.name_hint.as_ref().is_some_and(|h| h.trim().eq_ignore_ascii_case(name.trim()))
-                });
-            request.maybe = pre.map(|p| p.id);
-        }
+        let sms = a.transport == Some(Transport::Basic);
+        let pre = ctx
+            .list::<Preapproval>("line = ? AND state = 'waiting'", &[Sql::Text(line.name.clone())])?
+            .into_iter()
+            .find(|p| {
+                p.live(ctx.now)
+                    && !request.not_them.contains(&p.id)
+                    && match (&p.handle, &p.name_hint, &request.name) {
+                        (Some(handle), ..) => sms && same_handle(handle, &a.from),
+                        (None, Some(hint), Some(name)) => hint.trim().eq_ignore_ascii_case(name.trim()),
+                        _ => false,
+                    }
+            });
+        request.maybe = pre.map(|p| p.id);
     }
     ctx.put(&mut request)?;
     ctx.emit(
@@ -2453,7 +2504,7 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         }
     };
     let now = ctx.now;
-    let access_at = |runs_at: RunsAt| ContactAccess { tier, caps, runs_at: Some(runs_at), agent: None, approved_at: Some(now), preapproval: preapproval.clone() };
+    let access_at = |runs_at: RunsAt| ContactAccess { tier, caps, runs_at: Some(runs_at), agent: None, approved_at: Some(now), preapproval: preapproval.clone(), sms: false };
     // One contact per handle on a line: a sender someone else is reached at
     // there already is never approved as a new contact, nor into another.
     // Blocking them, above, is still theirs to do. The contact named to
@@ -2512,7 +2563,11 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
                 // in the circle), and whether it is kept private.
                 let kept_hive_mind = c.hive_mind_mode();
                 let kept_private = c.caps().private_from_contacts;
-                let mut access = ContactAccess { agent: c.access.as_ref().and_then(|x| x.agent.clone()), ..access_at(runs_at) };
+                let mut access = ContactAccess {
+                    agent: c.access.as_ref().and_then(|x| x.agent.clone()),
+                    sms: c.access.as_ref().is_some_and(|x| x.sms),
+                    ..access_at(runs_at)
+                };
                 // A Fine-tuned choice with no wiki mode keeps the one kept.
                 if !a.confirm_preapproval && keeps_wiki(&a.access) {
                     access.caps.wiki = Some(kept_wiki);
@@ -2558,6 +2613,12 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         senders.extend(request.held.iter().map(|m| m.from.clone()));
         senders.extend(participants.iter().cloned());
         seen_in_group(&mut contact, &line, None, &senders);
+    }
+    // He let an SMS of theirs in: the next ones are heard. His own stay asked.
+    if contact.tier() != Tier::Owner && request.held.iter().any(|m| m.transport == Some(Transport::Basic)) {
+        if let Some(access) = &mut contact.access {
+            access.sms = true;
+        }
     }
     let made = a.contact.is_none();
     ctx.put(&mut contact)?;
@@ -3442,7 +3503,8 @@ pub(crate) fn set_unknown(ctx: &mut Ctx, a: &PolicySetUnknown) -> R<Output> {
         UnknownMode::HoldSilent => "Hold in Requests",
         UnknownMode::Ignore => "Ignore",
     };
-    let audit_id = audit(ctx, format!("New senders: {words}"), AuditSubject { kind: "policy".into(), id: "unknown".into(), name: "New senders".into() }, "assistant.policy.set_unknown", vec![before])?;
+    let sms = if policy.owner_sms { ", SMS from your number counts as yours" } else { "" };
+    let audit_id = audit(ctx, format!("New senders: {words}{sms}"), AuditSubject { kind: "policy".into(), id: "unknown".into(), name: "New senders".into() }, "assistant.policy.set_unknown", vec![before])?;
     ctx.emit(EventKind::AssistantPolicySet, ctx::row_ref(&workspace), json!({ "mode": policy.mode }));
     Ok(Output::Audited { audit_id, row: None })
 }
