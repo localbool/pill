@@ -2150,7 +2150,10 @@ mod tests {
         assert_eq!(config["mcpServers"]["pill"]["url"], format!("{GUEST_ENDPOINT}/mcp/pill"));
         assert_eq!(config["mcpServers"]["docs"]["headers"]["Authorization"], format!("Bearer {}", guest[GUEST_MCP_TOKEN_VAR]));
         for file in [&codex.body, &files[0].body] {
-            assert!(!file.contains("thread-tools-key") && !file.contains("4711"), "nothing of the machine's: {file}");
+            assert!(!file.contains("thread-tools-key") && !file.contains("127.0.0.1") && !file.contains(":4711"), "nothing of the machine's: {file}");
+            // The placeholder's random hex may itself hold "4711".
+            let scrubbed = file.replace(&guest[GUEST_MCP_TOKEN_VAR], "");
+            assert!(!scrubbed.contains("4711"), "nothing of the machine's: {file}");
         }
         let (files, args) = guest_mcp_files(&route, GUEST_ENDPOINT, "gemini", None, tmp).unwrap();
         assert!(files.is_empty() && args.is_empty(), "a harness of no known config is given none");
