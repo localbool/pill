@@ -328,8 +328,7 @@ fn ephemeral_upload(folder: &str, workspace: Option<&str>) -> String {
 /// what may be written).
 fn thread_in_cloud_sandbox(ctx: &Ctx, thread: &Thread) -> R<bool> {
     let in_one = |row: &Thread| -> R<bool> {
-        Ok(row.sandbox_provider.is_some()
-            || row.turn_in_sandbox
+        Ok(said_in_cloud_sandbox(row)
             || (row.node.is_none() && row.place.is_none() && super::targets::placed_target(ctx, row)?.is_some_and(|t| t.kind() == TargetKind::Sandbox)))
     };
     if in_one(thread)? {
@@ -356,6 +355,12 @@ fn thread_in_cloud_sandbox(ctx: &Ctx, thread: &Thread) -> R<bool> {
         at = up;
     }
     Ok(false)
+}
+
+/// Whether the hub said `row` runs in a cloud sandbox: it lives in one, or
+/// its turn runs in one. Never by its target, nor by whom it helps.
+pub(crate) fn said_in_cloud_sandbox(row: &Thread) -> bool {
+    row.sandbox_provider.is_some() || row.turn_in_sandbox
 }
 
 /// The milliseconds left, now, of the sandbox `id` jobs kept for a bounded

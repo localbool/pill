@@ -778,9 +778,10 @@ fn by_roles(ctx: &Ctx, project: Option<&ProjectId>, role: Option<&RoleId>) -> R<
     Ok(on)
 }
 
-/// The machines a thread works on: the one it is on now (none for one kept
-/// in a VM or a sandbox), and the one its next turn runs on where it is set
-/// to run on another, a thread still in a sandbox too.
+/// The machines a thread works on: the ones it may be on now ([`now_on`]),
+/// and the one its next turn runs on where it is set to run on another, a
+/// thread still in a sandbox too. One set to run in a sandbox next is still
+/// on the machine it last ran on.
 fn home(ctx: &Ctx, row: &Thread) -> R<Vec<Machines>> {
     let next = match super::targets::effective_target(ctx, row)? {
         Some(target) if super::targets::isolating(&target) => None,
@@ -790,18 +791,103 @@ fn home(ctx: &Ctx, row: &Thread) -> R<Vec<Machines>> {
             None => None,
         },
     };
-    let now = if kept(ctx, row)?.is_some() {
-        None
-    } else if let Some(node) = &row.node {
-        Some(Machines::One(node.clone()))
-    } else if let Some(place) = &row.place {
-        Some(at_place(ctx, place)?)
-    } else if next.is_none() {
-        Some(Machines::Serving(Box::new(super::reach::reaching(ctx, row)?)))
-    } else {
-        None
+    let mut on = now_on(ctx, row, next.is_some())?;
+    on.extend(next);
+    Ok(on)
+}
+
+/// The machines `row`'s thread may be on now, by where it last ran and never
+/// by where it is set to run next: a target moved to a sandbox leaves it on
+/// its machine until a turn runs in that sandbox, and the hub runs its
+/// commands and packs its folders there till then (`ThreadView::runner`).
+/// None for one in a sandbox or an Isolated VM, whose jobs that touch a
+/// machine are refused whole (`job::checked`), and for one that never ran
+/// and is `placed_next`.
+///
+/// The node it lives on says it first (a provider's pool sandbox is one, but
+/// no machine), then a sandbox the hub said it runs in, itself: a parent
+/// placed in one since, on the very turn it helps, may have left it behind
+/// on its machine. A row that names neither says nothing of one that ran, or
+/// of a helper its parent's harness may run: that one runs beside its
+/// parent, and the hub alone knows on which machine where the parent is at
+/// no place (`run::helper_wanted`). It may be on any machine there is: one
+/// kept from its work since it started there runs it still.
+fn now_on(ctx: &Ctx, row: &Thread, placed_next: bool) -> R<Vec<Machines>> {
+    if super::targets::in_isolated_vm(ctx, row)? {
+        return Ok(Vec::new());
+    }
+    if let Some(node) = &row.node {
+        return Ok(machine(ctx, node)?.into_iter().collect());
+    }
+    if super::job::said_in_cloud_sandbox(row) {
+        return Ok(Vec::new());
+    }
+    let place = row.place.as_ref().map(|place| at_place(ctx, place)).transpose()?;
+    let ran = row.state == ThreadState::Running || row.last_turn.is_some();
+    let beside = match helped(row) {
+        Some(_) => Some(beside_parent(ctx, row)?),
+        None => None,
     };
-    Ok(now.into_iter().chain(next).collect())
+    let unsaid = match &beside {
+        // Started to help from a sandbox (`thread.create`) and not run yet:
+        // the hub places it, as any new thread.
+        Some(Beside::Sandbox) => ran || row.helper_of_turn.is_some(),
+        Some(_) => true,
+        None => ran && place.is_none(),
+    };
+    if unsaid {
+        let mut on: Vec<Machines> = place.into_iter().collect();
+        on.push(Machines::Every);
+        // Its parent's too, where that is none of the workspace's machines.
+        if let Some(Beside::Machine(node)) = beside {
+            on.push(Machines::One(node));
+        }
+        return Ok(on);
+    }
+    if let Some(place) = place {
+        return Ok(vec![place]);
+    }
+    // Never run: only where it is set to run says where it will be.
+    if placed_next || super::targets::isolated_target(ctx, row)?.is_some() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Machines::Serving(Box::new(super::reach::reaching(ctx, row)?))])
+}
+
+/// `node`, where it is a machine or one not known: none for a provider's
+/// pool sandbox.
+fn machine(ctx: &Ctx, node: &NodeId) -> R<Option<Machines>> {
+    let sandbox = ctx.get::<Node>(node.as_str())?.is_some_and(|n| n.sandbox.is_some());
+    Ok((!sandbox).then(|| Machines::One(node.clone())))
+}
+
+/// The thread `row` helps, if it helps one.
+fn helped(row: &Thread) -> Option<&ThreadId> {
+    row.parent.as_ref().filter(|p| p.parent_as == ParentAs::Helper).map(|p| &p.thread)
+}
+
+/// Where the thread a helper helps is now, as the record says it.
+enum Beside {
+    Machine(NodeId),
+    Sandbox,
+    Unsaid,
+}
+
+/// Where the nearest thread above helper `row` whose row says where it is
+/// is, looked up at most [`HELPER_WALK_LIMIT`] parents.
+fn beside_parent(ctx: &Ctx, row: &Thread) -> R<Beside> {
+    let mut at = row.clone();
+    for _ in 0..HELPER_WALK_LIMIT {
+        let Some(up) = helped(&at).map(|up| ctx.get::<Thread>(up.as_str())).transpose()?.flatten() else { break };
+        if let Some(node) = &up.node {
+            return Ok(if machine(ctx, node)?.is_some() { Beside::Machine(node.clone()) } else { Beside::Sandbox });
+        }
+        if super::job::said_in_cloud_sandbox(&up) {
+            return Ok(Beside::Sandbox);
+        }
+        at = up;
+    }
+    Ok(Beside::Unsaid)
 }
 
 /// Where a job runs, or takes files from: the machine it names, else its

@@ -580,6 +580,370 @@ fn a_cloud_sandboxs_hive_packs_and_unpacks_on_no_closed_machine() {
     }
 }
 
+/// A worker of `web`'s, started while the machine is open (a Hive in the
+/// cloud starts none on a closed one), its turn running on that machine.
+fn worker_on_the_machine(r: &mut Rig, remote: bool) -> ThreadId {
+    let web = r.web.clone();
+    remote_commands(r, true);
+    let worker = r.w.thread(Some(&web), "Print quotes");
+    remote_commands(r, remote);
+    runs_on_the_machine(r, &worker);
+    worker
+}
+
+/// A turn of `thread` runs on the machine.
+fn runs_on_the_machine(r: &mut Rig, thread: &ThreadId) {
+    r.w.ok(r.w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: Some(r.mac_place.clone()) }));
+    turn_wanted(r, thread);
+    let turn = row(r, thread).turn.expect("a turn");
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    assert_eq!(row(r, thread).node.as_ref(), Some(&r.mac), "the premise: it runs on the machine");
+}
+
+/// `worker`'s jobs that touch the machine it is on: a command there, and a
+/// sandbox's that packs its folder there or unpacks what it brings back.
+fn jobs_on_its_machine(worker: &ThreadId) -> Vec<(&'static str, Command)> {
+    let back = format!("~/.pill/node/threads/{worker}/out");
+    vec![
+        ("command", command("job.start", json!({ "thread": worker, "command": "make" }))),
+        ("upload", command("job.start", json!({ "thread": worker, "command": "make", "sandbox": {} }))),
+        ("folder", command("job.start", json!({ "thread": worker, "command": "make", "sandbox": { "folder": format!("~/.pill/node/threads/{worker}") } }))),
+        ("pull", command("job.start", json!({ "thread": worker, "command": "make", "sandbox": { "upload": false, "pull": { "paths": ["out"], "to": back } } }))),
+    ]
+}
+
+/// A cloud sandbox's Hive sets a helper on a machine to run in a sandbox
+/// next: until a turn of it runs there, its folders are that machine's, so
+/// a job for it is held to that machine still, its turn running or over,
+/// and its next one wanted but not placed.
+#[test]
+fn a_cloud_sandboxs_hive_gets_past_no_closed_machine_by_moving_its_helpers_target() {
+    let lab = |r: &Rig| r.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    for remote in [false, true] {
+        for to in ["auto", "named", "chain"] {
+            for stage in ["running", "asleep", "next wanted"] {
+                let mut r = rig(On::Cloud, Machine::Open, remote, false);
+                heavy_jobs(&mut r);
+                let worker = worker_on_the_machine(&mut r, remote);
+                let target = match to {
+                    "auto" => ExecTarget::SandboxAuto,
+                    "named" => ExecTarget::Sandbox { provider: lab(&r) },
+                    _ => ExecTarget::SandboxChain { providers: r.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.iter().map(|p| p.id.clone()).collect() },
+                };
+                // The Hive's own, unasked, as any move of its helpers is.
+                let moved = r.w.ok(World::agent(&r.talk), set_target(&worker, target.clone()));
+                assert!(!asked(&moved), "the premise: it sets the target itself: {:?}", moved.output);
+                if stage != "running" {
+                    turn_ends(&mut r, &worker);
+                }
+                if stage == "next wanted" {
+                    turn_wanted(&mut r, &worker);
+                }
+                let now = row(&r, &worker);
+                assert_eq!((now.target.as_ref(), now.node.as_ref(), now.sandbox_provider.as_ref()), (Some(&target), Some(&r.mac), None), "{stage}: the premise: it is on the machine still");
+                for (kind, job) in jobs_on_its_machine(&worker) {
+                    let what = format!("{kind}, {stage}, to {to}, remote {remote}");
+                    let jobs = r.w.store.all::<Job>().unwrap().len();
+                    if remote {
+                        r.applies(&what, job);
+                    } else {
+                        r.asks(&what, job);
+                        assert_eq!(r.w.store.all::<Job>().unwrap().len(), jobs, "{what}: none was started");
+                    }
+                }
+                // One that touches no machine is nothing to it.
+                r.applies(&format!("neither, {stage}, remote {remote}"), command("job.start", json!({ "thread": worker, "command": "make", "sandbox": { "upload": false } })));
+            }
+        }
+    }
+}
+
+/// Once a turn of it ran in the sandbox it was set to, a helper is on no
+/// machine: the one it left holds none of its jobs, closed or not.
+#[test]
+fn a_helper_that_ran_in_its_sandbox_is_held_to_no_machine_it_left() {
+    let mut r = rig(On::Cloud, Machine::Open, false, false);
+    heavy_jobs(&mut r);
+    let worker = worker_on_the_machine(&mut r, false);
+    // Off its pin, which would hold it to the machine's place.
+    r.w.ok(r.w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: worker.clone(), place: None }));
+    r.w.ok(World::agent(&r.talk), set_target(&worker, ExecTarget::SandboxAuto));
+    turn_ends(&mut r, &worker);
+    let upload = || command("job.start", json!({ "thread": worker, "command": "make", "sandbox": {} }));
+    r.asks("before it ran there", upload());
+    ran_in_its_sandbox(&mut r, &worker);
+    let now = row(&r, &worker);
+    assert_eq!((now.node.as_ref(), now.place.as_ref()), (None, None), "the premise: it left the machine");
+    r.applies("after it ran there", upload());
+}
+
+/// Nor is a job a helper asks for itself put to a Hive in a cloud sandbox
+/// whose yes could not start it, its target moved to a sandbox or not: it
+/// is the member's until the helper runs there.
+#[test]
+fn a_cloud_sandboxs_hive_approves_no_job_of_a_helper_only_set_to_a_sandbox() {
+    for remote in [false, true] {
+        let mut r = rig(On::Cloud, Machine::Open, true, false);
+        heavy_jobs(&mut r);
+        let web = r.web.clone();
+        let hives = r.w.project_role(&web, ProjectRole::Hive);
+        r.w.ok(r.w.member(), command("role.update", json!({ "role": hives, "target": "sandbox:auto" })));
+        let worker = worker_on_the_machine(&mut r, remote);
+        r.w.ok(r.w.member(), command("workspace.set_asks_first", json!({ "asks_first": "commands" })));
+        r.w.ok(r.w.member(), command("role.update", json!({ "role": hives, "asks_first": "nothing" })));
+        r.w.ok(World::agent(&r.talk), set_target(&worker, ExecTarget::SandboxAuto));
+        let ask = match r.w.ok(World::agent(&worker), command("job.start", json!({ "thread": worker, "command": "make", "sandbox": {} }))).output {
+            Output::Raised { ask } => *ask,
+            other => panic!("remote {remote}: not asked: {other:?}"),
+        };
+        assert_eq!(ask.for_hive.is_some(), remote, "an open machine's is Hive's, a closed one's the member's");
+    }
+}
+
+/// A routine that turns in a thread on a closed machine is weighed by that
+/// machine until the thread runs in the sandbox it was set to.
+#[test]
+fn a_routine_into_a_thread_only_set_to_a_sandbox_is_weighed_by_its_machine() {
+    for remote in [false, true] {
+        let mut r = rig(On::Cloud, Machine::Open, remote, false);
+        let web = r.web.clone();
+        let there = r.w.discussion(&web, "Morning notes");
+        runs_on_the_machine(&mut r, &there);
+        r.w.ok(r.w.member(), set_target(&there, ExecTarget::SandboxAuto));
+        let into = command("routine.create", json!({ "scope": in_project(&web), "name": "Morning", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look at what changed", "to": { "kind": "thread", "thread": there } } }));
+        if remote {
+            r.applies("on an open machine", into);
+        } else {
+            r.asks("on a closed machine", into);
+        }
+    }
+}
+
+/// The machine is the hub's own and the only one: no place names it, and
+/// threads run on it at none.
+fn at_no_place(r: &mut Rig) {
+    r.w.hub(Command::HubLocalNode(HubLocalNode { node: r.mac.clone() })).unwrap();
+    assert!(r.w.store.all::<Place>().unwrap().iter().all(|p| p.node.as_ref() != Some(&r.mac)), "the premise: no place names it");
+}
+
+/// A turn of `thread` starts where the hub says: on `node`, or, on none, in
+/// the lab's cloud sandbox.
+fn starts_on(r: &mut Rig, thread: &ThreadId, node: Option<&NodeId>) {
+    let lab = r.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    let turn = row(r, thread).turn.expect("a turn");
+    let (sandbox_provider, sandbox_workspace) = if node.is_some() { (None, None) } else { (Some(lab), Some("/workspace".into())) };
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace })).unwrap();
+}
+
+/// A worker of `web`'s running on the machine at no place.
+fn worker_at_no_place(r: &mut Rig, remote: bool) -> ThreadId {
+    let web = r.web.clone();
+    remote_commands(r, true);
+    let worker = r.w.thread(Some(&web), "Print quotes");
+    remote_commands(r, remote);
+    turn_wanted(r, &worker);
+    let mac = r.mac.clone();
+    starts_on(r, &worker, Some(&mac));
+    let now = row(r, &worker);
+    assert_eq!((now.node.as_ref(), now.place.as_ref()), (Some(&mac), None), "the premise: on the machine, at no place");
+    worker
+}
+
+/// `thread`'s jobs that touch a machine, each asked where it is closed and
+/// applied where it is open; one that touches none is applied.
+fn held_to_the_machine(r: &mut Rig, what: &str, thread: &ThreadId, open: bool) {
+    for (kind, job) in jobs_on_its_machine(thread) {
+        let what = format!("{kind}, {what}, open {open}");
+        let jobs = r.w.store.all::<Job>().unwrap().len();
+        if open {
+            r.applies(&what, job);
+        } else {
+            r.asks(&what, job);
+            assert_eq!(r.w.store.all::<Job>().unwrap().len(), jobs, "{what}: none was started");
+        }
+    }
+    r.applies(&format!("neither, {what}"), command("job.start", json!({ "thread": thread, "command": "make", "sandbox": { "upload": false } })));
+}
+
+/// The row of a helper its harness started on a machine at no place names no
+/// machine, though it runs beside its parent there: a sandbox it is only set
+/// to, by the Hive or as its parent's was, takes it off none, its turn
+/// running or over, nor does one further down.
+#[test]
+fn a_helper_beside_a_worker_at_no_place_is_held_to_its_machine() {
+    for remote in [false, true] {
+        for case in ["not moved", "moved", "its parent moved first", "moved, both turns over", "its own helper, moved"] {
+            let mut r = rig(On::Cloud, Machine::Open, remote, false);
+            heavy_jobs(&mut r);
+            at_no_place(&mut r);
+            let worker = worker_at_no_place(&mut r, remote);
+            let auto = |thread: &ThreadId| set_target(thread, ExecTarget::SandboxAuto);
+            if case == "its parent moved first" {
+                r.w.ok(World::agent(&r.talk), auto(&worker));
+            }
+            let mut helps = helper_of(&mut r, &worker, None);
+            if case == "its own helper, moved" {
+                helps = helper_of(&mut r, &helps, None);
+            }
+            if case.contains("moved") && case != "not moved" && case != "its parent moved first" {
+                r.w.ok(World::agent(&r.talk), auto(&helps));
+            }
+            if case == "moved, both turns over" {
+                turn_ends(&mut r, &helps);
+                turn_ends(&mut r, &worker);
+            }
+            let now = row(&r, &helps);
+            assert_eq!((now.node.as_ref(), now.place.as_ref(), now.sandbox_provider.as_ref()), (None, None, None), "{case}: the premise: its row says nowhere");
+            assert_eq!(now.target.is_some(), case != "not moved", "{case}: the premise: its target");
+            held_to_the_machine(&mut r, case, &helps, remote);
+        }
+    }
+}
+
+/// Nor does another machine it is set to run on next, open or not, take
+/// the one it is on out of the question.
+#[test]
+fn a_helper_set_to_an_open_machine_is_held_to_the_closed_one_it_is_on() {
+    for remote in [false, true] {
+        let mut r = rig(On::Cloud, Machine::Open, remote, false);
+        heavy_jobs(&mut r);
+        at_no_place(&mut r);
+        let worker = worker_at_no_place(&mut r, remote);
+        let helps = helper_of(&mut r, &worker, None);
+        let studio: NodeId = made(&r.w.ok(r.w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+        r.w.ok(r.w.member(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: studio.clone(), enabled: true }));
+        r.w.ok(r.w.member(), set_target(&helps, ExecTarget::Node { node: studio }));
+        assert_eq!(row(&r, &helps).node, None, "the premise: its row says nowhere");
+        held_to_the_machine(&mut r, "set to the open one", &helps, remote);
+    }
+}
+
+/// Nor does its parent's own turn, held and placed again in a sandbox while
+/// the helper works on: the parent left the machine, the helper did not.
+#[test]
+fn a_helper_is_held_to_the_machine_its_parents_same_turn_left() {
+    for remote in [false, true] {
+        for moved in [false, true] {
+            let mut r = rig(On::Cloud, Machine::Open, remote, false);
+            heavy_jobs(&mut r);
+            at_no_place(&mut r);
+            let worker = worker_at_no_place(&mut r, remote);
+            let helps = helper_of(&mut r, &worker, None);
+            let turn = row(&r, &worker).turn;
+            r.w.ok(World::agent(&r.talk), set_target(&worker, ExecTarget::SandboxAuto));
+            if moved {
+                r.w.ok(World::agent(&r.talk), set_target(&helps, ExecTarget::SandboxAuto));
+            }
+            starts_on(&mut r, &worker, None);
+            let (up, now) = (row(&r, &worker), row(&r, &helps));
+            assert!(up.turn_in_sandbox && up.node.is_none() && up.turn == turn, "the premise: the same turn runs in the sandbox: {up:?}");
+            assert_eq!((&now.helper_of_turn, now.sandbox_provider.as_ref(), now.turn_in_sandbox), (&turn, None, false), "the premise: it helps that turn, and nothing was said of it");
+            held_to_the_machine(&mut r, &format!("its parent's same turn in a sandbox, moved {moved}"), &helps, remote);
+        }
+    }
+}
+
+/// Nor is a closed machine kept to another project's work since: the helper
+/// that started there is there still, whatever its parent has moved to.
+#[test]
+fn a_helper_is_held_to_a_closed_machine_kept_from_its_work_since() {
+    let mut r = rig(On::Cloud, Machine::Open, false, false);
+    heavy_jobs(&mut r);
+    at_no_place(&mut r);
+    let worker = worker_at_no_place(&mut r, false);
+    let helps = helper_of(&mut r, &worker, None);
+    r.w.ok(World::agent(&r.talk), set_target(&worker, ExecTarget::SandboxAuto));
+    turn_ends(&mut r, &worker);
+    turn_wanted(&mut r, &worker);
+    starts_on(&mut r, &worker, None);
+    // Another machine, open to all, makes the hub's own a place too.
+    let studio: NodeId = made(&r.w.ok(r.w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+    r.w.ok(r.w.member(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: studio, enabled: true }));
+    let here = r.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&r.mac)).expect("the hub's own place").id;
+    let theirs = only(&r.other);
+    r.w.ok(r.w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Place { place: here }, reach: Some(theirs), force: true, inherit: false }));
+    let (up, now) = (row(&r, &worker), row(&r, &helps));
+    assert!(up.turn_in_sandbox && up.node.is_none(), "the premise: its parent is in a sandbox: {up:?}");
+    assert_eq!((now.node.as_ref(), now.place.as_ref(), now.sandbox_provider.as_ref(), now.state), (None, None, None, ThreadState::Running), "the premise: its row says nowhere, and it works on");
+    held_to_the_machine(&mut r, "the closed machine kept to another project", &helps, false);
+}
+
+/// Nor is such a helper's own job put to a Hive whose yes could not start it.
+#[test]
+fn a_cloud_sandboxs_hive_approves_no_job_of_a_helper_beside_a_worker_at_no_place() {
+    for remote in [false, true] {
+        let mut r = rig(On::Cloud, Machine::Open, true, false);
+        heavy_jobs(&mut r);
+        at_no_place(&mut r);
+        let hives = r.w.project_role(&r.web, ProjectRole::Hive);
+        r.w.ok(r.w.member(), command("role.update", json!({ "role": hives, "target": "sandbox:auto" })));
+        let worker = worker_at_no_place(&mut r, remote);
+        let helps = helper_of(&mut r, &worker, None);
+        r.w.ok(r.w.member(), command("workspace.set_asks_first", json!({ "asks_first": "commands" })));
+        r.w.ok(r.w.member(), command("role.update", json!({ "role": hives, "asks_first": "nothing" })));
+        r.w.ok(World::agent(&r.talk), set_target(&helps, ExecTarget::SandboxAuto));
+        let ask = match r.w.ok(World::agent(&helps), command("job.start", json!({ "thread": helps, "command": "make", "sandbox": {} }))).output {
+            Output::Raised { ask } => *ask,
+            other => panic!("remote {remote}: not asked: {other:?}"),
+        };
+        assert_eq!(ask.for_hive.is_some(), remote, "an open machine's is Hive's, a closed one's the member's");
+    }
+}
+
+/// A helper that runs in its parent's cloud sandbox is on no machine, from
+/// when the hub said so until after both turns. Before that it may be on one.
+#[test]
+fn a_helper_in_its_parents_sandbox_is_held_to_no_machine() {
+    for stage in ["not said yet", "said", "both turns over"] {
+        let mut r = rig(On::Cloud, Machine::Open, false, false);
+        heavy_jobs(&mut r);
+        at_no_place(&mut r);
+        let web = r.web.clone();
+        remote_commands(&mut r, true);
+        let worker = r.w.thread(Some(&web), "Print quotes");
+        remote_commands(&mut r, false);
+        r.w.ok(World::agent(&r.talk), set_target(&worker, ExecTarget::SandboxAuto));
+        turn_wanted(&mut r, &worker);
+        starts_on(&mut r, &worker, None);
+        let helps = helper_of(&mut r, &worker, None);
+        if stage != "not said yet" {
+            starts_on(&mut r, &helps, None);
+        }
+        if stage == "both turns over" {
+            turn_ends(&mut r, &helps);
+            turn_ends(&mut r, &worker);
+        }
+        assert_eq!(row(&r, &helps).sandbox_provider.is_some(), stage != "not said yet", "{stage}: the premise");
+        for (kind, job) in jobs_on_its_machine(&helps) {
+            let what = format!("{kind}, {stage}");
+            if stage == "not said yet" {
+                r.asks(&what, job);
+            } else {
+                r.applies(&what, job);
+            }
+        }
+    }
+}
+
+/// A thread that never ran, set to run in a sandbox, is on no machine: the
+/// Hive's own new worker, whether it helps the Hive or not.
+#[test]
+fn a_new_worker_set_to_a_sandbox_is_held_to_no_machine() {
+    for helps in [false, true] {
+        let mut r = rig(On::Cloud, Machine::Open, false, false);
+        heavy_jobs(&mut r);
+        let talk = r.talk.clone();
+        starts_on(&mut r, &talk, None);
+        let workhorse = r.w.project_role(&r.web, ProjectRole::Workhorse);
+        let parent = helps.then(|| ThreadParent { thread: talk.clone(), parent_as: ParentAs::Helper });
+        let new = ThreadCreate { role: Some(workhorse), parent, target: Some(ExecTarget::SandboxAuto), ..new_thread(Some(&r.web), "Print quotes") };
+        let worker: ThreadId = made(&r.w.ok(World::agent(&talk), Command::ThreadCreate(new)));
+        let now = row(&r, &worker);
+        assert!(now.node.is_none() && now.last_turn.is_none() && now.state != ThreadState::Running, "the premise: it never ran");
+        r.applies(&format!("helps {helps}"), command("job.start", json!({ "thread": worker, "command": "make", "sandbox": {} })));
+    }
+}
+
 /// A helper's own job is not asked of a Hive in a cloud sandbox closed out
 /// of the helper's machine, whose yes could not start it, but of the
 /// member. One asked of Hive while the machine was open is started on no
@@ -808,7 +1172,13 @@ fn row(r: &Rig, thread: &ThreadId) -> Thread {
 
 /// A helper of the calling thread, in `role`.
 fn helper(r: &mut Rig, role: Option<&RoleId>) -> ThreadId {
-    let wanted = HelperWanted { id: None, parent: r.talk.clone(), title: "Helps".into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    let talk = r.talk.clone();
+    helper_of(r, &talk, role)
+}
+
+/// A helper `parent`'s harness starts in its turn, in `role`.
+fn helper_of(r: &mut Rig, parent: &ThreadId, role: Option<&RoleId>) -> ThreadId {
+    let wanted = HelperWanted { id: None, parent: parent.clone(), title: "Helps".into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
     let before: Vec<ThreadId> = r.w.store.all::<Thread>().unwrap().into_iter().map(|t| t.id).collect();
     // Said as made, or as started where it first waited for room.
     r.w.ok(Actor::Hub, Command::HubHelperWanted(wanted));
@@ -1509,8 +1879,7 @@ fn a_routine_is_weighed_by_the_thread_or_task_it_goes_to() {
         let routine: RoutineId = made(&r.w.ok(r.w.member(), command("routine.create", json!({ "scope": in_project(&web), "name": kind, "when": { "kind": "manual" }, "does": to(kind, "Look") }))));
         r.w.ok(r.w.member(), command("routine.run_now", json!({ "routine": routine })));
         let last = r.w.store.find::<Routine>(routine.as_str()).unwrap().unwrap().last_thread.expect("its run made its thread");
-        turn_wanted(&mut r, &last);
-        turn_ends(&mut r, &last);
+        ran_in_its_sandbox(&mut r, &last);
         let change = |text: &str| command("routine.update", json!({ "routine": routine, "does": to(kind, text) }));
         r.applies(&format!("{kind}, its last run in a sandbox"), change("Look twice"));
         r.w.ok(r.w.member(), onto_studio(&last));
