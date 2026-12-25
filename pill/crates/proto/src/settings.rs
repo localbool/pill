@@ -1757,6 +1757,8 @@ mod tests {
         fn model(name: &str, harness: &str, efforts: &[&str], state: ModelState) -> Model {
             Model {
                 input: None,
+                efforts_by: None,
+                speeds_by: None,
                 from_pill_router: false,
                 member_off: false,
                 off_since: None,

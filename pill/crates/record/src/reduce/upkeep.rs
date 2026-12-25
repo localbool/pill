@@ -274,7 +274,7 @@ pub(crate) fn add_missing_models<'a>(ctx: &mut Ctx, models: impl Iterator<Item =
         let model = model.trim();
         named(model, "a model's name")?;
         if ctx.get::<Model>(model)?.is_none() {
-            super::setup::model_add(ctx, &ModelAdd { name: model.to_owned(), names: ModelNames::default(), efforts: Vec::new(), accounts: Vec::new() })?;
+            super::setup::model_add_by(ctx, &ModelAdd { name: model.to_owned(), names: ModelNames::default(), efforts: Vec::new(), accounts: Vec::new() }, None)?;
         }
     }
     Ok(())

@@ -2295,6 +2295,102 @@ fn p0_36185_what_pill_router_left_gives_way_to_another_provider() {
     }
 }
 
+/// Over to pill-router and back to the sign-in, by every route: the harness
+/// put on pill-router before the sign-in is removed, after, or never; then
+/// pill-router disconnected, switched off or left as it is, before the
+/// sign-in is added again, after, or with it connected again. The row ends at
+/// the sign-in's own efforts and speeds, more than pill-router's or fewer,
+/// and follows its next listing.
+#[test]
+fn p0_36185_back_from_pill_router_a_model_has_its_sign_ins_own_levels() {
+    type Says = (&'static [&'static str], &'static [&'static str]);
+    let more: Says = (&["low", "high"], &["standard", "fast"]);
+    let fewer: Says = (&["low"], &["standard"]);
+    let list = |(efforts, speeds): Says| (efforts.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>(), speeds.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+    let mut routes = 0;
+    for (sign_ins, routers) in [(more, fewer), (fewer, more), (more, more), (more, (&[], &[]))] {
+        for on_it in ["before", "after", "never"] {
+            for ends in ["disconnected", "switched off", "left"] {
+                for back in ["after it ends", "before it ends", "connected again"] {
+                    routes += 1;
+                    let route = format!("{sign_ins:?} and {routers:?}: on pill-router {on_it}, {ends}, signed in {back}");
+                    let mut w = World::new();
+                    w.harness("claude-code");
+                    let signs_in = |w: &mut World, says: Says| {
+                        let (efforts, speeds) = list(says);
+                        let opus = pill_proto::catalog::FoundModel { name: "claude-opus-5-5".into(), efforts, speeds, ..Default::default() };
+                        w.hub(Command::HubModelsDiscovered(ModelsDiscovered { account: "Claude".into(), models: vec![opus], error: None, hidden: Vec::new() })).unwrap();
+                    };
+                    let connects = |w: &mut World| {
+                        let (efforts, speeds) = list(routers);
+                        w.ok(w.member(), connect(URL, false));
+                        w.hub(looked(vec![PillRouterModel { efforts, speeds, ..claude_routed("claude-opus-5-5") }])).unwrap();
+                    };
+                    let end = |w: &mut World| match ends {
+                        "disconnected" => drop(w.ok(w.member(), Command::PillRouterDisconnect(PillRouterDisconnect {}))),
+                        "switched off" => drop(w.ok(w.member(), update(|u| u.enabled = Some(false)))),
+                        _ => {}
+                    };
+                    legacy_sign_in(&mut w, "Claude", "claude", &["claude-opus-5-5"]);
+                    signs_in(&mut w, sign_ins);
+                    let named = name_it(&mut w, "claude-opus-5-5", "claude-code", None);
+                    connects(&mut w);
+                    if on_it == "before" {
+                        w.ok(w.member(), set_auth("claude-code", AuthMode::PillRouter, None));
+                    }
+                    w.ok(w.member(), Command::AccountRemove(OnAccount { account: "Claude".into() }));
+                    if on_it == "after" {
+                        w.ok(w.member(), set_auth("claude-code", AuthMode::PillRouter, None));
+                    }
+                    still_named(&mut w, &named);
+                    assert!(!model_row(&w, "claude-opus-5-5").efforts.is_empty(), "{route}: some while it is pill-router's");
+                    if back != "before it ends" {
+                        end(&mut w);
+                    }
+                    if back == "connected again" {
+                        connects(&mut w);
+                    }
+                    w.ok(w.member(), set_auth("claude-code", AuthMode::Account, None));
+                    legacy_sign_in(&mut w, "Claude", "claude", &["claude-opus-5-5"]);
+                    signs_in(&mut w, sign_ins);
+                    if back == "before it ends" {
+                        end(&mut w);
+                    }
+                    let row = model_row(&w, "claude-opus-5-5");
+                    assert_eq!((row.efforts, row.speeds), list(sign_ins), "{route}");
+                    signs_in(&mut w, (&["medium"], &["standard", "ultrafast"]));
+                    opus_offers(&w, &["medium"], &["standard", "ultrafast"]);
+                }
+            }
+        }
+    }
+    assert_eq!(routes, 4 * 27);
+}
+
+/// A row a member added with no efforts is theirs: pill-router never fills
+/// it in or clears it, though an account lists the model too, off; an account
+/// that comes to serve it does.
+#[test]
+fn a_members_row_with_no_efforts_is_filled_by_an_account_never_by_pill_router() {
+    let mut w = World::new();
+    w.harness("opencode");
+    member_model(&mut w, "gpt-6-sol", &[]);
+    w.ok(w.member(), named_cmd("api_provider.add", serde_json::json!({ "name": "zen", "preset": "opencode", "models": { "other": "" }, "credential": "keys/zen" })));
+    let sol = pill_proto::catalog::FoundModel { name: "gpt-6-sol".into(), efforts: vec!["low".into()], ..Default::default() };
+    w.hub(Command::HubModelsDiscovered(ModelsDiscovered { account: "zen".into(), models: vec![sol], error: None, hidden: Vec::new() })).unwrap();
+    w.ok(w.member(), connect(URL, false));
+    w.ok(w.member(), set_auth("opencode", AuthMode::PillRouter, None));
+    let says = |w: &mut World, efforts: &[&str]| drop(w.hub(synced_with(vec![PillRouterModel { efforts: efforts.iter().map(|e| (*e).to_owned()).collect(), ..http_model("gpt-6-sol", &[PillRouterWire::OpenaiChat], &[]) }])).unwrap());
+    for efforts in [&["low", "high"][..], &["low", "max"]] {
+        says(&mut w, efforts);
+        let row = model_row(&w, "gpt-6-sol");
+        assert_eq!((row.state, row.efforts, row.efforts_by), (ModelState::Up, Vec::new(), Some(ModelLevelsBy::Member)));
+    }
+    w.ok(w.member(), named_cmd("api_provider.set_model", serde_json::json!({ "name": "zen", "model": "gpt-6-sol", "id": "" })));
+    let row = model_row(&w, "gpt-6-sol");
+    assert_eq!((row.efforts, row.efforts_by), (vec!["low".to_owned()], Some(ModelLevelsBy::Account)));
+}
+
 /// Contrast: pill-router no longer supplies the model (the member turned it
 /// off there, or switched pill-router off): removing its last sign-in
 /// prunes it, and what named it, as before.
@@ -2738,6 +2834,29 @@ fn handed_off_models_take_pill_routers_efforts_and_a_members_own_stay_theirs() {
     w.hub(look(&["low", "medium", "high"])).unwrap();
     assert_eq!(model_row(&w, "gemini-4-neon").efforts, ["low", "medium", "high"]);
     assert_eq!(model_row(&w, "gemini-4-flash").efforts, flash_efforts);
+}
+
+/// Speeds pill-router names go on a model a member gave names to, once the
+/// leased account that served it is gone, and follow it; its efforts, whose
+/// word is not known, stay as they were though its speeds are pill-router's.
+#[test]
+fn speeds_from_pill_router_never_open_a_members_efforts_to_it() {
+    let mut w = World::new();
+    w.harness("antigravity");
+    w.hub(broker_leasing(&["gemini-4-flash"])).unwrap();
+    model_update(&mut w, serde_json::json!({ "model": "gemini-4-flash", "names": { "harnesses": [{ "harness": "antigravity", "name": "flash-agy" }], "providers": [] } }));
+    let before = model_row(&w, "gemini-4-flash");
+    assert_eq!((before.efforts_by, before.speeds_by, before.speeds.len()), (None, None, 0));
+    w.ok(w.member(), connect(URL, false));
+    w.ok(w.member(), set_auth("antigravity", AuthMode::PillRouter, None));
+    let strings = |of: &[&str]| of.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    for (efforts, speeds) in [(&["low", "high"][..], &["standard"][..]), (&["low", "medium", "high"], &["standard", "fast"]), (&["high"], &["standard"])] {
+        w.hub(broker_look(vec![PillRouterModel { efforts: strings(efforts), speeds: strings(speeds), ..model("gemini-4-flash") }])).unwrap();
+        let row = model_row(&w, "gemini-4-flash");
+        assert!(row.accounts.is_empty() && !row.from_pill_router, "{row:?}");
+        assert_eq!((row.speeds, row.speeds_by), (strings(speeds), Some(ModelLevelsBy::PillRouter)));
+        assert_eq!((row.efforts, row.efforts_by), (before.efforts.clone(), None));
+    }
 }
 
 /// A look that failed (pill-router restarting, a passing outage) never says

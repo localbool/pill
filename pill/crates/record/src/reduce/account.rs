@@ -715,7 +715,7 @@ pub(crate) fn antigravity_broker(ctx: &mut Ctx, a: &AntigravityBroker) -> R<Outp
     let models_changed = super::upkeep::sync_account_models(ctx, &mut row, &models)?;
     let_go_of_models(ctx, &before)?;
     seed_efforts(ctx, &row.name, Some(&before), false)?;
-    let efforts_changed = broker_efforts(ctx, &row, &serving, &a.efforts)?;
+    let efforts_changed = broker_efforts(ctx, &row, &before, &serving, &a.efforts)?;
     let migrated = migrate_legacy_antigravity(ctx, &serving)?;
     if !made && !models_changed && !catalog_changed && !state_fixed && !efforts_changed && !migrated {
         return skipped("Antigravity's leased account is as it was");
@@ -841,9 +841,15 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>)
 /// model's row where they differ from what it has: known efforts alone, in
 /// [`pill_proto::catalog::EFFORT_ORDER`], each once. A model the broker
 /// names no efforts for keeps its own, and so does one another account
-/// serves while the leased one (`row`) is switched off ([`unheard`]).
-/// Whether any row changed.
-fn broker_efforts(ctx: &mut Ctx, row: &Account, serving: &BTreeMap<String, String>, efforts: &BTreeMap<String, Vec<String>>) -> R<bool> {
+/// serves while the leased one (`row`) is switched off ([`unheard`]). A
+/// member's own are never changed ([`members_own`]). Where it is not known
+/// whose a row's are, they may be a member's from before that was kept: only
+/// none, or just what the leased account had it at (`before`, the account as
+/// it was), its family's, what the broker says now, or what an account
+/// serving it that is switched off offers ([`switched_off_offers`]) are
+/// taken for a source's, as at a listing ([`discovered_efforts`]). Whether
+/// any row changed.
+fn broker_efforts(ctx: &mut Ctx, row: &Account, before: &Account, serving: &BTreeMap<String, String>, efforts: &BTreeMap<String, Vec<String>>) -> R<bool> {
     let mut changed = false;
     let others = other_accounts(ctx, &row.name)?;
     for (name, offered) in efforts {
@@ -856,13 +862,20 @@ fn broker_efforts(ctx: &mut Ctx, row: &Account, serving: &BTreeMap<String, Strin
             continue;
         }
         let Some(mut model) = ctx.get::<Model>(name)? else { continue };
-        if model.efforts == offered || unheard(row, &with_a_say(&others, &model)) {
+        let theirs = with_a_say(&others, &model);
+        if members_own(&model) || unheard(row, &theirs) {
             continue;
         }
-        model.efforts = offered;
-        ctx.put(&mut model)?;
-        ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&model), json!({ "efforts": model.efforts, "why": "as Antigravity's grant broker serves it" }));
-        changed = true;
+        let known = source_of(&model, model.efforts_by).is_some()
+            || model.efforts.is_empty()
+            || model.efforts == offered
+            || model.efforts == pill_proto::catalog::family_efforts(id_there(row, name))
+            || offer_of(before, name).is_some_and(|was| was.efforts == model.efforts)
+            || (switched_off_offers(&others, &model).any(|offer| offer.efforts == model.efforts) && !theirs.iter().any(|on| efforts_there(on, name) == model.efforts));
+        if !known {
+            continue;
+        }
+        changed |= put_levels(ctx, &mut model, Some(Word { levels: offered, by: ModelLevelsBy::Account }), None, |_| "as Antigravity's grant broker serves it".to_owned())?;
     }
     Ok(changed)
 }
@@ -895,12 +908,13 @@ fn superseded(ctx: &Ctx) -> R<bool> {
 
 /// Whether `model` is one the leased account `account` alone brought and no
 /// member has touched since: it serves it alone, and it has no names,
-/// input, window or output limit of a member's, nor a member's word that it
-/// is off, nor a harness's listing of it.
+/// efforts, input, window or output limit of a member's, nor a member's word
+/// that it is off, nor a harness's listing of it.
 fn leased_only_untouched(model: &Model, account: &str) -> bool {
     model.accounts.len() == 1
         && model.accounts[0] == account
         && !model.member_off
+        && !members_own(model)
         && model.from_harness.is_none()
         && model.names.providers.is_empty()
         && model.names.harnesses.is_empty()
@@ -1978,10 +1992,19 @@ pub(crate) fn harness_remove(ctx: &mut Ctx, a: &OnHarness) -> R<Output> {
     let (pr, mut on_pr, routing) = pill_router_support(ctx)?;
     let removed_id = pill_proto::api::harness_id(&a.harness);
     on_pr.retain(|harness| harness != &removed_id);
+    // It lists no model any more, whoever made the row: none is held for its
+    // list ([`held_for_a_harness`]).
+    for mut row in ctx.list::<Model>("1", &[])? {
+        let lists = row.listed_by.len();
+        row.listed_by.retain(|harness| pill_proto::api::harness_id(harness) != removed_id);
+        if row.listed_by.len() != lists {
+            ctx.put(&mut row)?;
+        }
+    }
     let listed_by_it: Vec<Model> = ctx
         .list::<Model>("1", &[])?
         .into_iter()
-        .filter(|row| row.from_harness.as_deref() == Some(a.harness.as_str()) && row.accounts.is_empty() && !row.from_pill_router)
+        .filter(|row| row.from_harness.as_deref().is_some_and(|harness| pill_proto::api::harness_id(harness) == removed_id) && row.accounts.is_empty() && !row.from_pill_router)
         .collect();
     for mut row in listed_by_it {
         if !pill_router_supports_model(&row, pr.as_ref(), &on_pr, &routing) {
@@ -2169,12 +2192,94 @@ fn id_there<'a>(row: &'a Account, name: &'a str) -> &'a str {
     row.models.get(name).map(|there| there.trim()).filter(|id| !id.is_empty()).unwrap_or(name)
 }
 
+/// Efforts, or speeds, for a model's row, and whose word they are.
+struct Word {
+    levels: Vec<String>,
+    by: ModelLevelsBy,
+}
+
+/// Whether `model` has efforts a member named: nothing but a member changes
+/// them. A member's row that names none may still be filled in.
+fn members_own(model: &Model) -> bool {
+    model.efforts_by == Some(ModelLevelsBy::Member) && !model.efforts.is_empty()
+}
+
+/// Whose word a row's levels are (`by`, its own `efforts_by` or `speeds_by`),
+/// where that is a source's and not a member's: such levels are worked out
+/// again as what has a say in the model changes. None where a member's, or
+/// not known (a row from before it was kept): those are changed only where
+/// they are just what the source that changed offered. A row of pill-router's
+/// own from before is known all the same: a member's change ends that.
+fn source_of(model: &Model, by: Option<ModelLevelsBy>) -> Option<ModelLevelsBy> {
+    by.or(model.from_pill_router.then_some(ModelLevelsBy::PillRouter)).filter(|by| *by != ModelLevelsBy::Member)
+}
+
+/// Puts `efforts` and `speeds`, where given, on `model`'s row, with whose
+/// word they are; what changed is said, with `why` (asked whether the efforts
+/// did). Whether the row was written.
+fn put_levels(ctx: &mut Ctx, model: &mut Model, efforts: Option<Word>, speeds: Option<Word>, why: impl FnOnce(bool) -> String) -> R<bool> {
+    let mut said = serde_json::Map::new();
+    let mut written = false;
+    if let Some(Word { levels, by }) = efforts {
+        written |= model.efforts_by != Some(by);
+        model.efforts_by = Some(by);
+        if model.efforts != levels {
+            said.insert("efforts".into(), json!(levels));
+            model.efforts = levels;
+        }
+    }
+    if let Some(Word { levels, by }) = speeds {
+        written |= model.speeds_by != Some(by);
+        model.speeds_by = Some(by);
+        if model.speeds != levels {
+            said.insert("speeds".into(), json!(levels));
+            model.speeds = levels;
+        }
+    }
+    if !written && said.is_empty() {
+        return Ok(false);
+    }
+    ctx.put(model)?;
+    if !said.is_empty() {
+        said.insert("why".into(), json!(why(said.contains_key("efforts"))));
+        ctx.emit(EventKind::ModelUpdated, ctx::row_ref(model), serde_json::Value::Object(said));
+    }
+    Ok(true)
+}
+
 /// What the accounts serving a model say its efforts are.
 struct EffortsSaid {
     efforts: Vec<String>,
     /// The account whose word it is. None: no account said, and `efforts`
     /// are the family's (empty where that is not known either).
     by: Option<String>,
+}
+
+impl EffortsSaid {
+    fn word(self) -> Word {
+        Word { levels: self.efforts, by: if self.by.is_some() { ModelLevelsBy::Account } else { ModelLevelsBy::Family } }
+    }
+}
+
+/// Whether `entry` names efforts of its own.
+fn lists_efforts(entry: &CatalogModel) -> bool {
+    !entry.no_efforts && !entry.efforts.is_empty()
+}
+
+/// Whether the efforts `model` has are another account's of `theirs`, so what
+/// one more says never takes their place: one of them lists just those or,
+/// where nothing any account `said` stands against it, has them by family.
+fn efforts_held(theirs: &[&Account], model: &Model, said: &EffortsSaid) -> bool {
+    !model.efforts.is_empty()
+        && theirs.iter().any(|other| match said.by {
+            Some(_) => served_entry(other, &model.name).is_some_and(|entry| lists_efforts(entry) && entry.efforts == model.efforts),
+            None => efforts_there(other, &model.name) == model.efforts,
+        })
+}
+
+/// Whether the speeds `model` has are what one of `theirs` offers.
+fn speeds_held(theirs: &[&Account], model: &Model) -> bool {
+    !model.speeds.is_empty() && theirs.iter().any(|other| speeds_there(other, &model.name) == model.speeds)
 }
 
 /// The efforts of `model` as `account` serves it, by its `entry` there and
@@ -2185,12 +2290,11 @@ struct EffortsSaid {
 /// has already, where one lists them), else none where any said it takes
 /// none, else its family's ([`pill_proto::catalog::family_efforts`]).
 fn efforts_said(theirs: &[&Account], model: &Model, account: &str, entry: Option<&CatalogModel>, id: &str) -> EffortsSaid {
-    let lists = |entry: &CatalogModel| !entry.no_efforts && !entry.efforts.is_empty();
-    if let Some(entry) = entry.filter(|entry| lists(entry)) {
+    if let Some(entry) = entry.filter(|entry| lists_efforts(entry)) {
         return EffortsSaid { efforts: entry.efforts.clone(), by: Some(account.to_owned()) };
     }
     let theirs: Vec<(&str, &CatalogModel)> = theirs.iter().filter_map(|other| Some((other.name.as_str(), served_entry(other, &model.name)?))).collect();
-    let listed = || theirs.iter().filter(|(_, entry)| lists(entry));
+    let listed = || theirs.iter().filter(|(_, entry)| lists_efforts(entry));
     if let Some((by, entry)) = listed().find(|(_, entry)| entry.efforts == model.efforts).or_else(|| listed().next()) {
         return EffortsSaid { efforts: entry.efforts.clone(), by: Some((*by).to_owned()) };
     }
@@ -2220,23 +2324,34 @@ fn efforts_of(theirs: &[&Account], model: &Model, account: &str, here: Option<&A
 }
 
 /// The speeds of `model`, as [`efforts_of`]: what the row has while another
-/// of `theirs` offers just that, else the first any of them offers.
-fn speeds_of(theirs: &[&Account], model: &Model, here: Option<&Account>) -> Vec<String> {
-    let offered: Vec<Vec<String>> = theirs.iter().map(|other| speeds_there(other, &model.name)).collect();
-    if offered.contains(&model.speeds) {
-        return model.speeds.clone();
-    }
-    here.map(|here| speeds_there(here, &model.name)).into_iter().chain(offered).find(|speeds| !speeds.is_empty()).unwrap_or_default()
+/// of `theirs` offers just that ([`speeds_held`]; none is nothing to keep),
+/// else the first any of them offers. An account's word where one of them
+/// names those, else its family's.
+fn speeds_of(theirs: &[&Account], model: &Model, here: Option<&Account>) -> Word {
+    let voices = || here.into_iter().chain(theirs.iter().copied());
+    let levels = if speeds_held(theirs, model) {
+        model.speeds.clone()
+    } else {
+        voices().map(|account| speeds_there(account, &model.name)).find(|speeds| !speeds.is_empty()).unwrap_or_default()
+    };
+    let named = !levels.is_empty() && voices().any(|account| served_entry(account, &model.name).is_some_and(|entry| entry.speeds == levels));
+    Word { levels, by: if named { ModelLevelsBy::Account } else { ModelLevelsBy::Family } }
 }
 
 /// The efforts and speeds of each model an account serves that it did not
 /// before (`before`, the account as it was; none, one just made), put on the
 /// model's row: as the provider listed them where it did, else as another
 /// account serving the model says, else its family's ([`efforts_of`],
-/// [`speeds_of`]). Each only where the row has what was left there by
-/// something that has no say in the model any more ([`left_over`]) or, with
-/// `fill`, names none. Any other is kept: it is another account's that
-/// serves the model, or a member's own.
+/// [`speeds_of`]).
+///
+/// A member's own are kept ([`members_own`]). A source's ([`source_of`]) give
+/// way, whatever is left of it, unless they are what another account serving
+/// the model has it at ([`efforts_held`]). Where no account says any, a
+/// harness's own list stands over a family, and so does pill-router's word on
+/// a row of its own until the account's provider lists the model
+/// ([`discovered_efforts`]). Where it is not known whose they are, only what
+/// was left there by something that has no say in the model any more
+/// ([`left_over`]) gives way. A row that has none is filled in with `fill`.
 pub(crate) fn seed_efforts(ctx: &mut Ctx, provider: &str, before: Option<&Account>, fill: bool) -> R<()> {
     let row: Account = ctx.need(provider)?;
     let on = |row: &Account| row.state != AccountState::Off;
@@ -2254,31 +2369,48 @@ pub(crate) fn seed_efforts(ctx: &mut Ctx, provider: &str, before: Option<&Accoun
             continue;
         }
         let (stale_efforts, stale_speeds) = left_over(&model, &others, &theirs, &support);
-        let EffortsSaid { efforts, by } = efforts_of(&theirs, &model, provider, Some(&row));
+        let said = efforts_of(&theirs, &model, provider, Some(&row));
         let speeds = speeds_of(&theirs, &model, Some(&row));
-        let efforts_change = (stale_efforts || (fill && model.efforts.is_empty())) && model.efforts != efforts;
-        let speeds_change = (stale_speeds || (fill && model.speeds.is_empty())) && model.speeds != speeds;
-        if !efforts_change && !speeds_change {
-            continue;
-        }
+        // Whether the provider has listed it, though it named nothing.
+        let listed = served_entry(&row, name).is_some_and(|entry| entry.source == ModelSource::Discovered);
+        // Served by it before too: only switched on again.
+        let again = before.is_some_and(|before| before.models.contains_key(name));
+        // Whether what `source` left gives way to `word`, where no account
+        // says that itself (`silent`); `stale`, where it is left over
+        // ([`left_over`]).
+        let gives_way = |source: ModelLevelsBy, word: &[String], silent: bool, stale: bool| {
+            !silent
+                || match source {
+                    ModelLevelsBy::Harness => false,
+                    ModelLevelsBy::PillRouter => !model.from_pill_router || (listed && !word.is_empty()),
+                    // Nothing known at all: what an account left on the row
+                    // stays while another serves the model still, and so does
+                    // what this one did before it was switched off.
+                    _ => !word.is_empty() || (theirs.is_empty() && (!again || stale)),
+                }
+        };
+        let efforts_take = !members_own(&model)
+            && match source_of(&model, model.efforts_by) {
+                Some(source) => gives_way(source, &said.efforts, said.by.is_none(), stale_efforts) && !efforts_held(&theirs, &model, &said),
+                None if model.efforts.is_empty() => said.by.is_some() && said.efforts.is_empty() || (fill && !said.efforts.is_empty()),
+                None => stale_efforts,
+            };
+        let speeds_take = match source_of(&model, model.speeds_by) {
+            // pill-router's never stand for an account that names none.
+            Some(source) => ((listed && source == ModelLevelsBy::PillRouter) || gives_way(source, &speeds.levels, speeds.by == ModelLevelsBy::Family, stale_speeds)) && !speeds_held(&theirs, &model),
+            None if model.speeds.is_empty() => fill && !speeds.levels.is_empty(),
+            None => stale_speeds,
+        };
         let listed_speeds = served_entry(&row, name).is_some_and(|entry| !entry.speeds.is_empty());
-        let why = match by {
-            Some(by) if efforts_change => format!("as {by} lists it"),
-            None if efforts_change => format!("its family's, as {provider} serves it"),
+        let by = said.by.clone();
+        let why = |efforts_changed: bool| match by {
+            Some(by) if efforts_changed => format!("as {by} lists it"),
+            None if efforts_changed => format!("its family's, as {provider} serves it"),
             _ if listed_speeds => format!("as {provider} lists it"),
             _ => format!("its family's, as {provider} serves it"),
         };
-        let mut said = json!({ "why": why });
-        if efforts_change {
-            model.efforts = efforts;
-            said["efforts"] = json!(model.efforts);
-        }
-        if speeds_change {
-            model.speeds = speeds;
-            said["speeds"] = json!(model.speeds);
-        }
-        ctx.put(&mut model)?;
-        ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&model), said);
+        let (efforts, speeds) = (efforts_take.then(|| said.word()), speeds_take.then_some(speeds));
+        put_levels(ctx, &mut model, efforts, speeds, why)?;
     }
     Ok(())
 }
@@ -2299,22 +2431,19 @@ fn offer_of(account: &Account, name: &str) -> Option<Offer> {
 }
 
 /// Whether the efforts, and the speeds, `model` has as an account starts to
-/// serve it were left there: just what one of the `others` with no say in it
-/// offers (off there, or the account switched off), or pill-router's word
-/// given it when its last account let it go ([`let_go_of_models`]), and
-/// nothing any of `theirs`, who do have a say, offers. Asked only then, never
-/// at a listing of a model served already, so a member's own that happen to
-/// be the same are never changed by one. pill-router's own row never has
-/// any: its efforts are pill-router's.
+/// serve it, whose word is not known ([`source_of`]), were left there: just
+/// what one of the `others` with no say in it offers (off there, or the
+/// account switched off), or pill-router's word given it when its last
+/// account let it go ([`let_go_of_models`]), and nothing any of `theirs`, who
+/// do have a say, offers. Asked only then, never at a listing of a model
+/// served already, so a member's own from before that was kept, that happen to
+/// be the same, are never changed by one.
 fn left_over(model: &Model, others: &[Account], theirs: &[&Account], (pr, on_pr, routing): &(Option<PillRouter>, Vec<String>, Routing)) -> (bool, bool) {
-    if model.from_pill_router {
-        return (false, false);
-    }
     let name = model.name.as_str();
     let mut stale: Vec<Levels> =
         others.iter().filter(|other| !theirs.iter().any(|on| on.name == other.name)).filter_map(|other| offer_of(other, name)).map(|offer| (offer.efforts, offer.speeds)).collect();
     if pill_router_supports_model(model, pr.as_ref(), on_pr, routing) {
-        stale.extend(routed_word(pr.as_ref(), name));
+        stale.extend(routed_word(pr.as_ref(), name).map(|word| (word.efforts, word.speeds)));
     }
     (
         !model.efforts.is_empty() && stale.iter().any(|(efforts, _)| *efforts == model.efforts) && !theirs.iter().any(|on| efforts_there(on, name) == model.efforts),
@@ -2550,28 +2679,36 @@ fn set_model(ctx: &mut Ctx, row: &Account, model: &str, id: Option<String>, enab
 
 /// The rows of the models an account no longer has as it did (`before`, the
 /// account as it was) let go of what it offered there, listed or its
-/// family's ([`offer_of`]). Left there, no listing would know them for its
-/// own again, and they would stand as if a member had set them. Any other
-/// efforts or speeds are kept.
+/// family's ([`offer_of`]). A member's own are kept ([`members_own`]). Where
+/// it is not known whose a row's are ([`source_of`]), only just what this
+/// account offered goes, and any other efforts or speeds are kept.
 ///
 /// While accounts serve the model, that is one this account has under
 /// another id now, or no longer serves (turned off, refused, no longer
 /// listed, or the account itself switched off or removed): the row takes
 /// what those with a say offer ([`efforts_of`]), this one by the new id
 /// among them; where each is switched off, what they offer all the same.
+/// Where none of them says any, a harness's own list stands, and so does
+/// pill-router's word; what an account named once stays unless this one still
+/// offered just that, or a family is known.
 ///
 /// One no account serves is left as it was when it is only turned off, or
 /// its account only switched off: a harness on its own sign-in may run it
-/// still. From then it follows what the account lists for it, off as it is,
-/// but for what it has that is pill-router's word, where pill-router carries
-/// it ([`pill_router_word`]). Under another id, or no longer the account's at
-/// all, nothing would know the row's by it: it has pill-router's word where
-/// pill-router carries it, else what another account that has it off offers
-/// just so ([`still_offered`]), else none, so it takes the next word on it,
-/// an account's as it is turned on or a harness's own next list. One gone from
-/// its account that pill-router will supply once a harness is on it
-/// ([`pill_router_supports_model`]) is never left with none. A row that is
-/// pill-router's or up for a harness that lists it is not touched by a
+/// still. Where it has none then, it takes what pill-router has it at, while
+/// pill-router carries it ([`pill_router_word`]). From then it follows
+/// pill-router as its word changes ([`pill_router_words_moved`]), and where
+/// pill-router does not carry it, what the account lists for it, off as it
+/// is. A row pill-router made has pill-router's word at once: it is
+/// pill-router's own again.
+///
+/// Under another id, or no longer the account's at all, nothing would know
+/// the row's by it: it has pill-router's word where pill-router carries it,
+/// else what another account that has it off offers just so
+/// ([`still_offered`]), else none, so it takes the next word on it, an
+/// account's as it is turned on, a harness's own next list or pill-router's.
+/// One gone from its account that pill-router will supply once a harness is
+/// on it ([`pill_router_supports_model`]) is never left with none. A row that
+/// is pill-router's or up for a harness that lists it is not touched by a
 /// change where the account did not serve it.
 pub(crate) fn let_go_of_models(ctx: &mut Ctx, before: &Account) -> R<()> {
     let account = before.name.as_str();
@@ -2613,52 +2750,125 @@ pub(crate) fn let_go_of_models(ctx: &mut Ctx, before: &Account) -> R<()> {
             theirs = others.iter().filter(|other| model.accounts.contains(&other.name)).collect();
         }
         let renamed = is.as_ref().filter(|_| unknown).map(|is| is.id.clone());
+        let (efforts_source, speeds_source) = (source_of(&model, model.efforts_by), source_of(&model, model.speeds_by));
+        // Whether the row has what this account offered there.
+        let its_efforts = model.efforts == was.efforts;
+        let its_speeds = !model.speeds.is_empty() && model.speeds == was.speeds;
+        let served = has(Some(before), &name);
         let (efforts, speeds) = if !theirs.is_empty() || here.is_some() {
             // Switched off with no other to serve it: as it was.
             if !unknown && (!left || theirs.is_empty()) {
                 continue;
             }
-            (efforts_of(&theirs, &model, account, here).efforts, speeds_of(&theirs, &model, here))
+            let said = efforts_of(&theirs, &model, account, here);
+            let speeds = speeds_of(&theirs, &model, here);
+            // Whether what `source` left gives way to `word`, where no account
+            // left says any itself (`silent`). The row does not say which
+            // account named its levels, so none known never takes their place
+            // but where they are just what this one offered.
+            let gives_way = |source: Option<ModelLevelsBy>, its: bool, word: &[String], silent: bool| match source {
+                None => its,
+                Some(ModelLevelsBy::Harness | ModelLevelsBy::PillRouter) if silent => false,
+                Some(_) => its || (served && (!silent || !word.is_empty())),
+            };
+            let efforts_go = gives_way(efforts_source, its_efforts, &said.efforts, said.by.is_none()) && (efforts_source.is_none() || !efforts_held(&theirs, &model, &said));
+            let speeds_go = gives_way(speeds_source, its_speeds, &speeds.levels, speeds.by == ModelLevelsBy::Family) && (speeds_source.is_none() || !speeds_held(&theirs, &model));
+            (efforts_go.then(|| said.word()), speeds_go.then_some(speeds))
         } else {
-            let another_s = model.from_pill_router || (model.from_harness.is_some() && model.state != ModelState::Off);
-            if !has(Some(before), &name) && another_s {
+            let word = pill_router_word(&model, pr.as_ref(), &on_pr, &routing);
+            let routers_own = model.from_pill_router && word.is_some();
+            if !served && routers_own {
                 continue;
             }
-            let word = pill_router_word(&model, pr.as_ref(), &on_pr, &routing);
-            match (is.filter(|_| !unknown), word) {
-                (Some(is), word) => {
-                    let (its_efforts, its_speeds) = word.map_or((false, false), |(efforts, speeds)| (efforts == model.efforts, speeds == model.speeds));
-                    (if its_efforts || model.efforts.is_empty() { model.efforts.clone() } else { is.efforts }, if its_speeds { model.speeds.clone() } else { is.speeds })
+            // Each for itself: never a harness's own, nor any on a row of its
+            // own that this account never served.
+            let shut = |by: Option<ModelLevelsBy>| held_for_a_harness(&model, by) && (!served || by == Some(ModelLevelsBy::Harness));
+            let shut = (shut(model.efforts_by), shut(model.speeds_by));
+            let (efforts, speeds) = match is.filter(|_| !unknown) {
+                Some(is) => {
+                    let names = word.as_ref().map(|word| (word.names_efforts, !word.speeds.is_empty())).unwrap_or_default();
+                    let (word_efforts, word_speeds) = word.map(RoutedWord::levels).unzip();
+                    (
+                        still_there(&model.efforts, efforts_source, is.efforts, word_efforts.map(|word| (word, names.0)), its_efforts, left && !routers_own),
+                        still_there(&model.speeds, speeds_source, is.speeds, word_speeds.map(|word| (word, names.1)), its_speeds, left && !routers_own),
+                    )
                 }
-                (None, Some(word)) => word,
-                // Gone from its account before a harness is put on
-                // pill-router, which keeps the row for one that will be: what
-                // pill-router has it at, or as it was before its first look.
-                (None, None) if renamed.is_none() && pill_router_supports_model(&model, pr.as_ref(), &on_pr, &routing) => {
-                    routed_word(pr.as_ref(), &name).unwrap_or_else(|| (model.efforts.clone(), model.speeds.clone()))
+                None => {
+                    // Gone from its account before a harness is put on
+                    // pill-router, which keeps the row for one that will be:
+                    // what pill-router has it at, or as it was before its
+                    // first look.
+                    let will = renamed.is_none() && pill_router_supports_model(&model, pr.as_ref(), &on_pr, &routing);
+                    let (efforts, speeds) = match word.or_else(|| if will { routed_word(pr.as_ref(), &name) } else { None }) {
+                        Some(word) => word.levels(),
+                        None if will => continue,
+                        None => {
+                            let (efforts, speeds) = still_offered(&others, &model);
+                            (Word { levels: efforts, by: ModelLevelsBy::Account }, Word { levels: speeds, by: ModelLevelsBy::Account })
+                        }
+                    };
+                    // A harness's own list is no account's to take away, nor
+                    // what another offers still by one that never served it.
+                    let goes = |source: Option<ModelLevelsBy>, its: bool, to: &Word| match source {
+                        Some(ModelLevelsBy::Harness) => to.by == ModelLevelsBy::PillRouter,
+                        Some(_) => served || its || to.by == ModelLevelsBy::Account,
+                        None => its,
+                    };
+                    // No speeds are never a member's word: pill-router's fill
+                    // them in.
+                    let fills = |to: &Word| model.speeds.is_empty() && speeds_source.is_none() && to.by == ModelLevelsBy::PillRouter && !to.levels.is_empty() && !held_for_a_harness(&model, model.speeds_by);
+                    (Some(efforts).filter(|to| goes(efforts_source, its_efforts, to)), Some(speeds).filter(|to| fills(to) || goes(speeds_source, its_speeds, to)))
                 }
-                (None, None) => still_offered(&others, &model),
-            }
+            };
+            (efforts.filter(|_| !shut.0), speeds.filter(|_| !shut.1))
         };
-        let (efforts_before, speeds_before) = (model.efforts.clone(), model.speeds.clone());
-        if model.efforts == was.efforts {
-            model.efforts = efforts;
-        }
-        if !model.speeds.is_empty() && model.speeds == was.speeds {
-            model.speeds = speeds;
-        }
-        if model.efforts == efforts_before && model.speeds == speeds_before {
-            continue;
-        }
-        ctx.put(&mut model)?;
-        let why = match renamed {
+        // A member's stay, and one naming none is never pill-router's to fill.
+        let members = model.efforts_by == Some(ModelLevelsBy::Member);
+        let efforts = efforts.filter(|to| !members || (model.efforts.is_empty() && to.by != ModelLevelsBy::PillRouter));
+        let why = |_: bool| match renamed {
             Some(id) => format!("{account} has it as {id} now"),
             None if left || unknown => format!("{account} no longer serves it"),
             None => format!("as {account} lists it"),
         };
-        ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&model), json!({ "efforts": model.efforts, "speeds": model.speeds, "why": why }));
+        put_levels(ctx, &mut model, efforts, speeds, why)?;
     }
     Ok(())
+}
+
+/// Whether `model`'s efforts, or its speeds (`by`, whose word those are), are
+/// held for a harness that lists it on a node's machine and has it up: both
+/// on the harness's own row, on any other only what its list filled in. They
+/// are the harness's until its next list, whatever pill-router or an account
+/// that never served it does.
+fn held_for_a_harness(model: &Model, by: Option<ModelLevelsBy>) -> bool {
+    let filled_in = by == Some(ModelLevelsBy::Harness) && !model.listed_by.is_empty();
+    model.state != ModelState::Off && (model.from_harness.is_some() || filled_in)
+}
+
+/// What the row of a model its account still has, off there, and no account
+/// serves, takes as the account changed ([`let_go_of_models`]): `has`, by
+/// `source` ([`source_of`]), against what the account has it at now (`is`)
+/// and pill-router's `word`, where that carries it, with whether it names
+/// those levels itself. `its`: the row has what the account offered before;
+/// `left`: the account only now serves it no more, and the row is not
+/// pill-router's own. None: as it was, and so is always a harness's own list,
+/// though pill-router has it at just the same.
+fn still_there(has: &[String], source: Option<ModelLevelsBy>, is: Vec<String>, word: Option<(Word, bool)>, its: bool, left: bool) -> Option<Word> {
+    if source == Some(ModelLevelsBy::Harness) {
+        return None;
+    }
+    let known = source.is_some();
+    match word {
+        // pill-router's already, or just the same: it follows it from here.
+        Some((word, _)) if source == Some(ModelLevelsBy::PillRouter) || (word.levels == has && (known || !has.is_empty())) => Some(word),
+        // Only turned off: as it was, unless it has none, or what the account
+        // named once and no longer does.
+        Some((word, names)) if left => (has.is_empty() || (names && !its && known)).then_some(word),
+        Some((word, true)) if known => Some(word),
+        None if left => None,
+        // What the account lists for it, off as it is.
+        _ => its.then_some(Word { levels: is, by: ModelLevelsBy::Account }),
+    }
 }
 
 /// A turn of `harness` on `model` failed with `reason`: where that is the
@@ -2946,7 +3156,9 @@ pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDisc
                 name: m.id.clone(),
                 names,
                 efforts: m.efforts.clone(),
+                efforts_by: (!m.efforts.is_empty()).then_some(ModelLevelsBy::Harness),
                 speeds: m.speeds.clone(),
+                speeds_by: (!m.speeds.is_empty()).then_some(ModelLevelsBy::Harness),
                 accounts: Vec::new(),
                 state: ModelState::Up,
                 input: None,
@@ -2997,6 +3209,15 @@ pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDisc
             most = None;
         }
         let updated = (owned || bare) && (efforts != row.efforts || speeds != row.speeds || window != row.context_window || most != row.max_output_tokens);
+        // What it took from the list is the harness's word, and so is what its
+        // own row had already that the list says too.
+        let mut told = false;
+        for (says, had, now, by) in [(&m.efforts, &row.efforts, &efforts, &mut row.efforts_by), (&m.speeds, &row.speeds, &speeds, &mut row.speeds_by)] {
+            if !says.is_empty() && says == now && (owned || (bare && had.is_empty())) && *by != Some(ModelLevelsBy::Harness) {
+                *by = Some(ModelLevelsBy::Harness);
+                told = true;
+            }
+        }
         if updated {
             (row.efforts, row.speeds, row.context_window, row.max_output_tokens) = (efforts, speeds, window, most);
         }
@@ -3007,7 +3228,7 @@ pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDisc
         if newly_listed {
             row.listed_by.push(harness.clone());
         }
-        if !updated && !raised && !newly_listed {
+        if !updated && !told && !raised && !newly_listed {
             continue;
         }
         let from = raised.then(|| std::mem::replace(&mut row.state, ModelState::Up));
@@ -3122,14 +3343,19 @@ pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Ou
 /// where it said the model takes none ([`CatalogModel::no_efforts`]), which
 /// clears what the listing or the family gave the row before. What another
 /// account serving the model says stands over what this one leaves unsaid,
-/// and levels it lists over this one's none ([`efforts_said`]). Only
-/// a row the catalog keeps: one naming none, or still naming what the
+/// and levels it lists over this one's none ([`efforts_said`]).
+///
+/// A member's own are never changed ([`members_own`]). A source's
+/// ([`source_of`]) are, unless another account serving the model has it at
+/// just those ([`efforts_held`]) and this one did not before, or a harness
+/// listed them and no account says any. Where it is not known whose they are,
+/// only a row the catalog keeps: one naming none, or still naming what the
 /// listing or the family gave it before (`before`, the catalog as it was,
 /// by the id it had then, which a listing may just have put back to the
 /// provider's own; or for a GPT-6.3 model the GPT family's `low` to `xhigh`
 /// it was seeded with before GPT-6.3 had a family of its own; or what an
 /// account serving it that is switched off offers, [`switched_off_offers`]);
-/// a member's own efforts are never changed. An account that is itself
+/// from then its row is known for the account's. An account that is itself
 /// switched off changes no row another serves ([`unheard`]).
 fn discovered_efforts(ctx: &mut Ctx, account: &str, before: &Catalog) -> R<()> {
     const GPT_FAMILY_BEFORE: [&str; 4] = ["low", "medium", "high", "xhigh"];
@@ -3141,30 +3367,37 @@ fn discovered_efforts(ctx: &mut Ctx, account: &str, before: &Catalog) -> R<()> {
         }
         let Some(mut model) = ctx.get::<Model>(name)? else { continue };
         let theirs = with_a_say(&others, &model);
-        if unheard(&row, &theirs) {
+        if members_own(&model) || unheard(&row, &theirs) {
             continue;
         }
         let family = pill_proto::catalog::family_efforts(&entry.id);
-        let EffortsSaid { efforts, by } = efforts_said(&theirs, &model, account, Some(entry), &entry.id);
+        let said = efforts_said(&theirs, &model, account, Some(entry), &entry.id);
+        let offered_before = before.models.get(name).map(CatalogModel::offered_efforts).unwrap_or_default();
+        let its = !offered_before.is_empty() && model.efforts == offered_before;
         // None known says nothing; none said to be taken clears the row's.
-        if (efforts.is_empty() && by.is_none()) || model.efforts == efforts {
+        if said.efforts.is_empty() && said.by.is_none() {
+            if its && model.efforts_by.is_none() {
+                put_levels(ctx, &mut model, Some(Word { levels: offered_before, by: ModelLevelsBy::Account }), None, |_| String::new())?;
+            }
             continue;
         }
-        let offered_before = before.models.get(name).map(CatalogModel::offered_efforts).unwrap_or_default();
         let bare = entry.id.trim().to_ascii_lowercase();
         let gpt_6_3 = bare.rsplit('/').next().unwrap_or_default().starts_with("gpt-6.3");
-        let kept = model.efforts.is_empty()
-            || model.efforts == family
-            || (!offered_before.is_empty() && model.efforts == offered_before)
-            || (gpt_6_3 && model.efforts == GPT_FAMILY_BEFORE)
-            || (switched_off_offers(&others, &model).any(|offer| offer.efforts == model.efforts) && !theirs.iter().any(|on| efforts_there(on, name) == model.efforts));
-        if !kept {
+        let takes = match source_of(&model, model.efforts_by) {
+            Some(source) => its || !(efforts_held(&theirs, &model, &said) || (said.by.is_none() && source == ModelLevelsBy::Harness)),
+            None => {
+                model.efforts.is_empty()
+                    || model.efforts == family
+                    || its
+                    || (gpt_6_3 && model.efforts == GPT_FAMILY_BEFORE)
+                    || (switched_off_offers(&others, &model).any(|offer| offer.efforts == model.efforts) && !theirs.iter().any(|on| efforts_there(on, name) == model.efforts))
+            }
+        };
+        if !takes {
             continue;
         }
-        let why = by.map_or_else(|| "its family's".to_owned(), |by| format!("as {by}'s provider lists it"));
-        model.efforts = efforts;
-        ctx.put(&mut model)?;
-        ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&model), json!({ "efforts": model.efforts, "why": why }));
+        let why = said.by.as_ref().map_or_else(|| "its family's".to_owned(), |by| format!("as {by}'s provider lists it"));
+        put_levels(ctx, &mut model, Some(said.word()), None, |_| why)?;
     }
     Ok(())
 }
@@ -3217,10 +3450,24 @@ fn efforts_there(account: &Account, name: &str) -> Vec<String> {
 /// A model's efforts, and its speeds.
 type Levels = (Vec<String>, Vec<String>);
 
+/// What pill-router has a model at: the efforts it names, else the family's,
+/// and the speeds it names.
+struct RoutedWord {
+    efforts: Vec<String>,
+    /// Whether it names those efforts itself.
+    names_efforts: bool,
+    speeds: Vec<String>,
+}
+
+impl RoutedWord {
+    fn levels(self) -> (Word, Word) {
+        (Word { levels: self.efforts, by: ModelLevelsBy::PillRouter }, Word { levels: self.speeds, by: ModelLevelsBy::PillRouter })
+    }
+}
+
 /// The efforts and speeds pill-router has `model` at, while it carries it
-/// ([`crate::derive::pill_router_carries`]): the efforts it names, else the
-/// family's.
-fn pill_router_word(model: &Model, pr: Option<&PillRouter>, on_pr: &[String], routing: &Routing) -> Option<Levels> {
+/// ([`crate::derive::pill_router_carries`]).
+fn pill_router_word(model: &Model, pr: Option<&PillRouter>, on_pr: &[String], routing: &Routing) -> Option<RoutedWord> {
     if !crate::derive::pill_router_carries(model, pr, on_pr, routing) {
         return None;
     }
@@ -3229,10 +3476,11 @@ fn pill_router_word(model: &Model, pr: Option<&PillRouter>, on_pr: &[String], ro
 
 /// The efforts and speeds pill-router has the model `name` at, whether or not
 /// a harness on it runs the model yet. None where it does not route it.
-fn routed_word(pr: Option<&PillRouter>, name: &str) -> Option<Levels> {
+fn routed_word(pr: Option<&PillRouter>, name: &str) -> Option<RoutedWord> {
     let m = pill_proto::api::pill_router_model(pr?, name)?;
-    let efforts = if m.efforts.is_empty() { pill_proto::catalog::family_efforts(&m.id) } else { m.efforts.clone() };
-    Some((efforts, m.speeds.clone()))
+    let names_efforts = !m.efforts.is_empty();
+    let efforts = if names_efforts { m.efforts.clone() } else { pill_proto::catalog::family_efforts(&m.id) };
+    Some(RoutedWord { efforts, names_efforts, speeds: m.speeds.clone() })
 }
 
 /// What `model` has that one of `accounts` offers just so, though none
@@ -3249,14 +3497,18 @@ fn still_offered(accounts: &[Account], model: &Model) -> Levels {
 /// the model ([`crate::derive::pill_router_carries`]) or only will, once a
 /// harness that runs it is on it ([`pill_router_supports_model`]).
 struct RouterWord {
-    levels: Levels,
+    word: RoutedWord,
     carried: bool,
 }
 
-/// pill-router's word on each model no account serves that may have it from
-/// when its last one let it go ([`let_go_of_models`]): an account has it
-/// still, off, and the row is not pill-router's own. Read before a change of
-/// pill-router or of what runs on it, for [`pill_router_words_moved`] after.
+/// pill-router's word on each model no account serves whose levels are for it
+/// to say: a source's ([`source_of`]), or, where it is not known whose they
+/// are, one an account has still, off. Never on pill-router's own row
+/// ([`pill_router_efforts`]), nor where both are held for a harness that
+/// lists it ([`held_for_a_harness`]), nor on a member's that no account ever
+/// served.
+/// Read before a change of pill-router or of what runs on it, for
+/// [`pill_router_words_moved`] after.
 fn pill_router_words(ctx: &Ctx) -> R<BTreeMap<String, RouterWord>> {
     let (pr, on_pr, routing) = pill_router_support(ctx)?;
     if pr.is_none() {
@@ -3265,21 +3517,34 @@ fn pill_router_words(ctx: &Ctx) -> R<BTreeMap<String, RouterWord>> {
     let accounts = ctx.list::<Account>("1", &[])?;
     let models = ctx.list::<Model>("1", &[])?.into_iter();
     Ok(models
-        .filter(|model| model.accounts.is_empty() && !model.from_pill_router && accounts.iter().any(|account| account.catalog.models.contains_key(&model.name)))
+        .filter(|model| model.accounts.is_empty() && !model.from_pill_router)
+        .filter(|model| !held_for_a_harness(model, model.efforts_by) || !held_for_a_harness(model, model.speeds_by))
+        .filter(|model| {
+            source_of(model, model.efforts_by).or(source_of(model, model.speeds_by)).is_some() || accounts.iter().any(|account| account.catalog.models.contains_key(&model.name))
+        })
         .filter(|model| pill_router_supports_model(model, pr.as_ref(), &on_pr, &routing))
         .filter_map(|model| {
             let carried = crate::derive::pill_router_carries(&model, pr.as_ref(), &on_pr, &routing);
-            Some((model.name.clone(), RouterWord { levels: routed_word(pr.as_ref(), &model.name)?, carried }))
+            Some((model.name.clone(), RouterWord { word: routed_word(pr.as_ref(), &model.name)?, carried }))
         })
         .collect())
 }
 
-/// The rows that had pill-router's word as it was (`before`,
-/// [`pill_router_words`]) take it as it is now. Where pill-router carries the
-/// model no more, or will not once a harness is on it, they keep what an
-/// account that has it off offers just so ([`still_offered`]), else have
-/// none; where it carries one it did not before, a row that has none takes
-/// its word. Any other efforts or speeds are kept.
+/// The rows no account serves follow pill-router's word on them, as it was
+/// (`before`, [`pill_router_words`]) and as it is now. Those that have it
+/// take the new one. Where pill-router carries the model no more, or will not
+/// once a harness is on it, they keep what an account that has it off offers
+/// just so ([`still_offered`]), else have none.
+///
+/// Where it carries one it did not before, or names other levels for it, a
+/// row that has none takes its word, and so does one another source left its
+/// own on: levels pill-router names itself, never a family's in their place.
+/// Its efforts and its speeds each go by their own source: what is held for a
+/// harness that lists it ([`held_for_a_harness`]) stays.
+///
+/// A member's efforts, named or none, are kept, and so are any whose source is
+/// not known on a model no account has in its catalog, whoever's its speeds
+/// are: they may be a member's from before that was kept.
 fn pill_router_words_moved(ctx: &mut Ctx, before: BTreeMap<String, RouterWord>) -> R<()> {
     let mut now = pill_router_words(ctx)?;
     if before.is_empty() && now.is_empty() {
@@ -3291,24 +3556,34 @@ fn pill_router_words_moved(ctx: &mut Ctx, before: BTreeMap<String, RouterWord>) 
         let Some(mut model) = ctx.get::<Model>(&name)? else { continue };
         let (was, is) = (before.get(&name), now.remove(&name));
         let was_carried = was.is_some_and(|was| was.carried);
-        let begins = is.as_ref().is_some_and(|is| is.carried) && !was_carried;
-        let word = is.filter(|is| is.carried || !was_carried).map(|is| is.levels);
+        let carried = is.as_ref().is_some_and(|is| is.carried);
+        let begins = carried && !was_carried;
+        let word = is.filter(|is| is.carried || !was_carried).map(|is| is.word);
         let why = if word.is_some() { "as pill-router serves it" } else { "pill-router no longer serves it" };
-        let (efforts, speeds) = word.unwrap_or_else(|| still_offered(&accounts, &model));
-        let takes = |has: &[String], were: Option<&[String]>| if has.is_empty() { begins } else { were == Some(has) };
-        let efforts_move = takes(&model.efforts, was.map(|was| was.levels.0.as_slice())) && model.efforts != efforts;
-        let speeds_move = takes(&model.speeds, was.map(|was| was.levels.1.as_slice())) && model.speeds != speeds;
-        if !efforts_move && !speeds_move {
-            continue;
-        }
-        if efforts_move {
-            model.efforts = efforts;
-        }
-        if speeds_move {
-            model.speeds = speeds;
-        }
-        ctx.put(&mut model)?;
-        ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&model), json!({ "efforts": model.efforts, "speeds": model.speeds, "why": why }));
+        // Whether the row takes it: `has`, by `by`, where pill-router had it
+        // at `were` and now `names` levels itself, others than before or not.
+        let takes = |has: &[String], by: Option<ModelLevelsBy>, were: Option<&Vec<String>>, names: bool, moved: bool| match by {
+            Some(ModelLevelsBy::Member) => false,
+            Some(ModelLevelsBy::PillRouter) => true,
+            Some(_) => carried && (begins || moved) && (names || has.is_empty()),
+            None if has.is_empty() => carried && (begins || moved),
+            None => were.is_some_and(|were| were == has),
+        };
+        let (were_efforts, were_speeds) = (was.map(|was| &was.word.efforts), was.map(|was| &was.word.speeds));
+        let names = word.as_ref().map(|word| (word.names_efforts, !word.speeds.is_empty())).unwrap_or_default();
+        let moved = (word.as_ref().map(|word| &word.efforts) != were_efforts, word.as_ref().map(|word| &word.speeds) != were_speeds);
+        let may_be_a_members = model.efforts_by.is_none() && !accounts.iter().any(|account| account.catalog.models.contains_key(&name));
+        let held = (held_for_a_harness(&model, model.efforts_by), held_for_a_harness(&model, model.speeds_by));
+        let efforts_move = !may_be_a_members && !held.0 && takes(&model.efforts, model.efforts_by, were_efforts, names.0, moved.0);
+        let speeds_move = !held.1 && takes(&model.speeds, model.speeds_by, were_speeds, names.1, moved.1);
+        let (efforts, speeds) = match word {
+            Some(word) => word.levels(),
+            None => {
+                let (efforts, speeds) = still_offered(&accounts, &model);
+                (Word { levels: efforts, by: ModelLevelsBy::Account }, Word { levels: speeds, by: ModelLevelsBy::Account })
+            }
+        };
+        put_levels(ctx, &mut model, efforts_move.then_some(efforts), speeds_move.then_some(speeds), |_| why.to_owned())?;
     }
     Ok(())
 }
@@ -3317,9 +3592,10 @@ fn pill_router_words_moved(ctx: &mut Ctx, before: BTreeMap<String, RouterWord>) 
 /// rule its efforts follow ([`discovered_efforts`]): as its provider just
 /// listed them ([`CatalogModel::speeds`]: Codex's `service_tiers`), else
 /// its family's ([`pill_proto::catalog::family_speeds`]: Claude's fast
-/// mode on a direct account), put on the model's row where it names none
-/// or still names what the listing or the family gave it before, by the id
-/// it had then. A listing that narrows (a plan that no longer serves
+/// mode on a direct account), put on the model's row where they are a
+/// source's no other account holds it to or, where it is not known whose,
+/// where it names none or still names what the listing or the family gave it
+/// before, by the id it had then. A listing that narrows (a plan that no longer serves
 /// `fast`) narrows the row. Never a speed applied to any pick: only what
 /// may be picked.
 fn discovered_speeds(ctx: &mut Ctx, account: &str, before: &Catalog) -> R<()> {
@@ -3336,22 +3612,42 @@ fn discovered_speeds(ctx: &mut Ctx, account: &str, before: &Catalog) -> R<()> {
         }
         // The family's on Anthropic's own accounts alone ([`first_party_claude`]).
         let family = if first_party_claude(&row) { pill_proto::catalog::family_speeds(&entry.id) } else { Vec::new() };
-        let speeds = if entry.speeds.is_empty() { family.clone() } else { entry.speeds.clone() };
-        if speeds.is_empty() || model.speeds == speeds {
-            continue;
-        }
+        // What another account serving it names stands over what this one
+        // leaves unsaid: what the row has already, where one names that.
+        let theirs_named = || theirs.iter().filter_map(|other| Some((other.name.as_str(), &served_entry(other, name)?.speeds))).filter(|(_, speeds)| !speeds.is_empty());
+        let named = if entry.speeds.is_empty() { theirs_named().find(|(_, speeds)| **speeds == model.speeds).or_else(|| theirs_named().next()) } else { Some((account, &entry.speeds)) };
+        let word = match named {
+            Some((_, speeds)) => Word { levels: speeds.clone(), by: ModelLevelsBy::Account },
+            None => Word { levels: family.clone(), by: ModelLevelsBy::Family },
+        };
         let offered_before = before.models.get(name).map(|was| offered_speeds(&row, was)).unwrap_or_default();
-        let kept = model.speeds.is_empty()
-            || model.speeds == family
-            || (!offered_before.is_empty() && model.speeds == offered_before)
-            || (switched_off_offers(&others, &model).any(|offer| offer.speeds == model.speeds) && !theirs.iter().any(|on| speeds_there(on, name) == model.speeds));
-        if !kept {
+        let its = !offered_before.is_empty() && model.speeds == offered_before;
+        // Said none any more: what it said before stays, the account's still,
+        // so the next it names take its place. pill-router's go.
+        if word.levels.is_empty() {
+            if source_of(&model, model.speeds_by) == Some(ModelLevelsBy::PillRouter) {
+                put_levels(ctx, &mut model, None, Some(word), |_| format!("{account} names none"))?;
+                continue;
+            }
+            if its && model.speeds_by.is_none() {
+                put_levels(ctx, &mut model, None, Some(Word { levels: offered_before, by: ModelLevelsBy::Account }), |_| String::new())?;
+            }
             continue;
         }
-        let why = if entry.speeds.is_empty() { "its family's".to_owned() } else { format!("as {account}'s provider lists it") };
-        model.speeds = speeds;
-        ctx.put(&mut model)?;
-        ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&model), json!({ "speeds": model.speeds, "why": why }));
+        let takes = match source_of(&model, model.speeds_by) {
+            Some(source) => its || !(speeds_held(&theirs, &model) || (named.is_none() && source == ModelLevelsBy::Harness)),
+            None => {
+                model.speeds.is_empty()
+                    || model.speeds == family
+                    || its
+                    || (switched_off_offers(&others, &model).any(|offer| offer.speeds == model.speeds) && !theirs.iter().any(|on| speeds_there(on, name) == model.speeds))
+            }
+        };
+        if !takes {
+            continue;
+        }
+        let why = named.map_or_else(|| "its family's".to_owned(), |(by, _)| format!("as {by}'s provider lists it"));
+        put_levels(ctx, &mut model, None, Some(word), |_| why)?;
     }
     Ok(())
 }
@@ -4461,10 +4757,12 @@ fn pill_router_model_rows(ctx: &mut Ctx) -> R<()> {
                 continue;
             }
             let efforts = family();
-            super::setup::model_add(ctx, &ModelAdd { name: model.id.clone(), names: ModelNames::default(), efforts, accounts: Vec::new() })?;
+            let by = (!efforts.is_empty()).then_some(ModelLevelsBy::PillRouter);
+            super::setup::model_add_by(ctx, &ModelAdd { name: model.id.clone(), names: ModelNames::default(), efforts, accounts: Vec::new() }, by)?;
             let mut row: Model = ctx.need(&model.id)?;
             row.from_pill_router = true;
             row.speeds = model.speeds.clone();
+            row.speeds_by = (!row.speeds.is_empty()).then_some(ModelLevelsBy::PillRouter);
             ctx.put(&mut row)?;
         }
     }
@@ -4548,21 +4846,22 @@ pub(crate) fn pill_router_support(ctx: &Ctx) -> R<(Option<PillRouter>, Vec<Strin
 
 /// The efforts pill-router offers a model at (Antigravity's grant broker's
 /// slugs of it, [`PillRouterModel::efforts`]), put on its row where the row
-/// is pill-router's own (`from_pill_router`, no account): a member's row,
-/// one a member has since changed, or one an account serves is never
-/// touched. Where pill-router says none, a row with none yet takes the
-/// model's family's ([`pill_proto::catalog::family_efforts`]); none at all
-/// leaves the row's as they are. A turn on
-/// the base name then names the slug for its effort (`gemini-4-neon` at
-/// `high` is leased as `gemini-4-neon-high`), as with Antigravity's own
-/// account.
+/// is pill-router's own (`from_pill_router`, no account), and never on one an
+/// account serves or over efforts a member named ([`members_own`]). Any other
+/// row it carries, one whose names alone a member changed among them, follows
+/// it by whose word its efforts are ([`pill_router_words_moved`]).
+///
+/// Where pill-router says none, a row with none yet takes the model's
+/// family's ([`pill_proto::catalog::family_efforts`]); none at all leaves the
+/// row's as they are. A turn on the base name then names the slug for its
+/// effort (`gemini-4-neon` at `high` is leased as `gemini-4-neon-high`), as
+/// with Antigravity's own account.
 fn pill_router_efforts(ctx: &mut Ctx, mut row: Model, efforts: &[String]) -> R<()> {
-    if efforts.is_empty() || row.efforts == efforts || !row.from_pill_router || !row.accounts.is_empty() {
+    if efforts.is_empty() || members_own(&row) || !row.from_pill_router || !row.accounts.is_empty() {
         return Ok(());
     }
-    row.efforts = efforts.to_vec();
-    ctx.put(&mut row)?;
-    ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&row), json!({ "efforts": row.efforts, "why": "as pill-router serves it" }));
+    let word = Word { levels: efforts.to_vec(), by: ModelLevelsBy::PillRouter };
+    put_levels(ctx, &mut row, Some(word), None, |_| "as pill-router serves it".to_owned())?;
     Ok(())
 }
 
@@ -4576,12 +4875,11 @@ fn pill_router_efforts(ctx: &mut Ctx, mut row: Model, efforts: &[String]) -> R<(
 /// kept as they are. Its `default_speed` is never put anywhere: a turn
 /// naming no speed runs at `standard`.
 fn pill_router_speeds(ctx: &mut Ctx, mut row: Model, speeds: &[String]) -> R<()> {
-    if row.speeds == speeds || !row.from_pill_router || !row.accounts.is_empty() {
+    if (row.speeds.is_empty() && speeds.is_empty()) || !row.from_pill_router || !row.accounts.is_empty() {
         return Ok(());
     }
-    row.speeds = speeds.to_vec();
-    ctx.put(&mut row)?;
-    ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&row), json!({ "speeds": row.speeds, "why": "as pill-router serves it" }));
+    let word = Word { levels: speeds.to_vec(), by: ModelLevelsBy::PillRouter };
+    put_levels(ctx, &mut row, None, Some(word), |_| "as pill-router serves it".to_owned())?;
     Ok(())
 }
 

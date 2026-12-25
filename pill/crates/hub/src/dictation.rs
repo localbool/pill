@@ -4743,6 +4743,8 @@ mod tests {
             accounts: vec!["shared-router".into()],
             state: pill_proto::ModelState::Up,
             input: None,
+            efforts_by: None,
+            speeds_by: None,
             from_pill_router: false,
             member_off: false,
             off_since: None,

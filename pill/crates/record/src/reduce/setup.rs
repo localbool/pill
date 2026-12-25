@@ -2050,7 +2050,15 @@ fn forget_exempt_role(ctx: &mut Ctx, role: &RoleId, scope: &Scope) -> R<()> {
 
 // ------------------------------------------------------------------- models
 
+/// `model.add`: a member's, its efforts theirs, named or none
+/// ([`ModelLevelsBy::Member`]).
 pub(crate) fn model_add(ctx: &mut Ctx, a: &ModelAdd) -> R<Output> {
+    model_add_by(ctx, a, Some(ModelLevelsBy::Member))
+}
+
+/// [`model_add`], its efforts `by` whoever names them: none, where the record
+/// adds the model itself and nothing has said any yet.
+pub(crate) fn model_add_by(ctx: &mut Ctx, a: &ModelAdd, by: Option<ModelLevelsBy>) -> R<Output> {
     named(&a.name, "a model's name")?;
     if ctx.exists(RowKind::Model, &a.name)? {
         return no(Rejected::Exists {
@@ -2063,6 +2071,7 @@ pub(crate) fn model_add(ctx: &mut Ctx, a: &ModelAdd) -> R<Output> {
         name: a.name.clone(),
         names: a.names.clone(),
         efforts: a.efforts.clone(),
+        efforts_by: by,
         accounts: a.accounts.clone(),
         // No account serves it yet: it is off until one does.
         state: if a.accounts.is_empty() {
@@ -2081,6 +2090,7 @@ pub(crate) fn model_add(ctx: &mut Ctx, a: &ModelAdd) -> R<Output> {
         context_window: None,
         max_output_tokens: None,
         speeds: Vec::new(),
+        speeds_by: None,
     };
     ctx.put(&mut row)?;
     super::account::model_accounts_set(ctx, &row, &[])?;
@@ -2134,7 +2144,7 @@ pub(crate) fn model_update(ctx: &mut Ctx, a: &ModelUpdate) -> R<Output> {
     let served_by = row.accounts.clone();
     // Changed by a member: theirs from now on, never removed, or its
     // efforts and limits set, by the harness that listed it on a node
-    // (`hub.harness_models_discovered`). Nor by pill-router, below.
+    // (`hub.harness_models_discovered`). Nor removed by pill-router, below.
     row.from_harness = None;
     if let Some(names) = &a.names {
         harnesses_added(ctx, names)?;
@@ -2164,16 +2174,21 @@ pub(crate) fn model_update(ctx: &mut Ctx, a: &ModelUpdate) -> R<Output> {
     ctx.put(&mut row)?;
     super::account::model_accounts_changed(ctx, &row, &served_by)?;
     row = ctx.need(&a.model)?;
-    // Never removed by pill-router either as it stops routing the model, nor
-    // its efforts set by it. Left off by the member (no account,
-    // `member_off`), pill-router never turns it up; otherwise an off row
-    // comes back up once a harness on pill-router runs it there
-    // (`derive::pill_router_raises`). Only now, past its accounts: one given
-    // to pill-router's own row leaves the efforts pill-router put there.
+    // Never removed by pill-router either as it stops routing the model. Its
+    // efforts and speeds stay whose they were (`efforts_by`, `speeds_by`):
+    // where the member names none here, pill-router's or an account's follow
+    // that source still, so a change of its names alone never leaves them
+    // behind. Left off by the member (no account, `member_off`), pill-router
+    // never turns it up; otherwise an off row comes back up once a harness on
+    // pill-router runs it there (`derive::pill_router_raises`). Only now,
+    // past its accounts: one given to pill-router's own row that says nothing
+    // of its efforts leaves those pill-router put there.
     row.from_pill_router = false;
-    // The efforts the member gave last, over what its accounts say of it.
+    // The efforts the member gave last, over what its accounts say of it, and
+    // theirs from now on.
     if let Some(efforts) = &a.efforts {
         row.efforts = efforts.clone();
+        row.efforts_by = Some(ModelLevelsBy::Member);
     }
     ctx.put(&mut row)?;
     ctx.emit(

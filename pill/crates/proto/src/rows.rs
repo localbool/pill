@@ -4256,6 +4256,31 @@ pub struct ModelNames {
     pub providers: Vec<ProviderName>,
 }
 
+/// Whose word a model row's efforts, or its speeds, are
+/// ([`Model::efforts_by`], [`Model::speeds_by`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLevelsBy {
+    /// A member's, who named them (`model.add`, `model.update` with
+    /// `efforts`): never changed by anything else. Beside none (a model a
+    /// member added naming none, or whose efforts one cleared), an account
+    /// that serves the model or a harness that lists it may fill them in, and
+    /// they are that source's from then; pill-router never does while they
+    /// are the member's. A member's change of a model that names no efforts
+    /// leaves them whose they were, and following it.
+    Member,
+    /// An account's that serves it, or did: as its provider listed them, or
+    /// none where it said the model takes none.
+    Account,
+    /// Its family's, no account serving it having said.
+    Family,
+    /// pill-router's: as it names them, else the family's where it routes
+    /// the model.
+    PillRouter,
+    /// A harness's own list, from a node's machine.
+    Harness,
+}
+
 /// A model, keyed by its name. It has no limit of its own and no settings
 /// beyond its names: how much runs at once is set by roles and places, and
 /// what happens when it refuses or is not up is the role's `fallbacks`.
@@ -4267,6 +4292,11 @@ pub struct Model {
     /// The efforts it offers.
     #[serde(default)]
     pub efforts: Vec<String>,
+    /// Whose word its efforts are. None in rows from before it was kept, and
+    /// where nothing has said any yet: what they hold is then told apart
+    /// only by what each source offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts_by: Option<ModelLevelsBy>,
     /// The speeds (service tiers) it offers, canonical and slowest first
     /// ([`crate::catalog::SPEED_ORDER`]), its source's word as its efforts
     /// are: `["standard"]` known to run at `standard` alone; empty, not
@@ -4274,6 +4304,10 @@ pub struct Model {
     /// ([`crate::api::clamp_speed`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speeds: Vec<String>,
+    /// Whose word its speeds are, as `efforts_by`. Never a member's: no
+    /// command sets a model's speeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speeds_by: Option<ModelLevelsBy>,
     /// The accounts that serve it, by name.
     #[serde(default)]
     pub accounts: Vec<String>,
@@ -4283,9 +4317,10 @@ pub struct Model {
     pub input: Option<crate::assistant::ModelInput>,
     /// Added by the hub because the workspace's pill-router routes it (no
     /// member or account made it): the only rows pill-router ever removes
-    /// as it stops routing them, or sets the efforts of. Any other row it
-    /// only ever turns back up from off, where a harness on it runs the
-    /// model there and no member turned it off (`member_off`).
+    /// as it stops routing them. Any other row it turns back up from off,
+    /// where a harness on it runs the model there and no member turned it
+    /// off (`member_off`), and gives its efforts and speeds by whose word
+    /// those are (`efforts_by`, `speeds_by`), never over a member's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_pill_router: bool,
     /// Turned off by a member: its accounts emptied by hand (`model.update`

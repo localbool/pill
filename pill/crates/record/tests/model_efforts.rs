@@ -142,16 +142,45 @@ fn model_with(w: &mut World, name: &str, efforts: &[&str]) {
     w.ok(w.member(), Command::ModelAdd(ModelAdd { name: name.into(), names: ModelNames::default(), efforts: efforts.iter().map(|e| (*e).to_owned()).collect(), accounts: Vec::new() }));
 }
 
-/// A GPT-6.3 row still holding the GPT family's `low` to `xhigh` it was
-/// seeded with before GPT-6.3 had a family of its own is the catalog's:
-/// the listing's efforts reach it. Any other list a member set is kept,
-/// and a family fallback is said as the family's.
+/// A record on disk, whose model rows can be made as they were before whose
+/// word their levels are was kept ([`OnDisk::forget_sources`]).
+struct OnDisk(std::path::PathBuf);
+
+impl OnDisk {
+    fn world(name: &str) -> (World, OnDisk) {
+        let dir = std::env::temp_dir().join(format!("pill-model-levels-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut w = World::with(pill_record::SqliteStore::open(dir.join("record.db")).unwrap());
+        w.place("The machine", 6);
+        w.harness("codex");
+        (w, OnDisk(dir))
+    }
+
+    fn forget_sources(&self, w: &World) {
+        let raw = rusqlite::Connection::open(self.0.join("record.db")).unwrap();
+        assert!(raw.execute("UPDATE r_model SET body = json_remove(body, '$.efforts_by', '$.speeds_by')", []).unwrap() > 0);
+        assert!(w.store.all::<Model>().unwrap().iter().all(|row| row.efforts_by.is_none() && row.speeds_by.is_none()));
+    }
+}
+
+impl Drop for OnDisk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A GPT-6.3 row from before, still holding the GPT family's `low` to
+/// `xhigh` it was seeded with before GPT-6.3 had a family of its own, is the
+/// catalog's: the listing's efforts reach it. Any other list a member set is
+/// kept, and a family fallback is said as the family's.
 #[test]
 fn a_gpt_6_3_row_seeded_with_the_old_gpt_family_is_upgraded() {
-    let mut w = world();
+    let (mut w, disk) = OnDisk::world("gpt-6-3");
     model_with(&mut w, "gpt-6.3-astra", &["low", "medium", "high", "xhigh"]);
     model_with(&mut w, "gpt-6.3-codex-max", &["low", "medium"]);
     model_with(&mut w, "gpt-6.1-terra", &["low", "medium"]);
+    disk.forget_sources(&w);
     codex_sign_in(&mut w);
     let applied = w
         .hub(Command::HubModelsDiscovered(ModelsDiscovered {
@@ -1347,8 +1376,7 @@ fn a_model_pill_router_carries_has_its_efforts_after_pill_router_comes_back() {
                 assert_eq!(offers(&w, TERRA), whole, "{named:?}, way {way}, back, Codex offers the same: {codex_the_same}");
                 // And it follows pill-router from there.
                 router_says(&mut w, &["low", "max"], &["standard"]);
-                let speeds_then = if speeds.is_empty() { Vec::new() } else { strings(&["standard"]) };
-                assert_eq!(offers(&w, TERRA), (strings(&["low", "max"]), speeds_then), "{named:?}, way {way}, Codex offers the same: {codex_the_same}");
+                assert_eq!(offers(&w, TERRA), (strings(&["low", "max"]), strings(&["standard"])), "{named:?}, way {way}, Codex offers the same: {codex_the_same}");
             }
         }
     }
@@ -1403,4 +1431,716 @@ fn a_model_update_never_turns_on_more_than_a_provider_may_serve() {
     assert!(w.store.find::<Account>("Zen").unwrap().unwrap().catalog.models[&last].enabled);
     listed_by(&mut w, "Zen", list);
     assert_eq!(model_row(&w, &last).accounts, ["Zen"]);
+}
+
+use ModelLevelsBy::{Family, Harness as ByHarness, Member as ByMember, PillRouter as ByPillRouter};
+const BY_ACCOUNT: ModelLevelsBy = ModelLevelsBy::Account;
+
+fn sources(w: &World, model: &str) -> (Option<ModelLevelsBy>, Option<ModelLevelsBy>) {
+    let row = model_row(w, model);
+    (row.efforts_by, row.speeds_by)
+}
+
+fn router_connects(w: &mut World) {
+    w.ok(w.member(), Command::PillRouterConnect(PillRouterConnect { url: "http://127.0.0.1:8317".into(), enabled: None, verify: true, has_key: false, key: None, secret_ref: None }));
+}
+
+fn router_goes(w: &mut World) {
+    w.ok(w.member(), Command::PillRouterDisconnect(PillRouterDisconnect {}));
+}
+
+fn router_drops_it(w: &mut World) {
+    w.hub(synced_with(vec![routed("another", &[])])).unwrap();
+}
+
+fn opencode_on(w: &mut World, mode: AuthMode) {
+    w.ok(w.member(), Command::HarnessSetAuth(HarnessSetAuth { harness: "opencode".into(), mode, provider: None }));
+}
+
+/// Muse Code listing `model` from a node's machine.
+fn muse_lists(w: &mut World, model: &str, efforts: &[&str]) {
+    let listed = pill_proto::wire::DiscoveredHarnessModel { id: model.into(), efforts: strings(efforts), speeds: strings(&["standard"]), ..Default::default() };
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed], keep_unlisted: false })).unwrap();
+}
+
+const CODEXS: (&[&str], &[&str]) = (&["low", "persistent"], &["standard", "fast"]);
+const ROUTERS: (&[&str], &[&str]) = (&["low", "high"], &["standard"]);
+
+fn whole((efforts, speeds): (&[&str], &[&str])) -> (Vec<String>, Vec<String>) {
+    (strings(efforts), strings(speeds))
+}
+
+/// A row says whose word its efforts and its speeds are, and a row from
+/// before that was kept is read, and written again, as it was.
+#[test]
+fn a_row_says_whose_word_its_levels_are() {
+    let mut w = codex_beside_pill_router();
+    w.harness("muse");
+    muse_lists(&mut w, "muse-spark-1.3", &["low", "high"]);
+    model_with(&mut w, "mine", &["low"]);
+    model_with(&mut w, "bare", &[]);
+    router_says(&mut w, ROUTERS.0, ROUTERS.1);
+    assert_eq!(sources(&w, TERRA), (Some(BY_ACCOUNT), Some(BY_ACCOUNT)), "listed by Codex");
+    assert_eq!(sources(&w, "gpt-6-sol"), (Some(Family), None), "Codex names none, and no speeds are known");
+    assert_eq!(sources(&w, "muse-spark-1.3"), (Some(ByHarness), Some(ByHarness)));
+    assert_eq!((sources(&w, "mine"), sources(&w, "bare")), ((Some(ByMember), None), (Some(ByMember), None)));
+    assert_eq!(sources(&w, "another"), (None, None), "no family is known for it: nothing is said");
+    remove(&mut w, "Codex");
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), (whole(ROUTERS), (Some(ByPillRouter), Some(ByPillRouter))));
+
+    let written = serde_json::to_value(model_row(&w, TERRA)).unwrap();
+    assert_eq!((written["efforts_by"].as_str(), written["speeds_by"].as_str()), (Some("pill_router"), Some("pill_router")));
+    let mut before = written.clone();
+    before.as_object_mut().unwrap().retain(|key, _| key != "efforts_by" && key != "speeds_by");
+    let read: Model = serde_json::from_value(before.clone()).unwrap();
+    assert_eq!((read.efforts_by, read.speeds_by), (None, None));
+    assert_eq!(serde_json::to_value(&read).unwrap(), before, "nothing is written for none");
+}
+
+/// Efforts a member named are never changed by an account, pill-router, a
+/// harness's list or the grant broker, though they are just what that one
+/// offers, whatever comes and goes.
+#[test]
+fn a_members_efforts_are_kept_whatever_offers_the_same() {
+    let later: (&[&str], &[&str]) = (&["low", "max"], &["standard", "fast"]);
+    for own in [CODEXS.0, ROUTERS.0, &["high"], later.0] {
+        let mut w = beside_pill_router(|w| codex_says(w, CODEXS));
+        api_provider(&mut w, "Zen", "other");
+        let zen = |w: &mut World, efforts: &[&str]| drop(listed_by(w, "Zen", vec![found("other", &[]), found(TERRA, efforts)]));
+        zen(&mut w, &["high"]);
+        own_efforts(&mut w, TERRA, own);
+        let kept = |w: &World, when: &str| {
+            let row = model_row(w, TERRA);
+            assert_eq!((row.efforts, row.efforts_by), (strings(own), Some(ByMember)), "{own:?}, {when}");
+        };
+        type Step<'a> = (&'a str, &'a dyn Fn(&mut World));
+        let steps: [Step; 22] = [
+            ("Codex lists it again", &|w| codex_says(w, CODEXS)),
+            ("Codex lists others", &|w| codex_says(w, later)),
+            ("said to take none", &|w| drop(listed_by(w, "Codex", vec![no_efforts(TERRA)]))),
+            ("Codex off", &|w| drop(switch(w, "Codex", false))),
+            ("Codex on", &|w| drop(switch(w, "Codex", true))),
+            ("on at Zen", &|w| turn_on(w, "Zen", TERRA, "")),
+            ("off at Codex", &|w| drop(set_model(w, "Codex", TERRA, None, Some(false)))),
+            ("Zen lists others", &|w| zen(w, &["medium"])),
+            ("off at Zen", &|w| drop(set_model(w, "Zen", TERRA, None, Some(false)))),
+            ("pill-router says others", &|w| router_says(w, later.0, later.1)),
+            ("another id at Codex", &|w| drop(set_model(w, "Codex", TERRA, Some("gpt-6.3-astra"), None))),
+            ("Codex no longer lists it", &|w| drop(listed_by(w, "Codex", vec![found("gpt-6-sol", &[])]))),
+            ("pill-router drops it", &router_drops_it),
+            ("pill-router has it again", &|w| router_says(w, ROUTERS.0, ROUTERS.1)),
+            ("no harness on pill-router", &|w| opencode_on(w, AuthMode::Account)),
+            ("a harness on it again", &|w| opencode_on(w, AuthMode::PillRouter)),
+            ("Codex removed", &|w| remove(w, "Codex")),
+            ("pill-router disconnected", &router_goes),
+            ("pill-router back", &|w| {
+                router_connects(w);
+                opencode_on(w, AuthMode::PillRouter);
+                router_says(w, later.0, later.1);
+            }),
+            ("Codex back", &|w| {
+                codex_sign_in(w);
+                codex_says(w, CODEXS);
+            }),
+            ("Muse Code lists it", &|w| {
+                w.harness("muse");
+                muse_lists(w, TERRA, &["medium", "max"]);
+            }),
+            ("the grant broker serves it", &|w| {
+                let broker = AntigravityBroker { on: true, models: [(TERRA.to_owned(), String::new())].into(), efforts: [(TERRA.to_owned(), strings(&["low", "medium"]))].into() };
+                w.hub(Command::HubAntigravityBroker(broker)).unwrap();
+            }),
+        ];
+        for (when, does) in steps {
+            does(&mut w);
+            kept(&w, when);
+        }
+    }
+}
+
+/// Efforts a member named on a model the leased account alone brought are
+/// theirs still once pill-router takes that account's place: the model is
+/// carried there, never made pill-router's own.
+#[test]
+fn a_members_efforts_outlive_the_leased_account() {
+    let model = "gemini-4-neon";
+    let mut w = World::new();
+    w.harness("antigravity");
+    w.hub(Command::HubAntigravityBroker(AntigravityBroker { on: true, models: [(model.to_owned(), String::new())].into(), efforts: [(model.to_owned(), strings(&["low", "high"]))].into() })).unwrap();
+    assert_eq!(sources(&w, model).0, Some(BY_ACCOUNT));
+    own_efforts(&mut w, model, &["high"]);
+    router_connects(&mut w);
+    w.ok(w.member(), Command::HarnessSetAuth(HarnessSetAuth { harness: "antigravity".into(), mode: AuthMode::PillRouter, provider: None }));
+    let grant = PillRouterModel { wires: vec![PillRouterWire::AntigravityGrant], ..routed(model, &["low", "medium", "high"]) };
+    w.hub(Command::HubPillRouterSynced(HubPillRouterSynced { url: None, has_key: None, status: PillRouterStatus { ok: true, antigravity_broker: true, ..Default::default() }, models: vec![grant] })).unwrap();
+    let row = model_row(&w, model);
+    assert_eq!((row.accounts, row.from_pill_router, row.state), (Vec::new(), false, ModelState::Up));
+    assert_eq!((row.efforts, row.efforts_by), (strings(&["high"]), Some(ByMember)));
+}
+
+/// `model.update` naming no efforts at all leaves the row the member's with
+/// none: the account that serves it fills them in at its next listing, never
+/// pill-router.
+#[test]
+fn a_member_who_clears_the_efforts_has_the_accounts_again() {
+    let mut w = codex_beside_pill_router();
+    own_efforts(&mut w, TERRA, &["medium"]);
+    own_efforts(&mut w, TERRA, &[]);
+    router_says(&mut w, &["low", "max"], &["standard"]);
+    assert_eq!((model_row(&w, TERRA).efforts, sources(&w, TERRA).0), (Vec::new(), Some(ByMember)));
+    codex_lists_terra(&mut w);
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA).0), (whole(CODEXS), Some(BY_ACCOUNT)));
+}
+
+/// pill-router made the row, and an account that lists other levels comes to
+/// serve the model, by signing in or by `model.update`: the row has the
+/// account's, follows it from then on and never pill-router; once the
+/// account has it no more it is pill-router's again.
+#[test]
+fn a_row_pill_router_made_has_the_levels_of_the_account_that_serves_it() {
+    for by_update in [false, true] {
+        let mut w = world();
+        router_connects(&mut w);
+        opencode_on(&mut w, AuthMode::PillRouter);
+        router_says(&mut w, ROUTERS.0, ROUTERS.1);
+        let row = model_row(&w, TERRA);
+        assert_eq!((row.from_pill_router, offers(&w, TERRA), sources(&w, TERRA)), (true, whole(ROUTERS), (Some(ByPillRouter), Some(ByPillRouter))));
+        let lists = |w: &mut World, says: (&[&str], &[&str])| {
+            let models = vec![found("other", &[]), FoundModel { speeds: strings(says.1), ..found(TERRA, says.0) }];
+            listed_by(w, if by_update { "Zen" } else { "Codex" }, models);
+        };
+        if by_update {
+            api_provider(&mut w, "Zen", "other");
+            lists(&mut w, CODEXS);
+            assert_eq!(offers(&w, TERRA), whole(ROUTERS), "only listed there, off");
+            accounts_named(&mut w, TERRA, &["Zen"], None);
+        } else {
+            codex_sign_in(&mut w);
+            lists(&mut w, CODEXS);
+        }
+        assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), (whole(CODEXS), (Some(BY_ACCOUNT), Some(BY_ACCOUNT))), "by an update: {by_update}");
+        router_says(&mut w, &["low", "max"], &["standard"]);
+        assert_eq!(offers(&w, TERRA), whole(CODEXS), "by an update: {by_update}");
+        lists(&mut w, (&["low", "medium"], &["standard", "ultrafast"]));
+        assert_eq!(offers(&w, TERRA), whole((&["low", "medium"], &["standard", "ultrafast"])), "by an update: {by_update}");
+        remove(&mut w, if by_update { "Zen" } else { "Codex" });
+        assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), (whole((&["low", "max"], &["standard"])), (Some(ByPillRouter), Some(ByPillRouter))), "by an update: {by_update}");
+    }
+}
+
+/// No account serves the model, pill-router changes or goes, and an account
+/// serves it again, the one before or another: the row has that one's.
+#[test]
+fn a_model_every_account_lost_has_the_levels_of_the_next_to_serve_it() {
+    type Step = fn(&mut World);
+    let lost: [Step; 3] = [
+        |w| drop(listed_by(w, "Codex", vec![found("gpt-6-sol", &[])])),
+        |w| drop(set_model(w, "Codex", TERRA, Some("gpt-6.3-astra"), Some(false))),
+        |w| remove(w, "Codex"),
+    ];
+    let changes: [Step; 4] = [|w| router_says(w, &["low", "max"], &["standard"]), router_drops_it, router_goes, |w| opencode_on(w, AuthMode::Account)];
+    for (l, lose) in lost.iter().enumerate() {
+        for (c, change) in changes.iter().enumerate() {
+            for zen in [false, true] {
+                let mut w = codex_beside_pill_router();
+                api_provider(&mut w, "Zen", "other");
+                let zens: (&[&str], &[&str]) = (&["medium"], &["standard", "ultrafast"]);
+                listed_by(&mut w, "Zen", vec![found("other", &[]), FoundModel { speeds: strings(zens.1), ..found(TERRA, zens.0) }]);
+                lose(&mut w);
+                change(&mut w);
+                if zen {
+                    turn_on(&mut w, "Zen", TERRA, "");
+                } else {
+                    if l == 2 {
+                        codex_sign_in(&mut w);
+                    }
+                    codex_lists_terra(&mut w);
+                    set_model(&mut w, "Codex", TERRA, None, Some(true));
+                }
+                assert_eq!(offers(&w, TERRA), whole(if zen { zens } else { CODEXS }), "lost {l}, change {c}, to Zen: {zen}");
+            }
+        }
+    }
+}
+
+/// A harness's own row that is up is the harness's, though an account lists
+/// the model, off, and pill-router routes it: it neither follows
+/// pill-router's word, the same as the harness's or not, nor goes blank as
+/// pill-router goes.
+#[test]
+fn a_live_harness_row_follows_neither_pill_router_nor_an_account_that_has_it_off() {
+    let model = "muse-spark-1.3";
+    let says = |w: &mut World, efforts: &[&str]| drop(w.hub(synced_with(vec![PillRouterModel { speeds: strings(&["standard"]), ..routed(model, efforts) }, routed("another", &[])])).unwrap());
+    for on_router in [false, true] {
+        for same in [false, true] {
+            let mut w = World::new();
+            w.harness("muse");
+            w.harness("opencode");
+            muse_lists(&mut w, model, &["low", "high"]);
+            api_provider(&mut w, "Zen", "other");
+            listed_by(&mut w, "Zen", vec![found("other", &[]), found(model, &["medium"])]);
+            router_connects(&mut w);
+            if on_router {
+                opencode_on(&mut w, AuthMode::PillRouter);
+            }
+            says(&mut w, if same { &["low", "high"] } else { &["low"] });
+            let row = model_row(&w, model);
+            assert_eq!((row.efforts.clone(), row.speeds.clone(), row.efforts_by), (strings(&["low", "high"]), strings(&["standard"]), Some(ByHarness)));
+            type Step<'a> = (&'a str, &'a dyn Fn(&mut World));
+            let steps: [Step; 6] = [
+                ("others", &|w| says(w, &["low", "max"])),
+                ("the same again", &|w| says(w, &["low", "high"])),
+                ("switched off", &|w| drop(w.ok(w.member(), Command::PillRouterUpdate(serde_json::from_value(serde_json::json!({ "enabled": false })).unwrap())))),
+                ("switched on", &|w| drop(w.ok(w.member(), Command::PillRouterUpdate(serde_json::from_value(serde_json::json!({ "enabled": true })).unwrap())))),
+                ("Zen lists others", &|w| drop(listed_by(w, "Zen", vec![found("other", &[]), found(model, &["low"])]))),
+                ("disconnected", &router_goes),
+            ];
+            for (when, does) in steps {
+                does(&mut w);
+                assert_eq!(model_row(&w, model), row, "{when}, OpenCode on it: {on_router}, the same: {same}");
+            }
+            muse_lists(&mut w, model, &["low"]);
+            assert_eq!(model_row(&w, model).efforts, ["low"], "Muse Code's next list");
+        }
+    }
+
+    // One a member added with none, that Muse Code's list filled in.
+    let mut w = World::new();
+    w.harness("muse");
+    model_with(&mut w, model, &[]);
+    muse_lists(&mut w, model, &["low", "high"]);
+    let row = model_row(&w, model);
+    assert_eq!((row.from_harness.as_deref(), row.efforts_by, &row.state), (None, Some(ByHarness), &ModelState::Up));
+    router_connects(&mut w);
+    opencode_on(&mut w, AuthMode::PillRouter);
+    says(&mut w, &["low", "max"]);
+    router_goes(&mut w);
+    assert_eq!(model_row(&w, model), row);
+}
+
+/// pill-router made the row and Codex serves the model: turned off at Codex
+/// it is pill-router's own again at once, whatever Codex lists of it then.
+#[test]
+fn a_row_pill_router_made_is_its_own_again_once_no_account_serves_it() {
+    let mut w = world();
+    router_connects(&mut w);
+    opencode_on(&mut w, AuthMode::PillRouter);
+    router_says(&mut w, ROUTERS.0, ROUTERS.1);
+    codex_sign_in(&mut w);
+    codex_lists_terra(&mut w);
+    assert_eq!(offers(&w, TERRA), whole(CODEXS));
+    set_model(&mut w, "Codex", TERRA, None, Some(false));
+    let routers = (whole(ROUTERS), (Some(ByPillRouter), Some(ByPillRouter)));
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), routers);
+    codex_says(&mut w, (&["medium"], &["standard", "fast"]));
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), routers);
+    // On again where Codex names nothing: its family's, and no speeds.
+    codex_says(&mut w, (&[], &[]));
+    set_model(&mut w, "Codex", TERRA, None, Some(true));
+    assert_eq!(offers(&w, TERRA), (pill_proto::catalog::family_efforts(TERRA), Vec::new()));
+}
+
+/// A model of no known family.
+const MYSTERY: &str = "mystery-model";
+
+/// How an account stops serving `model`.
+fn leaves(w: &mut World, account: &str, model: &str, way: usize) {
+    match way {
+        0 => remove(w, account),
+        1 => drop(switch(w, account, false)),
+        _ => drop(set_model(w, account, model, None, Some(false))),
+    }
+}
+
+/// pill-router made the row of a model of no known family, and accounts that
+/// name nothing of it serve it: its efforts stay pill-router's as one of them
+/// leaves, whichever way, and through the other's listings.
+#[test]
+fn a_silent_account_that_leaves_never_blanks_pill_routers_efforts() {
+    let looks = |w: &mut World, efforts: &[&str]| drop(w.hub(synced_with(vec![routed(MYSTERY, efforts), routed("another", &[])])).unwrap());
+    for way in 0..3 {
+        let mut w = world();
+        router_connects(&mut w);
+        opencode_on(&mut w, AuthMode::PillRouter);
+        looks(&mut w, &["low", "high"]);
+        let silent = || vec![found("other", &[]), found(MYSTERY, &[])];
+        for account in ["Zen", "Lab"] {
+            api_provider(&mut w, account, "other");
+            listed_by(&mut w, account, silent());
+            turn_on(&mut w, account, MYSTERY, "");
+        }
+        let kept = |w: &World, when: &str| {
+            let row = model_row(w, MYSTERY);
+            assert_eq!((row.from_pill_router, row.efforts, row.efforts_by), (true, strings(&["low", "high"]), Some(ByPillRouter)), "way {way}, {when}");
+        };
+        kept(&w, "both serve it");
+        leaves(&mut w, "Zen", MYSTERY, way);
+        kept(&w, "Zen left");
+        listed_by(&mut w, "Lab", silent());
+        looks(&mut w, &["low", "high"]);
+        kept(&w, "listed and looked at again");
+        // Both gone, it is pill-router's alone, and follows it. (Switched off
+        // alone, Zen would serve it still.)
+        if way == 1 {
+            remove(&mut w, "Zen");
+        }
+        leaves(&mut w, "Lab", MYSTERY, 2);
+        looks(&mut w, &["low", "max"]);
+        assert_eq!(model_row(&w, MYSTERY).efforts, ["low", "max"], "way {way}");
+    }
+}
+
+/// What Codex named and no longer does stays while it serves the model, as
+/// another account that never named any leaves: its speeds, and its efforts
+/// where no family is known. What the one that leaves still names goes.
+#[test]
+fn a_silent_account_that_leaves_never_blanks_what_another_named() {
+    let codex = |w: &mut World, model: &str, efforts: &[&str], speeds: &[&str]| drop(listed_by(w, "Codex", vec![found("gpt-6-sol", &[]), FoundModel { speeds: strings(speeds), ..found(model, efforts) }]));
+    for way in 0..3 {
+        for model in [TERRA, MYSTERY] {
+            let mut w = world();
+            codex_sign_in(&mut w);
+            codex(&mut w, model, &["low", "high"], &["standard", "fast"]);
+            api_provider(&mut w, "Zen", "other");
+            listed_by(&mut w, "Zen", vec![found("other", &[]), found(model, &[])]);
+            turn_on(&mut w, "Zen", model, "");
+            codex(&mut w, model, &[], &["standard", "fast"]);
+            codex(&mut w, model, &[], &[]);
+            let family = pill_proto::catalog::family_efforts(model);
+            let has = (if family.is_empty() { strings(&["low", "high"]) } else { family }, strings(&["standard", "fast"]));
+            assert_eq!(offers(&w, model), has, "{model}: neither names any now");
+            leaves(&mut w, "Zen", model, way);
+            assert_eq!(offers(&w, model), has, "{model}, way {way}: Zen left");
+            codex(&mut w, model, &[], &[]);
+            assert_eq!(offers(&w, model), has, "{model}, way {way}: listed again");
+        }
+
+        let mut w = world();
+        codex_sign_in(&mut w);
+        codex(&mut w, MYSTERY, &["low", "high"], &["standard", "fast"]);
+        api_provider(&mut w, "Zen", "other");
+        listed_by(&mut w, "Zen", vec![found("other", &[]), found(MYSTERY, &[])]);
+        turn_on(&mut w, "Zen", MYSTERY, "");
+        leaves(&mut w, "Codex", MYSTERY, way);
+        assert_eq!(offers(&w, MYSTERY), (Vec::new(), Vec::new()), "way {way}: Codex took its own with it");
+    }
+}
+
+/// An account that names nothing any more, switched off and on again: the
+/// levels it named are there still.
+#[test]
+fn an_account_switched_on_again_keeps_what_it_once_named() {
+    let mut w = world();
+    codex_sign_in(&mut w);
+    for (efforts, speeds) in [(&["low", "high"][..], &["standard", "fast"][..]), (&[], &[])] {
+        listed_by(&mut w, "Codex", vec![FoundModel { speeds: strings(speeds), ..found(MYSTERY, efforts) }]);
+    }
+    let has = (strings(&["low", "high"]), strings(&["standard", "fast"]));
+    assert_eq!(offers(&w, MYSTERY), has);
+    for on in [false, true] {
+        switch(&mut w, "Codex", on);
+        assert_eq!(offers(&w, MYSTERY), has, "on: {on}");
+    }
+}
+
+/// A harness on a machine whose list gave the row its speeds alone holds
+/// those, never the efforts pill-router gave it: they follow pill-router, go
+/// with it, and are then the harness's to fill in.
+#[test]
+fn speeds_from_a_harness_never_hold_pill_routers_efforts() {
+    let machine = |w: &mut World| {
+        let listed = pill_proto::wire::DiscoveredHarnessModel { id: TERRA.into(), efforts: strings(&["medium", "persistent"]), speeds: strings(&["standard", "fast"]), ..Default::default() };
+        w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed], keep_unlisted: false })).unwrap();
+    };
+    let mut w = world();
+    codex_sign_in(&mut w);
+    codex_says(&mut w, (&["low", "persistent"], &[]));
+    api_provider(&mut w, "Zen", "other");
+    listed_by(&mut w, "Zen", vec![found("other", &[]), found(TERRA, &["high"])]);
+    router_connects(&mut w);
+    opencode_on(&mut w, AuthMode::PillRouter);
+    router_says(&mut w, &["low", "high"], &[]);
+    listed_by(&mut w, "Codex", vec![found("gpt-6-sol", &[])]);
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA).0), ((strings(&["low", "high"]), Vec::new()), Some(ByPillRouter)));
+    machine(&mut w);
+    let speeds = strings(&["standard", "fast"]);
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), ((strings(&["low", "high"]), speeds.clone()), (Some(ByPillRouter), Some(ByHarness))));
+    router_says(&mut w, &["low", "max"], &["standard"]);
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), ((strings(&["low", "max"]), speeds.clone()), (Some(ByPillRouter), Some(ByHarness))), "its efforts alone follow pill-router");
+    router_goes(&mut w);
+    assert_eq!(offers(&w, TERRA), (Vec::new(), speeds.clone()));
+    machine(&mut w);
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), ((strings(&["medium", "persistent"]), speeds), (Some(ByHarness), Some(ByHarness))));
+}
+
+/// A row whose efforts a harness's list filled in stays the harness's though
+/// pill-router has the model at just the same, as an account that served it
+/// too turns it off: it neither follows pill-router then nor goes blank.
+#[test]
+fn a_harnesss_levels_are_never_taken_for_pill_routers() {
+    let model = "muse-spark-1.3";
+    let looks = |w: &mut World, efforts: &[&str]| drop(w.hub(synced_with(vec![PillRouterModel { speeds: strings(&["standard"]), ..routed(model, efforts) }, routed("another", &[])])).unwrap());
+    let mut w = World::new();
+    w.harness("muse");
+    model_with(&mut w, model, &[]);
+    muse_lists(&mut w, model, &["low", "high"]);
+    router_connects(&mut w);
+    opencode_on(&mut w, AuthMode::PillRouter);
+    looks(&mut w, &["low", "high"]);
+    api_provider(&mut w, "Zen", "other");
+    listed_by(&mut w, "Zen", vec![found("other", &[]), found(model, &[])]);
+    let has = ((strings(&["low", "high"]), strings(&["standard"])), (Some(ByHarness), Some(ByHarness)));
+    for on in [true, false] {
+        set_model(&mut w, "Zen", model, None, Some(on));
+        assert_eq!((offers(&w, model), sources(&w, model)), has, "on at Zen: {on}");
+    }
+    looks(&mut w, &["low", "max"]);
+    assert_eq!((offers(&w, model), sources(&w, model)), has, "pill-router says others");
+    router_goes(&mut w);
+    assert_eq!((offers(&w, model), sources(&w, model)), has, "pill-router gone");
+}
+
+/// Once a harness is removed nothing is held for its list: a row it filled in
+/// for a member, and one of its own whose names a member changed, follow
+/// pill-router from then on.
+#[test]
+fn a_harness_removed_holds_no_levels_any_more() {
+    let (filled, renamed) = ("muse-spark-1.3", "muse-wonder-1.0");
+    let looks = |w: &mut World, efforts: &[&str]| {
+        let models = [filled, renamed].iter().map(|id| PillRouterModel { speeds: strings(&["standard", "fast"]), ..routed(id, efforts) }).collect();
+        w.hub(synced_with(models)).unwrap();
+    };
+    let mut w = World::new();
+    w.harness("muse");
+    w.harness("opencode");
+    model_with(&mut w, filled, &[]);
+    let listed = |id: &str| pill_proto::wire::DiscoveredHarnessModel { id: id.into(), efforts: strings(&["low", "high"]), speeds: strings(&["standard"]), ..Default::default() };
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed(filled), listed(renamed)], keep_unlisted: false })).unwrap();
+    w.ok(w.member(), Command::ModelUpdate(serde_json::from_value(serde_json::json!({ "model": renamed, "names": { "harnesses": [], "providers": [] } })).unwrap()));
+    for model in [filled, renamed] {
+        let row = model_row(&w, model);
+        assert_eq!((row.from_harness, row.listed_by, row.efforts_by), (None, strings(&["muse"]), Some(ByHarness)), "{model}");
+    }
+    router_connects(&mut w);
+    opencode_on(&mut w, AuthMode::PillRouter);
+    looks(&mut w, &["low", "max"]);
+    for model in [filled, renamed] {
+        assert_eq!(model_row(&w, model).efforts, ["low", "high"], "{model}: Muse Code's while it lists it");
+    }
+    w.ok(w.member(), Command::HarnessRemove(OnHarness { harness: "muse".into() }));
+    looks(&mut w, &["low", "medium"]);
+    for model in [filled, renamed] {
+        let row = model_row(&w, model);
+        assert!(row.listed_by.is_empty(), "{model}: {:?}", row.listed_by);
+        assert_eq!((row.efforts, row.efforts_by), (strings(&["low", "medium"]), Some(ByPillRouter)), "{model}");
+    }
+}
+
+/// Rows from before whose word was kept, on models the grant broker serves:
+/// efforts a member set of their own are left as they were as the broker is
+/// told again, though it says others; what the broker or the family gave a
+/// row, or none, is known for the broker's.
+#[test]
+fn the_grant_broker_leaves_a_members_efforts_from_before() {
+    let models = ["gemini-4-neon", "gemini-4-flash", "gemini-4-argon"];
+    let broker = |levels: &[&str]| Command::HubAntigravityBroker(AntigravityBroker { on: true, models: models.iter().map(|m| ((*m).to_owned(), String::new())).collect(), efforts: models.iter().map(|m| ((*m).to_owned(), strings(levels))).collect() });
+    let (mut w, disk) = OnDisk::world("broker");
+    w.harness("antigravity");
+    w.hub(broker(&["low", "high"])).unwrap();
+    own_efforts(&mut w, models[0], &["medium"]);
+    own_efforts(&mut w, models[2], &[]);
+    disk.forget_sources(&w);
+    for levels in [&["low", "high"][..], &["low", "max"], &["high"]] {
+        w.hub(broker(levels)).unwrap();
+        assert_eq!((model_row(&w, models[0]).efforts, sources(&w, models[0]).0), (strings(&["medium"]), None), "the broker says {levels:?}");
+        for model in &models[1..] {
+            assert_eq!((model_row(&w, model).efforts, sources(&w, model).0), (strings(levels), Some(BY_ACCOUNT)), "{model}, the broker says {levels:?}");
+        }
+    }
+}
+
+/// Speeds one account no longer names give way to those another serving the
+/// model names; with the model off there, to pill-router's.
+#[test]
+fn speeds_no_longer_named_give_way_to_those_another_names() {
+    for zen_serves in [true, false] {
+        let mut w = codex_beside_pill_router();
+        api_provider(&mut w, "Zen", "other");
+        listed_by(&mut w, "Zen", vec![found("other", &[]), with_speeds(TERRA, &["standard", "ultrafast"])]);
+        if zen_serves {
+            turn_on(&mut w, "Zen", TERRA, "");
+        }
+        assert_eq!(model_row(&w, TERRA).speeds, CODEXS.1);
+        codex_says(&mut w, (CODEXS.0, &[]));
+        if zen_serves {
+            assert_eq!(offers(&w, TERRA), whole((CODEXS.0, &["standard", "ultrafast"])));
+        } else {
+            assert_eq!(offers(&w, TERRA), whole(CODEXS), "nobody else serves it: as they were");
+            set_model(&mut w, "Codex", TERRA, None, Some(false));
+            assert_eq!(model_row(&w, TERRA).speeds, ROUTERS.1);
+        }
+    }
+}
+
+/// Accounts that name no speeds never hold a row at none: another that names
+/// some has them on it as soon as the model is on there, whichever came
+/// first; and once the last account goes, pill-router's are on it.
+#[test]
+fn a_row_with_no_speeds_takes_the_first_that_are_named() {
+    let zen = |w: &mut World, speeds: &[&str]| drop(listed_by(w, "Zen", vec![found("other", &[]), with_speeds(TERRA, speeds)]));
+    for codex_names in [true, false] {
+        let mut w = world();
+        codex_sign_in(&mut w);
+        api_provider(&mut w, "Zen", "other");
+        let names: &[&str] = &["standard", "fast"];
+        codex_says(&mut w, (&["low"], if codex_names { names } else { &[] }));
+        zen(&mut w, if codex_names { &[] } else { names });
+        let (silent, naming) = if codex_names { ("Zen", "Codex") } else { ("Codex", "Zen") };
+        set_model(&mut w, "Codex", TERRA, Some("gpt-6.3-astra"), Some(false));
+        codex_says(&mut w, (&["low"], if codex_names { names } else { &[] }));
+        set_model(&mut w, silent, TERRA, None, Some(true));
+        assert!(model_row(&w, TERRA).speeds.is_empty(), "{silent} names none");
+        set_model(&mut w, naming, TERRA, None, Some(true));
+        assert_eq!(model_row(&w, TERRA).speeds, names, "{naming} names them");
+    }
+
+    let mut w = world();
+    codex_sign_in(&mut w);
+    codex_says(&mut w, (&["low"], &[]));
+    assert_eq!((model_row(&w, TERRA).speeds, sources(&w, TERRA).1), (Vec::new(), None));
+    router_connects(&mut w);
+    opencode_on(&mut w, AuthMode::PillRouter);
+    router_says(&mut w, ROUTERS.0, ROUTERS.1);
+    assert!(model_row(&w, TERRA).speeds.is_empty(), "Codex's still");
+    remove(&mut w, "Codex");
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), (whole(ROUTERS), (Some(ByPillRouter), Some(ByPillRouter))));
+}
+
+/// A provider that names speeds, then none, then others: the row keeps the
+/// first while none are named, and takes the next.
+#[test]
+fn speeds_named_again_after_none_reach_the_row() {
+    let mut w = world();
+    codex_sign_in(&mut w);
+    for (names, has) in [(&["standard"][..], &["standard"][..]), (&[], &["standard"]), (&[], &["standard"]), (&["standard", "fast"], &["standard", "fast"]), (&["standard"], &["standard"])] {
+        codex_says(&mut w, (&["low"], names));
+        assert_eq!(model_row(&w, TERRA).speeds, has, "Codex names {names:?}");
+    }
+}
+
+/// pill-router drops a model that is off at Codex and has it again at other
+/// levels: the row has those. Where it names none itself, Codex's stand.
+#[test]
+fn a_model_off_at_its_account_follows_pill_router_as_it_comes_back() {
+    let mut w = off_at_codex_beside_pill_router(CODEXS, ROUTERS);
+    assert_eq!(offers(&w, TERRA), whole(CODEXS), "only turned off: as it was");
+    router_drops_it(&mut w);
+    assert_eq!(offers(&w, TERRA), whole(CODEXS), "Codex's still");
+    router_says(&mut w, &[], &[]);
+    assert_eq!(offers(&w, TERRA), whole(CODEXS), "pill-router names none");
+    router_drops_it(&mut w);
+    for says in [(&["low", "max"][..], &["standard"][..]), (&["high"], &["standard", "fast"])] {
+        router_says(&mut w, says.0, says.1);
+        assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), (whole(says), (Some(ByPillRouter), Some(ByPillRouter))));
+    }
+    set_model(&mut w, "Codex", TERRA, None, Some(true));
+    assert_eq!(offers(&w, TERRA), whole(CODEXS));
+}
+
+/// Codex says the model takes no effort, and has it off: the row has the
+/// efforts pill-router names while it carries the model, before the switch
+/// or only after, and Codex's none again once it is on there.
+#[test]
+fn a_model_that_took_no_effort_at_its_account_has_pill_routers_once_it_is_off_there() {
+    for carried_first in [true, false] {
+        let mut w = codex_beside_pill_router();
+        if !carried_first {
+            router_drops_it(&mut w);
+        }
+        let none = || vec![found("gpt-6-sol", &[]), no_efforts(TERRA)];
+        listed_by(&mut w, "Codex", none());
+        assert!(model_row(&w, TERRA).efforts.is_empty());
+        set_model(&mut w, "Codex", TERRA, None, Some(false));
+        if !carried_first {
+            router_says(&mut w, ROUTERS.0, ROUTERS.1);
+        }
+        assert_eq!(model_row(&w, TERRA).efforts, ROUTERS.0, "carried first: {carried_first}");
+        router_says(&mut w, &["low", "max"], &["standard"]);
+        assert_eq!(model_row(&w, TERRA).efforts, ["low", "max"], "carried first: {carried_first}");
+        set_model(&mut w, "Codex", TERRA, None, Some(true));
+        listed_by(&mut w, "Codex", none());
+        assert!(model_row(&w, TERRA).efforts.is_empty(), "carried first: {carried_first}");
+    }
+}
+
+/// Codex stays signed in but lists the model no more while pill-router is
+/// away: the row, that nothing serves, has pill-router's levels once it is
+/// back.
+#[test]
+fn a_model_dropped_while_pill_router_was_away_has_its_levels_once_it_is_back() {
+    type Step = fn(&mut World);
+    let ways: [(Step, Step); 3] = [
+        (router_drops_it, |w| router_says(w, ROUTERS.0, ROUTERS.1)),
+        (|w| opencode_on(w, AuthMode::Account), |w| opencode_on(w, AuthMode::PillRouter)),
+        (router_goes, |w| {
+            router_connects(w);
+            opencode_on(w, AuthMode::PillRouter);
+            router_says(w, ROUTERS.0, ROUTERS.1);
+        }),
+    ];
+    for (n, (away, back)) in ways.iter().enumerate() {
+        let mut w = codex_beside_pill_router();
+        away(&mut w);
+        listed_by(&mut w, "Codex", vec![found("gpt-6-sol", &[])]);
+        back(&mut w);
+        assert_eq!(offers(&w, TERRA), whole(ROUTERS), "way {n}");
+    }
+}
+
+/// Rows from before whose word was kept: a member's own are left through
+/// listings and pill-router's changes as ever; one that has what its account
+/// lists is known for the account's from its next listing, and follows it
+/// through anything after; pill-router's own row is known for pill-router's.
+#[test]
+fn rows_from_before_are_told_apart_by_what_they_have() {
+    let (mut w, disk) = OnDisk::world("before");
+    let lists = |w: &mut World, efforts: &[&str]| drop(listed_by(w, "Codex", vec![FoundModel { speeds: strings(&["standard", "fast"]), ..found(TERRA, efforts) }, found("gpt-6-sol", &["low", "high"])]));
+    codex_sign_in(&mut w);
+    lists(&mut w, &["low", "persistent"]);
+    own_efforts(&mut w, "gpt-6-sol", &["medium"]);
+    router_connects(&mut w);
+    opencode_on(&mut w, AuthMode::PillRouter);
+    router_says(&mut w, ROUTERS.0, ROUTERS.1);
+    w.hub(synced_with(vec![PillRouterModel { speeds: strings(ROUTERS.1), ..routed(TERRA, ROUTERS.0) }, routed("kimi-k3", &["low", "high"]), routed("gpt-6-sol", &["low", "max"])])).unwrap();
+    disk.forget_sources(&w);
+
+    for efforts in [&["low", "persistent"][..], &["low", "max"], &["high"]] {
+        lists(&mut w, efforts);
+        assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), ((strings(efforts), strings(&["standard", "fast"])), (Some(BY_ACCOUNT), Some(BY_ACCOUNT))));
+        assert_eq!((model_row(&w, "gpt-6-sol").efforts, sources(&w, "gpt-6-sol").0), (strings(&["medium"]), None), "a member's own from before: left, and not claimed");
+    }
+    set_model(&mut w, "Codex", "gpt-6-sol", None, Some(false));
+    w.hub(synced_with(vec![routed(TERRA, &["low"]), routed("kimi-k3", &["low", "medium"]), routed("gpt-6-sol", &["low", "high"])])).unwrap();
+    assert_eq!(model_row(&w, "gpt-6-sol").efforts, ["medium"]);
+    router_goes(&mut w);
+    assert_eq!(model_row(&w, "gpt-6-sol").efforts, ["medium"]);
+}
+
+/// pill-router's own row from before, stuck at its levels though Codex came
+/// to serve it since: Codex's next listing reaches it.
+#[test]
+fn pill_routers_own_row_from_before_has_its_accounts_levels_at_the_next_listing() {
+    let (mut w, disk) = OnDisk::world("own");
+    router_connects(&mut w);
+    opencode_on(&mut w, AuthMode::PillRouter);
+    codex_sign_in(&mut w);
+    listed_by(&mut w, "Codex", vec![found("gpt-6-sol", &[])]);
+    router_says(&mut w, ROUTERS.0, ROUTERS.1);
+    assert!(model_row(&w, TERRA).from_pill_router);
+    disk.forget_sources(&w);
+    router_says(&mut w, &["low", "max"], &["standard"]);
+    assert_eq!((offers(&w, TERRA), sources(&w, TERRA)), (whole((&["low", "max"], &["standard"])), (Some(ByPillRouter), Some(ByPillRouter))));
+    disk.forget_sources(&w);
+    codex_lists_terra(&mut w);
+    assert_eq!(offers(&w, TERRA), whole(CODEXS));
 }

@@ -3881,6 +3881,8 @@ mod tests {
             accounts: Vec::new(),
             state: crate::rows::ModelState::Up,
             input: None,
+            efforts_by: None,
+            speeds_by: None,
             from_pill_router: false,
             member_off: false,
             off_since: None,
