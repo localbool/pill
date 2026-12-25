@@ -174,6 +174,20 @@ type LockMap = std::sync::Mutex<std::collections::HashMap<(PathBuf, String, Stri
 /// One lock for each profile changed (its kept secrets, its folder), for
 /// every order the node answers.
 static PROFILE_LOCKS: std::sync::OnceLock<LockMap> = std::sync::OnceLock::new();
+/// How many orders wait to change each profile ([`Runner::change_turn`]):
+/// a check of its MCP server under way gives way to them.
+static PROFILE_WANTED: std::sync::OnceLock<WantedMap> = std::sync::OnceLock::new();
+type WantedMap = std::sync::Mutex<std::collections::HashMap<(PathBuf, String, String), tokio::sync::watch::Sender<usize>>>;
+
+/// One order waiting to change a profile, counted until it is dropped.
+struct Wanting(tokio::sync::watch::Sender<usize>);
+
+impl Drop for Wanting {
+    fn drop(&mut self) {
+        self.0.send_modify(|waiting| *waiting = waiting.saturating_sub(1));
+    }
+}
+
 /// One lock for each version of an integration installed.
 static INSTALL_LOCKS: std::sync::OnceLock<LockMap> = std::sync::OnceLock::new();
 
@@ -386,6 +400,9 @@ pub struct Runner {
     /// The `PATH` programs are found on after the node's own installs.
     pub path: OsString,
     pub clipboard: Clipboard,
+    /// The node's own MCP servers, whose sessions end as their profile signs
+    /// in or out ([`Runner::sign_change`]); none where a runner hosts none.
+    pub mcp: Option<std::sync::Weak<crate::mcp_host::McpHost>>,
 }
 
 /// A run's own empty folder, its working folder (every run's, a call from
@@ -866,7 +883,7 @@ impl Runner {
     /// The node as it is now.
     pub fn of(node: &Node) -> Runner {
         let home = crate::harness_tools::real_home();
-        Runner { data: node.shared.config.data.clone(), path: crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home), clipboard: Clipboard::System }
+        Runner { data: node.shared.config.data.clone(), path: crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home), clipboard: Clipboard::System, mcp: Some(Arc::downgrade(&node.shared.mcp.host)) }
     }
 
     /// The runner of a node whose data folder is `data`, as [`Runner::of`]
@@ -875,7 +892,15 @@ impl Runner {
     /// (`crate::mcp_host`).
     pub fn of_data(data: &Path) -> Runner {
         let home = crate::harness_tools::real_home();
-        Runner { data: data.to_path_buf(), path: crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home), clipboard: Clipboard::System }
+        Runner { data: data.to_path_buf(), path: crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home), clipboard: Clipboard::System, mcp: None }
+    }
+
+    /// A step that signs `profile` in or out (`signs_out`) is about to run:
+    /// its MCP servers' sessions here are ended first, and again as it
+    /// finishes ([`crate::mcp_host::McpHost::sign_change`]).
+    async fn sign_change(&self, integration: &str, profile: &str, signs_out: bool) -> Option<crate::mcp_host::SignChange> {
+        let host = self.mcp.as_ref()?.upgrade()?;
+        Some(host.sign_change(integration, profile, signs_out).await)
     }
 
     /// An Integration's `stdio_mcp` server prepared for one session of the
@@ -926,6 +951,26 @@ impl Runner {
     /// every order of this node's (a runner is made for each).
     fn profile_lock(&self, integration: &str, profile: &str) -> Arc<tokio::sync::Mutex<()>> {
         keyed_lock(&PROFILE_LOCKS, (self.data.clone(), integration.to_owned(), profile.to_owned()))
+    }
+
+    /// `of` said of the count of orders waiting to change one profile; ones
+    /// nobody counts or watches are let go of.
+    fn wanted<T>(&self, integration: &str, profile: &str, of: impl FnOnce(&tokio::sync::watch::Sender<usize>) -> T) -> T {
+        let mut wanted = PROFILE_WANTED.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        wanted.retain(|_, waiting| *waiting.borrow() > 0 || waiting.receiver_count() > 0);
+        of(wanted.entry((self.data.clone(), integration.to_owned(), profile.to_owned())).or_default())
+    }
+
+    /// The turn of an order that changes what a profile's MCP server signs
+    /// in with (its sign-out, its removal, its secrets). A check of that
+    /// server holds the same lock and may take minutes ([`Runner::probe_mcp`]):
+    /// it is stopped for this one, its server ended before the turn is given.
+    async fn change_turn(&self, integration: &str, profile: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let _wanting = self.wanted(integration, profile, |waiting| {
+            waiting.send_modify(|waiting| *waiting += 1);
+            Wanting(waiting.clone())
+        });
+        self.profile_lock(integration, profile).lock_owned().await
     }
 
     /// The lock one version of an integration is installed under.
@@ -1840,10 +1885,25 @@ impl Runner {
                 // Read before anything is waited for: a removal that ends
                 // while the background sync makes way is seen too.
                 let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
+                // Never beside a check of its MCP server, which could write
+                // the sign-in back as it renews it. A sign-in, which can
+                // wait minutes on its owner, holds no turn.
+                let _turn = match step {
+                    OwnerStep::Logout => Some(self.change_turn(&run.integration_id, &run.profile).await),
+                    _ => None,
+                };
+                if _turn.is_some() && local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
+                    return refused(owner_step::PROFILE_REMOVED);
+                }
+                let mut change = None;
                 if step != pill_proto::integrations_exec::OwnerStep::Probe {
                     wacli::disarm(self, &run.integration_id, &run.profile, true).await;
+                    change = self.sign_change(&run.integration_id, &run.profile, step == OwnerStep::Logout).await;
                 }
-                let result = self.owner_step(&run, step, timeout_ms, wipes).await;
+                let result = self.owner_step(&run, step, timeout_ms, wipes, _turn.is_some()).await;
+                if let Some(change) = change {
+                    change.finish().await;
+                }
                 if step == pill_proto::integrations_exec::OwnerStep::Probe && matches!(&result, IntegrationResult::Ran(out) if out.exit_code == Some(0) && wacli::says_authenticated(&out.stdout)) {
                     wacli::signed_in(self, &run);
                 }
@@ -1859,10 +1919,12 @@ impl Runner {
             IntegrationOp::OwnerStepStart { session_id, run, step, timeout_ms, stdin_pipe } => {
                 // Before the wait for the background sync, as above.
                 let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
+                let mut change = None;
                 if step != pill_proto::integrations_exec::OwnerStep::Probe {
                     wacli::disarm(self, &run.integration_id, &run.profile, true).await;
+                    change = self.sign_change(&run.integration_id, &run.profile, step == OwnerStep::Logout).await;
                 }
-                self.owner_step_start(&session_id, &run, step, timeout_ms, stdin_pipe, wipes).await
+                self.owner_step_start(&session_id, &run, step, timeout_ms, stdin_pipe, wipes, change).await
             }
             IntegrationOp::OwnerStepPoll { session_id, after_seq, wait_ms } => owner_step::poll(&session_id, after_seq, wait_ms).await,
             IntegrationOp::OwnerStepCode { session_id, code } => owner_step::paste_code(&session_id, &code).await,
@@ -1878,11 +1940,11 @@ impl Runner {
             // One profile's kept secrets and folder are changed by one order
             // at a time: two saves never lose one another's keys.
             IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } => {
-                let _turn = self.profile_lock(&integration_id, &profile).lock_owned().await;
+                let _turn = self.change_turn(&integration_id, &profile).await;
                 self.secrets_set(&integration_id, &profile, &secrets).unwrap_or_else(|why| refused(&why))
             }
             IntegrationOp::ProfileSecretClear { integration_id, profile, keys } => {
-                let _turn = self.profile_lock(&integration_id, &profile).lock_owned().await;
+                let _turn = self.change_turn(&integration_id, &profile).await;
                 // A vault open for it is open no more ([`vault_lease`]).
                 vault_lease::forget(self, &integration_id, &profile);
                 self.secrets_clear(&integration_id, &profile, &keys).unwrap_or_else(|why| refused(&why))
@@ -1895,10 +1957,12 @@ impl Runner {
             // keep what was read in time.
             IntegrationOp::ProfileSecretImport { integration_id, profile, source, env, pattern } => local_import::import(self, &integration_id, &profile, source, &env, pattern.as_deref()).await,
             IntegrationOp::ProfileWipe { integration_id, profile } => {
-                let _turn = self.profile_lock(&integration_id, &profile).lock_owned().await;
+                let _turn = self.change_turn(&integration_id, &profile).await;
                 // Held back first: a trigger's read or a run finishing
                 // meanwhile never starts it again on the removed profile.
                 wacli::disarm(self, &integration_id, &profile, true).await;
+                // Nor does an MCP server of its write its sign-in back.
+                let change = self.sign_change(&integration_id, &profile, true).await;
                 // A one-click read under way for it keeps nothing ([`local_import`]).
                 local_import::note_wipe(self, &integration_id, &profile);
                 // A vault open for it is open no more ([`vault_lease`]).
@@ -1906,7 +1970,11 @@ impl Runner {
                 // A sign-in under way for it is ended before its folder goes,
                 // so none writes a login back there ([`owner_step`]).
                 owner_step::end_removed(self, &integration_id, &profile).await;
-                self.profile_wipe(&integration_id, &profile).unwrap_or_else(|why| refused(&why))
+                let result = self.profile_wipe(&integration_id, &profile).unwrap_or_else(|why| refused(&why));
+                if let Some(change) = change {
+                    change.finish().await;
+                }
+                result
             }
             // Taken by `take` before a runner is asked: never here.
             IntegrationOp::PurgeThreadSessions { .. } => refused("a retention purge is the node's own, not a runner's"),
@@ -2842,11 +2910,13 @@ impl Runner {
     /// is made until its program has ended: a removal that ran first refuses
     /// it, and one that comes while it runs ends it before the folder goes.
     /// The lock is let go before it runs, which may be for minutes.
-    async fn owner_step(&self, run: &IntegrationRunSpec, step: pill_proto::integrations_exec::OwnerStep, timeout_ms: u64, wipes: u64) -> IntegrationResult {
+    /// `lock_held`: the caller already holds the profile's lock (a sign-out,
+    /// which keeps it until its program ends so no MCP check runs beside it).
+    async fn owner_step(&self, run: &IntegrationRunSpec, step: pill_proto::integrations_exec::OwnerStep, timeout_ms: u64, wipes: u64, lock_held: bool) -> IntegrationResult {
         if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS)).await {
             return refused(&why);
         }
-        let turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+        let turn = if lock_held { None } else { Some(self.profile_lock(&run.integration_id, &run.profile).lock_owned().await) };
         if local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(owner_step::PROFILE_REMOVED);
         }
@@ -2979,6 +3049,43 @@ impl Runner {
         }
     }
 
+    /// A stdio MCP server's own check of its profile ([`mcp_probe`]), under
+    /// the profile's lock: its server may write its sign-in back as it
+    /// renews it, so none runs beside a sign-out or a removal, nor undoes
+    /// one. An order that changes the profile meanwhile stops it
+    /// ([`Runner::change_turn`]) and it is run once more after, so what it
+    /// says is of the profile as it is left; never for a removed one.
+    async fn probe_mcp(&self, run: &IntegrationRunSpec, mcp: &McpProbe, expect_json: &BTreeMap<String, Value>, wait: Duration) -> IntegrationResult {
+        let mut wanted = self.wanted(&run.integration_id, &run.profile, tokio::sync::watch::Sender::subscribe);
+        for again in [false, true] {
+            let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+            if again && !self.profile_dir(&run.integration_id, &run.profile).is_ok_and(|dir| dir.is_dir()) {
+                break;
+            }
+            // The server's program and fixed arguments, never a caller's
+            // words; what it said scrubbed of every kept value.
+            let prepared = match self.prepare_async(run, &[], true, true).await {
+                Ok(prepared) => prepared,
+                Err(why) => return IntegrationResult::Probed { found: true, ok: false, reason: Some(why) },
+            };
+            let stop = async {
+                if wanted.wait_for(|waiting| *waiting > 0).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let why = match mcp_probe::check(&prepared, mcp, expect_json, wait, stop).await {
+                Ok(None) => continue,
+                Ok(Some(())) => None,
+                Err(why) => {
+                    let scrubbed = scrub_links(&scrub_with_forms(&why, &prepared.secret_forms), prepared.link.as_ref());
+                    Some(crate::connections::clean(&prepared.redact.as_ref().map_or_else(|| scrubbed.clone(), |redact| redact.apply(&scrubbed, false, false))))
+                }
+            };
+            return IntegrationResult::Probed { found: true, ok: why.is_none(), reason: why };
+        }
+        refused("the profile was changed while it was checked: check it again")
+    }
+
     /// The host's own check of a profile: its program found; then its test
     /// (`auth.test_args`, `run.argv`), and after it, whatever it did, its
     /// cleanup (`auth.test_cleanup_args`); or the site's own check
@@ -3028,16 +3135,7 @@ impl Runner {
             if let Some(Err(why)) = mcp.tool.as_ref().map(mcp_probe_tool_check) {
                 return IntegrationResult::Probed { found: true, ok: false, reason: Some(why) };
             }
-            // The server's program and fixed arguments, never a caller's
-            // words; what it said scrubbed of every kept value.
-            let said = match self.prepare_async(run, &[], true, true).await {
-                Ok(prepared) => mcp_probe::check(&prepared, mcp, expect_json, wait).await.map_err(|why| {
-                    let scrubbed = scrub_links(&scrub_with_forms(&why, &prepared.secret_forms), prepared.link.as_ref());
-                    crate::connections::clean(&prepared.redact.as_ref().map_or_else(|| scrubbed.clone(), |redact| redact.apply(&scrubbed, false, false)))
-                }),
-                Err(why) => Err(why),
-            };
-            return IntegrationResult::Probed { found: true, ok: said.is_ok(), reason: said.err() };
+            return self.probe_mcp(run, mcp, expect_json, wait).await;
         }
         // An IAM Identity Center profile is signed in only while its
         // session mints the role's credentials: one that has ended fails
@@ -7228,7 +7326,7 @@ mod tests {
         for round in 0..50 {
             let data = dir.join(format!("data-{round}"));
             std::fs::create_dir(&data).unwrap();
-            let runner = Runner { data: data.clone(), path: OsString::new(), clipboard: Clipboard::Unavailable };
+            let runner = Runner { data: data.clone(), path: OsString::new(), clipboard: Clipboard::Unavailable, mcp: None };
             let start = std::sync::Barrier::new(AT_ONCE);
             let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
                 let threads: Vec<_> = (0..AT_ONCE)
@@ -7311,7 +7409,7 @@ mod tests {
     /// A runner whose own installs hold `program`, a script, and whose
     /// `PATH` is the system's.
     fn runner(dir: &Path, program: &str, script: &str) -> Runner {
-        let runner = Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable };
+        let runner = Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
         std::fs::create_dir_all(runner.bin()).unwrap();
         let file = runner.bin().join(program);
         crate::test_files::write_executable(&file, script);
@@ -7516,7 +7614,7 @@ mod tests {
         crate::test_files::write_executable(&tool, "#!/bin/sh\nexit 0\n");
         std::os::unix::fs::symlink(&tool, runner.bin().join("ex-linked")).unwrap();
         assert!(refusal(&runner, spec("ex-linked", &[])).await.contains("kept apart"));
-        let inside = Runner { data: runner.data.clone(), path: OsString::from(planted.as_os_str()), clipboard: Clipboard::Unavailable };
+        let inside = Runner { data: runner.data.clone(), path: OsString::from(planted.as_os_str()), clipboard: Clipboard::Unavailable, mcp: None };
         assert!(refusal(&inside, spec("ex-planted", &[])).await.contains("kept apart"));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8915,7 +9013,7 @@ esac
         let elsewhere = dir.join("usr-bin");
         std::fs::create_dir_all(&elsewhere).unwrap();
         crate::test_files::write_executable(&elsewhere.join("bsk"), SETUP_HELPER);
-        let on_path = Runner { data: runner.data.clone(), path: OsString::from(elsewhere.as_os_str()), clipboard: Clipboard::Unavailable };
+        let on_path = Runner { data: runner.data.clone(), path: OsString::from(elsewhere.as_os_str()), clipboard: Clipboard::Unavailable, mcp: None };
         match on_path.answer(IntegrationOp::ExtensionPairCancel { pair, remove_helper: true, stop_service: true }).await {
             IntegrationResult::PairCancelled { reason: Some(reason), .. } => assert!(reason.contains("not installed by Pill"), "{reason}"),
             other => panic!("{other:?}"),
@@ -13856,7 +13954,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
 
         // Through the runner: the answer, or a refusal with this machine's
         // folders left out.
-        let runner = Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable };
+        let runner = Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
         match runner.answer(IntegrationOp::PluginCheck { file: file.to_string_lossy().into_owned() }).await {
             IntegrationResult::PluginChecked { manifest_json, canonical_file, icon_svg } => {
                 assert_eq!(canonical_file, file.to_string_lossy());

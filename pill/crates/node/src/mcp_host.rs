@@ -174,6 +174,9 @@ pub const TOO_SLOW: &str = "this MCP server took too long to answer";
 /// server last said on stderr, where it said anything (`ENDED (stderr:
 /// ...)`, [`StderrTail`]), always starting so.
 pub const ENDED: &str = "this MCP server's session ended before it answered";
+/// What the node says of a call that waited out its time while the profile
+/// its server runs as was being signed out.
+pub const SIGNING_OUT: &str = "this integration's profile is being signed out: try again shortly";
 /// The most of what a server says on stderr a session keeps: its last
 /// bytes, never more, however long it runs.
 pub const STDERR_TAIL_MOST: usize = 4096;
@@ -194,7 +197,81 @@ pub const NO_DATA: &str = "this machine's pill.dev folder is not known: an integ
 /// from memory as it is dropped.
 pub struct Hosted {
     pub spec: McpHostSpec,
+    /// [`print_of`] it, moved on each time its profile's sign-in changes
+    /// ([`McpHost::sign_change`]).
     print: String,
+}
+
+/// A profile of an integration: its id and the profile's slug.
+type ProfileKey = (String, String);
+
+/// The profile a server runs as: none for one added by hand.
+fn profile_of(spec: &McpHostSpec) -> Option<ProfileKey> {
+    spec.integration.as_ref().map(|run| (run.integration_id.clone(), run.profile.clone()))
+}
+
+/// The profiles whose sign-in changed on this node since it started.
+#[derive(Default)]
+struct SignIns {
+    /// How many times each one's sessions were ended for it
+    /// ([`McpHost::end_profile`]): a server's print holds it.
+    changes: HashMap<ProfileKey, u64>,
+    /// Those being signed out now, by how many: nothing of theirs starts.
+    out: HashMap<ProfileKey, usize>,
+}
+
+/// A profile's sign-in or sign-out under way ([`McpHost::sign_change`]):
+/// its sessions are ended once more as it finishes ([`Self::finish`]), or as
+/// it is dropped.
+pub struct SignChange {
+    host: Weak<McpHost>,
+    profile: ProfileKey,
+    holds: bool,
+    finished: bool,
+}
+
+impl SignChange {
+    /// The step ended, however it ended: every session started while it ran
+    /// is ended, its process gone, before this returns.
+    pub async fn finish(mut self) {
+        self.finished = true;
+        if let Some(host) = self.host.upgrade() {
+            settled(host.end_profile(&self.profile)).await;
+        }
+    }
+}
+
+impl Drop for SignChange {
+    fn drop(&mut self) {
+        let Some(host) = self.host.upgrade() else { return };
+        if !self.finished {
+            host.end_profile(&self.profile);
+        }
+        if self.holds {
+            {
+                let mut sign_ins = host.sign_ins();
+                if let Some(held) = sign_ins.out.get_mut(&self.profile) {
+                    *held -= 1;
+                    if *held == 0 {
+                        sign_ins.out.remove(&self.profile);
+                    }
+                }
+            }
+            host.signed_out.notify_waiters();
+        }
+    }
+}
+
+/// How long an ended session's tasks are waited for ([`settled`]).
+const SETTLE_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits for the tasks of sessions just ended to be let go of: each holds
+/// its process, killed with its group as it goes.
+async fn settled(tasks: Vec<tokio::task::AbortHandle>) {
+    let deadline = Instant::now() + SETTLE_WAIT;
+    while !tasks.iter().all(tokio::task::AbortHandle::is_finished) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 impl Drop for Hosted {
@@ -745,11 +822,19 @@ impl Session {
     /// Ends it: its server is stopped (its process group killed with the
     /// task that holds it), and what waits on it is let go.
     fn end(&self) {
+        self.end_tasks();
+    }
+
+    /// [`Self::end`], handing back its tasks, told to stop: its process is
+    /// gone once they are finished ([`settled`]).
+    fn end_tasks(&self) -> Vec<tokio::task::AbortHandle> {
         self.closed.store(true, Ordering::Release);
-        for task in self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..) {
+        let tasks: Vec<tokio::task::AbortHandle> = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..).collect();
+        for task in &tasks {
             task.abort();
         }
         self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        tasks
     }
 
     fn alive(&self) -> bool {
@@ -817,6 +902,10 @@ pub struct McpHost {
     live_peak: AtomicUsize,
     /// Discoveries asked again behind a stale answer: for tests.
     refreshes: AtomicU64,
+    /// Taken after `catalog`, never before.
+    sign_ins: Mutex<SignIns>,
+    /// Woken as a profile's sign-out is over ([`SignIns::out`]).
+    signed_out: tokio::sync::Notify,
 }
 
 impl McpHost {
@@ -890,13 +979,25 @@ impl McpHost {
     /// harness sessions ended.
     pub fn set_catalog(&self, catalog: McpHostCatalog) -> usize {
         let data = self.data();
-        let mut next: HashMap<McpServerId, Arc<Hosted>> = HashMap::new();
-        for spec in catalog.servers {
-            let print = print_of(&spec, data.as_deref());
-            next.insert(spec.id.clone(), Arc::new(Hosted { spec, print }));
-        }
+        // Printed off the hold (a program's file is read from disk), then
+        // stamped under it, so a sign-in changing meanwhile is never missed.
+        let printed: Vec<(McpHostSpec, String)> = catalog
+            .servers
+            .into_iter()
+            .map(|spec| {
+                let print = print_of(&spec, data.as_deref());
+                (spec, print)
+            })
+            .collect();
         let old = {
             let mut held = self.catalog();
+            let next = printed
+                .into_iter()
+                .map(|(spec, print)| {
+                    let print = self.stamped(&spec, print);
+                    (spec.id.clone(), Arc::new(Hosted { spec, print }))
+                })
+                .collect();
             std::mem::replace(&mut *held, next)
         };
         let (ended, count) = self.evict_stale(&old);
@@ -929,7 +1030,7 @@ impl McpHost {
         candidates
             .into_iter()
             .filter_map(|(id, was)| {
-                let print = print_of(&was.spec, data.as_deref());
+                let print = self.stamped(&was.spec, print_of(&was.spec, data.as_deref()));
                 (print != was.print).then(|| {
                     let now = Arc::new(Hosted { spec: was.spec.clone(), print });
                     (id, was, now)
@@ -1013,6 +1114,86 @@ impl McpHost {
         self.server_spawns.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|server, _| catalog.contains_key(server));
         self.health.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|server, _| catalog.contains_key(server));
         (ended, live + virtuals)
+    }
+
+    fn sign_ins(&self) -> std::sync::MutexGuard<'_, SignIns> {
+        self.sign_ins.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `print` as a server of `spec`'s is hosted under now: moved on by each
+    /// change of its profile's sign-in, so nothing started before one is
+    /// ever kept or answered after it.
+    fn stamped(&self, spec: &McpHostSpec, print: String) -> String {
+        match profile_of(spec).and_then(|profile| self.sign_ins().changes.get(&profile).copied()) {
+            Some(changes) => format!("{print}.{changes}"),
+            None => print,
+        }
+    }
+
+    /// `profile` of `integration` is about to sign in or out: every session
+    /// of its servers, at every level, is ended here before this returns,
+    /// whoever's it is (one reached through the hub, or this machine's own
+    /// threads', which never pass it), and ended again as the step finishes
+    /// ([`SignChange`]). A server keeps its account in memory and writes it
+    /// back to the profile as it renews it, so one left running would undo a
+    /// sign-out. `signs_out`: nothing of it starts until then either; a call
+    /// waits ([`McpHost::over_sign_out`]). A sign-in, which can wait minutes
+    /// on its owner and takes nothing away, holds up no one.
+    pub async fn sign_change(self: &Arc<Self>, integration: &str, profile: &str, signs_out: bool) -> SignChange {
+        let profile = (integration.to_owned(), profile.to_owned());
+        if signs_out {
+            *self.sign_ins().out.entry(profile.clone()).or_default() += 1;
+        }
+        let change = SignChange { host: Arc::downgrade(self), profile, holds: signs_out, finished: false };
+        settled(self.end_profile(&change.profile)).await;
+        change
+    }
+
+    /// Every session of `profile`'s servers ended and what they said
+    /// forgotten, as [`McpHost::evict_stale`] does a changed server's: each
+    /// is printed again, so one starting now is never kept. Gives the
+    /// ended ones' tasks ([`settled`]).
+    fn end_profile(&self, profile: &ProfileKey) -> Vec<tokio::task::AbortHandle> {
+        let old = {
+            let mut held = self.catalog();
+            let old = held.clone();
+            let before = self.sign_ins().changes.get(profile).copied();
+            *self.sign_ins().changes.entry(profile.clone()).or_default() += 1;
+            for hosted in held.values_mut().filter(|hosted| profile_of(&hosted.spec).as_ref() == Some(profile)) {
+                let print = match before {
+                    Some(changes) => hosted.print.strip_suffix(&format!(".{changes}")).unwrap_or(&hosted.print),
+                    None => &hosted.print,
+                };
+                let print = self.stamped(&hosted.spec, print.to_owned());
+                *hosted = Arc::new(Hosted { spec: hosted.spec.clone(), print });
+            }
+            old
+        };
+        let (ended, _) = self.evict_stale(&old);
+        drop(old);
+        ended.iter().flat_map(|session| session.end_tasks()).collect()
+    }
+
+    /// Whether the profile `spec` runs as is being signed out now.
+    fn signing_out(&self, spec: &McpHostSpec) -> bool {
+        profile_of(spec).is_some_and(|profile| self.sign_ins().out.contains_key(&profile))
+    }
+
+    /// Waits while the profile `server` runs as is being signed out, `wait`
+    /// at most: a call made then starts nothing until it is over.
+    async fn over_sign_out(&self, server: &McpServerId, wait: Duration) -> Result<(), String> {
+        let over = async {
+            loop {
+                let woken = self.signed_out.notified();
+                tokio::pin!(woken);
+                woken.as_mut().enable();
+                if !self.hosted(server).is_some_and(|hosted| self.signing_out(&hosted.spec)) {
+                    return;
+                }
+                woken.await;
+            }
+        };
+        tokio::time::timeout(wait, over).await.map_err(|_| SIGNING_OUT.to_owned())
     }
 
     /// Idle sessions end after [`MCP_HOST_SESSION_IDLE_MS`], discovery's
@@ -1148,6 +1329,7 @@ impl McpHost {
     }
 
     async fn call_now(&self, key: Key, message: Value, notices: Notices) -> Result<Option<Value>, String> {
+        self.over_sign_out(&key.1, self.wait_for(&message)).await?;
         let hosted = self.hosted(&key.1).ok_or_else(|| NOT_HOSTED.to_owned())?;
         let (live, virt) = {
             let table = self.table();
@@ -1413,9 +1595,17 @@ impl McpHost {
 
     /// `starting` kept as `key`'s live session, in place of its virtual one
     /// (when `virt`, only while it is still that one: one closed meanwhile
-    /// is not made live).
+    /// is not made live). Nor is one started before its server changed or
+    /// its profile signed in or out: it is ended here, never kept unused
+    /// with what it holds in memory.
     fn keep_live(&self, key: &Key, mut starting: Starting<'_>, virt: Option<&Arc<Virtual>>) -> Result<Arc<Session>, String> {
         let (session, old) = {
+            // Held until it is kept: a change made meanwhile finds it there
+            // ([`Self::evict_stale`], the same order).
+            let catalog = self.catalog();
+            if !starting.is_of(&catalog, &key.1) {
+                return Err(MCP_SESSION_GONE.to_owned());
+            }
             let mut table = self.table();
             if let Some(virt) = virt
                 && !table.virtuals.get(key).is_some_and(|held| Arc::ptr_eq(held, virt))
@@ -1438,9 +1628,15 @@ impl McpHost {
     /// `starting` kept as `key`'s discovery session, in place of any, and
     /// held ([`Pinned`]) before its table is let go. One a list is still
     /// asked of goes once that list is answered (its session ends as the
-    /// last hold of it goes), counted live until then.
+    /// last hold of it goes), counted live until then. None, and `starting`
+    /// ended, where its server changed or its profile signed in or out
+    /// since it started, as [`Self::keep_live`] has it.
     fn keep_probe(&self, key: ProbeKey, mut starting: Starting<'_>, init_answer: Value) -> Option<Pinned> {
         let (pinned, old) = {
+            let catalog = self.catalog();
+            if !starting.is_of(&catalog, &key.0) {
+                return None;
+            }
             let mut table = self.table();
             let session = starting.session.take()?;
             starting.slot.held = false;
@@ -1877,7 +2073,7 @@ impl McpHost {
         self.keep_said(hosted, |found, _| {
             found.inits.insert(version.to_owned(), (result, Instant::now()));
         });
-        let pinned = self.keep_probe(key, starting, answer).ok_or_else(|| ENDED.to_owned())?;
+        let pinned = self.keep_probe(key, starting, answer).ok_or_else(|| MCP_SESSION_GONE.to_owned())?;
         Ok(Probed::Ready(pinned))
     }
 
@@ -1896,6 +2092,10 @@ impl McpHost {
             (Some(run), _) => {
                 let data = self.data().ok_or_else(|| NO_DATA.to_owned())?;
                 let (runner, prepared) = prepare_integration(run, &data, prepare_wait).await?;
+                // Asked for before its sign-out began, or by the host itself.
+                if self.signing_out(&hosted.spec) {
+                    return Err(SIGNING_OUT.to_owned());
+                }
                 start_integration(run, runner, prepared, owner, lines, weak, notices)?
             }
             (None, McpTransport::Stdio { command, args, cwd, env }) => start_stdio(command, args, cwd.as_deref(), env, &hosted.spec.secrets, owner, lines, weak, notices)?,
@@ -2122,6 +2322,15 @@ impl Drop for Slot<'_> {
 struct Starting<'a> {
     session: Option<Arc<Session>>,
     slot: Slot<'a>,
+}
+
+impl Starting<'_> {
+    /// Whether its session is of `server` as `catalog` hosts it now: not
+    /// one started before the server changed or its profile signed in or
+    /// out ([`McpHost::stamped`]).
+    fn is_of(&self, catalog: &HashMap<McpServerId, Arc<Hosted>>, server: &McpServerId) -> bool {
+        self.session.as_ref().is_some_and(|session| catalog.get(server).is_some_and(|hosted| hosted.print == session.print))
+    }
 }
 
 impl Drop for Starting<'_> {
@@ -2576,6 +2785,86 @@ fn start_http(url: &str, headers: &BTreeMap<String, String>, secrets: &BTreeMap<
         end_session(&session);
     });
     Ok(vec![bridge.abort_handle(), reader.abort_handle(), writer.abort_handle()])
+}
+
+/// A server that keeps its sign-in as Microsoft 365's does, for tests of a
+/// profile signed in or out: the account read from the profile's file as it
+/// starts, kept in memory, and written back by every call.
+#[cfg(all(test, unix))]
+pub(crate) mod keeps_its_account {
+    use super::*;
+    use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, IntegrationRunSpec, McpProbe, McpProbeTool, OwnerStep};
+
+    const SERVER: &str = r#"#!/bin/sh
+case "$1" in
+  --logout) sleep 0.4; rm -f "$EX_ACCOUNTS"; echo "signed out"; exit 0 ;;
+  --login) sleep 1.5; printf '%s ' "$2" >> "$EX_ACCOUNTS"; echo "signed in"; exit 0 ;;
+esac
+level=standard; [ "$1" = "--read-only" ] && level=read-only
+held=$(cat "$EX_ACCOUNTS" 2>/dev/null)
+while IFS= read -r line; do
+  rest=${line#*\"id\":}; id=${rest%%[!0-9]*}
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"ex"}}}\n' "$id" ;;
+    *'"name":"check"'*)
+      : > "$EX_ACCOUNTS.checking"
+      [ -n "$held" ] && { sleep 3; printf '%s' "$held" > "$EX_ACCOUNTS"; }
+      ok=false; [ -n "$held" ] && ok=true
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"{\\"success\\":%s}"}]}}\n' "$id" "$ok" ;;
+    *'"method":"tools/call"'*) [ -n "$held" ] && printf '%s' "$held" > "$EX_ACCOUNTS"; printf '{"jsonrpc":"2.0","id":%s,"result":{"as":"%s","level":"%s"}}\n' "$id" "$held" "$level" ;;
+    *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"check","annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
+  esac
+done
+"#;
+
+    /// Its check of the sign-in: a tool's call that renews the account for
+    /// three seconds, then writes it back.
+    pub(crate) fn check() -> IntegrationOp {
+        let mcp = McpProbe { tool: Some(McpProbeTool { name: "check".into(), arguments: Default::default() }) };
+        IntegrationOp::Probe { run: run(), timeout_ms: 20_000, cleanup_args: Vec::new(), http: None, mcp: Some(mcp), expect_json: [("success".to_owned(), json!(true))].into() }
+    }
+
+    /// A run of it as profile `work` of `example`.
+    fn run() -> IntegrationRunSpec {
+        IntegrationRunSpec { integration_id: "example".into(), profile: "work".into(), program: "ex-accounts".into(), profile_files: [("EX_ACCOUNTS".to_owned(), "ex/accounts".to_owned())].into(), ..Default::default() }
+    }
+
+    /// The server a level's sessions run, hosted as `id`.
+    pub(crate) fn hosted(id: &str, read_only: bool) -> McpHostSpec {
+        let prefix_args = if read_only { vec!["--read-only".to_owned()] } else { Vec::new() };
+        McpHostSpec { id: id.parse().unwrap(), name: "example".into(), transport: McpTransport::Stdio { command: String::new(), args: Vec::new(), cwd: None, env: BTreeMap::new() }, secrets: BTreeMap::new(), integration: Some(IntegrationRunSpec { prefix_args, ..run() }) }
+    }
+
+    /// A node's data folder with it installed and `alice` signed in, a
+    /// runner whose MCP servers are `host`'s, and the accounts' file.
+    pub(crate) fn signed_in(host: &Arc<McpHost>) -> (crate::integrations::Runner, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-mcp-host-accounts-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = std::fs::canonicalize(&dir).unwrap().join("data");
+        host.set_data(data.clone());
+        let runner = crate::integrations::Runner { mcp: Some(Arc::downgrade(host)), ..crate::integrations::Runner::of_data(&data) };
+        std::fs::create_dir_all(runner.bin()).unwrap();
+        let program = runner.bin().join("ex-accounts");
+        std::fs::write(&program, SERVER).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let accounts = runner.profile_dir("example", "work").unwrap().join("ex/accounts");
+        std::fs::create_dir_all(accounts.parent().unwrap()).unwrap();
+        std::fs::write(&accounts, "alice ").unwrap();
+        (runner, accounts)
+    }
+
+    pub(crate) fn step(words: &[&str], step: OwnerStep) -> IntegrationOp {
+        IntegrationOp::OwnerStep { run: run().with_argv(words.iter().map(|w| (*w).to_owned()).collect()), step, code: None, timeout_ms: 20_000 }
+    }
+
+    pub(crate) fn live_login(session: &str, who: &str) -> IntegrationOp {
+        IntegrationOp::OwnerStepStart { session_id: session.into(), run: run().with_argv(vec!["--login".into(), who.into()]), step: OwnerStep::Login, stdin_pipe: false, timeout_ms: 20_000 }
+    }
+
+    pub(crate) fn ran(result: &IntegrationResult) {
+        assert!(matches!(result, IntegrationResult::Ran(out) if out.exit_code == Some(0)), "{result:?}");
+    }
 }
 
 #[cfg(test)]
@@ -3350,6 +3639,229 @@ rl.on("line", (line) => {
             let _ = std::fs::remove_dir_all(data.parent().unwrap());
         }
         println!("pinned interpreters run: {ran:?}");
+    }
+
+    /// What `key`'s server answers a call as (account, level), its session
+    /// opened (again) as a harness does where the host holds none.
+    #[cfg(unix)]
+    async fn says(host: &Arc<McpHost>, key: &Key) -> Result<(String, String), String> {
+        let call = || json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "me" } });
+        let mut said = host.call(key.clone(), None, call(), quiet()).await;
+        if said.as_ref().is_err_and(|why| why == MCP_SESSION_GONE) {
+            host.call(key.clone(), None, initialize(), quiet()).await?;
+            said = host.call(key.clone(), None, call(), quiet()).await;
+        }
+        let said = said?.unwrap();
+        let text = |at: &str| said["result"][at].as_str().unwrap_or_default().trim().to_owned();
+        Ok((text("as"), text("level")))
+    }
+
+    /// Signed out with a live session at each level and calls going on all
+    /// the while: every one is ended before the sign-out runs and none
+    /// starts under it, so nothing kept in memory writes the account back,
+    /// and each caller's next session is signed out. Another profile's
+    /// sessions are left alone.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_out_ends_every_levels_sessions_and_nothing_undoes_it() {
+        use pill_proto::integrations_exec::OwnerStep;
+        let host = McpHost::new();
+        let (runner, accounts) = keeps_its_account::signed_in(&host);
+        let (standard, read) = (keeps_its_account::hosted(server_n(1).as_str(), false), keeps_its_account::hosted(server_n(2).as_str(), true));
+        let mut other = keeps_its_account::hosted(server_n(3).as_str(), false);
+        other.integration.as_mut().unwrap().profile = "home".into();
+        host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![standard.clone(), read.clone(), other.clone()] });
+        let keys: Vec<Key> = [(1, &standard), (2, &read)].into_iter().map(|(n, spec)| (thread_n(n), spec.id.clone(), format!("s-{n}"))).collect();
+        assert_eq!(says(&host, &keys[0]).await.unwrap(), ("alice".into(), "standard".into()));
+        assert_eq!(says(&host, &keys[1]).await.unwrap(), ("alice".into(), "read-only".into()));
+        let home: Key = (thread_n(3), other.id.clone(), "s-3".into());
+        says(&host, &home).await.unwrap();
+
+        // Two callers at each level that never let up.
+        let stop = Arc::new(AtomicBool::new(false));
+        let callers: Vec<_> = keys
+            .iter()
+            .flat_map(|key| [key.clone(), (key.0.clone(), key.1.clone(), format!("{}-more", key.2))])
+            .map(|key| {
+                let (host, stop) = (host.clone(), stop.clone());
+                tokio::spawn(async move {
+                    let mut last = None;
+                    while !stop.load(Ordering::Acquire) {
+                        if let Ok(said) = says(&host, &key).await {
+                            last = Some(said.0);
+                        }
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    last
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        keeps_its_account::ran(&runner.answer(keeps_its_account::step(&["--logout"], OwnerStep::Logout)).await);
+        assert!(!accounts.exists(), "signed out as it is answered");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        stop.store(true, Ordering::Release);
+        for caller in callers {
+            assert_eq!(caller.await.unwrap().as_deref(), Some(""), "its next session is signed out");
+        }
+        assert!(!accounts.exists(), "and nothing wrote it back");
+        assert!(host.table().live.contains_key(&home), "another profile's session goes on");
+        assert!(host.sign_ins().out.is_empty(), "nothing is held up any more");
+
+        // The hub's catalog sent again as it was ends none of them.
+        let live = host.live_sessions();
+        host.set_catalog(McpHostCatalog { id: "c2".into(), servers: vec![standard, read, other] });
+        assert_eq!(host.live_sessions(), live);
+        let _ = std::fs::remove_dir_all(runner.data.parent().unwrap());
+    }
+
+    /// A session still opening as its profile is signed out is ended as it
+    /// opens, never kept with the account it started with.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_opening_across_a_sign_out_is_never_kept() {
+        let host = McpHost::new();
+        let (runner, _accounts) = keeps_its_account::signed_in(&host);
+        let spec = keeps_its_account::hosted(server_n(1).as_str(), false);
+        host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![spec.clone()] });
+        let key: Key = (thread_n(1), spec.id.clone(), "s-1".into());
+        let before = host.hosted(&spec.id).unwrap();
+        let (starting, answer) = host.start_live(&before, Phase::Direct, Some(&key.0), initialize(), quiet(), Instant::now()).await.unwrap();
+        assert!(succeeded(&answer));
+        let session = starting.session.clone().unwrap();
+        host.sign_change("example", "work", true).await.finish().await;
+        assert_eq!(host.keep_live(&key, starting, None).err().as_deref(), Some(MCP_SESSION_GONE));
+        assert!(!session.alive() && host.table().live.is_empty() && host.table().live_count() == 0, "ended, and its room given back");
+
+        // Nor is a discovery session, by a removal's change as by a sign-out's.
+        let before = host.hosted(&spec.id).unwrap();
+        let (starting, answer) = host.start_live(&before, Phase::Probe, None, initialize(), quiet(), Instant::now()).await.unwrap();
+        let session = starting.session.clone().unwrap();
+        host.sign_change("example", "work", true).await.finish().await;
+        assert!(host.keep_probe((spec.id.clone(), String::new()), starting, answer).is_none());
+        assert!(!session.alive() && host.table().probes.is_empty() && host.table().live_count() == 0, "ended, and its room given back");
+        let _ = std::fs::remove_dir_all(runner.data.parent().unwrap());
+    }
+
+    /// A check of the sign-in runs its own server, outside this host's
+    /// sessions. One renewing the account as its profile is signed out,
+    /// removed or given another secret is ended for it, never waited out,
+    /// and writes nothing back; what it says is of the profile after. One
+    /// asked for meanwhile waits its turn.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_check_renewing_the_sign_in_never_undoes_a_sign_out_or_a_removal() {
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, OwnerStep};
+        let host = McpHost::new();
+        let (runner, accounts) = keeps_its_account::signed_in(&host);
+        let checking = accounts.with_extension("checking");
+        // One under way, its server renewing the account.
+        let begin = || {
+            let _ = std::fs::remove_file(&checking);
+            let (runner, op) = (runner.clone(), keeps_its_account::check());
+            tokio::spawn(async move { runner.answer(op).await })
+        };
+        let renewing = || until("the check renews", || checking.exists());
+        let quick = |began: Instant| assert!(began.elapsed() < Duration::from_millis(2_500), "the check was waited out: {:?}", began.elapsed());
+        let renewed = Duration::from_millis(3_300);
+
+        // Alone, it passes, and keeps the account.
+        assert_eq!(runner.answer(keeps_its_account::check()).await, IntegrationResult::Probed { found: true, ok: true, reason: None });
+
+        // A secret kept meanwhile: at once, and the check is made again.
+        let check = begin();
+        renewing().await;
+        let began = Instant::now();
+        let kept = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: pill_proto::integrations_exec::SecretMap([("EX_KEY".to_owned(), "synthetic".to_owned())].into()) }).await;
+        assert!(!matches!(kept, IntegrationResult::Refused { .. }), "{kept:?}");
+        quick(began);
+        assert_eq!(check.await.unwrap(), IntegrationResult::Probed { found: true, ok: true, reason: None });
+
+        // Signed out meanwhile, with another check asked for beside it.
+        let check = begin();
+        renewing().await;
+        let began = Instant::now();
+        let (runner_too, op) = (runner.clone(), keeps_its_account::check());
+        let (out, beside) = tokio::join!(runner.answer(keeps_its_account::step(&["--logout"], OwnerStep::Logout)), async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            runner_too.answer(op).await
+        });
+        keeps_its_account::ran(&out);
+        for said in [check.await.unwrap(), beside] {
+            assert!(matches!(said, IntegrationResult::Probed { ok: false, .. }), "of the profile signed out: {said:?}");
+        }
+        quick(began);
+        tokio::time::sleep(renewed).await;
+        assert!(!accounts.exists(), "and nothing wrote it back");
+
+        // Removed meanwhile: its folder stays gone.
+        std::fs::write(&accounts, "alice ").unwrap();
+        let check = begin();
+        renewing().await;
+        let began = Instant::now();
+        assert!(matches!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await, IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }));
+        quick(began);
+        assert!(matches!(check.await.unwrap(), IntegrationResult::Refused { .. }), "a removed profile is not checked again");
+        tokio::time::sleep(renewed).await;
+        assert!(!runner.profile_dir("example", "work").unwrap().exists());
+        let _ = std::fs::remove_dir_all(runner.data.parent().unwrap());
+    }
+
+    /// Signed in as someone else, by the one-shot step and by a live
+    /// session: what was started before it, or while it waited on its
+    /// owner, is ended as it finishes, before a poll says it is done, and
+    /// the next session at each level is the new account's alone. A sign-in
+    /// called off ends them too, and holds up no call while it waits.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_account_switch_leaves_no_session_of_the_one_before() {
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, OwnerStep, OwnerStepSessionState};
+        let host = McpHost::new();
+        let (runner, accounts) = keeps_its_account::signed_in(&host);
+        let (standard, read) = (keeps_its_account::hosted(server_n(1).as_str(), false), keeps_its_account::hosted(server_n(2).as_str(), true));
+        host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![standard.clone(), read.clone()] });
+        let keys: Vec<Key> = [(1, &standard), (2, &read)].into_iter().map(|(n, spec)| (thread_n(n), spec.id.clone(), format!("s-{n}"))).collect();
+        let both = |host: Arc<McpHost>, keys: Vec<Key>| async move { [says(&host, &keys[0]).await.unwrap().0, says(&host, &keys[1]).await.unwrap().0] };
+        assert_eq!(both(host.clone(), keys.clone()).await, ["alice", "alice"]);
+        keeps_its_account::ran(&runner.answer(keeps_its_account::step(&["--logout"], OwnerStep::Logout)).await);
+        assert_eq!(both(host.clone(), keys.clone()).await, ["", ""]);
+        keeps_its_account::ran(&runner.answer(keeps_its_account::step(&["--login", "bob"], OwnerStep::Login)).await);
+        assert_eq!(both(host.clone(), keys.clone()).await, ["bob", "bob"], "and never alice's beside it");
+
+        // Again, live: the sheet polls while the owner signs in.
+        keeps_its_account::ran(&runner.answer(keeps_its_account::step(&["--logout"], OwnerStep::Logout)).await);
+        let session = format!("ostep_{}", uuid::Uuid::new_v4().simple());
+        assert!(matches!(runner.answer(keeps_its_account::live_login(&session, "carol")).await, IntegrationResult::OwnerStepStarted { .. }));
+        let waited = Instant::now();
+        assert_eq!(both(host.clone(), keys.clone()).await, ["", ""], "a call meanwhile is answered, signed out");
+        assert!(waited.elapsed() < Duration::from_millis(1_300), "not held up by it: {:?}", waited.elapsed());
+        assert_eq!(host.table().live.len(), 2);
+        let mut seq = 0;
+        loop {
+            let IntegrationResult::OwnerStepEvents { state, seq: at, .. } = runner.answer(IntegrationOp::OwnerStepPoll { session_id: session.clone(), after_seq: seq, wait_ms: 2_000 }).await else { panic!("no events") };
+            seq = at;
+            if state.is_terminal() {
+                assert_eq!(state, OwnerStepSessionState::Done);
+                break;
+            }
+        }
+        assert_eq!(host.live_sessions(), 0, "ended before the poll says it is done");
+        assert_eq!(both(host.clone(), keys.clone()).await, ["carol", "carol"]);
+        assert_eq!(std::fs::read_to_string(&accounts).unwrap().trim(), "carol");
+
+        // Called off: ended as well.
+        let session = format!("ostep_{}", uuid::Uuid::new_v4().simple());
+        assert!(matches!(runner.answer(keeps_its_account::live_login(&session, "dave")).await, IntegrationResult::OwnerStepStarted { .. }));
+        both(host.clone(), keys.clone()).await;
+        assert!(matches!(runner.answer(IntegrationOp::OwnerStepCancel { session_id: session }).await, IntegrationResult::OwnerStepCancelled { cancelled: true, .. }));
+        assert_eq!(host.live_sessions(), 0);
+        assert_eq!(both(host.clone(), keys).await, ["carol", "carol"]);
+
+        // A removed profile's sign-in is not written back either.
+        assert!(matches!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await, IntegrationResult::ProfileWiped { .. }));
+        assert_eq!(host.live_sessions(), 0);
+        assert!(!accounts.exists());
+        let _ = std::fs::remove_dir_all(runner.data.parent().unwrap());
     }
 
     // ------------------------------- virtual sessions and discovery (#30691)

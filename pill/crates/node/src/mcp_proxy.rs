@@ -1315,6 +1315,38 @@ mod tests {
         assert_eq!(opened, json!({ "jsonrpc": "2.0", "id": 1, "result": {} }), "none to give");
     }
 
+    /// A thread's own server at Standard on its own machine never passes
+    /// the hub: a sign-out here ends its session all the same, and the
+    /// harness's next call, its session opened again for it, is signed out.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_out_ends_a_local_session_the_hub_never_sees() {
+        use crate::mcp_host::keeps_its_account;
+        let proxy = Arc::new(McpProxy::default());
+        proxy.send_to(Box::new(|_| panic!("nothing goes to the hub for a local server")));
+        let (runner, accounts) = keeps_its_account::signed_in(&proxy.host);
+        proxy.host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![keeps_its_account::hosted(server_id().as_str(), false)] });
+        proxy.set_turn(&thread(), vec![ResolvedMcpServer { id: server_id(), name: "example".into(), local: true, integration: Some("example".into()), safety_notes: Vec::new() }]);
+        let (harness, node) = tokio::io::duplex(1 << 16);
+        let (read, write) = tokio::io::split(node);
+        let session = tokio::spawn(proxy.clone().session(thread(), server_id(), tokio::io::BufReader::new(read), write));
+        let (harness_read, mut harness_write) = tokio::io::split(harness);
+        let mut lines = tokio::io::BufReader::new(harness_read).lines();
+        let mut ask = async |message: Value| -> Value {
+            harness_write.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+        };
+        ask(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).await;
+        let me = |id: u32| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "me" } });
+        assert_eq!(ask(me(2)).await["result"]["as"], "alice ");
+        keeps_its_account::ran(&runner.answer(keeps_its_account::step(&["--logout"], pill_proto::integrations_exec::OwnerStep::Logout)).await);
+        assert_eq!(proxy.host.live_sessions(), 0);
+        assert_eq!(ask(me(3)).await["result"]["as"], "", "answered, by a session of after");
+        assert!(!accounts.exists(), "and nothing wrote it back");
+        session.abort();
+        let _ = std::fs::remove_dir_all(runner.data.parent().unwrap());
+    }
+
     const ANSWERING: &str = r#"while IFS= read -r line; do id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'); [ -n "$id" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"; done"#;
 
     fn hosting(proxy: &McpProxy) {

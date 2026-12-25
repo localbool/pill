@@ -388,7 +388,7 @@ pub(crate) fn arm_with(runner: &Runner, run: &IntegrationRunSpec, timing: Timing
                 let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
                 let managed = Arc::new(Managed { spec: Mutex::new(spec.clone()), control: watch::Sender::new(Control::default()), timing, started_program: Mutex::new(None) });
                 registry.syncs.insert(key.clone(), managed.clone());
-                let own = Runner { data: runner.data.clone(), path: runner.path.clone(), clipboard: Clipboard::Unavailable };
+                let own = Runner { data: runner.data.clone(), path: runner.path.clone(), clipboard: Clipboard::Unavailable, mcp: None };
                 handle.spawn(supervise(own, key.clone(), managed.clone()));
                 managed
             }
@@ -996,7 +996,7 @@ exit 0
 "#;
         crate::test_files::write_executable(&bin.join("wacli"), script);
         let path = std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
-        Runner { data: dir.join("data"), path, clipboard: Clipboard::Unavailable }
+        Runner { data: dir.join("data"), path, clipboard: Clipboard::Unavailable, mcp: None }
     }
 
     fn quick() -> Timing {

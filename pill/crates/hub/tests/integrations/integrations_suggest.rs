@@ -845,6 +845,42 @@ fn mail_is_emails_calendars_are_vdirsyncers_and_sending_stats_are_resends() {
     }
 }
 
+/// Microsoft 365 is offered first by its apps' names, and never by the
+/// everyday words those names hold ("to-do", "teams", "note", "planner"):
+/// a to-do is Todoist's, a team's wiki Confluence's, and plain mail and
+/// calendars stay where they were.
+#[test]
+fn microsoft_365_is_offered_by_its_apps_names_never_by_everyday_words() {
+    let catalog = bundled();
+    let mut missed = Vec::new();
+    for task in [
+        "find the budget workbook in my OneDrive",
+        "look up the onboarding policy in SharePoint",
+        "post an update in the Microsoft Teams channel",
+        "look it up in my OneNote",
+        "check my Microsoft 365 calendar for tomorrow",
+        "add it to my Microsoft To Do",
+        "open my Microsoft Planner board",
+    ] {
+        let ranked = ids(&catalog, task);
+        if ranked.first().map(String::as_str) != Some("microsoft-365") {
+            missed.push(format!("{task:?}: want it first, ranked {ranked:?}"));
+        }
+    }
+    // Beside another tool's own words, still offered.
+    let travel = ids(&catalog, "search our SharePoint site for the travel policy");
+    if !travel.iter().any(|id| id == "microsoft-365") {
+        missed.push(format!("a SharePoint search about travel: want it offered, ranked {travel:?}"));
+    }
+    for task in ["add a to-do: fix the issue with the printer", "write up meeting notes on the team wiki", "take a note of this", "plan the team meeting", "check my inbox", "check my calendar for tomorrow", "chat with the team"] {
+        let ranked = ids(&catalog, task);
+        if ranked.first().map(String::as_str) == Some("microsoft-365") {
+            missed.push(format!("{task:?}: never it first, ranked {ranked:?}"));
+        }
+    }
+    assert!(missed.is_empty(), "{} missed:\n{}", missed.len(), missed.join("\n"));
+}
+
 /// A demonym or language in `-ese` is its own stem, never its country's
 /// ("Japanese" is no "Japan") nor a piece of another word ("Chinese" is no
 /// "chin"); its plural in `-eses` meets it.

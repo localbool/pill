@@ -5154,12 +5154,12 @@ mod exec_blocked_flags {
 /// Email and Heroku (Track 4, `#13124`), Nextcloud Talk and Telegram (D2-c
 /// follow-up, `#21780`), then Google Workspace (`#26139`). Expansion
 /// built-ins land beside them; none of these may leave.
-const CORE: [&str; 72] = [
+const CORE: [&str; 73] = [
     "agent-browser", "alibaba-cloud", "aws", "azure", "better-stack", "bitwarden", "blender",
     "bruno", "cloudflare", "confluence", "datadog", "diff-pdf", "digitalocean", "docker", "duckdb",
     "edgartools", "emails", "excalidraw", "ffmpeg", "figma-code-connect", "firebase", "flyctl",
     "github", "gitlab", "google-workspace", "helm", "heroku", "hetzner-cloud", "huggingface", "imagemagick", "imessage",
-    "jira", "lean4", "linear", "marimo", "neon", "netlify", "nextcloud-files", "nextcloud-talk", "notesmd", "notion",
+    "jira", "lean4", "linear", "marimo", "microsoft-365", "neon", "netlify", "nextcloud-files", "nextcloud-talk", "notesmd", "notion",
     "ocrmypdf", "opa", "openbao", "opentofu", "pandoc", "planetscale", "playwright", "posthog",
     "qpdf", "quarto", "railway", "resend", "sanity", "scancode-toolkit", "sentry", "shopify",
     "slack", "stripe", "supabase", "tailscale", "telegram", "todoist", "trivy", "typst", "uber", "vdirsyncer",
@@ -5189,7 +5189,7 @@ fn shipped() -> Vec<(String, IntegrationManifest)> {
 #[test]
 fn every_shipped_integration_passes_the_rust_validator() {
     let all = shipped();
-    assert!(all.len() >= CORE.len(), "at least the 72 core built-ins ship, found {}: {:?}", all.len(), all.iter().map(|(f, _)| f).collect::<Vec<_>>());
+    assert!(all.len() >= CORE.len(), "at least the 73 core built-ins ship, found {}: {:?}", all.len(), all.iter().map(|(f, _)| f).collect::<Vec<_>>());
     for (folder, manifest) in &all {
         assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
         assert_eq!(manifest.id, format!("dev.pill.{folder}"));
@@ -5279,7 +5279,7 @@ fn the_shipped_catalog_is_the_locked_roster() {
     for folder in CORE {
         assert!(by.contains_key(folder), "core built-in {folder} left the catalog");
     }
-    // Among the core, exactly these are named for their job; the other 55
+    // Among the core, exactly these are named for their job; the other 56
     // keep their own names. Expansion built-ins may add job names of their own.
     let named_by_job: BTreeMap<&str, &str> = CORE.iter().filter_map(|f| by[f].display_name.as_deref().map(|d| (*f, d))).collect();
     assert_eq!(
@@ -5330,12 +5330,11 @@ fn the_shipped_catalog_is_the_locked_roster() {
         }
         assert!(shown.insert(m.display().to_lowercase()), "{folder}: {} is read twice", m.display());
     }
-    // The core on disk: the 76 core built-ins less the four whose
-    // manifests land later (Microsoft 365, Salesforce, Contentful, Kaggle),
-    // exactly. Expansion built-ins only add to each
+    // The core on disk: the 76 core built-ins less the three whose
+    // manifests land later (Salesforce, Contentful, Kaggle), exactly. Expansion built-ins only add to each
     // shelf's total.
     let expected = BTreeMap::from([
-        (IntegrationCategory::EverydayPersonal, 10),
+        (IntegrationCategory::EverydayPersonal, 11),
         (IntegrationCategory::FilesDocuments, 8),
         (IntegrationCategory::WebMediaDesign, 7),
         (IntegrationCategory::ProjectsTasks, 3),
@@ -5349,6 +5348,116 @@ fn the_shipped_catalog_is_the_locked_roster() {
         let actual = per_category.get(&category).copied().unwrap_or(0);
         assert!(actual >= min, "{category:?}: {actual} built-ins on disk, at least {min} expected");
     }
+}
+
+/// Microsoft 365 as audited (`microsoft-365/AUDIT.md`): Softeria's server,
+/// scripts off and no OS keychain, every file it writes in the profile,
+/// its own `--read-only` at Read-only alone, account changes and this
+/// machine's files left out of its tools, and each account type's own
+/// switches: a personal account at the `consumers` tenant with nothing to
+/// fill in, a work account in organization mode with an optional app of its
+/// own.
+#[test]
+fn microsoft_365_keeps_each_account_types_switches_and_its_files_to_the_profile() {
+    let all = shipped();
+    let m365 = &all.iter().find(|(folder, _)| folder == "microsoft-365").expect("ships").1;
+    assert_eq!((m365.category, m365.subcategory.as_deref(), m365.display()), (IntegrationCategory::EverydayPersonal, Some("mail_calendar"), "Microsoft 365"));
+    let install = m365.install.as_ref().unwrap();
+    assert_eq!((install.version.as_deref(), install.package_spec.as_deref(), install.allow_scripts, install.no_auto_update), (Some("0.207.2"), Some("@softeria/ms-365-mcp-server"), false, true));
+    let runtime = &m365.runtime;
+    assert_eq!((runtime.mode, runtime.capability_tiers.as_slice()), (integ::RuntimeMode::StdioMcp, [integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard].as_slice()));
+    assert_eq!(runtime.env_overrides.get("MS365_MCP_USE_KEYTAR").map(String::as_str), Some("false"));
+    // Its own switch at Read-only alone, never a caller's to repeat.
+    assert_eq!(runtime.tier_pins(Some(integ::CapabilityTier::ReadOnly)).args, ["--read-only"]);
+    assert_eq!(runtime.tier_pins(Some(integ::CapabilityTier::Standard)), integ::TierPins::default());
+    assert!(m365.implicit_blocked_flags().iter().any(|rule| rule.flag == "--read-only"));
+    // What no agent is given is named, and the sign-in's proof is kept.
+    assert_eq!(runtime.args[0], "--enabled-tools");
+    for tool in ["login", "logout", "select-account", "remove-account", "download-bytes-to-file", "upload-attachment-from-file", "create-subscription", "update-subscription", "reauthorize-subscription", "graph-batch"] {
+        assert!(runtime.args[1].contains(tool), "{tool}");
+    }
+    let profiles = m365.profile_spec();
+    for (path, under) in profiles.file_envs.values().chain(profiles.extra_dir_envs.values()).map(|path| (path, "ms365/")) {
+        assert!(path.starts_with(under), "{path}");
+    }
+
+    for way in m365.auth.ways() {
+        assert_eq!((way.flow, way.login_args, way.logout_args), (integ::AuthFlow::DeviceCode, ["--login".to_owned()].as_slice(), ["--logout".to_owned()].as_slice()));
+        assert_eq!((way.test_mcp_tool.unwrap().name.as_str(), way.test_json_match.get("success")), ("verify-login", Some(&json!(true))), "signed out answers success: false");
+        assert!(way.secrets.is_empty());
+    }
+    let none = BTreeMap::new();
+    let given = |fields: &[(&str, &str)]| -> BTreeMap<String, String> { fields.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
+    m365.check_profile_fields(Some("personal"), &none).unwrap();
+    assert_eq!(m365.profile_field_envs(Some("personal"), &none).unwrap(), given(&[("MS365_MCP_TENANT_ID", "consumers")]), "a personal account's own tenant, and never organization mode");
+    m365.check_profile_fields(Some("work"), &none).unwrap();
+    // Nothing filled in, or cleared: the built-in sign-in, for any work or
+    // school account. Never `common`, which the server takes an empty tenant
+    // for, and where a personal account's refresh tokens are refused.
+    for blank in [none.clone(), given(&[("tenant_id", "")])] {
+        assert_eq!(m365.profile_field_envs(Some("work"), &blank).unwrap(), given(&[("MS365_MCP_ORG_MODE", "true"), ("MS365_MCP_TENANT_ID", "organizations")]), "{blank:?}");
+    }
+    let app = "11111111-2222-3333-4444-555555555555";
+    for tenant in ["contoso.onmicrosoft.com", app, "organizations"] {
+        let fields = given(&[("tenant_id", tenant), ("client_id", app)]);
+        m365.check_profile_fields(Some("work"), &fields).unwrap();
+        assert_eq!(m365.profile_field_envs(Some("work"), &fields).unwrap(), given(&[("MS365_MCP_ORG_MODE", "true"), ("MS365_MCP_TENANT_ID", tenant), ("MS365_MCP_CLIENT_ID", app)]));
+    }
+    // A tenant is one path segment of the sign-in's address.
+    for (field, value) in [("tenant_id", "contoso.com/../common"), ("tenant_id", " "), ("tenant_id", "a b"), ("tenant_id", "../x"), ("client_id", "my-app")] {
+        assert!(m365.check_profile_fields(Some("work"), &given(&[(field, value)])).is_err(), "{field} {value}");
+    }
+    assert!(m365.check_profile_fields(Some("personal"), &given(&[("tenant_id", "contoso.com")])).is_err(), "a personal account asks for nothing");
+}
+
+/// `auth.providers[].env_overrides`: a way in's own switches, held as a
+/// level's variables are (plain values; never a profile's, a secret's, an
+/// input's of any way, an override's or a level's variable), and given to
+/// that way's profiles alone.
+#[test]
+fn a_way_ins_own_variables_are_checked_whole_and_reach_its_profiles_alone() {
+    let with = |env: Value| -> Value {
+        let mut m = cli_manifest();
+        m["auth"] = json!({ "providers": [
+            { "id": "home", "name": "Home", "flow": "api_key_guided", "secrets": [{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token" }], "test_args": ["whoami"] },
+            { "id": "work", "name": "Work", "flow": "api_key_guided", "fields": [{ "name": "region", "label": "Region", "env": "EXAMPLE_REGION", "required": false }], "secrets": [{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token" }], "test_args": ["whoami"], "env_overrides": env },
+        ] });
+        m
+    };
+    let m = parse(with(json!({ "EXAMPLE_ORG": "true", "EXAMPLE_LIMIT": "2048" })));
+    assert_eq!(m.check(None, true), Ok(()));
+    let none = BTreeMap::new();
+    assert_eq!(m.profile_field_envs(Some("work"), &none).unwrap(), BTreeMap::from([("EXAMPLE_LIMIT".to_owned(), "2048".to_owned()), ("EXAMPLE_ORG".to_owned(), "true".to_owned())]));
+    assert!(m.profile_field_envs(Some("home"), &none).unwrap().is_empty(), "never another way's");
+    let again: IntegrationManifest = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+    assert_eq!(again, m, "round-trips");
+    assert!(!serde_json::to_string(&m.auth.providers[0]).unwrap().contains("env_overrides"), "left out where it is empty");
+
+    for (env, words) in [
+        (json!({ "example_org": "1" }), "not an environment variable name"),
+        (json!({ "NODE_OPTIONS": "x" }), "may not be set"),
+        (json!({ "HTTPS_PROXY": "x" }), "may not be set"),
+        (json!({ "DO_NOT_TRACK": "1" }), "pill forces"),
+        (json!({ "EXAMPLE_TOKEN": "x" }), "profile, secret or input variable"),
+        (json!({ "EXAMPLE_REGION": "eu" }), "profile, secret or input variable"),
+        (json!({ "EXAMPLE_X": "a b" }), "not a plain value"),
+        (json!({ "EXAMPLE_X": "a\nb" }), "not a plain value"),
+        (json!({ "EXAMPLE_X": "/etc" }), "not a plain value"),
+    ] {
+        says(&wrong(with(env)), words);
+    }
+    let many: serde_json::Map<String, Value> = (0..9).map(|i| (format!("EXAMPLE_{i}"), json!("1"))).collect();
+    says(&wrong(with(Value::Object(many))), "more than 8");
+    let mut twice = with(json!({ "EXAMPLE_ORG": "1" }));
+    set(&mut twice, &["runtime", "env_overrides"], json!({ "EXAMPLE_ORG": "1" }));
+    says(&wrong(twice.clone()), "runtime.env_overrides already");
+    assert!(parse(twice).profile_field_envs(Some("work"), &none).is_err(), "nor at a run");
+    let mut level = with(json!({ "EXAMPLE_ORG": "1" }));
+    set(&mut level, &["runtime", "tier_runtime"], json!({ "read_only": { "env": { "EXAMPLE_ORG": "0" } } }));
+    says(&wrong(level), "runtime.tier_runtime too");
+    let mut folder = with(json!({ "EXAMPLE_LOGS": "1" }));
+    set(&mut folder, &["profiles", "extra_dir_envs"], json!({ "EXAMPLE_LOGS": "logs" }));
+    says(&wrong(folder), "profile, secret or input variable");
 }
 
 /// Google Workspace as audited (`google-workspace/AUDIT.md`, `#26139`):
@@ -6663,6 +6772,18 @@ fn every_manifest_variable_is_held_to_the_nodes_backstop_at_check_time() {
         slot("runtime.tier_runtime env", |name| {
             let mut m = cli_manifest();
             set(&mut m, &["runtime", "tier_runtime"], json!({ "read_only": { "env": { name: "1" } } }));
+            m
+        }),
+        slot("auth.providers env_overrides", |name| {
+            let mut m = cli_manifest();
+            let way = m["auth"].take();
+            let (mut one, mut two) = (way.clone(), way);
+            for (way, id) in [(&mut one, "one"), (&mut two, "two")] {
+                way["id"] = json!(id);
+                way["name"] = json!(id);
+            }
+            two["env_overrides"] = json!({ name: "1" });
+            m["auth"] = json!({ "providers": [one, two] });
             m
         }),
         slot("auth.secrets env", |name| {

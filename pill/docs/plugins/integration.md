@@ -601,8 +601,12 @@ keeps the defaults.
   most 8 of each per level. A run whose caller's level is unknown takes
   the lowest level offered. A caller may never pass a flag any level
   pins. Never on the host's own setup steps (sign-in, tests), which are
-  no level's. For a `cli` alone, with `capability_tiers`: a `stdio_mcp`
-  server is started once for many calls and knows no caller's level.
+  no level's. Needs `capability_tiers`. A `stdio_mcp` server is started
+  once for many calls, so the hub hosts it once more for each level that
+  pins something, and gives a thread the one for its level:
+  `{ "read_only": { "args": ["--read-only"] } }` (Microsoft 365). A
+  Read-only call is held to the tools the server lists as read-only all
+  the same. A level that pins nothing shares the server with no pins.
 
 ### The environment a program gets
 
@@ -711,10 +715,11 @@ reads its own (`GIT_EDITOR`, `GH_PAGER`) is emptied by that name instead.
 A baseline variable may only be repeated as `1` (`"DO_NOT_TRACK": "1"`),
 or said as its equal `true` where the tool reads it so (Heroku's
 `"DISABLE_TELEMETRY": "true"`, kept as said); never weakened to `0`,
-`false` or `""`. One exact pair whose only "off" spelling
-is a word of its own is allowed beyond these (`PINNED_ENV_OVERRIDES`):
-`"FERN_CLI_CREDENTIAL_STORE": "file"`, which keeps Fern-generated CLIs
-(ElevenLabs) off the macOS Keychain and Windows Credential Manager.
+`false` or `""`. Two exact pairs are allowed beyond these
+(`PINNED_ENV_OVERRIDES`): `"FERN_CLI_CREDENTIAL_STORE": "file"`, which
+keeps Fern-generated CLIs (ElevenLabs) off the macOS Keychain and Windows
+Credential Manager, and `"MS365_MCP_TOOL_DEFINITION_BUDGET": "2048"`, which
+keeps Microsoft 365's list of tools within what the hub keeps of one.
 
 ### `profiles`
 
@@ -1990,7 +1995,7 @@ A sign-in is drawn from two lists, in this order:
 | `label` | The vendor's own name for it, in sentence case: "Site", "AccessKey ID". |
 | `type` | `text` (left out), `email`, `url` (an `https://` address), `host` (a server's name) or `select`. |
 | `env` | Where the program reads it. Left out when the value goes into a config the node renders. |
-| `default`, `placeholder`, `hint`, `pattern`, `required` | As on a secret. `required` defaults to `true`. |
+| `default`, `placeholder`, `hint`, `pattern`, `required` | As on a secret. `required` defaults to `true`. An optional field left blank takes its `default`, also when a value kept before is cleared: for a field that may stay empty, give a `placeholder` and no `default`. |
 | `code` | An identifier or a path: set in code type. |
 | `options`, `none` | `select` only. Each option is `{ value, label, hint?, set?, vars? }`: `set` moves other inputs by name (`{ "imap_port": 993 }`; another `select` only to one of its own options), `vars` gives named parts an address may use (`{ "app": "app.datadoghq.eu" }`). `none` is what it says before a choice. |
 | `port` | `host` only: `{ name, default, env? }`, a port beside the server's name. |
@@ -2063,6 +2068,13 @@ whole sign-in of its own flow, with the keys above:
 - `preset` gives a way's fixed values under the input names another way
   asks for, so the program gets the same named values whichever way was
   taken. It never holds a secret.
+- `env_overrides` sets variables of the way's own on every run of its
+  profiles, their sign-in, sign-out and check too: the tool's switch for
+  the kind of account (`{ "MS365_MCP_ORG_MODE": "true" }`, Microsoft 365's
+  work accounts). At most 8, values plain (letters, digits,
+  `. _ , : + -`), and never a variable a profile, a secret, an input,
+  `runtime.env_overrides` or a level sets, nor one pill reserves. Never
+  for `remote_mcp`.
 - A way that is `api_key_guided` may leave out `test_args` when the
   program has no call that proves the key, and the hub proves it with a
   probe of its own (WordPress's site: `GET {site}/wp-json/wp/v2/users/me`

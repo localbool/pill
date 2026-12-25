@@ -331,6 +331,7 @@ function envNames(m) {
     for (const f of way?.fields ?? []) if (f.env) out.push([`${at}.fields ${f.name}`, f.env]);
     if (way?.oauth?.token_env) out.push([`${at}.oauth.token_env`, way.oauth.token_env]);
     if (at !== 'auth') {
+      for (const k of Object.keys(way?.env_overrides ?? {})) out.push([`${at}.env_overrides`, k]);
       for (const s of way?.secrets ?? []) if (s.env) out.push([`${at}.secrets ${s.name}`, s.env]);
       if (way?.vault?.session_env) out.push([`${at}.vault.session_env`, way.vault.session_env]);
     }
@@ -425,6 +426,14 @@ function checkSvg(svg) {
   if (stack.length) errs.push(`leaves <${stack.join('>, <')}> open`);
   return [...new Set(errs)];
 }
+
+// The tools of Microsoft 365's server no agent is given (its sign-in, this
+// machine's files, change notices sent to any web address, and `graph-batch`,
+// which can make any of those requests itself), and the `--enabled-tools` pattern that leaves them out (tested any case, against
+// each whole name).
+const M365_NEVER = ['login', 'logout', 'select-account', 'remove-account', 'download-bytes-to-file', 'upload-attachment-from-file', 'create-subscription', 'update-subscription', 'reauthorize-subscription', 'graph-batch'];
+const M365_TOOLS = `^(?!(?:${M365_NEVER.join('|')})$).+`;
+const M365_HOSTS = ['login.microsoftonline.com', 'graph.microsoft.com', '*.sharepoint.com', '*.svc.ms', '*.1drv.com', '*.livefilestore.com', '*.microsoftpersonalcontent.com'];
 
 const has = (list, words) => (list ?? []).some((entry) => entry.length === words.length && entry.every((w, i) => w.toLowerCase() === words[i]));
 
@@ -947,6 +956,39 @@ const POLICIES = {
     // As the Rust validator reads it: each read_only prefix in standard as written.
     for (const prefix of levels.read_only ?? []) if (!has(levels.standard, prefix)) err(`ElevenLabs standard must list every read_only prefix as written: ${JSON.stringify(prefix)}`);
     for (const host of m.permissions?.network ?? []) if (!/^api\.([a-z]+\.)*elevenlabs\.io$/.test(host)) err(`ElevenLabs reaches only its own API hosts: ${host}`);
+  },
+  // Softeria's server as audited: no OS keychain, every file it writes in the
+  // profile, its own read-only switch at read_only, and neither account
+  // changes nor this machine's files within an agent's reach.
+  'dev.pill.microsoft-365': (m, err) => {
+    if (m.tier !== 'open_source_mcp' || m.runtime?.mode !== 'stdio_mcp') err('Microsoft 365 is the open-source ms-365-mcp-server over stdio: tier open_source_mcp, runtime.mode stdio_mcp');
+    if (m.runtime?.command !== 'ms-365-mcp-server' || m.binary_name !== 'ms-365-mcp-server') err('Microsoft 365 runs ms-365-mcp-server');
+    if (m.install?.strategy !== 'npm' || m.install?.package_spec !== '@softeria/ms-365-mcp-server') err('Microsoft 365 installs the npm package @softeria/ms-365-mcp-server');
+    if (m.install?.allow_scripts !== false) err('Microsoft 365 installs with scripts off: install.allow_scripts false (its optional keytar builds a native keychain module)');
+    if (m.install?.no_auto_update !== true) err('Microsoft 365 is pinned: install.no_auto_update true');
+    if (!deepEqual(m.runtime?.args, ['--enabled-tools', M365_TOOLS])) err(`Microsoft 365 pins runtime.args ["--enabled-tools", ${JSON.stringify(M365_TOOLS)}]: agents never sign in or out, switch accounts, read or write this machine's files, or have change notices sent elsewhere (${M365_NEVER.join(', ')})`);
+    if (!deepEqual(m.runtime?.tier_runtime, { read_only: { args: ['--read-only'] } })) err('Microsoft 365 holds read_only with the server\'s own switch: runtime.tier_runtime { "read_only": { "args": ["--read-only"] } }');
+    if (!deepEqual([...(m.runtime?.capability_tiers ?? [])].sort(), ['read_only', 'standard'])) err('Microsoft 365 offers read_only and standard');
+    if (!deepEqual(m.runtime?.env_overrides, { MS365_MCP_USE_KEYTAR: 'false', MS365_MCP_TOOL_DEFINITION_BUDGET: '2048' })) err('Microsoft 365 sets env_overrides MS365_MCP_USE_KEYTAR "false" (never the OS keychain) and MS365_MCP_TOOL_DEFINITION_BUDGET "2048" (a work account\'s tools stay within what the hub keeps of a list), and no other');
+    if (m.profiles?.isolation !== 'xdg_env' || m.profiles?.multi_profile !== true) err('Microsoft 365 keeps each profile apart: profiles.isolation xdg_env, multi_profile true');
+    if (!deepEqual(m.profiles?.file_envs, { MS365_MCP_TOKEN_CACHE_PATH: 'ms365/token-cache.json', MS365_MCP_SELECTED_ACCOUNT_PATH: 'ms365/selected-account.json' })) err('Microsoft 365 keeps its sign-in in the profile: file_envs MS365_MCP_TOKEN_CACHE_PATH and MS365_MCP_SELECTED_ACCOUNT_PATH under ms365/');
+    if (!deepEqual(m.profiles?.extra_dir_envs, { MS365_MCP_LOG_DIR: 'ms365/logs' })) err('Microsoft 365 keeps its logs in the profile: extra_dir_envs MS365_MCP_LOG_DIR ms365/logs');
+    const ways = m.auth?.providers ?? [];
+    if (!deepEqual(ways.map((way) => way.id), ['personal', 'work'])) err('Microsoft 365 signs in two ways, in order: personal and work');
+    const [personal, work] = ['personal', 'work'].map((id) => ways.find((way) => way.id === id) ?? {});
+    for (const way of ways) {
+      if (way.flow !== 'device_code' || !deepEqual(way.login_args, ['--login']) || !deepEqual(way.logout_args, ['--logout'])) err(`Microsoft 365 ${way.id} signs in with a device code: login_args ["--login"], logout_args ["--logout"]`);
+      // Signed out, verify-login answers {"success": false} as an ordinary answer.
+      if (way.test_mcp_tool?.name !== 'verify-login' || !deepEqual(way.test_json_match, { success: true })) err(`Microsoft 365 ${way.id} is proved by verify-login answering success: test_mcp_tool verify-login, test_json_match { "success": true }`);
+      if ((way.secrets ?? []).length || (way.test_args ?? []).length) err(`Microsoft 365 ${way.id} takes no secret and no test_args: --verify-login exits 0 signed out`);
+    }
+    if (!deepEqual(personal.preset, { tenant_id: 'consumers' }) || (personal.fields ?? []).length || personal.env_overrides) err('Microsoft 365 personal signs in at the consumers tenant and asks for nothing: preset { "tenant_id": "consumers" }, no fields, no env_overrides');
+    if (!deepEqual(work.env_overrides, { MS365_MCP_ORG_MODE: 'true' })) err('Microsoft 365 work turns organization tools on: env_overrides { "MS365_MCP_ORG_MODE": "true" }');
+    if (!deepEqual((work.fields ?? []).map((f) => [f.name, f.env, f.required]), [['tenant_id', 'MS365_MCP_TENANT_ID', false], ['client_id', 'MS365_MCP_CLIENT_ID', false]])) err('Microsoft 365 work asks for an optional tenant_id and client_id alone');
+    // Blank, the server would take `common`, where a personal account's refresh tokens are refused.
+    if ((work.fields ?? []).find((f) => f.name === 'tenant_id')?.default !== 'organizations') err('Microsoft 365 work signs in at organizations unless told a tenant: tenant_id default "organizations"');
+    for (const host of m.permissions?.network ?? []) if (!M365_HOSTS.includes(host)) err(`Microsoft 365 reaches only Microsoft's own hosts: ${host}`);
+    for (const host of M365_HOSTS) if (!(m.permissions?.network ?? []).includes(host)) err(`Microsoft 365 reaches ${host}`);
   },
   // Replaced the rclone draft (D2-c #10230 P1-2, P2-4; spec waves/active #13147).
   'dev.pill.nextcloud-files': (m, err) => {
@@ -3278,6 +3320,86 @@ async function selfTest() {
     ['windows claimed', (m) => { m.runtime.os_support = ['macos', 'linux', 'windows']; }],
     ['--transport open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transport'); }],
   ]) ok(flightyErrors(mutate).length > 0, `Flighty's policy refuses: ${what}`);
+  // Microsoft 365's policy passes the shipped manifest and catches each weakening.
+  const m365 = JSON.parse(readFileSync(join(ROOT, 'microsoft-365', 'pill-plugin.json'), 'utf8'));
+  const m365Errors = (mutate) => {
+    const m = structuredClone(m365);
+    mutate(m);
+    const errs = [];
+    POLICIES['dev.pill.microsoft-365'](m, (why) => errs.push(why));
+    return errs;
+  };
+  ok(m365Errors(() => {}).length === 0, `Microsoft 365's shipped manifest passes its policy (${m365Errors(() => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['another package', (m) => { m.install.package_spec = 'ms-365-mcp-server'; }],
+    ['another install strategy', (m) => { m.install.strategy = 'uv'; }],
+    ['install scripts on', (m) => { m.install.allow_scripts = true; }],
+    ['install scripts unsaid', (m) => { delete m.install.allow_scripts; }],
+    ['auto-update on', (m) => { m.install.no_auto_update = false; }],
+    ['another program', (m) => { m.runtime.command = 'ms365'; }],
+    ['another runtime mode', (m) => { m.runtime.mode = 'cli'; }],
+    ['another tier', (m) => { m.tier = 'custom'; }],
+    ['the OS keychain on', (m) => { delete m.runtime.env_overrides.MS365_MCP_USE_KEYTAR; }],
+    ['the OS keychain asked for', (m) => { m.runtime.env_overrides.MS365_MCP_USE_KEYTAR = 'true'; }],
+    ['tool definitions untrimmed', (m) => { delete m.runtime.env_overrides.MS365_MCP_TOOL_DEFINITION_BUDGET; }],
+    ['another override', (m) => { m.runtime.env_overrides.MS365_MCP_HTTP_LOCAL_FILE_TOOLS = 'true'; }],
+    ['every tool', (m) => { m.runtime.args = []; }],
+    ['a preset over the pattern', (m) => { m.runtime.args.push('--preset', 'all'); }],
+    ['http transport', (m) => { m.runtime.args.push('--http'); }],
+    ...M365_NEVER.map((tool) => [`${tool} open`, (m) => { m.runtime.args[1] = m.runtime.args[1].replace(new RegExp(`(?<=[:|])${tool}(?:\\||(?=\\)))`), ''); }]),
+    ['read_only unpinned', (m) => { delete m.runtime.tier_runtime; }],
+    ['read_only pinned otherwise', (m) => { m.runtime.tier_runtime.read_only = { args: ['--no-delete'] }; }],
+    ['standard pinned', (m) => { m.runtime.tier_runtime.standard = { args: ['--no-delete'] }; }],
+    ['an admin level', (m) => { m.runtime.capability_tiers.push('admin'); }],
+    ['one shared profile', (m) => { m.profiles.multi_profile = false; }],
+    ['the sign-in outside the profile', (m) => { delete m.profiles.file_envs.MS365_MCP_TOKEN_CACHE_PATH; }],
+    ['the account choice outside the profile', (m) => { delete m.profiles.file_envs.MS365_MCP_SELECTED_ACCOUNT_PATH; }],
+    ['logs outside the profile', (m) => { delete m.profiles.extra_dir_envs; }],
+    ['personal at the common tenant', (m) => { delete m.auth.providers[0].preset; }],
+    ['personal in organization mode', (m) => { m.auth.providers[0].env_overrides = { MS365_MCP_ORG_MODE: 'true' }; }],
+    ['work without organization mode', (m) => { delete m.auth.providers[1].env_overrides; }],
+    ['work at the common tenant', (m) => { delete m.auth.providers[1].fields[0].default; }],
+    ['work at another tenant by default', (m) => { m.auth.providers[1].fields[0].default = 'common'; }],
+    ['a tenant required', (m) => { m.auth.providers[1].fields[0].required = true; }],
+    ['a client secret asked for', (m) => { m.auth.providers[1].secrets = [{ name: 'client_secret', env: 'MS365_MCP_CLIENT_SECRET', label: 'Client secret' }]; }],
+    ['ways reordered', (m) => { m.auth.providers.reverse(); }],
+    ['a browser sign-in', (m) => { m.auth.providers[0].login_args = ['--auth-browser', '--login']; }],
+    ['signed out passes', (m) => { delete m.auth.providers[1].test_json_match; }],
+    ['another test', (m) => { m.auth.providers[0].test_mcp_tool.name = 'list-accounts'; }],
+    ['test by exit code', (m) => { m.auth.providers[0].test_args = ['--verify-login']; }],
+    ['another host', (m) => { m.permissions.network.push('example.com'); }],
+    ['a host dropped', (m) => { m.permissions.network.pop(); }],
+  ]) ok(m365Errors(mutate).length > 0, `Microsoft 365's policy refuses: ${what}`);
+  // Its pattern, as the server tests it (any case, unanchored).
+  const m365Tools = new RegExp(M365_TOOLS, 'i');
+  ok(M365_NEVER.every((tool) => !m365Tools.test(tool)), 'Microsoft 365 leaves out every tool it names');
+  for (const tool of ['verify-login', 'list-accounts', 'download-bytes', 'get-upload-url', 'send-mail', 'list-subscriptions', 'get-subscription', 'delete-subscription']) ok(m365Tools.test(tool), `Microsoft 365 keeps ${tool}`);
+  // A way in's own variables are read as every other, and held to the schema.
+  {
+    const wayEnv = structuredClone(m365);
+    wayEnv.auth.providers[1].env_overrides = { NODE_OPTIONS: '--require=x', TMPDIR: 'x' };
+    ok(envNames(wayEnv).filter(([where, n]) => where === 'auth.providers[work].env_overrides' && reservedAt(where, n)).length === 2, "a way in's own variables are checked");
+    const pluginSchema = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
+    const schemaErrors = (mutate) => {
+      const m = structuredClone(m365);
+      mutate(m);
+      return validate(pluginSchema, pluginSchema, m);
+    };
+    ok(schemaErrors(() => {}).length === 0, `Microsoft 365 passes the schema (${schemaErrors(() => {}).join('; ')})`);
+    ok(schemaErrors((m) => { m.auth.providers[1].env_overrides = { PATH: 'x' }; }).length > 0, "the schema refuses a way in's PATH");
+    ok(schemaErrors((m) => { m.auth.providers[1].env_overrides = { MS365_MCP_ORG_MODE: 'a b' }; }).length > 0, "the schema refuses a way in's value that is not plain");
+    ok(schemaErrors((m) => { m.runtime.env_overrides.MS365_MCP_TOOL_DEFINITION_BUDGET = '4096'; }).length > 0, 'the schema allows one tool definition budget alone');
+    ok(schemaErrors((m) => { m.runtime.mode = 'remote_mcp'; }).some((why) => /runtime\.mode/.test(why)), 'the schema pins no level on a hosted server');
+    // A hosted server is given no variables, as the Rust validator says too.
+    const hosted = (env) => {
+      const m = JSON.parse(readFileSync(join(ROOT, 'better-stack', 'pill-plugin.json'), 'utf8'));
+      const { flow, ...rest } = m.auth;
+      m.auth = { providers: ['a', 'b'].map((id) => ({ id, name: id, flow, ...rest, ...(env ? { env_overrides: { EXAMPLE_ORG: 'true' } } : {}) })) };
+      return validate(pluginSchema, pluginSchema, m).filter((why) => why.includes('env_overrides'));
+    };
+    ok(hosted(true).length > 0, "the schema refuses a way in's variables on a hosted server");
+    ok(hosted(false).length === 0, 'and says nothing of them where there are none');
+  }
   // Bigcapital's policy passes the shipped manifest and catches each weakening.
   const bigcapital = JSON.parse(readFileSync(join(ROOT, 'bigcapital', 'pill-plugin.json'), 'utf8'));
   const bigcapitalErrors = (mutate) => {

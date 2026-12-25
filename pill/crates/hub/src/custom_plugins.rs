@@ -193,7 +193,8 @@ fn setup_of(manifest: &IntegrationManifest) -> Vec<PluginSetupStep> {
 /// The variables a run is given beyond `runtime.env_overrides` that hold
 /// no secret, by name: the profile's own (its folder, its namespace or
 /// token folder, its other folders and files) and each field's (and its
-/// port's), every way's, once each, sorted. Never a preset's keys: those
+/// port's), every way's, once each, sorted, and what a way in sets itself
+/// (`auth.providers[].env_overrides`). Never a preset's keys: those
 /// are input names (`imap_port`), whose variables are their fields'. Its
 /// `profile_env_var` only where its isolation sets it (`keychain_namespace`,
 /// `oauth_token_set`), as the runner and the hub do.
@@ -209,6 +210,7 @@ fn extra_envs_of(manifest: &IntegrationManifest) -> Vec<String> {
         names.extend(profiles.seed_files.iter().filter_map(|seed| seed.env.clone()));
     }
     names.extend(manifest.field_envs());
+    names.extend(manifest.auth.providers.iter().flat_map(|provider| provider.env_overrides.keys().cloned()));
     names.into_iter().collect()
 }
 
@@ -332,6 +334,7 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         remote_mcp_url: runtime.remote_mcp_url.clone().or_else(|| runtime.remote_mcp_servers.first().map(|server| server.url.clone())),
         remote_mcp_servers: runtime.remote_mcp_servers.iter().map(|server| server.url.clone()).collect(),
         env_overrides: runtime.env_overrides.clone(),
+        provider_env_overrides: manifest.auth.providers.iter().filter(|provider| !provider.env_overrides.is_empty()).map(|provider| (provider.id.clone(), provider.env_overrides.clone())).collect(),
         proxy_allowed: runtime.proxy_allowed(),
         local_host_only: runtime.execution_locality == pill_plugin::integration::ExecutionLocality::LocalHostOnly,
         network_hosts: manifest.permissions.network.clone(),
@@ -1630,6 +1633,33 @@ mod tests {
         assert!(order.windows(2).all(|w| w[0] != w[1]), "each once: {order:?}");
         let home = browser.profiles.as_ref().and_then(|p| p.config_dir_env.clone()).expect("your-browser names its folder's variable");
         assert!(run.extra_envs.contains(&home), "{:?}", run.extra_envs);
+
+        // What a way in sets itself is among them: shown before a plugin
+        // that sets one is approved.
+        let m365 = execution_of(&built_in("microsoft-365"));
+        for name in ["MS365_MCP_ORG_MODE", "MS365_MCP_TENANT_ID", "MS365_MCP_TOKEN_CACHE_PATH", "MS365_MCP_LOG_DIR"] {
+            assert!(m365.extra_envs.iter().any(|said| said == name), "{name}: {:?}", m365.extra_envs);
+        }
+        // With its value, under the way in that sets it, and no other.
+        let said = serde_json::to_value(&m365).unwrap();
+        assert_eq!(said["provider_env_overrides"], json!({ "work": { "MS365_MCP_ORG_MODE": "true" } }));
+        assert_eq!(serde_json::from_value::<PluginExecution>(said.clone()).unwrap(), m365);
+        // A hub from before says none, and one that has none leaves it out.
+        let mut older = said;
+        older.as_object_mut().unwrap().remove("provider_env_overrides");
+        assert!(serde_json::from_value::<PluginExecution>(older).unwrap().provider_env_overrides.is_empty());
+        assert!(serde_json::to_value(&emails).unwrap().get("provider_env_overrides").is_none());
+        // A custom plugin's, whatever it sets, before it is approved.
+        let mut own = manifest("com.example.weatherdesk");
+        let way = own["auth"].take();
+        let (mut home, mut work) = (way.clone(), way);
+        (home["id"], home["name"]) = (json!("home"), json!("Home"));
+        (work["id"], work["name"]) = (json!("work"), json!("Work"));
+        work["env_overrides"] = json!({ "WEATHERDESK_API_HOST": "weather.example.net" });
+        own["auth"] = json!({ "providers": [home, work] });
+        let run = execution_of(&custom_entry(&own.to_string(), &Catalog::default()).unwrap().manifest);
+        assert_eq!(run.provider_env_overrides["work"]["WEATHERDESK_API_HOST"], "weather.example.net");
+        assert!(!run.provider_env_overrides.contains_key("home"));
 
         // A profile's namespace variable among the rest where its isolation
         // sets one (`keychain_namespace`, `oauth_token_set`), and never under

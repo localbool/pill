@@ -28,14 +28,18 @@ use crate::connections::{answer_line, drain, first_line, initialize, initialized
 const STDERR_MOST: usize = 8 * 1024;
 /// How long the rest of its stderr is waited for once it is ended.
 const STDERR_GRACE: Duration = Duration::from_millis(300);
+/// How long a server ended is waited for to be gone.
+const GONE_WAIT: Duration = Duration::from_secs(2);
 /// The id of the test tool's call: after every `tools/list` page's.
 const CALL_ID: u64 = 2 + TOOL_PAGES as u64;
 
 /// Runs the check on `prepared` (the server's program and fixed arguments,
-/// no caller's words) within `wait`: `Ok` when it passed, else what went
+/// no caller's words) within `wait`: `Ok(Some(()))` when it passed, else what went
 /// wrong, raw (the caller scrubs it). `expect_json`, where not empty, is
-/// what the test tool's text answer must say.
-pub(super) async fn check(prepared: &Prepared, probe: &McpProbe, expect_json: &BTreeMap<String, Value>, wait: Duration) -> Result<(), String> {
+/// what the test tool's text answer must say. `Ok(None)`: `stop` was done
+/// first. However it ends, its server is gone before this returns: nothing
+/// of it writes to the profile after.
+pub(super) async fn check(prepared: &Prepared, probe: &McpProbe, expect_json: &BTreeMap<String, Value>, wait: Duration, stop: impl Future<Output = ()>) -> Result<Option<()>, String> {
     let mut command = confined_command(prepared, None)?;
     command.env_clear().envs(&prepared.env).current_dir(&prepared.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
@@ -46,14 +50,21 @@ pub(super) async fn check(prepared: &Prepared, probe: &McpProbe, expect_json: &B
     let mut errors = tokio::spawn(drain(child.stderr.take().ok_or("no stderr")?, STDERR_MOST));
     let mut input = child.stdin.take().ok_or("no stdin")?;
     let mut output = BufReader::new(child.stdout.take().ok_or("no stdout")?).take(MCP_MOST as u64);
-    let talked = tokio::time::timeout(wait, talk(&mut input, &mut output, probe.tool.as_ref(), expect_json)).await;
+    let talked = tokio::select! {
+        biased;
+        () = stop => None,
+        talked = tokio::time::timeout(wait, talk(&mut input, &mut output, probe.tool.as_ref(), expect_json)) => Some(talked),
+    };
     drop(input);
     // The whole group goes now, before its stderr is read: a process it
     // started (a shell's `sleep`) would otherwise hold the pipe open.
     drop(group);
     let _ = child.start_kill();
+    // Gone, not only told to: at once, but for one stuck in the kernel.
+    let _ = tokio::time::timeout(GONE_WAIT, child.wait()).await;
+    let Some(talked) = talked else { return Ok(None) };
     let failed = match talked {
-        Ok(Ok(())) => return Ok(()),
+        Ok(Ok(())) => return Ok(Some(())),
         // The test tool answered: its own words are the reason, and the
         // server's stderr (FastMCP's `INFO: Processing request of type
         // ListToolsRequest`) is only noise beside them.

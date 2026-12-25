@@ -258,8 +258,25 @@ function signInFacts(signIns: readonly PluginSignIn[], brief?: boolean): Fact[] 
   return facts;
 }
 
+/** What a way in's own variables' fact says under them. */
+export const WAY_HELP = "Only when signed in this way.";
+
+/** Variables with their values, a line each. */
+export const setLines = (set: Record<string, string>): string[] => Object.entries(set).map(([k, v]) => `${k}=${v}`);
+
+/** The variables each way in sets on its own profiles' runs: a fact for each way, named as its setup steps are. */
+export function wayVariables(r: Pick<PluginRuns, "provider_env_overrides">): { k: string; lines: string[] }[] {
+  return Object.entries(r.provider_env_overrides ?? {}).map(([way, set]) => ({ k: `Variables, ${visible(way)}`, lines: setLines(set) }));
+}
+
+/** The variables said by name alone: none a way in sets, whose value `wayVariables` says. */
+export function moreVariables(r: Pick<PluginRuns, "extra_envs" | "provider_env_overrides">): string[] {
+  const said = new Set(Object.values(r.provider_env_overrides ?? {}).flatMap((set) => Object.keys(set)));
+  return r.extra_envs.filter((name) => !said.has(name));
+}
+
 /**
- * The facts: Runs, Variables, Installs, Triggers, Sign-in and checks, what its browser sign-ins set (Sign-in addresses,
+ * The facts: Runs, Variables (every run's, then each way in's), Installs, Triggers, Sign-in and checks, what its browser sign-ins set (Sign-in addresses,
  * Sign-in parameters, Scopes, Sign-in client, Redirect URI, Read-only limits, Accepts tokens for), Profile files, More
  * variables, Secret variables, Other machines, Network and Manifest. `brief` (Approve's confirm) keeps what decides it:
  * Runs, Installs, how many setup steps, the sign-in addresses and parameters in full, how many scopes each level asks
@@ -268,11 +285,13 @@ function signInFacts(signIns: readonly PluginSignIn[], brief?: boolean): Fact[] 
  */
 export function runsFacts(r: PluginRuns, opts: { machine: string; hash?: string; brief?: boolean; hashHelp?: string; proxyAllowed?: boolean }): Fact[] {
   const code = (s: string) => <code>{visible(s)}</code>;
-  const env = Object.entries(r.env_overrides);
+  const set = setLines(r.env_overrides);
+  const more = moreVariables(r);
   const i = r.install;
   const others = opts.proxyAllowed ?? r.proxy_allowed;
   const facts: Fact[] = [{ k: r.mode === "remote_mcp" ? "Server" : "Runs", v: code(runLine(r)), long: true }];
-  if (env.length && !opts.brief) facts.push({ k: "Variables", v: <Lines lines={env.map(([k, v]) => code(`${k}=${v}`))} />, long: true });
+  if (set.length && !opts.brief) facts.push({ k: "Variables", v: <Lines lines={set.map(code)} />, long: true });
+  if (!opts.brief) facts.push(...wayVariables(r).map((w): Fact => ({ k: w.k, v: <Lines lines={w.lines.map(code)} />, long: true, help: WAY_HELP })));
   const downloads = opts.brief ? [] : (i?.downloads ?? []).map((d) => <>{`${PLATFORM_WORDS[d.platform] ?? visible(d.platform)}: `}{code(d.url)}</>);
   const bounds = opts.brief ? [] : (i?.constraints ?? []).map(code);
   facts.push({ k: "Installs", v: downloads.length || bounds.length ? <Lines lines={[installSays(i, r.command), ...downloads, ...bounds]} /> : installSays(i, r.command), long: downloads.length > 0 || bounds.length > 0 });
@@ -289,7 +308,7 @@ export function runsFacts(r: PluginRuns, opts: { machine: string; hash?: string;
   }
   facts.push(...signInFacts(r.sign_ins ?? [], opts.brief));
   if (r.seed_files.length && !opts.brief) facts.push({ k: "Profile files", v: <Lines lines={r.seed_files.map(code)} />, long: true });
-  if (r.extra_envs.length && !opts.brief) facts.push({ k: "More variables", v: <Lines lines={r.extra_envs.map(code)} />, long: true });
+  if (more.length && !opts.brief) facts.push({ k: "More variables", v: <Lines lines={more.map(code)} />, long: true });
   if (r.secret_envs.length && !opts.brief) facts.push({ k: "Secret variables", v: <Lines lines={r.secret_envs.map(code)} />, long: true, help: SECRETS_HELP });
   facts.push({ k: "Other machines", v: otherMachinesSays(others, opts.machine, r) });
   if (others && r.mode !== "remote_mcp" && !opts.brief) {

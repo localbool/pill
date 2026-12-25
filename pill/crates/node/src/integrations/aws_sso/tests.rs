@@ -223,7 +223,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 
 /// A runner whose `aws` prints what it was given.
 fn runner(dir: &std::path::Path) -> Runner {
-    let runner = Runner { data: dir.join("data"), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable };
+    let runner = Runner { data: dir.join("data"), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
     std::fs::create_dir_all(runner.bin()).unwrap();
     let file = runner.bin().join("aws");
     crate::test_files::write_executable(&file, format!("#!/bin/sh\necho \"key=$AWS_ACCESS_KEY_ID secret=$AWS_SECRET_ACCESS_KEY token=$AWS_SESSION_TOKEN region=$AWS_REGION\"\necho \"leaked={ACCESS} {REFRESH} {CLIENT_SECRET}\"\necho \"args=$*\"\n"));

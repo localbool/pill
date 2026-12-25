@@ -257,12 +257,18 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
   const i = o.install && typeof o.install === "object" ? obj(o.install) : null;
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(obj(o.env_overrides))) if (k) env[k] = str(v);
+  const ways: Record<string, Record<string, string>> = {};
+  for (const [way, set] of Object.entries(obj(o.provider_env_overrides))) {
+    const own = Object.entries(obj(set)).filter(([k]) => k);
+    if (way && own.length) ways[way] = Object.fromEntries(own.map(([k, v]) => [k, str(v)]));
+  }
   return {
     mode: str(o.mode) || "cli",
     ...(str(o.command) ? { command: str(o.command) } : {}),
     args: words(o.args),
     ...(str(o.remote_mcp_url) ? { remote_mcp_url: str(o.remote_mcp_url) } : {}),
     env_overrides: env,
+    ...(Object.keys(ways).length ? { provider_env_overrides: ways } : {}),
     // On unless the hub says no outright: every plugin is reachable from elsewhere by default (the owner's off is on
     // its connection).
     proxy_allowed: o.proxy_allowed !== false,

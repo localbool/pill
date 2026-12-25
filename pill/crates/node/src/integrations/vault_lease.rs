@@ -990,7 +990,7 @@ esac
     /// A runner whose own installs hold `program`, a script that logs
     /// its words to `<dir>/calls.log` (outside the node's data).
     fn runner(dir: &Path, program: &str, script: &str) -> (Runner, PathBuf) {
-        let runner = Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: super::super::Clipboard::Unavailable };
+        let runner = Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: super::super::Clipboard::Unavailable, mcp: None };
         std::fs::create_dir_all(runner.bin()).unwrap();
         let log = dir.join("calls.log");
         let file = runner.bin().join(program);
@@ -1151,7 +1151,7 @@ esac
     /// F8: one vault however its integration's id is spelled.
     #[test]
     fn a_vaults_key_reads_its_integration_in_any_case() {
-        let runner = Runner { data: PathBuf::from("/x"), path: OsString::new(), clipboard: super::super::Clipboard::Unavailable };
+        let runner = Runner { data: PathBuf::from("/x"), path: OsString::new(), clipboard: super::super::Clipboard::Unavailable, mcp: None };
         assert_eq!(key_of(&runner, &spec(" BitWarden ", "bw")), key_of(&runner, &spec("bitwarden", "bw")));
     }
 

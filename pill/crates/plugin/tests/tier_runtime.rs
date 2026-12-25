@@ -219,10 +219,17 @@ fn a_levels_pins_are_checked_whole() {
     set(&mut pinned_args, &["runtime", "args"], json!(["--quiet"]));
     says(&wrong(pinned_args), "runtime.args already");
 
-    // A cli that offers levels alone.
-    let mut server = with_pins(json!({ "read_only": { "env": { "CHAT_READONLY": "1" } } }));
+    // A cli, or a stdio server (the hub hosts one for each level that pins
+    // something), held to the same checks; never a hosted server.
+    let mut server = with_pins(json!({ "read_only": { "args": ["--read-only"], "env": { "CHAT_READONLY": "1" } } }));
     set(&mut server, &["runtime", "mode"], json!("stdio_mcp"));
-    says(&wrong(server), "for a cli");
+    let served = ok(server.clone());
+    assert_eq!(served.runtime.tier_pins(Some(CapabilityTier::ReadOnly)).args, v(&["--read-only"]));
+    let mut unsafe_pin = server.clone();
+    set(&mut unsafe_pin, &["runtime", "tier_runtime"], json!({ "read_only": { "env": { "NODE_OPTIONS": "x" } } }));
+    says(&wrong(unsafe_pin), "may not be set");
+    set(&mut server, &["runtime", "mode"], json!("remote_mcp"));
+    says(&wrong(server), "runs no program to pin");
     let mut unoffered = with_pins(json!({ "read_only": { "env": { "CHAT_READONLY": "1" } } }));
     unoffered["runtime"].as_object_mut().unwrap().remove("capability_tiers");
     says(&wrong(unoffered), "needs runtime.capability_tiers");

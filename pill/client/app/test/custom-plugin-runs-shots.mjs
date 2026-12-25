@@ -42,6 +42,8 @@ const EXECUTION = {
   command: "example",
   args: ["--no-color"],
   env_overrides: { DO_NOT_TRACK: "1", EXAMPLE_NO_UPDATE_CHECK: "1", EXAMPLE_TELEMETRY: "off" },
+  // A way in's own, drawn with their values as "Variables, work".
+  provider_env_overrides: { work: { EXAMPLE_API_HOST: "api.work.example.com", EXAMPLE_ORG_MODE: "true" } },
   proxy_allowed: true,
   network_hosts: ["api.example.com"],
   install: {
@@ -55,12 +57,12 @@ const EXECUTION = {
   },
   triggers: [{ id: "deploys.failed", name: "Deploy failed", kind: "poll", args: ["deploys", "list", "--status", "failed", "--after={cursor}", "--json"], every_secs: 60 }],
   setup: [
-    { step: "login", args: ["auth", "login", "--web"] },
-    { step: "test", args: ["auth", "status", "--json"] },
-    { step: "logout", args: ["auth", "logout"] },
+    { step: "login", provider: "work", args: ["auth", "login", "--web"] },
+    { step: "test", provider: "work", args: ["auth", "status", "--json"] },
+    { step: "logout", provider: "work", args: ["auth", "logout"] },
   ],
   seed_files: ["config/settings.json"],
-  extra_envs: ["EXAMPLE_CACHE_DIR", "EXAMPLE_CONFIG_DIR"],
+  extra_envs: ["EXAMPLE_API_HOST", "EXAMPLE_CACHE_DIR", "EXAMPLE_CONFIG_DIR", "EXAMPLE_ORG_MODE"],
   secret_envs: ["EXAMPLE_TOKEN"],
   sign_ins: [
     {

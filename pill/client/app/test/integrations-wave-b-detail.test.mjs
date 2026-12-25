@@ -967,6 +967,18 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
   const full = W.runsFacts(runs, { machine: "Mac mini", hash });
   assert.deepEqual(full.map((f) => f.k), ["Runs", "Variables", "Installs", "Triggers", "Sign-in and checks", "Profile files", "More variables", "Secret variables", "Other machines", "Network", "Manifest"]);
   assert.equal(full.find((f) => f.k === "Sign-in and checks").help, W.SETUP_HELP);
+  // A way in's own variables: with their values, under its id, beside the ones every run is given; not again by name
+  // among the rest. The code is drawn by a stub here, so what is pushed is read from the lines each fact is given.
+  const ways = { ...runs, provider_env_overrides: { work: { EXAMPLE_ORG: "true" } }, extra_envs: ["EXAMPLE_CACHE_DIR", "EXAMPLE_ORG"] };
+  assert.deepEqual(W.runsFacts(ways, { machine: "Mac mini" }).map((f) => f.k).filter((k) => /ariables$/.test(k)), ["Variables", "More variables", "Secret variables"]);
+  assert.equal(W.runsFacts(ways, { machine: "Mac mini" }).find((f) => f.k === "Variables, work").help, W.WAY_HELP);
+  assert.deepEqual(W.wayVariables(ways), [{ k: "Variables, work", lines: ["EXAMPLE_ORG=true"] }]);
+  assert.equal(W.wayVariables({ provider_env_overrides: { "w\u202eork": { A: "1" } } })[0].k, "Variables, w\\u{202e}ork");
+  assert.deepEqual(W.moreVariables(ways), ["EXAMPLE_CACHE_DIR"]);
+  assert.deepEqual([W.wayVariables(runs), W.moreVariables(runs)], [[], ["EXAMPLE_CACHE_DIR"]], "a hub that says none");
+  const only = W.runsFacts({ ...ways, env_overrides: {}, extra_envs: ["EXAMPLE_ORG"] }, { machine: "Mac mini" }).map((f) => f.k);
+  assert.ok(only.includes("Variables, work") && !only.includes("Variables") && !only.includes("More variables"), "said though no run sets any, and once");
+  assert.ok(!W.runsFacts(ways, { machine: "Mac mini", brief: true }).some((f) => f.k.startsWith("Variables")), "the confirm leaves them to the page");
   // n2: the secrets' variables apart, by name, and said to be names alone.
   assert.equal(full.find((f) => f.k === "Secret variables").help, W.SECRETS_HELP);
   // n5: the hosts' help says a profile's own site is reached too; no hosts named, None.
@@ -1190,6 +1202,9 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
     ],
   });
   assert.equal(API.readRuns({}).sign_ins, undefined, "a hub from before it says none");
+  // A way in's own variables, with their values; an empty one, or anything else said there, is none.
+  assert.deepEqual(API.readRuns({ provider_env_overrides: { work: { ORG: "true", "": "x" }, home: {}, odd: "x" } }).provider_env_overrides, { work: { ORG: "true" } });
+  assert.ok(!("provider_env_overrides" in API.readRuns({})));
   const bare = API.readCatalogAnswer({ plugins: [{ id: "x.y", name: "Y", state: "ok" }] }).plugins[0];
   assert.deepEqual([bare.runs, bare.manifest_sha256], [undefined, undefined]);
   assert.equal(API.readRuns(null), undefined);

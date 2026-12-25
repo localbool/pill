@@ -27,13 +27,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use pill_plugin::integration::RuntimeMode;
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, DEFAULT_PROFILE};
 use pill_proto::{Command, IntegrationProfileId, Millis, NodeId, RetentionPurge, RetentionSource, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::integrations::{Catalog, Entry};
-use crate::mcp_proxy::{bundle_member_key, bundle_member_name, deduped_server_name, integration_server_id, integration_server_name, legacy_bundle_member_name, legacy_deduped_server_name, legacy_integration_server_name};
+use crate::mcp_proxy::{bundle_member_key, bundle_member_name, deduped_server_name, integration_server_id, integration_server_name, legacy_bundle_member_name, legacy_deduped_server_name, legacy_integration_server_name, stdio_server_ids};
 use crate::transcripts::{RetentionJob, RetentionOrder, RetentionScope, RetentionSpan};
 use crate::way_in::WayIn;
 
@@ -387,9 +388,13 @@ fn server_names(entry: &Entry, slug: Option<&str>, many: bool, key: Option<&str>
     let members = &entry.manifest.runtime.remote_mcp_servers;
     let mut out = vec![(name.clone(), false), (legacy.clone(), false)];
     if let Some(key) = key {
-        let id = integration_server_id(&entry.id, key);
-        out.push((deduped_server_name(&name, &id), true));
-        out.push((legacy_deduped_server_name(&legacy, &id), true));
+        // A `stdio_mcp` server has one id more for each level that pins its
+        // own switches: all of them, whatever the manifest pins now.
+        let ids = if entry.manifest.runtime.mode == RuntimeMode::StdioMcp { stdio_server_ids(&entry.id, key).to_vec() } else { vec![integration_server_id(&entry.id, key)] };
+        for id in ids {
+            out.push((deduped_server_name(&name, &id), true));
+            out.push((legacy_deduped_server_name(&legacy, &id), true));
+        }
     }
     for member in members.iter().map(|member| member.id.as_str()) {
         let (now, before) = (bundle_member_name(&name, member), legacy_bundle_member_name(&legacy, member));

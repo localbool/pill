@@ -137,12 +137,18 @@ pub use pill_proto::integrations_exec::{is_dangerous_env, DANGEROUS_ENV, DANGERO
 pub const OPT_OUT_VALUES: &[&str] = &["", "0", "1", "true", "false", "on", "off", "yes", "no", "never", "none", "disabled", "auto"];
 
 /// Exact `name = value` overrides allowed beyond [`OPT_OUT_VALUES`], each
-/// as written: a switch whose only "off" spelling is a word of its own.
+/// as written: a switch whose only "off" spelling is a word of its own, or
+/// a limit that keeps a server's answers within what the hub holds.
 pub const PINNED_ENV_OVERRIDES: &[(&str, &str)] = &[
     // Fern-generated CLIs (ElevenLabs): the file backend under the profile's
     // config folder, never the macOS login Keychain or Windows Credential
     // Manager, which hold the member's own sign-in.
     ("FERN_CLI_CREDENTIAL_STORE", "file"),
+    // Microsoft 365: trims each tool's request-body schema past this many
+    // bytes, so a work account's whole `tools/list` stays within what the
+    // hub keeps of a server's list (`TOOLS_CACHE_BYTES_MOST`); a tool past
+    // it would be refused.
+    ("MS365_MCP_TOOL_DEFINITION_BUDGET", "2048"),
 ];
 
 /// A program's file name, lower case, without `.exe` or a trailing version
@@ -1261,8 +1267,10 @@ pub struct IntegrationRuntime {
     /// `{"read_only": {"args": ["--mode=read"]}}` for a tool whose switch
     /// is a flag): the
     /// tool's own switch holds the level, not the agent's good faith. For a
-    /// `cli` only ([`Self::tier_pins`]). A caller may never pass a flag any
-    /// level pins ([`IntegrationManifest::caller_blocked_flags`]).
+    /// `cli` ([`Self::tier_pins`]), or a `stdio_mcp` server, which the hub
+    /// then hosts once more for each level that pins something. A caller
+    /// may never pass a flag any level pins
+    /// ([`IntegrationManifest::caller_blocked_flags`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_runtime: Option<TierRuntime>,
     /// The highest level a call from another machine or a sandbox runs at
@@ -3197,6 +3205,13 @@ pub struct AuthProvider {
     pub secrets: Vec<AuthSecret>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preset: BTreeMap<String, Value>,
+    /// Variables set on every run of a profile that signs in this way, its
+    /// sign-in, sign-out and check too: the tool's own switch for the kind
+    /// of account (`{"MS365_MCP_ORG_MODE": "true"}` for a work account).
+    /// Plain values, never a variable a profile, a secret, an input,
+    /// `runtime.env_overrides` or a level sets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<IntegrationOauth>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3240,6 +3255,10 @@ pub struct AuthProvider {
 
 /// The longest a `qr_code` way's `scan_hint` may be, in characters.
 pub const SCAN_HINT_MOST: usize = 120;
+
+/// The variables a way in with no provider sets: none (an auth with one
+/// way says them in `runtime.env_overrides`).
+static NO_WAY_ENV: BTreeMap<String, String> = BTreeMap::new();
 
 /// An AWS IAM Identity Center sign-in (`auth.aws_sso`, a `device_code`
 /// way's): the hosting machine runs the OIDC device flow itself, keeps the
@@ -3343,6 +3362,8 @@ pub struct AuthWay<'a> {
     pub fields: &'a [AuthField],
     pub secrets: &'a [AuthSecret],
     pub preset: &'a BTreeMap<String, Value>,
+    /// What it sets on every run of its profiles ([`AuthProvider::env_overrides`]).
+    pub env_overrides: &'a BTreeMap<String, String>,
     pub oauth: Option<&'a IntegrationOauth>,
     pub login_args: &'a [String],
     /// The program reads the pasted code on its standard input.
@@ -3431,6 +3452,7 @@ impl IntegrationAuth {
                     fields: &p.fields,
                     secrets: &p.secrets,
                     preset: &p.preset,
+                    env_overrides: &p.env_overrides,
                     oauth: p.oauth.as_ref(),
                     login_args: &p.login_args,
                     login_stdin_code: p.login_stdin_code,
@@ -3461,6 +3483,7 @@ impl IntegrationAuth {
                 fields: &self.fields,
                 secrets: &self.secrets,
                 preset: &self.preset,
+                env_overrides: &NO_WAY_ENV,
                 oauth: self.oauth.as_ref(),
                 login_args: &self.login_args,
                 login_stdin_code: self.login_stdin_code,
@@ -5488,15 +5511,15 @@ impl IntegrationManifest {
         }
     }
 
-    /// `runtime.tier_runtime`: for a `cli` that names the levels it
-    /// offers, each level listed one it offers and pinning something; its
+    /// `runtime.tier_runtime`: for a `cli` or a `stdio_mcp` server that
+    /// names the levels it offers, each level listed one it offers and pinning something; its
     /// flags long, one word each, bounded and unique; its variables none a
     /// profile, a secret, an override, the isolation or the baseline holds
     /// (nor one the hosting node refuses), each value short and plain.
     fn check_tier_runtime(&self, levels: &TierRuntime, wrong: &mut Vec<String>) {
         let runtime = &self.runtime;
-        if runtime.mode != RuntimeMode::Cli {
-            wrong.push("runtime.tier_runtime is for a cli: only a program run per call knows its caller's level".into());
+        if !matches!(runtime.mode, RuntimeMode::Cli | RuntimeMode::StdioMcp) {
+            wrong.push("runtime.tier_runtime is for a cli or a stdio_mcp server: a hosted server runs no program to pin".into());
         }
         let offered = &runtime.capability_tiers;
         if offered.is_empty() {
@@ -5553,6 +5576,45 @@ impl IntegrationManifest {
                 if value.len() > TIER_PIN_VALUE_MAX || !tier_pin_value().is_match(value) {
                     wrong.push(format!("{at}={value:?} is not a plain value (at most {TIER_PIN_VALUE_MAX} letters, digits and . _ , : + -)"));
                 }
+            }
+        }
+    }
+
+    /// `auth.providers[].env_overrides`: for a program pill runs, held as a
+    /// level's variables are ([`Self::check_tier_runtime`]): none a
+    /// profile, a secret, an input, `runtime.env_overrides`, a level, the
+    /// isolation or the baseline holds (nor one the hosting node refuses),
+    /// each value short and plain.
+    fn check_way_env_overrides(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
+        if way.env_overrides.is_empty() {
+            return;
+        }
+        let at = format!("{}.env_overrides", way.at());
+        if self.runtime.mode == RuntimeMode::RemoteMcp {
+            wrong.push(format!("{at} is for a program pill runs: a hosted server is given no variables"));
+        }
+        if way.env_overrides.len() > TIER_PINS_MOST {
+            wrong.push(format!("{at} sets more than {TIER_PINS_MOST} variables"));
+        }
+        let reserved = self.reserved_envs();
+        let levels = self.runtime.tier_runtime.as_ref();
+        for (name, value) in way.env_overrides {
+            let here = format!("{at} {name}");
+            if !env_name().is_match(name) {
+                wrong.push(format!("{here} is not an environment variable name (A-Z, 0-9, _)"));
+            } else if crate::runner::TELEMETRY_BASELINE.iter().any(|(key, _)| *key == name.as_str()) {
+                wrong.push(format!("{here} is a variable pill forces"));
+            } else if env_reserved_by_node(name) {
+                wrong.push(format!("{here} changes what program runs, what it loads, where it connects or where its files live, and may not be set"));
+            } else if reserved.contains(name) {
+                wrong.push(format!("{here} is a profile, secret or input variable: a way in never moves a profile's folders, replaces a secret or answers for the member"));
+            } else if self.runtime.env_overrides.contains_key(name) {
+                wrong.push(format!("{here} is in runtime.env_overrides already: set it once, for every way in or for this one"));
+            } else if levels.is_some_and(|levels| CapabilityTier::ALL.into_iter().any(|tier| levels.given(tier).is_some_and(|pins| pins.env.contains_key(name)))) {
+                wrong.push(format!("{here} is in runtime.tier_runtime too: a level's switch is never a way in's to set"));
+            }
+            if value.len() > TIER_PIN_VALUE_MAX || !tier_pin_value().is_match(value) {
+                wrong.push(format!("{here}={value:?} is not a plain value (at most {TIER_PIN_VALUE_MAX} letters, digits and . _ , : + -)"));
             }
         }
     }
@@ -6166,7 +6228,8 @@ impl IntegrationManifest {
     /// The variables a profile's non-secret values reach the program in
     /// (`auth.fields[].env`, their ports' `env`): its own values first, else
     /// a field's default, a chosen option's `set` and the way's `preset`
-    /// (under the names other ways ask with). Checked as
+    /// (under the names other ways ask with), and what the way itself sets
+    /// ([`AuthProvider::env_overrides`]). Checked as
     /// [`Self::check_given_fields`] does, and every variable one no one
     /// else owns.
     pub fn profile_field_envs(&self, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
@@ -6201,6 +6264,16 @@ impl IntegrationManifest {
             }
             out.insert((*env).to_owned(), value.clone());
         }
+        let inputs = self.field_envs();
+        for (env, value) in self.way(provider)?.env_overrides {
+            if !env_name().is_match(env) || env_reserved_by_node(env) || owned.contains(env) || inputs.contains(env) || self.runtime.env_overrides.contains_key(env) {
+                return Err(format!("{env} may not be set by a way in"));
+            }
+            if value.chars().any(pill_proto::breaks_line) {
+                return Err(format!("{env}'s value holds a control character"));
+            }
+            out.insert(env.clone(), value.clone());
+        }
         Ok(out)
     }
 
@@ -6219,7 +6292,12 @@ impl IntegrationManifest {
             }
         }
         for (key, value) in fields {
-            values.insert(key.clone(), value.clone());
+            // An optional field left blank takes its default, where it has
+            // one: cleared, it says nothing of its own.
+            let left_blank = value.is_empty() && way.fields.iter().any(|field| field.name == *key && !field.required && field.default.is_some());
+            if !left_blank {
+                values.insert(key.clone(), value.clone());
+            }
         }
         // A chosen option's `set` fills what the member left to it.
         for field in way.fields.iter().filter(|field| field.field_type == FieldType::Select) {
@@ -7786,6 +7864,7 @@ impl IntegrationManifest {
         self.check_telegram_auth(way, wrong);
         self.check_remote_mcp_api_key(way, wrong);
         self.check_way_os_support(way, wrong);
+        self.check_way_env_overrides(way, wrong);
         self.check_local_secret_import(way, wrong);
         if way.flow != AuthFlow::ExtensionPair && way.extension_pair.is_some() {
             wrong.push(format!("{at}.extension_pair is only for flow extension_pair"));

@@ -427,6 +427,8 @@ export interface PluginRuns {
   remote_mcp_url?: string;
   /** Variables set on every run. */
   env_overrides: Record<string, string>;
+  /** Variables a way in sets on every run of its own profiles, by the way's id. Their names are in `extra_envs` too. */
+  provider_env_overrides?: Record<string, Record<string, string>>;
   /** Other machines may call it through its own: always true from the hub; the owner's off is on its connection. */
   proxy_allowed: boolean;
   /**

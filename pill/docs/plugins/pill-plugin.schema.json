@@ -1906,7 +1906,7 @@
         },
         "env_overrides": {
           "type": "object",
-          "description": "Set on every run: the tool's own telemetry and update-check opt-outs. Names are upper case and `safe_env_name`; values are opt-outs only (`opt_out_value`). A tool's own `*PAGER`, `*EDITOR` or `*VISUAL` (`AWS_PAGER`) may only be set empty (bare `PAGER`, `EDITOR` and `VISUAL` are the person's own and never set), and pill's baseline variables (`DO_NOT_TRACK`, `NO_UPDATE_NOTIFIER`, `OTEL_SDK_DISABLED`, `DISABLE_TELEMETRY`) only to `1` (or its equal `true`). One exact pair is allowed beyond the opt-outs (`PINNED_ENV_OVERRIDES`): `FERN_CLI_CREDENTIAL_STORE` `file`, which keeps Fern-generated CLIs off the OS credential store. Profile isolation and secret variables and pill's zero-telemetry baseline win over these. A remote MCP takes none.",
+          "description": "Set on every run: the tool's own telemetry and update-check opt-outs. Names are upper case and `safe_env_name`; values are opt-outs only (`opt_out_value`). A tool's own `*PAGER`, `*EDITOR` or `*VISUAL` (`AWS_PAGER`) may only be set empty (bare `PAGER`, `EDITOR` and `VISUAL` are the person's own and never set), and pill's baseline variables (`DO_NOT_TRACK`, `NO_UPDATE_NOTIFIER`, `OTEL_SDK_DISABLED`, `DISABLE_TELEMETRY`) only to `1` (or its equal `true`). Two exact pairs are allowed beyond the opt-outs (`PINNED_ENV_OVERRIDES`): `FERN_CLI_CREDENTIAL_STORE` `file`, which keeps Fern-generated CLIs off the OS credential store, and `MS365_MCP_TOOL_DEFINITION_BUDGET` `2048`, which keeps Microsoft 365's list of tools within what the hub keeps of one. Profile isolation and secret variables and pill's zero-telemetry baseline win over these. A remote MCP takes none.",
           "propertyNames": {
             "$ref": "#/$defs/safe_env_name"
           },
@@ -1923,6 +1923,9 @@
             },
             "^FERN_CLI_CREDENTIAL_STORE$": {
               "const": "file"
+            },
+            "^MS365_MCP_TOOL_DEFINITION_BUDGET$": {
+              "const": "2048"
             }
           },
           "additionalProperties": {
@@ -2260,7 +2263,7 @@
           "description": "For `mode: cli` alone: a call held to `read_only` (its grant, its profile, or a call from elsewhere held down by `proxy_max_tier`) may pipe its own standard input (`integration_exec`'s `stdin`). Left out, a read-only call given any `stdin`, an empty one included, is refused on the hub and again on the hosting node before anything runs: a tool reading a script, a query or a request body from its standard input would act on words no `tier_subcommands.read_only` prefix ever saw. Only for a CLI whose read-only subcommands read their input as data (Betterleaks' `stdin` and `redact`); `true` needs `capability_tiers` to offer `read_only` when it names levels. Never on an MCP server."
         },
         "tier_runtime": {
-          "description": "Per level, the long flags and variables pill pins on an agent's run at that level, the tool's own switch holding the level: `{ \"read_only\": { \"env\": { \"WACLI_READONLY\": \"1\" } } }` (wacli), `{ \"read_only\": { \"args\": [\"--mode=read\"] } }` (a tool whose switch is a flag). The flags go after the profile's own flag, ahead of every word of the caller's; the variables are set beside `env_overrides` (never one it, a profile, a secret, the isolation or the telemetry baseline sets). A run whose caller's level is unknown takes the lowest level offered. A caller may never pass a flag any level pins. Never on the host's own setup steps (sign-in, tests). For a `cli` alone, with `capability_tiers`.",
+          "description": "Per level, the long flags and variables pill pins on an agent's run at that level, the tool's own switch holding the level: `{ \"read_only\": { \"env\": { \"WACLI_READONLY\": \"1\" } } }` (wacli), `{ \"read_only\": { \"args\": [\"--mode=read\"] } }` (a tool whose switch is a flag). The flags go after the profile's own flag, ahead of every word of the caller's; the variables are set beside `env_overrides` (never one it, a profile, a secret, the isolation or the telemetry baseline sets). A run whose caller's level is unknown takes the lowest level offered. A caller may never pass a flag any level pins. Never on the host's own setup steps (sign-in, tests). For a `cli`, or a `stdio_mcp` server, which the hub then hosts once more for each level that pins something (`{ \"read_only\": { \"args\": [\"--read-only\"] } }`, Microsoft 365); its Read-only calls are still held to tools it lists as read-only. With `capability_tiers`.",
           "type": "object",
           "propertyNames": {
             "enum": [
@@ -2588,7 +2591,10 @@
             "type": "object",
             "properties": {
               "mode": {
-                "const": "cli"
+                "enum": [
+                  "cli",
+                  "stdio_mcp"
+                ]
               },
               "capability_tiers": {
                 "minItems": 1
@@ -4920,6 +4926,7 @@
           "fields",
           "secrets",
           "preset",
+          "env_overrides",
           "oauth",
           "login_args",
           "login_stdin_code",
@@ -4990,6 +4997,19 @@
           },
           "additionalProperties": {
             "$ref": "#/$defs/preset_value"
+          }
+        },
+        "env_overrides": {
+          "type": "object",
+          "description": "Variables set on every run of a profile that signs in this way, its sign-in, sign-out and check too: the tool's own switch for the kind of account (`{ \"MS365_MCP_ORG_MODE\": \"true\" }`, Microsoft 365's work accounts). At most 8, values plain (letters, digits, `. _ , : + -`). Never a variable a profile, a secret, an input, `runtime.env_overrides` or a level sets, nor one pill reserves. Never for `remote_mcp`.",
+          "maxProperties": 8,
+          "propertyNames": {
+            "$ref": "#/$defs/safe_env_name"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9._,:+-]*$"
           }
         },
         "oauth": {
@@ -6054,6 +6074,46 @@
         "agent_hints"
       ],
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "const": "remote_mcp"
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "auth": {
+                "type": "object",
+                "properties": {
+                  "providers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "env_overrides": false
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         {
           "if": {
             "type": "object",

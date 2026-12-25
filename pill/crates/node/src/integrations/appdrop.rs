@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn only_the_pinned_package_in_the_nodes_own_installs_is_used() {
         let data = scratch("pkg");
-        let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: crate::integrations::Clipboard::Unavailable };
+        let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
         assert!(package_dir(&runner).unwrap_err().contains("not installed"));
         let package = runner.install_dir(APPDROP_PLUGIN_ID, APPDROP_VERSION).unwrap().join("node_modules").join(APPDROP_PACKAGE);
         std::fs::create_dir_all(&package).unwrap();
@@ -625,7 +625,7 @@ export async function gitBranch() { return null; }
         }
         let data = scratch("e2e");
         let work = scratch("e2ework");
-        let runner = Runner { data: data.clone(), path, clipboard: crate::integrations::Clipboard::Unavailable };
+        let runner = Runner { data: data.clone(), path, clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
         stub_package(&runner);
         let plist = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>dev.pill.demo</string>
@@ -659,7 +659,7 @@ export async function gitBranch() { return null; }
         let data = scratch("run");
         let work = scratch("runwork");
         std::fs::write(work.join("App.ipa"), b"PK").unwrap();
-        let runner = Runner { data: data.clone(), path: std::env::var_os("PATH").unwrap_or_default(), clipboard: crate::integrations::Clipboard::Unavailable };
+        let runner = Runner { data: data.clone(), path: std::env::var_os("PATH").unwrap_or_default(), clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
         match inspect(&runner, &work.join("App.ipa").to_string_lossy(), &[data.to_string_lossy().into_owned()]).await {
             IntegrationResult::Refused { reason } => assert!(reason.contains("outside") || reason.contains("not a build"), "{reason}"),
             other => panic!("{other:?}"),

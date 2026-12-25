@@ -1586,7 +1586,7 @@ async fn smoke_proxied_saas_clis_through_the_real_proxy() {
     use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, IntegrationRunSpec, InstallOrder};
     let (Ok(plan), Ok(data)) = (std::env::var("PILL_SMOKE_PLAN"), std::env::var("PILL_SMOKE_DATA")) else { return };
     let plans: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(plan).unwrap()).unwrap();
-    let runner = crate::integrations::Runner { data: PathBuf::from(&data), path: std::env::var_os("PATH").unwrap_or_default(), clipboard: crate::integrations::Clipboard::Unavailable };
+    let runner = crate::integrations::Runner { data: PathBuf::from(&data), path: std::env::var_os("PATH").unwrap_or_default(), clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
     std::fs::create_dir_all(runner.data.join(crate::integrations::DIR)).unwrap();
     eprintln!("smoke on {:?}", net());
     // A file secret's dummy: `$PILL_SMOKE_FILE_SECRET`'s file (a service
@@ -2488,7 +2488,7 @@ mod live_w0 {
             println!("live: {kind}: exit {code:?}; out {out:?}; err {err:?}");
             left_nothing(&install, &profile, &name);
             assert_eq!(std::fs::remove_dir_all(&profile).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "a plain walk stops there");
-            let runner = crate::integrations::Runner { data: install.clone(), path: Default::default(), clipboard: crate::integrations::Clipboard::Unavailable };
+            let runner = crate::integrations::Runner { data: install.clone(), path: Default::default(), clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
             let wiped = tokio::runtime::Runtime::new().unwrap().block_on(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }));
             match (&wiped, kind) {
                 (IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }, "shut") => {}

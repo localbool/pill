@@ -37,7 +37,10 @@ use std::time::Duration;
 use common::mcp::*;
 use common::*;
 use pill_hub::integrations::Catalog;
-use pill_hub::mcp_proxy::{integration_server_id, integration_server_name};
+use pill_hub::mcp_proxy::{integration_server_id, integration_server_name, integration_tier_server_id};
+use pill_proto::integrations_exec::{
+    IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepSessionState, INTEGRATION_EXEC_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_MCP_JSON_PROBE_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE,
+};
 use pill_proto::wire::{HubFrame, NodeFrame};
 use pill_proto::{McpHostCatalog, McpHostSpec, McpProxyReply, McpTransport, MCP_ACCESS_DENIED};
 use serde_json::{json, Value};
@@ -321,6 +324,121 @@ async fn a_bound_integrations_call_keeps_the_servers_name_with_its_threads_taint
     reply(&mut studio, "r-3").await;
     hub.stop();
     assert_eq!(kept(&hub.data), [(profiles[0].clone(), format!("mcp:{name}")), (profiles[0].clone(), "search".to_owned())]);
+}
+
+/// The next order of an integration `node` is sent, answered with `result`.
+async fn ordered(node: &mut StandIn, result: impl FnOnce(&IntegrationOp) -> IntegrationResult) -> IntegrationOp {
+    let order = node.until("an integration order", |f| if let HubFrame::Integration(order) = f { Some(order.clone()) } else { None }).await;
+    let result = result(&order.op);
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result })).await;
+    order.op
+}
+
+/// A profile signed out, or signed in again by a step run once or live: the
+/// hub ends every session it holds with the profile's servers, Read-only's
+/// own and Standard's shared one, on a machine that does not end them
+/// itself; a step that failed, or is still going, ends none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_profile_signed_in_or_out_has_its_sessions_at_every_level_ended() {
+    let scratch = Scratch::new("mcp-bridge1-sign-out");
+    let plugins = plugins(&scratch.dir);
+    let to = plugins.join("integrations/microsoft-365");
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::copy(bundled().join("microsoft-365/pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", plugins.to_str().unwrap())]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let docs = client.created("project.create", json!({ "name": "Docs" }));
+    let ops = client.created("project.create", json!({ "name": "Ops" }));
+    let features: Vec<&str> = MCP_FEATURES.iter().copied().chain([INTEGRATION_EXEC_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_MCP_JSON_PROBE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE]).collect();
+    let (studio_id, mut studio) = machine(&hub, "Studio", &features).await;
+    let (laptop_id, mut laptop) = machine(&hub, "Laptop", MCP_FEATURES).await;
+    client.created("integration.connect", json!({ "integration_id": "microsoft-365", "default_node": studio_id }));
+    let work = client.created("integration.profile_add", json!({ "integration_id": "microsoft-365", "name": "Work", "slug": "work", "provider": "work", "node": studio_id, "capability_tier": "standard" }));
+    grant(&mut client, "microsoft-365", &docs, "read_only");
+    grant(&mut client, "microsoft-365", &ops, "standard");
+    let ids = [integration_tier_server_id("microsoft-365", &work, pill_proto::CapabilityTier::ReadOnly), integration_server_id("microsoft-365", &work)];
+    catalog(&mut studio, "both levels' servers", |c| ids.iter().all(|id| c.servers.iter().any(|s| s.id == *id))).await;
+    let exited = |code: i32| IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(code), stdout: String::new(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 3, live_view_url: None });
+    let command = |name: &'static str, args: Value| {
+        let mut client = hub.client();
+        tokio::task::spawn_blocking(move || client.done(name, args))
+    };
+    let step = |step: &str| json!({ "integration_id": "microsoft-365", "profile_id": "work", "step": step });
+    // Its check passed (no thread may use a profile before, nor once it is
+    // signed out), then a new thread's session at each level.
+    let mut round = 0;
+    let mut open = async |client: &mut Client, laptop: &mut StandIn, studio: &mut StandIn| {
+        round += 1;
+        let checking = command("integration.owner_step", step("probe"));
+        ordered(studio, |_| IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
+        checking.await.unwrap();
+        for (project, id) in [(&docs, &ids[0]), (&ops, &ids[1])] {
+            let (thread, turn) = running(client, laptop, &laptop_id, project).await;
+            assert!(turn.mcp_servers.iter().any(|s| s.id == *id), "{:?}", turn.mcp_servers);
+            let call = format!("o-{round}-{id}");
+            laptop.send(&request_in(&call, &thread, id.as_str(), &format!("session-{round}"), json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), true)).await;
+            let opened = tokio::select! {
+                opened = asked(studio) => opened,
+                refused = reply(laptop, &call) => panic!("{call}: never passed on: {refused:?}"),
+            };
+            assert_eq!(&opened.server, id);
+            studio.send(&answer(&opened)).await;
+            assert_eq!(code(&reply(laptop, &call).await), 0, "{call}");
+        }
+        format!("session-{round}")
+    };
+    // Both sessions' closes, in any order.
+    let closed = async |studio: &mut StandIn, session: &str| {
+        let mut left: Vec<_> = ids.to_vec();
+        while !left.is_empty() {
+            let at = studio.until("a close", |f| if let HubFrame::McpProxyClose(c) = f { Some(c.clone()) } else { None }).await;
+            assert!(at.session_id.as_deref().is_none_or(|at| at == session), "{at:?}");
+            left.retain(|id| *id != at.server);
+        }
+    };
+    let none_closed = async |studio: &mut StandIn| {
+        let none = tokio::time::timeout(Duration::from_millis(700), studio.until("no close", |f| matches!(f, HubFrame::McpProxyClose(_)).then_some(()))).await;
+        assert!(none.is_err(), "no session is ended");
+    };
+    // A sign-out that failed ends nothing; one that ran, both.
+    let session = open(&mut client, &mut laptop, &mut studio).await;
+    let asking = command("integration.owner_step", step("logout"));
+    ordered(&mut studio, |_| exited(1)).await;
+    asking.await.unwrap();
+    none_closed(&mut studio).await;
+    let asking = command("integration.owner_step", step("logout"));
+    let op = ordered(&mut studio, |_| exited(0)).await;
+    assert!(matches!(op, IntegrationOp::OwnerStep { step: OwnerStep::Logout, .. }), "{op:?}");
+    closed(&mut studio, &session).await;
+    asking.await.unwrap();
+
+    // Signed in by a step run once.
+    let session = open(&mut client, &mut laptop, &mut studio).await;
+    let asking = command("integration.owner_step", step("login"));
+    ordered(&mut studio, |_| exited(0)).await;
+    closed(&mut studio, &session).await;
+    asking.await.unwrap();
+
+    // Signed in live: nothing ended until it is done.
+    let session = open(&mut client, &mut laptop, &mut studio).await;
+    let starting = command("integration.owner_step_start", step("login"));
+    let started = |op: &IntegrationOp| match op {
+        IntegrationOp::OwnerStepStart { session_id, .. } => IntegrationResult::OwnerStepStarted { session_id: session_id.clone() },
+        other => panic!("{other:?}"),
+    };
+    ordered(&mut studio, started).await;
+    let live = starting.await.unwrap()["output"]["session_id"].as_str().unwrap().to_owned();
+    for (state, exit_code) in [(OwnerStepSessionState::Running, None), (OwnerStepSessionState::Done, Some(0))] {
+        let polling = command("integration.owner_step_poll", json!({ "session_id": live, "after_seq": 0, "wait_ms": 0 }));
+        ordered(&mut studio, |_| IntegrationResult::OwnerStepEvents { session_id: live.clone(), state, seq: 1, chunks: Vec::new(), parsed: Default::default(), exit_code, error: None }).await;
+        if state == OwnerStepSessionState::Running {
+            none_closed(&mut studio).await;
+        } else {
+            closed(&mut studio, &session).await;
+        }
+        polling.await.unwrap();
+    }
 }
 
 /// P2-8: a hosted MCP server's sign-in (`remote_mcp:`) is the hub's own:

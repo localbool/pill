@@ -48,7 +48,7 @@ impl Bed {
         let dir = std::env::temp_dir().join(format!("pill-tg-{name}-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let dir = std::fs::canonicalize(dir).unwrap();
-        let runner = Runner { data: dir.join("data"), path: std::ffi::OsString::from("/usr/bin:/bin:/usr/local/bin"), clipboard: Clipboard::Unavailable };
+        let runner = Runner { data: dir.join("data"), path: std::ffi::OsString::from("/usr/bin:/bin:/usr/local/bin"), clipboard: Clipboard::Unavailable, mcp: None };
         let tool = runner.install_dir("dev.pill.telegram", "3.5.33").unwrap().join("tools/telegram-mcp");
         std::fs::create_dir_all(tool.join("bin")).unwrap();
         std::fs::write(tool.join("pyvenv.cfg"), "version_info = 3.12.3\n").unwrap();

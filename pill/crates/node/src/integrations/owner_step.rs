@@ -362,7 +362,10 @@ impl Runner {
     /// ([`paste_code`]); a sign-in's alone, and never one at a terminal.
     /// `wipes`: how often its profile was wiped as the order came
     /// ([`wipes_of`]).
-    pub(super) async fn owner_step_start(&self, session_id: &str, run: &IntegrationRunSpec, step: OwnerStep, timeout_ms: u64, stdin_pipe: bool, wipes: u64) -> IntegrationResult {
+    /// `change`: what its profile's sign-in changing ends, finished as the
+    /// session ends, however it does, before any poll is told so.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn owner_step_start(&self, session_id: &str, run: &IntegrationRunSpec, step: OwnerStep, timeout_ms: u64, stdin_pipe: bool, wipes: u64, change: Option<crate::mcp_host::SignChange>) -> IntegrationResult {
         if let Err(why) = owner_step_session_id_check(session_id) {
             return refused(&why);
         }
@@ -439,7 +442,7 @@ impl Runner {
         }
         session.keep_stdin(child.stdin.take());
         let wait = Duration::from_millis(timeout_ms.clamp(1_000, OWNER_STEP_SESSION_MAX_MS));
-        tokio::spawn(drive(session, child, out, group, prepared, wait, run.program.clone()));
+        tokio::spawn(drive(session, child, out, group, prepared, wait, run.program.clone(), change));
         IntegrationResult::OwnerStepStarted { session_id: session_id.to_owned() }
     }
 }
@@ -757,8 +760,9 @@ async fn until(at: Option<tokio::time::Instant>) {
 }
 
 /// Runs a session to its end: what it prints read and sent on as it comes,
-/// then its group ended, however it ended.
-async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: StdoutReader, mut group: Ends, prepared: Prepared, wait: Duration, program: String) {
+/// then its group ended, however it ended, then `change` finished.
+#[allow(clippy::too_many_arguments)]
+async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: StdoutReader, mut group: Ends, prepared: Prepared, wait: Duration, program: String, change: Option<crate::mcp_host::SignChange>) {
     let mut out = Some(out);
     let mut err = child.stderr.take();
     let mut cancel = session.cancel.subscribe();
@@ -832,6 +836,9 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
         end_group(&mut child, &mut group).await;
     }
     drop(group);
+    if let Some(change) = change {
+        change.finish().await;
+    }
     match ending {
         Ending::Exited => {
             emitter.finish();
@@ -1696,7 +1703,7 @@ mod tests {
 
     #[cfg(unix)]
     fn runner(dir: &std::path::Path, program: &str, script: &str) -> Runner {
-        let runner = Runner { data: dir.join("data"), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable };
+        let runner = Runner { data: dir.join("data"), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
         std::fs::create_dir_all(runner.bin()).unwrap();
         let file = runner.bin().join(program);
         crate::test_files::write_executable(&file, script);
@@ -2072,7 +2079,7 @@ sleep "${WAIT:-30}"
     #[tokio::test(start_paused = true)]
     async fn a_session_that_outlasts_its_cancel_is_still_waited_for() {
         let data = std::env::temp_dir().join(id("outlasts"));
-        let runner = Runner { data: data.clone(), path: std::ffi::OsString::new(), clipboard: Clipboard::Unavailable };
+        let runner = Runner { data: data.clone(), path: std::ffi::OsString::new(), clipboard: Clipboard::Unavailable, mcp: None };
         let session_id = id("outlasts");
         let session = Arc::new(Session::new(data.clone(), "example", "work", true, false));
         sessions().lock().insert(session_id.clone(), session.clone());
@@ -2095,7 +2102,7 @@ sleep "${WAIT:-30}"
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_removal_waits_for_its_own_one_shot_step_and_no_longer_than_it_may() {
-        let runner = Runner { data: std::env::temp_dir().join(id("waits")), path: std::ffi::OsString::new(), clipboard: Clipboard::Unavailable };
+        let runner = Runner { data: std::env::temp_dir().join(id("waits")), path: std::ffi::OsString::new(), clipboard: Clipboard::Unavailable, mcp: None };
         let other = OneShot::new(&runner, &IntegrationRunSpec { profile: "home".into(), ..spec("ex-tool") });
         for (takes, waits) in [(1, 1), (60, CANCEL_WAIT.as_secs())] {
             let step = OneShot::new(&runner, &spec("ex-tool"));

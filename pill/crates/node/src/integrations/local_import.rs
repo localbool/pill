@@ -251,7 +251,7 @@ where
         Err(timed) if timed.why == crate::fs_probe::ProbeFailure::Lost => return refused(UNREADABLE),
         Err(_) => return refused(PROMPT_WAIT),
     };
-    let _turn = runner.profile_lock(integration, profile).lock_owned().await;
+    let _turn = runner.change_turn(integration, profile).await;
     // Removed while it read: what was read goes (wiped as it drops), never
     // kept for a profile that is gone.
     if wipes_of(runner, integration, profile) != wiped {
@@ -537,7 +537,7 @@ mod tests {
 
     fn runner(dir: &Path) -> Runner {
         std::fs::create_dir_all(dir.join("data")).unwrap();
-        Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: super::super::Clipboard::Unavailable }
+        Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: super::super::Clipboard::Unavailable, mcp: None }
     }
 
     #[test]

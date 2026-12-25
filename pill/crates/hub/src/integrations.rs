@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, ProfileIsolationStrategy, RuntimeMode};
+use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, ProfileIsolationStrategy, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec,
@@ -1158,17 +1158,8 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     // `WACLI_READONLY`, Confluence's `CONFLUENCE_READ_ONLY`), on an agent's
     // run alone, at its level or, unknown, the lowest offered: never on the
     // host's own setup steps, which are no level's.
-    if !setup {
-        let pins = manifest.runtime.tier_pins(tier.map(plugin_tier));
-        for (name, value) in &pins.env {
-            if !env_name_ok(name) || env_reserved(name) || profile_env.contains_key(name) || secret_envs.contains(name) || env_defaults.contains_key(name) {
-                return Err(format!("{}'s manifest sets {name} for a level, which no integration may", entry.name()));
-            }
-            env_defaults.insert(name.clone(), value.clone());
-        }
-        prefix_args.extend(pins.args);
-    }
-    Ok(IntegrationRunSpec {
+    let pins = if setup { TierPins::default() } else { manifest.runtime.tier_pins(tier.map(plugin_tier)) };
+    let mut run = IntegrationRunSpec {
         integration_id: entry.id.clone(),
         profile: profile.to_owned(),
         program,
@@ -1207,7 +1198,23 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         // host's own setup steps are no level's.
         disallow_stdin: !setup && tier.is_none_or(|tier| tier == CapabilityTier::ReadOnly) && !manifest.runtime.allow_read_only_stdin(),
         ..IntegrationRunSpec::default()
-    })
+    };
+    pin_level(entry, pins, &mut run)?;
+    Ok(run)
+}
+
+/// A level's own switches put on a planned run: its variables beside the
+/// opt-outs, never one the profile, a secret or an override sets, and its
+/// flags after the profile's own, ahead of every other word.
+fn pin_level(entry: &Entry, pins: TierPins, run: &mut IntegrationRunSpec) -> Result<(), String> {
+    for (name, value) in pins.env {
+        if !env_name_ok(&name) || env_reserved(&name) || run.profile_env.contains_key(&name) || run.secret_envs.contains(&name) || run.env_defaults.contains_key(&name) {
+            return Err(format!("{}'s manifest sets {name} for a level, which no integration may", entry.name()));
+        }
+        run.env_defaults.insert(name, value);
+    }
+    run.prefix_args.extend(pins.args);
+    Ok(())
 }
 
 /// Why a call held to read-only is refused its `stdin`
@@ -1940,14 +1947,39 @@ pub fn is_mcp(entry: &Entry) -> bool {
 /// any thread that may reach it ([`mcp_proxy_allowed`]);
 /// every other one runs in the OS's sandbox behind its egress proxy
 /// (`proxied: true`), wherever its caller is.
+///
+/// The server every level without pins of its own shares: started with no
+/// level's switch ([`plan_mcp_run_for_tier`] with none).
 pub fn plan_mcp_run(entry: &Entry, profile: Option<&IntegrationProfileRow>) -> Result<IntegrationRunSpec, String> {
+    plan_mcp_run_for_tier(entry, profile, None)
+}
+
+/// [`plan_mcp_run`] of the server `tier`'s sessions run
+/// (`runtime.tier_runtime`: Microsoft 365's `--read-only`): what the level
+/// pins put on it as on a program's run ([`plan_run_for_tier`]). `None`, or
+/// a level that pins nothing: the shared one, never the lowest level's, or
+/// a Standard grant would be given a read-only server.
+pub fn plan_mcp_run_for_tier(entry: &Entry, profile: Option<&IntegrationProfileRow>, tier: Option<CapabilityTier>) -> Result<IntegrationRunSpec, String> {
     if entry.manifest.runtime.mode != RuntimeMode::StdioMcp {
         return Err(format!("{} is not a stdio MCP server", entry.name()));
     }
     let slug = profile.map_or(DEFAULT_PROFILE, |row| row.slug.as_str());
-    let mut run = plan_profile(entry, profile, plan_setup(entry, slug)?)?;
+    let mut run = plan_setup(entry, slug)?;
+    if let Some(pins) = tier.and_then(|tier| mcp_tier_pins(entry, tier)) {
+        pin_level(entry, pins.clone(), &mut run)?;
+    }
+    let mut run = plan_profile(entry, profile, run)?;
     run.proxied = mcp_confined(entry);
     Ok(run)
+}
+
+/// What a `stdio_mcp` server's level pins (`runtime.tier_runtime`): the
+/// level then has a server of its own on the host
+/// ([`crate::mcp_proxy::integration_tier_server_id`]). None where it pins
+/// nothing, and for any other runtime.
+pub fn mcp_tier_pins(entry: &Entry, tier: CapabilityTier) -> Option<&TierPins> {
+    let runtime = &entry.manifest.runtime;
+    runtime.tier_runtime.as_ref().filter(|_| runtime.mode == RuntimeMode::StdioMcp)?.given(plugin_tier(tier))
 }
 
 /// Whether a `stdio_mcp` server's sessions run in the OS's sandbox behind
@@ -6646,6 +6678,12 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                     if step == OwnerStep::Logout && out.exit_code == Some(0) {
                         signed_out(way, target.row.as_ref()).await;
                     }
+                    // In or out, what its server's sessions hold is of
+                    // before: ended here too, for a machine that does not
+                    // end them itself.
+                    if out.exit_code == Some(0) {
+                        signed_in_again(way, &target.entry, target.row.as_ref());
+                    }
                     Output::IntegrationOwnerStep { ok: out.exit_code == Some(0), stdout: Some(out.stdout), stderr: Some(out.stderr), exit_code: out.exit_code, error: None }
                 }
                 IntegrationResult::Refused { reason } => Output::IntegrationOwnerStep { ok: false, stdout: None, stderr: None, exit_code: None, error: Some(reason) },
@@ -6658,12 +6696,20 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
 }
 
 /// A profile signed in anew on its machine (its secret read from an app or
-/// kept by the owner): the MCP engine forgets its last
-/// refused token and ends the sessions its server opened with the old one
+/// kept by the owner, or its own sign-in run again), or signed out there:
+/// the MCP engine forgets its last refused token and ends the sessions its
+/// server opened with the old one, at every level
 /// ([`crate::mcp_proxy::McpHub::profile_signed_in_again`]).
 fn signed_in_again(way: &WayIn, entry: &Entry, row: Option<&IntegrationProfileRow>) {
-    if let (Some(row), Some(mcp)) = (row, way.mcp.get()) {
-        mcp.profile_signed_in_again(&entry.id, &row.id);
+    if let Some(row) = row {
+        profile_signed_in_again(way, &entry.id, &row.id);
+    }
+}
+
+/// [`signed_in_again`], by the integration's and the profile's ids.
+fn profile_signed_in_again(way: &WayIn, integration: &str, profile: &pill_proto::IntegrationProfileId) {
+    if let Some(mcp) = way.mcp.get() {
+        mcp.profile_signed_in_again(integration, profile);
     }
 }
 
@@ -7770,6 +7816,70 @@ mod tests {
         assert!(!standard.env_defaults.contains_key("CHAT_READONLY"));
         assert!(plan_run_for_tier(&pinned, "work", CapabilityTier::Standard, &v(&["--mode=write", "send"])).unwrap_err().contains("--mode"), "at every level");
         assert!(plan_setup(&pinned, "work").unwrap().prefix_args == v(&["--store", PROFILE_DIR]), "the owner's setup is no level's");
+    }
+
+    /// A `stdio_mcp` server's levels: the level that pins its own switch has
+    /// a run of its own with it, the shared run (every other level's) and
+    /// the owner's sign-in, sign-out and check never do; and each account
+    /// type's variables reach all of them alike.
+    #[test]
+    fn a_stdio_servers_level_and_its_account_type_reach_the_runs_they_should() {
+        let catalog = bundled();
+        let m365 = catalog.get("microsoft-365").unwrap();
+        let row = |provider: &str, fields: Value| -> IntegrationProfileRow {
+            let mut row = profile(7, provider);
+            row.integration_id = "microsoft-365".into();
+            row.provider = Some(provider.to_owned());
+            row.fields = serde_json::from_value(fields).unwrap();
+            row
+        };
+        let env = |run: &IntegrationRunSpec, name: &str| run.profile_env.get(name).cloned();
+        let app = "11111111-2222-3333-4444-555555555555";
+        for (at, tenant, client, org) in [
+            (row("personal", json!({})), Some("consumers"), None, None),
+            (row("work", json!({})), Some("organizations"), None, Some("true")),
+            (row("work", json!({ "tenant_id": "contoso.com", "client_id": app })), Some("contoso.com"), Some(app), Some("true")),
+        ] {
+            let shared = plan_mcp_run(m365, Some(&at)).unwrap();
+            let read = plan_mcp_run_for_tier(m365, Some(&at), Some(CapabilityTier::ReadOnly)).unwrap();
+            let standard = plan_mcp_run_for_tier(m365, Some(&at), Some(CapabilityTier::Standard)).unwrap();
+            assert_eq!(read.prefix_args, v(&["--read-only"]), "{at:?}");
+            assert!(shared.prefix_args.is_empty(), "the shared server is no level's, never the lowest's");
+            assert_eq!(standard, shared, "a level that pins nothing runs the shared one");
+            assert_eq!(IntegrationRunSpec { prefix_args: Vec::new(), ..read.clone() }, shared, "nothing else differs");
+            let login = plan_owner_step_for(m365, Some(&at), OwnerStep::Login).unwrap();
+            let logout = plan_owner_step_for(m365, Some(&at), OwnerStep::Logout).unwrap();
+            assert_eq!((login.argv.as_slice(), logout.argv.as_slice()), (v(&["--login"]).as_slice(), v(&["--logout"]).as_slice()));
+            let IntegrationOp::Probe { run: test, mcp, expect_json, .. } = plan_probe(m365, Some(&at), 5_000).unwrap() else { panic!("a probe") };
+            assert_eq!(mcp.unwrap().tool.unwrap().name, "verify-login");
+            assert_eq!(expect_json.get("success"), Some(&json!(true)), "signed out answers success: false");
+            for run in [&shared, &read, &login, &logout, &test] {
+                assert_eq!((env(run, "MS365_MCP_TENANT_ID").as_deref(), env(run, "MS365_MCP_CLIENT_ID").as_deref(), env(run, "MS365_MCP_ORG_MODE").as_deref()), (tenant, client, org), "{run:?}");
+                assert_eq!(run.env_defaults.get("MS365_MCP_USE_KEYTAR").map(String::as_str), Some("false"));
+                assert!(run.profile_files.contains_key("MS365_MCP_TOKEN_CACHE_PATH") && run.profile_files.contains_key("MS365_MCP_SELECTED_ACCOUNT_PATH") && run.profile_dirs.contains_key("MS365_MCP_LOG_DIR"), "its files are the profile's: {run:?}");
+            }
+            for run in [&login, &logout, &test] {
+                assert!(run.prefix_args.is_empty(), "the owner's setup is no level's: {run:?}");
+            }
+        }
+        // Signed in before a profile is kept: under the way the owner picked.
+        let first = plan_owner_step(m365, "default", Some("work"), OwnerStep::Login).unwrap();
+        assert_eq!(env(&first, "MS365_MCP_ORG_MODE").as_deref(), Some("true"));
+
+        // A pinned variable goes beside the overrides, and never over one a
+        // profile sets.
+        let mut pinned = m365.clone();
+        let pins = |name: &str| Some(pill_plugin::integration::TierRuntime { read_only: Some(TierPins { env: [(name.to_owned(), "1".to_owned())].into(), ..Default::default() }), ..Default::default() });
+        pinned.manifest.runtime.tier_runtime = pins("READ_ONLY");
+        let run = plan_mcp_run_for_tier(&pinned, Some(&row("work", json!({}))), Some(CapabilityTier::ReadOnly)).unwrap();
+        assert_eq!(run.env_defaults.get("READ_ONLY").map(String::as_str), Some("1"));
+        for name in ["MS365_MCP_ORG_MODE", "MS365_MCP_USE_KEYTAR", "LD_PRELOAD"] {
+            pinned.manifest.runtime.tier_runtime = pins(name);
+            assert!(plan_mcp_run_for_tier(&pinned, Some(&row("work", json!({}))), Some(CapabilityTier::ReadOnly)).is_err(), "{name}");
+            assert!(plan_mcp_run(&pinned, Some(&row("work", json!({})))).is_ok(), "{name}: the shared one still runs");
+        }
+        // A cli is no server, whatever its levels pin.
+        assert!(mcp_tier_pins(catalog.get("wacli").unwrap(), CapabilityTier::ReadOnly).is_none());
     }
 
     #[test]

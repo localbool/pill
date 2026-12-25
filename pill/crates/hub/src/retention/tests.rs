@@ -507,6 +507,33 @@ fn a_profiles_matcher_takes_its_servers_named_apart_by_their_ids_tail_never_a_si
     }
 }
 
+/// A `stdio_mcp` server's level that pins its own switches is a server of
+/// its own id, so of its own name where another's met it: a purge takes
+/// each level's, whatever the manifest pins now, and never a sibling's.
+#[test]
+fn a_stdio_profiles_matcher_takes_each_levels_server_named_apart() {
+    use crate::mcp_proxy::integration_tier_server_id;
+    use pill_proto::CapabilityTier;
+    let mut acme = entry("acme", &[], bound());
+    acme.manifest.runtime.mode = RuntimeMode::StdioMcp;
+    let catalog = Catalog::of([acme.clone()]);
+    let (work, home) = (profile("work"), profile("home"));
+    let apart = |of: &ProfileRef, tier| {
+        let id = integration_tier_server_id("acme", of.id.as_str(), tier);
+        [deduped_server_name("acme_work", &id), legacy_deduped_server_name("acme_work", &id), deduped_server_name("acme", &id)]
+    };
+    let one = Matcher::new(&acme, Some(&work), false, &catalog);
+    let whole = Matcher::for_scope(&acme, &Scope { held: Held { profiles: vec![work.clone()], connections: Vec::new() }, ..Scope::whole("acme".to_owned()) }, &catalog);
+    for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
+        for server in apart(&work, tier) {
+            assert!(one.matches(&mcp(&server), None) && whole.matches(&mcp(&server), None), "{tier:?} {server}");
+        }
+        for server in apart(&home, tier) {
+            assert!(!one.matches(&mcp(&server), None), "{tier:?}: never its sibling's {server}");
+        }
+    }
+}
+
 /// The name a server met by another's is given is the same wherever it is
 /// worked out: its first characters and its id's last 6, held to 40 (64
 /// before).

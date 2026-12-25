@@ -36,10 +36,10 @@ use pill_proto::integrations_exec::{
     owner_step_code_check, owner_step_error_text, owner_step_input_check, owner_step_session_id_check, redact_output, strip_ansi, IntegrationOp, IntegrationResult, IntegrationRunSpec, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, RedactionPreset, SecretString,
     TelegramAuthMode, DEFAULT_PROFILE, OWNER_STEP_CANCEL_COMMAND, OWNER_STEP_INPUT_COMMAND, OWNER_STEP_POLL_COMMAND, OWNER_STEP_POLL_WAIT_MOST_MS, OWNER_STEP_RETAINED_MOST, OWNER_STEP_SESSION_MAX_MS, OWNER_STEP_START_COMMAND, PAIR_STEP_MS,
 };
-use pill_proto::{Actor, Applied, IntegrationProfileId, MemberId, NodeId, Output, Rejected, ThreadId};
+use pill_proto::{Actor, Applied, MemberId, NodeId, Output, Rejected, ThreadId};
 use serde_json::Value;
 
-use super::{kind, opt_text, owner_only, plan_owner_step, plan_owner_step_for, signing_way, target_of, Entry, OwnerStep, ANSWER_GRACE};
+use super::{kind, opt_text, owner_only, plan_owner_step, plan_owner_step_for, profile_signed_in_again, signing_way, target_of, Entry, OwnerStep, ANSWER_GRACE};
 use crate::way_in::WayIn;
 
 /// The most live sign-in sessions the hub keeps track of at once.
@@ -74,14 +74,14 @@ struct Kept {
     /// or none for his own screen's: only that one polls or calls it off.
     by: Option<ThreadId>,
     node: NodeId,
+    /// The integration it signs in to, by its catalog id.
+    integration: String,
     /// The profile it signs in, by id: none for a connection's own sign-in
     /// (no profile named). A background check leaves a profile alone while
-    /// one runs for it.
+    /// one runs for it; once it ends in `Done`, any running MCP server
+    /// sessions for `(integration, profile)` are ended so they pick up the
+    /// fresh sign-in.
     profile: Option<String>,
-    /// The integration and profile whose running MCP server holds the
-    /// sign-in this one replaces: its sessions end once this one is done
-    /// (Telegram's, whose session string its server reads as it starts).
-    restarts: Option<(String, IntegrationProfileId)>,
     presets: Vec<RedactionPreset>,
     /// Its program waits for the owner's code (`auth.login_stdin_code`).
     accepts_stdin: bool,
@@ -314,11 +314,10 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let provider = if target.row.is_some() { target.entry.provider_of(target.row.as_ref()) } else { named.as_deref() };
             super::way_offered(way.offers_feature(super::IN_APP_LOGIN), &target.entry, provider).map_err(Rejected::invalid)?;
             begin_with(&target.entry, provider, opt_text(args, "mode")?.as_deref(), &mut run).map_err(Rejected::invalid)?;
-            let restarts = target.row.as_ref().filter(|_| run.telegram_auth.is_some()).map(|row| (target.entry.id.clone(), row.id.clone()));
             let presets = run.output_redaction.as_ref().map(|rule| rule.presets.clone()).unwrap_or_default();
             let session_id = format!("ostep_{}", way.fresh_ulid()).to_lowercase();
             let now = Instant::now();
-            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), restarts, presets, accepts_stdin, created: now, seen: now })?;
+            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, created: now, seen: now })?;
             let op = IntegrationOp::OwnerStepStart { session_id: session_id.clone(), run, step: OwnerStep::Login, timeout_ms: OWNER_STEP_SESSION_MAX_MS, stdin_pipe: accepts_stdin };
             match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepStarted { session_id: started }) if started == session_id => Output::IntegrationOwnerStepStarted { session_id },
@@ -348,8 +347,12 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                     if state.is_terminal() {
                         way.owner_steps.remove(&session_id);
                     }
-                    if let (OwnerStepSessionState::Done, Some((integration, profile)), Some(mcp)) = (state, &kept.restarts, way.mcp.get()) {
-                        mcp.profile_signed_in_again(integration, profile);
+                    // Signed in, as another account perhaps: what its
+                    // server's sessions hold is of before.
+                    if state == OwnerStepSessionState::Done {
+                        if let Some(profile) = kept.profile.as_deref().and_then(|id| id.parse().ok()) {
+                            profile_signed_in_again(way, &kept.integration, &profile);
+                        }
                     }
                     let (chunks, mut parsed, error) = rescrub(chunks, parsed, error, &kept.presets);
                     if by.is_some() {
@@ -427,7 +430,7 @@ mod tests {
 
     fn kept(member: &str) -> Kept {
         let now = Instant::now();
-        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), profile: None, restarts: None, presets: Vec::new(), accepts_stdin: false, created: now, seen: now }
+        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, created: now, seen: now }
     }
 
     #[test]

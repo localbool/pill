@@ -433,7 +433,7 @@ pub fn take_items(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
 /// and the node's own `PATH` find programs.
 fn runner_for(data: &Path) -> Runner {
     let home = crate::harness_tools::real_home();
-    Runner { data: data.to_path_buf(), path: crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home), clipboard: Clipboard::Unavailable }
+    Runner { data: data.to_path_buf(), path: crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home), clipboard: Clipboard::Unavailable, mcp: None }
 }
 
 /// Failures one after another, for a crash: within the crash window of the
@@ -1341,7 +1341,7 @@ mod tests {
     /// with short timings.
     async fn node_with(name: &str, program: &str, script: &str) -> (PathBuf, RoutineSupervisor) {
         let data = scratch(name);
-        let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable };
+        let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
         std::fs::create_dir_all(runner.bin()).unwrap();
         let file = runner.bin().join(program);
         crate::test_files::write_executable(&file, script);

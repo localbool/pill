@@ -559,7 +559,7 @@ fn remote_ready(entry: &Entry, adapter: &ContractAdapterSpec, profile: Option<&I
 ///
 /// A CLI and a `stdio_mcp` server run on the machine that keeps the
 /// profile (a `stdio_mcp` one only where the hub would host it,
-/// [`crate::integrations::plan_mcp_run`]). A `remote_mcp` server runs
+/// [`crate::integrations::plan_mcp_run_for_tier`]). A `remote_mcp` server runs
 /// nowhere a place names: the hub calls it, so it serves a View only where
 /// its place's grant is not held to named machines, sandboxes or VMs
 /// ([`RuntimeScope::All`]), and only signed in (`tokens`).
@@ -628,17 +628,17 @@ pub fn options_in(store: &pill_record::SqliteStore, catalog: &Catalog, project: 
                         Ok(at) if at == host => {}
                         _ => continue,
                     }
-                    // A `stdio_mcp` server the hub would not host there
-                    // serves no View either.
-                    if mode == RuntimeMode::StdioMcp && crate::integrations::plan_mcp_run(entry, profile).is_err() {
-                        continue;
-                    }
                     (Some(host), access, Some(hosting.os))
                 }
             };
             let own_tier = profile.map_or(CapabilityTier::Admin, |p| p.capability_tier);
             let granted = crate::integrations::proxy_granted(entry, access.capability_tier.min(own_tier), true);
             let Some(tier) = crate::integrations::effective_tier(entry, granted) else { continue };
+            // A `stdio_mcp` server the hub would not host there at this
+            // level serves no View either.
+            if mode == RuntimeMode::StdioMcp && crate::integrations::plan_mcp_run_for_tier(entry, profile, Some(tier)).is_err() {
+                continue;
+            }
             let write_tier = spec.write_op().map(|op| contract_tier(op.min_tier));
             let would_write = slot_mode == ViewContractMode::ReadWrite && adapter.mode == AdapterMode::ReadWrite && write_tier.is_some();
             let writes = would_write && write_tier.is_some_and(|need| tier >= need);

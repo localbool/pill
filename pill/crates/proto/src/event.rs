@@ -1024,6 +1024,12 @@ pub struct PluginExecution {
     /// Variables set on every run (`runtime.env_overrides`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env_overrides: std::collections::BTreeMap<String, String>,
+    /// What a way in sets on every run of its own profiles
+    /// (`auth.providers[].env_overrides`), by the way's id: values too, as
+    /// [`Self::env_overrides`] says its own. Their names are among
+    /// [`Self::extra_envs`] as well, for a screen that reads only those.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub provider_env_overrides: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     /// Whether other machines may call it through its own: always, before
     /// the owner's switch on its connection (`#26009`); its manifest's
     /// `runtime.proxy_allowed` no longer decides it.

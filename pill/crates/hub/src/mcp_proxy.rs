@@ -2370,9 +2370,9 @@ impl McpHub {
     /// the owner (`integration.profile_secret_import`,
     /// `.profile_secret_set`). Its sign-in is said good again
     /// ([`McpHub::profile_checked_ok`]), and every session its `stdio_mcp`
-    /// server holds is ended here and on its host: a server started with
-    /// the old secret is never called again, its harness opening a new
-    /// session (with the new one) on its next call.
+    /// server holds, at any level, is ended here and on its host: a server
+    /// started with the old secret is never called again, its harness
+    /// opening a new session (with the new one) on its next call.
     pub fn profile_signed_in_again(&self, integration: &str, profile: &IntegrationProfileId) {
         self.profile_now_good(integration, profile, true);
     }
@@ -2390,11 +2390,11 @@ impl McpHub {
     /// of the old token never marks the profile signed out), and, where
     /// `end_sessions`, its server's sessions ended.
     fn profile_now_good(&self, integration: &str, profile: &IntegrationProfileId, end_sessions: bool) {
-        let server = integration_server_id(integration, profile.as_str());
+        let servers = stdio_server_ids(integration, profile.as_str());
         {
             let mut state = self.state();
             state.expired_said.remove(profile);
-            for pending in state.pending.values_mut().filter(|pending| pending.server == server) {
+            for pending in state.pending.values_mut().filter(|pending| servers.contains(&pending.server)) {
                 pending.expiry_watch = None;
             }
         }
@@ -2406,10 +2406,10 @@ impl McpHub {
     /// Every session a profile's `stdio_mcp` server holds, ended here and on
     /// its host: its secret changed, or its sign-in was let go.
     pub(crate) fn end_profile_sessions(&self, integration: &str, profile: &IntegrationProfileId) {
-        let server = integration_server_id(integration, profile.as_str());
+        let servers = stdio_server_ids(integration, profile.as_str());
         let to_host: Vec<(NodeId, HubFrame)> = {
             let mut state = self.state();
-            let keys: Vec<SessionKey> = state.sessions.keys().filter(|(_, at, _)| *at == server).cloned().collect();
+            let keys: Vec<SessionKey> = state.sessions.keys().filter(|(_, at, _)| servers.contains(at)).cloned().collect();
             keys.into_iter()
                 .filter_map(|key| {
                     let bound = state.sessions.remove(&key)?;
@@ -2427,14 +2427,18 @@ impl McpHub {
     /// was given it, whether or not the hub still holds a session of it
     /// there: `host` was away while its sign-in was let go.
     pub(crate) fn close_profile_on(&self, integration: &str, profile: &IntegrationProfileId, host: &NodeId) {
-        let server = integration_server_id(integration, profile.as_str());
-        let threads: HashSet<ThreadId> = {
+        let servers = stdio_server_ids(integration, profile.as_str());
+        let closes: HashSet<(ThreadId, McpServerId)> = {
             let mut state = self.state();
-            state.sessions.retain(|(_, at, _), bound| *at != server || bound.host != *host);
-            state.given.iter().filter(|(_, given)| given.servers.contains(&server)).map(|((_, thread), _)| thread.clone()).collect()
+            state.sessions.retain(|(_, at, _), bound| !servers.contains(at) || bound.host != *host);
+            state
+                .given
+                .iter()
+                .flat_map(|((_, thread), given)| servers.iter().filter(|server| given.servers.contains(*server)).map(|server| (thread.clone(), server.clone())))
+                .collect()
         };
-        for thread in threads {
-            self.outbox.send(host, &HubFrame::McpProxyClose(McpProxyClose { thread, server: server.clone(), session_id: None }));
+        for (thread, server) in closes {
+            self.outbox.send(host, &HubFrame::McpProxyClose(McpProxyClose { thread, server, session_id: None }));
         }
     }
 
@@ -3834,7 +3838,10 @@ impl McpHub {
             return Err(ViewMcpError::NotRun);
         }
         let profile_key = call.profile.as_ref().map_or(call.connection_id.as_str(), |p| p.as_str());
-        let server = integration_server_id(&call.integration, profile_key);
+        let server = match self.bridge().catalog.get(&call.integration) {
+            Some(entry) => stdio_server_id(entry, &call.integration, profile_key, call.tier),
+            None => integration_server_id(&call.integration, profile_key),
+        };
         let key: SessionKey = (view_thread(), server, Some(format!("pill-view-{}", self.id("session"))));
         let elicited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.state().view_sessions.insert(key.clone(), ViewSession { host: host.clone(), elicited: elicited.clone() });
@@ -5621,6 +5628,32 @@ pub(crate) fn server_id_of(digest: &[u8; 32]) -> McpServerId {
     McpServerId::parse(&format!("mcp_{text}")).expect("26 Crockford characters, the first of 3 bits, are a ULID")
 }
 
+/// The id of the server one level's sessions run, where the level pins its
+/// own switches (`runtime.tier_runtime`, [`crate::integrations::mcp_tier_pins`]):
+/// [`integration_server_id`] of the profile's key, a `\0`, `tier`, a `\0` and
+/// the level, so it never meets the shared server's id, another level's, nor
+/// a bundle member's ([`bundle_member_key`], whose id holds no `\0`).
+pub fn integration_tier_server_id(integration: &str, profile_key: &str, tier: CapabilityTier) -> McpServerId {
+    integration_server_id(integration, &format!("{profile_key}\0tier\0{}", tier.as_str()))
+}
+
+/// The server a `stdio_mcp` integration's profile runs at `tier`: the
+/// level's own where it pins its switches, else the shared one.
+fn stdio_server_id(entry: &crate::integrations::Entry, integration: &str, profile_key: &str, tier: CapabilityTier) -> McpServerId {
+    match crate::integrations::mcp_tier_pins(entry, tier) {
+        Some(_) => integration_tier_server_id(integration, profile_key, tier),
+        None => integration_server_id(integration, profile_key),
+    }
+}
+
+/// Every id a profile's one server may go by: the shared one's and each
+/// level's, whatever the manifest pins now (a session may be from before it
+/// changed).
+pub(crate) fn stdio_server_ids(integration: &str, profile_key: &str) -> [McpServerId; 4] {
+    let of = |tier| integration_tier_server_id(integration, profile_key, tier);
+    [integration_server_id(integration, profile_key), of(CapabilityTier::ReadOnly), of(CapabilityTier::Standard), of(CapabilityTier::Admin)]
+}
+
 /// An Integration's MCP server's name, as a harness is given it: its
 /// catalog id (lowercase letters, digits, `-` and `_`), or, where the
 /// thread may use more than one of its profiles (`many`), with the
@@ -5993,7 +6026,7 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
             // profile's one sign-in, by its id within the bundle.
             let reaches: Vec<(Reach, bool, Option<String>)> = match (entry.manifest.runtime.mode, host) {
                 (RuntimeMode::StdioMcp, Some(host)) => {
-                    if !host_ok(store, &host)? || (resolving && crate::integrations::plan_mcp_run(entry, profile).is_err()) {
+                    if !host_ok(store, &host)? || (resolving && crate::integrations::plan_mcp_run_for_tier(entry, profile, Some(tier)).is_err()) {
                         continue;
                     }
                     // One the hub signs in itself is given only while the
@@ -6019,7 +6052,10 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
                 let local = !held && in_place && matches!(&reach, Reach::Host(host) if Some(host) == node);
                 let id = match &member {
                     Some(member) => integration_server_id(&connection.integration_id, &bundle_member_key(key, member)),
-                    None => integration_server_id(&connection.integration_id, key),
+                    // A `stdio_mcp` server at a level that pins its own
+                    // switches: that level's server, still held by the hub
+                    // as its level says.
+                    None => stdio_server_id(entry, &connection.integration_id, key, tier),
                 };
                 let server = BridgedServer { id, name: String::new(), reach, tier, local, signed_in, source: (connection.integration_id.clone(), profile.map(|p| p.id.clone())) };
                 usable.push((server, profile.map(|p| p.slug.clone()), member));
@@ -6056,8 +6092,11 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
 /// The Integrations' `stdio_mcp` servers each of `hosts` runs: every
 /// enabled connection's profile (or, with none, its whole use) kept on that
 /// machine (the profile's, else the connection's), the machine paired and
-/// not revoked, as [`crate::integrations::plan_mcp_run`] plans it. Its
-/// `transport` names no command and it carries no secret
+/// not revoked, as [`crate::integrations::plan_mcp_run`] plans it, and once
+/// more for each level it offers that pins its own switches
+/// ([`crate::integrations::plan_mcp_run_for_tier`]), under that level's id
+/// ([`integration_tier_server_id`]). A server starts only when a session
+/// opens it. Its `transport` names no command and it carries no secret
 /// ([`McpHostSpec::integration`]).
 fn hosted_integrations(store: &SqliteStore, catalog: &Catalog, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<McpHostSpec>>, StoreError> {
     let mut out: HashMap<NodeId, Vec<McpHostSpec>> = HashMap::new();
@@ -6076,21 +6115,27 @@ fn hosted_integrations(store: &SqliteStore, catalog: &Catalog, hosts: &[NodeId])
             if !hosts.contains(&host) || !host_ok(store, &host)? {
                 continue;
             }
-            let run = match crate::integrations::plan_mcp_run(entry, profile) {
-                Ok(run) => run,
-                Err(why) => {
-                    eprintln!("pill-hub: {}'s MCP server is not hosted: {why}", entry.name());
-                    continue;
-                }
-            };
             let key = profile.map_or(connection.id.as_str(), |p| p.id.as_str());
-            out.entry(host).or_default().push(McpHostSpec {
-                id: integration_server_id(&connection.integration_id, key),
-                name: integration_server_name(&entry.id, profile.map(|p| p.slug.as_str()), many),
-                transport: McpTransport::Stdio { command: String::new(), args: Vec::new(), cwd: None, env: std::collections::BTreeMap::new() },
-                secrets: std::collections::BTreeMap::new(),
-                integration: Some(run),
-            });
+            let pinned = entry.offered_tiers().into_iter().filter(|tier| crate::integrations::mcp_tier_pins(entry, *tier).is_some()).map(Some);
+            for tier in std::iter::once(None).chain(pinned) {
+                let run = match crate::integrations::plan_mcp_run_for_tier(entry, profile, tier) {
+                    Ok(run) => run,
+                    Err(why) => {
+                        eprintln!("pill-hub: {}'s MCP server{} is not hosted: {why}", entry.name(), tier.map(|tier| format!(" at {}", tier.as_str())).unwrap_or_default());
+                        continue;
+                    }
+                };
+                out.entry(host.clone()).or_default().push(McpHostSpec {
+                    id: match tier {
+                        Some(tier) => integration_tier_server_id(&connection.integration_id, key, tier),
+                        None => integration_server_id(&connection.integration_id, key),
+                    },
+                    name: integration_server_name(&entry.id, profile.map(|p| p.slug.as_str()), many),
+                    transport: McpTransport::Stdio { command: String::new(), args: Vec::new(), cwd: None, env: std::collections::BTreeMap::new() },
+                    secrets: std::collections::BTreeMap::new(),
+                    integration: Some(run),
+                });
+            }
         }
     }
     Ok(out)
@@ -8237,6 +8282,68 @@ mod tests {
         assert_eq!(legacy_integration_server_name("google-workspace", Some(&"s".repeat(80)), true), whole[..LEGACY_SERVER_NAME_MOST]);
         assert_eq!(legacy_bundle_member_name(&"x".repeat(64), "calendar"), format!("{}_calendar", "x".repeat(55)));
         assert_eq!(legacy_bundle_member_name("google-workspace_acme-corporation-us", "calendar"), "google-workspace_acme-corporation-us_calendar");
+    }
+
+    /// A level that pins its own switches (`runtime.tier_runtime`) has a
+    /// server of its own: its id meets no other's, its host is sent both,
+    /// and a thread is given its level's, Read-only through the hub on its
+    /// own machine too. Its level lowered, the server it was given is no
+    /// longer its.
+    #[tokio::test]
+    async fn a_level_that_pins_its_switches_has_a_server_of_its_own() {
+        use pill_proto::{Actor, Command, Envelope, Output};
+        const M365: &str = "microsoft-365";
+        let [shared, read, standard, admin] = stdio_server_ids(M365, "prf_1");
+        assert_eq!((&shared, &read), (&integration_server_id(M365, "prf_1"), &integration_tier_server_id(M365, "prf_1", CapabilityTier::ReadOnly)));
+        let ids: HashSet<McpServerId> = [shared, read, standard, admin, integration_server_id(M365, &bundle_member_key("prf_1", "read_only")), integration_server_id(M365, &bundle_member_key("prf_1", "tier")), integration_tier_server_id(M365, "prf_2", CapabilityTier::ReadOnly)].into();
+        assert_eq!(ids.len(), 7, "never one another's");
+
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-tier-server");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let hub = McpHub::new(record.clone(), keys, Outbox::default(), transcripts);
+        let me = Actor::Member { member: owner };
+        let apply = |id: &str, command: serde_json::Value| {
+            let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
+            async move { record.apply(Envelope::new(id, me, serde_json::from_value::<Command>(command).unwrap())).await.unwrap().output }
+        };
+        let Output::Created { row: project } = apply("p-1", serde_json::json!({ "name": "project.create", "args": { "name": "Ops" } })).await else { panic!("no project") };
+        let Output::Created { row: thread } = apply("t-1", serde_json::json!({ "name": "thread.create", "args": { "title": "mail", "project": project.id } })).await else { panic!("no thread") };
+        apply("c-1", serde_json::json!({ "name": "integration.connect", "args": { "integration_id": M365, "default_node": node } })).await;
+        apply("pa-1", serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": M365, "name": "Work", "slug": "work", "provider": "work", "node": node, "capability_tier": "standard" } })).await;
+        let profile = record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|p| p.integration_id == M365).expect("a profile");
+        let key = profile.id.to_string();
+        let (base, pinned) = (integration_server_id(M365, &key), integration_tier_server_id(M365, &key, CapabilityTier::ReadOnly));
+
+        // Its host is sent both, apart in the switch alone.
+        let (catalog, hosts) = (hub.bridge().catalog, vec![node.clone()]);
+        let hosted = record.read(move |store| hosted_integrations(store, &catalog, &hosts)).await.unwrap().remove(&node).unwrap();
+        let run = |id: &McpServerId| hosted.iter().find(|spec| spec.id == *id).and_then(|spec| spec.integration.clone()).unwrap_or_else(|| panic!("{id} hosted: {hosted:?}"));
+        assert_eq!(hosted.len(), 2, "no server for a level that pins nothing: {hosted:?}");
+        assert_eq!((run(&pinned).prefix_args, run(&base).prefix_args), (vec!["--read-only".to_owned()], Vec::new()));
+        assert_eq!(run(&base).profile_env.get("MS365_MCP_ORG_MODE").map(String::as_str), Some("true"));
+
+        let row: Thread = record.read(move |store| store.find::<Thread>(&thread.id)).await.unwrap().unwrap();
+        for (n, (tier, id, other, local)) in [("standard", &base, &pinned, true), ("read_only", &pinned, &base, false)].into_iter().enumerate() {
+            apply(&format!("a-{n}"), serde_json::json!({ "name": "integration.set_access", "args": { "place": { "kind": "project", "project": project.id }, "integration_id": M365, "all_profiles": true, "max_capability_tier": tier } })).await;
+            let (bridge, runtime, at, row_now) = (hub.bridge(), EffectiveRuntime::Node { node: node.clone() }, node.clone(), row.clone());
+            let given = record.read(move |store| bridged_for(store, &bridge, &row_now, &runtime, Some(&at), true)).await.unwrap();
+            let given: Vec<(&McpServerId, bool)> = given.iter().filter(|server| server.source.0 == M365).map(|server| (&server.id, server.local)).collect();
+            assert_eq!(given, [(id, local)], "{tier}");
+            // A call to it is admitted, held to its level by the hub as
+            // well; one to the other level's server is not.
+            let (bridge, runtime, to, off, thread) = (hub.bridge(), EffectiveRuntime::Node { node: node.clone() }, id.clone(), other.clone(), row.id.clone());
+            let (admitted, refused) = record
+                .read(move |store| Ok((authorize_with(store, Some(&bridge), &thread, &to, &runtime)?, authorize_with(store, Some(&bridge), &thread, &off, &runtime)?)))
+                .await
+                .unwrap();
+            assert!(refused.is_none(), "{tier}: never the other level's server");
+            let policy = admitted.expect("admitted").policy.expect("a stdio server's");
+            let tools = [serde_json::json!({ "name": "send-mail", "annotations": { "readOnlyHint": false } }), serde_json::json!({ "name": "verify-login", "annotations": { "readOnlyHint": true } })];
+            assert_eq!(crate::remote_mcp::authorize_tool_call("send-mail", &tools, &policy).is_ok(), tier == "standard", "{tier}: the hub's own hold stays");
+            assert!(crate::remote_mcp::authorize_tool_call("verify-login", &tools, &policy).is_ok(), "{tier}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Step 4 P2-1, as a turn is given its servers ([`bridged`]): two
@@ -10557,6 +10664,30 @@ mod tests {
         }
     }
 
+    /// A View's call of a `stdio_mcp` server whose level pins its own
+    /// switches opens that level's server; any other level, the shared one.
+    #[tokio::test]
+    async fn a_views_stdio_call_runs_the_server_its_level_has() {
+        let (hub, node, mut sent, dir) = a_hub("view-tier").await;
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        let con = "con_01ARZ3NDEKTSV4RRFFQ69G5F01";
+        for (tier, server) in [(CapabilityTier::ReadOnly, integration_tier_server_id("microsoft-365", con, CapabilityTier::ReadOnly)), (CapabilityTier::Standard, integration_server_id("microsoft-365", con))] {
+            let mut call = view_call("list_items", false, tier, Some(node.clone()));
+            call.integration = "microsoft-365".into();
+            let calling = {
+                let hub = hub.clone();
+                tokio::spawn(async move { hub.view_adapter_call(call).await })
+            };
+            let HubFrame::McpProxyReq(req) = next_req(&mut sent).await else { panic!("no request") };
+            assert_eq!((req.message["method"].as_str(), &req.server), (Some("initialize"), &server), "{tier:?}");
+            hub.take_reply(&node, McpProxyReply { call_id: req.call_id.clone(), session_id: req.session_id.clone(), message: Some(serde_json::json!({ "jsonrpc": "2.0", "id": req.message["id"], "error": { "code": -1, "message": "no" } })), error: None });
+            assert_eq!(calling.await.unwrap(), Err(ViewMcpError::NotRun));
+            let HubFrame::McpProxyClose(close) = next_req(&mut sent).await else { panic!("not closed") };
+            assert_eq!(close.server, server, "{tier:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A View's `stdio_mcp` call runs in a session of its own on the host
     /// (no capability advertised), its tool pinned; the server's
     /// elicitation is declined at once (no Inbox Ask), its word never
@@ -10705,7 +10836,8 @@ mod tests {
             let mut state = hub.state();
             state.expired_said.insert(mine.clone(), Instant::now());
             state.expired_said.insert(other.clone(), Instant::now());
-            for (n, at) in [(1, &server), (2, &server), (3, &kept)] {
+            let read_only = integration_tier_server_id("flighty", mine.as_str(), CapabilityTier::ReadOnly);
+            for (n, at) in [(1, &server), (2, &read_only), (3, &kept)] {
                 let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), touch: 0, window: Instant::now(), notices: 0, notice_bytes: 0, tools: None };
                 state.sessions.insert((thread.clone(), at.clone(), Some(format!("s-{n}"))), bound);
             }
@@ -10734,8 +10866,8 @@ mod tests {
             assert_eq!(left, vec![&(thread.clone(), kept.clone(), Some("s-3".to_owned()))], "its sessions end, another profile's stay");
             assert_eq!(state.pending.get("mcp-late").map(|p| p.expiry_watch.clone()), Some(None), "a call under way is no longer watched");
         }
-        let closed: Vec<HubFrame> = frames(&mut at_host).into_iter().filter(|frame| matches!(frame, HubFrame::McpProxyClose(close) if close.server == server)).collect();
-        assert_eq!(closed.len(), 2, "{closed:?}");
+        let closed: Vec<HubFrame> = frames(&mut at_host).into_iter().filter(|frame| matches!(frame, HubFrame::McpProxyClose(close) if stdio_server_ids("flighty", mine.as_str()).contains(&close.server))).collect();
+        assert_eq!(closed.len(), 2, "a level's own server's session too: {closed:?}");
         // The late answer of the old token keeps nothing.
         let refused = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "isError": true, "content": [{ "type": "text", "text": "Flighty API rejected authentication/access (401)" }] } });
         hub.take_reply(&host, McpProxyReply { call_id: "mcp-late".into(), session_id: Some("s-1".into()), message: Some(refused), error: None });

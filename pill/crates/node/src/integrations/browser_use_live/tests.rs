@@ -127,7 +127,7 @@ fn world(work: &str, asked: &str, secrets: &str) -> World {
     let dir = std::env::temp_dir().join(format!("pill-bu-live-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).unwrap();
     let dir = std::fs::canonicalize(dir).unwrap();
-    let runner = Runner { data: dir.join("data"), path: "/usr/bin:/bin".into(), clipboard: Clipboard::Unavailable };
+    let runner = Runner { data: dir.join("data"), path: "/usr/bin:/bin".into(), clipboard: Clipboard::Unavailable, mcp: None };
     let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     std::fs::create_dir_all(runner.bin()).unwrap();
     let program = runner.bin().join("agent-browser");
