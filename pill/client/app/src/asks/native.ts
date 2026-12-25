@@ -5,6 +5,7 @@
 
 import type { Row } from "@pill/sync";
 import { remoteWhat } from "../settings/remoteCommands";
+import { accessAskLabel, isFolderAccess } from "../settings/folderAccess";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
@@ -60,12 +61,14 @@ const QUESTIONS: Record<string, string> = {
 /**
  * The question a record's own change asks, where its command says it better than "Make this change?": a remote
  * command to run, a machine's remote commands (and threads, where the hub holds those back too, `remoteWhat`) to allow
- * or turn off, a rule or a role to add, change or remove. Null for any other change.
+ * or turn off, a rule or a role to add, change or remove, the folders agents
+ * may use. Null for any other change.
  */
 export function changeQuestion(part: Row): string | null {
   const c = commandOf(part);
   if (c?.name === "job.start") return "Run this command?";
   if (c?.name === "node.remote_commands_configure") return `${c.args.enabled === false ? "Turn off" : "Allow"} ${remoteWhat()}?`;
+  if (c && isFolderAccess(c.name)) return "Change folder access?";
   return QUESTIONS[c?.name ?? ""] ?? null;
 }
 
@@ -124,6 +127,7 @@ export function primaryLabel(part: Row, fallback: string): string {
   // Its title and question say what is allowed or turned off (`changeQuestion`): the button is the verb alone, so it
   // keeps one line beside Not now on a phone, and an Inbox row never says its title twice.
   if (kind === "node.remote_commands_configure") return commandOf(part)?.args.enabled === false ? "Turn off" : "Allow";
+  if (isFolderAccess(kind)) return accessAskLabel(commandOf(part)?.args);
   return LABELS[kind] ?? fallback;
 }
 
@@ -136,6 +140,7 @@ const CATEGORIES: Array<[RegExp, string]> = [
   [/^role\./, "Role"],
   [/^playbook\./, "Playbook"],
   [/^job\./, "Command"],
+  [/^(workspace|node|project)\.set_folder_access$/, "Folder access"],
   [/^node\./, "Machine"],
   [/^memory$/, "Memory"],
   [/^(project\.create|project_setup)$/, "Project"],

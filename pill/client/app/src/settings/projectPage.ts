@@ -145,6 +145,7 @@ export type SentFolderWire = string | { path: string; node: string };
 export const FOLDER_WORDS = {
   anyMachine: "Any machine",
   unavailable: "Unavailable machine",
+  unsupported: "Unsupported",
   placeholder: "~/work/app",
 } as const;
 
@@ -179,7 +180,12 @@ export function machineChoices(nodes: ReadonlyArray<Record<string, unknown>>): A
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** A folder's machine, as its row says it: "Any machine", the machine's name, or "Unavailable machine" (a fault). */
+/** A folder's row value: "Unsupported" for one no work reads now, else its machine: "Any machine", its name, or "Unavailable machine" (a fault). */
+export function folderWord(f: SentFolder, nodes: ReadonlyArray<Record<string, unknown>>): { word: string; fault: boolean } {
+  return folderUnsupported(f.path) ? { word: FOLDER_WORDS.unsupported, fault: true } : machineWord(f.node, nodes);
+}
+
+/** A folder's machine alone, whatever its path. */
 export function machineWord(node: string | null, nodes: ReadonlyArray<Record<string, unknown>>): { word: string; fault: boolean } {
   if (!node) return { word: FOLDER_WORDS.anyMachine, fault: false };
   const n = nodes.find((x) => x.id === node);
@@ -189,10 +195,16 @@ export function machineWord(node: string | null, nodes: ReadonlyArray<Record<str
 /** The machine a new folder starts on: the one machine when there is only one, else any machine (""). */
 export const firstMachine = (choices: ReadonlyArray<{ value: string }>) => (choices.length === 1 ? choices[0]!.value : "");
 
-/** A path as compared: trimmed, no trailing `/` (but `/` itself), `//` collapsed. */
+/** A path as compared, as `normal_path` in `crates/proto/src/node_files.rs` puts it: trimmed, `\` as `/`, `//`, `/./` and a trailing `/` gone (but `/` itself). */
 const pathKey = (p: string) => {
-  const t = p.trim().replace(/\/{2,}/g, "/");
-  return t.length > 1 ? t.replace(/\/+$/, "") : t;
+  const t = p.trim().replace(/\\/g, "/");
+  const lead = t.startsWith("/") ? "/" : t.startsWith("~/") ? "~/" : "";
+  const rest = t
+    .slice(lead.length)
+    .split("/")
+    .filter((part) => part && part !== ".")
+    .join("/");
+  return rest || lead !== "~/" ? lead + rest : "~";
 };
 
 /**
@@ -220,6 +232,39 @@ export type FolderSnap = { folders: SentFolder[]; row: Record<string, unknown>; 
 /** The ground the Folders sheet opens on for entry `i` (-1: a new folder), copied so a later sync never moves it. */
 export function folderSnap(row: Record<string, unknown>, folders: ReadonlyArray<SentFolder>, i: number): FolderSnap {
   return { folders: folders.map((f) => ({ ...f })), row, at: i >= 0 && i < folders.length ? i : null };
+}
+
+/**
+ * The sheet's ground taken again, once the hub refused a save because the list changed elsewhere: the list and the row as
+ * they are now, and where the folder it edits (`was`, by its path and machine) stands in it. Null: that folder was
+ * removed there meanwhile, so there is nothing left to edit. A new folder (`was` null) is still new.
+ */
+export function folderResnap(row: Record<string, unknown>, folders: ReadonlyArray<SentFolder>, was: SentFolder | null): FolderSnap | null {
+  if (!was) return folderSnap(row, folders, -1);
+  const at = folders.findIndex((f) => pathKey(f.path) === pathKey(was.path) && (f.node ?? null) === (was.node ?? null));
+  return at < 0 ? null : folderSnap(row, folders, at);
+}
+
+/** Whole folders no task may name, and the parts of a path that hold secrets: as `crates/proto/src/node_files.rs` has them. */
+const BROAD = new Set(["/", "~", "~/library", "/users", "/home", "/root", "/etc", "/var", "/private", "/private/etc", "/private/var", "/system", "/library", "/usr", "/bin", "/sbin", "/opt", "/volumes", "/system/volumes", "/mnt", "/srv", "/applications"]);
+const SECRET = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/gcloud", ".config/gh", ".config/glab-cli", ".local/share/pill", ".local/share/opencode/auth.json", ".codex/auth.json", ".claude/.credentials.json", ".gemini/oauth_creds.json", ".netrc", ".git-credentials", ".npmrc", "library/keychains", "library/application support/pill", "library/launchagents", "library/launchdaemons", ".git/hooks", ".config/systemd/user"];
+
+/**
+ * Whether a folder an older record holds is one no work reads now (a whole home or system folder, one that holds keys):
+ * the hub leaves it out everywhere (`sent_folders_kept`) and lets it go with the next save, so its row says so.
+ */
+export function folderUnsupported(path: string): boolean {
+  const p = pathKey(path).toLowerCase();
+  if (!(p.startsWith("/") || p === "~" || p.startsWith("~/")) || p.split("/").includes("..")) return true;
+  let parts = p.split("/").filter(Boolean);
+  // A Mac's data volume by its other names (`/System/Volumes/Data/Users`, `/Volumes/<disk>/Users`).
+  while (p.startsWith("/") && ((parts[0] === "system" && parts[1] === "volumes" && parts[2] === "data" && parts.length > 3) || (parts[0] === "volumes" && parts.length > 2))) parts = parts.slice(parts[0] === "system" ? 3 : 2);
+  const on = p.startsWith("/") ? `/${parts.join("/")}` : p;
+  if (BROAD.has(p) || BROAD.has(on)) return true;
+  if (/^\/(users|home)\/[^/]+(\/library)?$/.test(on) || /^(\/private)?(\/var)?\/root\/library$/.test(on)) return true;
+  if (/^(\/private)?\/etc\/(shadow|sudoers|master\.passwd)/.test(on)) return true;
+  if (/^(~|\/(users|home)\/[^/]+|\/root)\/\.pill(\/|$)/.test(on)) return true;
+  return SECRET.some((secret) => `/${parts.join("/")}/`.includes(`/${secret}/`));
 }
 
 /** What `project.set_sent` is sent: `next`, with the credentials and connections the row held, as held. */

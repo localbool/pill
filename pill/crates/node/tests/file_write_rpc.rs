@@ -165,7 +165,7 @@ async fn an_agents_writes_go_through_the_node_and_keep_what_they_replace() {
     let _node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[]);
     hub.hellos(1, SOON).await;
     assert!(hub.seen(|seen| seen.hellos[0].features.iter().any(|f| f == FILES_AGENT_WRITES_FEATURE)), "the node says it writes for agents");
-    let agent = WriteAuthority::Agent { allowed_threads: Vec::new() };
+    let agent = WriteAuthority::agent(Vec::new());
     let actor = "thread:thr_01JD0000000000000000000009";
 
     // Written whole, as a save is, under the agent's authority.

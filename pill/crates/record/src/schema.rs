@@ -761,6 +761,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps) -> rusqlite::Resu
     create_integration_sessions(conn)?;
     create_assistant_notes(conn)?;
     mark_sent_folder_nodes(conn)?;
+    mark_folder_access(conn)?;
     #[cfg(feature = "next-schema")]
     create_next(conn)?;
     laps.lap("tables");
@@ -786,7 +787,18 @@ pub(crate) fn mark_sent_folder_nodes(_conn: &Connection) -> rusqlite::Result<()>
     Ok(())
 }
 
-/// The upgrade tests' step (schema version 18, the `next-schema` feature):
+/// The eighteenth step (schema version 18): no table changes. From it the
+/// workspace, a machine and a project may say which folders threads read
+/// and write (`folder_access`, `folder_access_machines`), and a thread
+/// which of its paths the member gave it (`granted_paths`); a build before
+/// would open such a record, drop the words unread and give every thread
+/// every folder again, so the version is what makes it refuse the record,
+/// untouched.
+pub(crate) fn mark_folder_access(_conn: &Connection) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// The upgrade tests' step (schema version 19, the `next-schema` feature):
 /// a table backfilled from every event there is, and indexed. Real work
 /// over the rows a record holds, so a migration that takes a while is what
 /// the swap is shown with.

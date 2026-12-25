@@ -1397,6 +1397,7 @@ impl SqliteStore {
                 update_available: None,
                 fleet: None,
                 auto_update: Default::default(),
+                folder_access: Default::default(),
             };
             ctx.put(&mut row)?;
             ctx.emit(

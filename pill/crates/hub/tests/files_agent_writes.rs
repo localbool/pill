@@ -111,7 +111,7 @@ async fn a_thread_writes_edits_moves_deletes_and_makes_folders_on_a_machine_with
     let watch = files.watch_paths();
     watch.set_debounce(Duration::from_secs(3_600));
     let worker = world.worker.clone();
-    let walled = WriteAuthority::Agent { allowed_threads: vec![worker.to_string()] };
+    let walled = WriteAuthority::agent(vec![worker.to_string()]);
 
     // Written whole: its folder made first, then a stat, a stage and a
     // commit under the hub's lease (one past what the machine says wrote it).

@@ -480,6 +480,39 @@ fn a_link_is_read_only_where_it_stays_inside_the_place() {
     assert!(read_at(place.join("outdir").join("secret.txt")).error.unwrap().contains("not inside"));
 }
 
+/// A place that is a link is where it leads, but never a folder far wider
+/// than the one named: the whole machine, or one that holds this user's
+/// home; nor one that holds secrets.
+#[cfg(unix)]
+#[test]
+fn a_place_that_links_to_a_far_wider_folder_is_no_place() {
+    let root = tree("wide-places", &[("real/a.txt", b"a"), ("keys/.ssh/id", b"k")]);
+    let home = std::fs::canonicalize(expand("~")).unwrap();
+    let link = |name: &str, to: &Path| {
+        std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        text(&root.join(name))
+    };
+    assert_eq!(allowed_root(&link("fine", &root.join("real"))), Some(root.join("real")), "a link to a folder like it");
+    for (name, to) in [("machine", PathBuf::from("/")), ("system", PathBuf::from("/etc")), ("home", home.clone()), ("secret", at(&root, "keys/.ssh"))] {
+        let place = link(name, &to);
+        assert_eq!(allowed_root(&place), None, "{name}");
+        assert!(Places::of(std::slice::from_ref(&place)).is_err(), "{name}");
+    }
+    for (named, leads, wider) in [
+        ("/srv/film", "/Volumes/External", true),
+        ("/srv/film", "/Volumes/External/film", false),
+        ("/srv/film", "/Users/ana", true),
+        ("/Volumes/External", "/Volumes/External", false),
+        ("/Volumes/Film", "/Volumes/External", false),
+        ("/tmp/film", "/private/tmp/film", false),
+    ] {
+        assert_eq!(far_wider(named, leads), wider, "{named} to {leads}");
+    }
+    // Beside a place that stands, it opens nothing more.
+    let places = Places::of(&[text(&root.join("machine")), text(&root.join("real"))]).unwrap();
+    assert!(places.inside(&text(&at(&root, "real/a.txt"))).is_ok() && places.inside(&text(&at(&root, "machine/usr"))).is_err());
+}
+
 /// Opened from the place down, no part of the path is followed as a link:
 /// one swapped in for the file, or for a folder on the way, after the path
 /// was resolved is refused, never followed.
@@ -1877,6 +1910,10 @@ fn a_large_vault_never_hides_a_hard_link_to_a_key() {
     assert_eq!(walled_read(&key, Some(&walls)).error, Some(host_never_read(&text(&key))));
     let unsure = repo.join("again.rs");
     assert_eq!(walled_read(&unsure, Some(&walls)).error, Some(host_link_unsure(&text(&unsure))));
+    // Alike for a read held to folders, though they hold the file.
+    let held = |path: &Path| read_in_walled(&ReadFile { id: "r".into(), path: text(path), within: vec![text(&repo)], ..ReadFile::default() }, None, None, Some(&walls)).error;
+    assert_eq!((held(&key), held(&unsure)), (Some(host_never_read(&text(&key))), Some(host_link_unsure(&text(&unsure)))));
+    assert_eq!(held(&repo.join(".env.example")), None, "one name");
     assert_eq!(walled_read(&repo.join(".env.example"), Some(&walls)).error, None, "one name");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1978,5 +2015,189 @@ fn a_vault_kept_elsewhere_is_held_where_it_really_lies() {
     assert!(walled_read(&kept.join("shell/key"), Some(&walls)).error.is_some());
     assert_eq!(walled_read(&home.join(".ssh/key.pub"), Some(&walls)).text.as_deref(), Some("ssh-ed25519 CCCC"));
     assert_eq!(listed(&home.join(".ssh"), &walls), ["key.pub"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The home itself allowed under fine-grained folder access opens none of
+/// its keys and logins: a read, a search and a listing held to folders are
+/// refused each one an agent's own read is, by name, link or hard link.
+#[cfg(unix)]
+#[test]
+fn an_allowed_folder_opens_no_key_nor_login_in_it() {
+    let (root, home, walls) = host_home("host-policed");
+    std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), home.join("repo/a.txt")).unwrap();
+    std::os::unix::fs::symlink(home.join("repo/.env"), home.join("repo/settings.txt")).unwrap();
+    std::fs::hard_link(home.join(".ssh/id_ed25519"), home.join("repo/copy.txt")).unwrap();
+    let within = vec![text(&home)];
+    let read = |name: &str| read_in_walled(&ReadFile { id: "r".into(), path: text(&home.join(name)), within: within.clone(), ..ReadFile::default() }, None, None, Some(&walls));
+    for never in [".ssh/id_ed25519", ".ssh/not-there", ".aws/credentials", ".netrc", "repo/certs/server.pem", "repo/certs/server.key", "repo/a.txt", "repo/copy.txt", "repo/settings.txt"] {
+        let piece = read(never);
+        assert!(piece.error.is_some() && piece.text.is_none() && piece.base64.is_none(), "{never}: {piece:?}");
+    }
+    for open in ["repo/src/main.rs", "repo/certs/notes.txt", "repo/.env.example"] {
+        assert_eq!(read(open).error, None, "{open}");
+    }
+    let search = |folder: &Path| {
+        let (to, found) = std::sync::mpsc::channel();
+        let order = SearchFiles { id: "s".into(), folder: text(folder), within: within.clone(), query: "needle".into(), what: SearchWhat::Contents, ..SearchFiles::default() };
+        let end = search_in_walled(&order, None, None, Some(&walls), &|_, _| false, &AtomicBool::new(false), to);
+        let mut names: Vec<String> = found.into_iter().map(|hit| hit.path).collect();
+        names.sort();
+        (names, end.error)
+    };
+    assert_eq!(search(&home), (vec!["repo/certs/notes.txt".to_owned(), "repo/src/main.rs".to_owned()], None));
+    assert!(search(&home.join(".aws")).1.unwrap().contains("never read"));
+    let list = |folder: &Path, within: &[String]| list_folders_walled(&ListFolder { id: "l".into(), path: text(folder), within: within.to_vec(), unrestricted: true, folders_only: true, include_hidden: Some(true), ..ListFolder::default() }, None, None, Some(&walls));
+    for within in [within.as_slice(), &[]] {
+        let page = list(&home, within);
+        assert_eq!((page.error, page.folders_only), (None, Some(within.is_empty())));
+        let names: Vec<String> = page.entries.into_iter().map(|entry| entry.name).collect();
+        assert!(names.contains(&"repo".to_owned()) && ![".aws", ".gnupg", ".kube", ".netrc", ".git-credentials"].iter().any(|never| names.iter().any(|name| name == never)), "{names:?}");
+        assert!(list(&home.join(".aws"), within).error.unwrap().contains("never read"));
+    }
+    assert_eq!(list(&home.join("repo/certs"), &within).entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>(), ["notes.txt"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A machine under fine-grained folder access: `work` allowed, with a link
+/// out of it to `other`, which is not, and the node's own state.
+#[cfg(unix)]
+fn policed(name: &str) -> (PathBuf, PathBuf) {
+    let (data, root) = walled_state(name);
+    std::fs::create_dir_all(root.join("work/sub")).unwrap();
+    std::fs::create_dir_all(root.join("other/inner")).unwrap();
+    std::fs::write(root.join("work/a.txt"), b"allowed").unwrap();
+    std::fs::write(root.join("other/secret-plan.txt"), b"needle elsewhere").unwrap();
+    std::os::unix::fs::symlink(root.join("other"), root.join("work/out")).unwrap();
+    (data, root)
+}
+
+#[cfg(unix)]
+fn folders_list(path: &Path, within: &[&Path], data: &Path, tweak: impl FnOnce(&mut ListFolder)) -> FolderPage {
+    let mut order = ListFolder { id: "l".into(), path: text(path), within: within.iter().map(|w| text(w)).collect(), unrestricted: true, folders_only: true, ..ListFolder::default() };
+    tweak(&mut order);
+    let own = data.join("threads").join(WALL_OPEN);
+    list_folders_walled(&order, Some(&own), Some(&data.join("threads")), Some(&Walls::of(data, &[WALL_OPEN.to_owned()])))
+}
+
+/// Outside the folders it is allowed a thread is named folders alone, never
+/// a file, a link or a folder that holds keys; inside one (and in its own
+/// folder) everything, and the page says which.
+#[cfg(unix)]
+#[test]
+fn a_fine_grained_listing_names_folders_alone_outside_the_allowed_ones() {
+    let (data, root) = policed("policed-list");
+    let work = root.join("work");
+    std::fs::create_dir_all(root.join(".ssh")).unwrap();
+    let names = |page: &FolderPage| page.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    let page = folders_list(&root, &[&work], &data, |_| {});
+    assert_eq!((page.error.clone(), page.folders_only), (None, Some(true)));
+    let named = names(&page);
+    assert!(named.contains(&"work".to_owned()) && named.contains(&"other".to_owned()), "{named:?}");
+    assert!(!named.contains(&".ssh".to_owned()) && !named.contains(&"data".to_owned()), "{named:?}");
+    assert!(page.entries.iter().all(|e| e.kind == FileKind::Folder), "{named:?}");
+    assert_eq!(names(&folders_list(&root.join("other"), &[&work], &data, |_| {})), ["inner"], "a folder there, its file unsaid");
+    let inside = folders_list(&work, &[&work], &data, |_| {});
+    assert_eq!((names(&inside), inside.folders_only), (vec!["a.txt".to_owned(), "out".to_owned(), "sub".to_owned()], Some(false)));
+    let own = folders_list(&data.join("threads").join(WALL_OPEN), &[], &data, |_| {});
+    assert!(names(&own).contains(&"notes.txt".to_owned()) && own.folders_only == Some(false), "its own folder, whatever it is allowed: {own:?}");
+    // A link in an allowed folder that leads out of it: where it leads.
+    let through = folders_list(&work.join("out"), &[&work], &data, |_| {});
+    assert_eq!((names(&through), through.folders_only), (vec!["inner".to_owned()], Some(true)));
+    // Never one that holds keys, nor (as one not there) Pill's own state.
+    assert!(folders_list(&root.join(".ssh"), &[&work], &data, |_| {}).error.unwrap().contains("never read"));
+    let sealed = data.join("threads").join(WALL_SEALED);
+    assert_eq!(folders_list(&sealed, &[&work], &data, |_| {}).error.unwrap(), missing_words(&sealed));
+    // A few levels deep: folders alone too.
+    let deep = folders_list(&root, &[&work], &data, |order| order.depth = Some(3));
+    assert!(names(&deep).contains(&"other/inner".to_owned()) && deep.entries.iter().all(|e| e.kind == FileKind::Folder), "{:?}", names(&deep));
+    // The member's own listing says nothing of it.
+    assert_eq!(walled_list(&root, None, None, None).folders_only, None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Files are left out before the page is cut: among hundreds of files every
+/// page is of folders, and `after` goes on to the last one.
+#[cfg(unix)]
+#[test]
+fn a_fine_grained_listing_pages_through_folders_whatever_files_lie_between() {
+    let (data, root) = policed("policed-pages");
+    let many = root.join("many");
+    for n in 0..600 {
+        std::fs::create_dir_all(&many).unwrap();
+        std::fs::write(many.join(format!("file-{n:04}.txt")), b"x").unwrap();
+    }
+    for name in ["aaa", "file-0300-dir", "zzz"] {
+        std::fs::create_dir_all(many.join(name)).unwrap();
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut after = None;
+    for _ in 0..3 {
+        let page = folders_list(&many, &[], &data, |order| {
+            order.limit = Some(1);
+            order.after = after.clone();
+        });
+        seen.extend(page.entries.iter().map(|e| e.name.clone()));
+        after = page.after;
+    }
+    assert_eq!((seen, after), (vec!["aaa".to_owned(), "file-0300-dir".to_owned(), "zzz".to_owned()], None));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A read held to folders keeps every wall an unrestricted one is held to:
+/// Pill's record and a sealed thread's folder are said to be missing though
+/// an allowed folder holds them, by any link; and a link out is refused.
+#[cfg(unix)]
+#[test]
+fn a_read_held_to_folders_keeps_the_walls() {
+    let (data, root) = policed("policed-read");
+    let work = root.join("work");
+    let walls = Walls::of(&data, &[WALL_OPEN.to_owned()]);
+    let read = |path: &Path, within: &Path| {
+        let own = data.join("threads").join(WALL_OPEN);
+        read_in_walled(&ReadFile { id: "r".into(), path: text(path), within: vec![text(within)], ..ReadFile::default() }, Some(&own), Some(&data.join("threads")), Some(&walls))
+    };
+    assert_eq!(read(&work.join("a.txt"), &work).text.as_deref(), Some("allowed"));
+    assert_eq!(read(&data.join("threads").join(WALL_OPEN).join("notes.txt"), &work).text.as_deref(), Some("open notes"), "its own folder");
+    for outside in [root.join("other/secret-plan.txt"), work.join("out/secret-plan.txt")] {
+        assert!(read(&outside, &work).error.unwrap().contains("is not inside a place this request may read"), "{}", outside.display());
+    }
+    // The folder allowed holds Pill's own data.
+    for walled in [data.join("node.sqlite3"), data.join("threads").join(WALL_SEALED).join("secret.txt")] {
+        assert_eq!(read(&walled, &root).error.unwrap(), missing_words(&walled), "{}", walled.display());
+    }
+    std::fs::hard_link(data.join("node.sqlite3"), work.join("copy.db")).unwrap();
+    assert!(read(&work.join("copy.db"), &work).error.is_some(), "nor by a hard link to it");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A search held to folders looks in none outside them, by path or link,
+/// and at nothing the walls close inside one.
+#[cfg(unix)]
+#[test]
+fn a_search_held_to_folders_stays_in_them_and_keeps_the_walls() {
+    let (data, root) = policed("policed-search");
+    let work = root.join("work");
+    std::fs::write(work.join("sub/hit.txt"), b"needle here").unwrap();
+    std::fs::write(data.join("threads").join(WALL_SEALED).join("deep.txt"), b"needle sealed").unwrap();
+    std::fs::write(data.join("threads").join(WALL_OPEN).join("mine.txt"), b"needle mine").unwrap();
+    let walls = Walls::of(&data, &[WALL_OPEN.to_owned()]);
+    let search = |folder: &Path, within: &Path| {
+        let order = SearchFiles { id: "s".into(), folder: text(folder), within: vec![text(within)], query: "needle".into(), what: SearchWhat::Contents, ..SearchFiles::default() };
+        let (sent, got) = std::sync::mpsc::channel();
+        let own = data.join("threads").join(WALL_OPEN);
+        let end = search_in_walled(&order, Some(&own), Some(&data.join("threads")), Some(&walls), &|_, _| false, &AtomicBool::new(false), sent);
+        let mut found: Vec<String> = got.into_iter().map(|m| m.path).collect();
+        found.sort();
+        (found, end.error)
+    };
+    assert_eq!(search(&work, &work), (vec!["sub/hit.txt".to_owned()], None), "the link out is not followed");
+    assert!(search(&root.join("other"), &work).1.unwrap().contains("is not inside a place"));
+    assert!(search(&work.join("out"), &work).1.unwrap().contains("is not inside a place"));
+    let (own, error) = search(&data.join("threads").join(WALL_OPEN), &work);
+    assert_eq!((own, error), (vec!["mine.txt".to_owned()], None));
+    let (whole, error) = search(&root, &root);
+    assert_eq!(error, None);
+    assert!(whole.contains(&"other/secret-plan.txt".to_owned()) && !whole.iter().any(|path| path.contains(WALL_SEALED)), "{whole:?}");
     let _ = std::fs::remove_dir_all(&root);
 }

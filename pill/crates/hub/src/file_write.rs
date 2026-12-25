@@ -1495,7 +1495,8 @@ pub async fn call(way: &crate::way_in::WayIn, thread: &ThreadId, tool: &str, arg
     };
     match done {
         Ok(value) => (value.to_string(), None),
-        Err(why) => (String::new(), Some(why)),
+        // The machine's word that a link led outside the thread's folders.
+        Err(why) => (String::new(), Some(crate::folder_access::with_how_to_ask(why))),
     }
 }
 
@@ -1558,7 +1559,14 @@ impl Writes<'_> {
             return Err(crate::files::needs_update(&self.files.name_of(&node), "writing files for agents"));
         }
         allowed.sort();
-        Ok(AgentTarget { node, paths, authority: WriteAuthority::Agent { allowed_threads: allowed } })
+        // Under fine-grained folder access: only in the folders the thread
+        // is allowed there, which the machine holds it to as well.
+        let named: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let authority = match Box::pin(self.files.held_to(&way.record, &actor, &node, &named)).await? {
+            Some(held) => WriteAuthority::Agent { allowed_threads: allowed, roots: Some(held.roots), thread: Some(held.thread) },
+            None => WriteAuthority::agent(allowed),
+        };
+        Ok(AgentTarget { node, paths, authority })
     }
 
     /// The member's yes to an agent's change, where its approvals ask for one

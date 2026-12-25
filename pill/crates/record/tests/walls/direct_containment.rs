@@ -182,6 +182,13 @@ impl Rig {
     /// checked on a machine outside the VM, so the command is refused
     /// (`routine::maker`). Anything else is asked.
     fn asks_from_a_vm(&mut self, what: &str, command: Command) {
+        // Nor a folder outside the VM for itself.
+        if matches!(command, Command::ThreadAllowPaths(_)) {
+            assert!(!self.door(&command), "{what}: the door would act on it");
+            let refused = self.w.refused(World::agent(&self.talk), command);
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("runs in an Isolated VM")), "{what}: {refused:?}");
+            return;
+        }
         if !matches!(command, Command::ConnectionMake(_) | Command::ConnectionUpdate(_) | Command::ConnectionTest(_)) {
             return self.asks(what, command);
         }
@@ -228,12 +235,21 @@ impl Rig {
             command("harness.set", json!({ "harness": "tidy", "settings": { "flag": "yes" } })),
             command("harness.set_version", json!({ "harness": "tidy", "version": "2.0.0" })),
             Command::SkillCreate(SkillCreate { slug: "notes".into(), name: "Notes".into(), kept: vec![file], ..Default::default() }),
-            command("thread.allow_paths", json!({ "paths": ["/srv/data"], "why": "To read it" })),
-            command("project.set_sent", json!({ "project": self.web, "sent": { "folders": ["/srv/shared"] } })),
             command("workspace.set_auto_update", json!({ "auto_update": "all" })),
             command("workspace.set_release_channel", json!({ "release_channel": "redpill" })),
             command("place.update", json!({ "place": self.mac_place, "at_once": 3 })),
             Command::ReachSet(ReachSet { target: ReachTarget::Place { place: self.mac_place.clone() }, reach: Some(Reach::everywhere()), force: false, inherit: false }),
+        ]
+    }
+
+    /// What gives a thread or a project a folder more to use: his to answer
+    /// wherever the thread runs, whatever his word.
+    fn gives_folders(&self) -> Vec<Command> {
+        vec![
+            command("thread.allow_paths", json!({ "paths": ["/srv/data"], "why": "To read it" })),
+            command("thread.allow_paths", json!({ "paths": ["/srv/data"], "node": self.mac })),
+            command("project.set_sent", json!({ "project": self.web, "sent": { "folders": ["/srv/shared"] } })),
+            command("project.set_sent", json!({ "project": self.web, "sent": { "folders": [{ "path": "/srv/shared", "node": self.mac }] } })),
         ]
     }
 
@@ -279,6 +295,44 @@ fn on_a_bare_machine_his_word_applies_every_setting_at_once() {
     }
 }
 
+/// His word gives no folder: a thread asks him for each one it, or its
+/// project, would use, in every place it runs and under either folder
+/// access (one taken under *All folders* would count once it is
+/// *Fine-grained*); so does a helper its turn started. Fewer folders are
+/// no such thing.
+#[test]
+fn his_word_never_gives_a_thread_or_a_project_folders() {
+    for on in [On::Bare, On::Cloud] {
+        for home in [true, false] {
+            for mode in ["all_folders", "fine_grained"] {
+                let what = format!("{on:?}, home {home}, {mode}");
+                let mut r = rig(on, Machine::Open, true, home);
+                r.w.ok(r.w.member(), command("workspace.set_folder_access", json!({ "mode": mode })));
+                let helper: ThreadId = made(&r.w.ok(
+                    Actor::Hub,
+                    Command::HubHelperWanted(HelperWanted { id: None, parent: r.talk.clone(), title: "Look there".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }),
+                ));
+                let lead = r.talk.clone();
+                for by in [lead, helper] {
+                    r.talk = by;
+                    let who = r.w.store.find::<Thread>(r.talk.as_str()).unwrap().unwrap();
+                    assert!(who.directed_by.is_some(), "{what}: the premise: his word");
+                    for command in r.gives_folders() {
+                        r.asks(&what, command);
+                    }
+                    let now = r.w.store.find::<Thread>(r.talk.as_str()).unwrap().unwrap();
+                    assert_eq!((now.granted_paths, now.node_paths), (who.granted_paths, who.node_paths), "{what}: nothing given");
+                }
+                assert!(r.w.store.find::<Project>(r.web.as_str()).unwrap().unwrap().settings.sent.folders.is_empty(), "{what}");
+            }
+        }
+    }
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    let web = r.web.clone();
+    r.w.ok(r.w.member(), command("project.set_sent", json!({ "project": web, "sent": { "folders": ["/srv/a", "/srv/b"] } })));
+    r.applies("one fewer", command("project.set_sent", json!({ "project": web, "sent": { "folders": ["/srv/a"] } })));
+}
+
 /// Under any approvals but *nothing*, every one of his settings a thread
 /// sends is asked, on his own turn too: the workspace's level, or its role's.
 #[test]
@@ -297,7 +351,7 @@ fn every_level_of_approvals_but_nothing_asks_on_his_own_turn() {
                 } else {
                     r.approvals(level);
                 }
-                let mut commands: Vec<Command> = r.on_the_machine().into_iter().filter(changes_something).collect();
+                let mut commands: Vec<Command> = r.on_the_machine().into_iter().chain(r.gives_folders()).filter(changes_something).collect();
                 commands.extend(r.on_no_machine().into_iter().filter(|c| !matches!(c, Command::WorkspaceSetAsksFirst(_))));
                 // Ones `by_thread` applies in scope on a member's turn that
                 // carries no direct word either.
@@ -374,7 +428,7 @@ fn an_isolated_vms_thread_asks_for_everything_past_its_own_project() {
         let what = format!("vm, home {home}");
         let mut r = rig(On::Vm, Machine::Open, true, home);
         let (web, other, mac, careful) = (r.web.clone(), r.other.clone(), r.mac.clone(), r.careful.clone());
-        let mut commands: Vec<Command> = r.on_the_machine().into_iter().chain(r.on_no_machine()).filter(changes_something).collect();
+        let mut commands: Vec<Command> = r.on_the_machine().into_iter().chain(r.gives_folders()).chain(r.on_no_machine()).filter(changes_something).collect();
         commands.extend([
             watching(json!({ "kind": "workspace" }), "Everyone's"),
             watching(in_project(&other), "Another project's"),
@@ -486,7 +540,8 @@ fn a_scope_never_lends_a_cloud_sandboxs_thread_another_projects_machine() {
 }
 
 /// A folder sent with a project's work is weighed by the machine it is
-/// bound to: another machine closed to the thread is nothing to it.
+/// bound to: another machine closed to the thread is nothing to it. One
+/// added is his to answer even there; one dropped is not.
 #[test]
 fn a_cloud_sandboxs_thread_sends_a_folder_only_from_a_machine_open_to_it() {
     let mut r = rig(On::Cloud, Machine::Open, true, false);
@@ -496,7 +551,8 @@ fn a_cloud_sandboxs_thread_sends_a_folder_only_from_a_machine_open_to_it() {
     let sent = |folders: Value| command("project.set_sent", json!({ "project": web, "sent": { "folders": folders } }));
     r.asks("on any machine", sent(json!(["/srv/shared"])));
     r.asks("on the closed one", sent(json!([{ "path": "/srv/shared", "node": studio }])));
-    r.applies("on the open one", sent(json!([{ "path": "/srv/shared", "node": mac }])));
+    r.asks("on the open one", sent(json!([{ "path": "/srv/shared", "node": mac }])));
+    r.w.ok(r.w.member(), sent(json!([{ "path": "/srv/shared", "node": mac }])));
     r.applies("dropped", sent(json!([])));
 }
 

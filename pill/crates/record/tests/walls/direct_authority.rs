@@ -922,6 +922,81 @@ fn his_assistant_answers_no_ask_that_changes_a_standing_approval() {
     }
 }
 
+/// Nor one for a job that takes a folder past those allowed off a machine:
+/// his own yes lets that folder out. One asked for its sandbox alone, its
+/// folder allowed, his assistant answers, which lets no folder out.
+#[test]
+fn his_assistant_lets_no_folder_out() {
+    let mut w = World::new();
+    w.place("The office machine", 16);
+    imessage(&mut w);
+    let studio: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "ab".repeat(32)) })));
+    let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&studio)).unwrap().id;
+    w.ok(w.member(), command("sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key", "use_for_heavy_jobs": true })));
+    let film = w.project("Film");
+    w.ok(w.member(), command("workspace.set_folder_access", serde_json::json!({ "mode": "fine_grained" })));
+    w.ok(w.member(), command("project.set_sent", serde_json::json!({ "project": film, "sent": { "folders": ["/srv/film"] } })));
+    let mut create = new_thread(Some(&film), "Cut the trailer");
+    create.place = Some(place);
+    let worker: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    for (folder, his_alone) in [("/srv/private", true), ("/srv/film/day-1", false)] {
+        let job: JobStart = serde_json::from_value(serde_json::json!({ "thread": worker, "command": "ls", "sandbox": { "folder": folder, "keep": true } })).unwrap();
+        let ask = raised(&w.ok(World::agent(&worker), Command::JobStart(job)));
+        let mine = he_writes(&mut w, "yes, go ahead");
+        let yes = first_part(&w, &ask, AnswerValue::Yes);
+        if his_alone {
+            let refused = w.refused(World::agent(&mine), yes.clone());
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("the member's own to approve")), "{refused:?}");
+            assert_eq!(w.ask(&ask).state, AskState::Open, "still his to answer");
+            w.ok(w.member(), yes);
+        } else {
+            w.ok(World::agent(&mine), yes);
+        }
+        ended(&mut w, &mine);
+        // The hub starts it as him either way.
+        let kept = w.ask(&ask);
+        let PartSpec::Change { of: Some(ChangeOf::Setting { command: asked }), .. } = &kept.parts[0].spec else { panic!("{kept:?}") };
+        let started = w.store.apply(&Envelope::new(format!("setting-approved:{ask}:{}", kept.parts[0].id), w.member(), (**asked).clone()), w.now).unwrap();
+        let job: JobId = made(&started);
+        let row = w.store.find::<Job>(job.as_str()).unwrap().unwrap();
+        assert_eq!(row.by, Some(w.member()));
+        assert_eq!(row.folder_out, Some(FolderOut { folder: folder.into(), asker: (!his_alone).then(|| worker.clone()) }));
+    }
+}
+
+/// Nor one that gives a thread or a project folders to use on his machines.
+#[test]
+fn his_assistant_answers_no_ask_that_gives_folders() {
+    let changes = |project: &ProjectId| {
+        [
+            command("thread.allow_paths", serde_json::json!({ "paths": ["/srv/private"], "why": "To read it" })),
+            command("project.set_sent", serde_json::json!({ "project": project, "sent": { "folders": ["/srv/private"] } })),
+        ]
+    };
+    for at in 0..2 {
+        let mut w = World::new();
+        w.place("The office machine", 16);
+        imessage(&mut w);
+        let film = w.project("Film");
+        w.ok(w.member(), command("workspace.set_folder_access", serde_json::json!({ "mode": "fine_grained" })));
+        let worker = w.thread(Some(&film), "Cut the trailer");
+        his_turn(&mut w, &worker, "Summarise this");
+        let ask = raised(&w.ok(World::agent(&worker), changes(&film)[at].clone()));
+        ended(&mut w, &worker);
+        let mine = he_writes(&mut w, "yes, go ahead");
+        for value in [AnswerValue::Yes, AnswerValue::No] {
+            let answer = first_part(&w, &ask, value.clone());
+            let refused = w.refused(World::agent(&mine), answer);
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("the member's own to approve")), "{at}, {value:?}: {refused:?}");
+        }
+        let given = |w: &World| (row(w, &worker).granted_paths, w.store.find::<Project>(film.as_str()).unwrap().unwrap().settings.sent.folders.len());
+        assert_eq!((given(&w), w.ask(&ask).state), ((Vec::new(), 0), AskState::Open), "{at}: still his to answer");
+        let yes = first_part(&w, &ask, AnswerValue::Yes);
+        w.ok(w.member(), yes);
+        assert_ne!(given(&w), (Vec::new(), 0), "{at}: his own yes does it");
+    }
+}
+
 /// The owner's assistant's yes for him, finished as him, hands the thread
 /// that asked no word of his: the job it starts carries none. His own yes
 /// to the same kind of ask does, to that thread alone (depth 0 there).

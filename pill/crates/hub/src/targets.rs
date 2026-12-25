@@ -978,6 +978,7 @@ mod tests {
             paired_by: None,
             remote_commands: false,
             remote_commands_sent: false,
+            folder_access: None,
             retention: Default::default(),
             storage: None,
             agent_managed: None,

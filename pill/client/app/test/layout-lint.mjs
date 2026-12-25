@@ -3435,8 +3435,54 @@ async function projectSettings(app, project, vp, findings, shot) {
   const heads = await app.run(`({ tabs: document.querySelectorAll('.main :is(.psn, .sn) .mi').length, heads: [...document.querySelectorAll('.main .pjp section > h2')].map((h) => h.textContent.trim()) })`);
   if (heads.tabs || heads.heads[0] !== "Project" || !heads.heads.some((h) => /^Places for /.test(h)) || heads.heads.some((h) => /^(Ask before|Rules|Playbooks|Synced folders|Compartment)$/.test(h)))
     findings.push({ view, rule: "fixed-tabs", detail: JSON.stringify(heads) });
+  n += await folderAccessViews(app, project, vp, findings, shot && `${shot}-folders`);
   n += await rolesPage(app, project, vp, findings, shot && `${shot}-roles`);
   n += await agentDiscussionsPage(app, project, vp, findings, shot && `${shot}-agents`);
+  return n;
+}
+
+/**
+ * Folder access (`folder_access_policy`): the workspace's switch and each machine on File access, a machine's own choice,
+ * and a project's Folders with its Machine overrides sheet. Beside the audit: every choice of three whole (no word of it
+ * cut), no raw id, and no "node" said. A hub linted by its address that does not offer it is not walked.
+ */
+const ACCESS_FLOOR = `(() => {
+  const r = document.querySelector('.u-sheet.fa-sh') ?? document.querySelector('.us-page, .pjp');
+  return !r ? [] : [
+    ...[...r.querySelectorAll('.fa-seg > button')].filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => 'cut: ' + b.textContent.trim()),
+    ...(r.innerText.match(/\\b(?:nod|prj)_\\w+|\\bnodes?\\b/gi) ?? []),
+  ];
+})()`;
+async function folderAccessViews(app, project, vp, findings, shot) {
+  if (!(await app.run(`window.__pill?.the?.().status?.features?.includes("feat:folder_access_policy") === true`))) return 0;
+  let n = 0;
+  const walk = async (name, slug, open, el, hash) => {
+    const view = `Folder access > ${name}`;
+    if (!(await open().catch(() => false)) || !(await app.until(`!!document.querySelector(${JSON.stringify(el)})`, 10_000).then(() => true, () => false))) return missingView(findings, `${view} [${vp} ${MODE}]`, "it did not open", shot && `${shot}-${slug}`);
+    await sleep(250);
+    n++;
+    await auditView(app, view, vp, findings, shot && `${shot}-${slug}`, { hash, el });
+    for (const t of await app.run(ACCESS_FLOOR)) findings.push({ view: `${view} [${vp} ${MODE}]`, rule: "copy-floor", detail: t });
+  };
+  const access = '.us-page section[data-sec-name="Folder access"]';
+  await walk("File access", "all", () => openSettings(app, "places/file-access", "File access"), `${access} [role=switch]`, /^#\/settings\/places\/file-access$/);
+  await openSettings(app, "places", "Places");
+  await app.until(`document.querySelectorAll('.us-page .nds li.ndr').length > 0`, 10_000).catch(() => {});
+  const node = await app.run(`document.querySelector('.us-page .nds li.ndr')?.dataset.node ?? ""`);
+  await walk("a machine", "machine", () => openSettings(app, `places/${node}/file-access`, "File access"), `${access} .fa-seg`, new RegExp(`^#/settings/places/${reEsc(node)}/file-access$`));
+  const page = async () => {
+    await app.run(`(location.hash = ${JSON.stringify(`#/settings/projects/${project}`)}, true)`);
+    await app.until(`!!document.querySelector('.main .pjp .fa-p .fa-seg')`, 15_000);
+    return app.run(`(document.querySelector('.main .pjp .fa-p').scrollIntoView({ block: 'center' }), true)`);
+  };
+  await walk("a project", "project", page, ".main .pjp .fa-p .fa-seg", PROJECT_PAGE(project).hash);
+  const sheet = async () => {
+    await page();
+    return app.run(`(() => { const b = [...document.querySelectorAll('.main .pjp .fa-p button.us-row')].find((x) => x.textContent.includes('Machine overrides')); b?.click(); return !!b; })()`);
+  };
+  await walk("Machine overrides", "overrides", sheet, ".u-sheet.fa-sh .fa-seg", PROJECT_PAGE(project).hash);
+  await app.run(`([...document.querySelectorAll('.u-sheet.fa-sh button')].find((b) => b.textContent.trim() === 'Done')?.click(), true)`);
+  await app.until(`!document.querySelector('.u-sheet.fa-sh')`, 5_000).catch(() => {});
   return n;
 }
 
@@ -4388,9 +4434,9 @@ async function main() {
     const findings = [];
     return report(findings, await waveBWalk(findings), { partial: true });
   }
-  // The demo's hub is told to offer Inbox History by name (`features.ts`), at whatever stage it is, beside any
-  // hub settings given. A hub linted by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  // The demo's hub is told to offer Inbox History, a project's folders by machine and folder access by name
+  // (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted by its address offers it or not, and is walked as it is.
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --terminal-only: the Terminal's walk alone (terminalWalk).
   if (args.includes("--terminal-only")) {
     const findings = [];

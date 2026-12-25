@@ -310,6 +310,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     SESSION_ROTATION_FEATURE,
     FILES_AGENT_READS_FEATURE,
     FILES_AGENT_WRITES_FEATURE,
+    FILES_FOLDER_POLICY_FEATURE,
     crate::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE,
     OS_PERMISSION_ALERT_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_STDIN_FEATURE,
@@ -578,6 +579,17 @@ pub const FILES_AGENT_READS_FEATURE: &str = "files_agent_reads";
 /// [`WriteAuthority::None`], and writes nothing): the hub says to update
 /// that machine. Never taken from a cloud sandbox's link.
 pub const FILES_AGENT_WRITES_FEATURE: &str = "files_agent_writes";
+
+/// `files.folder_policy`: the node holds an agent under
+/// [`crate::FolderAccessMode::FineGrained`] to the folders it is allowed,
+/// links followed, beside every wall it holds one to without: a write
+/// ([`WriteAuthority::Agent`]'s `roots`), a [`ReadFile`] and a
+/// [`SearchFiles`] sent `within` and `allowed_threads` with no
+/// `unrestricted`, and a [`ListFolder`] that is `folders_only` (folders
+/// alone outside `within`). A node without it is never sent such a write,
+/// read or search (it would drop the folders, or the walls): the hub says
+/// to update that machine. Its listings are cut to folders by the hub.
+pub const FILES_FOLDER_POLICY_FEATURE: &str = "files.folder_policy";
 
 /// `files_reveal`: the node shows a path in its desktop's file manager
 /// (Finder, Explorer, the Linux desktop's) for [`HubFrame::RevealFile`],
@@ -5564,6 +5576,17 @@ pub struct ListFolder {
     /// gone into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_ignored: Option<bool>,
+    /// Only folders are named, whatever else is there, and never one that
+    /// holds keys or logins ([`FILES_FOLDER_POLICY_FEATURE`]): left out
+    /// before the page is cut, so a page and its `after` are of folders. A
+    /// folder that lies, links followed, inside one of `within` or inside
+    /// `thread`'s own is listed whole all the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folders_only: bool,
+    /// The thread a `folders_only` listing is for: its own folder in the
+    /// node's state is one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -5590,6 +5613,11 @@ pub struct FolderPage {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    /// The answer to a `folders_only` listing: whether it names folders
+    /// alone, or (inside an allowed folder) everything. None from a node
+    /// that does not know the word, which listed everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders_only: Option<bool>,
 }
 
 /// Why a listing or a read failed, when the system says so: a volume gone,
@@ -5759,11 +5787,15 @@ pub struct SearchFiles {
     /// inside `within` alone, so one sent none finds nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unrestricted: bool,
-    /// An agent's `unrestricted` search held to sealed compartments'
-    /// walls, as [`ListFolder::allowed_threads`]: nothing under a walled
-    /// folder is looked at or named.
+    /// An agent's search held to sealed compartments' walls, as
+    /// [`ListFolder::allowed_threads`]: nothing under a walled folder is
+    /// looked at or named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_threads: Option<Vec<String>>,
+    /// The thread a search held to `within` is for: its own folder in the
+    /// node's state is one of them ([`FILES_FOLDER_POLICY_FEATURE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
     /// Only files whose path from the folder (or, for a pattern with no
     /// `/`, whose name) matches this glob.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5928,6 +5960,21 @@ pub struct RevealFile {
     /// from before, and when no thread was named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadId>,
+    /// Shown for an agent held to the folders it was allowed (fine-grained
+    /// folder access): only what truly lies in one of them, links followed.
+    /// Sent only to a node that holds it to them
+    /// ([`FILES_FOLDER_POLICY_FEATURE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<RevealHeld>,
+}
+
+/// What a [`RevealFile`] is held to: the folders its caller may use there,
+/// and the caller, whose own folder in the node's state is one too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RevealHeld {
+    #[serde(default)]
+    pub within: Vec<String>,
+    pub thread: ThreadId,
 }
 
 /// How a [`RevealFile`] went: `path`, the path shown (resolved, links
@@ -5969,16 +6016,32 @@ pub enum WriteAuthority {
     /// An agent's on a machine of the owner's (`files_*_on_node`): any file
     /// or folder the machine's user may write, but never one that holds
     /// keys, logins or Pill's own state; inside the node's own state, only
-    /// the own folders of `allowed_threads` (those the caller sees).
+    /// the own folders of `allowed_threads` (those the caller sees). With
+    /// `roots` ([`FILES_FOLDER_POLICY_FEATURE`]), only what lies inside one
+    /// of them, links followed (never one of them itself moved or deleted),
+    /// or inside the folder this node gave `thread` of its own: none at all
+    /// allows that folder alone.
     Agent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allowed_threads: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roots: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<ThreadId>,
     },
     /// Nothing: an order that names none (or one from a newer hub this
     /// node does not know) writes nowhere.
     #[default]
     #[serde(other)]
     None,
+}
+
+impl WriteAuthority {
+    /// An agent's under [`crate::FolderAccessMode::AllFolders`]: held to no
+    /// `roots`.
+    pub fn agent(allowed_threads: Vec<String>) -> WriteAuthority {
+        WriteAuthority::Agent { allowed_threads, roots: None, thread: None }
+    }
 }
 
 /// Files whose name alone makes them run what they hold: a shell's startup
@@ -9512,6 +9575,7 @@ mod tests {
                 node: None,
                 failure: ReadFailure::default(),
                 truncated: None,
+                folders_only: None,
             }),
             NodeFrame::FolderPage(FolderPage {
                 id: "l4".into(),
@@ -10211,16 +10275,21 @@ mod tests {
     /// its machine can.
     #[test]
     fn a_reveal_and_its_answer_keep_their_shape_and_older_sides_pass_them_over() {
-        let order = HubFrame::RevealFile(RevealFile { id: "files-1".into(), path: "~/Documents/a b.txt".into(), thread: None });
+        let order = HubFrame::RevealFile(RevealFile { id: "files-1".into(), path: "~/Documents/a b.txt".into(), thread: None, held: None });
         let text = serde_json::to_string(&order).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), serde_json::json!({ "frame": "reveal_file", "id": "files-1", "path": "~/Documents/a b.txt" }));
         assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), order);
         // A thread's path not absolute carries its thread; a node from
         // before reads the order and passes the field over.
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-        let order = HubFrame::RevealFile(RevealFile { id: "files-4".into(), path: "out/lamp.svg".into(), thread: Some(thread.clone()) });
+        let order = HubFrame::RevealFile(RevealFile { id: "files-4".into(), path: "out/lamp.svg".into(), thread: Some(thread.clone()), held: None });
         let text = serde_json::to_string(&order).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), serde_json::json!({ "frame": "reveal_file", "id": "files-4", "path": "out/lamp.svg", "thread": thread.as_str() }));
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), order);
+        // One held to folders says them, and whose own is one.
+        let order = HubFrame::RevealFile(RevealFile { id: "files-5".into(), path: "/srv/film/a.md".into(), thread: None, held: Some(RevealHeld { within: vec!["/srv/film".into()], thread: thread.clone() }) });
+        let text = serde_json::to_string(&order).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), serde_json::json!({ "frame": "reveal_file", "id": "files-5", "path": "/srv/film/a.md", "held": { "within": ["/srv/film"], "thread": thread.as_str() } }));
         assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), order);
         let shown = NodeFrame::FileRevealed(FileRevealed { id: "files-1".into(), path: Some("/Users/ana/Documents/a b.txt".into()), error: None });
         let text = serde_json::to_string(&shown).unwrap();
@@ -10232,7 +10301,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), refused);
         // Fields left out read as their defaults.
         let bare: HubFrame = serde_json::from_str(r#"{"frame":"reveal_file","id":"x"}"#).unwrap();
-        assert_eq!(bare, HubFrame::RevealFile(RevealFile { id: "x".into(), path: String::new(), thread: None }));
+        assert_eq!(bare, HubFrame::RevealFile(RevealFile { id: "x".into(), path: String::new(), thread: None, held: None }));
         let bare: NodeFrame = serde_json::from_str(r#"{"frame":"file_revealed","id":"x"}"#).unwrap();
         assert_eq!(bare, NodeFrame::FileRevealed(FileRevealed { id: "x".into(), path: None, error: None }));
         // A newer frame beside them still reads as one not known.
@@ -10329,6 +10398,38 @@ mod tests {
         assert_eq!(serde_json::from_str::<NodeFrame>(r#"{"frame":"file_commit_result_v9","id":"x"}"#).unwrap(), NodeFrame::Unknown);
     }
 
+    /// Fine-grained folder access on the wire: an agent's write names its
+    /// folders and its thread only where it is held to them (none at all is
+    /// said as none, never as every folder); a listing and a search say
+    /// theirs; an order that is held to none is written as it was; a node
+    /// from before reads each of these, the new words passed over, which is
+    /// why the hub sends it none without the feature.
+    #[test]
+    fn folder_policy_orders_keep_their_shape_and_say_nothing_where_nothing_is_held() {
+        let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
+        let held = WriteAuthority::Agent { allowed_threads: vec![thread.to_string()], roots: Some(vec!["/srv/a".into()]), thread: Some(thread.clone()) };
+        let text = serde_json::to_value(&held).unwrap();
+        assert_eq!(text, serde_json::json!({ "kind": "agent", "allowed_threads": [thread], "roots": ["/srv/a"], "thread": thread }));
+        assert_eq!(serde_json::from_value::<WriteAuthority>(text).unwrap(), held);
+        let none = WriteAuthority::Agent { allowed_threads: Vec::new(), roots: Some(Vec::new()), thread: None };
+        let text = serde_json::to_value(&none).unwrap();
+        assert_eq!(text, serde_json::json!({ "kind": "agent", "roots": [] }), "held to no folder is said, never left out");
+        assert_eq!(serde_json::from_value::<WriteAuthority>(text).unwrap(), none);
+
+        let list = ListFolder { id: "l".into(), path: "/".into(), within: vec!["/srv/a".into()], unrestricted: true, folders_only: true, thread: Some(thread.clone()), ..ListFolder::default() };
+        let text = serde_json::to_value(&list).unwrap();
+        assert_eq!((&text["folders_only"], &text["thread"]), (&serde_json::json!(true), &serde_json::json!(thread)));
+        assert_eq!(serde_json::from_value::<ListFolder>(text).unwrap(), list);
+        let plain = serde_json::to_value(ListFolder { id: "l".into(), path: "/".into(), unrestricted: true, ..ListFolder::default() }).unwrap();
+        assert!(plain.get("folders_only").is_none() && plain.get("thread").is_none(), "{plain}");
+        let page = serde_json::to_value(FolderPage { id: "l".into(), path: "/".into(), ..FolderPage::default() }).unwrap();
+        assert!(page.get("folders_only").is_none(), "{page}");
+        let search = serde_json::to_value(SearchFiles { id: "s".into(), folder: "/".into(), query: "x".into(), ..SearchFiles::default() }).unwrap();
+        assert!(search.get("thread").is_none(), "{search}");
+        assert!(WIRE_FEATURES.contains(&FILES_FOLDER_POLICY_FEATURE) && known_features().contains(&FILES_FOLDER_POLICY_FEATURE));
+        assert_eq!(FILES_FOLDER_POLICY_FEATURE, "files.folder_policy");
+    }
+
     /// An agent's writes (`files_*_on_node`): `WriteAuthority::Agent` and the
     /// edit, mkdir, move and delete orders and answers keep their shape and
     /// read back as written; a node from before reads `agent` as no
@@ -10338,11 +10439,11 @@ mod tests {
     #[test]
     fn agent_write_orders_and_answers_keep_their_shape_and_older_sides_fail_closed() {
         use crate::node_files::{EntryKind, FileDeleteArgs, FileDeleteReply, FileEditArgs, FileEditReply, FileMkdirArgs, FileMkdirReply, FileMoveArgs, FileMoveReply, FileVersion};
-        let agent = WriteAuthority::Agent { allowed_threads: vec!["thr_01JD0000000000000000000001".into()] };
+        let agent = WriteAuthority::agent(vec!["thr_01JD0000000000000000000001".into()]);
         let text = serde_json::to_value(&agent).unwrap();
         assert_eq!(text, serde_json::json!({ "kind": "agent", "allowed_threads": ["thr_01JD0000000000000000000001"] }));
         assert_eq!(serde_json::from_value::<WriteAuthority>(text).unwrap(), agent);
-        let bare = WriteAuthority::Agent { allowed_threads: Vec::new() };
+        let bare = WriteAuthority::agent(Vec::new());
         assert_eq!(serde_json::to_value(&bare).unwrap(), serde_json::json!({ "kind": "agent" }), "no threads named: left out");
         assert_eq!(serde_json::from_str::<WriteAuthority>(r#"{"kind":"agent"}"#).unwrap(), bare);
         // A node from before agent writes reads it as no authority at all.

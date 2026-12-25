@@ -1241,6 +1241,9 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     let mut alone = setting(|command| pill_proto::member_answers_alone(command) || super::remote::moves_threads(command)) || ask.parts.iter().any(host_file_part);
     for part in &ask.parts {
         alone = alone || changes_standing_rule(ctx, part)?;
+        if let PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } = &part.spec {
+            alone = alone || super::folder_access::lets_folder_out(ctx, ask.asked_by(), command)?;
+        }
     }
     if mints || skills_mcp || setup || installs || members_own || alone {
         let why = if mints {
@@ -3930,7 +3933,12 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     // Whatever else is the member's alone (`pill_proto::member_answers_alone`),
     // and work a thread would put on another machine where its approvals ask
     // everything first (`setting::exec_by_thread`).
-    if setting.is_some_and(|command| pill_proto::member_answers_alone(command) || super::remote::moves_threads(command)) {
+    // A job that takes a folder past those allowed off a machine is too.
+    let folder_out = match setting {
+        Some(command) => super::folder_access::lets_folder_out(ctx, ask.asked_by(), command)?,
+        None => false,
+    };
+    if folder_out || setting.is_some_and(|command| pill_proto::member_answers_alone(command) || super::remote::moves_threads(command)) {
         return not_allowed("this change is the member's own to approve: the owner answers this himself, in the app");
     }
     Ok(())

@@ -21,7 +21,7 @@ import { Field } from "../kit/Field";
 import { Btn } from "../kit/Button";
 import { toast } from "../kit/Toast";
 import { CADENCES, cadenceOf } from "../wiki/words";
-import { CHECK_INS, DESCRIPTION, FOLDER_WORDS, INTEREST_MODES, LIFE_PAGE, QUIET, WORDS, archivedToast, checkInName, descriptionFault, descriptionSent, firstMachine, folderFault, folderRefusal, folderSnap, foldersAfter, machineChoices, machineWord, memoryAsk, mins, nameFault, oneLine, onUnlessOff, pickedWords, projectCanNotify, projectFolders, sentWire, stateWord, takes, withSaved } from "./projectPage";
+import { CHECK_INS, DESCRIPTION, FOLDER_WORDS, INTEREST_MODES, LIFE_PAGE, QUIET, WORDS, archivedToast, checkInName, descriptionFault, descriptionSent, firstMachine, folderFault, folderRefusal, folderResnap, folderSnap, folderWord, foldersAfter, machineChoices, memoryAsk, mins, nameFault, oneLine, onUnlessOff, pickedWords, projectCanNotify, projectFolders, sentWire, stateWord, takes, withSaved } from "./projectPage";
 import type { FolderSnap, SentFolder } from "./projectPage";
 import { plainWords } from "../shell/refusals";
 import { composing } from "../shell/inlineRename";
@@ -39,6 +39,7 @@ import { machineLabel } from "./placesWords";
 import { offeredChain } from "../thread/failover";
 import { FailoverBadge, FailoverOrder } from "../thread/FailoverBadge";
 import { LRow, LRows, LSection } from "./DetailParts";
+import { ProjectFolderAccess } from "./FolderAccess";
 import { ProjectCards } from "./VaultSection";
 import { discussBrief } from "../route";
 import { gitLabel } from "./Git";
@@ -197,13 +198,15 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
   /**
    * The list and the project's row as the sheet opened (P2-2): what is saved is built on them, and sent at that row's
    * revision, so a list changed elsewhere while the sheet is open is refused ("Changed elsewhere") rather than a folder
-   * that moved in it replaced or taken out.
+   * that moved in it replaced or taken out. Refused so, both are taken again as the change comes in (`again`), what is
+   * typed kept, and Save can be pressed once more; a folder removed there meanwhile leaves nothing to edit, so its
+   * sheet closes.
    */
   const [snap, setSnap] = createSignal<FolderSnap | null>(null);
   const [path, setPath] = createSignal("");
   const [node, setNode] = createSignal("");
   const [fault, setFault] = createSignal("");
-  const { busy, act, why, setWhy } = useAct("Not saved", (r) => folderRefusal(r) || plainWords(r, "Not saved"));
+  const { busy, act, why, setWhy, rejected } = useAct("Not saved", (r) => folderRefusal(r) || plainWords(r, "Not saved"));
   const at = () => snap()?.at ?? null;
   const held = () => {
     const s = snap();
@@ -219,13 +222,32 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
     setWhy("");
     setEditing(i);
   };
-  const close = () => (setEditing(null), setSnap(null));
+  // Refused as changed elsewhere: the row's revision it was refused at, until the row moves past it.
+  const [stale, setStale] = createSignal<number | null>(null);
+  const close = () => (setEditing(null), setSnap(null), setStale(null));
+  const revOf = (row: { rev?: unknown }) => Number(row.rev ?? 0) || 0;
+  const again = () => {
+    if (!snap()) return;
+    const next = folderResnap(props.project, folders(), held());
+    setStale(null);
+    if (next) return void setSnap(next);
+    close();
+    toast({ text: "Folder removed elsewhere" });
+  };
+  createEffect(
+    () => (stale() !== null && revOf(props.project) > stale()! ? revOf(props.project) : null),
+    (moved) => void (moved !== null && again()),
+  );
   // A bound machine no longer offered (removed, revoked) stays chosen until another is picked.
   const missing = () => {
     const n = held()?.node;
     return n && n === node() && !choices().some((c) => c.value === n) ? { value: n, name: FOLDER_WORDS.unavailable } : undefined;
   };
-  const write = (s: FolderSnap, next: SentFolder[]) => act("project.set_sent", { project: id(), sent: sentWire(s.row, next) }, { kind: "project", row: s.row as Row });
+  const write = async (s: FolderSnap, next: SentFolder[]) => {
+    const ok = await act("project.set_sent", { project: id(), sent: sentWire(s.row, next) }, { kind: "project", row: s.row as Row });
+    if (!ok && rejected() === "expect") setStale(revOf(s.row));
+    return ok;
+  };
   const submit = async () => {
     const s = snap();
     if (busy() || !s) return;
@@ -243,11 +265,14 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
   };
   return (
     <LSection name="Folders" id="pj-fo" class="pjfo" action={{ label: "Add folder", onPress: () => start(-1) }}>
+      <Show when={hasFeature("folder_access_policy")}>
+        <ProjectFolderAccess project={props.project} />
+      </Show>
       <LRows label="Folders">
         <Show when={folders().length} fallback={<LRow name="None" />}>
           <For each={folders()} keyed={(f) => `${f.path}\u0000${f.node ?? ""}`}>
             {(f, i) => {
-              const m = () => machineWord(f().node, nodes());
+              const m = () => folderWord(f(), nodes());
               return <LRow class="pjfo-r" name={<span class="pjfo-p">{f().path}</span>} value={m().word} fault={m().fault} label={`${f().path}, ${m().word}`} onOpen={() => start(i())} />;
             }}
           </For>

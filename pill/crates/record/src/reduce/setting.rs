@@ -120,10 +120,8 @@ fn job_for_hive_kept(ctx: &Ctx, asker: &Thread, job: &JobStart, kept: Option<&Hi
     if super::ask::reads_only(ctx, &asker.id)? || super::ask::reads_only(ctx, &target.id)? {
         return Ok(false);
     }
-    if let Some(folder) = sandbox.folder.as_deref().filter(|_| sandbox.upload) {
-        if !super::job::folder_sent_for_target(ctx, asker, &target, folder)? {
-            return Ok(false);
-        }
+    if !super::job::upload_unasked(ctx, asker, &target, sandbox)? {
+        return Ok(false);
     }
     // Files a job brings back are written on the thread's machine: Hive
     // decides only those that land where the thread may write.
@@ -912,6 +910,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::ProjectSetDiscussionTarget(_)
         | Command::ProjectSetRule(_)
         | Command::ProjectSetSent(_)
+        | Command::ProjectSetFolderAccess(_)
         | Command::ProjectSetGates(_)
         | Command::ProjectSetStuckIfSilent(_)
         | Command::ProjectSetHiveHeartbeat(_)
@@ -1176,6 +1175,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::WorkspaceSetConnection(_)
         | Command::WorkspaceSetReleaseChannel(_)
         | Command::WorkspaceSetAutoUpdate(_)
+        | Command::WorkspaceSetFolderAccess(_)
         | Command::WorkspaceSetTarget(_)
         | Command::FleetUpdateStart(_)
         | Command::FleetUpdatePause(_)
@@ -1211,6 +1211,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::NodeVmStop(_)
         | Command::NodeCuaConfigure(_)
         | Command::NodeRemoteCommandsConfigure(_)
+        | Command::NodeSetFolderAccess(_)
         | Command::NodeCuaRestart(_)
         | Command::NodeCuaReleaseLease(_)
         | Command::NodeCuaRefresh(_)
@@ -3829,7 +3830,7 @@ fn sends_a_credential_elsewhere(ctx: &Ctx, command: &Command) -> R<bool> {
 /// `minimal_floor` + `cross_scope_and_lineage`, `15a35edd89`) these apply
 /// at once as him; only [`pill_proto::hard_floor_always_asked`],
 /// [`asks_for_secret`], [`directed_allows`] (an isolated thread's target
-/// or VM change, a job it does not answer for) and the sight and
+/// or VM change, a job it does not answer for, a folder more to use) and the sight and
 /// sealed-wall checks hold one back there. What changes what
 /// runs where for every thread (a plugin, a node's skills or MCP servers,
 /// moving the hub, switching off the node on its machine); what the hub
@@ -3888,6 +3889,10 @@ pub(crate) fn always_asked(command: &Command) -> bool {
                 | Command::NodeCuaConfigure(_)
                 // Whether threads elsewhere run commands on a machine.
                 | Command::NodeRemoteCommandsConfigure(_)
+                // Which folders threads read and write on the machines.
+                | Command::WorkspaceSetFolderAccess(_)
+                | Command::NodeSetFolderAccess(_)
+                | Command::ProjectSetFolderAccess(_)
                 | Command::NodeCuaRestart(_)
                 | Command::NodeCuaReleaseLease(_)
                 | Command::ThreadCuaStop(_)
@@ -4135,6 +4140,7 @@ fn title_names_project(command: &Command) -> bool {
             | Command::ProjectSetMemoryFilters(_)
             | Command::ProjectSetCompartment(_)
             | Command::ProjectSetSent(_)
+            | Command::ProjectSetFolderAccess(_)
             | Command::ProjectSetTarget(_)
             | Command::ProjectSetDiscussionTarget(_)
             | Command::ProjectSetVmNetwork(_)
@@ -4351,8 +4357,11 @@ pub(crate) fn would_apply_directly(ctx: &Ctx, row: &Thread, command: &Command) -
 /// change of where threads run (`targets::thread_set_target` keeps a
 /// thread from taking itself out of isolation), any role's target
 /// included. And what the word never carries, wherever the thread is: a
-/// standing approval, and approvals made to ask less; and, from an Isolated
-/// VM or a cloud sandbox, what `containment::allows` keeps from it. Weighed
+/// standing approval, approvals made to ask less, and a folder more for a
+/// thread or a project to use (`thread.allow_paths`, a `project.set_sent`
+/// that adds or widens one: which folders threads use is his to say, whatever
+/// folder access is now, as it holds once that is Fine-grained); and, from an
+/// Isolated VM or a cloud sandbox, what `containment::allows` keeps from it. Weighed
 /// as the thread;
 /// false keeps the member's word out of it, so it is asked (or refused)
 /// as before, on his own turn too (`always_ask`). For [`by_thread`] and
@@ -4362,6 +4371,11 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
     // word from a thread's turn. Nor are approvals that would then ask him
     // less.
     if names_standing_rule(ctx, command)? || asks_less(ctx, command)? {
+        return Ok(false);
+    }
+    // Nor is a folder more to use: a thread never gives itself one, nor its
+    // project, on a word that did not name it.
+    if matches!(command, Command::ThreadAllowPaths(_)) || sends_new_folders(ctx, command)? {
         return Ok(false);
     }
     if !super::containment::allows(ctx, row, command)? {
@@ -4378,13 +4392,8 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
                     return Ok(false);
                 }
             }
-            if let Some(folder) = sandbox.folder.as_deref().filter(|_| sandbox.upload) {
-                let Some(target) = ctx.get::<Thread>(a.thread.as_str())? else { return Ok(false) };
-                if !super::job::folder_sent_for_target(ctx, row, &target, folder)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
+            let Some(target) = ctx.get::<Thread>(a.thread.as_str())? else { return Ok(false) };
+            super::job::upload_unasked(ctx, row, &target, sandbox)
         }
         Command::WorkspaceSetTarget(_)
         | Command::ProjectSetTarget(_)
@@ -4751,6 +4760,10 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     // member's yes would refuse is refused now, and what it would change
     // nothing by is skipped, so neither is asked.
     if let Command::ThreadAllowPaths(a) = command {
+        // The machine it names first, so none sealed off from it, revoked
+        // or not there tells itself apart. Keep in step with
+        // `asked_rows_seen`.
+        super::folder_access::seen(ctx, &row, command)?;
         let target: Thread = ctx.need(a.thread.as_ref().unwrap_or(&thread).as_str())?;
         if let super::run::AllowPathsPlan::Held(reason) = super::run::allow_paths_plan(ctx, &target, a)? {
             return Ok(Output::Skipped { reason });
@@ -4780,6 +4793,9 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     if let Command::NodeRemoteCommandsConfigure(a) = command {
         super::remote::configure_seen(ctx, &row, a)?;
     }
+    // Folder access: a machine it names, one the thread reaches. Keep in
+    // step with `asked_rows_seen`.
+    super::folder_access::seen(ctx, &row, command)?;
     // Keep in step with `asked_rows_seen`, which makes this check again,
     // as the thread, on the member's yes.
     let project = project_in(ctx, command)?;
@@ -5238,6 +5254,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 (title, vm_text(&had), vm_text(&want))
             }
             Command::NodeRemoteCommandsConfigure(a) => super::remote::configure_words(ctx, a)?,
+            Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_) => super::folder_access::words(ctx, command)?.unwrap_or_default(),
             Command::NodeCuaConfigure(a) => {
                 let row = ctx.get::<Node>(a.node.as_str())?;
                 let name = row.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "a machine".into());
@@ -5323,17 +5340,27 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 let wanted = super::project::sent_folders_given(&held, &a.sent.folders).or_else(invalid)?;
                 super::project::sent_folder_machines_ok(ctx, &had, &wanted, Some(row))?;
                 let added = widened_folders(&had, &wanted);
+                // Where threads are held to these folders, a yes lets them
+                // write there too: said so.
+                let mut verb = "read";
+                for folder in &added {
+                    if let Some(project) = &project {
+                        if super::folder_access::held_in(ctx, Some(&project.settings), folder.node.as_ref())? {
+                            verb = "read and write";
+                        }
+                    }
+                }
                 // Where they are read: every machine, one machine, or each
                 // folder's own when they differ. A machine by its name.
                 let paths = |folders: &[&SentFolder]| folders.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ");
                 let title = match added.first().map(|f| &f.node) {
-                    Some(None) if added.iter().all(|f| f.node.is_none()) => format!("Let {name}'s threads read {} on every machine", paths(&added)),
+                    Some(None) if added.iter().all(|f| f.node.is_none()) => format!("Let {name}'s threads {verb} {} on every machine", paths(&added)),
                     Some(Some(one)) if added.iter().all(|f| f.node.as_ref() == Some(one)) => {
-                        format!("Let {name}'s threads read {} on {}", paths(&added), super::project::machine_name(ctx, one)?)
+                        format!("Let {name}'s threads {verb} {} on {}", paths(&added), super::project::machine_name(ctx, one)?)
                     }
                     _ => {
                         let each = added.iter().map(|f| super::project::sent_folder_words(ctx, f)).collect::<R<Vec<_>>>()?;
-                        format!("Let {name}'s threads read {}", each.join(", "))
+                        format!("Let {name}'s threads {verb} {}", each.join(", "))
                     }
                 };
                 let list = |folders: &[SentFolder]| -> R<String> {
@@ -5490,6 +5517,20 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 let title = if super::reach::reaching(ctx, row)?.sealed() { format!("{title}, as an open project") } else { title };
                 (title, before, after)
             }
+            // More folders for a thread held to those it was allowed: a yes
+            // lets it write there too, so the title says so.
+            Command::ThreadAllowPaths(a) => {
+                let (title, before, after) = super::plain::words(ctx, command)?;
+                let target = match &a.thread {
+                    Some(target) => ctx.get::<Thread>(target.as_str())?,
+                    None => Some(row.clone()),
+                };
+                let held = match &target {
+                    Some(target) => super::folder_access::held(ctx, target, a.node.as_ref())?,
+                    None => false,
+                };
+                (if held { title.replacen(" read more files", " read and write more files", 1) } else { title }, before, after)
+            }
             // Every other setting in plain words: its own title, what it is
             // now and what it would be, rows by their names; never the
             // command's name, its arguments as data, or an id.
@@ -5539,6 +5580,9 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
             | Command::NodeVmStop(_)
             | Command::NodeCuaConfigure(_)
             | Command::NodeRemoteCommandsConfigure(_)
+            | Command::WorkspaceSetFolderAccess(_)
+            | Command::NodeSetFolderAccess(_)
+            | Command::ProjectSetFolderAccess(_)
             | Command::NodeRetentionConfigure(_)
             | Command::WorkspaceSetTarget(_)
             | Command::ProjectSetTarget(_)
@@ -6588,6 +6632,7 @@ fn asked_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     if let Command::JobStart(a) = command {
         super::job::approved_kept_seen(ctx, row, a)?;
     }
+    super::folder_access::seen(ctx, row, command)?;
     // A job that touches a machine, weighed again as the thread that asked
     // (`job::checked`, as `by_thread` weighed it before it asked): the
     // hub starts it as the member, whose start weighs no caller, so a
@@ -7498,6 +7543,7 @@ mod tests {
         "integration.install", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove",
         "place.add", "place.update", "place.remove", "project.set_places", "source.add", "source.rescan", "thread.allow_paths",
         "project.set_sent", "git_account.add", "job.start", "role.create",
+        "node.set_folder_access", "project.set_folder_access", "workspace.set_folder_access",
         "integration.update", "integration.disconnect", "integration.profile_update", "integration.profile_remove",
     ];
 

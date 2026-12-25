@@ -57,6 +57,8 @@ import { accessLead, kitState, permissionRow } from "../cua/access";
 import type { PermissionRowSays } from "../cua/access";
 import { OUTSIDE, approvalOptions, approvalRule, remoteCommandsFacts, remoteCommandsOn, remoteCommandsSummary, remotePlaceName, remoteRules, remoteThreads, remoteWhat, ruleUse } from "./remoteCommands";
 import type { RemoteRule } from "./remoteCommands";
+import { MachineFolderAccess, WorkspaceFolderAccess } from "./FolderAccess";
+import { inheritedMode, machineAccessValue } from "./folderAccess";
 import "../design/r5b-ops.css";
 import "../design/places2.css";
 
@@ -1321,12 +1323,22 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       </LSection>
     </LPage>
   );
+  /** A machine's File access in the list: its folder access and its drives where the hub says the first, else the drives. */
+  const filesValue = (n: Row) => {
+    const vols = volumesSeen().get(str(n.id));
+    const tally = volumeTally(vols);
+    if (!hasFeature("folder_access_policy")) return online(n) ? tally : "Offline";
+    return machineAccessValue(inheritedMode(ws() as Row | null, n), online(n), vols ? vols.length : null, tally === PLACE_WORDS.ready || tally === NOT_READ ? "" : tally);
+  };
   const FilesList = () => (
     <LPage>
+      <Show when={hasFeature("folder_access_policy")}>
+        <WorkspaceFolderAccess />
+      </Show>
       <LSection name="Machines">
         <LRows>
           <For each={nodes()} keyed={(n) => str(n.id)}>
-            {(n) => <LRow name={machineName(n())} value={online(n()) ? volumeTally(volumesSeen().get(str(n().id))) : "Offline"} onOpen={() => props.go("places", [str(n().id), "file-access"])} />}
+            {(n) => <LRow name={machineName(n())} value={filesValue(n())} onOpen={() => props.go("places", [str(n().id), "file-access"])} />}
           </For>
         </LRows>
       </LSection>
@@ -1986,10 +1998,36 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
       },
     ),
   );
+  const access = () => hasFeature("folder_access_policy");
+  // Under its folder access, why no drive is listed stands under the drives' own name, never as if of that choice.
+  const under = (words: () => JSX.Element) => (
+    <Show when={access()} fallback={words()}>
+      <LSection name="Drives and folders">{words()}</LSection>
+    </Show>
+  );
+  const Failed = () => (
+    <p class="q">
+      {why()}{" "}
+      <button type="button" class="lk" onClick={() => void look(false)}>
+        Try again
+      </button>
+    </p>
+  );
   return (
     <div class="pfab" tabindex="-1" ref={(el) => (box = el)} data-node={id()}>
-      <Show when={props.online()} fallback={<LEmpty text="Offline" />}>
-        <Show when={vols()} fallback={<LEmpty text={looking() ? PLACE_WORDS.checking : NOT_READ} />}>
+      {/* Held by the hub, so set while the machine is away too. */}
+      <Show when={access()}>
+        <MachineFolderAccess n={props.n} name={name()} />
+      </Show>
+      <Show when={props.online()} fallback={under(() => <LEmpty text="Offline" />)}>
+        <Show
+          when={vols()}
+          fallback={under(() => (
+            <Show when={access() && why()} fallback={<LEmpty text={looking() ? PLACE_WORDS.checking : NOT_READ} />}>
+              <Failed />
+            </Show>
+          ))}
+        >
           <LSection name="Drives and folders" note={volumeTally(vols())}>
             <PermissionList
               label={`Drives and folders on ${name()}`}
@@ -1998,13 +2036,8 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
             />
           </LSection>
         </Show>
-        <Show when={why()}>
-          <p class="q">
-            {why()}{" "}
-            <button type="button" class="lk" onClick={() => void look(false)}>
-              Try again
-            </button>
-          </p>
+        <Show when={why() && (vols() || !access())}>
+          <Failed />
         </Show>
       </Show>
     </div>

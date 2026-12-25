@@ -542,6 +542,20 @@ pub struct ProjectSetSent {
     pub sent: Sent,
 }
 
+/// What the project's threads' file tools reach on the workspace's
+/// machines: on every one, or with `node` on that one alone, which wins
+/// over every other word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectSetFolderAccess {
+    pub project: ProjectId,
+    /// That machine alone. Left out: the project's own, on every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+    /// Left out: cleared, as the machine and the workspace say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<FolderAccessMode>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectSetGates {
     pub project: ProjectId,
@@ -5922,6 +5936,13 @@ pub struct SetAsksFirst {
     pub asks_first: AsksFirst,
 }
 
+/// What the workspace's threads' file tools reach on its machines, where
+/// neither the machine nor the project says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SetFolderAccess {
+    pub mode: FolderAccessMode,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SetRulesBudget {
     /// How many words of rules one thread is given at most. Left out,
@@ -6677,6 +6698,16 @@ impl NodeCuaConfigure {
 pub struct NodeRemoteCommandsConfigure {
     pub node: NodeId,
     pub enabled: bool,
+}
+
+/// What threads' file tools reach on a machine, whatever the project,
+/// unless the project says otherwise there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeSetFolderAccess {
+    pub node: NodeId,
+    /// Left out: cleared, as the workspace says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<FolderAccessMode>,
 }
 
 /// One OS permission of a node's computer use, by its name
@@ -7686,6 +7717,7 @@ commands! {
     "project.set_discussion_target" => ProjectSetDiscussionTarget(ProjectSetDiscussionTarget), Member, None, "Set where a project's new discussions with Hive run (`sandbox:<provider>`; `sandbox:auto` or `sandbox:<provider>,<provider>,...` for sandboxes tried in order; `vm:<node>` or `node:<node>`), unless their starter names another target or asks for the tasks' with `anywhere`; or none, for where its tasks run. A node is named only where its place reaches the project.";
     "project.set_rule" => ProjectSetRule(ProjectSetRule), Anyone, None, "Set the owner's placement rule for a project, as text.";
     "project.set_sent" => ProjectSetSent(ProjectSetSent), Anyone, None, "Set what is sent with a project's work: folders, credentials by name, connections.";
+    "project.set_folder_access" => ProjectSetFolderAccess(ProjectSetFolderAccess), Member, None, "Set what a project's threads read and write on machines: `all_folders`, or `fine_grained` (its folders and paths the member allowed; elsewhere folders are only listed). `node`: that machine alone. No `mode`: cleared.";
     "project.set_gates" => ProjectSetGates(ProjectSetGates), Member, None, "Set the kinds of action that are checked in a project and who decides each.";
     "project.set_stuck_if_silent" => ProjectSetStuckIfSilent(ProjectSetStuckIfSilent), Anyone, None, "Set Stuck if silent for: how many minutes a running thread may make no progress before it is nudged, and if still quiet, called stuck. A role may set its own. Left out, the hub's own.";
     "project.set_hive_heartbeat" => ProjectSetHiveHeartbeat(ProjectSetHiveHeartbeat), Anyone, None, "Set Hive check-in: how many minutes apart the hub wakes the project's Hive to place ready items and look over running work. `skip_when_inactive` (default on) skips an inactive project; given alone, `minutes` stays.";
@@ -7833,7 +7865,7 @@ commands! {
     "thread.rotate" => ThreadRotate(ThreadRotate), Anyone, None, "Rotate a thread's harness session in place: same thread, fresh session from its next turn, opened with a brief (your `handoff`, the last messages, where full history is). `include_recent: false` clears context instead: no message replayed, only your `handoff`. Waits for a running turn; nothing is stopped. The thread itself, the member, the hub, a thread that started it, or its project's Hive.";
     "thread.restore" => ThreadRestore(ThreadRestore), Anyone, None, "Restore what a thread's turns changed to a point a `changes` entry in its transcript offers; refused while a turn runs or waits, or for a point its transcript does not offer. The member, the thread itself, a thread that started it or its project's Hive.";
     "thread.pin_place" => ThreadPinPlace(ThreadPinPlace), Anyone, None, "Pin a thread to a place it moves to, or unpin.";
-    "thread.allow_paths" => ThreadAllowPaths(ThreadAllowPaths), Member, None, "Add folders to a task's own: `paths` (absolute, or under the home folder; never `..`) it works in and hands on, saying `why` in a line. Reading files on a node (`files_list_on_node`, `files_read_from_node`) is not held to them, and needs none of this; a node too old to read past a task's folders reads these. A thread's call applies at once on the member's direct word; else he is asked first.";
+    "thread.allow_paths" => ThreadAllowPaths(ThreadAllowPaths), Member, None, "Add folders to a task's own: `paths` (absolute, or under the home folder; never `..`) it works in and hands on, saying `why` in a line. Reading files on a node (`files_list_on_node`, `files_read_from_node`) needs this only where folder access there is fine-grained, or on a node too old to read past a task's folders. A thread's call is always asked of the member.";
     "thread.pin" => ThreadPin(ThreadPin), Anyone, None, "Pin a thread, or unpin it.";
     "thread.set_auto_settle" => ThreadSetAutoSettle(ThreadSetAutoSettle), Anyone, None, "Keep a thread from being auto settled, or let it settle by itself again. `auto_settle: false` is the member's Don't auto settle; `true` lets it settle when quiet, from a fresh window. Settling it by hand still works.";
     "thread.set_prompt_cache_ttl" => ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl), Anyone, None, "Set a thread's own Claude Code prompt cache lifetime, over its role's: `5m` or `1h` (cache writes cost more for `1h`, so only the member sets it; reads after a long pause stay warm). Null goes back to its role's, else the CLI's own choice. Other harnesses ignore it.";
@@ -8044,6 +8076,7 @@ commands! {
     "workspace.set_connection" => WorkspaceSetConnection(SetConnection), Member, None, "Set how screens reach the hub: Tailscale on or off, whether a pairing link prefers the tailnet, an address of the owner's own, and the pill.link relay on or off (`relay`), through pill.link or a relay of the owner's own (`relay_url`). Off, the hub makes no connection to any relay.";
     "workspace.set_release_channel" => WorkspaceSetReleaseChannel(crate::fleet::SetReleaseChannel), Member, None, "Set the release channel the whole fleet follows: the hub looks for releases on it, and a rollout updates every node to its version. `stable` (public releases) or `redpill` (internal dogfood builds).";
     "workspace.set_auto_update" => WorkspaceSetAutoUpdate(crate::fleet::SetAutoUpdate), Member, None, "Set whether the hub rolls out verified releases on its release track by itself: `off` (default), `non_interrupting` (none that stop running threads) or `all`.";
+    "workspace.set_folder_access" => WorkspaceSetFolderAccess(SetFolderAccess), Member, None, "Set what threads read and write on machines where neither the project nor the machine says: `all_folders` (default) or `fine_grained` (a project's folders and paths the member allowed; elsewhere folders are only listed).";
     "workspace.set_target" => WorkspaceSetTarget(SetTarget), Member, None, "Set where new runs start: a sandbox provider (`sandbox:<provider>`), a node's Isolated VM (`vm:<node>`) or a node directly (`node:<node>`), as `places.targets` lists them; or none, for wherever the places and the queue send them. A project or a thread that names its own target keeps it.";
     "fleet.update_start" => FleetUpdateStart(crate::fleet::FleetUpdateStart), Member, None, "Update the fleet to a release (the verified one found, or a `version`): every persistent node in waves (a canary, then 10%, 25%, the rest), then the hub with its own node unless `include_hub` is false. Each node checks the signature and SHA-256 and keeps its running work; more than 5% failing halts it. An away node updates when back; a sandbox's never. Follow it with `fleet_status`.\n\nUpdate the fleet to a release (the one the hub found and verified, or a `version`): every persistent node, in waves (a canary of one or two, then 10%, then 25%, then the rest), then the hub with the node on its machine as one unless `include_hub` is false. Each node checks the release's signature and SHA-256 itself and keeps its running work through the swap. More than 5% of the nodes tried failing or rolling back halts it. A node that is away is updated when it is back. Nodes a sandbox provider started are never updated in place. Read how it goes with `fleet_status`.";
     "fleet.update_pause" => FleetUpdatePause(NoArgs), Member, None, "Pause a rollout: nodes mid-update finish, no new one starts.";
@@ -8102,6 +8135,7 @@ commands! {
     "node.vm_stop" => NodeVmStop(NodeVmStop), Member, None, "Stop one VM a node runs, by its id in `places.list` (`microvm.active_vms`). Its thread's next command starts it again.";
     "node.cua_configure" => NodeCuaConfigure(NodeCuaConfigure), Member, None, "Set a node's computer use: on or off, live frames (`pip_enabled`, `pip_fps` 1-5), the agent's cursor (`cursor_highlight`), folding frames when idle (`auto_minimize_pip_on_idle`).";
     "node.remote_commands_configure" => NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure), Member, None, "Allow or block remote commands and threads on a paired machine: threads at other places running `job_start` with `node` there (each still asked unless a standing approval covers it), starting threads there or moving threads onto it. On by default.";
+    "node.set_folder_access" => NodeSetFolderAccess(NodeSetFolderAccess), Member, None, "Set what threads read and write on one machine: `all_folders`, or `fine_grained` (a project's folders and paths the member allowed; elsewhere folders are only listed). No `mode`: as the workspace says.";
     "node.cua_restart" => NodeCuaRestart(OnNode), Member, None, "Restart a node's computer-use driver, so OS permissions granted since apply.";
     "node.cua_release_lease" => NodeCuaReleaseLease(OnNode), Member, None, "Let a node's desktop go, whoever holds it: its call in flight is refused; the next waiting thread takes it.";
     "node.cua_refresh" => NodeCuaRefresh(OnNode), Member, None, "Ask a node for a fresh report of its OS permissions.";
@@ -9366,6 +9400,7 @@ mod tests {
                     "set_discussion_target",
                     "set_rule",
                     "set_sent",
+                    "set_folder_access",
                     "set_gates",
                     "set_stuck_if_silent",
                     "set_hive_heartbeat",
@@ -9635,6 +9670,7 @@ mod tests {
                     "set_connection",
                     "set_release_channel",
                     "set_auto_update",
+                    "set_folder_access",
                     "set_target",
                 ],
             ),
@@ -9665,6 +9701,7 @@ mod tests {
                     "vm_stop",
                     "cua_configure",
                     "remote_commands_configure",
+                    "set_folder_access",
                     "cua_restart",
                     "cua_release_lease",
                     "cua_refresh",
@@ -9818,7 +9855,9 @@ mod tests {
         // its files put back from per-turn git checkpoints).
         // `thread.set_prompt_cache_ttl` and `workspace.set_idle_compact`
         // (+2, opt-in 1h prompt cache and pre-expiry idle compaction).
-        assert_eq!(wanted.len(), 469);
+        // `workspace.`, `node.` and `project.set_folder_access` (+3, the
+        // folder access policy).
+        assert_eq!(wanted.len(), 472);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

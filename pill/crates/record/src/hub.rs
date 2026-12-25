@@ -8053,6 +8053,7 @@ fn open_hub_thread(
         folder: None,
         waiting_on: None,
         node_paths: Vec::new(),
+        granted_paths: Vec::new(),
         waits_on_helpers: Vec::new(),
         helper_wait_mode: HelperWaitMode::Each,
         helper_wait_indefinite: false,

@@ -27,7 +27,7 @@ pub const NODE_READ_MOST: u64 = 256 * 1024;
 pub const NODE_LIST_MOST: u32 = 500;
 
 /// What every thread in a project is told of the node file tools.
-pub const NODE_FILES_BRIEF: &str = "Files on other machines: list a folder with `files_list_on_node` and read a file with `files_read_from_node`, naming the `node` (or `place`) and a full `path` (or one under ~); the hub fetches it from that machine. A listing goes `depth` folders down, held to a `glob`; a read takes a line range (`start_line`, `end_line`) or the last lines (`tail_lines`). Find files by name with `files_find` and search inside them with `files_grep`. A path on a machine your work reaches is read at once, but for keys and logins (never read) and a project's `.env` (the member is asked first). Name the node \"hub\" for the files the hub keeps, such as channel attachments. Change files there with `files_write_on_node`, `files_edit_on_node`, `files_move_on_node`, `files_delete_on_node` and `files_mkdir_on_node`: what they replace or delete is kept first, and never a key, a login or Pill's own state.";
+pub const NODE_FILES_BRIEF: &str = "Files on other machines: list a folder with `files_list_on_node` and read a file with `files_read_from_node`, naming the `node` (or `place`) and a full `path` (or one under ~); the hub fetches it from that machine. A listing goes `depth` folders down, held to a `glob`; a read takes a line range (`start_line`, `end_line`) or the last lines (`tail_lines`). Find files by name with `files_find` and search inside them with `files_grep`. A path on a machine your work reaches is read at once, but for keys and logins (never read), a project's `.env` (the member is asked first) and, where folder access is fine-grained, one outside your folders (ask with `thread_allow_paths`). Name the node \"hub\" for the files the hub keeps, such as channel attachments. Change files there with `files_write_on_node`, `files_edit_on_node`, `files_move_on_node`, `files_delete_on_node` and `files_mkdir_on_node`: what they replace or delete is kept first, and never a key, a login or Pill's own state.";
 
 /// A path put in one form: trimmed, `//` and `/./` collapsed, no trailing
 /// `/` (but `/` itself). `None` for an empty one.
@@ -695,6 +695,29 @@ pub struct NodePath {
     pub path: String,
 }
 
+/// The folders a thread was given on `node` by the member's own word: what
+/// its project sends there, the paths he let it use on every machine
+/// ([`crate::Thread::granted_paths`]) and on this one. What it may use under
+/// [`crate::FolderAccessMode::FineGrained`], beside the folder it works in.
+/// Never the rest of its `paths`, which it may have named for itself. `line`:
+/// the threads whose own folders in Pill's state it may have been given
+/// ([`task_paths_kept_of`]).
+pub fn folders_granted_on(thread: &crate::Thread, project: Option<&crate::ProjectSettings>, node: &NodeId, line: &[&str]) -> Vec<String> {
+    let mut out = project.map(|project| sent_folder_paths_on_node(&project.sent.folders, Some(node))).unwrap_or_default();
+    let on_node = thread.node_paths.iter().filter(|grant| &grant.node == node).map(|grant| grant.path.clone()).collect::<Vec<_>>();
+    for path in task_paths_kept_of(&thread.granted_paths, line).into_iter().chain(on_node.iter().flat_map(|path| task_paths_kept(std::slice::from_ref(path)))) {
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// What a machine says of a path outside the folders an agent is allowed
+/// there ([`crate::FolderAccessMode::FineGrained`]): the hub adds how to
+/// ask for it.
+pub const OUTSIDE_ALLOWED: &str = "is not inside a folder this thread is allowed";
+
 /// The paths a thread may read on `node`: its task's paths, which hold on
 /// every node, and those it was let read on that node alone.
 pub fn paths_on_node(paths: &[String], node_paths: &[NodePath], node: &NodeId) -> Vec<String> {
@@ -864,8 +887,7 @@ pub const GREP_QUERY_CHARS_MOST: usize = 1_024;
 pub const GLOB_CHARS_MOST: usize = 256;
 
 /// `thread.allow_paths`: paths added to what a task may read. The
-/// member's: a thread's call applies on his direct word alone, else asks
-/// him first.
+/// member's: a thread's call always asks him.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadAllowPaths {
     /// Left out by a thread: itself.

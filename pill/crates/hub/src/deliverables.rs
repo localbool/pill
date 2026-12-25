@@ -589,7 +589,17 @@ async fn node_file_most(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, p
     // wall learns no machine's or place's name from it. Another project's
     // Agent-Managed server is one no longer paired, connected or away.
     files.reachable_for(&way.record, actor, node).await.map_err(|why| ByteSourceError::Unavailable(why.into()))?;
-    read_pieces(&files, node, path, within, thread, most).await
+    // Under fine-grained folder access a thread's folders there are fewer:
+    // never one it named for itself. The machine holds it to them alone, and
+    // to the walls its other reads are held to.
+    let (within, walls) = match Box::pin(files.held_to(&way.record, actor, node, &[path])).await.map_err(ByteSourceError::Refused)? {
+        Some(held) => {
+            let walls = Box::pin(files.walls_for(&way.record, actor, &held.thread, path, false)).await.map_err(ByteSourceError::NotFound)?;
+            (held.roots, Some(walls))
+        }
+        None => (within, None),
+    };
+    read_pieces(&files, node, path, within, thread, walls, most).await
 }
 
 /// The file at `path` on `on` (a machine, or a thread's sandbox over its
@@ -610,7 +620,9 @@ async fn node_file_most(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, p
 /// empty piece before that size is reached, or bytes past it, is a file
 /// that changed while it was read. Any of these fails the read at once
 /// ([`ByteSourceError::Unavailable`]), never loops, and keeps nothing.
-async fn read_pieces(files: &crate::files::Files, on: &pill_proto::NodeId, path: &str, within: Vec<String>, thread: Option<pill_proto::ThreadId>, most: u64) -> Result<Vec<u8>, ByteSourceError> {
+/// `walls`: the threads whose own folders it may reach, for a read under
+/// fine-grained folder access ([`crate::files::Files::held_to`]).
+async fn read_pieces(files: &crate::files::Files, on: &pill_proto::NodeId, path: &str, within: Vec<String>, thread: Option<pill_proto::ThreadId>, walls: Option<Vec<String>>, most: u64) -> Result<Vec<u8>, ByteSourceError> {
     const ASKED: u64 = pill_proto::wire::ATTACHMENT_PIECE_MOST;
     let mut out: Vec<u8> = Vec::new();
     let mut offset: u64 = 0;
@@ -626,7 +638,7 @@ async fn read_pieces(files: &crate::files::Files, on: &pill_proto::NodeId, path:
             length: Some(ASKED),
             thread: thread.clone(),
             unrestricted: false,
-            allowed_threads: None,
+            allowed_threads: walls.clone(),
             ..pill_proto::wire::ReadFile::default()
         });
         let piece = match files.ask(on, id, order).await {
@@ -3668,7 +3680,7 @@ async fn sandbox_file_most(way: &WayIn, thread: &ThreadId, link: &pill_proto::No
         .map_err(|err| ByteSourceError::Unavailable(err.to_string()))?
         .ok_or_else(|| ByteSourceError::Refused(format!("thread {thread} is not there")))?;
     let within = sandbox_reach_of(path, workspace, works_in, thread.as_str()).map_err(ByteSourceError::Refused)?;
-    read_pieces(&files, link, path, within, Some(thread.clone()), most.min(BYTES_MOST)).await
+    read_pieces(&files, link, path, within, Some(thread.clone()), None, most.min(BYTES_MOST)).await
 }
 
 /// Why a write-back a commit made was refused, as a commit says it: the

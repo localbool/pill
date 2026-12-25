@@ -478,7 +478,7 @@ async fn a_client_reads_a_folder_and_a_file_through_the_places_node_inside_the_p
     // it still reads inside it).
     assert!(order.unrestricted);
     let entry = FolderEntry { name: "Shot list.txt".into(), kind: FileKind::File, size: 2048, modified: Some(1), hidden: false };
-    node.send(&NodeFrame::FolderPage(FolderPage { id: order.id.clone(), path: order.path.clone(), entries: vec![entry.clone()], after: None, error: None, node: None, failure: Default::default(), truncated: None })).await;
+    node.send(&NodeFrame::FolderPage(FolderPage { id: order.id.clone(), path: order.path.clone(), entries: vec![entry.clone()], after: None, error: None, node: None, failure: Default::default(), truncated: None, folders_only: None })).await;
     let page = phone.until("the page", answer(2)).await.expect("a page").page.expect("the folder's page");
     assert_eq!(page.entries, vec![entry]);
     // The page names the machine that answered.

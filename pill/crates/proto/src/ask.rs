@@ -3289,6 +3289,15 @@ pub fn parse_channel_prompt_key(key: &str) -> Option<(AskId, String, u8)> {
 }
 
 impl Ask {
+    /// The thread it is asked for: the one it stands in, else the one that
+    /// raised it.
+    pub fn asked_by(&self) -> Option<&ThreadId> {
+        self.thread.as_ref().or(match &self.raised.by {
+            Actor::Thread { thread } => Some(thread),
+            _ => None,
+        })
+    }
+
     /// When it last reached the member's Inbox, else when it was raised:
     /// the time Inbox orders it by.
     pub fn surfaced_at_or_raised(&self) -> Millis {

@@ -367,6 +367,12 @@ pub struct Files {
     /// (`files_*_on_node`, [`pill_proto::wire::FILES_AGENT_WRITES_FEATURE`]),
     /// as each last said: never a cloud sandbox's link.
     agent_writes: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they hold an agent to the folders it is allowed
+    /// ([`pill_proto::wire::FILES_FOLDER_POLICY_FEATURE`]), as each last said.
+    folder_policy: Mutex<HashMap<NodeId, bool>>,
+    /// The home folder of each node's user, as it said it since its welcome
+    /// (`crate::folder_access`).
+    pub(crate) homes: Mutex<HashMap<NodeId, String>>,
     /// Searches waiting for their matches (`files.grep`), by the node asked
     /// and the order's id: each [`pill_proto::wire::SearchFound`] it sends
     /// goes on to the one waiting, until the last.
@@ -478,6 +484,8 @@ impl Files {
             watch_paths: std::sync::RwLock::new(crate::stale_work::WatchPathTrigger::new()),
             agent_reads: Mutex::new(HashMap::new()),
             agent_writes: Mutex::new(HashMap::new()),
+            folder_policy: Mutex::new(HashMap::new()),
+            homes: Mutex::new(HashMap::new()),
             searching: Mutex::new(HashMap::new()),
             host_asks: Mutex::new(HashMap::new()),
             host_raising: tokio::sync::Mutex::new(()),
@@ -853,6 +861,12 @@ impl Files {
         // A sandbox's link is never written on for an agent elsewhere.
         let agent_writes = !sandbox && features.iter().any(|feature| feature == pill_proto::wire::FILES_AGENT_WRITES_FEATURE);
         self.agent_writes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), agent_writes);
+        // Beside its agent reads alone: a node that would be read piece by
+        // piece in their stead is never taken to hold a read to folders.
+        let folder_policy = agent_reads && features.iter().any(|feature| feature == pill_proto::wire::FILES_FOLDER_POLICY_FEATURE);
+        self.folder_policy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), folder_policy);
+        // Welcomed again: its home is asked for again.
+        self.homes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(node);
         let signs_in = features.iter().any(|feature| feature == pill_proto::wire::HARNESS_SIGN_IN_FEATURE);
         self.harness_sign_in.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), signs_in);
         let updates = features.iter().any(|feature| feature == pill_proto::wire::HARNESS_UPDATES_FEATURE);
@@ -981,6 +995,8 @@ impl Files {
         drop_from(&self.files_v2, node);
         drop_from(&self.agent_reads, node);
         drop_from(&self.agent_writes, node);
+        drop_from(&self.folder_policy, node);
+        drop_from(&self.homes, node);
         drop_from(&self.harness_sign_in, node);
         drop_from(&self.harness_updates, node);
         drop_from(&self.files_reveal, node);
@@ -1075,6 +1091,8 @@ impl Files {
             || has(&self.integration_secret_config_file, node)
             || has(&self.agent_reads, node)
             || has(&self.agent_writes, node)
+            || has(&self.folder_policy, node)
+            || has(&self.homes, node)
             || has(&self.integration_aws_sso, node)
             || has(&self.integration_telegram_auth, node)
             || has(&self.integration_telegram_default_app, node)
@@ -1119,6 +1137,19 @@ impl Files {
     /// sandbox's link.
     pub fn takes_agent_writes(&self, node: &NodeId) -> bool {
         self.agent_writes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` said it holds an agent to the folders it is allowed,
+    /// links followed, beside every other wall
+    /// ([`pill_proto::wire::FILES_FOLDER_POLICY_FEATURE`]).
+    pub(crate) fn takes_folder_policy(&self, node: &NodeId) -> bool {
+        self.folder_policy.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` said it says its volumes, and its home folder with
+    /// them ([`pill_proto::wire::FILES_V2_FEATURE`]).
+    pub(crate) fn says_volumes(&self, node: &NodeId) -> bool {
+        self.files_v2.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
     /// Whether `node` said it runs in a cloud sandbox, as it last said.
@@ -1336,7 +1367,7 @@ impl Files {
             Ok(None) => return Some(Err(format!("there is no thread {thread}"))),
             Err(err) => return Some(Err(err.to_string())),
         };
-        let (shown, named) = (path.to_owned(), path.trim().strip_prefix("file://").unwrap_or(path.trim()).to_owned());
+        let (shown, named) = (path.to_owned(), bare_path(path).to_owned());
         let id = self.order_id("files");
         // A line that takes bytes as they are: read as they are, never put
         // in base64 to be taken out of it again.
@@ -2196,6 +2227,12 @@ impl Files {
         };
         let node = self.node_resolved(record, actor, node.as_deref(), found.as_ref()).await?;
         self.managed_read_ok(record, actor, &node).await?;
+        // Outside the folders it is allowed there: refused before the member
+        // is asked anything of it, and looked at again once he answered.
+        match &order {
+            Order::Read { .. } => Box::pin(self.held_to(record, actor, &node, &[&path])).await?,
+            Order::List { .. } => Box::pin(self.held_to_list(record, actor, &node, &path)).await?,
+        };
         // Asked of the member first, where its approvals or the file say so.
         match once {
             Some(held) => {
@@ -2213,6 +2250,13 @@ impl Files {
         // moved while the machine was looked for ([`Files::allowed_now`]).
         let allowed = Box::pin(self.allowed_now(record, &mut walls)).await?;
         let asked = path.clone();
+        // Under fine-grained folder access: a file is read only in the
+        // folders the thread is allowed there; a folder is listed anywhere,
+        // its folders alone outside them.
+        let held = match &order {
+            Order::Read { .. } => Box::pin(self.held_to(record, actor, &node, &[&path])).await?,
+            Order::List { .. } => Box::pin(self.held_to_list(record, actor, &node, &path)).await?,
+        };
         // A node from before agent reads lists one level at a time, and
         // reads by bytes alone: a read by lines is cut here from its pieces.
         let current = self.takes_agent_reads(&node);
@@ -2223,13 +2267,23 @@ impl Files {
                 if !current {
                     glob_here = tree.glob.clone();
                 }
-                HubFrame::ListFolder(tree.order(id.clone(), path, after, limit, allowed))
+                let mut order = tree.order(id.clone(), path, after, limit, allowed);
+                if let Some(held) = &held {
+                    order.folders_only = true;
+                    order.within = held.roots.clone();
+                    order.thread = Some(held.thread.clone());
+                }
+                HubFrame::ListFolder(order)
             }
             Order::Read { length, lines: Some(lines), .. } if !current => {
                 let piece = Box::pin(self.lines_by_pieces(record, &node, path, walls, lines, length)).await?;
                 return Ok(json!({ "node": node, "piece": piece }));
             }
-            Order::Read { offset, length, lines } => HubFrame::ReadFile(read_order(id.clone(), path, offset, length, lines, allowed)),
+            Order::Read { offset, length, lines } => {
+                let mut order = read_order(id.clone(), path, offset, length, lines, allowed);
+                hold_read(&mut order, held.as_ref());
+                HubFrame::ReadFile(order)
+            }
         };
         match self.ask(&node, id, frame).await? {
             NodeFrame::FolderPage(mut page) => {
@@ -2244,10 +2298,24 @@ impl Files {
                 if let Some(glob) = glob_here.as_deref().map(pill_files::glob::Glob::new).transpose()? {
                     page.entries.retain(|entry| glob.matches(&entry.name));
                 }
-                Ok(json!({ "node": node, "page": page }))
+                let folders_only = match &held {
+                    Some(held) => folders_alone(held, &mut page)?,
+                    None => false,
+                };
+                let mut said = json!({ "node": node, "page": page });
+                if folders_only {
+                    said["folders_only"] = json!(true);
+                }
+                Ok(said)
             }
             NodeFrame::FilePiece(piece) => match &piece.error {
-                Some(why) => Err(with_hint(why, piece.failure.hint.as_deref())),
+                Some(why) => {
+                    let why = with_hint(why, piece.failure.hint.as_deref());
+                    Err(match &held {
+                        Some(held) => held.said(&asked, why),
+                        None => why,
+                    })
+                }
                 None => Ok(json!({ "node": node, "piece": piece })),
             },
             _ => Err("the machine answered something else".into()),
@@ -2654,6 +2722,10 @@ impl Files {
         };
         let node = self.node_resolved(record, actor, asked.node.as_deref(), found.as_ref()).await?;
         self.managed_read_ok(record, actor, &node).await?;
+        // Under fine-grained folder access: only in the folders the thread
+        // is allowed there, before the member is asked anything of another,
+        // and again below, once he answered.
+        Box::pin(self.held_to(record, actor, &node, &[&path])).await?;
         self.confirm_host_file_access(record, actor, HostOp::Grep, &node, &[&path, &asked.query]).await?;
         if let Some(walls) = &mut walls {
             walls.node = Some(node.clone());
@@ -2662,6 +2734,7 @@ impl Files {
         if !self.takes_agent_reads(&node) {
             return Err(needs_update(&self.name_of(&node), "searches of its files"));
         }
+        let held = Box::pin(self.held_to(record, actor, &node, &[&path])).await?;
         let limit = asked.limit.unwrap_or(pill_proto::GREP_LIMIT).clamp(1, pill_proto::GREP_LIMIT_MOST);
         let what = match asked.what.unwrap_or_default() {
             pill_proto::GrepWhat::Contents => pill_proto::wire::SearchWhat::Contents,
@@ -2676,7 +2749,9 @@ impl Files {
             regex: asked.regex,
             case: asked.case_sensitive,
             limit: Some(limit + 1),
-            unrestricted: true,
+            unrestricted: held.is_none(),
+            within: held.as_ref().map(|held| held.roots.clone()).unwrap_or_default(),
+            thread: held.as_ref().map(|held| held.thread.clone()),
             allowed_threads: allowed,
             glob,
             context_lines: asked.context_lines.map(|n| n.min(pill_proto::wire::SEARCH_CONTEXT_MOST)).filter(|n| *n > 0),
@@ -2712,7 +2787,10 @@ impl Files {
         }
         drop(waiting);
         if let Some(why) = end.as_ref().and_then(|end| end.error.clone()) {
-            return Err(why);
+            return Err(match &held {
+                Some(held) => held.said(&path, why),
+                None => why,
+            });
         }
         let folder = end.as_ref().and_then(|end| end.folder.clone()).unwrap_or_else(|| path.clone());
         if matches!(actor, Actor::Thread { .. }) && !matches.is_empty() {
@@ -2808,7 +2886,12 @@ impl Files {
                     None => Vec::new(),
                 };
                 let limit = asked.limit.unwrap_or(pill_proto::FIND_LIMIT).clamp(1, pill_proto::FIND_LIMIT_MOST);
-                let order = FindFiles { id: id.clone(), query, volume: asked.volume, root, kind: asked.kind, include_hidden: asked.include_hidden, limit: Some(limit), fresh: asked.fresh, roots };
+                // Under fine-grained folder access files outside the
+                // thread's folders are left out of the answer: as many as
+                // may be are asked for, so those left out crowd none out.
+                let held = Box::pin(self.held_on(record, actor, &node)).await?;
+                let most = if held.is_some() { pill_proto::FIND_LIMIT_MOST } else { limit };
+                let order = FindFiles { id: id.clone(), query, volume: asked.volume, root, kind: asked.kind, include_hidden: asked.include_hidden, limit: Some(most), fresh: asked.fresh, roots };
                 match self.ask(&node, id, HubFrame::FindFiles(order)).await? {
                     NodeFrame::FilesFound(mut found) => {
                         if let Some(why) = found.error {
@@ -2826,6 +2909,9 @@ impl Files {
                         found.total_matched = found.total_matched.saturating_sub(hidden);
                         if matches!(actor, Actor::Thread { .. }) {
                             keys_unfound(&mut found);
+                        }
+                        if let Some(held) = &held {
+                            allowed_hits(held, limit as usize, &mut found);
                         }
                         Ok(json!({
                             "node": node, "query": found.query, "hits": found.hits, "total_matched": found.total_matched, "indexed_files": found.indexed_files,
@@ -2848,9 +2934,16 @@ impl Files {
                 // active first, a few times as many as it asks for, so those
                 // it works in now are never crowded out by old ones.
                 let looked = (groups * 3).clamp(RECENT_LOOKED_LEAST, RECENT_LOOKED_MOST);
-                let only: Vec<String> = scope.active.iter().take(looked).cloned().collect();
+                // Under fine-grained folder access: its own folder alone, and
+                // files in the folders it is allowed there.
+                let held = Box::pin(self.held_on(record, actor, &node)).await?;
+                let only: Vec<String> = match &held {
+                    Some(held) => vec![held.thread.to_string()],
+                    None => scope.active.iter().take(looked).cloned().collect(),
+                };
+                let most = if held.is_some() { pill_proto::RECENT_FILES_MOST } else { files };
                 self.roots_given(&node, actor);
-                let order = RecentFiles { id: id.clone(), scope: asked.scope, limit: Some(files), per_thread_limit: Some(per_thread), include_hidden: asked.include_hidden, threads: Some(only), roots: scope.roots.to_vec() };
+                let order = RecentFiles { id: id.clone(), scope: asked.scope, limit: Some(most), per_thread_limit: Some(per_thread), include_hidden: asked.include_hidden, threads: Some(only), roots: scope.roots.to_vec() };
                 match self.ask(&node, id, HubFrame::RecentFiles(order)).await? {
                     NodeFrame::RecentFilesPage(page) => {
                         if let Some(why) = page.error {
@@ -2872,6 +2965,10 @@ impl Files {
                         // A file in a thread's own folder only for a caller that sees that thread.
                         files_said.retain(|file| file.thread_id.as_ref().is_none_or(|thread| seen.as_deref().is_none_or(|seen| seen.contains(thread))));
                         files_said.retain(|file| named(&file.path));
+                        if let Some(held) = &held {
+                            threads.retain(|group| group.thread_id == held.thread.as_str());
+                            files_said.retain(|file| held.found(&file.path, file.thread_id.as_deref()));
+                        }
                         files_said.truncate(files as usize);
                         Ok(json!({ "node": node, "threads": threads, "files": files_said, "ms": page.ms }))
                     }
@@ -2970,19 +3067,42 @@ impl Files {
         if matches!(actor, Actor::Thread { .. }) && pill_proto::node_files::host_read(&path) == HostRead::Never {
             return Err(pill_proto::node_files::host_never_read(&path));
         }
-        self.confirm_host_file_access(record, actor, HostOp::Reveal, &node, &[&path]).await?;
         // A thread's path not absolute: in the folder the record names, when
         // it names one; else the node finds it in the thread's own folder
         // there, by the thread sent with it.
-        let path = match &folder {
+        let shown = match &folder {
             Some(folder) if asked.thread.is_some() => in_folder(&path, folder),
-            _ => path.strip_prefix("file://").unwrap_or(&path).to_owned(),
+            _ => bare_path(&path).to_owned(),
         };
+        // Under fine-grained folder access: only what lies in the folders
+        // the caller is allowed there, or in its own. Before the member is
+        // asked, and again once he answered.
+        // A `file://` address of another machine is no path here.
+        let elsewhere = path.starts_with("file://") && !is_rooted(bare_path(&path));
+        let shows = |held: &crate::folder_access::Held| !elsewhere && held.holds(&shown) && (is_rooted(&shown) || asked.thread.as_ref() == Some(&held.thread));
+        // The machine holds it to them again by where the path leads, before
+        // anything is shown: one from before is asked to show nothing.
+        let refused = |held: &Option<crate::folder_access::Held>| match held {
+            Some(held) if !shows(held) => Err(held.refusal(&shown)),
+            Some(held) if !self.takes_folder_policy(&node) => Err(held.needs_update()),
+            _ => Ok(()),
+        };
+        refused(&Box::pin(self.held_on(record, actor, &node)).await?)?;
+        self.confirm_host_file_access(record, actor, HostOp::Reveal, &node, &[&path]).await?;
+        let held = Box::pin(self.held_on(record, actor, &node)).await?;
+        refused(&held)?;
+        let to = held.as_ref().map(|held| pill_proto::wire::RevealHeld { within: held.roots.clone(), thread: held.thread.clone() });
+        let path = shown;
+        let named = path.clone();
         let id = self.order_id("files");
-        match self.ask(&node, id.clone(), HubFrame::RevealFile(RevealFile { id, path, thread: asked.thread.clone() })).await? {
+        match self.ask(&node, id.clone(), HubFrame::RevealFile(RevealFile { id, path, thread: asked.thread.clone(), held: to })).await? {
             NodeFrame::FileRevealed(shown) => match (shown.error, shown.path) {
-                (Some(why), _) => Err(why),
-                (None, Some(path)) => Ok(json!({ "node": node, "path": path })),
+                (Some(why), _) => Err(match &held {
+                    Some(held) => held.said(&named, why),
+                    None => why,
+                }),
+                // Where a link in its folders leads is not said.
+                (None, Some(path)) => Ok(json!({ "node": node, "path": if held.is_some_and(|held| !held.in_folders(&path)) { named } else { path } })),
                 (None, None) => Err("the machine said nothing of what it showed".into()),
             },
             _ => Err("the machine answered something else".into()),
@@ -3015,8 +3135,7 @@ impl Files {
     /// which its node holds to its own folder).
     async fn thread_route(&self, record: &Record, thread: &ThreadId, path: &str, own_only: bool) -> Result<ThreadRoute, FileError> {
         use FileError::{Machine, Said};
-        let path = path.trim();
-        let path = path.strip_prefix("file://").unwrap_or(path);
+        let path = bare_path(path);
         if path.is_empty() {
             return Err(Said("name the file's path".into()));
         }
@@ -3152,17 +3271,24 @@ impl Files {
             // A small first piece, to learn the size before reading more.
             let length = if offset == 0 { FIRST_PIECE } else { WHOLE_PIECE };
             let allowed = Box::pin(self.allowed_now(record, &mut walls)).await.map_err(Machine)?;
+            // Under fine-grained folder access: only in the folders it is
+            // allowed there, looked at again for each piece.
+            let held = if own_only { None } else { Box::pin(self.held_to(record, &Actor::Thread { thread: thread.clone() }, &node, &[&path])).await.map_err(Said)? };
             let id = self.order_id("files");
             // A contact's conversation, or a thread in an Isolated VM: held
-            // to its own folder. Any other
-            // thread is the owner's, and sends any file on its machine.
-            let order = HubFrame::ReadFile(ReadFile { id: id.clone(), path: path.clone(), within: within.clone(), offset, length: Some(length), thread: Some(thread.clone()), unrestricted: !own_only, allowed_threads: allowed, ..ReadFile::default() });
-            let piece = match self.ask(&node, id, order).await.map_err(Machine)? {
+            // to its own folder. Any other thread is the owner's, and sends
+            // any file on its machine it may read.
+            let mut order = ReadFile { id: id.clone(), path: path.clone(), within: within.clone(), offset, length: Some(length), thread: Some(thread.clone()), unrestricted: !own_only, allowed_threads: allowed, ..ReadFile::default() };
+            hold_read(&mut order, held.as_ref());
+            let piece = match self.ask(&node, id, HubFrame::ReadFile(order)).await.map_err(Machine)? {
                 NodeFrame::FilePiece(piece) => piece,
                 _ => return Err(Machine("the machine answered something else".into())),
             };
             if let Some(why) = piece.error {
-                return Err(Machine(why));
+                return Err(Machine(match &held {
+                    Some(held) => held.said(&path, why),
+                    None => why,
+                }));
             }
             // The path in full, as the machine read it: a VM's thread is
             // given nothing of a folder it worked in outside its own.
@@ -3232,6 +3358,9 @@ impl Files {
                 };
                 let node = self.node_resolved(record, actor, named, found.as_ref()).await?;
                 self.managed_read_ok(record, actor, &node).await?;
+                // As [`Files::agent_read`]: before the member is asked, and
+                // again for each piece.
+                Box::pin(self.held_to(record, actor, &node, &[&path])).await?;
                 self.confirm_host_file_access(record, actor, HostOp::Link, &node, &[&path]).await?;
                 if let Some(walls) = &mut walls {
                     walls.node = Some(node.clone());
@@ -3241,7 +3370,7 @@ impl Files {
             _ => return Err("only the member, the hub or a thread reads files on a node".into()),
         };
         let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or("file").to_owned();
-        let mut pieces = AgentPieces { files: self.clone(), record: record.clone(), node, path, within, thread: on_thread, walls: tokio::sync::Mutex::new(walls), name, expected_size: None };
+        let mut pieces = AgentPieces { files: self.clone(), record: record.clone(), actor: actor.clone(), node, path, within, thread: on_thread, walls: tokio::sync::Mutex::new(walls), name, expected_size: None };
         let (_, size) = pieces.read(0, 1).await?;
         // Every later piece is of a file this size, or the read fails.
         pieces.expected_size = Some(size);
@@ -4081,8 +4210,7 @@ fn cut_middle(text: &str, most: usize) -> String {
 /// `/./` to pad it with), in plain characters, and, cut to
 /// [`HOST_ASK_PATH`], its folder cut and the file's own name still said.
 fn said_path(path: &str) -> String {
-    let path = path.trim();
-    let path = path.strip_prefix("file://").unwrap_or(path);
+    let path = bare_path(path);
     let path = plainly(&pill_proto::node_files::normal_path(path).unwrap_or_else(|| path.to_owned()));
     if path.chars().count() <= HOST_ASK_PATH {
         return path;
@@ -4550,6 +4678,44 @@ fn read_order(id: String, path: String, offset: u64, length: u64, lines: Option<
     order
 }
 
+/// Holds a thread's read to the folders it is allowed there, when it is
+/// held to any (`crate::folder_access`): the machine reads it only inside
+/// them, or inside the thread's own folder.
+fn hold_read(order: &mut ReadFile, held: Option<&crate::folder_access::Held>) {
+    let Some(held) = held else { return };
+    order.unrestricted = false;
+    order.within = held.roots.clone();
+    order.thread = Some(held.thread.clone());
+}
+
+/// Whether a page listed for a thread held to folders names folders alone,
+/// as its machine said. One from before the word says everything: its page
+/// is taken only in the folders allowed, by where it says the folder lies.
+fn folders_alone(held: &crate::folder_access::Held, page: &mut pill_proto::wire::FolderPage) -> Result<bool, String> {
+    let Some(alone) = page.folders_only.take() else {
+        return if held.in_folders(&page.path) { Ok(false) } else { Err(held.needs_update()) };
+    };
+    if alone {
+        let base = page.path.trim_end_matches(['/', '\\']).to_owned();
+        page.entries.retain(|entry| entry.kind == pill_proto::wire::FileKind::Folder && !pill_proto::path_is_secret(&format!("{base}/{}", entry.name)));
+    }
+    Ok(alone)
+}
+
+/// What a query found for a thread held to folders: every folder, and the
+/// files in those it is allowed (`limit` at most). How many matched is what
+/// may be said: every match when all came, else those given, never how many
+/// lie outside. A file the query named by its path outside them is not said
+/// to be there.
+fn allowed_hits(held: &crate::folder_access::Held, limit: usize, found: &mut pill_proto::wire::FilesFound) {
+    found.hits.retain(|hit| hit.kind == pill_proto::HitKind::Folder || held.found(&hit.path, hit.thread_id.as_deref()));
+    if found.path_jump.as_ref().is_some_and(|jump| jump.kind != Some(pill_proto::HitKind::Folder) && !held.found(&jump.path, jump.thread_id.as_deref())) {
+        found.path_jump = None;
+    }
+    found.total_matched = found.hits.len() as u64;
+    found.hits.truncate(limit);
+}
+
 /// A glob an agent names, checked: one line of at most
 /// [`pill_proto::GLOB_CHARS_MOST`] characters that makes a pattern. Blank:
 /// none.
@@ -4616,6 +4782,19 @@ pub const HUB_NODE: &str = "hub";
 /// The longest path an agent may name, in characters.
 const AGENT_PATH_CHARS_MOST: usize = 4_096;
 
+/// `path` trimmed, with one `file://` taken off its start, and the
+/// `localhost` that may follow it, which names this same machine
+/// (`file://localhost/srv/a` is `/srv/a`, never a path not absolute).
+pub(crate) fn bare_path(path: &str) -> &str {
+    const LOCAL: &str = "localhost";
+    let path = path.trim();
+    let Some(rest) = path.strip_prefix("file://") else { return path };
+    match rest.get(..LOCAL.len()) {
+        Some(host) if host.eq_ignore_ascii_case(LOCAL) && rest[LOCAL.len()..].starts_with('/') => &rest[LOCAL.len()..],
+        _ => rest,
+    }
+}
+
 /// A path an agent names for a read on a machine, checked: one line of
 /// text, no control characters, and nothing that climbs out with `..`.
 /// Any folder is fine (`/`, `~`, `~/.pill`, another thread's): where it
@@ -4633,11 +4812,13 @@ pub(crate) fn agent_path(path: &str) -> Result<String, String> {
     if path.chars().any(char::is_control) {
         return Err("a path is one line, with no control characters".into());
     }
-    let bare = path.strip_prefix("file://").unwrap_or(path);
+    let bare = bare_path(path);
     if bare.split(['/', '\\']).any(|part| part == "..") {
         return Err("a path may not climb out with `..`".into());
     }
-    Ok(path.to_owned())
+    // A `file://localhost` address goes on as the path it is: a machine
+    // takes off `file://` alone.
+    Ok(if bare.starts_with('/') && path.starts_with("file://") && !path.starts_with("file:///") { bare.to_owned() } else { path.to_owned() })
 }
 
 /// The longest query Quick Go-To takes, in characters.
@@ -4781,6 +4962,8 @@ struct ThreadRoute {
 pub(crate) struct AgentPieces {
     files: Arc<Files>,
     record: Record,
+    /// Who reads: a thread is held to the folders it is allowed.
+    actor: Actor,
     node: NodeId,
     path: String,
     within: Vec<String>,
@@ -4803,14 +4986,22 @@ impl AgentPieces {
             let mut walls = self.walls.lock().await;
             Box::pin(self.files.allowed_now(&self.record, &mut walls)).await?
         };
+        // Under fine-grained folder access: only in the folders it is
+        // allowed there, looked at again for each piece.
+        let held = Box::pin(self.files.held_to(&self.record, &self.actor, &self.node, &[&self.path])).await?;
         let id = self.files.order_id("files");
-        let order = HubFrame::ReadFile(ReadFile { id: id.clone(), path: self.path.clone(), within: self.within.clone(), offset, length: Some(length), thread: self.thread.clone(), unrestricted: true, allowed_threads: allowed, ..ReadFile::default() });
-        let piece = match self.files.ask(&self.node, id, order).await? {
+        let mut order = ReadFile { id: id.clone(), path: self.path.clone(), within: self.within.clone(), offset, length: Some(length), thread: self.thread.clone(), unrestricted: true, allowed_threads: allowed, ..ReadFile::default() };
+        hold_read(&mut order, held.as_ref());
+        let piece = match self.files.ask(&self.node, id, HubFrame::ReadFile(order)).await? {
             NodeFrame::FilePiece(piece) => piece,
             _ => return Err("the machine answered something else".into()),
         };
         if let Some(why) = &piece.error {
-            return Err(with_hint(why, piece.failure.hint.as_deref()));
+            let why = with_hint(why, piece.failure.hint.as_deref());
+            return Err(match &held {
+                Some(held) => held.said(&self.path, why),
+                None => why,
+            });
         }
         if self.expected_size.is_some_and(|expected| piece.size != expected) {
             return Err(FILE_CHANGED.into());
@@ -4996,8 +5187,7 @@ pub(crate) fn hub_named(named: Option<&str>, paired: &[crate::keys::Paired], hos
 /// its files). `attachment_file`: whether the caller may call that tool
 /// ([`kept_relative_hint`]). Blocking.
 fn read_kept(uploads: &std::path::Path, path: &str, id: String, order: Order, attachment_file: bool) -> Result<Value, String> {
-    let named = path.trim();
-    let named = named.strip_prefix("file://").unwrap_or(named);
+    let named = bare_path(path);
     let expanded = pill_files::expand(named);
     if !expanded.is_absolute() {
         return Err(kept_relative_hint(path, attachment_file));
@@ -5070,8 +5260,7 @@ fn kept_outside(path: &str) -> String {
 /// id, only when `attachment_file` says the caller may call that tool
 /// ([`offers_attachment_file`]); else never named.
 fn kept_relative_hint(path: &str, attachment_file: bool) -> String {
-    let named = path.trim();
-    let named = named.strip_prefix("file://").unwrap_or(named);
+    let named = bare_path(path);
     let first = named.split(['/', '\\']).find(|part| !part.is_empty() && *part != ".").unwrap_or("").to_ascii_lowercase();
     if first.starts_with("att_") || first == "attachments" {
         let tool = if attachment_file { "; for an att_* name use `attachment_file`" } else { "" };
@@ -5085,8 +5274,7 @@ fn kept_relative_hint(path: &str, attachment_file: bool) -> String {
 /// [`kept_relative_hint`]'s words, as [`read_kept`] and [`kept_look`] read
 /// it (`file://` and `~` set aside).
 fn kept_relative(path: &str) -> bool {
-    let named = path.trim();
-    !pill_files::expand(named.strip_prefix("file://").unwrap_or(named)).is_absolute()
+    !pill_files::expand(bare_path(path)).is_absolute()
 }
 
 /// Whether `actor` may call `attachment_file`, as that tool holds it: the
@@ -5127,8 +5315,7 @@ pub(crate) fn thread_dir_missing(path: &str) -> String {
 /// node's `shown_path` does, and a Mac's `/System/Volumes/Data` (its disk's
 /// own name for the same folders) taken off its start.
 fn path_parts(path: &str) -> Vec<String> {
-    let bare = path.trim();
-    let bare = bare.strip_prefix("file://").unwrap_or(bare).replace('\\', "/");
+    let bare = bare_path(path).replace('\\', "/");
     const VERBATIM_UNC: &str = "//?/unc/";
     let bare = if bare.get(..VERBATIM_UNC.len()).is_some_and(|head| head.eq_ignore_ascii_case(VERBATIM_UNC)) {
         format!("//{}", &bare[VERBATIM_UNC.len()..])
@@ -5409,8 +5596,7 @@ struct KeptLook {
 /// whether the thread may call that tool ([`kept_relative_hint`]).
 /// Blocking.
 fn kept_look(uploads: &std::path::Path, path: &str, list: bool, previews: bool, attachment_file: bool) -> Result<KeptLook, String> {
-    let named = path.trim();
-    let named = named.strip_prefix("file://").unwrap_or(named);
+    let named = bare_path(path);
     let expanded = pill_files::expand(named);
     if !expanded.is_absolute() {
         return Err(kept_relative_hint(path, attachment_file));
@@ -5463,8 +5649,7 @@ fn kept_look(uploads: &std::path::Path, path: &str, list: bool, previews: bool, 
 /// `path` as it is when absolute or under the home folder (`~`), else in
 /// `folder`; `file://` and a leading `./` are dropped.
 pub(crate) fn in_folder(path: &str, folder: &str) -> String {
-    let path = path.trim();
-    let path = path.strip_prefix("file://").unwrap_or(path);
+    let path = bare_path(path);
     if path.starts_with('/') || path.starts_with('~') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':') {
         return path.to_owned();
     }
@@ -7317,6 +7502,14 @@ mod agent_path_tests {
         assert!(agent_path(&format!("/{}", "a".repeat(5_000))).is_err());
         // `..` inside a name is no climb.
         assert!(agent_path("/srv/a..b/c").is_ok());
+        // An address of this same machine is the path it names.
+        for local in ["file://localhost/srv/a", " file://LocalHost/srv/a "] {
+            assert_eq!(agent_path(local).as_deref(), Ok("/srv/a"), "{local}");
+        }
+        assert!(agent_path("file://localhost/srv/../etc").is_err());
+        for (said, bare) in [("file:///srv/a", "/srv/a"), ("file://~/a", "~/a"), ("file://localhost/", "/"), ("file://localhosts/a", "localhosts/a"), ("file://att_1/a", "att_1/a"), (" /srv/a ", "/srv/a")] {
+            assert_eq!(super::bare_path(said), bare, "{said}");
+        }
     }
 
     #[test]

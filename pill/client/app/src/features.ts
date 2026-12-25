@@ -22,6 +22,7 @@ export const PRODUCT_FEATURE_IDS = [
   "capsules",
   "sent_folder_machines",
   "macos_native_permissions",
+  "folder_access_policy",
   "typed_inbox_parts",
   "terminal",
   "pill_link_cards",

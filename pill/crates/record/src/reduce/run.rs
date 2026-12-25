@@ -811,6 +811,7 @@ fn create_thread_minted(
             }
         }
     }
+    let granted_paths = granted_to_new(ctx, &paths)?;
     let project_setup = setup.is_some();
     let id = match setup {
         Some(id) => id,
@@ -921,6 +922,7 @@ fn create_thread_minted(
         folder,
         waiting_on: None,
         node_paths: Vec::new(),
+        granted_paths,
         waits_on_helpers: Vec::new(),
         helper_wait_mode: HelperWaitMode::Each,
         helper_wait_indefinite: false,
@@ -2431,6 +2433,12 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
                     });
                 }
             }
+            // Nor to where it would read and write folders it is held from
+            // where it is: which folders a thread reaches on a machine is
+            // the member's word alone (`folder_access`).
+            if super::folder_access::widened_by_move(ctx, &row, a.project.as_ref())? {
+                return not_allowed("an agent moves no thread to where it would reach more folders on a machine than it may where it is: the member does");
+            }
             // A project's thread, its Hive too, moves no thread out to
             // Home: there a thread outside projects manages any thread it
             // sees ([`manages`]), so a Hive moving itself (or its own) out
@@ -3096,6 +3104,23 @@ pub(crate) fn parents_model<'a>(parent: &'a Thread, harness: &str) -> Option<&'a
     parent.model.as_deref().filter(|_| same)
 }
 
+/// Those of a new thread's `paths` that are the member's own word
+/// ([`Thread::granted_paths`]): all a member names as he starts it; of a
+/// thread's, those its starter had so, and what lies in the starter's own
+/// folder in Pill's state, its own to share. Never the rest, which a
+/// thread names for itself, nor what the hub starts a thread with (a task's
+/// paths, which a thread may have filed).
+fn granted_to_new(ctx: &Ctx, paths: &[String]) -> R<Vec<String>> {
+    match &ctx.actor {
+        Actor::Member { .. } => Ok(paths.to_vec()),
+        Actor::Thread { thread } => {
+            let had = ctx.get::<Thread>(thread.as_str())?.map(|starter| starter.granted_paths).unwrap_or_default();
+            Ok(paths.iter().filter(|path| pill_proto::path_within(path, &had) || pill_proto::own_thread_workspace_path(path, thread.as_str())).cloned().collect())
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// What a `thread.allow_paths` would do to a thread, worked out without
 /// changing it: shared by [`thread_allow_paths`], which applies it, and a
 /// thread's call ([`super::setting::by_thread`]), which refuses or skips
@@ -3126,12 +3151,19 @@ pub(crate) fn allow_paths_plan(ctx: &Ctx, row: &Thread, a: &ThreadAllowPaths) ->
     // (`item::workspace_lineage`); what is given is never one.
     let line = super::item::workspace_lineage(ctx, row)?;
     let line: Vec<&str> = line.iter().map(String::as_str).collect();
+    // Held to the folders it was allowed (`FolderAccessMode::FineGrained`),
+    // what it named for itself grants it nothing: only what the member gave
+    // it is held already, so the rest is asked of him.
+    let fine = super::folder_access::held(ctx, row, a.node.as_ref())?;
     match &a.node {
         None => {
             let mut paths = pill_proto::task_paths_kept_of(&row.paths, &line);
             for path in given {
-                if !pill_proto::path_within(&path, &paths) {
+                let new = !pill_proto::path_within(&path, &paths);
+                if new {
                     paths.push(path.clone());
+                }
+                if new || (fine && !pill_proto::path_within(&path, &row.granted_paths)) {
                     added.push(path);
                 }
             }
@@ -3142,7 +3174,15 @@ pub(crate) fn allow_paths_plan(ctx: &Ctx, row: &Thread, a: &ThreadAllowPaths) ->
             Ok(AllowPathsPlan::Everywhere { paths, added })
         }
         Some(node) => {
-            let held = pill_proto::paths_on_node(&pill_proto::task_paths_kept_of(&row.paths, &line), &row.node_paths, node);
+            let held = if fine {
+                let project = match &row.project {
+                    Some(project) => ctx.get::<Project>(project.as_str())?,
+                    None => None,
+                };
+                pill_proto::folders_granted_on(row, project.as_ref().map(|project| &project.settings), node, &line)
+            } else {
+                pill_proto::paths_on_node(&pill_proto::task_paths_kept_of(&row.paths, &line), &row.node_paths, node)
+            };
             for path in given {
                 if !pill_proto::path_within(&path, &held) && !added.contains(&path) {
                     added.push(path);
@@ -3174,6 +3214,11 @@ pub(crate) fn thread_allow_paths(ctx: &mut Ctx, a: &ThreadAllowPaths) -> R<Outpu
         AllowPathsPlan::Held(reason) => return Ok(Output::Skipped { reason }),
         AllowPathsPlan::Everywhere { paths, added } => {
             row.paths = paths;
+            for path in &added {
+                if !row.granted_paths.contains(path) {
+                    row.granted_paths.push(path.clone());
+                }
+            }
             added
         }
         AllowPathsPlan::OnNode { node, added } => {
@@ -6876,6 +6921,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         folder: None,
         waiting_on: None,
         node_paths: Vec::new(),
+        granted_paths: parent.granted_paths.clone(),
         waits_on_helpers: Vec::new(),
         helper_wait_mode: HelperWaitMode::Each,
         helper_wait_indefinite: false,
@@ -10421,6 +10467,7 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         folder: source.folder.clone(),
         waiting_on: None,
         node_paths: Vec::new(),
+        granted_paths: source.granted_paths.clone(),
         waits_on_helpers: Vec::new(),
         helper_wait_mode: HelperWaitMode::Each,
         helper_wait_indefinite: false,

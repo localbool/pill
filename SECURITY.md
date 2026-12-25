@@ -505,13 +505,14 @@ the machines it could run on, as the thread that makes it reaches them. If no ma
 none is in reach, it is asked. So from a cloud sandbox, running anything on a machine takes both: the
 thread reaches that machine, and remote commands are on there (set for each machine in **Places**).
 A thread in an Isolated VM can't start a command on a machine at all, nor add, change or test a
-connection: those are refused, not asked.
+connection, nor ask for a folder there: those are refused, not asked.
 
 **4. The floor.** Always asked, wherever the thread runs and whatever you told it: standing
 approvals (added, changed or replaced), join tokens and pairing, moving the hub, a machine's remote
-commands, keys and the addresses they are sent to, custom sandbox plugins, and the walls of sealed
-compartments. The owner's assistant can't answer an ask that adds, changes or replaces a standing
-approval for you. It can still answer *Always* on an ordinary gate's ask it may answer for you, which
+commands, keys and the addresses they are sent to, custom sandbox plugins, the walls of sealed
+compartments, folder access, and a folder more for a thread or a project to use. The owner's
+assistant can't answer an ask that adds, changes or replaces a standing approval, or one about
+folders, for you. It can still answer *Always* on an ordinary gate's ask it may answer for you, which
 makes a standing approval for that gate.
 
 One kind of machine joins without an ask: a server made for a thread through an integration, where
@@ -523,6 +524,22 @@ any other machine is asked.
 What this does not do: a thread on your machine itself runs as your user, so these checks hold what
 Pill's tools do, not what a shell there can. Use an Isolated VM or a cloud sandbox for work you
 don't trust with your machines.
+
+## Folder access
+
+Which folders agents' file tools read and write on your machines is yours to set: for every machine,
+for one, for a project, and for a project on one machine, the most specific first. *All folders* is
+the default. Under *Fine-grained* a thread uses only the folders its project sends with its work,
+those you allowed it, the folder it was given to work in and its own; anywhere else it sees folder
+names alone, so it can ask for one. The machine checks where a path truly leads, links followed. A
+machine whose pill.dev is from before this reads, searches, changes and shows nothing for such a
+thread, and lists only those folders, until it is updated. What it finds by name, or says is recent,
+the hub holds to the folders itself. Keys, logins and Pill's own state stay closed under either.
+
+It holds Pill's file tools, the folders sandbox jobs take and the files deliverables name, not a
+shell: a thread that runs on your machine itself reads what your user can there. A job that would take
+any other folder asks you, never your assistant. Its folder is checked again right before it is sent,
+so one still waiting when you narrow access stays on your machine, unless you let it out yourself.
 
 ## Integrations called from another machine
 

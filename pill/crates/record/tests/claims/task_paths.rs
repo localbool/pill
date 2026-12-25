@@ -688,6 +688,10 @@ fn a_sealed_threads_folder_on_a_machine_it_does_not_reach_reads_as_one_not_there
     let out_of_reach = w.refused(agent.clone(), set(&studio)).to_string();
     let not_there = w.refused(agent.clone(), set(&stranger)).to_string();
     assert_eq!(out_of_reach, not_there, "set_sent: no oracle");
+    // Refused for the machine itself, never by something checked before it.
+    for said in [&out_of_reach, &not_there] {
+        assert!(said.contains("not one of the workspace's"), "{said}");
+    }
     assert!(!out_of_reach.contains("Studio"), "{out_of_reach}");
     assert!(w.store.all::<Ask>().unwrap().is_empty(), "nothing asked of the member");
     // Open work reaching Studio binds it, asked of the member as before.
@@ -719,6 +723,15 @@ fn a_broad_folder_an_older_record_kept_is_let_go_with_the_next_save() {
     // The app sends back what it read, with one folder added.
     w.ok(w.member(), sent(&p, &["/", "~", "/srv/app", "~/work/notes"]));
     assert_eq!(sent_folders(&w, &p), vec!["/srv/app", "~/work/notes"], "the broad ones let go");
+    // Held with a space round it, it is the same folder.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let text: String = raw.query_row("SELECT body FROM r_project WHERE id = ?", [p.as_str()], |row| row.get(0)).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value["settings"]["sent"]["folders"] = serde_json::json!([" ~ ", "/srv/app"]);
+    raw.execute("UPDATE r_project SET body = ? WHERE id = ?", [value.to_string(), p.to_string()]).unwrap();
+    drop(raw);
+    w.ok(w.member(), sent(&p, &["~", "/srv/app", "~/work/notes"]));
+    assert_eq!(sent_folders(&w, &p), vec!["/srv/app", "~/work/notes"], "let go, however it is spaced");
     // A broad one given anew is refused as ever.
     w.refused(w.member(), sent(&p, &["/srv/app", "~"]));
     assert_eq!(sent_folders(&w, &p), vec!["/srv/app", "~/work/notes"]);

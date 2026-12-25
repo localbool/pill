@@ -2678,6 +2678,12 @@
         "A1.node.node-off"
       ]
     },
+    "node_set_folder_access": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Sets which folders threads read and write on one machine: always asked of the member in Inbox, and needs a second paired machine the bench does not provide."
+    },
     "node_set_mcp_servers": {
       "kind": "command",
       "core": null,
@@ -3212,6 +3218,12 @@
       "scenarios": [
         "A1.project.places-target"
       ]
+    },
+    "project_set_folder_access": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Sets which folders a project's threads read and write on machines: always asked of the member in Inbox, and needs a paired machine with files of the member's the bench does not provide."
     },
     "project_set_gates": {
       "kind": "command",
@@ -4834,6 +4846,12 @@
       "scenarios": [
         "A1.workspace.workspace-time"
       ]
+    },
+    "workspace_set_folder_access": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Sets which folders threads read and write on every machine: always asked of the member in Inbox, and needs a paired machine with files of the member's the bench does not provide."
     },
     "workspace_set_hub_node": {
       "kind": "command",

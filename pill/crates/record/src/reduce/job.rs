@@ -356,7 +356,7 @@ fn ephemeral_upload(folder: &str, workspace: Option<&str>) -> String {
 /// still runs, on no machine of its own, looked up at most
 /// [`HELPER_WALK_LIMIT`] parents ([`turn_sandbox`] walks the same chain, for
 /// what may be written).
-fn thread_in_cloud_sandbox(ctx: &Ctx, thread: &Thread) -> R<bool> {
+pub(crate) fn thread_in_cloud_sandbox(ctx: &Ctx, thread: &Thread) -> R<bool> {
     let in_one = |row: &Thread| -> R<bool> {
         Ok(said_in_cloud_sandbox(row)
             || (row.node.is_none() && row.place.is_none() && super::targets::placed_target(ctx, row)?.is_some_and(|t| t.kind() == TargetKind::Sandbox)))
@@ -675,10 +675,8 @@ pub(crate) fn sandbox_unasked(ctx: &Ctx, caller: &Thread, a: &JobStart, sandbox:
     if super::ask::reads_only(ctx, &caller.id)? || (!own && super::ask::reads_only(ctx, &target.id)?) {
         return Ok(false);
     }
-    if let Some(folder) = sandbox.folder.as_deref().filter(|_| sandbox.upload) {
-        if !folder_sent_for_target(ctx, caller, &target, folder)? {
-            return Ok(false);
-        }
+    if !upload_unasked(ctx, caller, &target, sandbox)? {
+        return Ok(false);
     }
     // Files brought back are written on the thread's machine: unasked only
     // where the thread may write ([`pull_lands_unasked`]).
@@ -691,7 +689,7 @@ pub(crate) fn sandbox_unasked(ctx: &Ctx, caller: &Thread, a: &JobStart, sandbox:
 /// Whether the files a job of `target`'s brings back land, unasked, where
 /// `target` may write, as a save of a file is held (`hub::file_write`):
 /// its own folder in Pill's state, or the folder it works in when that is
-/// one it was given ([`trusted_folder`]); a folder inside either. Never
+/// one it was given ([`super::folder_access::trusted_folder`]); a folder inside either. Never
 /// one it names itself or may only read (its task's paths, its items',
 /// its project's shared folders): those are asked. A thread given no folder
 /// that runs its turn in a cloud sandbox of its own may write the workspace
@@ -707,7 +705,7 @@ pub(crate) fn pull_lands_unasked(ctx: &Ctx, target: &Thread, sandbox: &JobSandbo
 /// given: the one its turn runs in now, or one an ask to Hive kept from
 /// such a turn ([`Ask::for_hive_sandbox`], `setting::hive_may_start`).
 pub(crate) fn pull_lands_unasked_in(ctx: &Ctx, target: &Thread, sandbox: &JobSandbox, workspace: Option<String>) -> R<bool> {
-    let trusted = trusted_folder(ctx, target, 0)?;
+    let trusted = super::folder_access::trusted_folder(ctx, target, 0)?;
     Ok(match sandbox.pull_to() {
         Some(to) => {
             pill_proto::own_thread_workspace_path(to, target.id.as_str())
@@ -816,34 +814,6 @@ pub(crate) fn may_run_in(ctx: &Ctx, row: &Thread, provider: &SandboxProviderId) 
         at = up;
     }
     Ok(false)
-}
-
-/// The folder `row` works in, when it may write it: one the member or the
-/// hub gave it (a thread they started), or its project's Hive did (a
-/// thread Hive started); else one inside a folder the thread that started
-/// it may write, looked up its starters at most [`HELPER_WALK_LIMIT`] deep
-/// (past that, none: fail closed). Never one a thread widened. The record's
-/// side of `hub::file_write::trusted_folder`, by the same rules.
-fn trusted_folder(ctx: &Ctx, row: &Thread, depth: usize) -> R<Option<String>> {
-    let Some(folder) = row.folder.as_deref().filter(|f| !f.trim().is_empty()) else {
-        return Ok(None);
-    };
-    let Some(folder) = pill_proto::task_paths_ok_for(&[folder.to_owned()], Some(row.id.as_str())).ok().and_then(|mut v| v.pop()) else {
-        return Ok(None);
-    };
-    if depth >= HELPER_WALK_LIMIT {
-        return Ok(None);
-    }
-    let trusted = match &row.origin {
-        ThreadOrigin::Member { .. } | ThreadOrigin::Hub { .. } => true,
-        ThreadOrigin::Thread { thread } => match ctx.get::<Thread>(thread.as_str())? {
-            None => false,
-            Some(starter) if starter.project.is_some() && starter.project == row.project && is_hive(ctx, &starter)? => true,
-            Some(starter) => trusted_folder(ctx, &starter, depth + 1)?.is_some_and(|theirs| pill_proto::path_within(&folder, &[theirs])),
-        },
-        _ => false,
-    };
-    Ok(trusted.then_some(folder))
 }
 
 /// Whether a sandbox a job keeps is bounded: it is set a time to live
@@ -1108,7 +1078,14 @@ pub(crate) fn folder_sent_unasked(ctx: &Ctx, caller: &Thread, folder: &str) -> R
 /// a job of another thread, one inside that thread's own folder in Pill's
 /// state or its own paths ([`own_paths`]), as `check` lets it; never
 /// another's.
+///
+/// On a machine where either is held to the folders it was allowed
+/// (`FolderAccessMode::FineGrained`), only one of those, or either's own
+/// folder in Pill's state ([`super::folder_access::leaves_unasked`]).
 pub(crate) fn folder_sent_for_target(ctx: &Ctx, caller: &Thread, target: &Thread, folder: &str) -> R<bool> {
+    if !super::folder_access::leaves_unasked(ctx, caller, target, folder)? {
+        return Ok(false);
+    }
     if folder_sent_unasked(ctx, caller, folder)? {
         return Ok(true);
     }
@@ -1116,6 +1093,44 @@ pub(crate) fn folder_sent_for_target(ctx: &Ctx, caller: &Thread, target: &Thread
         return Ok(false);
     }
     Ok(pill_proto::own_thread_workspace_path(folder, target.id.as_str()) || pill_proto::path_within(folder, &own_paths(ctx, target)?))
+}
+
+/// Whether what a sandbox job of `target`'s sends goes unasked: the folder
+/// it names ([`folder_sent_for_target`]), else the one `target` works in,
+/// which leaves a machine with folder access Fine-grained only as any other
+/// does ([`super::folder_access::leaves_unasked`]).
+pub(crate) fn upload_unasked(ctx: &Ctx, caller: &Thread, target: &Thread, sandbox: &JobSandbox) -> R<bool> {
+    match folder_sent(target, sandbox) {
+        Some(folder) if sandbox.folder.is_some() => folder_sent_for_target(ctx, caller, target, folder),
+        Some(works_in) => super::folder_access::leaves_unasked(ctx, caller, target, works_in),
+        None => Ok(true),
+    }
+}
+
+/// The folder a sandbox job of `target`'s sends: the one it names, else the
+/// one `target` works in. None: it sends none, or `target`'s own in Pill's
+/// state, whose path the machine alone knows.
+pub(crate) fn folder_sent<'a>(target: &'a Thread, sandbox: &'a JobSandbox) -> Option<&'a str> {
+    if !sandbox.upload {
+        return None;
+    }
+    sandbox.folder.as_deref().or_else(|| target.folder.as_deref().filter(|folder| !folder.trim().is_empty()))
+}
+
+/// Whose word lets a job of `target`'s, as it is started, take its folder
+/// off a machine ([`FolderOut`]): the member's own where he started it or
+/// said its yes himself, else that of the thread that asked for it
+/// (`caller`: the one whose call it is, applied on his direct word or not).
+/// The Hive's yes, or the owner's assistant's for him, is never his.
+fn folder_out(ctx: &Ctx, a: &JobStart, target: &Thread, caller: Option<&ThreadId>, approved: Option<&AskId>) -> R<Option<FolderOut>> {
+    let Some(folder) = a.sandbox.as_ref().and_then(|sandbox| folder_sent(target, sandbox)) else { return Ok(None) };
+    let asker = match approved.map(|ask| ctx.get::<Ask>(ask.as_str())).transpose()?.flatten() {
+        Some(ask) if super::direct::said_himself(&ask, a).is_some() => None,
+        Some(ask) => Some(ask.asked_by().cloned()),
+        None if caller.is_none() && matches!(ctx.actor, Actor::Member { .. }) && ctx.acting_for.is_none() => None,
+        None => Some(caller.cloned()),
+    };
+    Ok(Some(FolderOut { folder: folder.to_owned(), asker: asker.map(|asker| asker.unwrap_or_else(|| target.id.clone())) }))
 }
 
 /// A thread's own folders, which it sends without asking whatever they
@@ -1139,7 +1154,9 @@ fn own_paths(ctx: &Ctx, thread: &Thread) -> R<Vec<String>> {
     }
     if let Some(project) = &thread.project {
         if let Some(project) = ctx.get::<Project>(project.as_str())? {
-            paths.extend(pill_proto::sent_folder_paths(&project.settings.sent.folders));
+            // A folder bound to another machine is not one of its own where
+            // it runs; a thread on no machine (a cloud sandbox) keeps each.
+            paths.extend(pill_proto::sent_folder_paths_on_node(&project.settings.sent.folders, thread.node.as_ref()));
         }
     }
     Ok(paths)
@@ -1296,6 +1313,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         Actor::Thread { thread } => Some(thread.clone()),
         _ => directing.as_ref().map(|(thread, _)| thread.clone()),
     };
+    let folder_out = folder_out(ctx, a, &thread, caller.as_ref(), approved.as_ref())?;
     let notify_on_end = a.notify_on_end.unwrap_or(caller.is_some() || approved.is_some());
     let notify_thread = notify_on_end.then(|| asker.or(caller).unwrap_or_else(|| thread.id.clone()));
     let place = a.place.clone().or_else(|| thread.pinned_place.clone()).or_else(|| thread.place.clone());
@@ -1363,6 +1381,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         sandbox,
         node,
         folder,
+        folder_out,
         placement: None,
         secrets: a.secrets.clone(),
         state: JobState::Queued,
@@ -2023,6 +2042,37 @@ mod tests {
                 for lead in ["/Users/victim/.codex", "/Users/ana/Documents", "/srv/pill-hub-data/uploads"] {
                     let folder = format!("{lead}/local-node/data/threads/{thread}");
                     assert!(!folder_sent_unasked(ctx, &row, &folder).unwrap(), "contact {folder}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A project's folder bound to one machine is its thread's own there:
+    /// one on another machine sends or passes on a folder of logins of that
+    /// path only when asked. A thread on no machine (a cloud sandbox) keeps
+    /// each, as before.
+    #[test]
+    fn a_folder_bound_to_another_machine_is_not_a_threads_own() {
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let member = Actor::Member { member: owner };
+        let mut apply = |id: &str, command: Command| match store.apply(&Envelope::new(id.to_owned(), member.clone(), command), 1_000).unwrap().output {
+            Output::Created { row } => row.id,
+            _ => String::new(),
+        };
+        let mut pair = |name: &str, n: &str| pill_proto::NodeId::parse(&apply(name, Command::NodePair(serde_json::from_value(serde_json::json!({ "name": name, "public_key": format!("sha256:{}", n.repeat(32)) })).unwrap()))).unwrap();
+        let (studio, laptop) = (pair("Studio", "1a"), pair("Laptop", "2b"));
+        let project = ProjectId::parse(&apply("p", Command::ProjectCreate(serde_json::from_value(serde_json::json!({ "name": "Film" })).unwrap()))).unwrap();
+        apply("s", Command::ProjectSetSent(serde_json::from_value(serde_json::json!({ "project": project, "sent": { "folders": [{ "path": "/srv/shared/.config", "node": studio }] } })).unwrap()));
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                for (node, own) in [(Some(&studio), true), (Some(&laptop), false), (None, true)] {
+                    let mut row: Thread = ctx.need(thread.as_str()).unwrap();
+                    row.project = Some(project.clone());
+                    row.node = node.cloned();
+                    ctx.put(&mut row).unwrap();
+                    assert_eq!(folder_sent_unasked(ctx, &row, "/srv/shared/.config").unwrap(), own, "{node:?}");
+                    assert_eq!(paths_the_caller_holds(ctx, &paths(&["/srv/shared/.config"])).is_ok(), own, "{node:?}");
                 }
                 Ok(())
             })

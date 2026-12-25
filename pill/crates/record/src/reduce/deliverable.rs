@@ -376,8 +376,14 @@ fn node_reached(ctx: &Ctx, who: &Who, node: &NodeId) -> R<()> {
 /// ([`super::item::workspace_lineage`]: a helper working in its
 /// starter's `<W>/tree`), as `thread.create` let it be named, and that
 /// folder alone: the rest of a line thread's own folder is read only
-/// through the paths it was passed.
+/// through the paths it was passed. Held to the folders it was allowed
+/// (`FolderAccessMode::FineGrained`), only those
+/// ([`super::folder_access::allowed_there`]): never a path it named for
+/// itself or an item's, nor a folder a thread named past its own.
 fn thread_reads_on(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<Vec<String>> {
+    if super::folder_access::held(ctx, row, Some(node))? {
+        return super::folder_access::allowed_there(ctx, row, node);
+    }
     let mut within = super::item::held_paths(ctx, row)?;
     let mut add = |paths: Vec<String>| {
         for path in paths {

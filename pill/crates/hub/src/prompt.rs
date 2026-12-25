@@ -1059,6 +1059,26 @@ pub(crate) fn sandbox_reach_text(machines: &[(&str, &str)], folders: &[(&str, Op
     Some(text)
 }
 
+/// What a thread in a cloud sandbox is told after [`sandbox_reach_text`]
+/// where machines it reaches hold it to the folders it was allowed
+/// ([`pill_proto::FolderAccessMode::FineGrained`]): which (`fine`, by name;
+/// `all` of those it was told of), and how to ask, where it may
+/// (`fit_reachable`). None of them, nothing: the line is as it was.
+pub(crate) fn folder_access_text(fine: &[&str], all: bool, tools: &Exposed) -> Option<String> {
+    if fine.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = fine.iter().map(|name| shown_as(name, SANDBOX_REACH_NAME_MAX)).filter(|name| !name.is_empty()).collect();
+    names.sort();
+    names.dedup();
+    let on = if all || names.is_empty() { "these machines".to_owned() } else { some_of(&names, SANDBOX_REACH_MACHINES, SANDBOX_REACH_MACHINES_CHARS) };
+    let said = format!("Folder access is fine-grained on {on}: outside project folders and paths the owner allowed, only folders are listed. ");
+    Some(format!("{said}{}", fit_reachable(FOLDER_ACCESS_ASK, tools)).trim_end().to_owned())
+}
+
+/// How a thread held to folders asks for one more ([`folder_access_text`]).
+pub(crate) const FOLDER_ACCESS_ASK: &str = "Ask for one with `thread_allow_paths` (`node`, `paths`).";
+
 // ------------------------------------- a cloud sandbox's Git (itm_01MACG03E9M47ZF2Q2DNC3MZ33)
 
 /// What a thread in a cloud sandbox of its own, in a project that links a

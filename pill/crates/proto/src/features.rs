@@ -126,6 +126,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub and its machines ask macOS themselves whatever is said here:
     // unsaid, a Mac's setup sheet has no button that opens its settings.
     stable("macos_native_permissions", "A Mac's permissions, asked for by Pill Node and opened in Privacy & Security from an integration's setup"),
+    // The record takes the three settings whatever is said here, and they
+    // hold wherever they are set; a hub from before them has none, so the
+    // app draws and sends them only where this is said.
+    redpill("folder_access_policy", "Workspace, machine, and project folder access policy"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),

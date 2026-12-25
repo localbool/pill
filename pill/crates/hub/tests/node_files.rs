@@ -67,7 +67,7 @@ async fn listed(node: &mut StandIn, mut client: Client, path: &str) -> (Client, 
         match tokio::time::timeout(Duration::from_secs(3), node.until("the listing", listing_of)).await {
             Ok(order) => {
                 let entry = FolderEntry { name: "take-1.mov".into(), kind: FileKind::File, size: 4096, modified: Some(1), hidden: false };
-                node.send(&NodeFrame::FolderPage(FolderPage { id: order.id.clone(), path: order.path.clone(), entries: vec![entry], after: None, error: None, node: None, failure: Default::default(), truncated: None })).await;
+                node.send(&NodeFrame::FolderPage(FolderPage { id: order.id.clone(), path: order.path.clone(), entries: vec![entry], after: None, error: None, node: None, failure: Default::default(), truncated: None, folders_only: None })).await;
                 let (back, answer) = pending.await.unwrap();
                 return (back, order, answer);
             }
@@ -339,7 +339,7 @@ async fn an_agent_reads_the_hubs_kept_files_by_naming_the_hub_and_nothing_else_o
         match tokio::time::timeout(Duration::from_secs(3), node.until("the listing", listing_of)).await {
             Ok(order) => {
                 assert!(order.unrestricted && order.within.is_empty(), "{order:?}");
-                node.send(&NodeFrame::FolderPage(FolderPage { id: order.id.clone(), path: order.path.clone(), entries: Vec::new(), after: None, error: None, node: None, failure: Default::default(), truncated: None })).await;
+                node.send(&NodeFrame::FolderPage(FolderPage { id: order.id.clone(), path: order.path.clone(), entries: Vec::new(), after: None, error: None, node: None, failure: Default::default(), truncated: None, folders_only: None })).await;
                 let (client, answer) = pending.await.unwrap();
                 worker = client;
                 break answer;

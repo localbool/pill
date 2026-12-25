@@ -6064,7 +6064,7 @@ async fn a_cloud_sandbox_thread_writes_the_owners_mac_through_the_hub_with_no_as
         let (way, thread) = (s.hub.way.clone(), thread.clone());
         tokio::spawn(async move { pill_hub::file_write::call(&way, &thread, tool, &args).await })
     };
-    let agent = WriteAuthority::Agent { allowed_threads: vec![thread.to_string()] };
+    let agent = WriteAuthority::agent(vec![thread.to_string()]);
 
     let pending = call("files_write_on_node", json!({ "node": "MacBook", "path": "/Volumes/ExternalSSD/notes/plan.md", "content": "one" }));
     let HubFrame::FileStat(stat) = mac.until("the stat, on the Mac", |f| matches!(f, HubFrame::FileStat(_)).then(|| f.clone())).await else { unreachable!() };

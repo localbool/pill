@@ -89,6 +89,7 @@ pub mod file_write;
 pub mod custom_plugins;
 pub mod files;
 pub mod fleet;
+pub(crate) mod folder_access;
 pub mod follow;
 pub mod e2e;
 pub mod front;

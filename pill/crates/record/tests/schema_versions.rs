@@ -268,7 +268,7 @@ fn has_any(conn: &Connection, like: &str) -> bool {
         .unwrap()
 }
 
-/// A record made new at version 17, one written at version 1 (before the
+/// A record made new at version 18, one written at version 1 (before the
 /// wiki), one at version 2 (before the Assistant), one at version 3
 /// (before the wiki's pictures), one at version 4 (before Memory's curated
 /// tier), one at version 5 (before outward actions), one at version 6
@@ -287,7 +287,7 @@ fn has_any(conn: &Connection, like: &str) -> bool {
 fn a_record_made_new_and_one_brought_up_have_one_shape() {
     let dir = folder("parity");
 
-    // New at this build's version (17; 18 under `next-schema`).
+    // New at this build's version (18; 19 under `next-schema`).
     let fresh_path = dir.join("fresh.db");
     drop(SqliteStore::open(&fresh_path).unwrap());
     let fresh = raw(&fresh_path);
@@ -834,7 +834,7 @@ fn a_schema_6_record_with_nodes_own_skills_and_mcp_servers_opens_at_7_and_after(
 }
 
 /// A record of schema 13, full of a project and its board, is brought to
-/// schema 17 in place (or one step ahead): every row kept, retention
+/// schema 18 in place (or one step ahead): every row kept, retention
 /// provenance made empty, and a message then tagged, found by its
 /// provenance and purged as a new record's is.
 #[test]
@@ -877,7 +877,7 @@ fn a_schema_13_record_takes_retention_provenance_once_brought_up() {
 }
 
 /// A record of schema 12, full of a project, its Discussion and curated
-/// rows, is brought to schema 17 in place (or one step ahead): every row
+/// rows, is brought to schema 18 in place (or one step ahead): every row
 /// kept, the decision ledger made empty, and a decision then recorded,
 /// superseded and indexed by Memory's curated tier as a new record's is.
 #[test]

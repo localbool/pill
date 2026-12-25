@@ -61,6 +61,9 @@ test("the sheet refuses what the hub would before sending; the same path may sta
   assert.equal(P.folderFault("work/app", null, list, null), "Start with / or ~/.");
   assert.equal(P.folderFault("~/work/../etc", null, list, null), "No .. in the path.");
   assert.equal(P.folderFault("~/work/app/", A, list, null), "Already in the list.");
+  assert.equal(P.folderFault("~/./work//app/.", A, list, null), "Already in the list.", "the same folder, put in one form as the hub does");
+  assert.equal(P.folderFault("/srv\\data", null, list, null), "Already in the list.");
+  assert.equal(P.folderFault("~/work/.app", A, list, null), "", "a dot name is a name");
   assert.equal(P.folderFault("~/work/app", B, list, null), "", "another machine");
   assert.equal(P.folderFault("~/work/app", null, list, null), "", "any machine beside one bound");
   assert.equal(P.folderFault("~/work/app", A, list, 0), "", "itself, as edited");
@@ -121,4 +124,28 @@ test("the hub's limit on a project's folders reads in the sheet's words (Step 4 
   assert.equal(P.folderRefusal("a project sends at most 32 folders"), "At most 32 folders.");
   assert.equal(P.folderRefusal("a task names at most 32 paths"), "At most 32 folders.");
   assert.equal(P.folderRefusal("`/srv/x` is bound to a machine that is not one of the workspace's: pick another, or any machine"), "Machine not available.");
+});
+
+test("refused as changed elsewhere, the sheet takes the list as it is now and finds its folder in it, or says it is gone", () => {
+  const row = (rev, folders) => ({ id: "prj_1", rev, settings: { sent: { folders } } });
+  const was = { path: "/srv/b", node: A };
+  const now = row(8, ["~/new", { path: "/srv/b/", node: A }, { path: "/srv/b", node: B }]);
+  const again = P.folderResnap(now, P.projectFolders(now), was);
+  assert.equal(again.at, 1, "by its path and machine, wherever it moved to");
+  assert.equal(again.row, now, "saved at the revision it is at now");
+  assert.deepEqual(P.foldersAfter(again.folders, again.at, { path: "/srv/b2", node: A }).map(P.folderWire), ["~/new", { path: "/srv/b2", node: A }, { path: "/srv/b", node: B }], "nothing of the other change lost");
+  const gone = row(9, ["~/new", { path: "/srv/b", node: B }]);
+  assert.equal(P.folderResnap(gone, P.projectFolders(gone), was), null, "removed there: nothing left to edit");
+  assert.equal(P.folderResnap(gone, P.projectFolders(gone), null).at, null, "a new folder is still new");
+});
+
+test("a folder no work reads now says so in its row, as the hub leaves it out", () => {
+  for (const path of ["/", "~", "~/", "/Users", "/Users/ana", "/home/ana/", "/users/ana/library", "~/Library", "/System/Volumes/Data/Users", "/Volumes/Macintosh HD/Users/ana", "/etc", "~/.ssh", "/srv/app/.aws/x", "~/.pill/hub", "/etc/shadow", "work/app", "~/a/../b"]) {
+    assert.equal(P.folderUnsupported(path), true, path);
+    assert.deepEqual(P.folderWord({ path, node: A }, nodes), { word: "Unsupported", fault: true }, path);
+  }
+  for (const path of ["~/work/app", "/srv/app", "/Users/ana/work", "/Volumes/External/pill", "/Volumes/External", "~/work/.pill/x", "/etc/nginx"]) {
+    assert.equal(P.folderUnsupported(path), false, path);
+  }
+  assert.deepEqual(P.folderWord({ path: "/srv/app", node: A }, nodes), { word: "Studio", fault: false });
 });

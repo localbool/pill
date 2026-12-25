@@ -1375,6 +1375,20 @@ A search of 4,001 matches stopped on request after 874. Every path must resolve 
 places the request names. On reconnect a node's hello lists its live turns
 (`{thread, turn, running}`), which the hub settles before sending anything it held.
 
+Which folders agents' file tools reach on a machine is the member's to say (`folder_access`):
+every folder, the default, or fine-grained. Said for the workspace, a machine, a project, or a
+project on one machine, and read the same way everywhere (`pill_proto::effective_folder_access`):
+the project's word on that machine wins; the project's and the machine's set against each other
+are the narrower; one alone is it; neither, the workspace's. Fine-grained, a thread reads,
+searches and writes only the project's folders, the paths the member let it use
+(`Thread.granted_paths`, never one it named for itself) and the folder it works in on that
+machine; folders alone are listed anywhere, so it finds the one to ask for. The hub works the
+folders out afresh for each call, refuses a path outside them at once, and sends the machine the
+folders too (`files.folder_policy`), which holds the call to them by where a path truly leads,
+beside every wall it already keeps. A machine that does not say it is sent no such read, search or
+write. A thread's change to any of the four is always asked of the member. This holds Pill's file
+tools: a harness running on a machine still has whatever its own shell and sandbox give it there.
+
 ## Measured: the feed to clients (18 Nov 2026, on a server box, record and pieces in memory)
 
 | What | Result |

@@ -113,13 +113,7 @@ impl Places {
                 }
                 continue;
             }
-            let named = pill_proto::normal_path(&place.replace('\\', "/")).unwrap_or_default();
-            if pill_proto::path_is_secret(&named) {
-                continue;
-            }
-            if let Ok(root) = std::fs::canonicalize(expand(place)) {
-                roots.push(root);
-            }
+            roots.extend(allowed_root(place));
         }
         if roots.is_empty() && owns.is_empty() {
             return Err(if within.is_empty() { "the request names no place it may read".into() } else { "none of the places it may read is on this machine".into() });
@@ -174,6 +168,15 @@ impl Places {
         Some(pill_proto::path_is_secret(&rest.to_string_lossy().replace('\\', "/")))
     }
 
+    /// Whether `resolved` (links followed) lies inside one of the places
+    /// and is not one that is never read, as [`Places::inside`] takes it.
+    pub fn holds(&self, resolved: &Path) -> bool {
+        match self.in_own(resolved) {
+            Some(secret) => !secret,
+            None => self.roots.iter().any(|root| resolved.starts_with(root)) && !denied(resolved),
+        }
+    }
+
     /// Whether a name in a folder this read may list is left out: as
     /// [`denied`] says, or inside a thread's own folder, only one that holds
     /// secrets there.
@@ -183,6 +186,38 @@ impl Places {
             None => denied(path),
         }
     }
+}
+
+/// A place the hub names (never one inside a thread's own folder), resolved:
+/// none when it is not there or holds secrets, as named or where its links
+/// lead, nor when a link in it leads to a folder far wider than the one
+/// named: a whole machine, a home or system folder
+/// ([`pill_proto::too_broad`]), a whole volume, or one that holds this
+/// user's home.
+pub fn allowed_root(place: &str) -> Option<PathBuf> {
+    let named = pill_proto::normal_path(&place.replace('\\', "/")).unwrap_or_default();
+    if pill_proto::path_is_secret(&named) {
+        return None;
+    }
+    let as_named = expand(place);
+    let root = std::fs::canonicalize(&as_named).ok()?;
+    let leads = shown_path(root.clone()).to_string_lossy().replace('\\', "/");
+    if pill_proto::path_is_secret(&leads) {
+        return None;
+    }
+    let holds_home = || std::fs::canonicalize(expand("~")).is_ok_and(|home| home.starts_with(&root));
+    if as_named != root && (far_wider(&named, &leads) || (!pill_proto::too_broad(&named) && holds_home())) {
+        return None;
+    }
+    Some(root)
+}
+
+/// Whether a place named `named` whose links lead to `leads` leads to a
+/// whole machine, a home or system folder, or a whole volume, when it did
+/// not name one.
+fn far_wider(named: &str, leads: &str) -> bool {
+    use pill_proto::node_files::{too_broad, whole_volume};
+    (too_broad(leads) && !too_broad(named)) || (whole_volume(leads) && !whole_volume(named) && !too_broad(named))
 }
 
 /// `place` (the home folder put in), resolved, with the folder `thread` was
@@ -615,6 +650,42 @@ pub fn list_unrestricted(order: &ListFolder) -> FolderPage {
 /// before the page is cut, so no page and no `after` names one. `None`:
 /// as [`list_unrestricted`].
 pub fn list_unrestricted_walled(order: &ListFolder, walls: Option<&Walls>) -> FolderPage {
+    list_held(order, walls, None)
+}
+
+/// As [`list_unrestricted_walled`], for an agent under fine-grained folder
+/// access (`order.folders_only`): a folder that lies, links followed,
+/// inside one of `order.within`, or inside `own` (the folder this node,
+/// whose own `threads` folder is `threads`, gave the thread it is for), is
+/// listed whole but for what holds secrets; any other names its folders
+/// alone, the rest left out before the page is cut, so no `after` stops at
+/// a file. A folder that holds keys, logins or Pill's own state is neither
+/// listed nor named. The page says which it was
+/// ([`FolderPage::folders_only`]).
+pub fn list_folders_walled(order: &ListFolder, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>) -> FolderPage {
+    list_held(order, walls, Some(Places::in_state(&order.within, own, threads).ok()))
+}
+
+/// What a listing under fine-grained folder access leaves out.
+enum Named<'a> {
+    /// Inside an allowed folder: what holds secrets.
+    Whole(&'a Places),
+    /// Anywhere else: all but folders, and a folder that holds secrets.
+    Folders,
+}
+
+impl Named<'_> {
+    fn hides(&self, path: &Path, folder: impl FnOnce() -> bool) -> bool {
+        match self {
+            Named::Whole(places) => places.hides(path),
+            Named::Folders => !folder() || denied(path),
+        }
+    }
+}
+
+/// `allowed`: the places a fine-grained listing names whole (`Some(None)`:
+/// none of them is on this machine); `None`, held to no such thing.
+fn list_held(order: &ListFolder, walls: Option<&Walls>, allowed: Option<Option<Places>>) -> FolderPage {
     let mut page = FolderPage { id: order.id.clone(), path: order.path.clone(), ..FolderPage::default() };
     let listed = held_to_host(walls, &order.path, HostUse::List).and_then(|()| resolve_unrestricted(&order.path)).and_then(|folder| {
         let verdict = match walls {
@@ -625,13 +696,20 @@ pub fn list_unrestricted_walled(order: &ListFolder, walls: Option<&Walls>) -> Fo
             }
             None => None,
         };
+        let named = match &allowed {
+            None => None,
+            Some(Some(places)) if places.holds(&folder) => Some(Named::Whole(places)),
+            Some(_) if denied(&folder) => return Err(format!("{} holds keys, logins or Pill's own state, and is never read", order.path)),
+            Some(_) => Some(Named::Folders),
+        };
+        page.folders_only = named.as_ref().map(|named| matches!(named, Named::Folders));
         if !folder.is_dir() {
             return Err(format!("{} is not a folder", order.path));
         }
         let glob = order.glob.as_deref().filter(|glob| !glob.trim().is_empty()).map(glob::Glob::new).transpose()?;
         if order.depth.unwrap_or(1) > 1 {
             let root_parent = verdict == Some(Verdict::ThreadsParent);
-            return Ok((folder.clone(), list_tree(&folder, order, walls, glob.as_ref(), root_parent)?));
+            return Ok((folder.clone(), list_tree(&folder, order, walls, glob.as_ref(), root_parent, named.as_ref())?));
         }
         // Held to the walls entry by entry, before the page is cut: in a
         // `threads` folder every thread's it may not see, and in any other
@@ -642,6 +720,9 @@ pub fn list_unrestricted_walled(order: &ListFolder, walls: Option<&Walls>) -> Fo
         let hides = |path: &Path| {
             let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             if glob.as_ref().is_some_and(|glob| !glob.matches(&name)) {
+                return true;
+            }
+            if named.as_ref().is_some_and(|named| named.hides(path, || path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))) {
                 return true;
             }
             match (walls, verdict) {
@@ -682,7 +763,8 @@ const TREE_SEEN_MOST: usize = 50_000;
 /// too unless asked for. A link is listed, never followed. Held to `walls`
 /// at every folder on the way: one walled is left out with all it holds.
 /// `glob` keeps the entries it matches; folders are gone into all the same.
-fn list_tree(folder: &Path, order: &ListFolder, walls: Option<&Walls>, glob: Option<&glob::Glob>, root_parent: bool) -> Result<(Vec<FolderEntry>, Option<String>, bool), String> {
+/// What `named` leaves out is neither named nor gone into.
+fn list_tree(folder: &Path, order: &ListFolder, walls: Option<&Walls>, glob: Option<&glob::Glob>, root_parent: bool, named: Option<&Named<'_>>) -> Result<(Vec<FolderEntry>, Option<String>, bool), String> {
     let depth = order.depth.unwrap_or(1).clamp(1, pill_proto::NODE_TREE_DEPTH_MOST) as usize;
     let limit = order.limit.map_or(pill_proto::NODE_TREE_LIMIT as usize, |limit| (limit as usize).clamp(1, pill_proto::NODE_LIST_MOST as usize));
     let hidden_too = order.include_hidden.unwrap_or(false);
@@ -716,6 +798,9 @@ fn list_tree(folder: &Path, order: &ListFolder, walls: Option<&Walls>, glob: Opt
             let shown = format!("{prefix}{name}");
             let mut item = entry_of(name.clone(), &path);
             item.name = shown.clone();
+            if named.is_some_and(|named| named.hides(&path, || item.kind == FileKind::Folder)) {
+                continue;
+            }
             let mut parent_here = false;
             if let Some(walls) = walls {
                 let verdict = if item.kind == FileKind::Folder {
@@ -838,17 +923,34 @@ pub fn read_for(order: &ReadFile, own: Option<&Path>) -> FilePiece {
 /// As [`read_for`], on a node whose own `threads` folder is `threads`: a
 /// place inside a thread's own folder is read there ([`Places::in_state`]).
 pub fn read_in(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>) -> FilePiece {
+    read_in_walled(order, own, threads, None)
+}
+
+/// As [`read_in`], for an agent's read held to sealed compartments' `walls`
+/// too, as [`read_unrestricted_walled`] is: inside a place it may read, a
+/// file of Pill's own data or in a thread's folder it may not see is said
+/// to be missing all the same, before it is opened and once it is; and none
+/// of the machine's keys and logins is read, though a place holds it.
+pub fn read_in_walled(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>) -> FilePiece {
     let mut piece = FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, ..FilePiece::default() };
-    if let Err(why) = read_inner(order, own, threads, &mut piece) {
+    if let Err(why) = read_inner(order, own, threads, walls, &mut piece) {
         piece.error = Some(why);
     }
     piece
 }
 
-fn read_inner(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, piece: &mut FilePiece) -> Result<(), String> {
+fn read_inner(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, piece: &mut FilePiece) -> Result<(), String> {
     let lines = lines::Lines::of(order).transpose()?;
+    held_to_host(walls, &order.path, HostUse::Read)?;
     let (root, path) = Places::in_state(&order.within, own, threads)?.inside_under(&order.path)?;
+    if let Some(walls) = walls {
+        walls.verdict(&path, true, &order.path)?;
+        walls.host_file(&path, &order.path)?;
+    }
     let file = open_file_under(&root, &path, &order.path)?;
+    if let Some(walls) = walls {
+        walls.opened(&path, &file, &order.path)?;
+    }
     read_opened(file, &order.path, order.offset, order.length, lines.as_ref(), piece)
 }
 
@@ -892,15 +994,7 @@ pub fn read_unrestricted_walled(order: &ReadFile, walls: Option<&Walls>) -> File
         // file the resolved path was looked at as, never one swapped in.
         .and_then(|path| open_plain_file(&path, &order.path).map(|file| (path, file)))
         .and_then(|(path, file)| match walls {
-            // What was opened, looked at again: never a record file by a
-            // link swapped in since, nor a key by a hard link to it.
-            #[cfg(any(unix, windows))]
-            Some(walls) if walls.is_record_file(&file) => Err(walls.missing(&order.path)),
-            Some(walls) => match walls.vault_link(&file) {
-                VaultLink::Unsure => Err(host_link_unsure(&order.path)),
-                VaultLink::No if !walls.holds_private_key(&path, &file) => Ok(file),
-                _ => Err(host_never_read(&order.path)),
-            },
+            Some(walls) => walls.opened(&path, &file, &order.path).map(|()| file),
             None => Ok(file),
         })
         .and_then(|file| read_opened(file, &order.path, order.offset, order.length, lines.as_ref(), &mut piece));
@@ -1419,6 +1513,21 @@ impl Walls {
         let mut head = Vec::new();
         let read = file.take(KEY_PROBE + 1).read_to_end(&mut head).and_then(|_| file.seek(SeekFrom::Start(0)));
         read.is_err() || head.len() as u64 > KEY_PROBE || memchr::memmem::find(&head, b"PRIVATE KEY").is_some()
+    }
+
+    /// What was opened for a read of `asked`, `resolved` before it was,
+    /// looked at again: never a record file by a link swapped in since, nor
+    /// a key by a hard link to it.
+    fn opened(&self, resolved: &Path, file: &std::fs::File, asked: &str) -> Result<(), String> {
+        #[cfg(any(unix, windows))]
+        if self.is_record_file(file) {
+            return Err(self.missing(asked));
+        }
+        match self.vault_link(file) {
+            VaultLink::Unsure => Err(host_link_unsure(asked)),
+            VaultLink::No if !self.holds_private_key(resolved, file) => Ok(()),
+            _ => Err(host_never_read(asked)),
+        }
     }
 
     /// What `resolved` is by the names of its parts.
@@ -2031,8 +2140,16 @@ pub type Passed<'a> = dyn Fn(&Path, &std::fs::Metadata) -> bool + Sync + 'a;
 /// path of either is named; nor is a file `passed` says. Without
 /// `unrestricted`, inside `within` as [`search`].
 pub fn search_walled(order: &SearchFiles, walls: Option<&Walls>, passed: &Passed<'_>, stop: &AtomicBool, found: Sender<FileMatch>) -> SearchEnd {
+    search_in_walled(order, None, None, walls, passed, stop, found)
+}
+
+/// As [`search_walled`], for a search held to `within` on a node whose own
+/// `threads` folder is `threads`, for the thread it gave `own`: that folder
+/// is a place too, and is searched but for what holds secrets there
+/// ([`Places::in_state`]). Held to `walls` inside `within` all the same.
+pub fn search_in_walled(order: &SearchFiles, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, passed: &Passed<'_>, stop: &AtomicBool, found: Sender<FileMatch>) -> SearchEnd {
     let began = Instant::now();
-    let mut end = match search_inner(order, walls, passed, stop, found) {
+    let mut end = match search_inner(order, own, threads, walls, passed, stop, found) {
         Ok(end) => end,
         Err(why) => SearchEnd { via: "walk".into(), error: Some(why), ..SearchEnd::default() },
     };
@@ -2103,19 +2220,21 @@ impl Tally {
     }
 }
 
-fn search_inner(order: &SearchFiles, walls: Option<&Walls>, passed: &Passed<'_>, stop: &AtomicBool, found: Sender<FileMatch>) -> Result<SearchEnd, String> {
+fn search_inner(order: &SearchFiles, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, passed: &Passed<'_>, stop: &AtomicBool, found: Sender<FileMatch>) -> Result<SearchEnd, String> {
     let mut root_verdict = None;
-    let folder = if order.unrestricted {
-        held_to_host(walls, &order.folder, HostUse::Search)?;
-        let folder = resolve_unrestricted(&order.folder)?;
-        if let Some(walls) = walls {
-            root_verdict = Some(walls.verdict(&folder, false, &order.folder)?);
-            walls.host_folder(&folder, &order.folder, HostUse::Search)?;
-        }
-        folder
-    } else {
-        Places::of(&order.within)?.inside(&order.folder)?
+    let places = if order.unrestricted { None } else { Some(Places::in_state(&order.within, own, threads)?) };
+    held_to_host(walls, &order.folder, HostUse::Search)?;
+    let folder = match &places {
+        None => resolve_unrestricted(&order.folder)?,
+        Some(places) => places.inside(&order.folder)?,
     };
+    if let Some(walls) = walls {
+        root_verdict = Some(walls.verdict(&folder, false, &order.folder)?);
+        walls.host_folder(&folder, &order.folder, HostUse::Search)?;
+    }
+    // What is never read: inside a thread's own folder, what holds secrets
+    // there, though that folder lies in Pill's own state.
+    let never = |path: &Path| places.as_ref().map_or_else(|| denied(path), |places| places.hides(path));
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", order.folder));
     }
@@ -2143,7 +2262,7 @@ fn search_inner(order: &SearchFiles, walls: Option<&Walls>, passed: &Passed<'_>,
                     if tally.stopping(stop) {
                         break;
                     }
-                    if denied(&path) {
+                    if never(&path) {
                         continue;
                     }
                     tally.files.fetch_add(1, Ordering::Relaxed);
@@ -2169,7 +2288,7 @@ fn search_inner(order: &SearchFiles, walls: Option<&Walls>, passed: &Passed<'_>,
         .follow_links(false)
         // A machine-wide search (`/`, `~`) never wanders onto `/proc`,
         // `/sys`, a network share or another disk mounted below.
-        .same_file_system(order.unrestricted)
+        .same_file_system(order.unrestricted || walls.is_some())
         .threads(std::thread::available_parallelism().map_or(4, |n| n.get()).min(12))
         .build_parallel();
     let (query, tally, folder) = (Arc::new(query), Arc::new(tally), Arc::new(folder));
@@ -2185,6 +2304,7 @@ fn search_inner(order: &SearchFiles, walls: Option<&Walls>, passed: &Passed<'_>,
             let (query, tally, folder, found) = (query.clone(), tally.clone(), folder.clone(), found.clone());
             let mut buffer = Vec::new();
             let look = &look;
+            let never = &never;
             Box::new(move |entry| {
                 if tally.stopping(stop) {
                     return ignore::WalkState::Quit;
@@ -2193,7 +2313,7 @@ fn search_inner(order: &SearchFiles, walls: Option<&Walls>, passed: &Passed<'_>,
                 if entry.depth() == 0 {
                     return ignore::WalkState::Continue;
                 }
-                if denied(entry.path()) {
+                if never(entry.path()) {
                     return ignore::WalkState::Skip;
                 }
                 let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());

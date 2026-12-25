@@ -847,9 +847,22 @@ pub(super) fn sandbox_reach_said(store: &SqliteStore, row: &Thread, project: Opt
     // keys folder): it is left out, as a task's are. One bound to a
     // machine it does not reach is left out by the line itself.
     let folders = project.map(|p| pill_proto::sent_folders_kept(&p.settings.sent.folders)).unwrap_or_default();
+    // Those that hold it to the folders it was allowed, said after.
+    let mut fine: Vec<&str> = Vec::new();
+    for (name, id) in &machines {
+        if let Ok(node) = pill_proto::NodeId::parse(id) {
+            if crate::folder_access::fine_on(store, project, &node)? {
+                fine.push(name);
+            }
+        }
+    }
+    let access = prompt::folder_access_text(&fine, fine.len() == machines.len(), tools);
     let machines: Vec<(&str, &str)> = machines.iter().map(|(name, id)| (name.as_str(), id.as_str())).collect();
     let folders: Vec<(&str, Option<&str>)> = folders.iter().map(|f| (f.path.as_str(), f.node.as_ref().map(|node| node.as_str()))).collect();
-    Ok(prompt::sandbox_reach_text(&machines, &folders))
+    Ok(match (prompt::sandbox_reach_text(&machines, &folders), access) {
+        (Some(reach), Some(access)) => Some(format!("{reach} {access}")),
+        (reach, _) => reach,
+    })
 }
 
 /// What a thread in a cloud sandbox of its own is told of its Git

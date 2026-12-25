@@ -223,6 +223,7 @@ event_kinds! {
     ProjectPlacesSet => "project.places_set",
     ProjectRuleSet => "project.rule_set",
     ProjectSentSet => "project.sent_set",
+    ProjectFolderAccessSet => "project.folder_access_set",
     ProjectGatesSet => "project.gates_set",
     /// Turning a project's memory off, or on by Hive, was asked of the member:
     /// `{ask, on, forgets}`.
@@ -878,6 +879,8 @@ event_kinds! {
     /// sent to devices again, once, saying it: `{enabled}`. Nothing about
     /// the machine changed.
     NodeRemoteCommandsResent => "node.remote_commands_resent",
+    NodeFolderAccessSet => "node.folder_access_set",
+    WorkspaceFolderAccessSet => "workspace.folder_access_set",
     /// A member asked a node's computer use to restart, to let its desktop
     /// go, or to stop one thread's use of it: `{control, thread}`.
     NodeCuaAsked => "node.cua_asked",

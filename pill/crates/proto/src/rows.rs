@@ -362,6 +362,12 @@ pub struct Workspace {
     /// Whether the hub rolls out a verified release on the track by itself.
     #[serde(default, skip_serializing_if = "crate::fleet::AutoUpdate::is_off")]
     pub auto_update: crate::fleet::AutoUpdate,
+    /// What the threads' file tools reach on the workspace's machines,
+    /// where neither the machine nor the project says
+    /// (`workspace.set_folder_access`, [`effective_folder_access`]). Every
+    /// folder unless the member chose otherwise.
+    #[serde(default, skip_serializing_if = "FolderAccessMode::is_default")]
+    pub folder_access: FolderAccessMode,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -826,6 +832,11 @@ pub struct Node {
     /// device reads as off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_commands_sent: bool,
+    /// What the threads' file tools reach on this machine
+    /// (`node.set_folder_access`, [`effective_folder_access`]). None: as
+    /// the workspace says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_access: Option<FolderAccessMode>,
     /// The sandbox provider whose sandbox it runs in, as it said when it
     /// connected: it takes that provider's runs and is no machine of its
     /// own.
@@ -1459,6 +1470,72 @@ pub struct Sent {
     pub connections: Vec<ConnectionId>,
 }
 
+/// What threads' file tools (`files_*_on_node` and the rest) reach on the
+/// workspace's machines.
+///
+/// Never the member's own reads and writes, nor the hub's: those are held
+/// to no mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderAccessMode {
+    /// Every folder the machine's user may read and write, within the walls
+    /// that always hold (sealed compartments, keys and logins, Pill's own
+    /// state).
+    #[default]
+    AllFolders,
+    /// Only the project's folders, the paths the member let the thread use,
+    /// and the folder it works in.
+    ///
+    /// Folders alone are listed anywhere, so a thread finds the one to ask
+    /// for.
+    FineGrained,
+}
+
+impl FolderAccessMode {
+    pub fn is_default(&self) -> bool {
+        *self == FolderAccessMode::default()
+    }
+
+    /// As a member reads it.
+    pub fn words(self) -> &'static str {
+        match self {
+            FolderAccessMode::AllFolders => "All folders",
+            FolderAccessMode::FineGrained => "Fine-grained",
+        }
+    }
+}
+
+/// One machine a project's folder access is told apart on
+/// ([`ProjectSettings::folder_access_machines`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectMachineFolderAccess {
+    pub node: NodeId,
+    pub mode: FolderAccessMode,
+}
+
+/// What a thread's file tools reach on `node`: the one reading of the three
+/// settings, for the hub, the record and the app alike.
+///
+/// 1. The project's own word for that machine wins.
+/// 2. Else the project's and the machine's: the one set, or both when they
+///    agree. Set against each other, the narrower
+///    ([`FolderAccessMode::FineGrained`]): only the project's word for that
+///    very machine opens it.
+/// 3. Else the workspace's.
+///
+/// `project`: none for a thread outside every project.
+pub fn effective_folder_access(workspace: FolderAccessMode, node: &Node, project: Option<&ProjectSettings>) -> FolderAccessMode {
+    if let Some(own) = project.and_then(|project| project.folder_access_on(&node.id)) {
+        return own;
+    }
+    match (project.and_then(|project| project.folder_access), node.folder_access) {
+        (Some(project), Some(node)) if project == node => project,
+        (Some(_), Some(_)) => FolderAccessMode::FineGrained,
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => workspace,
+    }
+}
+
 /// A folder sent with a project's work: its `path` and the machine it is
 /// on (`node`), or any machine when `None`. Said as a bare path when it is
 /// on any machine, so a record written before folders named their machine
@@ -1643,6 +1720,15 @@ pub struct ProjectSettings {
     /// (`card.set_public_links`). Off unless the member turns it on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_public_pill_links: bool,
+    /// What the project's threads' file tools reach on the workspace's
+    /// machines (`project.set_folder_access`, [`effective_folder_access`]).
+    /// None: as each machine and the workspace say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_access: Option<FolderAccessMode>,
+    /// The machines this project is told apart on, each with its own mode,
+    /// which wins over every other word: by machine, each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_access_machines: Vec<ProjectMachineFolderAccess>,
 }
 
 /// The placement rule for tasks while the owner has written none.
@@ -1652,6 +1738,14 @@ pub const DEFAULT_TASK_RULE: &str = "Run each task where the files, tools, and a
 pub const DEFAULT_JOB_RULE: &str = "Run heavy jobs on an enabled cloud sandbox when configured; otherwise run on the node running the work.";
 
 impl ProjectSettings {
+    /// The project's own folder access on `node`, when it is told apart
+    /// there. One an older or hand-changed record names twice: the narrower.
+    pub fn folder_access_on(&self, node: &NodeId) -> Option<FolderAccessMode> {
+        let mut said = self.folder_access_machines.iter().filter(|own| &own.node == node).map(|own| own.mode);
+        let first = said.next()?;
+        Some(if said.any(|other| other != first) { FolderAccessMode::FineGrained } else { first })
+    }
+
     /// The placement rule in force: the owner's, else the default for
     /// tasks and for jobs. Never empty.
     pub fn placement_rule_or_default(&self) -> String {
@@ -1816,6 +1910,8 @@ impl Default for ProjectSettings {
             repos: Vec::new(),
             notifications: None,
             allow_public_pill_links: false,
+            folder_access: None,
+            folder_access_machines: Vec::new(),
         }
     }
 }
@@ -5888,6 +5984,13 @@ pub struct Thread {
     /// `node`). Never passed on to the threads or items it makes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_paths: Vec<crate::node_files::NodePath>,
+    /// Those of `paths` the member let it read himself (`thread.allow_paths`
+    /// with no `node`, or named as he started it), and those its starter had
+    /// so: what counts under [`FolderAccessMode::FineGrained`]. The rest of
+    /// `paths` may be what a thread named for itself (an item it filed, then
+    /// claimed), which grants nothing there. A thread from before has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub granted_paths: Vec<String>,
     #[serde(default)]
     pub node: Option<NodeId>,
     /// The cloud sandbox provider it lives in, when it lives on no machine
@@ -8951,6 +9054,21 @@ pub struct Produced {
     pub hash: String,
 }
 
+/// Whose word lets a sandbox job take its folder off a machine
+/// ([`Job::folder_out`]), settled as the job is started: the hub weighs the
+/// folders those threads are allowed again right before it is packed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderOut {
+    /// The folder as it was then: the one the job names, else the one its
+    /// thread worked in.
+    pub folder: String,
+    /// The thread that asked for the job, whose allowed folders count beside
+    /// those of the job's own thread. None: a member let the folder out
+    /// himself, starting the job or saying yes to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<ThreadId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Job {
     pub id: JobId,
@@ -8971,6 +9089,10 @@ pub struct Job {
     /// thread's own folder, or for a remote command its machine's home.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Whose word lets a sandbox job take its folder off a machine. None:
+    /// it sends none, or an older hub wrote the row. Never told a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_out: Option<FolderOut>,
     /// The provider a sandbox job runs on and why it went there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<crate::sandbox_jobs::JobPlacement>,
@@ -10446,6 +10568,59 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which folders a thread reaches on a machine, over every way the
+    /// workspace, the machine, the project and the project on that machine
+    /// may each say: the last wins outright; the machine and the project
+    /// set against each other are the narrower; one alone is it; none, the
+    /// workspace's. Outside every project, the machine's, else the
+    /// workspace's.
+    #[test]
+    fn folder_access_is_read_the_same_way_everywhere() {
+        use FolderAccessMode::{AllFolders, FineGrained};
+        let id: NodeId = "nod_01JD0000000000000000000001".parse().unwrap();
+        let other: NodeId = "nod_01JD0000000000000000000002".parse().unwrap();
+        let mut node: Node = serde_json::from_value(serde_json::json!({ "id": id, "name": "Studio", "public_key": "", "rev": 1, "created_rev": 1 })).unwrap();
+        let said = [None, Some(AllFolders), Some(FineGrained)];
+        for workspace in [AllFolders, FineGrained] {
+            for machine in said {
+                node.folder_access = machine;
+                assert_eq!(effective_folder_access(workspace, &node, None), machine.unwrap_or(workspace), "outside a project: {workspace:?} {machine:?}");
+                for project in said {
+                    let mut settings = ProjectSettings { folder_access: project, ..ProjectSettings::default() };
+                    settings.folder_access_machines.push(ProjectMachineFolderAccess { node: other.clone(), mode: FineGrained });
+                    let want = match (project, machine) {
+                        (Some(AllFolders), Some(FineGrained)) | (Some(FineGrained), Some(AllFolders)) => FineGrained,
+                        (Some(one), _) | (None, Some(one)) => one,
+                        (None, None) => workspace,
+                    };
+                    assert_eq!(effective_folder_access(workspace, &node, Some(&settings)), want, "{workspace:?} {machine:?} {project:?}: another machine's word is none here");
+                    for own in [AllFolders, FineGrained] {
+                        let mut settings = settings.clone();
+                        settings.folder_access_machines.push(ProjectMachineFolderAccess { node: id.clone(), mode: own });
+                        assert_eq!(effective_folder_access(workspace, &node, Some(&settings)), own, "{workspace:?} {machine:?} {project:?} {own:?}");
+                        // Said twice, against itself: the narrower.
+                        settings.folder_access_machines.push(ProjectMachineFolderAccess { node: id.clone(), mode: AllFolders });
+                        assert_eq!(effective_folder_access(workspace, &node, Some(&settings)), own);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Unset, folder access is not written at all, so a row that says
+    /// nothing of it is the row a build before wrote; a row without it is
+    /// every folder. A thread says none of its paths were given it.
+    #[test]
+    fn folder_access_left_alone_leaves_every_row_as_it_was() {
+        let settings = serde_json::to_value(ProjectSettings::default()).unwrap();
+        assert!(settings.get("folder_access").is_none() && settings.get("folder_access_machines").is_none(), "{settings}");
+        assert_eq!(serde_json::from_value::<ProjectSettings>(settings).unwrap().folder_access, None);
+        assert_eq!(serde_json::to_value([FolderAccessMode::AllFolders, FolderAccessMode::FineGrained]).unwrap(), serde_json::json!(["all_folders", "fine_grained"]));
+        assert!(FolderAccessMode::default().is_default() && !FolderAccessMode::FineGrained.is_default());
+        let node: Node = serde_json::from_value(serde_json::json!({ "id": "nod_01JD0000000000000000000001", "name": "Studio", "public_key": "", "rev": 1, "created_rev": 1 })).unwrap();
+        assert!(node.folder_access.is_none() && serde_json::to_value(&node).unwrap().get("folder_access").is_none());
+    }
 
     /// A wiki's pictures are a kind of row still, but no collection a
     /// client syncs holds them: they are read on demand.

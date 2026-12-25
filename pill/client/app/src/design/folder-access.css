@@ -1,0 +1,137 @@
+/* Folder access: a choice of three at a row's end (File access under Places, a project's Folders and its Machine
+   overrides sheet). The kit's segmented control (`.u-seg`), each choice the same width so its edges run straight down a
+   page, the one taken well off its track in Dark and Light alike. Tone steps alone: no edge, ring or shadow. */
+.fa-r {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+/* Beside its name where the column has the room for both (a project's page on a tablet too, 462 wide), else under it,
+   the row's whole width. */
+.fa-r > :first-child {
+  flex: 1000 1 130px;
+}
+.fa-r > .fa-e {
+  flex: 1 1 304px;
+  max-width: 100%;
+}
+/* As tall with one line as with two: what is under it stays where it is as a choice takes the second line away. */
+html:not([data-u-at="phone"]) .us-row.fa-r.fa-r {
+  min-height: 52px;
+}
+.fa-seg.u-seg {
+  display: flex;
+  width: 100%;
+}
+.fa-seg.u-seg > button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 8px;
+}
+.fa-seg.u-seg > button[aria-checked="true"] {
+  background: color-mix(in srgb, var(--u-text) 26%, var(--u-step));
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+/* The ledger of folders stands under them as the next group of the same section. Not `+`: the overrides sheet is drawn
+   between the two while it is open, and the ledger would move under it. */
+.fa-p ~ .us-rows {
+  margin-top: 24px;
+}
+html[data-u-at="phone"] .fa-p ~ .us-rows {
+  margin-top: 16px;
+}
+/* On a phone, and in the sheet at any width, the choice goes under its name, the row's whole width. What it inherits
+   ends the name's own line, so every row is as tall whichever choice is taken and nothing moves under the finger; one
+   too long for that line (a refusal's words) goes under the name. */
+html[data-u-at="phone"] .fa-r,
+.fa-sh .fa-r {
+  padding-block: 12px;
+}
+html[data-u-at="phone"] .fa-r > .fa-e,
+.fa-sh .fa-r > .fa-e {
+  flex: 1 1 100%;
+}
+html[data-u-at="phone"] .fa-r > .us-row-t,
+.fa-sh .fa-r > .us-row-t {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 12px;
+}
+html[data-u-at="phone"] .fa-r > .us-row-t > .us-row-s,
+.fa-sh .fa-r > .us-row-t > .us-row-s {
+  font: var(--u-t-val);
+}
+/* The same where a wider frame's column has no room for both (a window or a split view 601 to 760 wide): under 450, the
+   130, the 304 and the 16 between them. */
+.fa-m,
+.fa-p {
+  container: fa / inline-size;
+}
+@container fa (max-width: 449px) {
+  .fa-r > .us-row-t {
+    display: flex;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 12px;
+  }
+  .fa-r > .us-row-t > .us-row-s {
+    font: var(--u-t-val);
+  }
+}
+/* The sheet's head and foot already hold its first and last row off them. */
+.fa-sh .us-rows > li:first-child > .fa-r {
+  padding-top: 0;
+}
+html:not([data-u-at="phone"]) .fa-sh .us-rows > li:last-child > .fa-r {
+  padding-bottom: 0;
+}
+/* Machine overrides: its name is never broken and its value never cut for want of room beside it: one too long goes
+   whole under the name, its chevron on the column every other row's keeps. On a phone it starts where the name does, and
+   the chevron keeps the row's end, halfway down. */
+.fa-o > .us-row {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.fa-o .us-row-t {
+  flex: 1000 0 auto;
+}
+.fa-o .us-row-n {
+  white-space: nowrap;
+}
+.fa-o .us-row-e {
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+html[data-u-at="phone"] .fa-o > .us-row {
+  position: relative;
+  padding-inline-end: 24px;
+}
+html[data-u-at="phone"] .fa-o .us-row-e {
+  margin-inline-start: 0;
+}
+html[data-u-at="phone"] .fa-o .us-row-e > .ic {
+  position: absolute;
+  inset-block-start: calc(50% - 8px);
+  inset-inline-end: 0;
+}
+/* A machine's page: the section stands off the page's first words and the drives off it, as a page's own sections do
+   (settings-lineless.css, settings-surfaces.css), less the 8 the machine's page puts between its parts. */
+html:not([data-u-at="phone"]) .us-lead + .pfab > .fa-m {
+  margin-top: 20px;
+}
+html:not([data-u-at="phone"]) .pfab > .fa-m + .us-sec {
+  margin-top: 28px;
+}
+html[data-u-at="phone"] .pfab > .fa-m + .us-sec.us-sec {
+  margin-top: 24px;
+}
+/* The sheet is the surface on a phone, so its rows keep the sheet's own edges, in line with its title and its Done. */
+html[data-u-at="phone"] .fa-sh .us-rows.us-rows {
+  padding-inline: 0;
+}

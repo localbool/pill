@@ -101,10 +101,10 @@ fn with_ticks<T>(conn: &Connection, step: u32, total: u32, run: impl FnOnce() ->
 
 /// The shape of the tables this build writes.
 #[cfg(not(feature = "next-schema"))]
-pub const CURRENT_SCHEMA_VERSION: u32 = 17;
+pub const CURRENT_SCHEMA_VERSION: u32 = 18;
 /// A build one step ahead, for the upgrade tests (the `next-schema` feature).
 #[cfg(feature = "next-schema")]
-pub const CURRENT_SCHEMA_VERSION: u32 = 18;
+pub const CURRENT_SCHEMA_VERSION: u32 = 19;
 
 /// Makes a record's tables whole at one version, on an empty file.
 pub type Create = fn(&Connection) -> rusqlite::Result<()>;
@@ -169,6 +169,9 @@ impl std::fmt::Debug for Migration {
 /// Version 17 changes no table: from it a folder a project sends with its
 /// work may name its machine (`SentFolder`), which a build before cannot
 /// read, so a record that may hold one is refused by one untouched.
+/// Version 18 changes no table: from it a record may say which folders
+/// threads read and write on the machines, which a build before would drop
+/// unread, opening every folder again.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         to: 1,
@@ -255,9 +258,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "folders a project sends with its work that name their machine",
         up: schema::mark_sent_folder_nodes,
     },
-    #[cfg(feature = "next-schema")]
     Migration {
         to: 18,
+        name: "which folders threads read and write on the workspace's machines",
+        up: schema::mark_folder_access,
+    },
+    #[cfg(feature = "next-schema")]
+    Migration {
+        to: 19,
         name: "every event's kind, backfilled and indexed (the upgrade tests' step)",
         up: schema::create_next,
     },

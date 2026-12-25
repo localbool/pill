@@ -29,6 +29,7 @@ pub(crate) mod in_app;
 pub(crate) mod check_ins;
 mod dictation;
 mod fleet;
+pub(crate) mod folder_access;
 mod git;
 pub(crate) mod integrations;
 mod integration_sessions;
@@ -298,6 +299,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::ProjectSetDiscussionTarget(a) => targets::project_set_discussion_target(ctx, a),
         C::ProjectSetRule(a) => project::set_rule(ctx, a),
         C::ProjectSetSent(a) => project::set_sent(ctx, a),
+        C::ProjectSetFolderAccess(a) => folder_access::set_project(ctx, a),
         C::ProjectSetGates(a) => project::set_gates(ctx, a),
         C::ProjectSetMemory(a) => memory::set(ctx, a),
         C::ProjectSetMemoryFilters(a) => memory::set_filters(ctx, a),
@@ -642,6 +644,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubNodeVmReported(a) => targets::node_vm_reported(ctx, a),
         C::NodeCuaConfigure(a) => cua::node_cua_configure(ctx, a),
         C::NodeRemoteCommandsConfigure(a) => remote::configure(ctx, a),
+        C::NodeSetFolderAccess(a) => folder_access::set_node(ctx, a),
         C::NodeCuaRestart(a) => cua::node_cua_restart(ctx, a),
         C::NodeCuaReleaseLease(a) => cua::node_cua_release_lease(ctx, a),
         C::NodeCuaRefresh(a) => cua::node_cua_refresh(ctx, a),
@@ -681,6 +684,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::FleetUpdateCancel(_) => fleet::cancel(ctx),
         C::WorkspaceSetReleaseChannel(a) => fleet::set_channel(ctx, a),
         C::WorkspaceSetAutoUpdate(a) => fleet::set_auto_update(ctx, a),
+        C::WorkspaceSetFolderAccess(a) => folder_access::set_workspace(ctx, a),
         C::HubFleetAutoStart(a) => fleet::auto_start(ctx, a),
         C::HubFleetProgress(a) => fleet::progress(ctx, a),
         C::HubUpdateChecked(a) => fleet::update_checked(ctx, a),

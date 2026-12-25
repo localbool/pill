@@ -604,6 +604,7 @@ pub(crate) fn contain_contact_helper(ctx: &Ctx, parent: &Thread, helper: &mut Th
     helper.target = None;
     helper.folder = None;
     helper.paths = Vec::new();
+    helper.granted_paths = Vec::new();
     helper.outcomes = Vec::new();
     helper.ask = None;
     helper.reply_on = None;

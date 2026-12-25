@@ -4941,6 +4941,7 @@ impl<'a> Seer<'a> {
         let stopper_unseen = row.get("stopped_by").is_some_and(|by| !by.is_null() && !self.actor_seen(by));
         let Some(fields) = row.as_object_mut() else { return };
         fields.remove("secrets");
+        fields.remove("folder_out");
         if by_unseen {
             fields.remove("by");
         }
@@ -11049,6 +11050,7 @@ mod tp2_collections {
                 "thread": thread,
                 "command": format!("git clone https://bot:{TOKEN}@example.com/repo.git"),
                 "secrets": { "API_KEY": "deploy-key" },
+                "folder_out": { "folder": "/srv/film", "asker": w.sealed_thread },
                 "state": "done",
                 "by": { "kind": "member", "member": w.member },
                 "at": AT,
@@ -11068,7 +11070,7 @@ mod tp2_collections {
         assert_eq!(ids(&sealed), ["job_01JD0000000000000000000002"]);
         assert!(ids(&contact_sight(&w.store, &w.open_thread)).is_empty());
         let told = Seer::new(&open, &about).see(RowCollection::Jobs, open_job.clone()).unwrap();
-        assert!(told.get("secrets").is_none(), "{told}");
+        assert!(told.get("secrets").is_none() && told.get("folder_out").is_none(), "{told}");
         assert!(!told.to_string().contains(TOKEN) && !told.to_string().contains("deploy-key"), "{told}");
         assert!(told["command"].as_str().unwrap().contains("example.com/repo.git"), "{told}");
         // The member: every job, whole.

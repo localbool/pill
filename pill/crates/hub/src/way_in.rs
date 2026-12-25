@@ -1243,6 +1243,14 @@ impl WayIn {
         if is_mcp_server_command(&envelope.command) && envelope.actor.member().is_none() {
             return Err(Rejected::MembersOnly { command: envelope.command.name().to_owned() });
         }
+        // Folder access is a thread's to ask for only where the app shows it
+        // (`crate::tools::FOLDER_ACCESS_FEATURE`): the member's own is taken
+        // whatever this hub says.
+        if matches!((&envelope.actor, &envelope.command), (Actor::Thread { .. }, Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_)))
+            && !self.offers_feature(crate::tools::FOLDER_ACCESS_FEATURE)
+        {
+            return Err(Rejected::not_allowed("folder access settings are not on this hub yet"));
+        }
         // The vault (VC-1): kept, granted and used by the hub, which holds
         // the key store; the owner's own commands refused to anyone else
         // before anything is read (`crate::vault`).

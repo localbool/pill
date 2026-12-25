@@ -544,6 +544,10 @@ pub fn settings() -> Vec<Setting> {
         project("Memory filters", Some("Project"), &["project.set_memory_filters"]),
         project("Compartment", None, &["project.set_compartment"]),
         project("Sent with the work", None, &["project.set_sent"]),
+        // What its threads read and write on machines: the member's alone,
+        // always asked (`hard_floor_always_asked`, `members_own_change`), as
+        // the workspace's and a machine's are.
+        project("Folder access", Some("Project"), &["project.set_folder_access"]),
         project("Where its threads run", Some("Places"), &["project.set_target", "project.set_discussion_target"]),
         // Drawn on no tab yet: a thread or the member sets it by command.
         project("Its VMs' network", None, &["project.set_vm_network"]),
@@ -799,6 +803,7 @@ pub fn settings() -> Vec<Setting> {
         // Whether threads at other places run commands on a machine: the
         // member's alone, always asked (`hard_floor_always_asked`).
         system("Remote commands", Some("Places"), &["node.remote_commands_configure"]),
+        system("Folder access", Some("Places"), &["workspace.set_folder_access", "node.set_folder_access"]),
         // A server an agent made, attached as an Agent-Managed node: asked
         // of the member first unless its integration profile allows it.
         system("Agent-Managed nodes", Some("Places"), &["agent_node.attach"]),
@@ -1473,6 +1478,11 @@ pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
             // Whether threads elsewhere run commands on a machine: the
             // member says so in Inbox, never a thread on his word.
             | C::NodeRemoteCommandsConfigure(_)
+            // Which folders threads read and write on the machines: a
+            // thread never widens its own, nor narrows another's.
+            | C::WorkspaceSetFolderAccess(_)
+            | C::NodeSetFolderAccess(_)
+            | C::ProjectSetFolderAccess(_)
     )
 }
 
@@ -1519,9 +1529,10 @@ pub fn changes_skills_or_mcp(command: &crate::Command) -> bool {
 /// credential moved, a decisions provider added, dictation's transcription
 /// key, provider or address, a custom sandbox plugin added or a sandbox
 /// provider's key bound, moved or cleared (each as
-/// [`hard_floor_always_asked`] holds it), a View deleted for good, and
-/// what may interrupt him (his notification choices, a device's pushes,
-/// whether a project notifies him).
+/// [`hard_floor_always_asked`] holds it), a View deleted for good, which
+/// folders threads read and write on the machines (the workspace's, a
+/// machine's, a project's), and what may interrupt him (his notification
+/// choices, a device's pushes, whether a project notifies him).
 pub fn members_own_change(command: &crate::Command) -> bool {
     use crate::Command as C;
     match command {
@@ -1543,6 +1554,9 @@ pub fn members_own_change(command: &crate::Command) -> bool {
             | C::DeviceSetPushMeta(_)
             | C::ProjectSetNotifications(_)
             | C::CardSetPublicLinks(_)
+            | C::WorkspaceSetFolderAccess(_)
+            | C::NodeSetFolderAccess(_)
+            | C::ProjectSetFolderAccess(_)
     )
 }
 
@@ -1594,7 +1608,8 @@ fn sandbox_plugin_or_credential(command: &crate::Command) -> bool {
 /// (`node.remote_commands_configure`: whether threads elsewhere run
 /// commands on it is the owner's own yes), makes or changes a standing
 /// approval ([`sets_standing_rule`], as his `always` on a remote command is
-/// his alone to give), or sets up a key or deletes a View
+/// his alone to give), gives a thread or a project folders to use
+/// ([`gives_folders`]), or sets up a key or deletes a View
 /// ([`members_own_change`]).
 pub fn member_answers_alone(command: &crate::Command) -> bool {
     mints_once(command)
@@ -1602,7 +1617,16 @@ pub fn member_answers_alone(command: &crate::Command) -> bool {
         || changes_integration_setup(command)
         || matches!(command, crate::Command::HarnessUpdate(_) | crate::Command::NodeRemoteCommandsConfigure(_))
         || sets_standing_rule(command)
+        || gives_folders(command)
         || members_own_change(command)
+}
+
+/// Whether a command gives a thread or a project folders to use on the
+/// owner's machines: `thread.allow_paths`, and a `project.set_sent` that
+/// names any (whether each is new, the record alone knows).
+pub fn gives_folders(command: &crate::Command) -> bool {
+    use crate::Command as C;
+    matches!(command, C::ThreadAllowPaths(_)) || matches!(command, C::ProjectSetSent(set) if !set.sent.folders.is_empty())
 }
 
 /// The owner's integration setup steps that are his alone to answer, never
@@ -3136,6 +3160,32 @@ mod tests {
             assert!(!members_own_change(&command), "{command:?}");
             assert!(!member_answers_alone(&command), "{command:?}");
         }
+    }
+
+    /// Which folders threads read and write on the machines: always asked of
+    /// the member, even on his direct word, whichever way it goes, and never
+    /// his assistant's to answer; a setting drawn on Places and the project.
+    #[test]
+    fn folder_access_is_the_members_alone() {
+        let cmd = |name: &str, args: serde_json::Value| -> crate::Command { serde_json::from_value(json!({"name": name, "args": args})).unwrap_or_else(|err| panic!("{name}: {err}")) };
+        let (node, project) = ("nod_01JD0000000000000000000001", "prj_01JD0000000000000000000001");
+        for command in [
+            cmd("workspace.set_folder_access", json!({"mode": "all_folders"})),
+            cmd("workspace.set_folder_access", json!({"mode": "fine_grained"})),
+            cmd("node.set_folder_access", json!({"node": node, "mode": "all_folders"})),
+            cmd("node.set_folder_access", json!({"node": node})),
+            cmd("project.set_folder_access", json!({"project": project, "mode": "all_folders"})),
+            cmd("project.set_folder_access", json!({"project": project, "node": node, "mode": "all_folders"})),
+            cmd("project.set_folder_access", json!({"project": project, "node": node, "mode": null})),
+        ] {
+            assert!(hard_floor_always_asked(&command), "{command:?} is always asked");
+            assert!(members_own_change(&command), "{command:?} is the member's own change");
+            assert!(member_answers_alone(&command), "{command:?} is the member's alone to answer");
+            assert_eq!(command.caller(), crate::Caller::Member, "{command:?}");
+            assert!(is_setting(command.name()) && thread_may_send(command.name()) && !turn_applies_at_workspace(command.name()), "{command:?}");
+        }
+        let tab = |scope: SettingScope| settings().into_iter().find(|s| s.name == "Folder access" && s.scope == scope).expect("a Folder access setting").tab;
+        assert_eq!((tab(SettingScope::System), tab(SettingScope::Project)), (Some("Places"), Some("Project")));
     }
 
     /// An account added, or its address, format or credential moved, and a

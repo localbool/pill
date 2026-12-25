@@ -522,6 +522,13 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) -> Option<HubFrame> {
                         Some(thread) => member_path(&looked.shared.config.data, &state.missing, looked.store(), thread, &order.path),
                         None => order.path,
                     };
+                    // An agent held to folders is shown only what lies in
+                    // them once links are followed, looked at before
+                    // anything is shown.
+                    let path = match &order.held {
+                        Some(held) => held_reveal(&looked.shared.config.data, held, &path)?,
+                        None => path,
+                    };
                     pill_files::reveal::reveal_path(&path)
                 };
                 let shown = tokio::task::spawn_blocking(reveal).await.unwrap_or_else(|err| Err(format!("the reveal stopped: {err}")));
@@ -543,8 +550,20 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) -> Option<HubFrame> {
             let listing = move || {
                 // An agent's: held to the walls of the sealed compartments
                 // it may not see into ([`agent_walls`]).
-                let walls = agent_walls(&data, key_file.as_deref(), order.unrestricted, order.allowed_threads.as_deref());
-                let (mut page, failed) = pill_files::with_failure(|| if order.unrestricted { pill_files::list_unrestricted_walled(&order, walls.as_ref()) } else { pill_files::list_in(&order, Some(&threads)) });
+                let walls = agent_walls(&data, key_file.as_deref(), order.allowed_threads.as_deref());
+                // Under fine-grained folder access: folders alone, but in
+                // the folders its thread is allowed and the one this node
+                // gave it.
+                let own = order.thread.as_ref().and_then(|thread| own_folder(&data, thread.as_str()));
+                let (mut page, failed) = pill_files::with_failure(|| {
+                    if order.folders_only {
+                        pill_files::list_folders_walled(&order, own.as_deref(), Some(&threads), walls.as_ref())
+                    } else if order.unrestricted {
+                        pill_files::list_unrestricted_walled(&order, walls.as_ref())
+                    } else {
+                        pill_files::list_in(&order, Some(&threads))
+                    }
+                });
                 // Why, as the app can act on it (a drive gone, a permission
                 // wanted): from the system's own failure, never a look again.
                 if page.error.is_some() {
@@ -585,8 +604,8 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) -> Option<HubFrame> {
                 if names_hub_agent_keys(&data, &order.path) {
                     return pill_proto::wire::FilePiece { id: order.id.clone(), error: Some(HUB_AGENT_KEYS_UNREADABLE.to_owned()), ..Default::default() };
                 }
-                let walls = agent_walls(&data, key_file.as_deref(), order.unrestricted, order.allowed_threads.as_deref());
-                let (mut piece, failed) = pill_files::with_failure(|| if order.unrestricted { pill_files::read_unrestricted_walled(&order, walls.as_ref()) } else { pill_files::read_in(&order, own.as_deref(), Some(&threads)) });
+                let walls = agent_walls(&data, key_file.as_deref(), order.allowed_threads.as_deref());
+                let (mut piece, failed) = pill_files::with_failure(|| if order.unrestricted { pill_files::read_unrestricted_walled(&order, walls.as_ref()) } else { pill_files::read_in_walled(&order, own.as_deref(), Some(&threads), walls.as_ref()) });
                 if piece.error.is_some() {
                     piece.failure = state.volumes.classify(&order.path, failed);
                 }
@@ -668,18 +687,17 @@ fn host_proof_at(data: &std::path::Path, path: &std::path::Path, meta: &std::fs:
     false
 }
 
-/// The walls an agent's unrestricted read is held to here
-/// ([`pill_files::Walls`]): the own folders in this node's state of the
-/// threads it may see (`allowed`, as the hub names them) alone, and never
-/// the node's record, nor the node's own key file (`key_file`, from
-/// [`crate::node::Config::key_file`]) by any name. None for a member's or
-/// the hub's own read (the hub names no threads), nor for one held to
-/// `within` already.
-fn agent_walls(data: &std::path::Path, key_file: Option<&std::path::Path>, unrestricted: bool, allowed: Option<&[String]>) -> Option<pill_files::Walls> {
-    match allowed {
-        Some(allowed) if unrestricted => Some(pill_files::Walls::of_roots(data, &pill_roots(data), allowed).with_secret_files(&pill_secret_files(key_file))),
-        _ => None,
-    }
+/// The walls an agent's read is held to here ([`pill_files::Walls`]): the
+/// own folders in this node's state of the threads it may see (`allowed`,
+/// as the hub names them) alone, and never the node's record, nor the
+/// node's own key file (`key_file`, from
+/// [`crate::node::Config::key_file`]) by any name. The same whether it may
+/// read any folder or, under fine-grained folder access, only those it is
+/// sent `within`: a folder it is allowed may hold some of Pill's own. None
+/// where the hub names no threads: a member's or the hub's own read, a
+/// contact's, a sandbox's pull.
+fn agent_walls(data: &std::path::Path, key_file: Option<&std::path::Path>, allowed: Option<&[String]>) -> Option<pill_files::Walls> {
+    allowed.map(|allowed| pill_files::Walls::of_roots(data, &pill_roots(data), allowed).with_secret_files(&pill_secret_files(key_file)))
 }
 
 /// Every folder of Pill's own data on this machine beside the node's
@@ -893,6 +911,19 @@ fn lexical(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
+/// `path` (absolute, or under `~`) where its links lead, when that lies in
+/// one of the folders a reveal is held to, or in the one this node gave its
+/// caller, and is not one never read.
+fn held_reveal(data: &std::path::Path, held: &pill_proto::wire::RevealHeld, path: &str) -> Result<String, String> {
+    let own = own_folder(data, held.thread.as_str());
+    let places = pill_files::Places::in_state(&held.within, own.as_deref(), Some(&data.join("threads")))?;
+    let resolved = pill_files::reveal::resolve(path)?;
+    if !std::fs::canonicalize(&resolved).is_ok_and(|resolved| places.holds(&resolved)) {
+        return Err(format!("{path} is not inside a place this request may read"));
+    }
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
 /// The answer to a reveal: the path shown, or why not.
 fn revealed(id: String, shown: Result<String, String>) -> pill_proto::wire::FileRevealed {
     match shown {
@@ -929,6 +960,15 @@ fn for_thread(data: &std::path::Path, missing: &MissingFolders, store: &crate::s
         }
     }
     let own = own_folder(data, thread.as_str());
+    // An agent's under fine-grained folder access (held to `within`, the
+    // threads it sees named): the hub said every folder it is allowed, by
+    // who gave it, so the folder this record says it works in, which it may
+    // have named itself, is none of them.
+    if order.allowed_threads.is_some() {
+        let own_name = data.join("threads").join(thread.as_str()).to_string_lossy().into_owned();
+        order.path = in_folder(&order.path, &own_name);
+        return (order, own);
+    }
     // Never a whole machine, home or system folder, nor one that holds secrets, as no task's path may be; but
     // its own folder in Pill's state (`~/.pill/node/threads/<thread>`), read only inside the one this node gave it.
     let works_in = thread_folder_fast(missing, store, &thread).and_then(|folder| pill_proto::task_paths_ok_for(&[folder], Some(thread.as_str())).ok()?.pop());
@@ -1049,9 +1089,11 @@ fn search(node: &Arc<Node>, order: pill_proto::wire::SearchFiles, stop: Arc<Atom
     let searching = {
         let stop = stop.clone();
         std::thread::spawn(move || {
-            let walls = agent_walls(&data, key_file.as_deref(), order.unrestricted, order.allowed_threads.as_deref());
-            let passed = move |path: &std::path::Path, meta: &std::fs::Metadata| host_proof_at(&data, path, meta);
-            pill_files::search_walled(&order, walls.as_ref(), &passed, &stop, found)
+            let walls = agent_walls(&data, key_file.as_deref(), order.allowed_threads.as_deref());
+            let own = order.thread.as_ref().and_then(|thread| own_folder(&data, thread.as_str()));
+            let threads = data.join("threads");
+            let passed = |path: &std::path::Path, meta: &std::fs::Metadata| host_proof_at(&data, path, meta);
+            pill_files::search_in_walled(&order, own.as_deref(), Some(&threads), walls.as_ref(), &passed, &stop, found)
         })
     };
     let mut batch = Vec::new();
@@ -1226,6 +1268,41 @@ mod tests {
         assert_eq!(in_threads_folder(data, "thr_a", Some("/w/t"), "lamp.svg"), std::path::Path::new("/w/t").join("lamp.svg").to_string_lossy());
         assert_eq!(in_threads_folder(data, "thr_a", None, "/home/a/lamp.svg"), "/home/a/lamp.svg");
         assert_eq!(in_threads_folder(data, "thr_a", None, "~/lamp.svg"), "~/lamp.svg");
+    }
+
+    /// A reveal held to folders is of what truly lies in one of them, or in
+    /// the caller's own: a link in them that leads out is refused, as is one
+    /// into a folder of keys, before anything is shown.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_reveal_follows_no_link_out_of_its_folders() {
+        const SELF: &str = "thr_01JD0000000000000000000001";
+        const OTHER: &str = "thr_01JD0000000000000000000002";
+        let dir = std::env::temp_dir().join(format!("pill-held-reveal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (data, film, private) = (dir.join("node"), dir.join("film"), dir.join("private"));
+        for folder in [film.clone(), private.join(".ssh"), data.join("threads").join(SELF), data.join("threads").join(OTHER)] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let files = [film.join("a.md"), private.join("plan.md"), private.join(".ssh").join("id"), data.join("threads").join(SELF).join("mine.md"), data.join("threads").join(OTHER).join("theirs.md")];
+        for file in &files {
+            std::fs::write(file, "x").unwrap();
+        }
+        std::os::unix::fs::symlink(private.join("plan.md"), film.join("leak.md")).unwrap();
+        std::os::unix::fs::symlink(&private, film.join("out")).unwrap();
+        std::os::unix::fs::symlink(film.join("a.md"), film.join("inside.md")).unwrap();
+        let held = |within: &[&std::path::Path]| pill_proto::wire::RevealHeld { within: within.iter().map(|p| p.to_string_lossy().into_owned()).collect(), thread: pill_proto::ThreadId::parse(SELF).unwrap() };
+        let shown = |held: &pill_proto::wire::RevealHeld, path: &std::path::Path| super::held_reveal(&data, held, &path.to_string_lossy());
+        let agent = held(&[&film]);
+        let real = std::fs::canonicalize(&files[0]).unwrap().to_string_lossy().into_owned();
+        assert_eq!((shown(&agent, &files[0]), shown(&agent, &film.join("inside.md"))), (Ok(real.clone()), Ok(real)));
+        assert!(shown(&agent, &files[3]).is_ok(), "its own folder");
+        for outside in [film.join("leak.md"), film.join("out").join("plan.md"), film.join("out"), files[1].clone(), files[4].clone(), film.join("out").join(".ssh").join("id")] {
+            assert!(shown(&agent, &outside).unwrap_err().contains("is not inside a place this request may read"), "{}", outside.display());
+        }
+        assert!(shown(&held(&[&private]), &files[2]).is_err(), "keys in an allowed folder");
+        assert!(shown(&held(&[]), &files[3]).is_ok() && shown(&held(&[]), &files[0]).is_err(), "none named: its own alone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A reveal is answered under its id with the path shown, or why not;
@@ -1638,13 +1715,13 @@ mod tests {
             std::fs::write(path, body).unwrap();
         }
         let data = std::fs::canonicalize(&data).unwrap();
-        assert!(agent_walls(&data, None, true, None).is_none(), "the member's or the hub's own read");
-        assert!(agent_walls(&data, None, false, Some(&[])).is_none(), "a read held to `within`");
+        assert!(agent_walls(&data, None, None).is_none(), "the member's or the hub's own read");
+        assert!(agent_walls(&data, None, Some(&[])).is_some(), "an agent's, held to `within` or not");
         let read = |path: &std::path::Path, walls: Option<&pill_files::Walls>| {
             let order = pill_proto::wire::ReadFile { id: "files-1".into(), path: path.to_string_lossy().into_owned(), unrestricted: true, ..Default::default() };
             pill_files::read_unrestricted_walled(&order, walls)
         };
-        let walls = agent_walls(&data, None, true, Some(&[OPEN.to_owned()])).unwrap();
+        let walls = agent_walls(&data, None, Some(&[OPEN.to_owned()])).unwrap();
         let sealed = data.join("threads").join(SEALED).join("s.txt");
         let gone = data.join("threads").join(SEALED).join("gone.txt");
         let said = read(&sealed, Some(&walls)).error.unwrap();
@@ -1661,7 +1738,7 @@ mod tests {
             assert!(read(&evil, Some(&walls)).error.is_some());
             let linked = root.join("linked-data");
             std::os::unix::fs::symlink(&data, &linked).unwrap();
-            let through = agent_walls(&linked, None, true, Some(&[])).unwrap();
+            let through = agent_walls(&linked, None, Some(&[])).unwrap();
             assert!(read(&sealed, Some(&through)).error.is_some(), "a state named through a link is walled where it lies");
         }
         assert_eq!(read(&sealed, None).text.as_deref(), Some("sealed"), "the member reads it");
@@ -1803,8 +1880,8 @@ mod tests {
             // Step 3 P2-1 (`#34981`): an agent's walls take the key file the
             // node's config kept (`Config::key_file`), never the variable
             // `main` took out of the process.
-            let with_key = agent_walls(&data, Some(node_key.as_path()), true, Some(&[])).unwrap();
-            let without = agent_walls(&data, None, true, Some(&[])).unwrap();
+            let with_key = agent_walls(&data, Some(node_key.as_path()), Some(&[])).unwrap();
+            let without = agent_walls(&data, None, Some(&[])).unwrap();
             for path in [node_key.clone(), elsewhere.join("node-key-copy")] {
                 assert!(read(&path, Some(&with_key)).error.is_some(), "{}", path.display());
                 assert_eq!(read(&path, Some(&without)).error, None, "{}: no key file kept", path.display());

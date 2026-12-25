@@ -344,6 +344,7 @@ fn touched(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<Machines>> {
         | C::WorkspaceResumeHub(_)
         | C::WorkspaceTurnOffHub(_)
         | C::WorkspaceSetConnection(_)
+        | C::WorkspaceSetFolderAccess(_)
         | C::NodeEnableOnHub(_)
         | C::NodeDisableOnHub(_)
         | C::DictationLocalModelDownload(_)
@@ -417,6 +418,12 @@ fn touched(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<Machines>> {
         C::ProjectSetPlaces(a) => project_places(ctx, a)?,
         // Folders of a machine's its project's work then carries anywhere.
         C::ProjectSetSent(a) => sent_folders(ctx, a)?,
+        // Which folders of a machine threads read and write there.
+        C::NodeSetFolderAccess(a) => vec![Machines::One(a.node.clone())],
+        C::ProjectSetFolderAccess(a) => vec![match &a.node {
+            Some(node) => Machines::One(node.clone()),
+            None => work(ctx, Some(&a.project))?,
+        }],
         C::ThreadAllowPaths(a) => match (&a.node, ctx.get::<Thread>(a.thread.as_ref().unwrap_or(&row.id).as_str())?) {
             (Some(node), _) => vec![Machines::One(node.clone())],
             (None, Some(thread)) => vec![Machines::Serving(Box::new(super::reach::reaching(ctx, &thread)?))],

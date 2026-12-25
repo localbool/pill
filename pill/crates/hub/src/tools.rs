@@ -1156,6 +1156,7 @@ const CURATED: &[(&str, &str)] = &[
     ("project_set_places", "Set where a project's tasks and jobs run"),
     ("project_set_discussion_target", "Set where a project's Hive discussions run"),
     ("project_set_rule", "Set a project's placement rule"),
+    ("project_set_folder_access", "Set a project's folder access"),
     ("project_set_stuck_if_silent", "Set when a quiet project counts as stuck"),
     ("project_set_hive_heartbeat", "Set a project's Hive check-in"),
     ("project_set_repos", "Set a project's repositories"),
@@ -1410,6 +1411,7 @@ const CURATED: &[(&str, &str)] = &[
     ("workspace_set_read_aloud", "Set how replies are read aloud"),
     ("workspace_set_rules_budget", "Set the rules budget"),
     ("workspace_set_asks_first", "Set how much harnesses ask first"),
+    ("workspace_set_folder_access", "Set folder access on every machine"),
     ("workspace_set_decision_model", "Set the decision model"),
     ("workspace_set_drafts_window", "Set the drafts window"),
     ("workspace_set_auto_settle", "Set auto-settle"),
@@ -1439,6 +1441,7 @@ const CURATED: &[(&str, &str)] = &[
     ("node_vm_stop", "Stop an Isolated VM"),
     ("node_cua_configure", "Set a machine's computer use"),
     ("node_remote_commands_configure", "Set a machine's remote commands"),
+    ("node_set_folder_access", "Set a machine's folder access"),
     ("node_cua_restart", "Restart computer use on a machine"),
     ("node_cua_release_lease", "Release a machine's desktop"),
     ("node_cua_refresh", "Refresh a machine's permissions"),
@@ -2112,6 +2115,12 @@ fn caller_if_it_may_call(store: &pill_record::SqliteStore, thread: &ThreadId, wi
     })
 }
 
+/// The part of the app that shows folder access (`pill_proto::features`),
+/// and the tools that ask to change it: listed, and taken from a thread
+/// ([`crate::way_in::WayIn`]), only on a hub that says it.
+pub(crate) const FOLDER_ACCESS_FEATURE: &str = "folder_access_policy";
+const FOLDER_ACCESS_TOOLS: [&str; 3] = ["workspace_set_folder_access", "node_set_folder_access", "project_set_folder_access"];
+
 /// Who a thread is to the Assistant, and what its list is held to where
 /// that was read too ([`caller_if_it_may_call`]).
 type CallContext = (AssistantCaller, Option<HeldFacts>);
@@ -2565,6 +2574,11 @@ pub const WORKER_TOOLS: &[&str] = &[
     // a remote command's refusal names while they are off. Deferred, not
     // core; never a reader's (`READS_ONLY_HELD`) nor a contact's.
     "node_remote_commands_configure",
+    // More folders for itself, asked of the member whatever the turn: what
+    // a files tool's refusal names under fine-grained folder access
+    // (`folder_access.rs`), where folders are listed anywhere so a thread
+    // finds the one to ask for. Deferred, not core.
+    "thread_allow_paths",
     // A ping to the member's devices, held to his choices
     // (`notifications.rs`).
     crate::notifications::TOOL,
@@ -2857,13 +2871,15 @@ pub const HIVE_TOOLS: &[&str] = &[
 ];
 
 /// Under the Hive's prefixes, and still the owner's: which compartment a
-/// project is in, and the usage settings. A wiki picture's bytes are the
+/// project is in, which folders its threads read and write on machines, and
+/// the usage settings. A wiki picture's bytes are the
 /// Hive's and a worker's (`wiki_asset_read`: the read keeps each to the
 /// wikis it may read). The member's past messages in a thread it sees are the Hive's
 /// (`thread_member_messages`: the read keeps a thread's sight, its sealed
 /// walls, a contact's conversation out and Memory's floor).
 pub const HIVE_EXCLUDED: &[&str] = &[
     "project_set_compartment",
+    "project_set_folder_access",
     "usage_set_settings",
     // TP-3: the member's own marks, order and notifications, under the
     // Hive's prefixes; a project's Hive is given them, if at all, with the
@@ -3006,6 +3022,9 @@ pub const VM_HELD: &[&str] = &[
     crate::file_save::FILES_SAVE_FROM_NODE,
     crate::file_save::WIKI_ASSET_SAVE,
     crate::deliverables::SAVE,
+    // More folders on a machine, which one in a VM never asks for
+    // (`record::reduce::folder_access::seen`).
+    "thread_allow_paths",
     // The machine's own git, run in the thread's folder.
     crate::git_handoff::PUBLISH,
     crate::git_handoff::FETCH,
@@ -6639,6 +6658,11 @@ impl Tools {
         let mut list = if flags.routine { held_to_workspace_routine(held_to_channels(held, ChannelActions::default())) } else { held_to_channels(held, actions) };
         if flags.wiki_review {
             list = held_to_wiki_review(list);
+        }
+        // Folder access, only where the app draws it: else a yes would
+        // leave a setting with no screen to change it back on.
+        if !self.way.offers_feature(FOLDER_ACCESS_FEATURE) {
+            list.retain(|tool| !FOLDER_ACCESS_TOOLS.contains(&tool.name.as_str()));
         }
         // A sandbox's own tools are offered to every thread whatever its
         // tier, never to a contact's.
@@ -11969,9 +11993,14 @@ mod tests {
                 assert!(!name.starts_with("assistant_") || A2A_TOOLS.contains(name), "{name}: the Assistant's management is the owner's");
             }
         }
-        for never in ["item_rank", "item_move", "board_task_assign", "project_create", "role_create", "playbook_create", "outcome_propose", "node_pair", "account_add", "project_set_description", "thread_remove", "thread_unarchive", "thread_edit", "thread_cua_stop", "thread_allow_paths"] {
+        for never in ["item_rank", "item_move", "board_task_assign", "project_create", "role_create", "playbook_create", "outcome_propose", "node_pair", "account_add", "project_set_description", "thread_remove", "thread_unarchive", "thread_edit", "thread_cua_stop", "project_set_folder_access", "node_set_folder_access", "workspace_set_folder_access"] {
             assert!(!allowed(never, &WORKER), "{never} is not a worker's");
         }
+        // More folders for itself, always asked of the member: every tier's.
+        assert!(allowed("thread_allow_paths", &WORKER) && allowed("thread_allow_paths", &AssistantCaller::Hive));
+        // Which folders threads reach on machines is no project thread's to
+        // change: Home's and the owner's assistant's to ask for alone.
+        assert!(!allowed("project_set_folder_access", &AssistantCaller::Hive) && allowed("project_set_folder_access", &AssistantCaller::Owner));
         // A worker starts, tells, steers, stops, hands off, renames, links
         // and settles its own helpers, reorders and empties their queues,
         // and sets and cancels their wakes; the record holds each to itself

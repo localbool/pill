@@ -2288,9 +2288,18 @@ pub trait NodeReads: Send + Sync {
     fn wait_connected(&self, _node: &NodeId, _within: Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         Box::pin(async { true })
     }
+
+    /// Why `job`, a sandbox one, may not pack its folder on `node`, if it
+    /// may not: folder access keeps it there
+    /// ([`crate::files::Files::upload_held`]).
+    fn upload_held<'a>(&'a self, record: &'a Record, node: &'a NodeId, job: &'a Job) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
 }
 
 impl NodeReads for crate::files::Files {
+    fn upload_held<'a>(&'a self, record: &'a Record, node: &'a NodeId, job: &'a Job) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(crate::files::Files::upload_held(self, record, node, job))
+    }
+
     fn piece(&self, node: &NodeId, order: ReadFile) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<FilePiece, String>> + Send + '_>> {
         let node = node.clone();
         Box::pin(async move {
@@ -6456,9 +6465,14 @@ impl Jobs {
     /// hand-over's ([`Jobs::link_went_away`]), or its archive's read lost
     /// on the line, for good ([`crate::files::MACHINE_WENT_AWAY`], each of
     /// its pieces asked again first, [`PULL_TRIES`]) or otherwise once the
-    /// line it went on is gone.
+    /// line it went on is gone; or as the machine was asked whether its
+    /// folder may go ([`NodeReads::upload_held`]).
     fn upload_link_went_away(&self, node: &NodeId, sent_on: Option<u64>, why: &str) -> bool {
         if self.link_went_away(node, sent_on, why) {
+            return true;
+        }
+        // Asked whether folder access lets the folder out, before its pack.
+        if why == crate::files::MACHINE_WENT_AWAY {
             return true;
         }
         match why.strip_prefix(PULL_READ_FAILED) {
@@ -6471,7 +6485,8 @@ impl Jobs {
     /// One try at a job's folder ([`Jobs::fetch_folder`]): has the thread's
     /// machine pack a folder for a sandbox (the thread's own, or `folder`)
     /// into `archive` of its own under a pack's `turn` on it
-    /// ([`PACKS_PER_NODE`], [`Jobs::pack_turn`]), let go once packed, reads
+    /// ([`PACKS_PER_NODE`], [`Jobs::pack_turn`]), let go once packed, where
+    /// folder access lets it out ([`NodeReads::upload_held`]), reads
     /// that file into `to` a piece at a time and checks it whole by its
     /// size and SHA-256. Leaves its removal to its caller. A pack whose
     /// files changed under it ([`pill_proto::sandbox_jobs::PACK_FILE_CHANGED`])
@@ -6485,6 +6500,13 @@ impl Jobs {
     #[allow(clippy::too_many_arguments)]
     async fn fetch_folder_once(self: &Arc<Self>, row: &Job, node: &NodeId, asked: &JobSandbox, isolated: bool, archive: &str, turn: PullTurn, to: &Path, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<Option<pill_proto::sandbox_jobs::PackGit>, FetchOnceErr> {
         use pill_proto::sandbox_jobs::{pack_git_said, pack_line, pack_said, PACK_FILE_CHANGED, PACK_NO_FOLDER, PACK_REFUSED, PACK_SIGNALLED_HUP, PACK_SIGNALLED_INT, PACK_SIGNALLED_TERM, SANDBOX_ARCHIVE_MOST};
+        // Whether folder access lets it out, asked right before each try's
+        // pack: nothing is packed where it does not.
+        let Some(reads) = self.reads.get().and_then(std::sync::Weak::upgrade) else { return Err(FetchOnceErr::Failed("this hub reads no files on nodes".into())) };
+        tokio::select! {
+            held = reads.upload_held(&self.record, node, row) => held.map_err(FetchOnceErr::Failed)?,
+            _ = crate::sandboxes::stop_asked(stop) => return Err(FetchOnceErr::Stopped),
+        }
         let said = self.node_command(&row.thread, node, pack_line(asked.folder.as_deref(), row.thread.as_str(), archive), isolated, self.pack_within, stop).await;
         // Packed (or not): its turn goes to the next pack now, never held
         // through the read below.
@@ -8796,9 +8818,15 @@ esac
         pieces: AtomicU64,
         /// Each read's id, as asked.
         ids: Mutex<Vec<String>>,
+        /// Why folder access keeps its folders on it, if it does.
+        kept_in: Mutex<Option<String>>,
     }
 
     impl NodeReads for Machine {
+        fn upload_held<'a>(&'a self, _record: &'a Record, _node: &'a NodeId, _job: &'a Job) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+            Box::pin(async { self.kept_in.lock().unwrap().clone().map_or(Ok(()), Err) })
+        }
+
         fn piece(&self, _node: &NodeId, mut order: ReadFile) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<FilePiece, String>> + Send + '_>> {
             // A job's files pulled back: never a member's own read.
             assert!(!order.unrestricted, "a job's pull is never a member's own read: {order:?}");
@@ -8884,7 +8912,7 @@ esac
             jobs.use_sandboxes_with(keys, &self.dir.join("data"), &self.dir.join("state").to_string_lossy(), pace, self.clock.clone());
             let folder = self.dir.join("thread");
             std::fs::create_dir_all(&folder).unwrap();
-            let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: self.machine_data(), damage, pieces: AtomicU64::new(0), ids: Mutex::default() });
+            let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: self.machine_data(), damage, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default() });
             let weak: std::sync::Weak<Machine> = Arc::downgrade(&machine);
             let reads: std::sync::Weak<dyn NodeReads> = weak;
             jobs.use_reads(reads);
@@ -10116,6 +10144,34 @@ esac
     }
 
     #[cfg(unix)]
+    /// A job whose folder folder access keeps on its machine fails, saying
+    /// why: nothing is packed, read or made. Let out, the next is packed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_folder_access_keeps_on_its_machine_is_never_packed() {
+        let mut w = World::new("sandbox-kept-in").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let why = "/srv/cuts/link on studio leads to a folder outside those this thread is allowed there";
+        *machine.kept_in.lock().unwrap() = Some(why.into());
+        let job = w.sandbox_job("true", json!({})).await;
+        jobs.start(job.clone()).await;
+        let row = w.ended(&job).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, None), "{row:?}");
+        assert!(row.log.as_deref().is_some_and(|log| log.contains(&format!("The folder could not be sent: {why}"))), "{row:?}");
+        let clean = w.next_run().await;
+        assert!(cleans(&clean.command, &job), "no pack was sent: {}", clean.command);
+        assert_eq!(machine.pieces.load(Ordering::Relaxed), 0);
+        assert!(lines(&plugin.join("made")).is_empty());
+        *machine.kept_in.lock().unwrap() = None;
+        let job = w.sandbox_job("true", json!({})).await;
+        jobs.start(job.clone()).await;
+        let pack = w.next_run().await;
+        assert!(pack.command.contains(pill_proto::sandbox_jobs::PACK_SAID), "{}", pack.command);
+        w.member(Command::JobStop(pill_proto::command::OnJob { job: job.clone() })).await;
+        jobs.stop(&job);
+        assert_eq!(w.ended(&job).await.state, JobState::Stopped);
+    }
+
+    #[cfg(unix)]
     /// A pack its machine stopped (on its own shutdown or update) says it
     /// was stopped, though the pack, trapping the signal to remove its
     /// archive, exited 143; so does one ended by a signal it trapped on a
@@ -10125,7 +10181,7 @@ esac
     async fn a_pack_its_machine_stopped_says_it_was_stopped() {
         use pill_proto::sandbox_jobs::{PACK_SIGNALLED_HUP, PACK_SIGNALLED_INT, PACK_SIGNALLED_TERM};
         let mut w = World::new("sandbox-pack-stopped").await;
-        let (jobs, plugin, _) = w.sandboxed().await;
+        let (jobs, plugin, _machine) = w.sandboxed().await;
         let ends = [
             (Some(PACK_SIGNALLED_TERM), true, "packing it was stopped"),
             (None, true, "packing it was stopped"),
@@ -10161,7 +10217,7 @@ esac
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_job_stopped_while_its_folder_is_packed_stops_the_pack_and_makes_nothing() {
         let mut w = World::new("sandbox-mid-pack").await;
-        let (jobs, plugin, _) = w.sandboxed().await;
+        let (jobs, plugin, _machine) = w.sandboxed().await;
         let job = w.sandbox_job("true", json!({})).await;
         jobs.start(job.clone()).await;
         let pack = w.next_run().await;
@@ -10389,7 +10445,7 @@ esac
         jobs.use_sandboxes_with_shared(sandboxes.clone(), keys, &w.dir.join("data"), &w.dir.join("state").to_string_lossy(), test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY), w.clock.clone());
         let folder = w.dir.join("thread");
         std::fs::create_dir_all(&folder).unwrap();
-        let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: w.machine_data(), damage: false, pieces: AtomicU64::new(0), ids: Mutex::default() });
+        let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: w.machine_data(), damage: false, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default() });
         let weak: std::sync::Weak<Machine> = Arc::downgrade(&machine);
         let reads: std::sync::Weak<dyn NodeReads> = weak;
         jobs.use_reads(reads);
@@ -10777,7 +10833,7 @@ esac
             jobs.use_sandboxes_with_shared(Arc::new(Sandboxes::new(keys.clone()).with_pause_ttl(pause_ttl)), keys, &self.dir.join("data"), &self.dir.join("state").to_string_lossy(), pace, self.clock.clone());
             let folder = self.dir.join("thread");
             std::fs::create_dir_all(&folder).unwrap();
-            let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: self.machine_data(), damage: false, pieces: AtomicU64::new(0), ids: Mutex::default() });
+            let machine = Arc::new(Machine { folder: folder.canonicalize().unwrap(), data: self.machine_data(), damage: false, pieces: AtomicU64::new(0), ids: Mutex::default(), kept_in: Mutex::default() });
             let weak: std::sync::Weak<Machine> = Arc::downgrade(&machine);
             let reads: std::sync::Weak<dyn NodeReads> = weak;
             jobs.use_reads(reads);
@@ -14649,6 +14705,11 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         refuse: std::collections::HashSet<String>,
         /// How many times a read waited for the machine to be connected.
         waits: AtomicUsize,
+        /// What each ask whether a job's folder may go is told, in turn;
+        /// past them, that it may.
+        let_out: Mutex<VecDeque<Result<(), String>>>,
+        /// How many were asked.
+        let_out_asked: AtomicUsize,
     }
 
     /// A read under way, until it ends or is dropped.
@@ -14696,6 +14757,13 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     impl NodeReads for Pieces {
+        fn upload_held<'a>(&'a self, _record: &'a Record, _node: &'a NodeId, _job: &'a Job) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+            Box::pin(async move {
+                self.let_out_asked.fetch_add(1, Ordering::SeqCst);
+                self.let_out.lock().unwrap().pop_front().unwrap_or(Ok(()))
+            })
+        }
+
         fn piece(&self, node: &NodeId, order: ReadFile) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<FilePiece, String>> + Send + '_>> {
             let node = node.clone();
             Box::pin(async move {
@@ -15784,6 +15852,44 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         for row in [&slow, &failing] {
             assert!(!said_of(&jobs, &row.id).contains("trying again"), "{}", said_of(&jobs, &row.id));
         }
+    }
+
+    /// Whether folder access lets an upload's folder out is asked before each
+    /// try's pack: asked again where its machine went away meanwhile, before
+    /// a pack sent again too, and a no ends it at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_upload_is_let_out_anew_before_each_pack() {
+        let mut w = World::new("upload-let-out").await;
+        let data = noise(1000, 86);
+        let away = || Err(crate::files::MACHINE_WENT_AWAY.to_owned());
+        let kept = || Err("it is not in the folders this thread is allowed there now".to_owned());
+        let pieces = Arc::new(Pieces { files: HashMap::from([(ARCHIVE.to_owned(), data.clone())]), let_out: Mutex::new(VecDeque::from([away(), Ok(()), kept()])), ..Pieces::default() });
+        let jobs = packing_within(&w, &pieces, START_WITHIN, PACK_WITHIN);
+        jobs.set_deliver_pace(Duration::from_secs(2), Duration::from_millis(20));
+        let node = w.node.clone();
+        let (_stop, stop) = watch::channel(false);
+        // Away as it is asked, then let out, its files changing under the
+        // pack; kept in by the next try.
+        let row = kept_row(&mut w, &jobs).await;
+        let going = fetch_going(&jobs, &row, &node, w.dir.join("kept-in.tgz"), stop.clone());
+        let order = until_packs(&mut w.rx, 1).await.remove(0);
+        assert!(packs_into(&order, &upload_archive(&row.id, 2)), "{}", order.command);
+        changed_while_packed(&jobs, &node, &order, CHANGED).await;
+        assert_eq!(fetched(going).await, kept().map_err(Some).map(|()| None));
+        assert_eq!(pieces.let_out_asked.load(Ordering::SeqCst), 3);
+        let text = said_of(&jobs, &row.id);
+        assert!(text.contains("sandbox: sending its folder stopped (the machine went away); trying again (2 of 3)\n"), "{text}");
+        // Away at every try: given up, nothing packed.
+        pieces.let_out.lock().unwrap().extend((0..DELIVER_ATTEMPTS).map(|_| away()));
+        let gone = kept_row(&mut w, &jobs).await;
+        assert_eq!(fetched(fetch_going(&jobs, &gone, &node, w.dir.join("gone.tgz"), stop.clone())).await, Err(Some(crate::files::MACHINE_WENT_AWAY.to_owned())));
+        // Let out: packed once.
+        let sent = kept_row(&mut w, &jobs).await;
+        let going = fetch_going(&jobs, &sent, &node, w.dir.join("sent.tgz"), stop);
+        let order = until_packs(&mut w.rx, 1).await.remove(0);
+        assert!(packs_into(&order, &upload_archive(&sent.id, 1)), "{}", order.command);
+        packed(&jobs, &node, &order, &data).await;
+        assert_eq!(fetched(going).await, Ok(None), "{}", said_of(&jobs, &sent.id));
     }
 
     /// An upload whose read lost its machine for good (each piece asked

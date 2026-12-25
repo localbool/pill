@@ -820,7 +820,10 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // 216 since NI-W2's pull request cards (`integration_pr_snapshot`,
     // `integration_pr_refresh`; deferred, never core, held from a reader)
     // are a worker's.
-    assert!(worker.len() <= 216, "{} worker tools", worker.len());
+    // 217 since `thread_allow_paths` (more folders for itself, always asked
+    // of the member; deferred, never core) does: what a files tool's refusal
+    // names under fine-grained folder access.
+    assert!(worker.len() <= 217, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1331,10 +1334,12 @@ mod ceilings {
     // raised.
     // NI-W2's pull request cards (`integration_pr_snapshot`,
     // `integration_pr_refresh`) join every tier through `WORKER_TOOLS` (+2
-    // each, deferred, never core): worker 216, writer 223, Hive 347. No byte
-    // ceiling is raised.
+    // each, deferred, never core): worker 216, writer 223, Hive 347.
+    // Folder access policy: `thread_allow_paths` joins the worker and the
+    // writer through `WORKER_TOOLS` (deferred, never core; the Hive, home
+    // and owner had it): worker 217, writer 224; byte ceilings unchanged.
     pub const WORKER_BYTES: usize = 226_500;
-    pub const WRITER_TOOLS: usize = 223;
+    pub const WRITER_TOOLS: usize = 224;
     pub const WRITER_BYTES: usize = 233_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
@@ -1521,10 +1526,15 @@ mod ceilings {
     // home 543, owner 586, within main's byte ceilings.
     // + `wiki_asset_save` (+1, see the worker's note): home 544, owner 587.
     // NI-W2 (+2, see the worker's note): home 546, owner 589.
-    pub const HOME_TOOLS: usize = 546;
-    pub const HOME_BYTES: usize = 553_000;
-    pub const OWNER_TOOLS: usize = 589;
-    pub const OWNER_BYTES: usize = 598_000;
+    // Folder access policy (`workspace_set_folder_access`,
+    // `node_set_folder_access`, `project_set_folder_access`, +3 home/owner,
+    // the member's settings, deferred, never core; the last kept from the
+    // Hive, `HIVE_EXCLUDED`): home 549, owner 592; byte ceilings +2_000 B
+    // after NI-W2 (+2) and folder access (+3) together reached 553_309 B.
+    pub const HOME_TOOLS: usize = 549;
+    pub const HOME_BYTES: usize = 555_000;
+    pub const OWNER_TOOLS: usize = 592;
+    pub const OWNER_BYTES: usize = 600_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

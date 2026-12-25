@@ -135,18 +135,23 @@ pub(crate) fn of_approved_job(ctx: &Ctx, approved: &AskId, job: &JobStart, asker
     if ask.thread.as_ref() != Some(asker) {
         return Ok(None);
     }
-    let said = ask.parts.iter().find_map(|part| match (&part.spec, &part.answer) {
-        (PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. }, Some(given)) if matches!(&**command, Command::JobStart(kept) if kept == job) => Some(given),
-        _ => None,
-    });
-    let Some(given) = said else { return Ok(None) };
-    let his_own = matches!(given.value, AnswerValue::Yes | AnswerValue::Always { .. }) && given.hive.is_none() && given.through != super::ask::ASSISTANT_THROUGH;
-    let Some(member) = given.by.clone().filter(|_| his_own) else { return Ok(None) };
+    let Some(member) = said_himself(&ask, job) else { return Ok(None) };
     let Some(row) = ctx.get::<Thread>(asker.as_str())? else { return Ok(None) };
     if !may_carry(&row) {
         return Ok(None);
     }
     Ok(of_message(&row, &Actor::Member { member }))
+}
+
+/// The member who said yes himself to the part of `ask` that asks for this
+/// very job: never the Hive, nor the owner's assistant for him.
+pub(crate) fn said_himself(ask: &Ask, job: &JobStart) -> Option<MemberId> {
+    let given = ask.parts.iter().find_map(|part| match (&part.spec, &part.answer) {
+        (PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. }, Some(given)) if matches!(&**command, Command::JobStart(kept) if kept == job) => Some(given),
+        _ => None,
+    })?;
+    let his_own = matches!(given.value, AnswerValue::Yes | AnswerValue::Always { .. }) && given.hive.is_none() && given.through != super::ask::ASSISTANT_THROUGH;
+    given.by.clone().filter(|_| his_own)
 }
 
 /// What `parent`'s running turn passes down to `child` (a helper it starts,

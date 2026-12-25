@@ -1137,7 +1137,9 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
             // add (a thread's change is asked), so given as its own are.
             if let Some(project) = row.as_ref().and_then(|row| row.project.as_ref()) {
                 if let Some(project) = ctx.get::<Project>(project.as_str())? {
-                    folders.extend(pill_proto::sent_folder_paths(&project.settings.sent.folders));
+                    // One bound to another machine than the thread's is none
+                    // of its own there.
+                    folders.extend(pill_proto::sent_folder_paths_on_node(&project.settings.sent.folders, row.as_ref().and_then(|row| row.node.as_ref())));
                 }
             }
             let given = |path: &String| pill_proto::path_within(path, &held) || pill_proto::own_thread_workspace_path(path, thread.as_str());

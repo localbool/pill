@@ -755,10 +755,11 @@ pub(crate) fn asking_thread(ctx: &Ctx) -> R<Option<Thread>> {
 /// with any it names exactly as the project holds it now that no task may
 /// name (`/`, `~`, a keys folder an older record kept) left out rather
 /// than refused: every reader leaves those out already
-/// ([`pill_proto::sent_folders_kept`]), so saving the rest lets them go.
-/// One given that the project does not hold is checked in full.
+/// ([`pill_proto::sent_folders_kept`]), so saving the rest lets them go. A
+/// space around either path is no difference between them. One given that the project does not hold is checked in full.
 pub(crate) fn sent_folders_given(held: &[SentFolder], given: &[SentFolder]) -> Result<Vec<SentFolder>, String> {
-    let given: Vec<SentFolder> = given.iter().filter(|f| !(held.contains(f) && pill_proto::sent_folders_ok(std::slice::from_ref(*f)).is_err())).cloned().collect();
+    let is_held = |f: &SentFolder| held.iter().any(|had| had.node == f.node && had.path.trim() == f.path.trim());
+    let given: Vec<SentFolder> = given.iter().filter(|f| !(is_held(f) && pill_proto::sent_folders_ok(std::slice::from_ref(*f)).is_err())).cloned().collect();
     pill_proto::sent_folders_ok(&given)
 }
 

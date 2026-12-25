@@ -85,6 +85,7 @@ pub(crate) fn pair_node(ctx: &mut Ctx, id: NodeId, name: &str, public_key: &str,
         // the member turns it off (`remote::configure`).
         remote_commands: true,
         remote_commands_sent: true,
+        folder_access: None,
         retention: Default::default(),
         storage: None,
         agent_managed: None,

@@ -507,7 +507,7 @@ pub const BLOCKED_RECORD_COLLECTIONS: &[RowCollection] = &[
 pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Places, &["node", "mcp_servers", "skills"]),
     (RowCollection::Members, &["notification_prefs", "ui_prefs", "whats_new_seen", "in_app_read_at"]),
-    (RowCollection::Threads, &["node", "node_paths", "target", "runs_at"]),
+    (RowCollection::Threads, &["node", "node_paths", "granted_paths", "target", "runs_at"]),
 ];
 
 /// A collection's name, as `record.rows` takes it (`integration_connections`).
@@ -1314,6 +1314,7 @@ mod tests {
         for name in [
             "ask.answer", "ask.answer_many", "thread.respond", "page.sign_off", "rule.mark", "rule.add", "role.update", "model.add", "routine.create", "routine.update",
             "project.set_gates", "project.set_compartment", "compartment.update", "reach.set", "thread.allow_paths", "thread.set_vm_network", "project.set_vm_network",
+            "workspace.set_folder_access", "node.set_folder_access", "project.set_folder_access",
             "hold.set", "workspace.set_asks_first", "channel.send", "job.start", "mcp_server.update", "skill.create", "connection.make", "account.add", "node.join_token",
             "node.detach_agent_managed", "agent_node.attach", "agent_node.detach",
             "device.pair_link", "token.revoke", "sidebar_page.upsert", "sidebar_page.update_meta", "sidebar_page.delete", "sidebar_page.ready_ack", "sidebar_page.report_error",
